@@ -1,13 +1,17 @@
 """Exercise the autopilot driver against a fake plan runner CLI."""
+import argparse
+import importlib
 import json
 import re
 import os
 import shutil
 from pathlib import Path
+import pkgutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 import unittest.mock
@@ -16,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 import autopilot  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    capabilities, common, docsconfig, ini, patterns, plancheck, sessions, templates, timing, updates)
 
 
 def python_tool(path, source):
@@ -731,7 +737,7 @@ class AutopilotDriver(unittest.TestCase):
             time.sleep(0.5)
         # the run is over but unreported: the supervisor lingers and keeps waking
         state = json.loads((Path(env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid / 'state.json').read_text())
-        self.assertTrue(autopilot.pid_alive(state['pid']))
+        self.assertTrue(common.pid_alive(state['pid']))
         deadline = time.time() + 20
         while 'ended (done)' not in typed.read_text() and time.time() < deadline:
             time.sleep(0.5)
@@ -739,9 +745,9 @@ class AutopilotDriver(unittest.TestCase):
         self.drive('wait', sid, '--catch-up', env=env)
         self.drive('mark-reported', sid, env=env)
         deadline = time.time() + 20
-        while autopilot.pid_alive(state['pid']) and time.time() < deadline:
+        while common.pid_alive(state['pid']) and time.time() < deadline:
             time.sleep(0.5)
-        self.assertFalse(autopilot.pid_alive(state['pid']))  # reported: the supervisor leaves
+        self.assertFalse(common.pid_alive(state['pid']))  # reported: the supervisor leaves
 
     def test_wake_commands_for_typeable_terminals(self):
         tmux = autopilot.wake_argv({'kind': 'tmux', 'handle': '%3', 'bin': 'tmux', 'socket': '/s'}, 'hi')
@@ -1007,16 +1013,16 @@ class HostPortability(unittest.TestCase):
                     supervisor.state['skip_external'] = True
                     supervisor.proc = unittest.mock.Mock(pid=42)
                     supervisor.proc.poll.return_value = None
-                    with unittest.mock.patch.object(autopilot, 'WINDOWS', True), \
-                            unittest.mock.patch.object(autopilot, 'kill_tree') as kill:
+                    with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                            unittest.mock.patch.object(common, 'kill_tree') as kill:
                         supervisor.break_external_review()
                     self.assertTrue(supervisor.restart_now)
                     kill.assert_called_once_with(42)
-                    with unittest.mock.patch.object(autopilot, 'WINDOWS', True), \
-                            unittest.mock.patch.object(autopilot.subprocess, 'CREATE_NEW_PROCESS_GROUP',
+                    with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                            unittest.mock.patch.object(subprocess, 'CREATE_NEW_PROCESS_GROUP',
                                                        512, create=True), \
-                            unittest.mock.patch.object(autopilot.subprocess, 'Popen') as spawn, \
-                            unittest.mock.patch.object(autopilot.threading, 'Thread'):
+                            unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
+                            unittest.mock.patch.object(threading, 'Thread'):
                         supervisor.spawn()
                     kwargs = spawn.call_args.kwargs
                     self.assertEqual(kwargs['args'],
@@ -1027,34 +1033,34 @@ class HostPortability(unittest.TestCase):
 
     def test_windows_pid_check_uses_the_pid_column(self):
         # win_pid_alive answers on a real Windows host; None makes it fall back to tasklist
-        with unittest.mock.patch.object(autopilot, 'WINDOWS', True), \
-                unittest.mock.patch.object(autopilot, 'win_pid_alive', return_value=None), \
-                unittest.mock.patch.object(autopilot, 'run_quiet') as listing:
+        with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                unittest.mock.patch.object(common, 'win_pid_alive', return_value=None), \
+                unittest.mock.patch.object(common, 'run_quiet') as listing:
             listing.return_value = (0, '"python.exe","1234","Console","1","123 K"')
-            self.assertFalse(autopilot.pid_alive(123))
-            self.assertTrue(autopilot.pid_alive(1234))
+            self.assertFalse(common.pid_alive(123))
+            self.assertTrue(common.pid_alive(1234))
             listing.return_value = (0, 'INFO: No tasks are running which match the specified criteria.')
-            self.assertFalse(autopilot.pid_alive(1234))
+            self.assertFalse(common.pid_alive(1234))
 
     def test_windows_state_update_retries_a_temporary_reader_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / 'state.json'
             state.write_text('{"status": "old"}')
-            replace = autopilot.os.replace
+            replace = os.replace
             calls = []
             def locked_once(source, dest):
                 calls.append(1)
                 if len(calls) == 1:
                     raise PermissionError('reader holds the old file')
                 return replace(source, dest)
-            with unittest.mock.patch.object(autopilot, 'WINDOWS', True), \
-                    unittest.mock.patch.object(autopilot.os, 'replace', side_effect=locked_once):
-                autopilot.write_json(state, {'status': 'new'})
+            with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                    unittest.mock.patch.object(os, 'replace', side_effect=locked_once):
+                common.write_json(state, {'status': 'new'})
             self.assertEqual(json.loads(state.read_text()), {'status': 'new'})
 
     def test_windows_shims_quote_interpreter_and_use_valid_crlf(self):
         with tempfile.TemporaryDirectory(prefix='autopilot with spaces ') as tmp:
-            with unittest.mock.patch.object(autopilot, 'WINDOWS', True):
+            with unittest.mock.patch.object(common, 'WINDOWS', True):
                 bindir = autopilot.write_shims(Path(tmp))
             for name in ('fzf', 'autopilot-editor'):
                 text = (bindir / f'{name}.cmd').read_bytes()
@@ -1063,22 +1069,40 @@ class HostPortability(unittest.TestCase):
                 self.assertNotIn(b'\r\r\n', text)
 
     def test_windows_batch_clis_and_python_entrypoints(self):
-        with unittest.mock.patch.object(autopilot, 'WINDOWS', True), \
-                unittest.mock.patch.object(autopilot.shutil, 'which', return_value='codex.cmd'):
-            self.assertEqual(autopilot.command_kwargs(['codex', 'login', 'status']),
+        with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                unittest.mock.patch.object(shutil, 'which', return_value='codex.cmd'):
+            self.assertEqual(common.command_kwargs(['codex', 'login', 'status']),
                              {'args': ['codex.cmd', 'login', 'status'], 'shell': True})
-        self.assertEqual(autopilot.command_kwargs(['helper.py', 'argument']),
+        self.assertEqual(common.command_kwargs(['helper.py', 'argument']),
                          {'args': [sys.executable, 'helper.py', 'argument']})
+
+    def test_script_stays_the_entry_file(self):
+        # the supervisor, the shims and the hook start SCRIPT: autopilot.py, not a package module
+        self.assertEqual(common.SCRIPT, DRIVER.resolve())
+        self.assertIs(autopilot.SCRIPT, common.SCRIPT)
+
+    def test_shared_helpers_are_looked_up_through_common(self):
+        # one patch of common.<helper> must reach every caller, so no module copies the name
+        shared = {'WINDOWS', 'run_quiet', 'git_root', 'writable', 'pid_alive', 'win_pid_alive',
+                  'kill_tree'}
+        package = importlib.import_module('autopilot_driver')
+        modules = [autopilot] + [importlib.import_module(info.name) for info in
+                                 pkgutil.walk_packages(package.__path__, 'autopilot_driver.')
+                                 if info.name != 'autopilot_driver.common']
+        self.assertGreaterEqual(len(modules), 12)
+        for module in modules:
+            with self.subTest(module=module.__name__):
+                self.assertEqual(shared & set(vars(module)), set())
 
     def test_host_detection_hints(self):
         cases = [({'CLAUDECODE': '1'}, 'claude-code'), ({'CODEX_THREAD_ID': 't'}, 'codex'),
                  ({'GEMINI_CLI': '1'}, 'gemini-cli'), ({'OPENCODE': '1'}, 'opencode'), ({}, 'unknown')]
         for env, name in cases:
             with unittest.mock.patch.dict(os.environ, env, clear=True):
-                self.assertEqual(autopilot.detect_host()['name'], name)
+                self.assertEqual(common.detect_host()['name'], name)
         with unittest.mock.patch.dict(os.environ, {'CODEX_SANDBOX': 'seatbelt',
                                                    'CODEX_SANDBOX_NETWORK_DISABLED': '1'}, clear=True):
-            host = autopilot.detect_host()
+            host = common.detect_host()
             self.assertTrue(host['sandboxed'] and host['network_disabled'])
 
     def test_state_falls_back_into_git_dir_when_user_dir_is_not_writable(self):
@@ -1089,9 +1113,9 @@ class HostPortability(unittest.TestCase):
             try:
                 with unittest.mock.patch.dict(os.environ, {'HOME': '/nonexistent-home',
                                                            'XDG_STATE_HOME': ''}, clear=False), \
-                        unittest.mock.patch.object(autopilot, 'writable', return_value=False):
+                        unittest.mock.patch.object(common, 'writable', return_value=False):
                     os.environ.pop('AUTOPILOT_STATE_DIR', None)
-                    root = autopilot.state_root()
+                    root = common.state_root()
             finally:
                 os.chdir(cwd)
             self.assertEqual(root.parts[-2:], ('.git', 'autopilot'))
@@ -1100,35 +1124,35 @@ class HostPortability(unittest.TestCase):
 class ExecutorSpecs(unittest.TestCase):
     def test_specs_must_fit_the_executor(self):
         pinned = {'plan_model': 'opus:high', 'task_model': ':', 'review_model': 'gpt-6.1-sol:max'}
-        codex = autopilot.spec_problems('codex', pinned)
+        codex = capabilities.spec_problems('codex', pinned)
         self.assertTrue(any(p.startswith('plan_model = opus:high') for p in codex))
         self.assertTrue(any('review_model = gpt-6.1-sol:max: the runner drops a phase-level "max"' in p
                             for p in codex))
-        claude = autopilot.spec_problems('claude', pinned)
+        claude = capabilities.spec_problems('claude', pinned)
         self.assertEqual(len(claude), 1)
         self.assertTrue(claude[0].startswith('review_model = gpt-6.1-sol:max'))
-        self.assertEqual(autopilot.spec_problems('codex', {'plan_model': ':', 'task_model': ''}), [])
+        self.assertEqual(capabilities.spec_problems('codex', {'plan_model': ':', 'task_model': ''}), [])
 
     def test_codex_efforts_follow_the_runner_and_the_catalog(self):
         # the runner passes "ultra" in a phase spec and a base "max" through to codex
         ok = {'plan_model': 'gpt-6.1-sol:ultra', 'task_model': ':', 'review_model': ':',
               'codex_reasoning_effort': 'max'}
-        self.assertEqual(autopilot.spec_problems('codex', ok), [])
+        self.assertEqual(capabilities.spec_problems('codex', ok), [])
         catalog = {'codex': [{'name': 'gpt-6-luna', 'aliases': 'luna',
                               'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'about': ''},
                              {'name': 'gpt-6.1-sol', 'aliases': '',
                               'efforts': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], 'about': ''}]}
-        self.assertEqual(autopilot.spec_problems('codex', ok, catalog), [])
-        bad = autopilot.spec_problems('codex', {'task_model': 'luna:ultra', 'plan_model': ':',
-                                                'review_model': ':'}, catalog)
+        self.assertEqual(capabilities.spec_problems('codex', ok, catalog), [])
+        bad = capabilities.spec_problems('codex', {'task_model': 'luna:ultra', 'plan_model': ':',
+                                                   'review_model': ':'}, catalog)
         self.assertEqual(len(bad), 1)
         self.assertIn('luna supports efforts low, medium, high, xhigh, max', bad[0])
         self.assertIn('not "ultra"', bad[0])
-        base = autopilot.spec_problems('codex', {'codex_model': 'gpt-6-luna',
-                                                 'codex_reasoning_effort': 'ultra'}, catalog)
+        base = capabilities.spec_problems('codex', {'codex_model': 'gpt-6-luna',
+                                                    'codex_reasoning_effort': 'ultra'}, catalog)
         self.assertTrue(base and base[0].startswith('codex_reasoning_effort = ultra'))
         # an unknown or routed model is not judged
-        self.assertEqual(autopilot.spec_problems('codex', {'task_model': ':ultra'}, catalog), [])
+        self.assertEqual(capabilities.spec_problems('codex', {'task_model': ':ultra'}, catalog), [])
 
 
 class RouterCatalog(unittest.TestCase):
@@ -1155,7 +1179,7 @@ class RouterCatalog(unittest.TestCase):
             (glob / 'config').write_text(self.TEMPLATE + '[model.gpt-6-luna]\nefforts = low, medium\n')
             (repo / '.agrouter/config').write_text('[model.gpt-6.1-sol]\nenabled = false\n')
             with unittest.mock.patch.dict(os.environ, {'AGROUTER_CONFIG_DIR': str(glob)}):
-                models, _ = autopilot.router_catalog(str(repo))
+                models, _ = capabilities.router_catalog(str(repo))
             self.assertEqual([m['name'] for m in models['codex']], ['gpt-6-luna'])
             self.assertEqual(models['codex'][0]['efforts'], ['low', 'medium'])
             self.assertEqual([m['name'] for m in models['claude']], ['claude-opus-5-5'])
@@ -1168,7 +1192,7 @@ class ResponsePolicy(unittest.TestCase):
             cfg.write_text('[timeouts]\ndecide = 2h\nquestion = 15m\n')
             with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_CONFIG': str(cfg),
                                                        'AUTOPILOT_TIMEOUTS': 'question=never,draft=45m'}):
-                policy = autopilot.load_policy()
+                policy = timing.load_policy()
         self.assertEqual(policy['decide']['timeout'], 7200)
         self.assertEqual(policy['decide']['remind_before'], 900)
         self.assertIsNone(policy['question']['timeout'])
@@ -1176,7 +1200,7 @@ class ResponsePolicy(unittest.TestCase):
         self.assertIsNone(policy['plan_pick']['timeout'])
         with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_CONFIG': '/nonexistent',
                                                    'AUTOPILOT_TIMEOUTS': ''}):
-            policy = autopilot.load_policy()
+            policy = timing.load_policy()
         self.assertEqual((policy['question']['timeout'], policy['decide']['timeout']), (600, 3600))
 
     def test_ask_timer_reminds_then_expires_and_cancels(self):
@@ -1278,7 +1302,7 @@ class Reconfigure(unittest.TestCase):
         (self.repo / '.agrouter/config').write_text(
             '# agrouter embedded defaults\n[agrouter]\nclassifier_provider = typesafe\n')
         (self.repo / '.autopilot').mkdir()
-        (self.repo / '.autopilot/config').write_text(autopilot.autopilot_template())
+        (self.repo / '.autopilot/config').write_text(templates.autopilot_template())
         cfg = self.repo / '.ralphex/config'
         cfg.write_text('# ralphex configuration\n' + cfg.read_text())
         self.assertEqual(self.ap('config-summary')['issues'], [])
@@ -1307,7 +1331,7 @@ class Reconfigure(unittest.TestCase):
         text = (self.repo / '.agrouter/config').read_text()
         self.assertIn('# timeout = 30s', text)
         self.assertNotIn('leaked', text)
-        self.assertEqual(list(autopilot.ini_active(text)), [])
+        self.assertEqual(list(ini.ini_active(text)), [])
         seen = json.loads(probe.read_text())
         self.assertFalse(seen['key_env'])
         self.assertIn('--api-key=', seen['argv'])
@@ -1317,8 +1341,8 @@ class Reconfigure(unittest.TestCase):
         self.ap('config-init', '--tool', 'autopilot')
         cfg = self.repo / '.autopilot/config'
         text = cfg.read_text()
-        self.assertEqual([s for s, _, _ in autopilot.ini_active(text)], [])
-        for key in autopilot.POLICY:
+        self.assertEqual([s for s, _, _ in ini.ini_active(text)], [])
+        for key in timing.POLICY:
             self.assertIn(f'# {key} = ', text)
         self.assertIn('# decide.remind = 15m', text)
         self.ap('config-set', '.autopilot/config', 'decide', '--section', 'timeouts', '--value', '2h')
@@ -1333,7 +1357,7 @@ class Reconfigure(unittest.TestCase):
         own.parent.mkdir()
         own.write_text('[review]\n# the team wants a second model on every plan\nplan = codex\n\n'
                        '[timeouts]\ndecide = 2h\n')
-        self.assertEqual(autopilot.config_state(own, 'autopilot'), 'partial')
+        self.assertEqual(templates.config_state(own, 'autopilot'), 'partial')
         issues = self.ap('config-summary')['issues']
         self.assertTrue(any('(.autopilot/config) is partial' in i for i in issues), issues)
         self.assertTrue(any('[review] plan, which autopilot no longer reads' in i
@@ -1344,10 +1368,10 @@ class Reconfigure(unittest.TestCase):
         # the obsolete [review] key is dropped: the chat decides the plan review now
         self.assertEqual(out['merged'], ['[timeouts] decide'])
         text = own.read_text()
-        self.assertEqual(autopilot.config_state(own, 'autopilot'), 'full')
+        self.assertEqual(templates.config_state(own, 'autopilot'), 'full')
         self.assertNotIn('plan = codex', text)
         self.assertIn('# decide: ', text)
-        self.assertEqual(list(autopilot.ini_active(text)),
+        self.assertEqual(list(ini.ini_active(text)),
                          [('timeouts', 'decide', '2h')])
         backup = Path(out['backup'])
         self.assertIn('decide = 2h', backup.read_text())
@@ -1414,7 +1438,7 @@ Add a cache.
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'plan.md'
             path.write_text(text)
-            return autopilot.check_plan(path)
+            return plancheck.check_plan(path)
 
     def test_ready_plan_mirrors_runner_parser(self):
         r = self.check(self.GOOD)
@@ -1451,7 +1475,7 @@ Add a cache.
         self.assertIn('very large tasks', joined)
 
     def test_missing_file(self):
-        self.assertEqual(autopilot.check_plan('/nonexistent/plan.md')['verdict'], 'redesign')
+        self.assertEqual(plancheck.check_plan('/nonexistent/plan.md')['verdict'], 'redesign')
 
 
 class PlanRevision(unittest.TestCase):
@@ -1527,7 +1551,7 @@ class PostedUpdates(unittest.TestCase):
         self.base = Path(tmp.name)
         self.sdir = self.base / 'state/sessions/20261126-034342-run-c2f2'
         self.sdir.mkdir(parents=True)
-        autopilot.write_json(self.sdir / 'session.json', {'kind': 'run', 'owner': 'chat-1'})
+        common.write_json(self.sdir / 'session.json', {'kind': 'run', 'owner': 'chat-1'})
         self.transcript = self.base / 'chat.jsonl'
 
     def chat(self, *texts):
@@ -1612,7 +1636,7 @@ class PlanReviewPick(unittest.TestCase):
     def pick(self, external=True, same=True, executor='claude', revised=0):
         offered = {'External reviewer': (external, None if external else 'codex is not installed'),
                    'Same agent': (same, None if same else 'claude is logged out')}
-        return autopilot.plan_review_pick(executor, offered, revised=revised)['recommended']
+        return capabilities.plan_review_pick(executor, offered, revised=revised)['recommended']
 
     def test_recommendation_keeps_the_flow_moving_with_the_best_usable_review(self):
         self.assertEqual(self.pick(), 'External reviewer')
@@ -1623,22 +1647,22 @@ class PlanReviewPick(unittest.TestCase):
         self.assertEqual(self.pick(revised=1), 'Skip review')
 
     def test_the_external_review_is_recommended_whatever_the_config_says(self):
-        with unittest.mock.patch.object(autopilot, 'autopilot_config',
+        with unittest.mock.patch.object(timing, 'autopilot_config',
                                         return_value={'plan': 'off'}), \
-                unittest.mock.patch.object(autopilot, 'codex_status', return_value=(True, None)), \
-                unittest.mock.patch.object(autopilot, 'claude_status', return_value=(True, None)):
-            plan = autopilot.review_capability('/nonexistent', {})['plan_review']
+                unittest.mock.patch.object(capabilities, 'codex_status', return_value=(True, None)), \
+                unittest.mock.patch.object(capabilities, 'claude_status', return_value=(True, None)):
+            plan = capabilities.review_capability('/nonexistent', {})['plan_review']
         self.assertNotIn('setting', plan)
         self.assertEqual((plan['recommended'], plan['external_tool']),
                          ('External reviewer', 'codex'))
 
     def test_runner_version_gates_the_native_review(self):
-        self.assertEqual(autopilot.runner_version('ralphex v1.7.0-windows.4'), (1, 7, 0, 4))
-        self.assertEqual(autopilot.runner_version('ralphex v1.7.0'), (1, 7, 0, 0))
-        self.assertIsNone(autopilot.runner_version('ralphex (devel)'))
-        self.assertTrue(autopilot.runner_version('ralphex v1.8.0') >= autopilot.PLAN_REVIEW_MIN)
-        self.assertFalse(autopilot.runner_version('ralphex v1.7.0-windows.3')
-                         >= autopilot.PLAN_REVIEW_MIN)
+        self.assertEqual(updates.runner_version('ralphex v1.7.0-windows.4'), (1, 7, 0, 4))
+        self.assertEqual(updates.runner_version('ralphex v1.7.0'), (1, 7, 0, 0))
+        self.assertIsNone(updates.runner_version('ralphex (devel)'))
+        self.assertTrue(updates.runner_version('ralphex v1.8.0') >= patterns.PLAN_REVIEW_MIN)
+        self.assertFalse(updates.runner_version('ralphex v1.7.0-windows.3')
+                         >= patterns.PLAN_REVIEW_MIN)
 
 
 class ToolUpdates(unittest.TestCase):
@@ -1652,7 +1676,7 @@ class ToolUpdates(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop('AUTOPILOT_LATEST', None)
-        self.config = unittest.mock.patch.object(autopilot, 'autopilot_config', return_value={})
+        self.config = unittest.mock.patch.object(timing, 'autopilot_config', return_value={})
         self.config.start()
         self.addCleanup(self.config.stop)
 
@@ -1662,37 +1686,37 @@ class ToolUpdates(unittest.TestCase):
 
     def test_only_older_installed_tools_get_an_update(self):
         latest = {'cli': 'v1.7.0-windows.5', 'router': 'v0.6.0'}
-        updates = autopilot.pending_updates(self.info(), latest)
-        self.assertEqual([(u['tool'], u['installed'], u['latest']) for u in updates],
+        pending = updates.pending_updates(self.info(), latest)
+        self.assertEqual([(u['tool'], u['installed'], u['latest']) for u in pending],
                          [('ralphex.windows', 'v1.7.0-windows.4', 'v1.7.0-windows.5')])
-        self.assertEqual(autopilot.pending_updates(self.info(cli='ralphex v1.8.0'), latest), [])
-        self.assertEqual(autopilot.pending_updates(self.info(cli='ralphex (devel)'), latest), [])
-        self.assertEqual(autopilot.pending_updates(self.info(router=None),
-                                                   {'cli': None, 'router': 'v9.0.0'}), [])
+        self.assertEqual(updates.pending_updates(self.info(cli='ralphex v1.8.0'), latest), [])
+        self.assertEqual(updates.pending_updates(self.info(cli='ralphex (devel)'), latest), [])
+        self.assertEqual(updates.pending_updates(self.info(router=None),
+                                                 {'cli': None, 'router': 'v9.0.0'}), [])
 
     def test_lookup_is_cached_and_retried_sooner_after_a_failure(self):
-        with unittest.mock.patch.object(autopilot, 'fetch_latest',
+        with unittest.mock.patch.object(updates, 'fetch_latest',
                                         return_value={'cli': 'v2.0.0', 'router': 'v1.0.0'}) as fetch:
-            self.assertEqual(autopilot.latest_versions()[1], 'fresh')
-            self.assertEqual(autopilot.latest_versions()[1], 'cached')
-            self.assertEqual(autopilot.latest_versions(force=True)[1], 'fresh')
+            self.assertEqual(updates.latest_versions()[1], 'fresh')
+            self.assertEqual(updates.latest_versions()[1], 'cached')
+            self.assertEqual(updates.latest_versions(force=True)[1], 'fresh')
             self.assertEqual(fetch.call_count, 2)
-        with unittest.mock.patch.object(autopilot, 'fetch_latest',
+        with unittest.mock.patch.object(updates, 'fetch_latest',
                                         return_value={'cli': None, 'router': None}) as fetch:
-            autopilot.latest_versions(force=True)
-            self.assertEqual(autopilot.latest_versions()[1], 'cached')
-            cache = autopilot.read_update_cache()
-            cache['checked'] -= autopilot.UPDATE_RETRY + 1
-            autopilot.write_update_cache(cache)
-            self.assertEqual(autopilot.latest_versions()[1], 'fresh')
+            updates.latest_versions(force=True)
+            self.assertEqual(updates.latest_versions()[1], 'cached')
+            cache = updates.read_update_cache()
+            cache['checked'] -= updates.UPDATE_RETRY + 1
+            updates.write_update_cache(cache)
+            self.assertEqual(updates.latest_versions()[1], 'fresh')
             self.assertEqual(fetch.call_count, 2)
 
     def test_check_ignores_an_old_updates_setting(self):
         self.config.stop()
-        with unittest.mock.patch.object(autopilot, 'autopilot_config', return_value={'check': 'off'}), \
-                unittest.mock.patch.object(autopilot, 'fetch_latest',
+        with unittest.mock.patch.object(timing, 'autopilot_config', return_value={'check': 'off'}), \
+                unittest.mock.patch.object(updates, 'fetch_latest',
                                           return_value={'cli': 'v9.9.9', 'router': 'v9.9.9'}) as fetch:
-            self.assertEqual(autopilot.latest_versions()[1], 'fresh')
+            self.assertEqual(updates.latest_versions()[1], 'fresh')
             fetch.assert_called()
         self.config.start()
 
@@ -1703,7 +1727,7 @@ class ToolUpdates(unittest.TestCase):
         env = dict(os.environ, AUTOPILOT_LATEST='cli=v99.0.0-windows.1,router=v99.0.0',
                    PATH=os.pathsep.join([str(bin_dir), system_tool_path()]))
         def doctor(*flags):
-            out = subprocess.run([sys.executable, str(autopilot.SCRIPT), 'doctor', '--json', *flags],
+            out = subprocess.run([sys.executable, str(common.SCRIPT), 'doctor', '--json', *flags],
                                  capture_output=True, text=True, env=env, check=True).stdout
             return json.loads(out)
         first = doctor('--updates')
@@ -1716,17 +1740,17 @@ class ToolUpdates(unittest.TestCase):
         self.assertEqual([u['latest'] for u in newer['updates']], ['v99.1.0'])
 
     def test_install_method_from_the_path(self):
-        self.assertEqual(autopilot.install_via('/opt/homebrew/bin/ralphex.windows'), 'brew')
-        self.assertEqual(autopilot.install_via(str(Path.home() / '.local/bin/ralphex.windows')),
+        self.assertEqual(updates.install_via('/opt/homebrew/bin/ralphex.windows'), 'brew')
+        self.assertEqual(updates.install_via(str(Path.home() / '.local/bin/ralphex.windows')),
                          'script')
-        self.assertEqual(autopilot.install_via('/usr/bin/agrouter'), 'package')
+        self.assertEqual(updates.install_via('/usr/bin/agrouter'), 'package')
         with unittest.mock.patch.dict(os.environ, {'LOCALAPPDATA': '/appdata'}):
-            self.assertEqual(autopilot.install_via(
+            self.assertEqual(updates.install_via(
                 str(Path('/appdata/Programs/ralphex/ralphex.windows.exe'))), 'script')
         with unittest.mock.patch.dict(os.environ, {'GOBIN': '/gobin'}):
-            self.assertEqual(autopilot.install_via('/gobin/agrouter'), 'go')
-        self.assertIsNone(autopilot.install_via('/usr/local/bin/agrouter'))
-        self.assertEqual(autopilot.version_tag('ralphex v1.7.0-windows.4'), 'v1.7.0-windows.4')
+            self.assertEqual(updates.install_via('/gobin/agrouter'), 'go')
+        self.assertIsNone(updates.install_via('/usr/local/bin/agrouter'))
+        self.assertEqual(updates.version_tag('ralphex v1.7.0-windows.4'), 'v1.7.0-windows.4')
 
 
 class ImplementationPlace(unittest.TestCase):
@@ -1882,7 +1906,7 @@ class ImplementationPlace(unittest.TestCase):
         self.assertEqual(autopilot.sibling_path(str(wt), 'feature/x',
                                                 {'summary': 'Add the cache'}).resolve(),
                          (self.repo.parent / 'workspaces/repo/Add-the-cache').resolve())
-        with unittest.mock.patch.object(autopilot, 'autopilot_config',
+        with unittest.mock.patch.object(timing, 'autopilot_config',
                                         return_value={'path': '{parent}/wt/{repo}-{branch}'}):
             # an old [worktree] path setting is not read
             self.assertEqual(autopilot.sibling_path(str(self.repo), 'add-cache').resolve(),
@@ -1900,10 +1924,10 @@ class ImplementationPlace(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, env), \
                 unittest.mock.patch.object(autopilot, 'require_tools'), \
                 unittest.mock.patch.object(autopilot, 'start_session') as start:
-            args = autopilot.argparse.Namespace(plan='docs/plans/20261116-add-cache.md',
-                                                cli_args=['--worktree', '--wait=900s'], force=False,
-                                                max_restarts=1, flow='f', new_worktree=False,
-                                                worktree_path=None)
+            args = argparse.Namespace(plan='docs/plans/20261116-add-cache.md',
+                                      cli_args=['--worktree', '--wait=900s'], force=False,
+                                      max_restarts=1, flow='f', new_worktree=False,
+                                      worktree_path=None)
             autopilot.cmd_run(args)
             started_in = Path(os.getcwd()).resolve()
         kind, target, cli_args, _, flow, extra = start.call_args.args
@@ -1911,8 +1935,8 @@ class ImplementationPlace(unittest.TestCase):
         self.assertEqual((kind, target, cli_args), ('run', 'docs/plans/20261116-add-cache.md',
                                                     ['--wait=900s']))
         self.assertEqual(extra['source_repo'], str(self.repo.resolve()))
-        self.assertEqual(autopilot.in_repo({'repo': 'x', 'source_repo': str(self.repo.resolve())},
-                                           str(self.repo.resolve())), True)
+        self.assertEqual(sessions.in_repo({'repo': 'x', 'source_repo': str(self.repo.resolve())},
+                                          str(self.repo.resolve())), True)
 
     def test_run_refuses_a_worktree_the_runner_cannot_make(self):
         wt = Path(self.tmp.name) / 'wt'
@@ -1927,12 +1951,12 @@ class ImplementationPlace(unittest.TestCase):
         self.assertEqual(json.loads(res.stdout)['recommended'], 'here')
         with unittest.mock.patch.object(autopilot, 'require_tools'), \
                 unittest.mock.patch.object(autopilot, 'start_session') as start, \
-                unittest.mock.patch.object(autopilot, 'git_root', return_value=str(wt)), \
+                unittest.mock.patch.object(common, 'git_root', return_value=str(wt)), \
                 unittest.mock.patch.object(autopilot, 'cli_config_paths', return_value=[]), \
                 unittest.mock.patch('os.getcwd', return_value=str(wt)):
-            args = autopilot.argparse.Namespace(plan=str(wt / 'p.md'), cli_args=['--worktree'],
-                                                force=False, max_restarts=1, flow=None,
-                                                new_worktree=False, worktree_path=None)
+            args = argparse.Namespace(plan=str(wt / 'p.md'), cli_args=['--worktree'],
+                                      force=False, max_restarts=1, flow=None,
+                                      new_worktree=False, worktree_path=None)
             with self.assertRaises(SystemExit), \
                     unittest.mock.patch('sys.stdout', new_callable=__import__('io').StringIO) as out:
                 autopilot.cmd_run(args)
@@ -2066,11 +2090,11 @@ class Publish(unittest.TestCase):
 
 class ClaudeAvailability(unittest.TestCase):
     def test_missing_disabled_logged_out_unverified_and_usable(self):
-        with unittest.mock.patch.object(autopilot.shutil, 'which', return_value=None):
-            self.assertEqual(autopilot.claude_status(), (False, 'claude is not installed'))
-        with unittest.mock.patch.object(autopilot.shutil, 'which', return_value='/bin/claude'), \
-                unittest.mock.patch.object(autopilot, 'run_quiet') as auth:
-            ok, reason = autopilot.claude_status({'cli.claude': {'enabled': 'false'}})
+        with unittest.mock.patch.object(shutil, 'which', return_value=None):
+            self.assertEqual(capabilities.claude_status(), (False, 'claude is not installed'))
+        with unittest.mock.patch.object(shutil, 'which', return_value='/bin/claude'), \
+                unittest.mock.patch.object(common, 'run_quiet') as auth:
+            ok, reason = capabilities.claude_status({'cli.claude': {'enabled': 'false'}})
             self.assertFalse(ok)
             self.assertIn('disabled for routing', reason)
             auth.assert_not_called()
@@ -2081,7 +2105,7 @@ class ClaudeAvailability(unittest.TestCase):
                                      ((0, '[]'), 'not logged in')]:
                 with self.subTest(result=result):
                     auth.return_value = result
-                    ok, reason = autopilot.claude_status()
+                    ok, reason = capabilities.claude_status()
                     self.assertEqual(ok, expected is None)
                     if expected:
                         self.assertIn(expected, reason)
@@ -2089,21 +2113,21 @@ class ClaudeAvailability(unittest.TestCase):
 
     def test_fallback_keeps_routing_and_requires_existing_codex_command(self):
         with tempfile.TemporaryDirectory() as repo, \
-                unittest.mock.patch.object(autopilot.shutil, 'which', return_value='/bin/codex'):
-            reason = autopilot.codex_fallback_blocker(repo, {'claude_command': 'agrouter'})
+                unittest.mock.patch.object(shutil, 'which', return_value='/bin/codex'):
+            reason = capabilities.codex_fallback_blocker(repo, {'claude_command': 'agrouter'})
             self.assertIn('routing wrapper', reason)
-            self.assertIsNone(autopilot.codex_fallback_blocker(repo, {}))
-        with unittest.mock.patch.object(autopilot.shutil, 'which', return_value=None):
+            self.assertIsNone(capabilities.codex_fallback_blocker(repo, {}))
+        with unittest.mock.patch.object(shutil, 'which', return_value=None):
             self.assertIn('codex_command is missing',
-                          autopilot.codex_fallback_blocker('/none', {'codex_command': 'missing'}))
+                          capabilities.codex_fallback_blocker('/none', {'codex_command': 'missing'}))
 
     def test_fallback_preserves_explicit_external_review_requests(self):
         for flags in (['--external-only'], ['-c'], ['--external-review-tool=codex'],
                       ['--external-review-tool', 'custom']):
             with self.subTest(flags=flags):
-                self.assertIn('requires Claude', autopilot.codex_fallback_blocker('/none', {}, flags))
-        with unittest.mock.patch.object(autopilot.shutil, 'which', return_value='/bin/codex'):
-            self.assertIsNone(autopilot.codex_fallback_blocker(
+                self.assertIn('requires Claude', capabilities.codex_fallback_blocker('/none', {}, flags))
+        with unittest.mock.patch.object(shutil, 'which', return_value='/bin/codex'):
+            self.assertIsNone(capabilities.codex_fallback_blocker(
                 '/none', {}, ['--external-review-tool=none']))
 
 
@@ -2133,7 +2157,7 @@ class WrapperInstall(unittest.TestCase):
             self.assertIn(b'py -3 -X utf8', launcher)
             self.assertNotIn(b'__PYTHON__', launcher)
             self.assertNotIn(b'\r\r\n', launcher)
-            wrapper = autopilot.parse_wrapper(str(repo), command)
+            wrapper = docsconfig.parse_wrapper(str(repo), command)
             self.assertEqual(wrapper['style'], 'autopilot')
             self.assertTrue(wrapper['routes'])
             self.assertEqual(wrapper['docs'], names[:1])
@@ -2155,8 +2179,8 @@ class WrapperInstall(unittest.TestCase):
                 self.assertEqual(captured['args'], ['exec', 'codex',
                     *[f'--doc={repo.resolve() / name}' for name in names], '--', *flags[1:]])
                 self.assertEqual(captured['prompt'], prompt)
-            with unittest.mock.patch.object(autopilot, 'WINDOWS', True):
-                self.assertEqual(autopilot.command_kwargs([str(repo / command), *flags]),
+            with unittest.mock.patch.object(common, 'WINDOWS', True):
+                self.assertEqual(common.command_kwargs([str(repo / command), *flags]),
                                  {'args': [sys.executable, str(payload), *flags]})
 
     def run_wrapper(self, docs, doc_dirs, extra=()):
@@ -2174,7 +2198,7 @@ class WrapperInstall(unittest.TestCase):
                                   '--doc-dirs', *doc_dirs], cwd=repo, capture_output=True,
                                  text=True, check=True)
             cmd = json.loads(res.stdout)['codex_command']
-            self.parsed = autopilot.parse_wrapper(str(repo), cmd)
+            self.parsed = docsconfig.parse_wrapper(str(repo), cmd)
             env = dict(os.environ, PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}")
             out = subprocess.run(['/bin/bash', str(repo / cmd), 'exec', '-c', 'model="x y"', '--json'],
                                  cwd=repo, env=env, capture_output=True, text=True)
@@ -2215,10 +2239,10 @@ class DocDrift(unittest.TestCase):
             for wrapper in ('docs=()\ndoc_dirs=(\n  "docs/arch"\n)\n',
                             'for doc in "$root"/docs/arch/*.md; do\n'):
                 (root / 'w.sh').write_text(wrapper)
-                self.assertEqual(autopilot.doc_drift(str(root), args, 'w.sh'),
+                self.assertEqual(docsconfig.doc_drift(str(root), args, 'w.sh'),
                                  {'missing': ['gone.md'], 'unlisted': ['docs/arch/new.md']})
             synced = 'exec claude --doc=AGENTS.md --doc=docs/arch/a.md --doc=docs/arch/new.md --'
-            self.assertIsNone(autopilot.doc_drift(str(root), synced, 'w.sh'))
+            self.assertIsNone(docsconfig.doc_drift(str(root), synced, 'w.sh'))
 
 
 class IniEditing(unittest.TestCase):
@@ -2235,45 +2259,45 @@ class IniEditing(unittest.TestCase):
     ''')
 
     def test_uncomments_template_section_and_key(self):
-        out = autopilot.ini_set(self.TEMPLATE, 'api_key', 'K1', 'classifier.typesafe')
+        out = ini.ini_set(self.TEMPLATE, 'api_key', 'K1', 'classifier.typesafe')
         self.assertIn('[classifier.typesafe]\n# url = https://example.test\napi_key = K1', out)
         self.assertIn('# [classifier.openai]\n# api_key =', out)
 
     def test_replaces_active_key_and_appends_missing(self):
         text = '[agrouter]\ntimeout = 10s\n\n[cli.codex]\nenabled = true\n'
-        out = autopilot.ini_set(text, 'timeout', '30s', 'agrouter')
-        out = autopilot.ini_set(out, 'classifier_provider', 'openai', 'agrouter')
+        out = ini.ini_set(text, 'timeout', '30s', 'agrouter')
+        out = ini.ini_set(out, 'classifier_provider', 'openai', 'agrouter')
         self.assertIn('[agrouter]\ntimeout = 30s\nclassifier_provider = openai\n', out)
-        out = autopilot.ini_set(out, 'api_key', 'K', 'classifier.openai')
+        out = ini.ini_set(out, 'api_key', 'K', 'classifier.openai')
         self.assertTrue(out.endswith('[classifier.openai]\napi_key = K\n'))
 
     def test_flat_file_without_sections(self):
         text = 'claude_command = claude\n# task_model =\n'
-        out = autopilot.ini_set(text, 'task_model', 'opus:', None)
-        out = autopilot.ini_set(out, 'claude_command', 'agrouter', None)
+        out = ini.ini_set(text, 'task_model', 'opus:', None)
+        out = ini.ini_set(out, 'claude_command', 'agrouter', None)
         self.assertEqual(out, 'claude_command = agrouter\ntask_model = opus:\n')
 
     def test_empty_value_has_no_trailing_space(self):
-        out = autopilot.ini_set('# codex_model = gpt\n', 'codex_model', '', None)
+        out = ini.ini_set('# codex_model = gpt\n', 'codex_model', '', None)
         self.assertEqual(out, 'codex_model =\n')
 
     def test_comment_above_key_once(self):
-        out = autopilot.ini_set('# task_model =\n', 'task_model', ':', None, 'routed by the classifier')
-        out = autopilot.ini_set(out, 'task_model', ':', None, 'routed by the classifier')
+        out = ini.ini_set('# task_model =\n', 'task_model', ':', None, 'routed by the classifier')
+        out = ini.ini_set(out, 'task_model', ':', None, 'routed by the classifier')
         self.assertEqual(out, '# routed by the classifier\ntask_model = :\n')
 
     def test_template_copy_overrides_nothing_until_set(self):
         text = '# note\ncolor_task = #2e8b57\n# task_model =\n[sec]\nk = v\n'
-        out = autopilot.comment_out_values(text)
+        out = templates.comment_out_values(text)
         self.assertEqual(out, '# note\n# color_task = #2e8b57\n# task_model =\n[sec]\n# k = v\n')
-        self.assertEqual(list(autopilot.ini_active(out)), [])
+        self.assertEqual(list(ini.ini_active(out)), [])
 
     def test_redaction(self):
-        self.assertEqual(autopilot.redact('api_key', 'abc'), '<set>')
-        self.assertEqual(autopilot.redact('notify_telegram_token', 'abc'), '<set>')
-        self.assertEqual(autopilot.redact('task_model', 'opus'), 'opus')
-        self.assertEqual(autopilot.redact('bytes_per_token', '2.5'), '2.5')
-        self.assertEqual(autopilot.redact('request_tokens', '128000'), '128000')
+        self.assertEqual(ini.redact('api_key', 'abc'), '<set>')
+        self.assertEqual(ini.redact('notify_telegram_token', 'abc'), '<set>')
+        self.assertEqual(ini.redact('task_model', 'opus'), 'opus')
+        self.assertEqual(ini.redact('bytes_per_token', '2.5'), '2.5')
+        self.assertEqual(ini.redact('request_tokens', '128000'), '128000')
 
 
 if __name__ == '__main__':
@@ -2302,9 +2326,9 @@ class SupervisorUnits(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.sdir = Path(self.tmp.name)
         (self.sdir / 'inbox').mkdir()
-        autopilot.write_json(self.sdir / 'session.json', {
+        common.write_json(self.sdir / 'session.json', {
             'kind': 'plan', 'target': 'add caching', 'repo': self.tmp.name,
-            'argv': ['ralphex', '--plan', 'add caching'], 'policy': autopilot.load_policy()})
+            'argv': ['ralphex', '--plan', 'add caching'], 'policy': timing.load_policy()})
         self.sup = autopilot.Supervisor(self.sdir)
         self.addCleanup(self.sup.log.close)
 
@@ -2327,7 +2351,7 @@ class SupervisorUnits(unittest.TestCase):
         self.sup.proc = FakeProc(rc=None)
         chunks = [b'--- codex it', b'eration 1 ---\nagrouter: selection: {"cli":"codex",',
                   b'"model":"gpt-6.1-sol","effort":"high"}\n', b'tail without newline', b'']
-        with unittest.mock.patch.object(autopilot.os, 'read', side_effect=chunks), \
+        with unittest.mock.patch.object(os, 'read', side_effect=chunks), \
                 unittest.mock.patch.object(self.sup, 'break_external_review') as brk:
             self.sup.reader()
         self.assertEqual(self.sup.state['phase'], 'external review')
@@ -2344,10 +2368,10 @@ class SupervisorUnits(unittest.TestCase):
         (repo / '.agrouter/config').write_text('[agrouter]\nlog_dir = .agrouter/logs\n' + router_cfg)
         sdir = Path(self.tmp.name) / 'run'
         (sdir / 'inbox').mkdir(parents=True)
-        autopilot.write_json(sdir / 'session.json', {
+        common.write_json(sdir / 'session.json', {
             'kind': 'run', 'target': 'p.md', 'repo': str(repo), 'executor': executor,
             'argv': ['ralphex', 'p.md', *cli_args], 'cli_args': list(cli_args),
-            'policy': autopilot.load_policy()})
+            'policy': timing.load_policy()})
         none = Path(self.tmp.name) / 'none'
         patch = unittest.mock.patch.dict(os.environ, {'RALPHEX_CONFIG_DIR': str(none),
                                                       'AGROUTER_CONFIG_DIR': str(none)})
@@ -2576,7 +2600,7 @@ class SupervisorUnits(unittest.TestCase):
         ]
         for version, cfg, executor, want in cases:
             with self.subTest(cfg=cfg, executor=executor, version=version):
-                got = autopilot.review_resume(version, cfg, executor)
+                got = capabilities.review_resume(version, cfg, executor)
                 self.assertIs(got['resumes'], want)
                 self.assertEqual(got['reason'] is None, want is True)
 
@@ -2584,7 +2608,7 @@ class SupervisorUnits(unittest.TestCase):
         choice = {'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'], 'free_text': False}
         self.sup.handle_prompt(dict(choice))
         old = self.sup.state['waiting']
-        autopilot.write_json(self.sdir / 'recommend.json', {
+        common.write_json(self.sdir / 'recommend.json', {
             'prompt_id': old['id'], 'send': '1\n', 'summary': 'A', 'reason': 'old'})
         self.sup.spawn = lambda: setattr(self.sup, 'proc', FakeProc(rc=1))
         self.sup.attempt()
@@ -2596,7 +2620,7 @@ class SupervisorUnits(unittest.TestCase):
         self.assertEqual(self.sup.state['status'], 'waiting')
         self.assertGreater(new['id'], old['id'])
         # the old recommendation is not sent into the new process when the deadline passes
-        new['deadline'] = autopilot.now() - 1
+        new['deadline'] = common.now() - 1
         self.sup.proc = FakeProc(rc=None)
         self.sup.check_deadline()
         answered = [e for e in self.sup.state['events'] if e['kind'] == 'auto-answered']
@@ -2634,7 +2658,7 @@ class WorktreeResume(unittest.TestCase):
 
     def supervisor(self, *flags):
         target = 'docs/plans/2026-11-14-cache.md'
-        autopilot.write_json(self.sdir / 'session.json', {
+        common.write_json(self.sdir / 'session.json', {
             'kind': 'run', 'target': target, 'repo': str(self.repo),
             'argv': ['ralphex', '--no-color', target, *flags]})
         sup = autopilot.Supervisor(self.sdir)
@@ -2682,12 +2706,12 @@ class ExecutionChecks(unittest.TestCase):
         (rdir / 'config').write_text(router)
         with unittest.mock.patch.dict(os.environ, {'AGROUTER_CONFIG_DIR': str(rdir),
                                                    'AUTOPILOT_CODEX_LOGIN_OK': '1'}), \
-                unittest.mock.patch.object(autopilot, 'tool_info',
+                unittest.mock.patch.object(capabilities, 'tool_info',
                                            return_value={'version': 'codex-cli 0.169.0'}), \
-                unittest.mock.patch.object(autopilot, 'claude_status', return_value=(True, None)), \
-                unittest.mock.patch.object(autopilot.shutil, 'which',
+                unittest.mock.patch.object(capabilities, 'claude_status', return_value=(True, None)), \
+                unittest.mock.patch.object(shutil, 'which',
                                            side_effect=lambda n: '/bin/codex' if n == 'codex' else None):
-            return autopilot.review_capability(repo, cfg)['execution']
+            return capabilities.review_capability(repo, cfg)['execution']
 
     def test_codex_executor_needs_a_runnable_command_and_a_writable_sandbox(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -2727,22 +2751,22 @@ class FieldReportFixes(unittest.TestCase):
         home = self.root / 'codex'
         home.mkdir()
         with unittest.mock.patch.dict(os.environ, {'CODEX_HOME': str(home)}):
-            self.assertIsNone(autopilot.codex_custom_provider())
+            self.assertIsNone(capabilities.codex_custom_provider())
             (home / 'config.toml').write_text('model = "x"\nmodel_provider = "conduit"\n\n'
                                               '[model_providers.conduit]\nname = "Conduit"\n')
-            self.assertEqual(autopilot.codex_custom_provider(), 'conduit')
+            self.assertEqual(capabilities.codex_custom_provider(), 'conduit')
             (home / 'config.toml').write_text('model_provider = "openai"\n')
-            self.assertIsNone(autopilot.codex_custom_provider())
+            self.assertIsNone(capabilities.codex_custom_provider())
             # a provider only inside a profile table is not the default one
             (home / 'config.toml').write_text('[profiles.x]\nmodel_provider = "conduit"\n')
-            self.assertIsNone(autopilot.codex_custom_provider())
+            self.assertIsNone(capabilities.codex_custom_provider())
 
     def test_wrapped_findings_are_joined_and_none_is_lost(self):
         sdir = self.root / 's'
         (sdir / 'inbox').mkdir(parents=True)
-        autopilot.write_json(sdir / 'session.json', {
+        common.write_json(sdir / 'session.json', {
             'kind': 'plan', 'target': 'x', 'repo': str(self.root), 'argv': ['ralphex'],
-            'policy': autopilot.load_policy()})
+            'policy': timing.load_policy()})
         sup = autopilot.Supervisor(sdir)
         self.addCleanup(sup.log.close)
         for raw in ['plan review findings:',
@@ -2750,7 +2774,7 @@ class FieldReportFixes(unittest.TestCase):
                     'schema exists, so the seed fails on an empty database',
                     '  2. MINOR: Overview - wording',
                     'plan review skipped']:
-            sup.scan_line(autopilot.clean_line(raw), raw)
+            sup.scan_line(common.clean_line(raw), raw)
         self.assertEqual(sup.state['review_findings'], [
             {'n': 1, 'severity': 'MAJOR', 'text': 'Task 2 - the migration step runs before the '
              'schema exists, so the seed fails on an empty database'},
@@ -2762,16 +2786,16 @@ class FieldReportFixes(unittest.TestCase):
         self.assertEqual(len(autopilot.short_text('y' * 500)), 80)
         sdir = self.root / 'state/sessions/20261119-000000-run-aaaa'
         sdir.mkdir(parents=True)
-        autopilot.write_json(sdir / 'session.json', {'kind': 'run', 'target': 'z' * 4000,
-                                                     'owner': 'c1', 'repo': str(self.root)})
-        autopilot.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid(),
-                                                   'seq': 0, 'events': []})
-        autopilot.write_json(sdir / 'watcher.json', {'pid': None, 'ended': time.time()})
+        common.write_json(sdir / 'session.json', {'kind': 'run', 'target': 'z' * 4000,
+                                                  'owner': 'c1', 'repo': str(self.root)})
+        common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid(),
+                                                'seq': 0, 'events': []})
+        common.write_json(sdir / 'watcher.json', {'pid': None, 'ended': time.time()})
         with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.root / 'state')}):
             w = autopilot.watch_status(sdir)
             self.assertEqual((w['watched'], w['between_watches']), (False, True))
             self.assertLess(len(autopilot.describe_run(w, 'c1')), 300)
-            autopilot.write_json(sdir / 'watcher.json', {'pid': None, 'ended': time.time() - 999})
+            common.write_json(sdir / 'watcher.json', {'pid': None, 'ended': time.time() - 999})
             self.assertFalse(autopilot.watch_status(sdir)['between_watches'])
 
     def test_a_state_file_being_replaced_is_read_again(self):
@@ -2782,10 +2806,10 @@ class FieldReportFixes(unittest.TestCase):
         def later(*a):
             calls.append(1)
             path.write_text('{"seq": 7}')
-        with unittest.mock.patch.object(autopilot.time, 'sleep', side_effect=later):
-            self.assertEqual(autopilot.read_json(path, {}), {'seq': 7})
+        with unittest.mock.patch.object(time, 'sleep', side_effect=later):
+            self.assertEqual(common.read_json(path, {}), {'seq': 7})
         self.assertEqual(len(calls), 1)
-        self.assertEqual(autopilot.read_json(self.root / 'missing.json', 'd'), 'd')
+        self.assertEqual(common.read_json(self.root / 'missing.json', 'd'), 'd')
 
     def test_heartbeat_line_for_a_long_review(self):
         line = autopilot.event_line({'kind': 'heartbeat', 'phase': 'code review',
@@ -2800,9 +2824,9 @@ class FieldReportFixes(unittest.TestCase):
         repo.mkdir()
         sdir = self.root / 'run'
         (sdir / 'inbox').mkdir(parents=True)
-        autopilot.write_json(sdir / 'session.json', {
+        common.write_json(sdir / 'session.json', {
             'kind': 'run', 'target': 'p.md', 'repo': str(repo), 'argv': ['ralphex', 'p.md'],
-            'policy': autopilot.load_policy()})
+            'policy': timing.load_policy()})
         claude = self.root / 'claude'
         with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(claude),
                                                    'CODEX_HOME': str(self.root / 'none')}):
@@ -2813,7 +2837,7 @@ class FieldReportFixes(unittest.TestCase):
             sup.scan_line('agrouter: selection: {"cli":"claude","model":"m","effort":"high"}')
             sup.step['at'] -= 4000
             sup.last_output -= 3000
-            sup.last_news = autopilot.now() - 4000
+            sup.last_news = common.now() - 4000
             transcript = claude / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', str(repo.resolve()))
             transcript.mkdir(parents=True)
             (transcript / 's.jsonl').write_text('{}')
@@ -2840,7 +2864,7 @@ class RunNames(unittest.TestCase):
         self.plan.write_text('# Plan: Add the user service\n### Task 1: a\n- [ ] a\n')
 
     def config(self, **values):
-        return unittest.mock.patch.object(autopilot, 'autopilot_config',
+        return unittest.mock.patch.object(timing, 'autopilot_config',
                                           side_effect=lambda section: values if section == 'worktree' else {})
 
     def test_default_names_follow_the_convention(self):
@@ -2889,9 +2913,9 @@ class RunNames(unittest.TestCase):
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.repo)
-        args = autopilot.argparse.Namespace(plan='docs/plans/20261119-user-service.md',
-                                            cli_args=[], force=False, max_restarts=1, flow='f',
-                                            new_worktree=True, worktree_path=None, branch=None)
+        args = argparse.Namespace(plan='docs/plans/20261119-user-service.md',
+                                  cli_args=[], force=False, max_restarts=1, flow='f',
+                                  new_worktree=True, worktree_path=None, branch=None)
         with unittest.mock.patch.object(autopilot, 'require_tools'), \
                 unittest.mock.patch.object(autopilot, 'start_session') as start, \
                 unittest.mock.patch.object(autopilot, 'die', side_effect=SystemExit) as die:

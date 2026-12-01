@@ -1,0 +1,262 @@
+"""Repository config states and the doctor and config-summary commands."""
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+from . import common
+from .patterns import ROUTER_SOURCES_MIN
+from .common import detect_host, die, emit, find_cli, ROUTER, state_root
+from .ini import cli_config_paths, ini_active, merged, router_config_paths
+from .timing import autopilot_config_paths, load_policy, POLICY
+from .templates import CONFIG_DEST, config_state, OBSOLETE_SECTIONS
+from .docsconfig import claude_docs, doc_drift, parse_wrapper
+from .updates import (install_via, latest_versions, pending_updates, runner_version, skip_updates,
+                      tool_info)
+from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
+                           runner_has_plan_review, spec_mode, spec_problems)
+from .sessions import list_sessions
+
+
+def tracked_state(repo, path):
+    if not (Path(repo) / path).exists():
+        return 'missing'
+    code, out = common.run_quiet(['git', 'status', '--porcelain', '--', path], cwd=repo)
+    if code != 0:
+        return 'unknown'
+    if not out:
+        return 'committed'
+    return 'untracked' if out.startswith('??') else 'modified'
+
+
+def cmd_config_summary(args):
+    """Current repository setup, property by property, with where each value comes from."""
+    repo = common.git_root()
+    if not repo:
+        die('not inside a git repository')
+    cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
+    glob, local = merged([cpaths[0]]).get('', {}), merged([cpaths[1]]).get('', {})
+    eff = merged(cpaths).get('', {})
+
+    def prop(key, default=None):
+        source = 'local' if key in local else 'global' if key in glob else 'default'
+        return {'value': eff.get(key, default), 'source': source}
+
+    executor = eff.get('executor') or 'claude'
+    wrapper = parse_wrapper(repo, eff.get('codex_command'))
+    rlocal = merged([rpaths[1]])
+    rall = merged(rpaths)
+    provider = rall.get('agrouter', {}).get('classifier_provider', 'typesafe')
+    policy, defaults = load_policy(), {k: v[0] for k, v in POLICY.items()}
+    drift = doc_drift(repo, eff.get('claude_args', ''), eff.get('codex_command')) \
+        if ROUTER in eff.get('claude_command', '') else None
+    issues = (missing_repo_configs(repo, eff) if cpaths[1].exists() else []) \
+        + spec_problems(executor, eff, router_catalog(repo)[0]) \
+        + ([f'doc drift: {drift}'] if drift else [])
+    summary = {
+        'configured': cpaths[1].exists(),
+        'executor': dict(prop('executor', 'claude'), value=executor),
+        'router': {'claude': ROUTER in eff.get('claude_command', ''),
+                   'codex': bool(wrapper and wrapper['routes'])},
+        'phases': {k: dict(prop(k), mode=spec_mode(eff.get(k)))
+                   for k in ('plan_model', 'task_model', 'review_model')},
+        'codex_model': prop('codex_model'), 'codex_reasoning_effort': prop('codex_reasoning_effort'),
+        'docs': {'claude_args': claude_docs(eff.get('claude_args')), 'wrapper': wrapper},
+        'external_review': ('skipped (codex executor)' if executor == 'codex'
+                            else eff.get('external_review_tool', 'codex')),
+        'reviews': review_capability(repo, eff),
+        'codex_sandbox': prop('codex_sandbox'),
+        'limits': {k: prop(k) for k in ('wait_on_limit', 'idle_timeout', 'session_timeout')},
+        'router_local': {
+            'file': str(rpaths[1]), 'exists': rpaths[1].exists(),
+            'timeout': rlocal.get('agrouter', {}).get('timeout'),
+            'long_context': rlocal.get(f'classifier.{provider}', {}).get('long_context'),
+            'request_tokens': rlocal.get(f'classifier.{provider}', {}).get('request_tokens'),
+            'bytes_per_token': rlocal.get(f'classifier.{provider}', {}).get('bytes_per_token'),
+            'disabled_clis': sorted(s[4:] for s, v in rall.items()
+                                    if s.startswith('cli.') and s.count('.') == 1
+                                    and v.get('enabled') == 'false'),
+        },
+        'classifier': {'provider': provider,
+                       'key_set': bool(rall.get(f'classifier.{provider}', {}).get('api_key')
+                                       or os.environ.get('AGROUTER_CLASSIFIER_API_KEY'))},
+        'response_times': {k: v['timeout'] for k, v in policy.items()
+                           if v['timeout'] != defaults[k]},
+        'issues': issues,
+        'files': {f: tracked_state(repo, f) for f in
+                  ('.ralphex/config', '.agrouter/config', '.autopilot/config',
+                   (wrapper or {}).get('path') or '.ralphex/scripts/codex-agrouter.sh')},
+    }
+    emit(summary)
+
+
+def repo_config_states(repo, cfg):
+    """{path: missing|partial|full} for the configs this repository needs."""
+    wanted = {'.ralphex/config': 'ralphex', '.autopilot/config': 'autopilot'}
+    if ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
+            codex_routed(repo, cfg):
+        wanted['.agrouter/config'] = 'agrouter'
+    return {path: config_state(Path(repo) / path, tool)
+            for path, tool in sorted(wanted.items(), key=lambda i: list(CONFIG_DEST.values()).index(i[0]))}
+
+
+def missing_repo_configs(repo, cfg):
+    """Repository configs setup writes so a clone runs without any global config but the key."""
+    what = {'.ralphex/config': 'runner config', '.agrouter/config': 'router config',
+            '.autopilot/config': 'autopilot config'}
+    issues = []
+    for path, state in repo_config_states(repo, cfg).items():
+        if state == 'missing':
+            issues.append(f'this repository has no {what[path]} ({path}): run autopilot-setup repo')
+        elif state == 'partial':
+            issues.append(f'the {what[path]} ({path}) is partial (not from the template): '
+                          'run autopilot-setup to upgrade it with config-init --merge')
+    router = Path(repo) / '.agrouter/config'
+    if router.exists() and not any(sec == 'agrouter' and k == 'classifier_provider'
+                                   for sec, k, _ in ini_active(router.read_text(encoding='utf-8'))):
+        issues.append('the router config (.agrouter/config) does not set '
+                      '[agrouter] classifier_provider: users without a global config '
+                      'would route with the default provider')
+    if codex_routed(repo, cfg):
+        prefix = merged(router_config_paths(repo)).get(
+            'cli.codex.availability.limits', {}).get('error_prefix')
+        if prefix is not None and prefix.strip('"\'') != 'ERROR: agrouter: ':
+            issues.append(f'the Codex quota prefix is {prefix}, not "ERROR: agrouter: ": the '
+                          'runner would stop on a Codex limit instead of waiting; set it in '
+                          '.agrouter/config')
+    own = Path(repo) / '.autopilot/config'
+    old = sorted({f'[{sec}] {k}' for sec, k, _ in ini_active(own.read_text(encoding='utf-8'))
+                  if sec in OBSOLETE_SECTIONS}) if own.exists() else []
+    if old:
+        issues.append(f"the autopilot config (.autopilot/config) sets {', '.join(old)}, which "
+                      'autopilot no longer reads (only [timeouts] is configurable; names, '
+                      'updates and wake are fixed; there is no compaction step): remove them')
+    return issues
+
+
+def cmd_doctor(args):
+    repo = common.git_root()
+    cli = find_cli()
+    info = {
+        'host': detect_host(),
+        'os': sys.platform,
+        'python': sys.version.split()[0],
+        'cli': tool_info(cli) if cli else {'path': None, 'version': None},
+        'router': tool_info(ROUTER),
+        'tools': {n: bool(shutil.which(n)) for n in
+                  ('claude', 'codex', 'brew', 'apt', 'dnf', 'gh', 'git', 'fzf')},
+        'repo': repo,
+    }
+    if cli:
+        info['cli']['name'] = Path(cli).name
+    if repo:
+        _, status = common.run_quiet(['git', 'status', '--porcelain'], cwd=repo)
+        _, branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
+        info['repo_clean'] = not status
+        info['branch'] = branch
+    cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
+    cfg = merged(cpaths).get('', {})
+    info['cli_config'] = {
+        'global': str(cpaths[0]), 'global_exists': cpaths[0].exists(),
+        'local': str(cpaths[1]) if repo else None,
+        'local_exists': bool(repo) and cpaths[1].exists(),
+        'effective': {k: cfg[k] for k in (
+            'claude_command', 'claude_args', 'executor', 'codex_command', 'plan_model',
+            'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
+            'external_review_tool', 'wait_on_limit', 'idle_timeout', 'plans_dir') if k in cfg},
+        'uses_router': ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', ''),
+    }
+    executor = cfg.get('executor') or 'claude'
+    info['cli_config']['executor'] = executor
+    info['cli_config']['spec_problems'] = spec_problems(
+        executor, cfg, router_catalog(repo)[0] if executor == 'codex' else None)
+    if repo and ROUTER in cfg.get('claude_command', ''):
+        info['cli_config']['doc_drift'] = doc_drift(
+            repo, cfg.get('claude_args', ''), cfg.get('codex_command', ''))
+    rcfg = merged(rpaths)
+    provider = rcfg.get('agrouter', {}).get('classifier_provider', 'typesafe')
+    key_in_cfg = bool(rcfg.get(f'classifier.{provider}', {}).get('api_key'))
+    info['router_config'] = {
+        'global': str(rpaths[0]), 'global_exists': rpaths[0].exists(),
+        'local_exists': bool(repo) and rpaths[1].exists(),
+        'provider': provider,
+        'key_set': key_in_cfg or bool(os.environ.get('AGROUTER_CLASSIFIER_API_KEY')),
+        'key_source': 'config' if key_in_cfg else (
+            'env' if os.environ.get('AGROUTER_CLASSIFIER_API_KEY') else None),
+    }
+    for key in ('cli', 'router'):
+        if info[key]['path']:
+            info[key]['via'] = install_via(info[key]['path'])
+    if args.latest or args.updates or args.skip_updates:
+        if info['host']['network_disabled'] and not args.latest:
+            info['updates_check'] = 'offline'
+        else:
+            latest, how, skipped = latest_versions(force=args.latest)
+            info['updates_check'] = how if any(latest.values()) or how == 'off' else 'offline'
+            if how != 'off':
+                info['latest'] = latest
+            updates = pending_updates(info, latest)
+            if args.skip_updates:
+                skip_updates(updates)
+                skipped = {u['tool']: u['latest'] for u in updates}
+            info['updates'] = [u for u in updates if skipped.get(u['tool']) != u['latest']]
+            info['updates_skipped'] = [u for u in updates if skipped.get(u['tool']) == u['latest']]
+    missing = []
+    if not cli:
+        missing.append('plan runner (ralphex.windows) is not installed')
+    if not info['router']['path']:
+        missing.append('model router (agrouter) is not installed')
+    incomplete = []
+    if cli:
+        info['cli']['plan_review'] = runner_has_plan_review(cli)
+        if info['cli']['plan_review'] is False:
+            incomplete.append(f"{info['cli']['name']} {info['cli']['version']} has no plan review "
+                              '(v1.7.0-windows.4 or newer): upgrade it with autopilot-setup')
+        info['cli']['review_resume'] = review_resume(
+            runner_version(info['cli']['version']), cfg, executor)
+    if info['router']['path']:
+        version = runner_version(info['router']['version'])
+        # older routers name the source only for a value left to the CLI: the rest is rebuilt
+        # from the runner config
+        info['router']['field_sources'] = None if version is None else \
+            version[:3] >= ROUTER_SOURCES_MIN
+    if info['router']['path'] and not info['router_config']['key_set']:
+        incomplete.append('classifier API key is not set')
+    apaths = autopilot_config_paths(repo)
+    info['autopilot_config'] = {'global': str(apaths[0]), 'global_exists': apaths[0].exists(),
+                                'local_exists': bool(repo) and apaths[-1].exists()}
+    if repo:
+        info['repo_configs'] = repo_config_states(repo, cfg)
+        incomplete += missing_repo_configs(repo, cfg)
+    info['state_dir'] = str(state_root())
+    if info['host']['network_disabled']:
+        incomplete.append('the shell runs in a sandbox without network: run autopilot '
+                          'commands with full access (outside the sandbox)')
+    for problem in info['cli_config']['spec_problems']:
+        incomplete.append(problem)
+    if executor == 'codex' or cfg.get('external_review_tool', 'codex') == 'codex':
+        version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info('codex')['version'] or '')
+        if shutil.which('codex') and version and tuple(map(int, version.groups())) < (0, 130, 0):
+            incomplete.append('codex CLI is older than 0.130.0, which the runner needs')
+    if repo:
+        info['reviews'] = review_capability(repo, cfg)
+        execution = info['reviews']['execution']
+        if not execution['usable']:
+            action = (execution['fallback_blocker'] or 'this run can fall back to Codex') \
+                if execution['fallback'] else 'run autopilot-setup or log in'
+            incomplete.append(f"{execution['reason']}: {action}")
+        code_review = info['reviews']['code_review']
+        if code_review['tool'] == 'codex' and not code_review['usable']:
+            incomplete.append(f"external code review uses codex, but {code_review['reason']}: "
+                              'runs will skip it (or set external_review_tool = none)')
+    info['missing_tools'] = missing
+    info['setup_incomplete'] = incomplete
+    sessions = [s for s in list_sessions(repo) if s['alive']] if repo else []
+    info['active_sessions'] = sessions
+    if args.json:
+        emit(info)
+        return
+    for key, value in info.items():
+        print(f'{key}: {json.dumps(value, ensure_ascii=False)}')

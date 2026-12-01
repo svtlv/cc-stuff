@@ -21,8 +21,6 @@ Commands:
   catalog                             models and efforts known to the router
 """
 import argparse
-import ast
-import csv
 import hashlib
 import json
 import os
@@ -35,1888 +33,44 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
 
-WINDOWS = os.name == 'nt'
-SCRIPT = Path(__file__).resolve()
-CLI_NAMES = ('ralphex.windows', 'ralphex')
-ROUTER = 'agrouter'
-OTHER = 'Other (type your own answer)'
-DRAFT_OPTIONS = ['Accept', 'Revise', 'Interactive review', 'Reject']
-# secret keys: api_key, *_token (not bytes_per_token), *secret*, *password*
-SECRET_KEY = re.compile(r'(?i)(api_key|(?<!_per)_token$|^token$|secret|password|passwd)')
-SECTION_RE = re.compile(r'^--- (.+) ---$')
-TS_RE = re.compile(r'^\[\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ?')
-# lines the CLI itself prints on trouble; model output mentioning "error" is ignored
-ERROR_RE = re.compile(r"(?i)^(ERROR:|Failed:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"
-                      r"hit your (?:usage |session |weekly |org's monthly )?limit|"
-                      r'API Error: \d{3}')
-# broader net used only to pick the line that explains a failed attempt
-EXIT_RE = re.compile(r'(?i)(\berror\b|failed|panic|exit status|limit|denied|not found)')
-FATAL_RE = re.compile(r'(?i)(unknown flag|unknown option|no such file|not found in PATH|'
-                      r'executable file not found|not a git repository|repository root|'
-                      r'worktree already exists|not logged in|authentication|invalid api key|'
-                      r'config(?:uration)? error|plan file .*not found|uncommitted changes|'
-                      r'unfinished git operation|interactive plan creation is not available)')
-# ralphex waiting on a rate limit itself (wait_on_limit / --wait)
-LIMIT_WAIT_RE = re.compile(r'rate limit detected: "(.+?)" in (\S+) output, waiting (\S+) before retry')
-# ralphex retrying a transient API error as a session timeout
-TRANSIENT_RE = re.compile(r'transient (\S+) error detected: "(.+?)"')
-# reset time in agrouter's quota line ("resets at 2026-10-13T15:00:00Z") or the CLI's own text
-RESET_ISO_RE = re.compile(r'resets? at (\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:?\d\d)?)')
-RESET_TEXT_RE = re.compile(r'(?i)\bresets? (?:at |on )?([^;|]{2,60})')
-# lines that belong to a limit episode: limit wording only, so agrouter config errors and
-# ordinary model text still count as normal output
-LIMIT_LINE_RE = re.compile(r"(?i)(hit your (?:usage |session |weekly |org's monthly |individual spend )?"
-                           r'limit|quota (?:exhausted|exceeded)|insufficient_quota|rate limit|'
-                           r'API Error: 429|429 Too Many Requests|at capacity)')
-# wording only the CLIs and the router print: may start an episode on its own
-STRONG_LIMIT_RE = re.compile(r"(?i)(hit your (?:usage |session |weekly |org's monthly |individual "
-                             r'spend )?limit|quota (?:exhausted|exceeded)|insufficient_quota|'
-                             r'API Error: 429|429 Too Many Requests|Selected model is at capacity)')
-DIAG_PREFIX_RE = re.compile(r'(?i)^(agrouter:|ERROR:|error: detected)')
-# the router refusing to start the CLI while its quota is out ("routing skipped: claude
-# subscription quota exhausted; ..."), often wrapped after "quota"
-ROUTER_SKIP_RE = re.compile(r'(?i)^agrouter: routing skipped: .*\b(quota|limit)')
-# the runner's hint after a pattern error; neither a limit line nor new work
-HELP_LINE_RE = re.compile(r"^run '.+' for more information")
-# what is actually running: the router's selection line, or the codex executor's banner
-SELECTION_RE = re.compile(r'^agrouter: selection: (\{.*\})')
-ROUTER_WARNING_RE = re.compile(r'^agrouter: warning: (.+)')
-# no output this long while running (not waiting on a prompt or a limit) is worth a look
-STALL_S = int(os.environ.get('AUTOPILOT_STALL_S', 1200))
-# a step without a milestone this long gets a "still running" line, so a slow review
-# never looks like a stalled run
-HEARTBEAT_S = float(os.environ.get('AUTOPILOT_HEARTBEAT_S', 1800))
-PROGRESS_S = float(os.environ.get('AUTOPILOT_PROGRESS_S', 5))  # how often the plan is re-read
-# waking the owner chat: after this long unwatched with news, then again every WAKE_EVERY_S;
-# after the run ends the supervisor keeps trying for LINGER_S
-WAKE_AFTER_S = float(os.environ.get('AUTOPILOT_WAKE_AFTER_S', 600))
-WAKE_EVERY_S = float(os.environ.get('AUTOPILOT_WAKE_EVERY_S', 1200))
-LINGER_S = float(os.environ.get('AUTOPILOT_LINGER_S', 6 * 3600))
-WAKE_CHECK_S = float(os.environ.get('AUTOPILOT_WAKE_CHECK_S', 15))
-WAKE_EVENTS = {'task-done', 'phase-start', 'restart', 'failed', 'done', 'stopped', 'stalled',
-               'router-fallback', 'limit', 'limit-cleared', 'needs-input', 'auto-answered'}
-BANNER_RE = re.compile(r'^(model|reasoning effort): (\S+)$')
-CLAUDE_FAMILY = re.compile(r'(?i)^(opus|sonnet|fable|haiku|claude-)')
-CODEX_FAMILY = re.compile(r'(?i)^(gpt-|o\d|codex)')
-# codex itself cannot run (as opposed to a finding or a limit)
-CODEX_DOWN_RE = re.compile(r'(?i)(codex[^\n]*(executable file not found|not found in PATH|no such file|'
-                           r'not logged in|login|unauthori[sz]ed|authentication)|'
-                           r'(not logged in|please run codex login))')
-CLAUDE_DOWN_RE = re.compile(r'(?im)^(?:(?:ERROR:|error:|agrouter:)\s*claude[^\n]*'
-                            r'(?:executable file not found|not found in PATH|not logged in|'
-                            r'authentication failed|unauthori[sz]ed)|'
-                            r'Not logged in(?:\b.*)?$|Please run claude auth login\b)')
-PHASES = [
-    (re.compile(r'^task iteration'), 'implementing tasks'),
-    (re.compile(r'^claude review|^review \d'), 'code review'),
-    (re.compile(r'^codex iteration|^custom review|evaluating codex findings'), 'external review'),
-    (re.compile(r'^plan iteration'), 'planning'),
-    (re.compile(r'^plan review round'), 'plan review'),
-    (re.compile(r'finali[sz]e'), 'finalizing'),
-]
-# the runner's own plan review (ralphex.windows v1.7.0-windows.4+): its stable prompt texts
-REVIEW_PICK_Q = 'Review the plan before implementation?'
-REVIEW_APPLY_Q = 'Which findings should be applied?'
-REVIEW_EXTERNAL, REVIEW_SAME, REVIEW_SKIP = 'External reviewer', 'Same agent', 'Skip review'
-REVIEW_ALL, REVIEW_NONE = 'All findings', 'None'
-PLAN_REVIEW_MIN = (1, 7, 0, 4)
-# a retried review round resumes its own session (ralphex.windows v1.7.0-windows.5+)
-REVIEW_RESUME_MIN = (1, 7, 0, 5)
-# agrouter names the source of each field (effective.*.source) on every selection (v1.0.0+)
-ROUTER_SOURCES_MIN = (1, 0, 0)
-# "  2. MAJOR: Task 3 - text" under "plan review findings:" (the indent is gone after clean_line)
-REVIEW_FINDING_RE = re.compile(r'^(\d+)\.\s+(CRITICAL|MAJOR|MINOR):\s*(.*)$')
-# lines that end the findings list: a section, the questions, a menu, the answer prompt
-FINDINGS_END_RE = re.compile(r'^--- .+ ---$|' + re.escape(REVIEW_APPLY_Q) + '|'
-                             + re.escape(REVIEW_PICK_Q) + r'|^Enter your answer|^\d+\)\s|'
-                             r'^(plan review|plan revis|applying selected|SELECTED:)')
-# the review loop's outcome lines: posted to the chat as plan review updates
-REVIEW_LINE_RE = re.compile(
-    r'^(plan review skipped|plan review found no issues|no findings selected, plan left unchanged|'
-    r'applying selected findings to the plan|plan revised$|max plan review rounds|'
-    r'warning: .*(plan review|plan revision|review round|read-only guard|valid findings selection)|'
-    r'note: ralphex does not revert)')
-
-
-# ---------------------------------------------------------------- utilities
-
-def emit(obj):
-    print(json.dumps(obj, ensure_ascii=False, indent=None))
-
-
-def die(msg, code=1):
-    emit({'error': msg})
-    sys.exit(code)
-
-
-def now():
-    return time.time()
-
-
-def read_json(path, default=None):
-    """The JSON in path, or default when it is missing or unreadable.
-
-    A state file that exists but cannot be read is being replaced right now (on Windows the
-    swap briefly denies access; elsewhere a reader can meet a half-written copy from a
-    foreign tool): retry for a short time, so a reader never takes it for an empty state.
-    """
-    path = Path(path)
-    for attempt in range(25):
-        try:
-            return json.loads(path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return default
-        except (OSError, ValueError):
-            if attempt == 24 or not path.exists():
-                return default
-            time.sleep(0.02)
-    return default
-
-
-def write_json(path, data):
-    path = Path(path)
-    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
-    for attempt in range(10):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            # Windows readers and virus scanners can briefly hold the previous state file.
-            if not WINDOWS or attempt == 9:
-                raise
-            time.sleep(0.02)
-
-
-# a detached supervisor has no console: without this flag every console program it starts
-# (git, tasklist, codex ...) opens a window of its own for a moment
-NO_WINDOW = {'creationflags': 0x08000000} if WINDOWS else {}  # CREATE_NO_WINDOW
-
-
-def run_quiet(argv, timeout=15, cwd=None):
-    try:
-        res = subprocess.run(**command_kwargs(argv), capture_output=True, text=True,
-                             encoding='utf-8', errors='replace', timeout=timeout,
-                             cwd=cwd, stdin=subprocess.DEVNULL, **NO_WINDOW)
-        return res.returncode, (res.stdout + res.stderr).strip()
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, str(exc)
-
-
-def command_kwargs(argv):
-    """Resolve Windows batch CLIs and invoke our Python helpers without file associations."""
-    argv = list(map(str, argv))
-    command = shutil.which(argv[0]) or argv[0]
-    path = Path(command)
-    if path.suffix.lower() == '.py':
-        return {'args': [sys.executable, command, *argv[1:]]}
-    if WINDOWS and path.suffix.lower() in ('.cmd', '.bat'):
-        companion = path.with_suffix('.py')
-        if path.name.lower() == 'codex-agrouter.cmd' and companion.is_file() \
-                and WRAPPER_MARKER in companion.read_text(encoding='utf-8'):
-            return {'args': [sys.executable, str(companion), *argv[1:]]}
-        # npm installs codex/claude as batch launchers. Prompts stay on stdin.
-        return {'args': [command, *argv[1:]], 'shell': True}
-    return {'args': argv}
-
-
-def find_cli():
-    override = os.environ.get('AUTOPILOT_CLI')
-    if override:
-        return shutil.which(override) or override
-    for name in CLI_NAMES:
-        path = shutil.which(name)
-        if path:
-            return path
-    return None
-
-
-def git_root(start=None):
-    code, out = run_quiet(['git', 'rev-parse', '--show-toplevel'], cwd=start)
-    return str(Path(out).resolve()) if code == 0 and out else None
-
-
-def writable(path):
-    try:
-        path.mkdir(parents=True, exist_ok=True)
-        probe = path / f'.probe-{os.getpid()}'
-        probe.write_text('')
-        probe.unlink()
-        return True
-    except OSError:
-        return False
-
-
-def state_root():
-    """User state dir; inside .git when a sandboxed host cannot write there."""
-    base = os.environ.get('AUTOPILOT_STATE_DIR')
-    if base:
-        return Path(base)
-    if WINDOWS:
-        user = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')) / 'autopilot'
-    else:
-        user = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'autopilot'
-    if writable(user):
-        return user
-    code, out = run_quiet(['git', 'rev-parse', '--absolute-git-dir'])
-    if code == 0 and out:
-        return Path(out) / 'autopilot'
-    return user
-
-
-# environment of the host agent's own session: never inherited by the runner's children,
-# so a nested claude/codex does not think it runs inside the host's session or sandbox
-HOST_SESSION_VARS = ('CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID',
-                     'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
-                     'GEMINI_CLI', 'OPENCODE')
-
-
-def detect_host():
-    """Best-effort hint about the agent host running this script."""
-    env = os.environ
-    if env.get('CLAUDECODE') or env.get('CLAUDE_CODE_SESSION_ID'):
-        name = 'claude-code'
-    elif env.get('CODEX_THREAD_ID') or env.get('CODEX_SANDBOX'):
-        name = 'codex'
-    elif env.get('GEMINI_CLI'):
-        name = 'gemini-cli'
-    elif env.get('OPENCODE'):
-        name = 'opencode'
-    else:
-        name = 'unknown'
-    sandboxed = bool(env.get('CODEX_SANDBOX') or env.get('CODEX_SANDBOX_NETWORK_DISABLED'))
-    return {'name': name, 'sandboxed': sandboxed,
-            'network_disabled': bool(env.get('CODEX_SANDBOX_NETWORK_DISABLED'))}
-
-
-def session_dir(ref):
-    path = Path(ref)
-    if path.is_dir() and (path / 'session.json').exists():
-        return path
-    candidate = state_root() / 'sessions' / ref
-    if (candidate / 'session.json').exists():
-        return candidate
-    die(f'unknown session: {ref}')
-
-
-def session_active(st):
-    """The run is still going: its supervisor lives and has not ended (it may linger after the
-    end to wake the chat, which does not count)."""
-    return pid_alive(st.get('pid')) and st.get('status') not in ('done', 'failed', 'stopped')
-
-
-def win_pid_alive(pid):
-    """True/False from the Windows API without starting a process; None when it cannot tell."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return ctypes.get_last_error() == 5  # access denied: it exists
-        try:
-            code = wintypes.DWORD()
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return None
-            return code.value == 259  # STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
-    except Exception:
-        return None
-
-
-def pid_alive(pid):
-    if not pid:
-        return False
-    if WINDOWS:
-        alive = win_pid_alive(pid)
-        if alive is not None:
-            return alive
-        code, out = run_quiet(['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'])
-        return code == 0 and any(len(row) > 1 and row[1] == str(pid)
-                                 for row in csv.reader(out.splitlines()))
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
-def kill_tree(pid, graceful=True):
-    if not pid:
-        return
-    if WINDOWS:
-        run_quiet(['taskkill', '/T', '/F', '/PID', str(pid)])
-        return
-    try:
-        pgid = os.getpgid(pid)
-    except ProcessLookupError:
-        return
-    sigs = [signal.SIGINT, signal.SIGTERM, signal.SIGKILL] if graceful else [signal.SIGKILL]
-    for sig in sigs:
-        try:
-            os.killpg(pgid, sig)
-        except ProcessLookupError:
-            return
-        for _ in range(50):
-            if not pid_alive(pid):
-                return
-            time.sleep(0.2)
-
-
-def go_duration(text):
-    """Seconds in a Go duration such as 15m0s or 1h30m; None when unparsable."""
-    parts = re.findall(r'(\d+(?:\.\d+)?)(h|ms|m|s)', text or '')
-    if not parts:
-        return None
-    unit = {'h': 3600, 'm': 60, 's': 1, 'ms': 0.001}
-    return int(sum(float(n) * unit[u] for n, u in parts))
-
-
-def parse_reset(line):
-    """(epoch or None, display text or None) for a reset time in a limit line."""
-    m = RESET_ISO_RE.search(line)
-    if m:
-        stamp = m.group(1).replace('Z', '+00:00')
-        try:
-            from datetime import datetime
-            return datetime.fromisoformat(stamp).timestamp(), m.group(1)
-        except ValueError:
-            return None, m.group(1)
-    m = RESET_TEXT_RE.search(line)
-    return (None, m.group(1).strip()) if m else (None, None)
-
-
-# How long to wait for the user before taking the recommended answer, and when to remind.
-# None = never auto-answer. Override in ~/.config/autopilot/config [timeouts] (or
-# AUTOPILOT_CONFIG) and with AUTOPILOT_TIMEOUTS="draft=45m,decide=2h,draft.remind=15m";
-# values: 90s, 10m, 1h, never.
-POLICY = {
-    'question':  (600, None, 'planner clarifying question'),
-    'choice':    (600, None, 'planner multiple choice'),
-    'yesno':     (600, None, 'planner yes/no'),
-    'draft':     (1800, 600, 'plan draft review'),
-    'text':      (None, None, 'free-text prompt without a safe default'),
-    'runtime':   (600, None, 'runner prompt during execution (the run is blocked)'),
-    'decide':    (3600, 900, 'implement or stop after the plan explanation'),
-    'run_start': (1800, 600, 'start a standalone run'),
-    'limit':     (1800, None, 'long rate limit: switch executor or wait'),
-    'recovery':  (900, None, 'recovery step that needs a choice'),
-    'preflight': (600, None, 'preflight choice (worktree, spec override, doc drift, session)'),
-    'plan_pick': (None, None, 'which plan to run when several exist'),
-    'plan_check': (900, None, 'redesign a plan the runner cannot run well'),
-    'plan_review': (1800, None, 'any changes to the finished plan (plan-only flow)'),
-    'review_pick': (600, None, "the runner's plan review: External reviewer, Same agent or Skip review"),
-    'review_apply': (900, None, "which of the runner's plan review findings to apply"),
-}
-
-
-def parse_duration(text):
-    """Seconds for 90s / 10m / 1h / 1h30m / 600; None for never/off/none."""
-    text = str(text).strip().lower()
-    if text in ('never', 'off', 'none', ''):
-        return None
-    if text.isdigit():
-        return int(text)
-    value = go_duration(text)
-    if value is None:
-        raise ValueError(f'bad duration: {text}')
-    return value
-
-
-def autopilot_config_paths(repo=None):
-    """Global then repository autopilot config; the repository file wins."""
-    paths = [Path(os.environ.get('AUTOPILOT_CONFIG') or Path.home() / '.config/autopilot/config')]
-    repo = repo or git_root()
-    if repo:
-        paths.append(Path(repo) / '.autopilot/config')
-    return paths
-
-
-def autopilot_config(section):
-    """Merged [section] of ~/.config/autopilot/config (AUTOPILOT_CONFIG) and <repo>/.autopilot/config."""
-    values = {}
-    for cfg in autopilot_config_paths():
-        if cfg.exists():
-            for sec, key, value in ini_active(cfg.read_text(encoding='utf-8')):
-                if sec == section:
-                    values[key] = value
-    return values
-
-
-def load_policy():
-    """{key: {'timeout': s|None, 'remind_before': s|None, 'about': str}} after overrides."""
-    policy = {k: {'timeout': t, 'remind_before': r, 'about': a} for k, (t, r, a) in POLICY.items()}
-    overrides = dict(autopilot_config('timeouts'))
-    for item in os.environ.get('AUTOPILOT_TIMEOUTS', '').split(','):
-        if '=' in item:
-            key, value = item.split('=', 1)
-            overrides[key.strip()] = value.strip()
-    for key, value in overrides.items():
-        if key.endswith('.remind') and key[:-7] in policy:
-            policy[key[:-7]]['remind_before'] = parse_duration(value)
-            continue
-        if key in policy:
-            policy[key]['timeout'] = parse_duration(value)
-    for rule in policy.values():
-        if rule['remind_before'] and (rule['timeout'] is None
-                                      or rule['remind_before'] >= rule['timeout']):
-            rule['remind_before'] = None
-    return policy
-
-
-def cmd_policy(args):
-    emit({'policy': load_policy(),
-          'source': [str(p) for p in autopilot_config_paths() if p.exists()]
-          + (['AUTOPILOT_TIMEOUTS'] if os.environ.get('AUTOPILOT_TIMEOUTS') else [])})
-
-
-def detach_kwargs():
-    if WINDOWS:
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000008  # DETACHED_PROCESS
-        return {'creationflags': flags}
-    return {'start_new_session': True}
-
-
-def clean_line(line):
-    return TS_RE.sub('', line).strip()
-
-
-# ---------------------------------------------------------------- INI files
-
-HEADER_RE = re.compile(r'^\s*([#;]\s*)?\[([^\]]+)\]\s*$')
-
-
-def _key_re(key):
-    return re.compile(r'^\s*([#;]\s*)?' + re.escape(key) + r'\s*=')
-
-
-def ini_set(text, key, value, section=None, comment=None):
-    """Set key (optionally in [section]), reusing a commented template line.
-
-    comment, when given, is written as full-line comments right above the key
-    (inline comments would become part of the value) unless already present.
-    """
-    if not value:
-        text = ini_set(text, key, '\0', section, comment)
-        return text.replace(f'{key} = \0', f'{key} =')
-    if comment:
-        text = ini_set(text, key, value, section)
-        lines = text.splitlines()
-        start = lines.index(f'[{section}]') if section else 0
-        target = next(i for i in range(start, len(lines))
-                      if lines[i].strip() == f'{key} = {value}'.strip())
-        notes = [f'# {c}'.rstrip() for c in comment.splitlines()]
-        if lines[max(0, target - len(notes)):target] != notes:
-            lines[target:target] = notes
-        return '\n'.join(lines) + '\n'
-    lines = text.splitlines()
-    start, end = 0, len(lines)
-    if section:
-        start = None
-        for i, line in enumerate(lines):
-            m = HEADER_RE.match(line)
-            if m and m.group(2).strip() == section and (start is None or not m.group(1)):
-                start = i
-                if not m.group(1):
-                    break
-        if start is None:
-            if lines and lines[-1].strip():
-                lines.append('')
-            lines += [f'[{section}]', f'{key} = {value}']
-            return '\n'.join(lines) + '\n'
-        lines[start] = f'[{section}]'
-        start += 1
-        end = next((i for i in range(start, len(lines)) if HEADER_RE.match(lines[i])
-                    and not HEADER_RE.match(lines[i]).group(1)), len(lines))
-        # a commented header of another section also ends a template section
-        end = next((i for i in range(start, end) if HEADER_RE.match(lines[i])), end)
-    else:
-        end = next((i for i, l in enumerate(lines) if HEADER_RE.match(l)
-                    and not HEADER_RE.match(l).group(1)), len(lines))
-    pattern = _key_re(key)
-    active = [i for i in range(start, end) if pattern.match(lines[i])
-              and not pattern.match(lines[i]).group(1)]
-    commented = [i for i in range(start, end) if pattern.match(lines[i])]
-    target = active[-1] if active else (commented[-1] if commented else None)
-    if target is None:
-        insert = end
-        while insert > start and not lines[insert - 1].strip():
-            insert -= 1
-        lines.insert(insert, f'{key} = {value}')
-    else:
-        lines[target] = f'{key} = {value}'
-    return '\n'.join(lines) + '\n'
-
-
-def ini_active(text):
-    """Yield (section, key, value) for active lines."""
-    section = None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line[0] in '#;':
-            continue
-        m = HEADER_RE.match(line)
-        if m:
-            section = m.group(2).strip()
-            continue
-        if '=' in line:
-            key, value = line.split('=', 1)
-            yield section, key.strip(), value.strip()
-
-
-def redact(key, value):
-    return '<set>' if value and SECRET_KEY.search(key) else value
-
-
-def cmd_config_set(args):
-    path = Path(args.file).expanduser()
-    if args.value_stdin:
-        value = sys.stdin.readline().strip()
-    else:
-        value = args.value if args.value is not None else ''
-    if args.value_stdin and not value:
-        die('no value on stdin')
-    repo = git_root()
-    if value and SECRET_KEY.search(args.key) and repo and \
-            path.resolve().is_relative_to(Path(repo).resolve()):
-        die(f'refusing to write the secret {args.key} into {path}: repository configs are '
-            'committed; store it in the global config or the environment')
-    text = path.read_text(encoding='utf-8') if path.exists() else ''
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if args.private and not WINDOWS:
-        os.chmod(path.parent, 0o700)
-    path.write_text(ini_set(text, args.key, value, args.section, args.comment),
-                    encoding='utf-8')
-    if args.private and not WINDOWS:
-        os.chmod(path, 0o600)
-    where = f'[{args.section}] ' if args.section else ''
-    emit({'ok': True, 'file': str(path), 'set': f'{where}{args.key}',
-          'value': redact(args.key, value) if not args.value_stdin else '<set>'})
-
-
-def comment_out_values(text):
-    """Comment every active key so a local copy overrides nothing until set."""
-    out = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        active = stripped and stripped[0] not in '#;' and '=' in stripped \
-            and not HEADER_RE.match(stripped)
-        out.append(f'# {line}' if active else line)
-    return '\n'.join(out) + '\n'
-
-
-CONFIG_DEST = {'ralphex': '.ralphex/config', 'agrouter': '.agrouter/config',
-               'autopilot': '.autopilot/config'}
-# a line each tool's template starts with: a file without it was written by hand (partial)
-TEMPLATE_MARK = {'ralphex': '# ralphex configuration', 'agrouter': '# agrouter embedded defaults',
-                 'autopilot': '# autopilot repository config'}
-
-
-def config_state(path, tool):
-    """missing, partial (hand-written, no template) or full (made from the tool's template)."""
-    path = Path(path)
-    if not path.exists():
-        return 'missing'
-    head = path.read_text(encoding='utf-8', errors='replace').splitlines()[:5]
-    return 'full' if any(l.strip().startswith(TEMPLATE_MARK[tool]) for l in head) else 'partial'
-
-
-def active_with_comments(text):
-    """[(section, key, value, comment)] for active keys; comment = the # lines right above."""
-    out, section, notes = [], None, []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            notes = []
-            continue
-        if line[0] in '#;':
-            notes.append(line.lstrip('#;').strip())
-            continue
-        m = HEADER_RE.match(line)
-        if m:
-            section, notes = m.group(2).strip(), []
-            continue
-        if '=' in line:
-            key, value = line.split('=', 1)
-            out.append((section, key.strip(), value.strip(), '\n'.join(notes) or None))
-        notes = []
-    return out
-
-
-def runner_template():
-    cli = find_cli()
-    if not cli:
-        die('not installed: ralphex.windows; run the autopilot-setup skill first')
-    tmp = state_root() / f'dump-{secrets.token_hex(4)}'
-    try:
-        code, out = run_quiet([cli, '--dump-defaults', str(tmp)], timeout=60)
-        src = tmp / 'config'
-        if code != 0 or not src.exists():
-            die(f'--dump-defaults failed: {out[-300:]}')
-        return src.read_text(encoding='utf-8')
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def router_template():
-    """The router's commented embedded defaults, as it writes them for a new global config.
-
-    agrouter installs that template on its first run into an empty AGROUTER_CONFIG_DIR. Run it
-    there, from an empty directory and with no key, so it reads no user config, sends no
-    classifier request (it fails with classifier_no_key) and never touches the real global file.
-    """
-    if not shutil.which(ROUTER):
-        die('not installed: agrouter; run the autopilot-setup skill first')
-    tmp = state_root() / f'router-{secrets.token_hex(4)}'
-    (tmp / 'cwd').mkdir(parents=True)
-    env = {k: v for k, v in os.environ.items() if k != 'AGROUTER_CLASSIFIER_API_KEY'}
-    env['AGROUTER_CONFIG_DIR'] = str(tmp / 'global')
-    try:
-        try:
-            res = subprocess.run(**command_kwargs([ROUTER, '--api-key=', '-p', 'template']),
-                                 capture_output=True, text=True, encoding='utf-8',
-                                 errors='replace', timeout=60, cwd=tmp / 'cwd', env=env,
-                                 stdin=subprocess.DEVNULL)
-            out = (res.stdout + res.stderr).strip()
-        except (OSError, subprocess.SubprocessError) as exc:
-            out = str(exc)
-        src = tmp / 'global' / 'config'
-        if not src.exists():
-            die(f'agrouter wrote no config template (upgrade agrouter): {out[-300:]}')
-        text = src.read_text(encoding='utf-8')
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    # a template holds no secret; clear any key value anyway before it reaches a repository
-    return re.sub(r'(?m)^(\s*[#;]?\s*api_key\s*=).*$', r'\1', text)
-
-
-def autopilot_template():
-    lines = ['# autopilot repository config: committed, shared by everyone who runs autopilot here.',
-             '# Layering: built-in defaults < ~/.config/autopilot/config (AUTOPILOT_CONFIG)',
-             '# < this file < AUTOPILOT_TIMEOUTS. Comments must be on their own lines.',
-             '# Only the response times are configurable: names, updates and wake are fixed.',
-             '', '[timeouts]',
-             '# Response time per decision: 90s, 10m, 1h, 1h30m or never. After it the',
-             '# recommended answer is taken and logged. <key>.remind sets a reminder before it.']
-    for key, (timeout, remind, about) in POLICY.items():
-        lines.append(f'# {key}: {about}')
-        lines.append(f'# {key} = {fmt_duration(timeout)}')
-        if remind:
-            lines.append(f'# {key}.remind = {fmt_duration(remind)}')
-    return '\n'.join(lines) + '\n'
-
-
-def fmt_duration(seconds):
-    if seconds is None:
-        return 'never'
-    if seconds % 3600 == 0:
-        return f'{seconds // 3600}h'
-    if seconds % 60 == 0:
-        return f'{seconds // 60}m'
-    return f'{seconds}s'
-
-
-# sections autopilot no longer reads: the chat decides these per run
-# sections autopilot no longer reads: the pipeline hardcodes them; only [timeouts] is read
-OBSOLETE_SECTIONS = ('review', 'publish', 'updates', 'wake', 'compact', 'worktree')
-
-
-def cmd_config_init(args):
-    """Write a tool's full commented default config into the repository (nothing active yet).
-
-    --merge upgrades a partial (hand-written) file: the template is written and every active
-    key of the old file is set again in it, with the comment lines that stood above it.
-    """
-    dest = Path(args.dest or CONFIG_DEST[args.tool])
-    state = config_state(dest, args.tool)
-    if state != 'missing' and not args.force and not (args.merge and state == 'partial'):
-        emit({'ok': True, 'tool': args.tool, 'file': str(dest), 'created': False,
-              'state': state})
-        return
-    kept = [item for item in active_with_comments(dest.read_text(encoding='utf-8'))
-            if not (args.tool == 'autopilot' and item[0] in OBSOLETE_SECTIONS)] \
-        if state == 'partial' and args.merge else []
-    text = comment_out_values({'ralphex': runner_template, 'agrouter': router_template,
-                               'autopilot': autopilot_template}[args.tool]())
-    for section, key, value, comment in kept:
-        text = ini_set(text, key, value, section, comment)
-    if kept:
-        # outside the repository, so the old file is never committed by accident
-        backup = state_root() / 'config-backups' / \
-            f'{dest.parent.name}-{dest.name}-{time.strftime("%Y%m%d-%H%M%S")}'
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(dest, backup)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text, encoding='utf-8')
-    emit({'ok': True, 'tool': args.tool, 'file': str(dest), 'created': True,
-          'state': 'full', 'merged': [f'[{sec}] {k}' if sec else k for sec, k, _, _ in kept],
-          'backup': str(backup) if kept else None})
-
-
-def sh_literal(value):
-    """A POSIX shell word that is exactly value: always single-quoted."""
-    return "'" + value.replace("'", "'\\''") + "'"
-
-
-def cmd_install_wrapper(args):
-    """Install the Codex-through-router wrapper into .ralphex/scripts/."""
-    assets = SCRIPT.parents[2] / 'autopilot-setup' / 'assets'
-    dest_dir = Path('.ralphex/scripts')
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    windows = args.windows or WINDOWS
-    names = ['codex-agrouter.cmd', 'codex-agrouter.py'] if windows else ['codex-agrouter.sh']
-    for name in names:
-        dest = dest_dir / name
-        if dest.exists() and not args.force:
-            die(f'{dest} exists; pass --force to replace it')
-    for name in names:
-        text = (assets / name).read_text(encoding='utf-8')
-        if name.endswith('.sh'):
-            # single quotes: bash expands nothing inside, so "$" or "`" in a file name stays literal
-            text = text.replace('__DOCS__', '\n'.join(f'  {sh_literal(d)}' for d in args.docs)) \
-                       .replace('__DOC_DIRS__', '\n'.join(f'  {sh_literal(d)}' for d in args.doc_dirs))
-            text = re.sub(r'\(\n\n\)', '()', text)
-        elif name.endswith('.py'):
-            text = text.replace('DOCS = []', f'DOCS = {args.docs!r}', 1) \
-                       .replace('DOC_DIRS = []', f'DOC_DIRS = {args.doc_dirs!r}', 1)
-        dest = dest_dir / name
-        with dest.open('w', encoding='utf-8', newline='') as handle:
-            handle.write(text.replace('\r\n', '\n').replace('\n', '\r\n')
-                         if name.endswith('.cmd') else text)
-        if name.endswith('.sh'):
-            dest.chmod(0o755)
-    command = str(dest_dir / names[0]).replace('\\', '/')
-    emit({'ok': True, 'files': [str(dest_dir / n) for n in names], 'codex_command': command})
-
-
-def cmd_config_show(args):
-    path = Path(args.file).expanduser()
-    if not path.exists():
-        die(f'missing: {path}')
-    out, last = [], object()
-    for section, key, value in ini_active(path.read_text(encoding='utf-8')):
-        if section != last and section:
-            out.append(f'[{section}]')
-        last = section
-        out.append(f'{key} = {redact(key, value)}')
-    print('\n'.join(out) if out else '(no active settings: template only)')
-
-
-# ---------------------------------------------------------------- doctor
-
-def router_config_paths(repo):
-    base = os.environ.get('AGROUTER_CONFIG_DIR')
-    glob = Path(base) if base else Path.home() / '.config/agrouter'
-    paths = [glob / 'config']
-    if repo:
-        paths.append(Path(repo) / '.agrouter/config')
-    return paths
-
-
-def router_log_path(repo):
-    """agrouter's console log for a repo (<log_dir>/agrouter.log), or None without log_dir."""
-    if not repo:
-        return None
-    repo = Path(repo)
-    log_dir = merged(router_config_paths(repo)).get('agrouter', {}).get('log_dir')
-    if not log_dir:
-        return None
-    path = Path(log_dir).expanduser()
-    return (path if path.is_absolute() else repo / path) / 'agrouter.log'
-
-
-def cli_config_paths(repo):
-    base = os.environ.get('RALPHEX_CONFIG_DIR')
-    glob = Path(base) if base else Path.home() / '.config/ralphex'
-    paths = [glob / 'config']
-    if repo:
-        paths.append(Path(repo) / '.ralphex/config')
-    return paths
-
-
-def merged(paths):
-    data = {}
-    for path in paths:
-        if path.exists():
-            for section, key, value in ini_active(path.read_text(encoding='utf-8')):
-                data.setdefault(section or '', {})[key] = value
-    return data
-
-
-def latest_release(repo, contains=None, timeout=10):
-    url = f'https://api.github.com/repos/{repo}/releases?per_page=10'
-    req = urllib.request.Request(url, headers={'User-Agent': 'autopilot-skill',
-                                               'Accept': 'application/vnd.github+json'})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            for rel in json.loads(resp.read().decode()):
-                tag = rel.get('tag_name', '')
-                if rel.get('draft') or (contains and contains not in tag):
-                    continue
-                return tag
-    except (OSError, ValueError):
-        return None
-    return None
-
-
-def tool_info(name):
-    path = shutil.which(name)
-    if not path:
-        return {'path': None, 'version': None}
-    code, out = run_quiet([path, '--version'])
-    return {'path': path, 'version': out.splitlines()[0] if out else None}
-
-
-# where the newest releases come from: doctor key -> (GitHub repository, tag filter)
-UPDATE_SOURCES = {'cli': ('svtlv/ralphex', '-windows'), 'router': ('svtlv/agrouter', None)}
-UPDATE_INTERVAL = 24 * 3600   # how long a release lookup stays fresh
-UPDATE_RETRY = 3600       # a failed lookup (offline, GitHub limit) is retried after an hour
-
-
-def install_via(path):
-    """How a tool was installed, from where it lives: brew, package, script, go or None (unknown).
-
-    brew, package (.deb/.rpm in /usr/bin) and script (the release installers) are the
-    supported ways; go marks an old `go install` copy that setup replaces."""
-    if not path:
-        return None
-    where, real = Path(path), str(Path(path).resolve()).replace('\\', '/')
-    if '/Caskroom/' in real or '/Cellar/' in real or where.as_posix().startswith(
-            ('/opt/homebrew/', '/home/linuxbrew/')):
-        return 'brew'
-    if where.parent.as_posix() == '/usr/bin':
-        return 'package'
-    local = os.environ.get('LOCALAPPDATA')
-    if where.parent == Path.home() / '.local/bin' or (
-            local and where.parent.parent == Path(local) / 'Programs'):
-        return 'script'
-    gobin = os.environ.get('GOBIN') or Path(os.environ.get('GOPATH') or Path.home() / 'go') / 'bin'
-    if where.parent == Path(gobin):
-        return 'go'
-    return None
-
-
-def other_copies(name, first):
-    """Other copies of a command later on PATH: an upgrade must replace the first one."""
-    seen, out = {os.path.normcase(str(Path(first).resolve()))} if first else set(), []
-    for folder in os.environ.get('PATH', '').split(os.pathsep):
-        found = folder and shutil.which(name, path=folder)
-        key = found and os.path.normcase(str(Path(found).resolve()))
-        if found and key not in seen:
-            seen.add(key)
-            out.append(found)
-    return out
-
-
-def version_tag(text):
-    """'v1.7.0-windows.4' from 'ralphex v1.7.0-windows.4'; the text itself when no version is in it."""
-    m = re.search(r'v?\d+\.\d+\.\d+(?:-[\w.]+)?', text or '')
-    return m.group(0) if m else text
-
-
-def update_cache_path():
-    return state_root() / 'updates.json'
-
-
-def read_update_cache():
-    try:
-        data = json.loads(update_cache_path().read_text(encoding='utf-8'))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def write_update_cache(data):
-    path = update_cache_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(f'.{os.getpid()}.tmp')
-        tmp.write_text(json.dumps(data, indent=1), encoding='utf-8')
-        os.replace(tmp, path)
-    except OSError:
-        pass  # the check still works, it just runs again next time
-
-
-def fetch_latest():
-    """{'cli': tag|None, 'router': tag|None}; AUTOPILOT_LATEST="cli=v1,router=v2" stands in for GitHub."""
-    fake = os.environ.get('AUTOPILOT_LATEST')
-    if fake is not None:
-        pairs = dict(item.split('=', 1) for item in fake.split(',') if '=' in item)
-        return {key: pairs.get(key) or None for key in UPDATE_SOURCES}
-    found = {}
-    threads = [threading.Thread(target=lambda k=k, r=r, c=c: found.__setitem__(
-        k, latest_release(r, c, timeout=5)), daemon=True) for k, (r, c) in UPDATE_SOURCES.items()]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(12)
-    return {key: found.get(key) for key in UPDATE_SOURCES}
-
-
-def latest_versions(force=False):
-    """(latest tags, how they were got: fresh / cached / off, skipped tags per tool).
-
-    The lookup runs at most once per UPDATE_INTERVAL (24h), so each start of a skill costs no
-    GitHub request; force (doctor --latest) always asks GitHub.
-    """
-    cache = read_update_cache()
-    skipped = cache.get('skipped') or {}
-    interval = UPDATE_INTERVAL
-    latest = cache.get('latest') or {}
-    complete = all(latest.get(key) for key in UPDATE_SOURCES)
-    fresh_for = interval if complete else min(interval or 0, UPDATE_RETRY)
-    if not force and latest and time.time() - cache.get('checked', 0) < fresh_for:
-        return latest, 'cached', skipped
-    latest = fetch_latest()
-    cache.update(checked=time.time(), latest=latest)
-    write_update_cache(cache)
-    return latest, 'fresh', skipped
-
-
-def pending_updates(info, latest):
-    """Installed tools with a newer release: one entry per tool, newest tag and how to reach it."""
-    out = []
-    for key, name in (('cli', info['cli'].get('name') or CLI_NAMES[0]), ('router', ROUTER)):
-        tool, tag = info.get(key) or {}, latest.get(key)
-        have, want = runner_version(tool.get('version')), runner_version(tag)
-        if not tool.get('path') or have is None or want is None or want <= have:
-            continue
-        out.append({'tool': name, 'key': key, 'installed': version_tag(tool['version']),
-                    'latest': tag, 'path': tool['path'], 'via': install_via(tool['path']),
-                    'other_copies': other_copies(name, tool['path'])})
-    return out
-
-
-def skip_updates(updates):
-    """Do not offer these releases again; a newer release is offered as usual."""
-    cache = read_update_cache()
-    skipped = cache.get('skipped') or {}
-    for item in updates:
-        skipped[item['tool']] = item['latest']
-    cache['skipped'] = skipped
-    write_update_cache(cache)
-
-
-WRAPPER_MARKER = 'autopilot-wrapper'
-
-
-DOC_ARG_RE = re.compile(r'--doc=("(?:[^"\\]|\\.)*"|\S+)')
-
-
-def runner_arg(value):
-    """One value for a runner *_args line, quoted the way the runner's splitArgs reads it."""
-    if not re.search(r'[\s"\'\\]', value):
-        return value
-    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
-
-
-def claude_docs(claude_args):
-    """--doc paths in claude_args before its ' -- ' separator."""
-    docs = []
-    for raw in DOC_ARG_RE.findall((claude_args or '').split(' -- ')[0]):
-        if raw.startswith('"') and raw.endswith('"') and len(raw) > 1:
-            raw = re.sub(r'\\(.)', r'\1', raw[1:-1])
-        docs.append(raw)
-    return docs
-
-
-def parse_wrapper(repo, codex_command):
-    """What the Codex wrapper feeds the router: docs, folders, and who wrote it."""
-    wrapper = Path(repo) / codex_command if codex_command else None
-    if not wrapper or not wrapper.is_file():
-        return None
-    text = wrapper.read_text(encoding='utf-8', errors='replace')
-    if wrapper.suffix.lower() == '.cmd':
-        companion = wrapper.with_suffix('.py')
-        if companion.is_file() and companion.name in text:
-            python_text = companion.read_text(encoding='utf-8', errors='replace')
-            if WRAPPER_MARKER in python_text:
-                text = python_text
-    docs, folders = [], []
-    literal = {'docs': [], 'doc_dirs': []}  # single-quoted words: exact paths, "$" included
-    # template style: docs=( 'x' ) doc_dirs=( 'docs/x' ) (older: "x"); hand-written:
-    # --doc="$root/x", "$root"/docs/x/*.md
-    for name, target in (('docs', docs), ('doc_dirs', folders)):
-        block = re.search(name + r"=\(((?:[^)'\\]|\\.|'[^']*')*)\)", text)
-        if block:
-            target += re.findall(r'"([^"$]+)"', block.group(1))
-            for word in re.findall(r"(?:'[^']*'\\')*'[^']*'", block.group(1)):
-                literal[name].append(re.sub(r"'\\''", "'", word)[1:-1])
-    docs += re.findall(r'--doc="\$root/([^"]+)"', text)
-    folders += re.findall(r'\$root"?/([^"*\s]+)/\*\.md', text)
-    for name, target in (('DOCS', docs), ('DOC_DIRS', folders)):
-        block = re.search(name + r' = (\[[^\n]*\])', text)
-        if block:
-            try:
-                values = ast.literal_eval(block.group(1))
-                target += [v for v in values if isinstance(v, str)]
-            except (ValueError, SyntaxError):
-                pass
-    # quoted fragments of hand-written --doc="$root/x" entries are not paths
-    # (nor are shell variables such as the template's own "$root/$doc" loop line)
-    def is_path(d):
-        return bool(d) and '--doc' not in d and '$' not in d
-    docs = [d for d in docs if is_path(d)] + literal['docs']
-    folders = [d for d in folders if is_path(d)] + literal['doc_dirs']
-    return {'path': codex_command, 'style': 'autopilot' if WRAPPER_MARKER in text else 'hand-written',
-            'routes': ROUTER in text, 'docs': sorted(set(docs)), 'doc_dirs': sorted(set(folders))}
-
-
-def doc_drift(repo, claude_args, codex_command):
-    """Compare claude_args --doc files with the disk and the wrapper's doc folders."""
-    listed = claude_docs(claude_args)
-    root = Path(repo)
-    missing = [d for d in listed if not (root / d).is_file()]
-    wrapper = parse_wrapper(repo, codex_command) or {'doc_dirs': []}
-    found = sorted({str(p.relative_to(root)).replace('\\', '/')
-                    for f in wrapper['doc_dirs'] for p in (root / f).glob('*.md')})
-    unlisted = [f for f in found if f not in listed]
-    return {'missing': missing, 'unlisted': unlisted} if missing or unlisted else None
-
-
-def spec_mode(spec):
-    if spec is None or spec == '':
-        return 'not set (falls back)'
-    model, _, effort = spec.partition(':')
-    if not model and not effort:
-        return 'routed'
-    if model and not effort:
-        return 'model pinned, effort routed' if ':' in spec else 'model pinned'
-    if effort and not model:
-        return 'effort pinned, model routed'
-    return 'fixed'
-
-
-def tracked_state(repo, path):
-    if not (Path(repo) / path).exists():
-        return 'missing'
-    code, out = run_quiet(['git', 'status', '--porcelain', '--', path], cwd=repo)
-    if code != 0:
-        return 'unknown'
-    if not out:
-        return 'committed'
-    return 'untracked' if out.startswith('??') else 'modified'
-
-
-# the runner's own plan grammar (pkg/plan/parse.go)
-TASK_HEADER_RE = re.compile(r'^###\s+(?:Task|Iteration)\s+([^:]+?):\s*(.*)$')
-CHECKBOX_RE = re.compile(r'^\s*-\s+\[([ xX])\]\s*(.*)$')
-FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
-# headings that look like tasks but do not match the runner's format
-NEAR_TASK_RE = re.compile(r'(?i)^#{1,6}\s*(?:task|iteration|step|phase|stage|milestone|'
-                          r'задача|этап|шаг)\s*[\w.]+\s*[:.)-]?')
-TEST_WORDS_RE = re.compile(r'(?i)\b(test|tests|testing|spec|lint|verify|validation|pytest|'
-                           r'go test|npm test|dotnet test|cargo test)\b')
-
-
-def check_plan(path, plans_dir='docs/plans'):
-    """Can the runner execute this file well? Mirrors the runner's parser."""
-    path = Path(path)
-    if not path.is_file():
-        return {'verdict': 'redesign', 'problems': [f'file not found: {path}'], 'warnings': [],
-                'tasks': []}
-    text = path.read_text(encoding='utf-8', errors='replace')
-    tasks, task, title, fence = [], None, None, None
-    stray, near, validation = [], [], False
-    for number, line in enumerate(text.splitlines(), 1):
-        m = FENCE_RE.match(line)
-        if fence:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
-                fence = None
-            continue
-        if m:
-            fence = m.group(1)
-            continue
-        hm = TASK_HEADER_RE.match(line)
-        if hm:
-            task = {'id': hm.group(1).strip(), 'title': hm.group(2).strip(), 'boxes': 0,
-                    'done': 0, 'tests': False, 'line': number}
-            tasks.append(task)
-            continue
-        if re.match(r'^#\s+', line) and title is None:
-            title = line[1:].strip()
-        if re.match(r'(?i)^##\s+validation commands', line):
-            validation = True
-        is_h2 = line.startswith('##') and not line.startswith('###')
-        is_h1 = line.startswith('#') and not line.startswith('##') and title is not None \
-            and line[1:].strip() != title
-        if task and (is_h2 or is_h1):
-            task = None
-        if NEAR_TASK_RE.match(line) and not hm:
-            near.append({'line': number, 'text': line.strip()[:80]})
-        cm = CHECKBOX_RE.match(line)
-        if cm:
-            if task:
-                task['boxes'] += 1
-                task['done'] += cm.group(1) != ' '
-                task['tests'] = task['tests'] or bool(TEST_WORDS_RE.search(cm.group(2)))
-            else:
-                stray.append({'line': number, 'checked': cm.group(1) != ' ',
-                              'text': cm.group(2)[:60]})
-    problems, warnings = [], []
-    if not tasks:
-        if near:
-            problems.append(f'{len(near)} task-like headings do not use the runner\'s format '
-                            f'"### Task N: Title" (e.g. line {near[0]["line"]}: {near[0]["text"]})')
-        else:
-            problems.append('no "### Task N:" sections: this reads as a design or notes '
-                            'document, not an executable plan')
-    empty = [t for t in tasks if not t['boxes']]
-    if empty:
-        problems.append('tasks without checkboxes never finish: ' +
-                        ', '.join(f"Task {t['id']}" for t in empty[:5]))
-    unchecked_stray = [x for x in stray if not x['checked']]
-    if unchecked_stray:
-        warnings.append(f'{len(unchecked_stray)} unchecked checkboxes outside task sections '
-                        f'(line {unchecked_stray[0]["line"]}) cause extra loop iterations')
-    if tasks and near:
-        warnings.append(f'{len(near)} headings look like tasks but are not "### Task N:" and '
-                        f'will be skipped (line {near[0]["line"]}: {near[0]["text"]})')
-    if tasks and not validation and not any(t['tests'] for t in tasks):
-        warnings.append('no "## Validation Commands" section and no test steps: nothing '
-                        'checks the work between tasks')
-    untested = [t for t in tasks if t['boxes'] and not t['tests']]
-    if tasks and validation is False and untested and len(untested) < len(tasks):
-        warnings.append('tasks without a test step: ' +
-                        ', '.join(f"Task {t['id']}" for t in untested[:5]))
-    big = [t for t in tasks if t['boxes'] > 12]
-    if big:
-        warnings.append('very large tasks (more than 12 steps) are better split: ' +
-                        ', '.join(f"Task {t['id']} ({t['boxes']})" for t in big[:5]))
-    if len(tasks) > 20:
-        warnings.append(f'{len(tasks)} tasks: consider splitting into several plans')
-    ids = [t['id'] for t in tasks]
-    dups = sorted({i for i in ids if ids.count(i) > 1})
-    if dups:
-        warnings.append('duplicate task numbers: ' + ', '.join(dups))
-    total = sum(t['boxes'] for t in tasks)
-    done = sum(t['done'] for t in tasks)
-    status = ('complete' if total and done == total else
-              'in progress' if done else 'not started')
-    verdict = 'redesign' if problems else ('warnings' if warnings else 'ready')
-    try:
-        inside = path.resolve().is_relative_to((Path(git_root() or '.') / plans_dir).resolve())
-    except (AttributeError, ValueError):
-        inside = str(path.resolve()).startswith(str((Path(git_root() or '.') / plans_dir).resolve()))
-    return {'verdict': verdict, 'status': status, 'title': title, 'problems': problems,
-            'warnings': warnings, 'validation_commands': validation,
-            'in_plans_dir': inside, 'checkboxes': {'total': total, 'done': done},
-            'tasks': [{k: t[k] for k in ('id', 'title', 'boxes', 'done', 'tests')}
-                      for t in tasks]}
-
-
-def cmd_check_plan(args):
-    plans_dir = merged(cli_config_paths(git_root())).get('', {}).get('plans_dir', 'docs/plans')
-    emit(dict(check_plan(args.plan, plans_dir), plan=args.plan))
-
-
-def plan_store(plan):
-    """Revision folder of one plan file, keyed by its absolute path."""
-    key = hashlib.sha1(str(Path(plan).resolve()).encode()).hexdigest()[:12]
-    folder = state_root() / 'plans' / f'{Path(plan).stem[:40]}-{key}'
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
-
-
-def cmd_plan_rev(args):
-    """Snapshot a plan before a revision, diff against it, or retire a superseded plan."""
-    import difflib
-    plan = Path(args.plan)
-    if not plan.is_file():
-        die(f'plan file not found: {plan}')
-    folder = plan_store(plan)
-    revs = sorted(folder.glob('rev-*.md'), key=lambda p: int(p.stem[4:]))
-    if args.action == 'snapshot':
-        dest = folder / f'rev-{len(revs) + 1}.md'
-        shutil.copyfile(plan, dest)
-        emit({'ok': True, 'revision': len(revs) + 1, 'snapshot': str(dest)})
-        return
-    if args.action == 'diff':
-        if not revs:
-            die('no snapshot: run plan-rev snapshot before changing the plan')
-        before = revs[-1].read_text(encoding='utf-8').splitlines()
-        after = plan.read_text(encoding='utf-8').splitlines()
-        diff = list(difflib.unified_diff(before, after, f'{plan} (before)', f'{plan} (after)',
-                                         lineterm='', n=1))
-        check = check_plan(plan)
-        old = check_plan(revs[-1])
-        lost = old['checkboxes']['done'] - check['checkboxes']['done']
-        emit({'revision': len(revs), 'changed': bool(diff), 'diff': '\n'.join(diff),
-              'added': sum(1 for l in diff if l.startswith('+') and not l.startswith('+++')),
-              'removed': sum(1 for l in diff if l.startswith('-') and not l.startswith('---')),
-              'tasks_before': len(old['tasks']), 'tasks_after': len(check['tasks']),
-              'checked_boxes_lost': max(0, lost), 'check': {k: check[k] for k in (
-                  'verdict', 'status', 'problems', 'warnings')}})
-        return
-    # supersede: the plan was replaced by a re-planned file; keep it as a backup, out of plans_dir
-    if not args.by or not Path(args.by).is_file():
-        die('supersede needs --by <new plan file>')
-    backup = folder / f'superseded-{time.strftime("%Y%m%d-%H%M%S")}.md'
-    shutil.copyfile(plan, backup)
-    # the retired plan becomes the new file's "before": plan-rev diff <new> shows the round
-    new_folder = plan_store(args.by)
-    new_revs = list(new_folder.glob('rev-*.md'))
-    carried = new_folder / f'rev-{len(new_revs) + 1}.md'
-    shutil.copyfile(plan, carried)
-    code, out = run_quiet(['git', 'ls-files', '--error-unmatch', str(plan)])
-    if code == 0:
-        run_quiet(['git', 'rm', '-q', str(plan)])
-        how = 'git rm (restore it from git history or the backup)'
-    else:
-        plan.unlink()
-        how = 'removed (it was not committed; the backup keeps it)'
-    emit({'ok': True, 'superseded': str(plan), 'by': args.by, 'backup': str(backup), 'how': how,
-          'diff_with': f'plan-rev diff {args.by}', 'snapshot': str(carried)})
-
-
-def cmd_config_summary(args):
-    """Current repository setup, property by property, with where each value comes from."""
-    repo = git_root()
-    if not repo:
-        die('not inside a git repository')
-    cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
-    glob, local = merged([cpaths[0]]).get('', {}), merged([cpaths[1]]).get('', {})
-    eff = merged(cpaths).get('', {})
-
-    def prop(key, default=None):
-        source = 'local' if key in local else 'global' if key in glob else 'default'
-        return {'value': eff.get(key, default), 'source': source}
-
-    executor = eff.get('executor') or 'claude'
-    wrapper = parse_wrapper(repo, eff.get('codex_command'))
-    rlocal = merged([rpaths[1]])
-    rall = merged(rpaths)
-    provider = rall.get('agrouter', {}).get('classifier_provider', 'typesafe')
-    policy, defaults = load_policy(), {k: v[0] for k, v in POLICY.items()}
-    drift = doc_drift(repo, eff.get('claude_args', ''), eff.get('codex_command')) \
-        if ROUTER in eff.get('claude_command', '') else None
-    issues = (missing_repo_configs(repo, eff) if cpaths[1].exists() else []) \
-        + spec_problems(executor, eff, router_catalog(repo)[0]) \
-        + ([f'doc drift: {drift}'] if drift else [])
-    summary = {
-        'configured': cpaths[1].exists(),
-        'executor': dict(prop('executor', 'claude'), value=executor),
-        'router': {'claude': ROUTER in eff.get('claude_command', ''),
-                   'codex': bool(wrapper and wrapper['routes'])},
-        'phases': {k: dict(prop(k), mode=spec_mode(eff.get(k)))
-                   for k in ('plan_model', 'task_model', 'review_model')},
-        'codex_model': prop('codex_model'), 'codex_reasoning_effort': prop('codex_reasoning_effort'),
-        'docs': {'claude_args': claude_docs(eff.get('claude_args')), 'wrapper': wrapper},
-        'external_review': ('skipped (codex executor)' if executor == 'codex'
-                            else eff.get('external_review_tool', 'codex')),
-        'reviews': review_capability(repo, eff),
-        'codex_sandbox': prop('codex_sandbox'),
-        'limits': {k: prop(k) for k in ('wait_on_limit', 'idle_timeout', 'session_timeout')},
-        'router_local': {
-            'file': str(rpaths[1]), 'exists': rpaths[1].exists(),
-            'timeout': rlocal.get('agrouter', {}).get('timeout'),
-            'long_context': rlocal.get(f'classifier.{provider}', {}).get('long_context'),
-            'request_tokens': rlocal.get(f'classifier.{provider}', {}).get('request_tokens'),
-            'bytes_per_token': rlocal.get(f'classifier.{provider}', {}).get('bytes_per_token'),
-            'disabled_clis': sorted(s[4:] for s, v in rall.items()
-                                    if s.startswith('cli.') and s.count('.') == 1
-                                    and v.get('enabled') == 'false'),
-        },
-        'classifier': {'provider': provider,
-                       'key_set': bool(rall.get(f'classifier.{provider}', {}).get('api_key')
-                                       or os.environ.get('AGROUTER_CLASSIFIER_API_KEY'))},
-        'response_times': {k: v['timeout'] for k, v in policy.items()
-                           if v['timeout'] != defaults[k]},
-        'issues': issues,
-        'files': {f: tracked_state(repo, f) for f in
-                  ('.ralphex/config', '.agrouter/config', '.autopilot/config',
-                   (wrapper or {}).get('path') or '.ralphex/scripts/codex-agrouter.sh')},
-    }
-    emit(summary)
-
-
-def cmd_config_unset(args):
-    """Comment out a key so it inherits again (global config or default)."""
-    path = Path(args.file).expanduser()
-    if not path.exists():
-        die(f'missing: {path}')
-    lines = path.read_text(encoding='utf-8').splitlines()
-    section, changed = None, 0
-    for i, line in enumerate(lines):
-        m = HEADER_RE.match(line)
-        if m and not m.group(1):
-            section = m.group(2).strip()
-            continue
-        km = _key_re(args.key).match(line)
-        if km and not km.group(1) and section == args.section:
-            lines[i] = '# ' + line
-            changed += 1
-    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    emit({'ok': True, 'file': str(path), 'unset': args.key, 'lines': changed})
-
-
-def cmd_set_docs(args):
-    """Change the routing docs in claude_args and the Codex wrapper together."""
-    repo = git_root()
-    local = Path(repo) / '.ralphex/config'
-    eff = merged(cli_config_paths(repo)).get('', {})
-    missing = [d for d in args.docs if not (Path(repo) / d).is_file()] + \
-        [d for d in args.doc_dirs if not (Path(repo) / d).is_dir()]
-    if missing:
-        die(f'not found: {", ".join(missing)}')
-    result = {'ok': True}
-    claude_args = eff.get('claude_args', '')
-    if ROUTER in eff.get('claude_command', '') and ' -- ' in claude_args:
-        head, tail = claude_args.split(' -- ', 1)
-        head = re.sub(r'\s*' + DOC_ARG_RE.pattern, '', head).strip()
-        files = list(args.docs) + sorted(
-            str(p.relative_to(repo)).replace('\\', '/')
-            for d in args.doc_dirs for p in (Path(repo) / d).glob('*.md'))
-        new = ' '.join([head] + [f'--doc={runner_arg(f)}' for f in dict.fromkeys(files)]) \
-            + ' -- ' + tail
-        local.write_text(ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
-                                 'claude_args', new), encoding='utf-8')
-        result['claude_args'] = new
-    wrapper = parse_wrapper(repo, eff.get('codex_command'))
-    if wrapper:
-        if wrapper['style'] == 'hand-written' and not args.replace_wrapper:
-            result['wrapper'] = (f"{wrapper['path']} is hand-written and was not changed; "
-                                 'pass --replace-wrapper to replace it with the template')
-        else:
-            argv = ['install-wrapper', '--force', '--docs', *args.docs, '--doc-dirs', *args.doc_dirs]
-            if Path(wrapper['path']).suffix.lower() == '.cmd':
-                argv.append('--windows')
-            res = subprocess.run([sys.executable, str(SCRIPT), *argv], cwd=repo,
-                                 capture_output=True, text=True)
-            result['wrapper'] = json.loads(res.stdout or '{}')
-            command = result['wrapper'].get('codex_command')
-            if command and command != wrapper['path']:
-                local.write_text(ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
-                                         'codex_command', command), encoding='utf-8')
-    emit(result)
-
-
-def codex_custom_provider():
-    """The model_provider of ~/.codex/config.toml (CODEX_HOME) when it is not OpenAI, else None.
-
-    `codex login status` checks only the OpenAI login. A custom provider (for example a company
-    gateway) authenticates with its own key, so that check fails although codex works.
-    """
-    home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
-    try:
-        text = (home / 'config.toml').read_text(encoding='utf-8')
-    except OSError:
-        return None
-    top = re.split(r'(?m)^\s*\[', text, maxsplit=1)[0]  # keys before the first table
-    m = re.search(r'(?m)^\s*model_provider\s*=\s*["\']([^"\']+)["\']', top)
-    provider = m.group(1).strip() if m else None
-    return provider if provider and provider.lower() not in ('openai', 'chatgpt') else None
-
-
-def codex_status(router_cfg=None):
-    """(usable, reason) for Codex as a reviewer: installed, new enough, logged in, routable."""
-    path = shutil.which('codex')
-    if not path:
-        return False, 'codex is not installed'
-    version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info('codex')['version'] or '')
-    if version and tuple(map(int, version.groups())) < (0, 130, 0):
-        return False, 'codex is older than 0.130.0'
-    if (router_cfg or {}).get('cli.codex', {}).get('enabled') == 'false':
-        return False, 'codex is disabled for routing in the agrouter config'
-    if os.environ.get('AUTOPILOT_CODEX_LOGIN_OK') != '1' and not codex_custom_provider():
-        code, _ = run_quiet([path, 'login', 'status'], timeout=20)
-        if code != 0:
-            return False, 'codex is not logged in (run: codex login)'
-    return True, None
-
-
-def claude_status(router_cfg=None):
-    """(usable, reason) without starting a model session or exposing auth details."""
-    path = shutil.which('claude')
-    if not path:
-        return False, 'claude is not installed'
-    if (router_cfg or {}).get('cli.claude', {}).get('enabled') == 'false':
-        return False, 'claude is disabled for routing in the agrouter config'
-    code, output = run_quiet([path, 'auth', 'status', '--json'], timeout=20)
-    try:
-        status = json.loads(output)
-    except (ValueError, TypeError):
-        return False, 'claude authentication could not be checked (run: claude auth status)'
-    if code != 0 or not isinstance(status, dict) or status.get('loggedIn') is not True:
-        return False, 'claude is not logged in (run: claude auth login)'
-    return True, None
-
-
-def codex_command_problem(repo, cfg):
-    """Why the configured codex_command cannot run the Codex executor, or None."""
-    if cfg.get('codex_sandbox') == 'read-only':
-        # unset means danger-full-access for the Codex executor; an explicit value wins
-        return 'codex_sandbox is read-only, so Codex cannot write or commit the tasks'
-    command = cfg.get('codex_command') or 'codex'
-    path = Path(repo) / command
-    if not shutil.which(command) and not (path.is_file() and (WINDOWS or os.access(path, os.X_OK))):
-        return f'codex_command is missing or not executable ({command})'
-    return None
-
-
-def codex_routed(repo, cfg):
-    """True when Codex runs through the router (the agrouter wrapper as codex_command)."""
-    wrapper = parse_wrapper(repo, cfg.get('codex_command'))
-    return bool(wrapper and wrapper['routes'])
-
-
-def codex_fallback_blocker(repo, cfg, cli_args=()):
-    """Respect the configured sandbox and preserve routing when switching executors."""
-    for i, arg in enumerate(cli_args):
-        if arg in ('--external-only', '--codex-only', '-e', '-c'):
-            return 'external-only review requires Claude; log in or skip the external review'
-        if arg.startswith('--external-review-tool='):
-            tool = arg.split('=', 1)[1]
-        elif arg == '--external-review-tool' and i + 1 < len(cli_args):
-            tool = cli_args[i + 1]
-        else:
-            continue
-        if tool != 'none':
-            return 'explicit external review requires Claude; log in or skip the external review'
-    problem = codex_command_problem(repo, cfg)
-    if problem:
-        return f'{problem}; use autopilot-setup to configure the Codex executor'
-    if ROUTER in cfg.get('claude_command', '') and not codex_routed(repo, cfg):
-        return 'Codex routing wrapper is not configured; use autopilot-setup for the Codex executor'
-    return None
-
-
-def codex_fallback_args(cli_args):
-    """Clear Claude phase selections for this run, including explicit phase flags."""
-    result, skip = [], False
-    flags = ('--plan-model', '--task-model', '--review-model')
-    for arg in cli_args:
-        if skip:
-            skip = False
-        elif arg in flags:
-            skip = True
-        elif arg == '--codex' or any(arg.startswith(f + '=') for f in flags):
-            continue
-        else:
-            result.append(arg)
-    return result + ['--codex', '--plan-model=:', '--task-model=:', '--review-model=:']
-
-
-def plan_review_pick(executor, offered, external_tool='codex', revised=0):
-    """The answer to the runner's "Review the plan before implementation?" when nobody replies.
-
-    The runner asks the question itself (External reviewer, Same agent, Skip review) and
-    autopilot relays it; this recommendation only keeps an unattended flow moving, and the
-    user picks another reviewer (or none) in the chat. `offered` maps each reviewer option to
-    (usable, reason). The external reviewer comes first, then the same agent, so a missing
-    reviewer downgrades the review instead of dropping it. After a round that revised the
-    plan, skip: one review round is enough without the user.
-    """
-    options = [{'option': name, 'usable': offered.get(name, (False,))[0],
-                'reason': offered.get(name, (False, None))[1]}
-               for name in (REVIEW_EXTERNAL, REVIEW_SAME)]
-    options.append({'option': REVIEW_SKIP, 'usable': True, 'reason': None})
-
-    def result(option, why):
-        return {'options': options, 'recommended': option, 'recommended_why': why}
-
-    if revised:
-        return result(REVIEW_SKIP, 'one review round already revised the plan')
-    want = REVIEW_EXTERNAL
-    names = {REVIEW_EXTERNAL: f'the external review tool ({external_tool})',
-             REVIEW_SAME: f'the same agent ({executor}, read-only)'}
-    for option in (REVIEW_EXTERNAL, REVIEW_SAME):
-        ok, why = offered.get(option, (False, 'not offered'))
-        if ok:
-            if option == want:
-                return result(option, f'{names[option]} reviews plans here')
-            reason = offered.get(want, (False, 'not offered'))[1] or 'not offered'
-            return result(option, f'{want} is not usable ({reason}); {names[option]} reviews instead')
-    return result(REVIEW_SKIP, 'no reviewer is usable: ' + '; '.join(
-        f"{o['option']}: {o['reason']}" for o in options[:2]))
-
-
-def runner_version(text):
-    """(1, 7, 0, 4) from 'ralphex v1.7.0-windows.4'; None when the version is unknown."""
-    m = re.search(r'v?(\d+)\.(\d+)\.(\d+)(?:-windows\.(\d+))?', text or '')
-    return tuple(int(g or 0) for g in m.groups()) if m else None
-
-
-def runner_has_plan_review(cli):
-    """True when the runner reviews plans itself; None when its version cannot be read."""
-    if os.environ.get('AUTOPILOT_PLAN_REVIEW') in ('0', '1'):  # tests and unusual builds
-        return os.environ['AUTOPILOT_PLAN_REVIEW'] == '1'
-    version = runner_version(tool_info(cli)['version'] if cli else None)
-    return None if version is None else version >= PLAN_REVIEW_MIN
-
-
-def base_command(command):
-    """'claude' from '/usr/bin/claude', 'C:\\bin\\claude.cmd' or an empty command (the default)."""
-    name = re.split(r'[\\/]', (command or '').strip())[-1]
-    return re.sub(r'(?i)\.(exe|cmd|bat)$', '', name)
-
-
-def review_resume(version, cfg, executor='claude'):
-    """Whether a retried review round resumes its session: {'resumes', 'reason'}.
-
-    The runner (v1.7.0-windows.5+) keeps one session per review round in memory and resumes it
-    on a rate-limit wait, a transient retry or a session timeout. It does so only for the real
-    CLIs: claude, agrouter with "exec claude" first in claude_args, and codex. A wrapper starts
-    a new session with the full prompt, and so does --no-session-persistence. A restarted
-    runner always starts the round again. resumes is None when the runner version is unknown.
-    """
-    if version is None:
-        return {'resumes': None, 'reason': 'the runner version is unknown'}
-    if tuple(version) < REVIEW_RESUME_MIN:
-        return {'resumes': False, 'reason': 'the runner is older than v1.7.0-windows.5'}
-    if executor == 'codex':
-        name = base_command(cfg.get('codex_command'))
-        if name in ('', 'codex'):
-            return {'resumes': True, 'reason': None}
-        return {'resumes': False, 'reason': f'codex_command runs {name}, not codex: routed Codex '
-                                            'review rounds start a new session on a retry'}
-    args = (cfg.get('claude_args') or '').split()
-    if '--no-session-persistence' in args:
-        return {'resumes': False, 'reason': 'claude_args has --no-session-persistence'}
-    name = base_command(cfg.get('claude_command'))
-    if name in ('', 'claude') or (name == ROUTER and args[:2] == ['exec', 'claude']):
-        return {'resumes': True, 'reason': None}
-    if name == ROUTER:
-        return {'resumes': False, 'reason': 'claude_args does not start with "exec claude"'}
-    return {'resumes': False, 'reason': f'claude_command runs {name}, not claude or agrouter'}
-
-
-def review_capability(repo, cfg=None):
-    """What can review here: the runner's external code review and autopilot's plan review."""
-    cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
-    rcfg = merged(router_config_paths(repo))
-    executor = cfg.get('executor') or 'claude'
-    # "[cli.X] enabled = false" only matters where X is reached through the router: a direct
-    # (No router) codex_command or claude_command runs the CLI without asking agrouter
-    codex_ok, codex_why = codex_status(rcfg if codex_routed(repo, cfg) else None)
-    claude_ok, claude_why = claude_status(rcfg if ROUTER in cfg.get('claude_command', '') else None)
-    tool = cfg.get('external_review_tool') or (
-        'none' if cfg.get('codex_enabled') == 'false' else 'codex')
-    if executor == 'codex':
-        code = {'tool': 'none', 'usable': False, 'reason': 'skipped by the Codex executor'}
-    elif tool == 'codex':
-        code = {'tool': 'codex', 'usable': codex_ok, 'reason': codex_why}
-    elif tool == 'custom':
-        script = cfg.get('custom_review_script', '')
-        ok = bool(script) and Path(script).expanduser().exists()
-        code = {'tool': 'custom', 'usable': ok, 'reason': None if ok else 'custom script missing'}
-    else:
-        code = {'tool': 'none', 'usable': False, 'reason': 'external review is off'}
-    usable = {'codex': (codex_ok, codex_why), 'claude': (claude_ok, claude_why)}
-    # the runner's plan review: External reviewer is its external review tool (never under the
-    # Codex executor), Same agent is the planner executor, read-only
-    offered = {REVIEW_EXTERNAL: (code['usable'], code['reason']),
-               REVIEW_SAME: usable[executor]}
-    plan = {'by': 'runner', 'external_tool': code['tool']}
-    plan.update(plan_review_pick(executor, offered, code['tool']))
-    fallback = 'codex' if executor == 'claude' and not claude_ok and codex_ok else None
-    run_ok, run_why = usable[executor]
-    if executor == 'codex' and run_ok:
-        # installed and logged in is not enough: the runner must be able to start
-        # codex_command and let it write (the same checks the Claude fallback uses)
-        problem = codex_command_problem(repo, cfg)
-        if problem:
-            run_ok, run_why = False, problem
-    execution = {'configured': executor, 'usable': run_ok,
-                 'reason': run_why, 'fallback': fallback,
-                 'fallback_blocker': codex_fallback_blocker(repo, cfg) if fallback else None}
-    return {'code_review': code, 'plan_review': plan, 'execution': execution,
-            'codex': {'usable': codex_ok, 'reason': codex_why},
-            'claude': {'usable': claude_ok, 'reason': claude_why}}
-
-
-def spec_problems(executor, cfg, catalog=None):
-    """Phase model specs that name the other executor's models (often inherited globally),
-    and Codex efforts the runner drops or the model does not support."""
-    problems = []
-    wrong = CLAUDE_FAMILY if executor == 'codex' else CODEX_FAMILY
-    for key in ('plan_model', 'task_model', 'review_model'):
-        model = cfg.get(key, '').split(':')[0].strip()
-        if model and wrong.search(model):
-            problems.append(f'{key} = {cfg[key]} names a model the {executor} executor cannot '
-                            f'run (often inherited from the global config): set it to ":" or a '
-                            f'{executor} model in .ralphex/config')
-    if executor != 'codex':
-        return problems
-    base_model = cfg.get('codex_model', '').strip()
-    base_effort = cfg.get('codex_reasoning_effort', '').strip()
-    for key in ('plan_model', 'task_model', 'review_model'):
-        spec = cfg.get(key, '')
-        model, _, effort = spec.partition(':')
-        model, effort = model.strip() or base_model, effort.strip()
-        if effort.lower() == 'max':
-            # ResolveCodexModelEffort drops a phase-level "max" and keeps codex_reasoning_effort;
-            # a base codex_reasoning_effort = max (or ultra anywhere) reaches codex unchanged
-            problems.append(f'{key} = {spec}: the runner drops a phase-level "max" effort for codex '
-                            f'and keeps codex_reasoning_effort ({base_effort or "routed"}); set '
-                            f'codex_reasoning_effort = max, or another effort the model supports')
-        elif effort:
-            problems += effort_problem(key, spec, model, effort, catalog)
-    if base_effort:
-        problems += effort_problem('codex_reasoning_effort', base_effort, base_model, base_effort,
-                                   catalog)
-    return problems
-
-
-def effort_problem(key, value, model, effort, catalog):
-    """An effort the catalog says the model does not support (unknown models pass)."""
-    if not model or not catalog:
-        return []
-    entry = next((m for m in catalog.get('codex', []) if model == m['name']
-                  or model in [a.strip() for a in m['aliases'].split(',')]), None)
-    if not entry or not entry['efforts'] or effort in entry['efforts']:
-        return []
-    return [f'{key} = {value}: {model} supports efforts {", ".join(entry["efforts"])} '
-            f'(router catalog), not "{effort}"']
-
-
-def repo_config_states(repo, cfg):
-    """{path: missing|partial|full} for the configs this repository needs."""
-    wanted = {'.ralphex/config': 'ralphex', '.autopilot/config': 'autopilot'}
-    if ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
-            codex_routed(repo, cfg):
-        wanted['.agrouter/config'] = 'agrouter'
-    return {path: config_state(Path(repo) / path, tool)
-            for path, tool in sorted(wanted.items(), key=lambda i: list(CONFIG_DEST.values()).index(i[0]))}
-
-
-def missing_repo_configs(repo, cfg):
-    """Repository configs setup writes so a clone runs without any global config but the key."""
-    what = {'.ralphex/config': 'runner config', '.agrouter/config': 'router config',
-            '.autopilot/config': 'autopilot config'}
-    issues = []
-    for path, state in repo_config_states(repo, cfg).items():
-        if state == 'missing':
-            issues.append(f'this repository has no {what[path]} ({path}): run autopilot-setup repo')
-        elif state == 'partial':
-            issues.append(f'the {what[path]} ({path}) is partial (not from the template): '
-                          'run autopilot-setup to upgrade it with config-init --merge')
-    router = Path(repo) / '.agrouter/config'
-    if router.exists() and not any(sec == 'agrouter' and k == 'classifier_provider'
-                                   for sec, k, _ in ini_active(router.read_text(encoding='utf-8'))):
-        issues.append('the router config (.agrouter/config) does not set '
-                      '[agrouter] classifier_provider: users without a global config '
-                      'would route with the default provider')
-    if codex_routed(repo, cfg):
-        prefix = merged(router_config_paths(repo)).get(
-            'cli.codex.availability.limits', {}).get('error_prefix')
-        if prefix is not None and prefix.strip('"\'') != 'ERROR: agrouter: ':
-            issues.append(f'the Codex quota prefix is {prefix}, not "ERROR: agrouter: ": the '
-                          'runner would stop on a Codex limit instead of waiting; set it in '
-                          '.agrouter/config')
-    own = Path(repo) / '.autopilot/config'
-    old = sorted({f'[{sec}] {k}' for sec, k, _ in ini_active(own.read_text(encoding='utf-8'))
-                  if sec in OBSOLETE_SECTIONS}) if own.exists() else []
-    if old:
-        issues.append(f"the autopilot config (.autopilot/config) sets {', '.join(old)}, which "
-                      'autopilot no longer reads (only [timeouts] is configurable; names, '
-                      'updates and wake are fixed; there is no compaction step): remove them')
-    return issues
-
-
-def cmd_doctor(args):
-    repo = git_root()
-    cli = find_cli()
-    info = {
-        'host': detect_host(),
-        'os': sys.platform,
-        'python': sys.version.split()[0],
-        'cli': tool_info(cli) if cli else {'path': None, 'version': None},
-        'router': tool_info(ROUTER),
-        'tools': {n: bool(shutil.which(n)) for n in
-                  ('claude', 'codex', 'brew', 'apt', 'dnf', 'gh', 'git', 'fzf')},
-        'repo': repo,
-    }
-    if cli:
-        info['cli']['name'] = Path(cli).name
-    if repo:
-        _, status = run_quiet(['git', 'status', '--porcelain'], cwd=repo)
-        _, branch = run_quiet(['git', 'branch', '--show-current'], cwd=repo)
-        info['repo_clean'] = not status
-        info['branch'] = branch
-    cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
-    cfg = merged(cpaths).get('', {})
-    info['cli_config'] = {
-        'global': str(cpaths[0]), 'global_exists': cpaths[0].exists(),
-        'local': str(cpaths[1]) if repo else None,
-        'local_exists': bool(repo) and cpaths[1].exists(),
-        'effective': {k: cfg[k] for k in (
-            'claude_command', 'claude_args', 'executor', 'codex_command', 'plan_model',
-            'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
-            'external_review_tool', 'wait_on_limit', 'idle_timeout', 'plans_dir') if k in cfg},
-        'uses_router': ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', ''),
-    }
-    executor = cfg.get('executor') or 'claude'
-    info['cli_config']['executor'] = executor
-    info['cli_config']['spec_problems'] = spec_problems(
-        executor, cfg, router_catalog(repo)[0] if executor == 'codex' else None)
-    if repo and ROUTER in cfg.get('claude_command', ''):
-        info['cli_config']['doc_drift'] = doc_drift(
-            repo, cfg.get('claude_args', ''), cfg.get('codex_command', ''))
-    rcfg = merged(rpaths)
-    provider = rcfg.get('agrouter', {}).get('classifier_provider', 'typesafe')
-    key_in_cfg = bool(rcfg.get(f'classifier.{provider}', {}).get('api_key'))
-    info['router_config'] = {
-        'global': str(rpaths[0]), 'global_exists': rpaths[0].exists(),
-        'local_exists': bool(repo) and rpaths[1].exists(),
-        'provider': provider,
-        'key_set': key_in_cfg or bool(os.environ.get('AGROUTER_CLASSIFIER_API_KEY')),
-        'key_source': 'config' if key_in_cfg else (
-            'env' if os.environ.get('AGROUTER_CLASSIFIER_API_KEY') else None),
-    }
-    for key in ('cli', 'router'):
-        if info[key]['path']:
-            info[key]['via'] = install_via(info[key]['path'])
-    if args.latest or args.updates or args.skip_updates:
-        if info['host']['network_disabled'] and not args.latest:
-            info['updates_check'] = 'offline'
-        else:
-            latest, how, skipped = latest_versions(force=args.latest)
-            info['updates_check'] = how if any(latest.values()) or how == 'off' else 'offline'
-            if how != 'off':
-                info['latest'] = latest
-            updates = pending_updates(info, latest)
-            if args.skip_updates:
-                skip_updates(updates)
-                skipped = {u['tool']: u['latest'] for u in updates}
-            info['updates'] = [u for u in updates if skipped.get(u['tool']) != u['latest']]
-            info['updates_skipped'] = [u for u in updates if skipped.get(u['tool']) == u['latest']]
-    missing = []
-    if not cli:
-        missing.append('plan runner (ralphex.windows) is not installed')
-    if not info['router']['path']:
-        missing.append('model router (agrouter) is not installed')
-    incomplete = []
-    if cli:
-        info['cli']['plan_review'] = runner_has_plan_review(cli)
-        if info['cli']['plan_review'] is False:
-            incomplete.append(f"{info['cli']['name']} {info['cli']['version']} has no plan review "
-                              '(v1.7.0-windows.4 or newer): upgrade it with autopilot-setup')
-        info['cli']['review_resume'] = review_resume(
-            runner_version(info['cli']['version']), cfg, executor)
-    if info['router']['path']:
-        version = runner_version(info['router']['version'])
-        # older routers name the source only for a value left to the CLI: the rest is rebuilt
-        # from the runner config
-        info['router']['field_sources'] = None if version is None else \
-            version[:3] >= ROUTER_SOURCES_MIN
-    if info['router']['path'] and not info['router_config']['key_set']:
-        incomplete.append('classifier API key is not set')
-    apaths = autopilot_config_paths(repo)
-    info['autopilot_config'] = {'global': str(apaths[0]), 'global_exists': apaths[0].exists(),
-                                'local_exists': bool(repo) and apaths[-1].exists()}
-    if repo:
-        info['repo_configs'] = repo_config_states(repo, cfg)
-        incomplete += missing_repo_configs(repo, cfg)
-    info['state_dir'] = str(state_root())
-    if info['host']['network_disabled']:
-        incomplete.append('the shell runs in a sandbox without network: run autopilot '
-                          'commands with full access (outside the sandbox)')
-    for problem in info['cli_config']['spec_problems']:
-        incomplete.append(problem)
-    if executor == 'codex' or cfg.get('external_review_tool', 'codex') == 'codex':
-        version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info('codex')['version'] or '')
-        if shutil.which('codex') and version and tuple(map(int, version.groups())) < (0, 130, 0):
-            incomplete.append('codex CLI is older than 0.130.0, which the runner needs')
-    if repo:
-        info['reviews'] = review_capability(repo, cfg)
-        execution = info['reviews']['execution']
-        if not execution['usable']:
-            action = (execution['fallback_blocker'] or 'this run can fall back to Codex') \
-                if execution['fallback'] else 'run autopilot-setup or log in'
-            incomplete.append(f"{execution['reason']}: {action}")
-        code_review = info['reviews']['code_review']
-        if code_review['tool'] == 'codex' and not code_review['usable']:
-            incomplete.append(f"external code review uses codex, but {code_review['reason']}: "
-                              'runs will skip it (or set external_review_tool = none)')
-    info['missing_tools'] = missing
-    info['setup_incomplete'] = incomplete
-    sessions = [s for s in list_sessions(repo) if s['alive']] if repo else []
-    info['active_sessions'] = sessions
-    if args.json:
-        emit(info)
-        return
-    for key, value in info.items():
-        print(f'{key}: {json.dumps(value, ensure_ascii=False)}')
-
-
-def router_catalog(repo):
-    """Models per CLI as agrouter merges them: embedded defaults, then global, then local.
-
-    The embedded defaults are not exposed by the router; the installed global config is a
-    commented copy of them, so its uncommented text stands in for that layer. Active global
-    and local keys then override per section and key, so a partial override (one model
-    disabled, one effort list changed) keeps every other model.
-    """
-    paths = router_config_paths(repo)
-    data = {}
-    if paths[0].exists():
-        text = '\n'.join(re.sub(r'^\s*[#;]\s?', '', l)
-                         for l in paths[0].read_text(encoding='utf-8').splitlines())
-        for section, key, value in ini_active(text):
-            data.setdefault(section or '', {})[key] = value
-    for section, values in merged(paths).items():
-        data.setdefault(section, {}).update(values)
-    models = {}
-    for section, values in data.items():
-        if not section.startswith('model.') or values.get('enabled') == 'false':
-            continue
-        cli = values.get('cli', '?')
-        if data.get(f'cli.{cli}', {}).get('enabled') == 'false':
-            continue
-        models.setdefault(cli, []).append({
-            'name': values.get('name', section[6:]),
-            'aliases': values.get('aliases', ''),
-            'efforts': [e.strip() for e in values.get('efforts', '').split(',') if e.strip()],
-            'about': values.get('description', '')[:160],
-        })
-    return models, [str(p) for p in paths if p.exists()]
-
-
-def cmd_catalog(args):
-    models, sources = router_catalog(git_root())
-    emit({'models': models, 'source': sources})
+# the code moves into the autopilot_driver package beside this file
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from autopilot_driver import common  # noqa: E402
+from autopilot_driver.patterns import (  # noqa: E402
+    BANNER_RE, CLAUDE_DOWN_RE, CODEX_DOWN_RE, DIAG_PREFIX_RE, ERROR_RE, EXIT_RE, FATAL_RE,
+    FINDINGS_END_RE, HELP_LINE_RE, LIMIT_LINE_RE, LIMIT_WAIT_RE, PHASES, REVIEW_ALL,
+    REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_FINDING_RE, REVIEW_LINE_RE, REVIEW_NONE,
+    REVIEW_PICK_Q, REVIEW_SAME, ROUTER_SKIP_RE, ROUTER_WARNING_RE, SECTION_RE, SELECTION_RE,
+    STRONG_LIMIT_RE, TRANSIENT_RE, TS_RE)
+from autopilot_driver.common import (  # noqa: E402
+    DRAFT_OPTIONS, HEARTBEAT_S, HOST_SESSION_VARS, LINGER_S, NO_WINDOW, OTHER, PROGRESS_S, ROUTER,
+    SCRIPT, STALL_S, WAKE_AFTER_S, WAKE_CHECK_S, WAKE_EVENTS, WAKE_EVERY_S, clean_line,
+    command_kwargs, detach_kwargs, die, emit, find_cli, now, read_json, session_active,
+    session_dir, state_root, write_json)
+from autopilot_driver.ini import (  # noqa: E402
+    cli_config_paths, cmd_config_set, cmd_config_show, cmd_config_unset, merged, router_log_path)
+from autopilot_driver.timing import (  # noqa: E402
+    clock, cmd_ask_timer, cmd_policy, cmd_timer, go_duration, load_policy, parse_duration)
+from autopilot_driver.limits import limit_view, parse_reset  # noqa: E402
+from autopilot_driver.templates import CONFIG_DEST, cmd_config_init, cmd_install_wrapper  # noqa: E402
+from autopilot_driver.docsconfig import cmd_set_docs, parse_wrapper  # noqa: E402
+from autopilot_driver.capabilities import (  # noqa: E402
+    cmd_catalog, codex_fallback_args, codex_fallback_blocker, plan_review_pick, review_capability,
+    runner_has_plan_review)
+from autopilot_driver.sessions import cmd_list, in_repo, list_sessions  # noqa: E402
+from autopilot_driver.plancheck import check_plan, cmd_check_plan, cmd_plan_rev  # noqa: E402
+from autopilot_driver.doctor import cmd_config_summary, cmd_doctor  # noqa: E402
 
 
 # ---------------------------------------------------------------- sessions
-
-def in_repo(meta, repo):
-    """A session belongs to its folder and, for a run in a new worktree, to the source checkout."""
-    return repo in (meta.get('repo'), meta.get('source_repo'))
-
-
-def list_sessions(repo=None, all_repos=False):
-    root = state_root() / 'sessions'
-    out = []
-    if not root.exists():
-        return out
-    for d in sorted(root.iterdir(), reverse=True):
-        meta = read_json(d / 'session.json')
-        if not meta or (not all_repos and repo and not in_repo(meta, repo)):
-            continue
-        st = read_json(d / 'state.json', {})
-        out.append({'session': d.name, 'kind': meta['kind'], 'target': meta.get('target'),
-                    'status': st.get('status'), 'alive': session_active(st),
-                    'created': meta.get('created_iso')})
-    return out
-
-
-def cmd_list(args):
-    emit({'sessions': list_sessions(git_root(), args.all)[:20]})
-
 
 def write_shims(sdir):
     bindir = sdir / 'bin'
     bindir.mkdir(exist_ok=True)
     py, me = sys.executable, str(SCRIPT)
     for name in ('fzf', 'autopilot-editor'):
-        if WINDOWS:
+        if common.WINDOWS:
             with (bindir / f'{name}.cmd').open('w', encoding='utf-8', newline='') as handle:
                 handle.write(f'@echo off\r\n@"{py}" -X utf8 "{me}" _shim {name} %*\r\n'
                              'exit /b %ERRORLEVEL%\r\n')
@@ -2011,9 +165,9 @@ def notify(title, text):
     """A desktop notification, best effort: macOS, Linux; nothing elsewhere."""
     if sys.platform == 'darwin' and shutil.which('osascript'):
         msg = text.replace('\\', '').replace('"', "'")
-        run_quiet(['osascript', '-e', f'display notification "{msg}" with title "{title}"'])
+        common.run_quiet(['osascript', '-e', f'display notification "{msg}" with title "{title}"'])
     elif shutil.which('notify-send'):
-        run_quiet(['notify-send', title, text])
+        common.run_quiet(['notify-send', title, text])
 
 
 def wake_mode():
@@ -2023,7 +177,7 @@ def wake_mode():
 
 def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None):
     cli = require_tools()
-    repo = git_root()
+    repo = common.git_root()
     if not repo:
         die('not inside a git repository')
     if Path.cwd().resolve() != Path(repo):
@@ -2073,7 +227,7 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None):
             added.append('--external-review-tool=none')
             review_note = code_review['reason']
     argv += added + cli_args
-    _, start_branch = run_quiet(['git', 'branch', '--show-current'], cwd=repo)
+    _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     # the files that had changes before this flow: a move to a new worktree leaves them here
     baseline = None if flow else dirty_snapshot(repo)
     write_json(sdir / 'session.json', {
@@ -2159,8 +313,8 @@ def cmd_run(args):
     if verdict['verdict'] == 'redesign' and not args.force:
         die('the runner cannot use this plan: ' + '; '.join(verdict['problems']) +
             '. Redesign it with the autopilot-plan skill (--redesign), or pass --force')
-    repo = git_root() or '.'
-    if run_quiet(['git', 'check-ignore', '-q', '--', str(plan.resolve())], cwd=repo)[0] == 0:
+    repo = common.git_root() or '.'
+    if common.run_quiet(['git', 'check-ignore', '-q', '--', str(plan.resolve())], cwd=repo)[0] == 0:
         # a setup error in the repository: the run commits its plan, git refuses an ignored one
         die(f'git ignores the plan {plan}: remove its folder from .gitignore. The run commits '
             'the plan and archives it to completed/ at the end')
@@ -2224,11 +378,11 @@ def run_work(meta):
         return wt['branch'], wt['path'], wt['base'], f"the worktree was created from {wt['base']}"
     if start and not on_default_branch(repo, start):
         branch, base, why = start, None, None
-        _, log = run_quiet(['git', 'reflog', 'show', '--format=%gs', f'refs/heads/{start}'], cwd=repo)
+        _, log = common.run_quiet(['git', 'reflog', 'show', '--format=%gs', f'refs/heads/{start}'], cwd=repo)
         created = re.findall(r'branch: Created from (\S+)', log or '')
         source = created[-1] if created else None
         if source and source not in ('HEAD', start) and \
-                run_quiet(['git', 'rev-parse', '--verify', '-q', source], cwd=repo)[0] == 0:
+                common.run_quiet(['git', 'rev-parse', '--verify', '-q', source], cwd=repo)[0] == 0:
             base, why = source.removeprefix('origin/'), f'{start} was created from {source}'
         if not base:
             base, why = default.removeprefix('origin/'), 'the default branch (the source of ' \
@@ -2238,7 +392,7 @@ def run_work(meta):
         base = (start or default).removeprefix('origin/')
         why = f'the run started on {base}'
     folder = repo
-    _, listing = run_quiet(['git', 'worktree', 'list', '--porcelain'], cwd=repo)
+    _, listing = common.run_quiet(['git', 'worktree', 'list', '--porcelain'], cwd=repo)
     path = None
     for line in (listing or '').splitlines():
         if line.startswith('worktree '):
@@ -2342,13 +496,13 @@ class Supervisor:
                    else target.resolve().relative_to(Path(repo).resolve())).as_posix()
         except ValueError:
             return repo, argv
-        if run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'], cwd=repo)[0] != 0 \
-                or run_quiet(['git', 'cat-file', '-e', f'{branch}:{rel}'], cwd=repo)[0] != 0:
+        if common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'], cwd=repo)[0] != 0 \
+                or common.run_quiet(['git', 'cat-file', '-e', f'{branch}:{rel}'], cwd=repo)[0] != 0:
             return repo, argv  # first start: the runner creates the branch and commits the plan
         wt = Path(repo) / '.ralphex' / 'worktrees' / branch
         if not wt.is_dir():
-            run_quiet(['git', 'worktree', 'prune'], cwd=repo)
-            code, out = run_quiet(['git', 'worktree', 'add', str(wt), branch], cwd=repo, timeout=60)
+            common.run_quiet(['git', 'worktree', 'prune'], cwd=repo)
+            code, out = common.run_quiet(['git', 'worktree', 'add', str(wt), branch], cwd=repo, timeout=60)
             if code != 0:
                 raise ResumeBlocked(f'cannot check out {branch} in {wt}: {out}')
         if mode == 'config' or merged([cli_config_paths(None)[0], wt / '.ralphex/config']).get(
@@ -2385,8 +539,8 @@ class Supervisor:
         env['NO_COLOR'] = '1'
         env['PYTHONUTF8'] = '1'
         env['AUTOPILOT_PYTHON'] = sys.executable
-        kwargs = {} if WINDOWS else {'start_new_session': True}
-        if WINDOWS:
+        kwargs = {} if common.WINDOWS else {'start_new_session': True}
+        if common.WINDOWS:
             kwargs['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
         cwd, argv = self.launch()
         if self.state.get('skip_external'):
@@ -3003,9 +1157,9 @@ class Supervisor:
         """
         if not self.proc or self.proc.poll() is not None:
             return
-        if WINDOWS or not hasattr(signal, 'SIGQUIT'):
+        if common.WINDOWS or not hasattr(signal, 'SIGQUIT'):
             self.restart_now = True
-            kill_tree(self.proc.pid)
+            common.kill_tree(self.proc.pid)
             self.event('review-skipped', how='restart without external review')
             return
         os.kill(self.proc.pid, signal.SIGQUIT)
@@ -3185,7 +1339,7 @@ class Supervisor:
 
     def git_here(self, *argv):
         where = self.plan_path.parent if self.plan_path else Path(self.meta['repo'])
-        return run_quiet(['git', *argv], cwd=where)
+        return common.run_quiet(['git', *argv], cwd=where)
 
     def new_commits(self):
         """[(hash, subject)] committed since the last check, oldest first."""
@@ -3333,7 +1487,7 @@ class Supervisor:
                 'next --catch-up, then post the missed updates')
         how = 'notification'
         if tab:
-            code, out = run_quiet(wake_argv(tab, text), timeout=20)
+            code, out = common.run_quiet(wake_argv(tab, text), timeout=20)
             how = f"typed into the {tab['kind']} tab" if code == 0 else 'notification'
             if code != 0:
                 self.state['wake_error'] = out[-200:]
@@ -3368,8 +1522,8 @@ class Supervisor:
         proc = self.proc
         if not proc or proc.poll() is not None:
             return
-        if WINDOWS:
-            kill_tree(proc.pid)
+        if common.WINDOWS:
+            common.kill_tree(proc.pid)
             return
         try:
             pgid = os.getpgid(proc.pid)
@@ -3655,7 +1809,7 @@ def report(sdir, st, since):
             tail = fh.read().decode('utf-8', 'replace').splitlines()[1 if offset else 0:]
         activity = [clean_line(l)[:220] for l in tail if clean_line(l)
                     and not clean_line(l).startswith('=====')][-10:]
-    alive = pid_alive(st.get('pid'))
+    alive = common.pid_alive(st.get('pid'))
     status, waiting = st.get('status'), st.get('waiting')
     fresh = events_since(sdir, st, since)
     if answer_pending(sdir, st):
@@ -3726,7 +1880,7 @@ def watch_status(sdir):
             'flow': meta.get('flow'), 'status': st.get('status') if alive or st.get('status') in
             ('done', 'failed', 'stopped') else 'lost',
             'alive': alive, 'owner': meta.get('owner'),
-            'watched': bool(watcher.get('pid')) and pid_alive(watcher.get('pid')),
+            'watched': bool(watcher.get('pid')) and common.pid_alive(watcher.get('pid')),
             'between_watches': not watcher.get('pid') and now() - (watcher.get('ended') or 0)
             < WATCH_GAP_S,
             'seen': seen, 'seq': st.get('seq', 0), 'unseen_updates': len(unseen),
@@ -3740,7 +1894,7 @@ def cmd_watch_status(args):
         emit({'sessions': [watch_status(session_dir(args.session))]})
         return
     root = state_root() / 'sessions'
-    repo = git_root()
+    repo = common.git_root()
     out = []
     if root.exists():
         for d in sorted(root.iterdir(), reverse=True)[:40]:
@@ -3760,7 +1914,7 @@ def runs_needing_attention(cwd):
         os.chdir(cwd)
     except OSError:
         return []
-    repo = git_root()
+    repo = common.git_root()
     root = state_root() / 'sessions'
     if not repo or not root.exists():
         return []
@@ -4163,20 +2317,6 @@ def answer_pending(sdir, st):
         sent.get('prompt_id') == waiting.get('id')
 
 
-def limit_view(limit):
-    """Rate-limit episode with relative times, or None."""
-    if not limit:
-        return None
-    view = {k: limit.get(k) for k in ('tool', 'pattern', 'resets', 'retries', 'handled_by',
-                                      'wait_s', 'message')}
-    view['waiting_min'] = round((now() - limit.get('since', now())) / 60)
-    if limit.get('next_retry_at'):
-        view['next_retry_in_s'] = max(0, int(limit['next_retry_at'] - now()))
-    if limit.get('resets_at'):
-        view['resets_in_s'] = max(0, int(limit['resets_at'] - now()))
-    return view
-
-
 WAIT_QUIET = {'section', 'started', 'answered', 'auto-answer', 'waiting', 'limit-retry',
               'transient', 'extended', 'wake'}
 
@@ -4206,7 +2346,7 @@ def watch(sdir, since, prompt_after, timeout, any_event=False):
         new_prompt = st.get('status') == 'waiting' and not answer_pending(sdir, st) and (
             prompt_after is None or prompt.get('id', 0) > prompt_after)
         ended = st.get('status') in ('done', 'failed', 'stopped')
-        if new_prompt or ended or not pid_alive(st.get('pid')) and st.get('status') != 'starting':
+        if new_prompt or ended or not common.pid_alive(st.get('pid')) and st.get('status') != 'starting':
             break
         if any(e['kind'] not in WAIT_QUIET for e in fresh):
             break
@@ -4243,12 +2383,6 @@ def cmd_wait(args):
               'note': 'a newer wait watches this run; nothing to report'})
         return
     emit(out)
-
-
-def clock(seconds_from_now):
-    """'17:15 (in 30 min)' for a deadline seconds_from_now away."""
-    at = time.strftime('%H:%M', time.localtime(now() + seconds_from_now))
-    return f'{at} (in {max(1, round(seconds_from_now / 60))} min)'
 
 
 def next_text(out, sdir):
@@ -4541,7 +2675,7 @@ def cmd_skip_review(args):
     """Skip the external code review of a run: now if it runs, otherwise when it starts."""
     sdir = session_dir(args.session)
     st = read_json(sdir / 'state.json', {}) or {}
-    if not pid_alive(st.get('pid')):
+    if not common.pid_alive(st.get('pid')):
         die('the session is not running')
     inbox = sdir / 'inbox'
     (inbox / f'{time.time_ns()}.json').write_text(
@@ -4561,65 +2695,6 @@ def cmd_extend(args):
     emit({'ok': True, 'auto_answer_in_s': seconds})
 
 
-def timer_path(tid):
-    if not re.fullmatch(r'[\w.-]+', tid):
-        die('timer id: letters, digits, dot, dash, underscore')
-    path = state_root() / 'timers'
-    path.mkdir(parents=True, exist_ok=True)
-    return path / f'{tid}.json'
-
-
-def cmd_ask_timer(args):
-    """Timer for agent-level questions: start, wait (in chunks), cancel, extend."""
-    path = timer_path(args.id)
-    t = read_json(path, {}) or {}
-    if args.action == 'start':
-        rule = load_policy().get(args.decision)
-        if not rule:
-            die(f'unknown decision: {args.decision}; see the policy command')
-        timeout = parse_duration(args.seconds) if args.seconds else rule['timeout']
-        t = {'decision': args.decision, 'started': now(), 'state': 'pending',
-             'deadline': now() + timeout if timeout is not None else None,
-             'remind_before': rule['remind_before'], 'reminded': False}
-    elif not t:
-        die(f'no timer {args.id}')
-    elif args.action == 'cancel':
-        t['state'] = 'cancelled'
-    elif args.action == 'extend':
-        seconds = None if args.never else parse_duration(args.by)
-        t.update({'deadline': now() + seconds if seconds is not None else None,
-                  'reminded': False, 'state': 'pending'})
-    elif args.action == 'wait':
-        end = now() + args.max
-        while t.get('state') == 'pending':
-            deadline = t.get('deadline')
-            if deadline is None:
-                t['state_now'] = 'never'
-                break
-            remind_at = deadline - t['remind_before'] if t.get('remind_before') else None
-            if remind_at and not t.get('reminded') and now() >= remind_at:
-                t['reminded'] = True
-                write_json(path, t)
-                emit({'state': 'reminder', 'left_s': int(deadline - now()),
-                      'decision': t['decision']})
-                return
-            if now() >= deadline:
-                t['state'] = 'expired'
-                break
-            if now() >= end:
-                write_json(path, t)
-                emit({'state': 'pending', 'left_s': int(deadline - now()),
-                      'decision': t['decision']})
-                return
-            time.sleep(1)
-            t = read_json(path, t) or t
-    write_json(path, t)
-    left = int(t['deadline'] - now()) if t.get('deadline') else None
-    emit({'state': t.pop('state_now', None) or t['state'], 'decision': t['decision'],
-          'left_s': max(0, left) if left is not None else None,
-          'waited_min': round((now() - t['started']) / 60, 1)})
-
-
 def cmd_log(args):
     """Record an agent decision (recovery, fix, choice) in the session's decision log."""
     sdir = session_dir(args.session)
@@ -4635,19 +2710,12 @@ def cmd_log(args):
     emit({'ok': True})
 
 
-def cmd_timer(args):
-    """Sleep up to S seconds (for timed agent-level questions); prints elapsed time."""
-    start = now()
-    time.sleep(max(0, args.seconds))
-    emit({'ok': True, 'elapsed_s': round(now() - start)})
-
-
 def default_branch(repo):
-    code, out = run_quiet(['git', 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], cwd=repo)
+    code, out = common.run_quiet(['git', 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], cwd=repo)
     if code == 0 and out:
         return out
     for name in ('main', 'master'):
-        if run_quiet(['git', 'rev-parse', '--verify', '-q', name], cwd=repo)[0] == 0:
+        if common.run_quiet(['git', 'rev-parse', '--verify', '-q', name], cwd=repo)[0] == 0:
             return name
     return None
 
@@ -4751,12 +2819,12 @@ def implementation_place(repo, cfg=None, plan=None, baseline=None, branch_name=N
     cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
 
     def git(*argv):
-        code, out = run_quiet(['git', *argv], cwd=repo)
+        code, out = common.run_quiet(['git', *argv], cwd=repo)
         return out.strip() if code == 0 else None
 
     git_dir = Path(git('rev-parse', '--absolute-git-dir') or '.')
-    common = git('rev-parse', '--path-format=absolute', '--git-common-dir')
-    linked = bool(common) and git_dir.resolve() != Path(common).resolve()
+    common_dir = git('rev-parse', '--path-format=absolute', '--git-common-dir')
+    linked = bool(common_dir) and git_dir.resolve() != Path(common_dir).resolve()
     branch = git('branch', '--show-current') or ''
     default = (cfg.get('default_branch') or default_branch(repo) or '').removeprefix('origin/')
     on_default = branch == default if default else branch in ('main', 'master')
@@ -4845,9 +2913,9 @@ def sibling_path(repo, branch, names=None):
     <summary> is the plan title ("Add the cache" -> "Add-the-cache"); without one it is <Name>,
     the branch with a capital first letter ("add-cache" -> "Add-cache").
     """
-    code, common = run_quiet(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-                             cwd=repo)
-    main = Path(common).parent if code == 0 and common and Path(common).name == '.git' \
+    code, common_dir = common.run_quiet(
+        ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=repo)
+    main = Path(common_dir).parent if code == 0 and common_dir and Path(common_dir).name == '.git' \
         else Path(repo)
     safe = re.sub(r'[^A-Za-z0-9._-]+', '-', branch).strip('-') or 'run'
     extra = {k: re.sub(r'[^A-Za-z0-9._-]+', '-', str(v)).strip('-')
@@ -4919,7 +2987,7 @@ def pr_title(plan, branch):
 
 def worktree_of(repo, branch):
     """Path of an existing worktree that has branch checked out, or None."""
-    _, listing = run_quiet(['git', 'worktree', 'list', '--porcelain'], cwd=repo)
+    _, listing = common.run_quiet(['git', 'worktree', 'list', '--porcelain'], cwd=repo)
     path = None
     for line in (listing or '').splitlines():
         if line.startswith('worktree '):
@@ -4932,16 +3000,16 @@ def worktree_of(repo, branch):
 def restore_paths(repo, paths):
     """Give paths back their HEAD state in repo: tracked ones checked out, new ones removed."""
     repo = Path(repo)
-    tracked = [p for p in paths if run_quiet(['git', 'cat-file', '-e', f'HEAD:{p}'], cwd=repo)[0] == 0]
+    tracked = [p for p in paths if common.run_quiet(['git', 'cat-file', '-e', f'HEAD:{p}'], cwd=repo)[0] == 0]
     new = [p for p in paths if p not in tracked]
     problems = []
     for i in range(0, len(tracked), 100):
-        code, out = run_quiet(['git', 'checkout', 'HEAD', '--', *tracked[i:i + 100]], cwd=repo,
-                              timeout=60)
+        code, out = common.run_quiet(['git', 'checkout', 'HEAD', '--', *tracked[i:i + 100]], cwd=repo,
+                                     timeout=60)
         if code != 0:
             problems.append(out[-200:])
     if new:
-        run_quiet(['git', 'rm', '-q', '--cached', '--ignore-unmatch', '--', *new], cwd=repo)
+        common.run_quiet(['git', 'rm', '-q', '--cached', '--ignore-unmatch', '--', *new], cwd=repo)
     for p in new:
         f = repo / p
         try:
@@ -4971,7 +3039,7 @@ def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
     """
     repo = Path(repo)
     branch = plan_branch({'argv': ['ralphex', *cli_args], 'target': str(plan)})
-    _, base = run_quiet(['git', 'branch', '--show-current'], cwd=repo)
+    _, base = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     rel = Path(plan).resolve().relative_to(repo.resolve())
     existing = worktree_of(repo, branch)
     if existing and Path(existing).resolve() != repo.resolve():
@@ -4988,11 +3056,11 @@ def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
         n += 1
     if target.exists():
         die(f'{target} exists and is not a worktree of {branch}')
-    has_branch = run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
-                           cwd=repo)[0] == 0
+    has_branch = common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
+                                  cwd=repo)[0] == 0
     argv = ['git', 'worktree', 'add', str(target), branch] if has_branch else \
         ['git', 'worktree', 'add', '-b', branch, str(target), base]
-    code, out = run_quiet(argv, cwd=repo, timeout=120)
+    code, out = common.run_quiet(argv, cwd=repo, timeout=120)
     if code != 0:
         die(f'git worktree add failed: {out[-300:]}')
     plan_rel = rel.as_posix()
@@ -5011,7 +3079,7 @@ def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
         src, dst = repo / name, target / name
         if name in dirty and state.get(name) is None and not src.exists():
             # deleted during the flow: delete it on the new branch too
-            if run_quiet(['git', 'rm', '-q', '--ignore-unmatch', '--', name], cwd=target)[0] == 0:
+            if common.run_quiet(['git', 'rm', '-q', '--ignore-unmatch', '--', name], cwd=target)[0] == 0:
                 removed.append(name)
         elif (src.is_file() or src.is_symlink()) and (name in dirty or not dst.exists()):
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -5021,13 +3089,13 @@ def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
             copied.append(name)
     if copied or removed:
         if copied:
-            code, out = run_quiet(['git', 'add', '--', *copied], cwd=target)
+            code, out = common.run_quiet(['git', 'add', '--', *copied], cwd=target)
             if code != 0:
                 die(f'could not stage {", ".join(copied[:5])} in {target}: {out[-300:]}')
         extra = [p for p in copied + removed if p != plan_rel and p not in REPO_CONFIGS
                  and not p.startswith('.ralphex/scripts/')]
         msg = f'add plan and flow changes: {branch}' if extra else f'add plan: {branch}'
-        code, out = run_quiet(['git', 'commit', '-m', msg], cwd=target, timeout=60)
+        code, out = common.run_quiet(['git', 'commit', '-m', msg], cwd=target, timeout=60)
         if code != 0:
             die(f'could not commit the plan in {target}: {out[-300:]}')
     # only after the commit holds them: give this checkout its files back as in HEAD
@@ -5039,7 +3107,7 @@ def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
 
 
 def cmd_place(args):
-    repo = git_root()
+    repo = common.git_root()
     if not repo:
         die('not inside a git repository')
     emit(implementation_place(repo, plan=args.plan, baseline=flow_baseline(args.flow),
@@ -5081,12 +3149,12 @@ def cmd_publish(args):
         emit(out)
 
     def git(*argv, timeout=60):
-        return run_quiet(['git', *argv], cwd=folder, timeout=timeout)
+        return common.run_quiet(['git', *argv], cwd=folder, timeout=timeout)
 
     if mode == 'off':
         return finish('publish --mode off: the user asked to keep the branch local')
-    if run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
-                 cwd=meta['repo'])[0] != 0:
+    if common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
+                        cwd=meta['repo'])[0] != 0:
         return finish(f'the run made no branch {branch}')
     if branch == base:
         return finish(f'the run worked on {base} itself: nothing to compare')
@@ -5119,8 +3187,8 @@ def cmd_publish(args):
     body = Path(args.body_file).read_text(encoding='utf-8') if args.body_file else \
         f'Implements `{Path(meta["target"]).name}` (autopilot run {sdir.name}).\n'
     if host == 'github' and shutil.which('gh'):
-        code, view = run_quiet(['gh', 'pr', 'view', branch, '--json', 'url,state,baseRefName'],
-                               cwd=folder, timeout=60)
+        code, view = common.run_quiet(['gh', 'pr', 'view', branch, '--json', 'url,state,baseRefName'],
+                                      cwd=folder, timeout=60)
         try:
             existing = json.loads(view) if code == 0 else None
         except ValueError:
@@ -5137,7 +3205,7 @@ def cmd_publish(args):
         tool = {'github': 'gh', 'gitlab': 'glab'}.get(host)
         return finish(f'pushed only: install and log in to {tool} to open the pull request'
                       if tool else f'pushed only: no pull request support for {url}')
-    code, msg = run_quiet(argv, cwd=folder, timeout=120)
+    code, msg = common.run_quiet(argv, cwd=folder, timeout=120)
     link = re.findall(r'https?://\S+', msg or '')
     if code != 0 or not link:
         return finish('pull request not created: ' + ((msg or '').splitlines() or ['?'])[-1][:300])
@@ -5282,7 +3350,7 @@ def cmd_report(args):
         else:
             base = default_branch(repo)
             folder = repo
-            _, branch = run_quiet(['git', 'branch', '--show-current'], cwd=repo)
+            _, branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
         git = {'branch': branch, 'base': base, 'folder': folder}
         published = [d for d in decisions if d.get('by') == 'autopilot'
                      and re.match(r'(Opened|Updated) pull request|Pushed |Did not publish',
@@ -5290,9 +3358,9 @@ def cmd_report(args):
         if published:
             git['published'] = published[-1]['text']
         if base and branch and branch != base.split('/')[-1]:
-            _, commits = run_quiet(['git', 'log', '--oneline', '--no-decorate',
-                                    f'{base}..{branch}'], cwd=folder)
-            _, stat = run_quiet(['git', 'diff', '--stat', f'{base}...{branch}'], cwd=folder)
+            _, commits = common.run_quiet(['git', 'log', '--oneline', '--no-decorate',
+                                           f'{base}..{branch}'], cwd=folder)
+            _, stat = common.run_quiet(['git', 'diff', '--stat', f'{base}...{branch}'], cwd=folder)
             git['commits'] = commits.splitlines()[:60]
             git['diffstat'] = stat.splitlines()[-25:]
     emit({'flow': flow, 'sessions': sessions, 'decisions': decisions, 'timeouts': timeouts,
@@ -5310,16 +3378,16 @@ def cmd_stop(args):
         emit({'ok': True, 'session': sdir.name,
               'status': 'stop queued' if args.after_task else 'stop cancelled'})
         return
-    if pid_alive(st.get('pid')):
+    if common.pid_alive(st.get('pid')):
         inbox = sdir / 'inbox'
         (inbox / f'{time.time_ns()}.json').write_text(json.dumps({'stop': True}))
         for _ in range(150):
-            if not pid_alive(st.get('pid')):
+            if not common.pid_alive(st.get('pid')):
                 break
             time.sleep(0.2)
-        kill_tree(st.get('pid'), graceful=False)
-    if pid_alive(st.get('child_pid')):
-        kill_tree(st.get('child_pid'))
+        common.kill_tree(st.get('pid'), graceful=False)
+    if common.pid_alive(st.get('child_pid')):
+        common.kill_tree(st.get('child_pid'))
     emit({'ok': True, 'session': sdir.name, 'status': 'stopped'})
 
 
@@ -5362,7 +3430,7 @@ def cmd_shim(args):
 # ---------------------------------------------------------------- argparse
 
 def main(argv=None):
-    if WINDOWS:
+    if common.WINDOWS:
         for stream in (sys.stdin, sys.stdout, sys.stderr):
             if hasattr(stream, 'reconfigure'):
                 stream.reconfigure(encoding='utf-8')

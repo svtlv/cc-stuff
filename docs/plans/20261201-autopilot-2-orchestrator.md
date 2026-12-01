@@ -92,16 +92,16 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 
 | Module (in `autopilot_driver/`) | Concern (code from `autopilot.py`) |
 |---|---|
-| `common.py` | constants, `SCRIPT`, emit/die/now, JSON files, `run_quiet`, `command_kwargs`, `find_cli`, `git_root`, `writable`, `state_root`, `detect_host`, session dirs, process helpers, `kill_tree`, `detach_kwargs`, `clean_line` |
+| `common.py` | constants (with the stall, heartbeat and wake times and `WRAPPER_MARKER`), `SCRIPT`, emit/die/now, JSON files, `run_quiet`, `command_kwargs`, `find_cli`, `git_root`, `writable`, `state_root`, `detect_host`, session dirs, process helpers, `kill_tree`, `detach_kwargs`, `clean_line` |
 | `patterns.py` | runner-output regexes, `PHASES`, review questions, version minimums |
-| `timing.py` | durations, `POLICY`, `load_policy`, `clock`, `policy`/`timer`/`ask-timer` commands |
-| `limits.py` | reset parsing, limit wording, `limit_view` |
-| `ini.py` | `ini_set`, `ini_active`, `redact`, `config-set`/`config-show`/`config-unset` |
-| `templates.py` | config templates, `config_state`, `config-init`, `install-wrapper` |
+| `timing.py` | durations (`go_duration`, `parse_duration`, `fmt_duration`), `POLICY`, `autopilot_config`, `load_policy`, `clock`, `policy`/`timer`/`ask-timer` commands |
+| `limits.py` | reset parsing, `limit_view` (the limit wording regexes stay in `patterns.py`) |
+| `ini.py` | `ini_set`, `ini_active`, `redact`, config paths (`cli_config_paths`, `router_config_paths`, `router_log_path`), `merged`, `config-set`/`config-show`/`config-unset` |
+| `templates.py` | config templates, `comment_out_values`, `config_state`, `config-init`, `install-wrapper` |
 | `docsconfig.py` | wrapper parsing, `claude_docs`, `doc_drift`, `set-docs` |
-| `updates.py` | release lookup, install source, update cache, pending and skipped updates |
-| `capabilities.py` | Claude/Codex status, executor fallback, plan review support, review capability, spec problems, router catalog, `catalog` |
-| `doctor.py` | config paths, `merged`, `tool_info`, repo configs, `doctor`, `config-summary` |
+| `updates.py` | release lookup, `tool_info`, `runner_version`, install source, update cache, pending and skipped updates |
+| `capabilities.py` | Claude/Codex status, executor fallback, plan review support, review capability, `spec_mode`, spec problems, router catalog, `catalog` |
+| `doctor.py` | `tracked_state`, repo configs, `doctor`, `config-summary`; the config paths, `merged` and `tool_info` live lower (`ini.py`, `updates.py`), so `capabilities.py` and `doctor.py` do not import each other |
 | `plancheck.py` | `check-plan`, `plan-rev` |
 | `sessions.py` | `list`, shims, `require_tools`, `start_session`, `plan`/`plan-review`/`run` |
 | `wake.py` | terminals, `own_tab`, `wake_argv`, `notify`, `wake_mode` |
@@ -126,13 +126,13 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 - Create: `autopilot/skills/autopilot/scripts/autopilot_driver/__init__.py`, `common.py`, `patterns.py`, `timing.py`, `limits.py`, `ini.py`, `templates.py`, `docsconfig.py`, `updates.py`, `capabilities.py`, `doctor.py`, `plancheck.py`, `sessions.py` (session discovery only)
 - Modify: `autopilot/skills/autopilot/scripts/autopilot.py`, `tests/test_autopilot.py`
 
-- [ ] create the package and move the code of the setup-side modules from the Module Map without changes to logic, output or messages
-- [ ] move session discovery first: `list_sessions` and the helpers it calls go into `sessions.py` in this task, because `cmd_doctor` calls `list_sessions`; `doctor.py` imports it from `sessions.py`, and Task 2 adds the rest of `sessions.py`
-- [ ] keep `SCRIPT` pointing at `scripts/autopilot.py`; keep the module docstrings short and add a one-line docstring per module
-- [ ] in `autopilot.py`, import the moved names from the package so the remaining code works unchanged
-- [ ] change `tests/test_autopilot.py` to import the moved modules and patch names where they are looked up (patch rule above)
-- [ ] check that `python3 autopilot/skills/autopilot/scripts/autopilot.py doctor --json` still runs after this task (session discovery comes from `sessions.py`)
-- [ ] run `python3 -m unittest discover -s tests`: all 155 tests pass - must pass before task 2
+- [x] create the package and move the code of the setup-side modules from the Module Map without changes to logic, output or messages
+- [x] move session discovery first: `list_sessions` and the helpers it calls go into `sessions.py` in this task, because `cmd_doctor` calls `list_sessions`; `doctor.py` imports it from `sessions.py`, and Task 2 adds the rest of `sessions.py`
+- [x] keep `SCRIPT` pointing at `scripts/autopilot.py`; keep the module docstrings short and add a one-line docstring per module
+- [x] in `autopilot.py`, import the moved names from the package so the remaining code works unchanged
+- [x] change `tests/test_autopilot.py` to import the moved modules and patch names where they are looked up (patch rule above)
+- [x] check that `python3 autopilot/skills/autopilot/scripts/autopilot.py doctor --json` still runs after this task (session discovery comes from `sessions.py`)
+- [x] run `python3 -m unittest discover -s tests`: all 155 tests pass - must pass before task 2 (157 with the 2 new layout tests)
 
 ### Task 2: Run-side modules and the thin entry point
 
