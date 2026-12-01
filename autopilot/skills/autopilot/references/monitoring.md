@@ -184,7 +184,7 @@ each, and commits outside tasks (review fixes) get their own line.
 | `task-start`, `phase-start` | `▶` | None |
 | `task-done`, `commit` | `✓`, `•` | None |
 | `restart`, `error` | `⚠` | None; recovery follows only on `failed` |
-| `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run |
+| `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run. For `request_too_long`, recommend the long-context keys and apply them between tasks (`limits.md`) |
 | `stalled` (no output for 20 min) | `⚠` | Read the last lines of `log` and add one plain sentence on what it is stuck on; recover only when the process is gone |
 | `limit`, `limit-cleared` | `⏸`, `▶` | The reset as a clock time, per `limits.md` |
 | `auto-answered` | `⏱` | None |

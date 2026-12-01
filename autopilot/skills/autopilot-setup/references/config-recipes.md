@@ -213,28 +213,50 @@ template:
 | `[agrouter]` | `classifier_provider` | `typesafe` or `openai` (Stage 3) | every user of the repository routes with the same classifier; each keeps the key for it in the global config or `AGROUTER_CLASSIFIER_API_KEY` |
 | `[cli.codex.availability.limits]` | `error_prefix` | `"ERROR: agrouter: "` | when Codex is routed: the runner then reads a Codex quota block as a limit and waits; an old global config may hold `"agrouter: "` |
 | `[cli.<name>]` | `enabled` | `false` | only for a CLI that is missing or unwanted for this repository |
-| `[agrouter]`, `[classifier.typesafe]` | "Large Doc Sets" keys | see below | only for large doc sets |
+| `[agrouter]`, `[classifier.typesafe]` | "Long Context" keys | see below | every repository with routing docs and the TypeSafe classifier |
 
 When the user's global router config has other active non-secret values
 (for example a longer `timeout` or a changed `routing_policy`), show them
 and ask whether the repository takes them too. Never copy `api_key`.
 
-## Large Doc Sets: Local Router Limits
+## Long Context: Local Router Limits
 
-Sum the chosen docs' sizes. One TypeSafe request holds about
-`request_tokens × bytes_per_token` bytes (30000 × 3 ≈ 90 KB by default,
-including the questions). Above roughly 60 KB, offer long-context routing
-for this repository in `.agrouter/config` (TypeSafe only):
+Write these keys into the repository `.agrouter/config` for every
+repository that passes routing docs (`CLAUDE.md`/`AGENTS.md` or
+`README.md`, in `claude_args` or the Codex wrapper) with the TypeSafe
+classifier. The size of the docs does not matter:
 
 | Section | Key | Value | Why |
 |---|---|---|---|
-| `[agrouter]` | `timeout` | `120s` | long inputs take longer to route |
 | `[classifier.typesafe]` | `long_context` | `true` | raises the provider limit to 260000 tokens |
 | `[classifier.typesafe]` | `request_tokens` | `128000` | allowance per routing request |
-| `[classifier.typesafe]` | `bytes_per_token` | `2.5` | code and docs pack more tokens per byte |
+| `[classifier.typesafe]` | `bytes_per_token` | `2.5` | code, plans and logs pack more tokens per byte |
+| `[agrouter]` | `timeout` | `120s` | long inputs take longer to route |
+
+Why: one routing request holds the docs and the task prompt. Task prompts,
+plans and progress logs grow during a run. With the short context
+(30000 tokens, `bytes_per_token = 3`), the request soon exceeds the limit.
+The router then fails with `request_too_long` and falls back to the CLI
+defaults: the run continues, but the classifier chooses no model or effort.
+
+```
+ docs + task prompt + plan + progress ─► agrouter request
+                                            ├─ short context ─► request_too_long ─► CLI defaults
+                                            └─ long context  ─► model and effort chosen
+```
+**Note:** the long-context keys keep routing on for the whole run. Without
+them, routing stops as soon as the prompts grow.
+
+Keep the global router config on the short context: it serves manual
+`agrouter` use on the console, where requests stay small.
+
+OpenAI classifier: there is no long-context flag. Keep its own
+`request_tokens` and write none of the keys above.
 
 Write only these keys in addition to the recipe above; everything else
-comes from the embedded defaults. Never add `api_key` here.
+comes from the embedded defaults. Never add `api_key` here. `AP doctor`
+and `AP config-summary` list a missing `long_context = true` as an issue
+("router: short context") with the keys to add.
 
 ## Classifier and Key (global router config)
 

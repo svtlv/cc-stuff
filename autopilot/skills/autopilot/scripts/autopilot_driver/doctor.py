@@ -21,6 +21,54 @@ from .sessions import list_sessions
 from .layout import detect_layout
 
 
+# the "Long Context" keys setup writes into .agrouter/config for a repository that routes
+# with docs through TypeSafe (config-recipes.md); the global config keeps the short context
+LONG_CONTEXT_KEYS = (('classifier.typesafe', 'long_context', 'true'),
+                     ('classifier.typesafe', 'request_tokens', '128000'),
+                     ('classifier.typesafe', 'bytes_per_token', '2.5'),
+                     ('agrouter', 'timeout', '120s'))
+
+
+def routes_through_router(repo, cfg):
+    return ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
+        codex_routed(repo, cfg)
+
+
+def routing_docs(repo, cfg):
+    """The docs the router gets: --doc files in claude_args and the Codex wrapper's docs."""
+    docs = claude_docs(cfg.get('claude_args')) if ROUTER in cfg.get('claude_command', '') else []
+    wrapper = parse_wrapper(repo, cfg.get('codex_command'))
+    if wrapper and wrapper['routes']:
+        docs += wrapper['docs'] + wrapper['doc_dirs']
+    return sorted(set(docs))
+
+
+def missing_long_context(repo, cfg):
+    """The long-context keys the repository router config lacks, as '[section] key = value'.
+
+    Empty unless the repository routes with docs through the TypeSafe classifier and its
+    router config does not set long_context = true. Only the repository file counts:
+    teammates and CI may have no global config, and the global one stays on the short context.
+    """
+    router = Path(repo) / '.agrouter/config'
+    if not router.exists() or not routes_through_router(repo, cfg) or \
+            not routing_docs(repo, cfg):
+        return []
+    provider = merged(router_config_paths(repo)).get('agrouter', {}).get(
+        'classifier_provider', 'typesafe')
+    if provider.strip('"\'') != 'typesafe':
+        return []
+    local = merged([router])
+
+    def value(section, key):
+        return str(local.get(section, {}).get(key, '')).strip('"\'').lower()
+
+    if value('classifier.typesafe', 'long_context') == 'true':
+        return []
+    return [f'[{sec}] {key} = {want}' for sec, key, want in LONG_CONTEXT_KEYS
+            if value(sec, key) != want]
+
+
 def tracked_state(repo, path):
     if not (Path(repo) / path).exists():
         return 'missing'
@@ -76,6 +124,7 @@ def cmd_config_summary(args):
             'long_context': rlocal.get(f'classifier.{provider}', {}).get('long_context'),
             'request_tokens': rlocal.get(f'classifier.{provider}', {}).get('request_tokens'),
             'bytes_per_token': rlocal.get(f'classifier.{provider}', {}).get('bytes_per_token'),
+            'long_context_missing': missing_long_context(repo, eff),
             'disabled_clis': sorted(s[4:] for s, v in rall.items()
                                     if s.startswith('cli.') and s.count('.') == 1
                                     and v.get('enabled') == 'false'),
@@ -96,8 +145,7 @@ def cmd_config_summary(args):
 def repo_config_states(repo, cfg):
     """{path: missing|partial|full} for the configs this repository needs."""
     wanted = {'.ralphex/config': 'ralphex', '.autopilot/config': 'autopilot'}
-    if ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
-            codex_routed(repo, cfg):
+    if routes_through_router(repo, cfg):
         wanted['.agrouter/config'] = 'agrouter'
     return {path: config_state(Path(repo) / path, tool)
             for path, tool in sorted(wanted.items(), key=lambda i: list(CONFIG_DEST.values()).index(i[0]))}
@@ -120,6 +168,10 @@ def missing_repo_configs(repo, cfg):
         issues.append('the router config (.agrouter/config) does not set '
                       '[agrouter] classifier_provider: users without a global config '
                       'would route with the default provider')
+    short = missing_long_context(repo, cfg)
+    if short:
+        issues.append('router: short context; long task prompts fail with request_too_long: '
+                      f"set {', '.join(short)} in .agrouter/config (autopilot-setup reconfigure)")
     if codex_routed(repo, cfg):
         prefix = merged(router_config_paths(repo)).get(
             'cli.codex.availability.limits', {}).get('error_prefix')

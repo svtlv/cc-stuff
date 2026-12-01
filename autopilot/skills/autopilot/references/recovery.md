@@ -12,7 +12,7 @@ failed ─► classify ─► known fix? ──yes──► apply ─► log ─
                                                    no ─► stop: report + what is needed
         ◄──────────────── up to 3 recovery rounds per flow ─────────────────────────┘
 ```
-**Note:** the driver already retries crashes, and the runner and driver wait out rate limits on their own (`limits.md`); a limited run is never a failure to recover from. This
+**Note:** the driver already retries crashes, and the runner and driver wait out rate limits on their own (`limits.md`); a limited run is never a failure to recover from, and neither is a router fallback. This
 playbook starts where the driver gives up: fatal errors, the restart limit,
 or the same error three times.
 
@@ -31,6 +31,7 @@ or the same error three times.
 | Codex missing or logged out during the external review | Handled by the driver: it restarts the run without the review (`review-skipped`). Report it; offer `codex login` or `external_review_tool = none` for later. | yes (automatic) |
 | `unknown flag` / `unknown option` | Remove the offending flag from the extra arguments or the config line it came from; start again. | yes |
 | `agrouter: ... config` / exit 2 from the router | `AP config-show` the router configs, fix the key named in the error per `config-recipes.md`. | yes, except the API key |
+| `router-fallback` with code `request_too_long` | Not a failure: the run continues on the CLI defaults. Recommend the long-context keys (setup `reconfigure`, property 8) and apply them between tasks, after a `task-done` line ("Router Fallback: request_too_long" in `limits.md`). TypeSafe only. | yes (between tasks) |
 | `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. Log it as a critical decision and say so in the report. | bypass yes, key no |
 | Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps. Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |

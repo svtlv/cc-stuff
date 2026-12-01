@@ -25,7 +25,7 @@ config, applies to every repository), `default` (built in).
 | 5 | Router | Claude ✓ · Codex ✓ | local |
 | 6 | External code review | codex, read-only sandbox · Codex usable ✓ | local |
 | 7 | Limits and timeouts | wait 15m · idle off · session off | local |
-| 8 | Large-doc routing | long context, 128000 tokens, 2.5 bytes/token, 120s | `.agrouter/config` |
+| 8 | Long-context routing | long context, 128000 tokens, 2.5 bytes/token, 120s | `.agrouter/config` |
 | 9 | CLIs the router may pick | all enabled | |
 | 10 | Classifier and key | typesafe, key set | global |
 | 11 | Response times | defaults | global |
@@ -41,7 +41,11 @@ Stage 4 steps 4–5. For a partial one ("is partial"), recommend
 `AP config-init --tool <tool> --merge`: it keeps every current value and
 its comments, and backs up the old file. A missing
 `[agrouter] classifier_provider` or a wrong Codex quota
-prefix is fixed with `config-set`. Obsolete `[review]` or `[publish]` keys
+prefix is fixed with `config-set`. For "router: short context", the
+issue names the missing long-context keys (`router_local.long_context_missing`):
+offer to add them (property 8, Recommended). Without them, long task prompts
+fail with `request_too_long` and runs fall back to the CLI defaults.
+Obsolete `[review]` or `[publish]` keys
 are removed with `config-unset` (autopilot no longer reads them). Copy the values the user has in the
 global configs, so the repository keeps working the same way without
 them. Mention the file states from `files`
@@ -65,7 +69,7 @@ current value as the first option ("keep").
 | 5 | Router on/off | Off: `claude_command = claude`, `claude_args = --dangerously-skip-permissions --output-format stream-json --verbose`, `codex_command = codex`, and fixed phase models (routing specs mean nothing without the router). The router's CLI switches (property 9) then no longer apply: the CLIs run directly. On: the recipe's `claude_command`/`claude_args` and the wrapper. |
 | 6 | External code review | `external_review_tool` = `codex`, `none` or `custom` (+ `custom_review_script`); `codex_sandbox = read-only` for review. Not available with the Codex executor. Show `reviews.code_review` first; when Codex is configured but not usable, offer to fix it or set `none`. |
 | 7 | Limits and timeouts | `wait_on_limit` (`15m`, or unset to inherit), `idle_timeout`, `session_timeout`; warn that `idle_timeout` must exceed the router timeout plus time to first output. |
-| 8 | Large-doc routing | Set or unset the "Large Doc Sets" keys in `.agrouter/config` (`AP config-set`/`config-unset` with `--section`). Never an API key there. |
+| 8 | Long-context routing | Set the four "Long Context" keys of `config-recipes.md` in `.agrouter/config` (`AP config-set .agrouter/config long_context --section classifier.typesafe --value true`, and the same for `request_tokens`, `bytes_per_token` and `[agrouter] timeout`). They are the default for a repository with routing docs and the TypeSafe classifier; unset them (`config-unset`) only when the user asks. The OpenAI classifier has no long-context flag. Never an API key there. |
 | 9 | CLIs for routing | Disable: `[cli.<name>] enabled = false` in `.agrouter/config`. Re-enable: unset the local key when only this repository disabled it; when the global router config disables it (`router_local.disabled_clis` lists it, the local file does not), write `enabled = true` locally, since unsetting falls back to the global `false`. Keep the executor's CLI enabled when it is routed. These switches affect routed calls only; a CLI run directly (No router) ignores them. |
 | 10 | Classifier and key | Setup Stage 3. |
 | 11 | Response times | Setup Stage 4b (this repository's `.autopilot/config`, or the user's global file). |

@@ -216,9 +216,14 @@ teammates and CI may have no global config.
    Windows pair on Windows), then set `codex_command` to the returned path.
 4. Set the router keys from "Recipe: Repository Router Config" in
    `config-recipes.md`: the classifier provider, the Codex quota prefix,
-   `[cli.<name>] enabled = false` for a missing or unwanted CLI and, when
-   the chosen docs exceed about 60 KB in total (sum file sizes), the
-   long-context limits ("Large Doc Sets"). Never a key.
+   `[cli.<name>] enabled = false` for a missing or unwanted CLI and, for
+   every repository with routing docs and the TypeSafe classifier, the
+   "Long Context" keys: `[classifier.typesafe] long_context = true`,
+   `request_tokens = 128000`, `bytes_per_token = 2.5` and
+   `[agrouter] timeout = 120s`. Without them, long task prompts fail
+   with `request_too_long` and the run falls back to the CLI defaults.
+   Write them by default, whatever the size of the docs. The OpenAI
+   classifier gets none of them. Never a key.
 5. `.autopilot/config` keeps its template defaults. Response times
    (Stage 4b) go there when the user changes them for this repository.
    They are the only autopilot setting.

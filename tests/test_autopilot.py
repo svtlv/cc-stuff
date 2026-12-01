@@ -1299,7 +1299,9 @@ class Reconfigure(unittest.TestCase):
             'this repository has no autopilot config (.autopilot/config): run autopilot-setup repo'])
         (self.repo / '.agrouter').mkdir()
         (self.repo / '.agrouter/config').write_text(
-            '# agrouter embedded defaults\n[agrouter]\nclassifier_provider = typesafe\n')
+            '# agrouter embedded defaults\n[agrouter]\nclassifier_provider = typesafe\n'
+            'timeout = 120s\n[classifier.typesafe]\nlong_context = true\n'
+            'request_tokens = 128000\nbytes_per_token = 2.5\n')
         (self.repo / '.autopilot').mkdir()
         (self.repo / '.autopilot/config').write_text(templates.autopilot_template())
         cfg = self.repo / '.ralphex/config'
@@ -1389,7 +1391,7 @@ class Reconfigure(unittest.TestCase):
         self.ap('config-set', '.agrouter/config', 'classifier_provider', '--section', 'agrouter',
                 '--value', 'typesafe')
         issues = self.ap('config-summary')['issues']
-        self.assertFalse(any('agrouter' in i for i in issues), issues)
+        self.assertFalse(any('classifier_provider' in i for i in issues), issues)
 
     def test_secrets_never_go_into_repository_configs(self):
         res = subprocess.run([sys.executable, str(DRIVER), 'config-set', '.agrouter/config', 'api_key',

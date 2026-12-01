@@ -131,7 +131,7 @@ Run `/autopilot:autopilot-setup` (or `$autopilot-setup`) directly. It walks thro
    .ralphex/config                     runner template, routed keys explained
    .ralphex/scripts/codex-agrouter.sh  Codex through agrouter
    .agrouter/config                    router template: classifier provider, Codex quota prefix,
-                                       disabled CLIs, long-context limits for large doc sets
+                                       disabled CLIs, long-context limits (TypeSafe with docs)
    .autopilot/config                   autopilot template: response times only
    ```
    **Note:** on Windows the wrapper is `codex-agrouter.cmd` plus
