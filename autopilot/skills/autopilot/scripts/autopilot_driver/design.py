@@ -8,6 +8,7 @@ from .plancheck import FENCE_RE
 # at most this many steps plan, run or merge at the same time (rate limits; not a setting)
 MAX_ACTIVE = 3
 ACTIVE_STATES = ('planning', 'running', 'merging')
+SCOPE_LIMIT = 2000  # characters of step scope in a plan description (Windows command lines)
 TABLE_START = '<!-- autopilot:steps -->'
 TABLE_END = '<!-- /autopilot:steps -->'
 TABLE_HEAD = ('| Story | Title | Depends on | State | Plan | Branch | PR |',
@@ -369,6 +370,100 @@ def render_steps(text, steps, states=None):
     after = [''] if at >= len(lines) or lines[at].strip() else []
     lines[at:at] = before + block + after
     return nl.join(lines)
+
+
+def split_row(line):
+    """The cells of one Markdown table row; an escaped pipe stays in its cell."""
+    row = line.strip()
+    row = row[1:] if row.startswith('|') else row
+    row = row[:-1] if row.endswith('|') and not row.endswith('\\|') else row
+    return [c.strip().replace('\\|', '|') for c in re.split(r'(?<!\\)\|', row)]
+
+
+def tables(lines):
+    """[(header cells, [row cells, ...])] of the Markdown tables outside code blocks."""
+    found, block = [], []
+    for _, line, fenced in list(scan(lines)) + [(0, '', False)]:
+        if not fenced and line.lstrip().startswith('|'):
+            block.append(split_row(line))
+            continue
+        if len(block) >= 2 and all(re.fullmatch(r':?-+:?', c) for c in block[1] if c):
+            found.append((block[0], block[2:]))
+        block = []
+    return found
+
+
+def section_body(lines, pattern):
+    """The lines of the first section whose plain title matches pattern, to the next heading
+    of the same or a higher level."""
+    heads = headings(lines)
+    for start, level, title in heads:
+        if re.match(pattern, plain_title(title)):
+            end = next((i for i, lvl, _ in heads if i > start and lvl <= level), len(lines))
+            return lines[start + 1:end]
+    return []
+
+
+def step_questions(text, sid):
+    """The rows of the Open questions tables that belong to step sid, as {header: cell}.
+
+    A table with a Step (or Story) column gives the rows whose cell in it names the id
+    ("6a", "Step 3", "1 / 6b"); a table without one gives the rows that mention
+    "Step <id>" or "Story <id>".
+    """
+    sid = str(sid).lower()
+    lines = text.replace('\r\n', '\n').split('\n')
+    out = []
+    for header, rows in tables(section_body(lines, dict(SECTIONS)['Open questions'])):
+        col = next((i for i, h in enumerate(header) if re.search(r'(?i)\b(?:step|story)\b', h)),
+                   None)
+        for cells in rows:
+            if col is not None:
+                ids = re.findall(r'\b(\d+[a-z]?)\b', cells[col].lower()) if col < len(cells) else []
+            else:
+                ids = [m.lower() for c in cells for m in
+                       re.findall(r'(?i)\b(?:step|story)\s+(\d+[a-z]?)\b', c)]
+            if sid in ids:
+                out.append({h or f'column {i + 1}': c
+                            for i, (h, c) in enumerate(zip(header, cells)) if c})
+    return out
+
+
+def flat(text):
+    return ' '.join(str(text or '').split())
+
+
+def step_brief(text, sid, design_path, limit=SCOPE_LIMIT):
+    """The plan description of step sid of a design, in one line; None for an unknown id.
+
+    It names the epic and the step, then gives the scope (cut at limit characters), the
+    dependencies, the Done when line and the open questions assigned to the step. One line,
+    because a newline never reaches a runner started through a .cmd file on Windows.
+    """
+    steps, _ = parse_steps(text)
+    step = next((s for s in steps if s['id'] == str(sid).lower()), None)
+    if step is None:
+        return None
+    label = f"{step['keyword']} {step['id']}"
+    scope = flat(step['scope'])
+    if len(scope) > limit:
+        scope = scope[:limit].rstrip() + ' ... (the rest is in the epic)'
+    deps = step['depends_on']
+    parts = [f"{label} — {flat(step['title'])}, one story of the epic {design_path}: read "
+             f'its section "### {label}" and the parts of the epic it names.']
+    if scope:
+        parts.append(f'Scope: {scope}')
+    parts.append('Depends on: ' + (f"{', '.join(deps)} (merged before this story starts)."
+                                   if deps else 'none.'))
+    if step['done_when']:
+        parts.append(f"Done when: {flat(step['done_when']).rstrip('.')}.")
+    questions = step_questions(text, step['id'])
+    if questions:
+        parts.append('Open questions assigned to this story (settle each one in the plan and '
+                     'record the answer): ' + ' '.join(
+                         f'({n}) ' + '; '.join(f'{flat(k)}: {flat(v)}' for k, v in q.items())
+                         for n, q in enumerate(questions, 1)) + '.')
+    return ' '.join(parts)
 
 
 def cmd_design_check(args):

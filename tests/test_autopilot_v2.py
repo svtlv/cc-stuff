@@ -64,6 +64,46 @@ class Repo(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         return json.loads(res.stdout.strip().splitlines()[-1])
 
+    def start_plan(self, *flags, args=('--desc', 'add caching'), env_extra=None):
+        """Start `plan` with a runner that records its argv; (session.json, runner argv)."""
+        base = Path(self.tmp.name)
+        fake = base / ('fake-cli.py' if os.name == 'nt' else 'fake-cli')
+        fake.write_text(f'#!{sys.executable}\n' + ARGS_RUNNER, encoding='utf-8')
+        fake.chmod(0o755)
+        fakebin = base / 'bin'
+        fakebin.mkdir(exist_ok=True)
+        for name in ('claude', 'codex'):
+            python_tool(fakebin / name, textwrap.dedent('''\
+                import json, sys
+                if '--version' in sys.argv:
+                    print('cli 0.169.0')
+                elif 'auth' in sys.argv:
+                    print(json.dumps({'loggedIn': True}))
+                '''))
+        args_file = base / 'runner-args.json'
+        if args_file.exists():  # from an earlier start in the same test
+            args_file.unlink()
+        env = dict(self.env, AUTOPILOT_CLI=str(fake), AUTOPILOT_NO_ROUTER='1',
+                   AUTOPILOT_BACKOFF='0', AUTOPILOT_CODEX_LOGIN_OK='1',
+                   AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), FAKE_ARGS=str(args_file),
+                   PATH=str(fakebin) + os.pathsep + os.environ['PATH'])
+        for var in ('ORCA_TERMINAL_HANDLE', 'TMUX', 'TMUX_PANE', 'WEZTERM_PANE', 'KITTY_WINDOW_ID',
+                    'KITTY_LISTEN_ON', 'ITERM_SESSION_ID', 'CLAUDE_CODE_SESSION_ID',
+                    'CODEX_THREAD_ID'):
+            env.pop(var, None)
+        env.update(env_extra or {})
+        start = self.drive('plan', *args, '--max-restarts', '0', *flags, env=env)
+        meta = json.loads((Path(start['state_dir']) / 'session.json').read_text(encoding='utf-8'))
+        deadline = time.time() + 30
+        while not args_file.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        runner = json.loads(args_file.read_text(encoding='utf-8'))
+        state = Path(start['state_dir']) / 'state.json'
+        while time.time() < deadline and json.loads(state.read_text(encoding='utf-8')).get(
+                'status') not in ('done', 'failed', 'stopped'):
+            time.sleep(0.1)
+        return meta, runner
+
 
 class DocsLayout(Repo):
 
@@ -207,42 +247,6 @@ class PlanContext(Repo):
         self.assertNotIn('\n', prompt)
         self.assertEqual(sessions.plan_prompt('add caching', str(self.repo), no_context=True),
                          ('add caching', {'context': None}))
-
-    def start_plan(self, *flags):
-        base = Path(self.tmp.name)
-        fake = base / ('fake-cli.py' if os.name == 'nt' else 'fake-cli')
-        fake.write_text(f'#!{sys.executable}\n' + ARGS_RUNNER, encoding='utf-8')
-        fake.chmod(0o755)
-        fakebin = base / 'bin'
-        fakebin.mkdir(exist_ok=True)
-        for name in ('claude', 'codex'):
-            python_tool(fakebin / name, textwrap.dedent('''\
-                import json, sys
-                if '--version' in sys.argv:
-                    print('cli 0.169.0')
-                elif 'auth' in sys.argv:
-                    print(json.dumps({'loggedIn': True}))
-                '''))
-        args_file = base / 'runner-args.json'
-        env = dict(self.env, AUTOPILOT_CLI=str(fake), AUTOPILOT_NO_ROUTER='1',
-                   AUTOPILOT_BACKOFF='0', AUTOPILOT_CODEX_LOGIN_OK='1',
-                   AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), FAKE_ARGS=str(args_file),
-                   PATH=str(fakebin) + os.pathsep + os.environ['PATH'])
-        for var in ('ORCA_TERMINAL_HANDLE', 'TMUX', 'TMUX_PANE', 'WEZTERM_PANE', 'KITTY_WINDOW_ID',
-                    'KITTY_LISTEN_ON', 'ITERM_SESSION_ID', 'CLAUDE_CODE_SESSION_ID',
-                    'CODEX_THREAD_ID'):
-            env.pop(var, None)
-        start = self.drive('plan', '--desc', 'add caching', '--max-restarts', '0', *flags, env=env)
-        meta = json.loads((Path(start['state_dir']) / 'session.json').read_text(encoding='utf-8'))
-        deadline = time.time() + 30
-        while not args_file.exists() and time.time() < deadline:
-            time.sleep(0.1)
-        runner = json.loads(args_file.read_text(encoding='utf-8'))
-        state = Path(start['state_dir']) / 'state.json'
-        while time.time() < deadline and json.loads(state.read_text(encoding='utf-8')).get(
-                'status') not in ('done', 'failed', 'stopped'):
-            time.sleep(0.1)
-        return meta, runner
 
     def test_context_block_in_the_runner_argv(self):
         self.write('AGENTS.md', '# agents\n')

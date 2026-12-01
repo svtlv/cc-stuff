@@ -199,8 +199,9 @@ The skills adapt to what the host can do, not to its name:
 | load skills by name, ask with a question tool, start subagents | used when present; otherwise files are read directly, questions go in plain text, work is done inline |
 
 Sandboxed shells need full access (network and long-lived processes) for
-autopilot commands; session state falls back to `.git/autopilot` when the
-home directory is not writable. The host and the executor are independent:
+autopilot commands; session state falls back to `.git/autopilot` (the main
+checkout's `.git`, shared by all its worktrees) when the home directory is
+not writable. The host and the executor are independent:
 a Codex or Gemini host can drive runs executed by Claude Code, and the
 other way round.
 

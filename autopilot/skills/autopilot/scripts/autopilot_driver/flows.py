@@ -1,0 +1,392 @@
+"""Flow state: <state>/flows/<flow>/flow.json, worker claims and the step states of a design."""
+import contextlib
+import os
+import secrets
+import time
+from pathlib import Path
+
+from . import common
+from .common import FLOW_ID_RE, die, emit, now, read_json, session_active, write_json
+from .design import ACTIVE_STATES, MAX_ACTIVE, check_design, ready, step_brief
+from .wake import host_session_id, own_tab
+from .worktree import dirty_snapshot
+
+KINDS = ('simple', 'complex')
+STAGES = ('triage', 'design', 'design-review', 'plan', 'explain', 'decide', 'run', 'publish',
+          'merge', 'report')
+FIRST_STAGE = {'simple': 'plan', 'complex': 'design'}
+STEP_STATES = ('queued', 'planning', 'running', 'merging', 'done', 'failed', 'blocked')
+# the changes `design step` may make; `done` and `merging` belong to `design merge`
+MOVES = {
+    'queued': ('planning', 'failed', 'blocked'),
+    'planning': ('queued', 'running', 'failed', 'blocked'),
+    'running': ('failed', 'blocked'),
+    'merging': ('failed', 'blocked'),
+    'failed': ('queued',),
+    'blocked': ('queued', 'failed'),
+    'done': (),
+}
+SETTABLE = tuple(s for s in MOVES if s not in ('done', 'merging'))  # what `design step` sets
+HISTORY = 50  # state changes kept per step
+
+
+class FlowError(ValueError):
+    """A flow command that cannot be done; the text says why and what to do."""
+
+
+def new_flow_id():
+    return f"flow-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+
+
+def flow_file(flow):
+    return common.flow_dir(flow) / 'flow.json'
+
+
+def load_flow(flow):
+    """The flow.json of a flow, or None for no flow, a bad id or a flow without one (v1)."""
+    if not flow or not FLOW_ID_RE.fullmatch(flow):
+        return None
+    info = read_json(flow_file(flow))
+    return info if isinstance(info, dict) else None
+
+
+def require_flow(flow):
+    info = load_flow(flow)
+    if info is None:
+        raise FlowError(f'unknown flow {flow}: it has no flow.json; start it with flow start')
+    return info
+
+
+@contextlib.contextmanager
+def edit_flow(flow):
+    """flow.json of an existing flow for a change under the flow lock.
+
+    Parallel workers write the same file, so every change reads it again under the lock
+    (common.file_lock) and writes it back when the block ends without an error.
+    """
+    if not flow or not FLOW_ID_RE.fullmatch(flow):
+        raise FlowError(f'bad flow id: {flow!r}')
+    folder = common.flow_dir(flow)
+    missing = f'unknown flow {flow}: it has no flow.json; start it with flow start'
+    if not (folder / 'flow.json').is_file():  # no lock file in the folder of an unknown flow
+        raise FlowError(missing)
+    with common.file_lock(folder / 'flow.lock'):
+        info = read_json(folder / 'flow.json')
+        if not isinstance(info, dict):
+            raise FlowError(missing)
+        yield info
+        info['updated'] = now()
+        write_json(folder / 'flow.json', info)
+
+
+def abs_state_root():
+    return Path(os.path.abspath(common.state_root()))
+
+
+def start_flow(kind, task, repo, base_branch=None, flow=None):
+    """Make the flow folder and its flow.json; the dirty files of repo become the baseline."""
+    if kind not in KINDS:
+        raise FlowError(f'bad kind {kind!r}: use simple or complex')
+    flow = flow or new_flow_id()
+    folder = common.flow_dir(flow, create=True)
+    if not base_branch:
+        code, out = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
+        base_branch = out if code == 0 and out else None
+    root = abs_state_root()
+    info = {'flow': flow, 'kind': kind, 'task': task, 'owner': host_session_id(),
+            'tab': own_tab(), 'repo': str(repo), 'base_branch': base_branch,
+            'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
+            'state_root': str(root), 'stage': FIRST_STAGE[kind], 'design': None, 'steps': {},
+            'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo)}
+    with common.file_lock(folder / 'flow.lock'):
+        if (folder / 'flow.json').exists():
+            raise FlowError(f'flow {flow} exists already')
+        write_json(folder / 'flow.json', info)
+    return info
+
+
+def step_id(step):
+    """A step id as the design parser writes it: "Story 6A" and "6A" give "6a"."""
+    if step is None:
+        return None
+    text = str(step).strip().lower()
+    for word in ('story ', 'step '):
+        if text.startswith(word):
+            text = text[len(word):].strip()
+    return text
+
+
+def claim_key(stage, step):
+    return f"{stage}:{step if step is not None else '-'}"
+
+
+def claim(flow, worker, stage, step=None):
+    """Record that worker works on stage (and step) of the flow, before any runner starts.
+
+    An active claim of another worker for the same stage and step belongs to a lost worker:
+    it becomes `lost` and the restart count of that stage and step goes up by one. A claim of
+    the same worker for the same stage and step only renews it.
+    """
+    if stage not in STAGES:
+        raise FlowError(f"bad stage {stage!r}: use {', '.join(STAGES)}")
+    if not worker or not worker.strip():
+        raise FlowError('--worker is empty')
+    worker, step = worker.strip(), step_id(step)
+    with edit_flow(flow) as info:
+        steps = info.get('steps') or {}
+        if step is not None and steps and step not in steps:
+            raise FlowError(f"flow {flow} has no step {step}; its steps: {', '.join(steps)}")
+        workers = info.setdefault('workers', {})
+        restarts = info.setdefault('restarts', {})
+        key = claim_key(stage, step)
+        replaced = []
+        for label, other in workers.items():
+            if label != worker and other.get('state') == 'active' and \
+                    other.get('stage') == stage and other.get('step') == step:
+                other.update(state='lost', ended=now(), replaced_by=worker)
+                replaced.append(label)
+        if replaced:
+            restarts[key] = restarts.get(key, 0) + 1
+        mine = workers.get(worker) or {}
+        if mine.get('state') == 'active' and (mine.get('stage'), mine.get('step')) == (stage, step):
+            mine['renewed'] = now()
+        else:
+            mine = {'worker': worker, 'stage': stage, 'step': step, 'claimed': now(),
+                    'claimed_iso': time.strftime('%Y-%m-%dT%H:%M:%S'), 'state': 'active'}
+        mine['restarts'] = restarts.get(key, 0)
+        workers[worker] = mine
+        info['stage'] = 'steps' if step is not None else stage
+        return dict(mine, flow=flow, replaced=replaced)
+
+
+def release(flow, worker):
+    """End the claim of worker (it finished its stage); a second release changes nothing."""
+    with edit_flow(flow) as info:
+        mine = (info.get('workers') or {}).get(worker)
+        if not mine:
+            raise FlowError(f'worker {worker} has no claim in flow {flow}')
+        if mine.get('state') == 'active':
+            mine.update(state='released', ended=now())
+        return dict(mine, flow=flow)
+
+
+def step_list(info):
+    """The steps of flow.json in design order, as the design functions take them."""
+    return [{'id': sid, 'depends_on': s.get('depends_on') or []}
+            for sid, s in (info.get('steps') or {}).items()]
+
+
+def ready_steps(info):
+    return ready(step_list(info), info.get('steps') or {})
+
+
+def set_design(flow, path, repo=None):
+    """Attach a design to the flow: its path, title and steps (new steps are queued).
+
+    Refuses a design that `design check` does not call ready. `design start` calls it.
+    """
+    result = check_design(path)
+    if result['verdict'] != 'ready':
+        raise FlowError('the design is not ready: ' + '; '.join(result['problems']))
+    path = Path(path).resolve()
+    try:
+        rel = path.relative_to(Path(repo).resolve()).as_posix() if repo else path.as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    with edit_flow(flow) as info:
+        old = info.get('steps') or {}
+        info['design'] = {'path': rel, 'file': str(path), 'title': result['title']}
+        info['steps'] = {s['id']: dict(old.get(s['id']) or {'state': 'queued'},
+                                       title=s['title'], depends_on=s['depends_on'])
+                         for s in result['steps']}
+        return info
+
+
+def dependents(info, sid):
+    """Every step that needs sid, directly or through other steps, in design order."""
+    found, todo = set(), [sid]
+    while todo:
+        cur = todo.pop()
+        for other in step_list(info):
+            if cur in other['depends_on'] and other['id'] not in found:
+                found.add(other['id'])
+                todo.append(other['id'])
+    return [s['id'] for s in step_list(info) if s['id'] in found]
+
+
+def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None):
+    """Change the state of one design step; returns the change and the ready steps.
+
+    A failed or blocked step blocks every step that needs it; a retry (failed or blocked
+    back to queued) frees them again. `planning` needs every dependency done and a free
+    slot (at most MAX_ACTIVE active steps).
+    """
+    if state == 'done':
+        raise FlowError('only design merge sets a step done: it merges the step branch into '
+                        'the integration branch first')
+    if state == 'merging':
+        raise FlowError('only design merge sets a step merging')
+    if state not in MOVES:
+        raise FlowError(f"bad state {state!r}: use {', '.join(SETTABLE)}")
+    sid = step_id(sid)
+    with edit_flow(flow) as info:
+        steps = info.get('steps') or {}
+        if not steps:
+            raise FlowError(f'flow {flow} has no design steps: run design start first')
+        step = steps.get(sid)
+        if step is None:
+            raise FlowError(f"flow {flow} has no step {sid}; its steps: {', '.join(steps)}")
+        old = step.get('state') or 'queued'
+        if state != old and state not in MOVES[old]:
+            allowed = ', '.join(MOVES[old]) or 'none (final)'
+            raise FlowError(f'step {sid} cannot go from {old} to {state}; from {old} it can go '
+                            f'to: {allowed}')
+        if state == 'planning' and old != 'planning':
+            waiting = [d for d in step.get('depends_on') or []
+                       if (steps.get(d) or {}).get('state') != 'done']
+            if waiting:
+                raise FlowError(f"step {sid} waits for step(s) {', '.join(waiting)}: a step "
+                                'starts only after every dependency is merged (done)')
+            active = [k for k, s in steps.items() if k != sid and s.get('state') in ACTIVE_STATES]
+            if len(active) >= MAX_ACTIVE:
+                raise FlowError(f"{len(active)} steps are active ({', '.join(active)}): at most "
+                                f'{MAX_ACTIVE} steps plan, run or merge at the same time')
+        step['state'] = state
+        for name, value in (('reason', reason), ('plan', plan), ('session', session), ('pr', pr)):
+            if value is not None:
+                step[name] = value
+        if state == 'blocked':  # set by hand: a retry of a dependency does not free it
+            step['manual_block'] = True
+        step.setdefault('history', []).append(
+            {'from': old, 'to': state, 't': now(), **({'reason': reason} if reason else {})})
+        step['history'] = step['history'][-HISTORY:]
+        blocked, freed = [], []
+        if state in ('failed', 'blocked'):
+            for dep in dependents(info, sid):
+                other = steps[dep]
+                if other.get('state') in ('queued', 'blocked'):
+                    by = other.setdefault('blocked_by', [])
+                    if sid not in by:
+                        by.append(sid)
+                    if other.get('state') == 'queued':
+                        other['state'] = 'blocked'
+                        blocked.append(dep)
+        elif state == 'queued':
+            step.pop('manual_block', None)
+            for dep, other in steps.items():
+                by = other.get('blocked_by') or []
+                if sid in by:
+                    by.remove(sid)
+                    if not by:
+                        other.pop('blocked_by', None)
+                        if other.get('state') == 'blocked' and not other.get('manual_block'):
+                            other['state'] = 'queued'
+                            freed.append(dep)
+        return {'flow': flow, 'step': sid, 'state': state, 'from': old, 'blocked': blocked,
+                'unblocked': freed, 'ready': ready_steps(info)}
+
+
+def flow_sessions(flow):
+    """The runner sessions of a flow, oldest first."""
+    root = common.state_root() / 'sessions'
+    out = []
+    if not flow or not root.exists():
+        return out
+    for d in sorted(root.iterdir()):
+        meta = read_json(d / 'session.json', {}) or {}
+        if meta.get('flow') != flow:
+            continue
+        st = read_json(d / 'state.json', {}) or {}
+        out.append({'session': d.name, 'kind': meta.get('kind'), 'step': meta.get('step'),
+                    'target': meta.get('target'), 'status': st.get('status'),
+                    'alive': session_active(st)})
+    return out
+
+
+def status(flow):
+    """What a new chat needs to carry on: the stage, the claims, the restarts and the steps."""
+    info = require_flow(flow)
+    workers = info.get('workers') or {}
+    return {'flow': flow, 'kind': info.get('kind'), 'stage': info.get('stage'),
+            'task': info.get('task'), 'repo': info.get('repo'),
+            'base_branch': info.get('base_branch'), 'owner': info.get('owner'),
+            'state_root': str(abs_state_root()), 'design': info.get('design'),
+            'claims': [{k: w.get(k) for k in ('worker', 'stage', 'step', 'state', 'restarts',
+                                              'claimed_iso')} for w in workers.values()],
+            'active_claims': sorted(k for k, w in workers.items() if w.get('state') == 'active'),
+            'restarts': info.get('restarts') or {},
+            'steps': {sid: {k: s.get(k) for k in ('title', 'state', 'depends_on', 'blocked_by',
+                                                  'reason', 'plan', 'session', 'pr')
+                            if s.get(k) not in (None, [])}
+                      for sid, s in (info.get('steps') or {}).items()},
+            'ready': ready_steps(info) if info.get('steps') else [],
+            'baseline_files': len(info.get('baseline') or {}),
+            'sessions': flow_sessions(flow)}
+
+
+def step_description(flow, sid, repo=None):
+    """(one-line plan description, session extra) of a design step of the flow."""
+    info = require_flow(flow)
+    sid = step_id(sid)
+    found = info.get('design') or {}
+    if not found.get('path'):
+        raise FlowError(f'flow {flow} has no design: run design start first')
+    candidates = [Path(repo) / found['path']] if repo else []
+    candidates.append(Path(found.get('file') or found['path']))
+    path = next((p for p in candidates if p.is_file()), None)
+    if path is None:
+        raise FlowError(f"the design file is gone: {found['path']}")
+    brief = step_brief(path.read_text(encoding='utf-8', errors='replace'), sid, found['path'])
+    if brief is None:
+        raise FlowError(f"the design {found['path']} has no step {sid}")
+    return brief, {'step': sid, 'design': found['path']}
+
+
+def session_owner(flow):
+    """(owner chat, tab) of the flow for a new session, or (None, None) without flow.json."""
+    info = load_flow(flow) or {}
+    return info.get('owner'), info.get('tab')
+
+
+def run_flow_command(fn, *args, **kwargs):
+    """Call fn and emit its result; a FlowError or a lock timeout ends the command with an error."""
+    try:
+        emit(fn(*args, **kwargs))
+    except (FlowError, common.LockTimeout) as exc:
+        die(str(exc))
+
+
+def cmd_flow_start(args):
+    repo = common.git_root()
+    if not repo:
+        die('not inside a git repository')
+    task = ' '.join((args.task or '').split())
+    if not task:
+        die('--task is empty')
+
+    def start():
+        info = start_flow(args.kind, task, repo, base_branch=args.base)
+        return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
+                'repo': info['repo'], 'base_branch': info['base_branch'],
+                'state_root': info['state_root'],
+                'flow_dir': str(common.flow_dir(info['flow'])),
+                'baseline_files': len(info['baseline']),
+                'env': f"AUTOPILOT_STATE_DIR={info['state_root']}"}
+    run_flow_command(start)
+
+
+def cmd_flow_status(args):
+    run_flow_command(status, args.flow)
+
+
+def cmd_flow_claim(args):
+    run_flow_command(claim, args.flow, args.worker, args.stage, args.step)
+
+
+def cmd_flow_release(args):
+    run_flow_command(release, args.flow, args.worker)
+
+
+def cmd_design_step(args):
+    run_flow_command(set_step, args.flow, args.step, args.state, reason=args.reason,
+                     plan=args.plan, session=args.session, pr=args.pr)

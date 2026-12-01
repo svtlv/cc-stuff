@@ -21,6 +21,7 @@ from .place import implementation_place, prepare_worktree
 from .wake import host_session_id, own_tab
 from .plancheck import check_plan
 from .layout import context_block, detect_layout
+from .flows import FlowError, session_owner, step_description
 
 
 def in_repo(meta, repo):
@@ -132,10 +133,13 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
     _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     # the files that had changes before this flow: a move to a new worktree leaves them here
     baseline = None if flow else dirty_snapshot(repo)
+    # a session of a flow with flow.json belongs to the flow's owner chat and tab (the
+    # orchestrator), not to the worker that starts it
+    owner, tab = session_owner(flow)
     write_json(sdir / 'session.json', {
         'start_branch': start_branch or None,
         'kind': kind, 'target': target, 'repo': repo, 'argv': argv, 'cli_args': list(cli_args),
-        'owner': host_session_id(), 'tab': own_tab(),
+        'owner': owner or host_session_id(), 'tab': tab or own_tab(),
         'max_restarts': max_restarts, 'created': now(),
         'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}', 'executor': executor,
         'policy': load_policy(),
@@ -204,9 +208,21 @@ def plan_prompt(desc, repo, no_context=False):
 
 
 def cmd_plan(args):
-    prompt, extra = plan_prompt(args.desc, common.git_root(), getattr(args, 'no_context', False))
-    start_session('plan', args.desc, args.cli_args, args.max_restarts, args.flow, extra=extra,
-                  prompt=prompt)
+    desc, step_extra = args.desc, {}
+    repo = common.git_root()
+    if getattr(args, 'step', None) is not None:
+        if not args.flow:
+            die('--step needs --flow: the step belongs to the design of a flow')
+        try:
+            brief, step_extra = step_description(args.flow, args.step, repo)
+        except FlowError as exc:
+            die(str(exc))
+        desc = desc or brief
+    if not desc:
+        die('plan needs --desc, or --flow and --step for a story of a design')
+    prompt, extra = plan_prompt(desc, repo, getattr(args, 'no_context', False))
+    start_session('plan', desc, args.cli_args, args.max_restarts, args.flow,
+                  extra={**step_extra, **extra}, prompt=prompt)
 
 
 def cmd_plan_review(args):

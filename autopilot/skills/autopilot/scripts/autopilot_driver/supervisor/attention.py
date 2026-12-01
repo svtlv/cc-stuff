@@ -8,6 +8,11 @@ from ..wake import notify, wake_argv, wake_mode
 from ..watch import events_since, watch_status
 
 
+def same_step(step):
+    """A step id to compare: "6A" and "6a" are one step; None stays None."""
+    return None if step is None else str(step).strip().lower()
+
+
 class AttentionMixin:
     """Find out why the owner chat is needed, wake it, and linger after the end."""
 
@@ -62,11 +67,22 @@ class AttentionMixin:
         self.event('wake', how=how, why=why)
 
     def superseded_in_flow(self):
-        """A later session of the same flow (a resume, a recovery restart) carries on."""
+        """A later session of the same flow and step (a resume, a recovery restart) carries on.
+
+        The steps of a design run in parallel in one flow: a session of another step never
+        counts. Sessions without a step compare only with other sessions without a step.
+        """
         flow, root = self.meta.get('flow'), self.sdir.parent
-        return bool(flow) and any(
-            d.name > self.sdir.name and (read_json(d / 'session.json', {}) or {}).get('flow') == flow
-            for d in root.iterdir() if d.is_dir())
+        if not flow:
+            return False
+        step = same_step(self.meta.get('step'))
+        for d in root.iterdir():
+            if not d.is_dir() or d.name <= self.sdir.name:
+                continue
+            meta = read_json(d / 'session.json', {}) or {}
+            if meta.get('flow') == flow and same_step(meta.get('step')) == step:
+                return True
+        return False
 
     def linger(self):
         """After the end, keep waking the owner chat until it has seen the end (bounded)."""

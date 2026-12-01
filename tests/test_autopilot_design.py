@@ -471,6 +471,79 @@ class StepTable(unittest.TestCase):
         self.assertIn('| 2 | Two | — | queued |', out)
 
 
+class StepQuestions(unittest.TestCase):
+    """The Open questions rows that a step's plan settles, and the plan description."""
+
+    def numbers(self, text, sid):
+        return [q['#'] for q in design.step_questions(text, sid)]
+
+    def test_rows_by_the_step_column_of_the_svtlv_example(self):
+        text = (FIXTURES / 'svtlv-design-example-converted.md').read_text(encoding='utf-8')
+        self.assertEqual(self.numbers(text, '1'), ['2', '7'])
+        self.assertEqual(self.numbers(text, '2'), ['1', '6', '11'])
+        self.assertEqual(self.numbers(text, '3'), ['13'])
+        self.assertEqual(self.numbers(text, '6a'), ['3', '4', '5', '10'])
+        # "1 / 6b" names two steps; "6B" is the same id as "6b"
+        self.assertEqual(self.numbers(text, '6B'), ['7', '8', '9', '12'])
+        self.assertEqual(self.numbers(text, '5'), [])
+        row = design.step_questions(text, '3')[0]
+        self.assertEqual(list(row), ['#', 'Step', 'Question', 'Proposed default'])
+        self.assertTrue(row['Question'].startswith('How is the Telegram login stored'))
+
+    def test_rows_by_a_mention_when_the_table_has_no_step_column(self):
+        text = COMPLETE.replace(
+            '| # | Step | Question | Proposed default |\n|---|---|---|---|\n| 1 | 2 | Feed caps? | None |',
+            '| Question | Default |\n|:---|---:|\n| Feed caps for Story 2? | None |\n'
+            '| Retry \\| backoff in step 6A? | 3 tries |\n| Which story 23 fields? | all |')
+        self.assertEqual(design.step_questions(text, '2'),
+                         [{'Question': 'Feed caps for Story 2?', 'Default': 'None'}])
+        self.assertEqual(design.step_questions(text, '6a'),
+                         [{'Question': 'Retry | backoff in step 6A?', 'Default': '3 tries'}])
+        self.assertEqual(design.step_questions(text, '3'), [])
+
+    def test_tables_outside_open_questions_and_in_code_blocks_do_not_count(self):
+        text = COMPLETE.replace('| gRPC inside | Reuse the contracts. |',
+                                '| Step 2 owns it | Story 2. |')
+        text = text.replace('| 1 | 2 | Feed caps? | None |',
+                            '| 1 | 2 | Feed caps? | None |\n\n```\n| 9 | 2 | In code? | x |\n```')
+        self.assertEqual(self.numbers(text, '2'), ['1'])
+
+    def test_the_step_description(self):
+        brief = design.step_brief(COMPLETE, '3', 'docs/designs/20261201-digest.md')
+        self.assertTrue(brief.startswith(
+            'Step 3 — User service, one story of the epic docs/designs/20261201-digest.md: '
+            'read its section "### Step 3" and the parts of the epic it names.'), brief)
+        self.assertIn(' Scope: - People and their logins. #### Notes for the plan The service '
+                      'has no caller yet. ', brief)
+        self.assertIn(' Depends on: 1 (merged before this story starts). ', brief)
+        self.assertTrue(brief.endswith(' Done when: one login gives one user.'), brief)
+        self.assertNotIn('Open questions', brief)
+        self.assertNotIn('\n', brief)
+
+    def test_the_step_description_with_its_open_questions(self):
+        brief = design.step_brief(COMPLETE, '2', 'd.md')
+        self.assertIn(' Depends on: 1 (merged ', brief)
+        self.assertTrue(brief.endswith(
+            ' Done when: the seeded setup holds every current source. Open questions assigned '
+            'to this story (settle each one in the plan and record the answer): (1) #: 1; '
+            'Step: 2; Question: Feed caps?; Proposed default: None.'), brief)
+        first = design.step_brief(COMPLETE, '1', 'd.md')
+        self.assertIn(' Depends on: none. ', first)
+        text = (FIXTURES / 'svtlv-design-example-converted.md').read_text(encoding='utf-8')
+        brief = design.step_brief(text, '6a', 'docs/designs/20261104-multi-user-digest.md')
+        self.assertIn(' (1) #: 3; Step: 6a; Question: Should a new allowed user', brief)
+        self.assertIn(' (4) #: 10; Step: 6a; ', brief)
+        self.assertNotIn('\n', brief)
+
+    def test_a_long_scope_is_cut_and_an_unknown_step_has_no_description(self):
+        text = COMPLETE.replace('- People and their logins.', '- ' + 'word ' * 600)
+        brief = design.step_brief(text, '3', 'd.md', limit=100)
+        scope = brief.split(' Scope: ', 1)[1].split(' Depends on:', 1)[0]
+        self.assertTrue(scope.endswith(' ... (the rest is in the epic)'), scope)
+        self.assertLessEqual(len(scope), 100 + len(' ... (the rest is in the epic)'))
+        self.assertIsNone(design.step_brief(COMPLETE, '9', 'd.md'))
+
+
 class DesignCommand(unittest.TestCase):
 
     def drive(self, *args):

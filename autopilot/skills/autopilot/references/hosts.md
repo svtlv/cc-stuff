@@ -19,7 +19,9 @@ are optional. The driver uses the same Python implementation on all platforms.
 | Reading files | Sibling skills and references are loaded by path | — |
 
 State goes to `~/.local/state/autopilot` (`%LOCALAPPDATA%\autopilot`), or
-to `<repo>/.git/autopilot` when a sandbox blocks the home directory. The
+to `<repo>/.git/autopilot` when a sandbox blocks the home directory (the
+common `.git` of the main checkout, so every linked worktree uses the same
+folder). The
 driver strips the host's own session variables (`CLAUDECODE`,
 `CODEX_THREAD_ID`, `CODEX_SANDBOX`, ...) from the runner's environment, so
 a nested `claude` or `codex` never believes it runs inside the host.

@@ -65,9 +65,18 @@ def dirty_snapshot(repo):
 
 
 def flow_baseline(flow):
-    """The dirty files when the flow started (its first session), or None when unknown."""
+    """The dirty files when the flow started, or None when unknown.
+
+    `flow start` stores them in flow.json; a flow without one (v1) has them in its first session.
+    """
+    if not flow:
+        return None
+    if common.FLOW_ID_RE.fullmatch(flow):
+        info = read_json(state_root() / 'flows' / flow / 'flow.json', {}) or {}
+        if isinstance(info.get('baseline'), dict):
+            return info['baseline']
     root = state_root() / 'sessions'
-    if not flow or not root.exists():
+    if not root.exists():
         return None
     for d in sorted(root.iterdir()):
         meta = read_json(d / 'session.json', {}) or {}

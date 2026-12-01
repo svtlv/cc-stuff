@@ -32,7 +32,11 @@ wrapper pair, Python selection and review-skip recovery.
 | Command | Purpose |
 |---|---|
 | `doctor --json [--latest]` | `cli.plan_review` (the runner reviews plans: v1.7.0-windows.4 or newer), `cli_config.executor` and `cli_config.spec_problems` (phase specs naming the other executor's models), `host` hint (name, sandboxed, network_disabled) and `state_dir`, tools, versions, config locations, effective runner settings, router key presence (never the key), repo cleanliness, active sessions, `docs_layout` (the `layout` output, null outside a repository), plus `missing_tools` (runner or router not installed) and `setup_incomplete` (no key, no repo config) for the setup gate in `preflight.md`. `--latest` asks GitHub for the newest releases (`latest`). `--updates` does the same at most once in 24 hours (cached in the state directory) and adds `updates` (installed tools with a newer release: `tool`, `installed`, `latest`, `via` = brew/package/script/go (an old `go install` copy)/null, `other_copies` later on `PATH`), `updates_skipped` and `updates_check` (`fresh`, `cached` or `offline`). `--skip-updates` stops offering the releases reported now. `cli.via` and `router.via` tell how each tool was installed. |
-| `plan --desc TEXT [--flow ID] [--max-restarts N] [--no-context] [-- CLI ARGS]` | Start plan creation (`--plan TEXT`), with the runner's plan review after the plan file is written. Default 2 restarts. Prints `session`, `flow` and `plan_review` (false: the runner is too old to review plans). The runner gets TEXT plus one context line: read the context files of `layout` before planning, and the side-finding rule (fix a small issue in scope now, else write a backlog item in `docs/backlog/`). The session keeps TEXT as its `target` and the files in `context`. `--no-context` sends TEXT only. |
+| `plan (--desc TEXT \| --flow ID --step N) [--flow ID] [--max-restarts N] [--no-context] [-- CLI ARGS]` | Start plan creation (`--plan TEXT`), with the runner's plan review after the plan file is written. Default 2 restarts. Prints `session`, `flow` and `plan_review` (false: the runner is too old to review plans). The runner gets TEXT plus one context line: read the context files of `layout` before planning, and the side-finding rule (fix a small issue in scope now, else write a backlog item in `docs/backlog/`). The session keeps TEXT as its `target` and the files in `context`. `--no-context` sends TEXT only. `--step N` (with `--flow`) plans one story of the flow's design: without `--desc`, TEXT comes from the design (one line: the epic path, the story id and title, its scope, cut at 2000 characters, `Depends on`, `Done when`, and the rows of the Open questions tables assigned to the story: by a Step or Story column, else by a `Step <id>` or `Story <id>` mention); the session keeps `step` and `design`. A session of a flow with `flow.json` takes the owner chat and tab from it, so the orchestrator chat stays the owner when a worker starts the session. |
+| `flow start --kind simple\|complex --task TEXT [--base B]` | Start a flow: the folder `<state>/flows/<flow>/` with `flow.json` (`kind`, `task`, `owner` chat, `tab`, `repo`, `base_branch` (default: the current branch), `created`, `state_root`, `stage` (`plan` or `design`), `design`, `steps`, `workers` (the claims), `restarts`, `baseline`). `baseline` holds the files that had changes when the flow started; `run --new-worktree --flow` and `place --flow` read it first (then, for a flow without `flow.json`, the first session as in v1). Prints `flow`, `kind`, `stage`, `repo`, `base_branch`, `state_root` (absolute), `flow_dir`, `baseline_files` and `env` (`AUTOPILOT_STATE_DIR=<absolute state root>`): pass that line to every worker brief and runner launch of the flow. Every change of `flow.json` holds the flow lock (`flow.lock`, see `file_lock`), because parallel workers write it. |
+| `flow status --flow ID` | What a new chat needs to carry on: `kind`, `stage` (`steps` while design steps run), `task`, `repo`, `base_branch`, `owner`, `state_root`, `design` (`path`, `file`, `title`), `claims` (`worker`, `stage`, `step`, `state` = `active`, `released` or `lost`, `restarts`, `claimed_iso`), `active_claims`, `restarts` (`<stage>:<step or ->` → count), `steps` (state, `blocked_by`, `reason`, `plan`, `session`, `pr`), `ready` and the flow's `sessions` (with their `step`). An unknown flow is an `error`. |
+| `flow claim --flow ID --worker LABEL --stage triage\|design\|design-review\|plan\|explain\|decide\|run\|publish\|merge\|report [--step N]` | Record a worker before any runner starts: worker, stage, step, claim time and `restarts`. An active claim of another worker for the same stage and step belongs to a lost worker: it becomes `lost` (`replaced`) and the restart count of that stage and step goes up by one. The same worker claiming the same stage and step only renews its claim; a released claim is no lost worker. Give a restarted worker a new label (for example `story-3-r1`). Refuses a step that the design does not have. |
+| `flow release --flow ID --worker LABEL` | End the claim of a worker (`released`). |
 | `layout [--create]` | The docs layout: `folders` (`designs` = `docs/designs`, `plans` = the effective `plans_dir`, `completed`, `backlog` = `docs/backlog`, optional `architecture`), `files` (`CLAUDE.md`, `AGENTS.md`, the backlog `README.md`), `context_files` (`CLAUDE.md`, `AGENTS.md`, `docs/architecture/*.md` that exist), `missing` and `problems` (a plans folder that holds `docs/designs`). `--create` makes the missing folders (`.gitkeep` in empty ones) and a backlog `README.md` navigation skeleton, and lists them in `created`. It never makes `docs/architecture` and never makes the designs folder inside the plans folder. |
 | `backlog add --title T --slug S --worth yes\|no\|later --priority P1\|P2\|P3 --finding-key K [--where path:line] --evidence-file F --criterion TEXT... [--related TEXT] [--flow ID] [--step ID]` | Write one item `docs/backlog/<YYYYMMDD>-<slug>.md` (no commit): front matter (`worth`, `added`, optional `where`, `finding_key`, `priority`), the title, `## Evidence` (the file F), `## Acceptance criteria` (one checkbox per `--criterion`), `## Related work`. Adds a link line under the heading of its `worth` in `docs/backlog/README.md` (makes the heading or the file when missing, keeps all other text, never adds a second line for a file). An item with the same `finding_key` in this checkout, or in the flow with `--flow`, is returned (`created: false`) and nothing is written. With `--flow` the check and the write hold the flow lock, and the flow record (`flows/<flow>/backlog.json`) keeps the full item, its step and `state` (`written`, `merged`); when the step of the first copy failed, was queued again or lost its file, the stored item is written here (`recovered: true`) and the record moves to this step. In a step worktree of a complex flow (`--step`, or the worktree or branch of a step in `flow.json`) the README stays as it is (`readme: skipped ...`): `design merge` updates it. A bad `worth` or `priority`, an empty field or a file name that another item uses is an `error`. |
 | `backlog list [--flow ID]` | The items of `docs/backlog` (`yes`, then `later`, then `no`; oldest first), or of the flow record with `--flow` (with `exists`: the file is still in its worktree). |
@@ -68,6 +72,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `skip-review SESSION [--by user\|agent] [--reason TEXT]` | Skip the run's external code review: SIGQUIT now if it runs, queued until it starts otherwise (restart without it on Windows). |
 | `check-plan FILE` | Can the runner execute this file: `verdict` (`ready`, `warnings`, `redesign`), `status` (`not started`, `in progress`, `complete`), `problems`, `warnings`, the tasks with checkbox counts. Mirrors the runner's parser. See `plan-check.md`. |
 | `design check FILE` | Can autopilot run this design (epic): `verdict` (`ready` or `redesign`), `title`, `problems` (each with a fix hint), `steps` (`id`, `title`, `depends_on`, `done_when`, `line`) and `waves` (the dependency layers; the steps of a cycle are in none). A step is a `### Story <id> — <title>` or `### Step <id> — <title>` section (id: a number with an optional letter; em dash, en dash or hyphen) with one `**Depends on:** none | <id>, <id>` line and one `**Done when:** <text>` line; the rest of the section is its scope. Problems: no steps, a duplicate id, an unknown dependency, a cycle, a missing or unreadable field per step, a heading that is almost a step heading, and a missing required part: the status table under the title, Goal, Non-goals, Today, Target architecture, Implementation steps (with a graph code block and a `**Note:**` under it), Open questions, Decision log. At most 3 steps are active (planning, running, merging) at a time. The driver writes the story table (Story, Title, Depends on, State, Plan, Branch, PR) between `<!-- autopilot:steps -->` and `<!-- /autopilot:steps -->` under the status table and never reads it back. |
+| `design step N --flow ID --state queued\|planning\|running\|failed\|blocked [--reason T] [--plan P] [--session SID] [--pr URL]` | Change the state of one story of the flow's design and record the given fields; returns `step`, `from`, `state`, `blocked`, `unblocked` and `ready` (the queued steps whose dependencies are all done, while fewer than 3 steps are active). Allowed: queued → planning, failed, blocked; planning → queued, running, failed, blocked; running and merging → failed, blocked; failed → queued; blocked → queued, failed; the same state again only records the fields. `planning` needs every dependency `done` and a free slot. `done` and `merging` are refused: only `design merge` sets them. A failed or blocked step blocks every step that needs it (`blocked_by`); a retry (back to `queued`) frees the steps that nothing else blocks. A step blocked by hand stays blocked until it is queued again. |
 | `config-summary` | The repository's setup property by property (executor, phase models with source local/global/default and mode, docs and wrapper style, router, external review, limits, local router limits, classifier, response-time overrides), issues and file git states. |
 | `config-unset FILE KEY [--section S]` | Comment a key out so it inherits again. |
 | `set-docs --docs F... --doc-dirs D... [--replace-wrapper]` | Rewrite the `--doc` part of `claude_args` and regenerate an autopilot wrapper; a hand-written wrapper is kept unless `--replace-wrapper`. |
@@ -85,7 +90,15 @@ Always run `plan` and `run` from the repository root.
 Sessions live in `~/.local/state/autopilot/sessions/<id>/`
 (`%LOCALAPPDATA%\autopilot` on Windows, `AUTOPILOT_STATE_DIR` to override):
 `output.log` holds the full CLI output across attempts, `draft.md` the latest
-plan draft and `draft-edited.md` an editable copy.
+plan draft and `draft-edited.md` an editable copy. Flows live in
+`<state>/flows/<flow>/`.
+
+The main checkout and every linked worktree use one state root. When the
+home state folder is not writable (a sandboxed host), the state goes to
+`autopilot/` in the common Git folder (`git rev-parse --git-common-dir`),
+which all worktrees share. A relative `AUTOPILOT_STATE_DIR` is resolved
+once, against the main checkout (the folder of the common `.git`), and
+written back as an absolute path for the child processes.
 
 ## The `next` Report
 
@@ -245,7 +258,7 @@ autopilot.py
         answers · hooks
         watch · doctor · control
         sessions
-        capabilities · events · publish · templates
+        capabilities · events · flows · publish · templates
         backlog · design
         timing · place · plancheck · docsconfig · layout
         ini · limits · updates · wake · worktree
@@ -272,14 +285,15 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `plancheck.py` | `check-plan`, `plan-rev` |
 | `layout.py` | the docs folders, context files and the plan context line, `layout` |
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
-| `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table |
-| `sessions.py` | `list`, shims, tool checks, `plan`, `plan-review`, `run` |
+| `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
+| `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, step states, the plan description of a step, `flow start`, `flow status`, `flow claim`, `flow release`, `design step` |
+| `sessions.py` | `list`, shims, tool checks, `plan` (with `--step`), `plan-review`, `run`; the owner of a flow session |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices |
 | `events.py` | model setup and labels, step phrases, the text of each event |
 | `watch.py` | reports, events, watch status, `wait`, `next`, `watch-status` |
 | `answers.py` | `answer`, `recommend`, `extend`, `skip-review`, `log` |
 | `hooks.py` | the Stop hook, `hook`, `mark-reported` |
-| `worktree.py` | changed files, snapshots, flow baselines, restores |
+| `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |
 | `publish.py` | push the run branch, open its pull or merge request |
 | `report.py` | the final report: sessions, steps, router selections, Git |
@@ -291,7 +305,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
 | `supervisor/prompts.py` | prompts, the inbox, answers, deadlines, `describe_prompt`, `fallback_answer` |
 | `supervisor/progress.py` | plan progress, task starts and ends, heartbeats, stalls, commits |
-| `supervisor/attention.py` | why the owner chat is needed, waking it, lingering after the end |
+| `supervisor/attention.py` | why the owner chat is needed, waking it, lingering after the end, a later session of the same flow and step |
 
 `tests/test_autopilot_layout.py` keeps this layout: every package module has
 600 lines or fewer, `autopilot.py` has 40 lines or fewer, every module parses

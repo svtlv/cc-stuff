@@ -15,6 +15,9 @@ from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .design import cmd_design_check
+from .flows import (
+    cmd_design_step, cmd_flow_claim, cmd_flow_release, cmd_flow_start, cmd_flow_status, KINDS,
+    STAGES, STEP_STATES)
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -38,9 +41,11 @@ def build_parser(description=None):
                    help='stop offering the releases --updates reports now')
     s.set_defaults(fn=cmd_doctor)
     s = sub.add_parser('plan')
-    s.add_argument('--desc', required=True)
+    s.add_argument('--desc', help='what to plan (required unless --flow and --step)')
     s.add_argument('--max-restarts', type=int, default=2)
     s.add_argument('--flow', help='flow id shared by the sessions of one full run')
+    s.add_argument('--step', help='a story of the flow\'s design: without --desc the '
+                                  'description comes from the design')
     s.add_argument('--no-context', action='store_true',
                    help='do not add the context files and the side-finding rule to the description')
     s.set_defaults(fn=cmd_plan)
@@ -249,6 +254,36 @@ def build_parser(description=None):
     s = design.add_parser('check', help='check a design (epic) file: sections, steps, dependencies')
     s.add_argument('file')
     s.set_defaults(fn=cmd_design_check)
+    s = design.add_parser('step', help='set the state of one design step (story) of a flow')
+    s.add_argument('step', help='the step id, for example 3 or 6a')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--state', required=True, choices=STEP_STATES,
+                   help='done and merging are set only by design merge')
+    s.add_argument('--reason')
+    s.add_argument('--plan', help='the plan file of the step')
+    s.add_argument('--session', help='the runner session of the step')
+    s.add_argument('--pr', help='the pull request of the step')
+    s.set_defaults(fn=cmd_design_step)
+    s = sub.add_parser('flow')
+    flow = s.add_subparsers(dest='flow_cmd', required=True)
+    s = flow.add_parser('start', help='make the flow folder and flow.json; prints the state root')
+    s.add_argument('--kind', required=True, choices=KINDS)
+    s.add_argument('--task', required=True, help='the task of the user, in one line')
+    s.add_argument('--base', help='the base branch (default: the current branch)')
+    s.set_defaults(fn=cmd_flow_start)
+    s = flow.add_parser('status', help='stage, claims, restarts, steps and sessions of a flow')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_flow_status)
+    s = flow.add_parser('claim', help='record the worker of a stage (and step) before it starts')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--worker', required=True, help='the worker label')
+    s.add_argument('--stage', required=True, choices=STAGES)
+    s.add_argument('--step', help='the design step of the claim')
+    s.set_defaults(fn=cmd_flow_claim)
+    s = flow.add_parser('release', help='end the claim of a worker')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--worker', required=True)
+    s.set_defaults(fn=cmd_flow_release)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
     s.set_defaults(fn=cmd_supervise)

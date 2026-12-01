@@ -154,20 +154,43 @@ def writable(path):
         return False
 
 
+def git_common_dir(cwd=None):
+    """The absolute common Git folder of the checkout, or None outside a repository.
+
+    It is the same folder for the main checkout and every linked worktree, unlike
+    --absolute-git-dir, which names the worktree's own folder below .git/worktrees/.
+    """
+    code, out = run_quiet(['git', 'rev-parse', '--git-common-dir'], cwd=cwd)
+    if code != 0 or not out:
+        return None
+    return (Path(cwd or Path.cwd()) / out.splitlines()[-1].strip()).resolve()
+
+
 def state_root():
-    """User state dir; inside .git when a sandboxed host cannot write there."""
+    """User state dir; inside the common .git folder when a sandboxed host cannot write there.
+
+    A relative AUTOPILOT_STATE_DIR is resolved once, against the main checkout (the folder
+    of the common .git; else the current folder), and written back as an absolute path: the
+    main checkout, every linked worktree and every child process then use the same folder.
+    """
     base = os.environ.get('AUTOPILOT_STATE_DIR')
     if base:
-        return Path(base)
+        path = Path(base).expanduser()
+        if not path.is_absolute():
+            git_dir = git_common_dir()
+            anchor = git_dir.parent if git_dir and git_dir.name == '.git' else Path.cwd()
+            path = Path(os.path.normpath(anchor / path))
+            os.environ['AUTOPILOT_STATE_DIR'] = str(path)
+        return path
     if WINDOWS:
         user = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')) / 'autopilot'
     else:
         user = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'autopilot'
     if writable(user):
         return user
-    code, out = run_quiet(['git', 'rev-parse', '--absolute-git-dir'])
-    if code == 0 and out:
-        return Path(out) / 'autopilot'
+    git_dir = git_common_dir()
+    if git_dir:
+        return git_dir / 'autopilot'
     return user
 
 
