@@ -1,7 +1,10 @@
 """Shared constants, JSON files, processes, Git and state folders."""
+import contextlib
 import csv
 import json
 import os
+import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -36,6 +39,12 @@ WAKE_EVENTS = {'task-done', 'phase-start', 'restart', 'failed', 'done', 'stopped
                'router-fallback', 'limit', 'limit-cleared', 'needs-input', 'auto-answered'}
 
 WRAPPER_MARKER = 'autopilot-wrapper'
+
+# file_lock: the longest wait for a lock, and the age after which the lock of an exited
+# owner is taken over (the lock of a live owner is never taken over)
+LOCK_WAIT_S = float(os.environ.get('AUTOPILOT_LOCK_WAIT_S', 900))
+LOCK_STALE_S = float(os.environ.get('AUTOPILOT_LOCK_STALE_S', 60))
+FLOW_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 
 
 def emit(obj):
@@ -162,6 +171,16 @@ def state_root():
     return user
 
 
+def flow_dir(flow, create=False):
+    """The state folder of a flow: <state>/flows/<flow>/, shared by all worktrees of the flow."""
+    if not FLOW_ID_RE.fullmatch(flow or ''):
+        die(f'bad flow id: {flow!r}')
+    path = state_root() / 'flows' / flow
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 # environment of the host agent's own session: never inherited by the runner's children,
 # so a nested claude/codex does not think it runs inside the host's session or sandbox
 HOST_SESSION_VARS = ('CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID',
@@ -280,3 +299,99 @@ def log_decision(sdir, **entry):
     entry = {'t': time.strftime('%Y-%m-%d %H:%M:%S'), **entry}
     with open(Path(sdir) / 'decisions.jsonl', 'a', encoding='utf-8') as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + '\n')
+
+
+class LockTimeout(TimeoutError):
+    """file_lock waited longer than its wait time."""
+
+
+def lock_owner(path):
+    """(raw text, pid, start time) of a lock file; None when it does not exist."""
+    path = Path(path)
+    try:
+        raw = path.read_text(encoding='utf-8')
+        mtime = path.stat().st_mtime
+    except FileNotFoundError:
+        return None
+    except OSError:  # Windows: the file is being removed right now
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:  # the owner made the file but did not write it yet
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return raw, data.get('pid'), data.get('started') or mtime
+
+
+def _take_over(path, seen):
+    """Remove a lock of an exited owner, when it still has the text seen; True when removed.
+
+    A guard file makes one waiter at a time do the check and the removal, so a waiter never
+    removes the new lock that another waiter took after its own take-over.
+    """
+    guard = Path(path).with_name(Path(path).name + '.takeover')
+    try:
+        os.close(os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except OSError:
+        try:  # the guard of a waiter that died during a take-over
+            if time.time() - guard.stat().st_mtime > 30:
+                guard.unlink()
+        except OSError:
+            pass
+        return False
+    try:
+        if Path(path).read_text(encoding='utf-8') == seen:
+            Path(path).unlink()
+            return True
+    except OSError:
+        pass
+    finally:
+        try:
+            guard.unlink()
+        except OSError:
+            pass
+    return False
+
+
+@contextlib.contextmanager
+def file_lock(path, wait=None, stale=None, poll=0.05):
+    """Hold the lock file path for the with block; works across processes and threads.
+
+    The file is made with O_EXCL and holds the owner pid and start time. A lock older than
+    stale seconds is taken over only when its owner process has exited, so a slow owner (a
+    long push) keeps it. Raises LockTimeout after wait seconds. The lock is not reentrant.
+    """
+    path = Path(path)
+    wait = LOCK_WAIT_S if wait is None else wait
+    stale = LOCK_STALE_S if stale is None else stale
+    path.parent.mkdir(parents=True, exist_ok=True)
+    token = json.dumps({'pid': os.getpid(), 'thread': threading.get_ident(),
+                        'started': time.time(), 'id': secrets.token_hex(4)})
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except (FileExistsError, PermissionError) as exc:
+            if isinstance(exc, PermissionError) and not WINDOWS:
+                raise  # on Windows it means: the lock file is being removed right now
+            owner = lock_owner(path)
+            if owner:
+                raw, pid, started = owner
+                if time.time() - started > stale and not pid_alive(pid) and _take_over(path, raw):
+                    continue
+            if time.monotonic() >= deadline:
+                held = f' by pid {owner[1]}' if owner and owner[1] else ''
+                raise LockTimeout(f'{path} is still locked{held} after {wait:g}s')
+            time.sleep(poll)
+            continue
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write(token)
+        break
+    try:
+        yield path
+    finally:
+        try:
+            if path.read_text(encoding='utf-8') == token:
+                path.unlink()
+        except OSError:
+            pass

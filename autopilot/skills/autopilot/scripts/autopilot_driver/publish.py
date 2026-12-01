@@ -8,6 +8,7 @@ from . import common
 from .common import die, emit, log_decision, read_json, session_dir
 from .worktree import porcelain_paths
 from .place import default_branch, pr_title, run_work
+from .backlog import publish_backlog
 
 
 def remote_host(url):
@@ -31,7 +32,7 @@ def cmd_publish(args):
     if args.base:
         base, base_why = args.base, 'chosen with --base'
     out = {'branch': branch, 'folder': folder, 'base': base, 'base_why': base_why,
-           'mode': mode, 'pushed': False, 'pr': None, 'skipped': None}
+           'mode': mode, 'pushed': False, 'pr': None, 'skipped': None, 'backlog': None}
 
     def finish(skipped=None, **extra):
         out.update(extra, skipped=skipped)
@@ -54,6 +55,14 @@ def cmd_publish(args):
         return finish(f'the run made no branch {branch}')
     if branch == base:
         return finish(f'the run worked on {base} itself: nothing to compare')
+    out['backlog'] = publish_backlog(meta, branch, folder)
+    if out['backlog']:
+        done = out['backlog']
+        log_decision(sdir, kind='decision', by='autopilot',
+                     text=(f"committed {len(done['files'])} backlog file(s) on {branch}: "
+                           f"{done['message']}") if done['commit'] else
+                     f"did not commit {len(done['files'])} backlog file(s): {done['error']}",
+                     reason='publish commits the backlog files of the flow before the push')
     _, ahead = git('rev-list', '--count', f'{base}..{branch}')
     out['commits'] = int(ahead) if (ahead or '').isdigit() else None
     if not out['commits']:

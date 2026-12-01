@@ -13,6 +13,7 @@ from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
+from .backlog import cmd_backlog_add, cmd_backlog_list
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -223,6 +224,25 @@ def build_parser(description=None):
     s.add_argument('--create', action='store_true',
                    help='make the missing docs folders and the backlog README skeleton')
     s.set_defaults(fn=cmd_layout)
+    s = sub.add_parser('backlog')
+    backlog = s.add_subparsers(dest='backlog_cmd', required=True)
+    s = backlog.add_parser('add', help='write one item in docs/backlog (no commit)')
+    s.add_argument('--title', required=True)
+    s.add_argument('--slug', required=True, help='file name: docs/backlog/<YYYYMMDD>-<slug>.md')
+    s.add_argument('--worth', required=True, help='yes, no or later')
+    s.add_argument('--priority', required=True, help='P1, P2 or P3')
+    s.add_argument('--finding-key', required=True, help='one item per key (in the repo and the flow)')
+    s.add_argument('--where', help='path:line the item is about')
+    s.add_argument('--evidence-file', required=True, help='the evidence (Markdown)')
+    s.add_argument('--criterion', action='extend', nargs='+', required=True,
+                   help='acceptance criteria, one per value')
+    s.add_argument('--related', action='append', help='related work, one per flag')
+    s.add_argument('--flow', help='the flow: one item per key in all worktrees of the flow')
+    s.add_argument('--step', help='the design step of this worktree (default: from flow.json)')
+    s.set_defaults(fn=cmd_backlog_add)
+    s = backlog.add_parser('list', help='the items of docs/backlog, or of a flow with --flow')
+    s.add_argument('--flow')
+    s.set_defaults(fn=cmd_backlog_list)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
     s.set_defaults(fn=cmd_supervise)
