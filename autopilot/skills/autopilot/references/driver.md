@@ -67,6 +67,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `place [--plan PLAN] [--flow ID] [--branch NAME] [--summary TEXT]` | Where the implementation run should work: `checkout` (`main checkout` or `worktree`), `branch`, `default_branch`, `dirty` (without the plan), `operation`, `use_worktree`, `recommended` (`worktree`, `here` or null), `why`, and `options` (recommended first, each with `run_args` for `run`, `usable`, `reason`, `text`; the worktree option also has its `path`). `run` refuses a place that is not usable (for example a new worktree from a feature branch), unless `--force`. With `--flow`, the worktree option also lists `moves` (files changed during the flow: they go to the new worktree) and `keeps` (files with earlier changes: copied, kept here). `names`: the proposed `branch` and `path`, after the fixed convention `{type}/{slug}` (`{type}` = `feature` or `bugfix`) and the folder `<parent>/workspaces/<repo>/<plan title>`; `--branch` (a name the user asked for) wins over the convention; the options' `run_args` carry `--branch` and `--worktree-path` when they differ from the runner's defaults. |
 | `skip-review SESSION [--by user\|agent] [--reason TEXT]` | Skip the run's external code review: SIGQUIT now if it runs, queued until it starts otherwise (restart without it on Windows). |
 | `check-plan FILE` | Can the runner execute this file: `verdict` (`ready`, `warnings`, `redesign`), `status` (`not started`, `in progress`, `complete`), `problems`, `warnings`, the tasks with checkbox counts. Mirrors the runner's parser. See `plan-check.md`. |
+| `design check FILE` | Can autopilot run this design (epic): `verdict` (`ready` or `redesign`), `title`, `problems` (each with a fix hint), `steps` (`id`, `title`, `depends_on`, `done_when`, `line`) and `waves` (the dependency layers; the steps of a cycle are in none). A step is a `### Story <id> — <title>` or `### Step <id> — <title>` section (id: a number with an optional letter; em dash, en dash or hyphen) with one `**Depends on:** none | <id>, <id>` line and one `**Done when:** <text>` line; the rest of the section is its scope. Problems: no steps, a duplicate id, an unknown dependency, a cycle, a missing or unreadable field per step, a heading that is almost a step heading, and a missing required part: the status table under the title, Goal, Non-goals, Today, Target architecture, Implementation steps (with a graph code block and a `**Note:**` under it), Open questions, Decision log. At most 3 steps are active (planning, running, merging) at a time. The driver writes the story table (Story, Title, Depends on, State, Plan, Branch, PR) between `<!-- autopilot:steps -->` and `<!-- /autopilot:steps -->` under the status table and never reads it back. |
 | `config-summary` | The repository's setup property by property (executor, phase models with source local/global/default and mode, docs and wrapper style, router, external review, limits, local router limits, classifier, response-time overrides), issues and file git states. |
 | `config-unset FILE KEY [--section S]` | Comment a key out so it inherits again. |
 | `set-docs --docs F... --doc-dirs D... [--replace-wrapper]` | Rewrite the `--doc` part of `claude_args` and regenerate an autopilot wrapper; a hand-written wrapper is kept unless `--replace-wrapper`. |
@@ -245,7 +246,7 @@ autopilot.py
         watch · doctor · control
         sessions
         capabilities · events · publish · templates
-        backlog
+        backlog · design
         timing · place · plancheck · docsconfig · layout
         ini · limits · updates · wake · worktree
         common
@@ -271,6 +272,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `plancheck.py` | `check-plan`, `plan-rev` |
 | `layout.py` | the docs folders, context files and the plan context line, `layout` |
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
+| `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table |
 | `sessions.py` | `list`, shims, tool checks, `plan`, `plan-review`, `run` |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices |
 | `events.py` | model setup and labels, step phrases, the text of each event |

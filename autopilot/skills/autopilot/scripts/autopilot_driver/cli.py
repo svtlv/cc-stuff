@@ -14,6 +14,7 @@ from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .backlog import cmd_backlog_add, cmd_backlog_list
+from .design import cmd_design_check
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -243,6 +244,11 @@ def build_parser(description=None):
     s = backlog.add_parser('list', help='the items of docs/backlog, or of a flow with --flow')
     s.add_argument('--flow')
     s.set_defaults(fn=cmd_backlog_list)
+    s = sub.add_parser('design')
+    design = s.add_subparsers(dest='design_cmd', required=True)
+    s = design.add_parser('check', help='check a design (epic) file: sections, steps, dependencies')
+    s.add_argument('file')
+    s.set_defaults(fn=cmd_design_check)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
     s.set_defaults(fn=cmd_supervise)
