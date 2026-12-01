@@ -8,7 +8,15 @@ from pathlib import Path
 
 from . import common
 from .common import die, emit, now, read_json, session_active, session_dir, write_json
+from .flows import FlowError, load_flow, record_step, step_id
 from .sessions import start_session
+
+# the keys of session.json that start_session writes itself
+SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
+                'max_restarts', 'created', 'flow', 'executor', 'policy', 'created_iso',
+                'repo_hash', 'plan_review', 'baseline')
+# v1 extras that belong to the first start of a run only
+FIRST_START_KEYS = ('source_repo', 'worktree', 'mode')
 
 
 def cmd_stop(args):
@@ -46,8 +54,26 @@ def cmd_resume(args):
         die('the session is still running')
     os.chdir(meta['repo'])
     write_json(sdir / 'reported.json', {'t': now(), 'by': 'resume'})  # the new session carries on
-    start_session('run', meta['target'], meta.get('cli_args', []), meta.get('max_restarts', 5),
-                  meta.get('flow'))
+    extra = resume_extra(meta)
+    result = start_session('run', meta['target'], meta.get('cli_args', []),
+                           meta.get('max_restarts', 5), meta.get('flow'), extra or None,
+                           report=False)
+    if extra.get('step') is not None and load_flow(meta.get('flow')):
+        try:  # the story's newest run is the new session now
+            record_step(meta['flow'], extra['step'], session=result['session'])
+            result['step'] = step_id(extra['step'])
+        except (FlowError, common.LockTimeout) as exc:
+            result['step_error'] = str(exc)
+    emit(result)
+
+
+def resume_extra(meta):
+    """The session metadata that start_session takes as extra: step, design, context ...
+
+    The keys start_session writes itself are made again; the v1 extras of the first start
+    (the new worktree it made, its source checkout, a review mode) do not repeat.
+    """
+    return {k: v for k, v in meta.items() if k not in SESSION_KEYS + FIRST_START_KEYS}
 
 
 def cmd_shim(args):

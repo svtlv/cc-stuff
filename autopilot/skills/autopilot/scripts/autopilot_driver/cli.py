@@ -22,6 +22,8 @@ from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
 from .publish import cmd_publish
+from .steps import (
+    cmd_design_merge, cmd_design_publish, cmd_design_start, cmd_design_worktree)
 from .report import cmd_report
 from .supervisor import cmd_supervise
 from .control import cmd_resume, cmd_shim, cmd_stop
@@ -63,6 +65,8 @@ def build_parser(description=None):
                    help='make a worktree in <parent>/workspaces/<repo>/<Summary> and run there')
     s.add_argument('--worktree-path', help='folder for the new worktree (implies --new-worktree)')
     s.add_argument('--branch', help='name of the run branch (passed to the runner as --branch)')
+    s.add_argument('--step', help='a story of the flow\'s design: run in its worktree and '
+                                  'record the session in flow.json (needs --flow)')
     s.set_defaults(fn=cmd_run)
     s = sub.add_parser('wait')
     s.add_argument('session')
@@ -168,6 +172,8 @@ def build_parser(description=None):
     s.add_argument('--body-file', help='pull request description (Markdown)')
     s.add_argument('--draft', action='store_true',
                    help='open as a draft (always when the run did not finish)')
+    s.add_argument('--step', help='the story of the run: the PR goes into the integration '
+                                  'branch of the epic (default: the step of the session)')
     s.set_defaults(fn=cmd_publish)
     s = sub.add_parser('place')
     s.add_argument('--plan', help='the plan file (an uncommitted plan does not count as dirty)')
@@ -264,6 +270,27 @@ def build_parser(description=None):
     s.add_argument('--session', help='the runner session of the step')
     s.add_argument('--pr', help='the pull request of the step')
     s.set_defaults(fn=cmd_design_step)
+    s = design.add_parser('start', help='make the integration branch epic/<slug> and its '
+                                        'worktree with the design; queue every story')
+    s.add_argument('file', help='the design (epic) file')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_design_start)
+    s = design.add_parser('worktree', help='reserve a story and make its branch and worktree '
+                                           'from the integration branch')
+    s.add_argument('step', help='the story id, for example 3 or 6a')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_design_worktree)
+    s = design.add_parser('merge', help='merge the published commit of a story into the '
+                                        'integration branch and push it')
+    s.add_argument('step', help='the story id')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_design_merge)
+    s = design.add_parser('publish', help='open the final pull request of the epic into the '
+                                          'base branch')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--body-file', help='pull request description (Markdown)')
+    s.add_argument('--title', help='pull request title (default: the design title)')
+    s.set_defaults(fn=cmd_design_publish)
     s = sub.add_parser('flow')
     flow = s.add_subparsers(dest='flow_cmd', required=True)
     s = flow.add_parser('start', help='make the flow folder and flow.json; prints the state root')

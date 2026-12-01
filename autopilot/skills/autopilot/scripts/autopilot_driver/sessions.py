@@ -21,7 +21,7 @@ from .place import implementation_place, prepare_worktree
 from .wake import host_session_id, own_tab
 from .plancheck import check_plan
 from .layout import context_block, detect_layout
-from .flows import FlowError, session_owner, step_description
+from .flows import FlowError, load_flow, session_owner, set_step, step_description, step_id
 
 
 def in_repo(meta, repo):
@@ -77,8 +77,12 @@ def require_tools():
     return cli
 
 
-def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, prompt=None):
-    """Start a supervised runner session; prompt replaces target in the runner argv only."""
+def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, prompt=None,
+                  report=True):
+    """Start a supervised runner session; prompt replaces target in the runner argv only.
+
+    Returns the start result; report=False leaves the output to the caller.
+    """
     cli = require_tools()
     repo = common.git_root()
     if not repo:
@@ -191,10 +195,13 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
             break
         time.sleep(0.1)
     meta = read_json(sdir / 'session.json')
-    emit({'session': sid, 'flow': meta['flow'], 'state_dir': str(sdir),
-          'supervisor_pid': proc.pid, 'command': ' '.join(argv),
-          'executor': executor, 'executor_fallback_reason': executor_note,
-          **({'plan_review': review_native} if kind == 'plan' else {})})
+    result = {'session': sid, 'flow': meta['flow'], 'state_dir': str(sdir),
+              'supervisor_pid': proc.pid, 'command': ' '.join(argv),
+              'executor': executor, 'executor_fallback_reason': executor_note,
+              **({'plan_review': review_native} if kind == 'plan' else {})}
+    if report:
+        emit(result)
+    return result
 
 
 def plan_prompt(desc, repo, no_context=False):
@@ -248,6 +255,7 @@ def cmd_run(args):
         # a setup error in the repository: the run commits its plan, git refuses an ignored one
         die(f'git ignores the plan {plan}: remove its folder from .gitignore. The run commits '
             'the plan and archives it to completed/ at the end')
+    story = story_run(args, repo)
     cli_args = list(args.cli_args)
     if getattr(args, 'branch', None) and not any(a == '--branch' or a.startswith('--branch=') for a in cli_args):
         cli_args += ['--branch', args.branch]  # the runner's flag: the run branch's name
@@ -256,6 +264,9 @@ def cmd_run(args):
         # the runner's own worktree lands inside .ralphex/worktrees/; make it beside the folder
         cli_args.remove('--worktree')
         new_worktree = True
+    if new_worktree and story:
+        die(f"story {story['step']} runs in its own worktree ({story['worktree']}): drop "
+            '--new-worktree, --worktree-path and the runner flag --worktree')
     place = implementation_place(repo, plan=plan)
     wanted = 'worktree' if new_worktree else 'here'
     choice = next(o for o in place['options'] if o['option'] == wanted)
@@ -269,4 +280,41 @@ def cmd_run(args):
         os.chdir(wt['path'])
         plan = Path(wt['plan']).resolve().relative_to(Path(wt['path']).resolve())
         extra = {'source_repo': repo, 'worktree': wt}
-    start_session('run', plan.as_posix(), cli_args, args.max_restarts, args.flow, extra)
+    if not story:
+        start_session('run', plan.as_posix(), cli_args, args.max_restarts, args.flow, extra)
+        return
+    target = Path(os.path.relpath(plan.resolve(), repo)).as_posix() if plan.is_absolute() \
+        else plan.as_posix()
+    result = start_session('run', target, cli_args, args.max_restarts, args.flow,
+                           {'step': story['step'], 'design': story['design']}, report=False)
+    try:
+        set_step(args.flow, story['step'], 'running', plan=target, session=result['session'])
+    except (FlowError, common.LockTimeout) as exc:
+        die(f"the run {result['session']} started, but story {story['step']} is not marked "
+            f'running: {exc}')
+    emit(dict(result, step=story['step']))
+
+
+def story_run(args, repo):
+    """{step, design, worktree} of `run --step`, checked: its flow, its worktree, its state."""
+    if getattr(args, 'step', None) is None:
+        return None
+    if not args.flow:
+        die('--step needs --flow: the story belongs to the design of a flow')
+    sid = step_id(args.step)
+    info = load_flow(args.flow)
+    if info is None:
+        die(f'flow {args.flow} has no flow.json: start it with flow start')
+    step = (info.get('steps') or {}).get(sid)
+    if step is None:
+        die(f'flow {args.flow} has no story {sid}')
+    if not step.get('worktree'):
+        die(f'story {sid} has no worktree yet: run design worktree {sid} --flow {args.flow}')
+    if Path(step['worktree']).resolve() != Path(repo).resolve():
+        die(f"run story {sid} from its worktree: {step['worktree']}")
+    state = step.get('state') or 'queued'
+    if state not in ('planning', 'running'):
+        die(f'story {sid} is {state}: a run starts from planning (design worktree) or '
+            'continues a running story')
+    return {'step': sid, 'design': (info.get('design') or {}).get('path'),
+            'worktree': step['worktree']}

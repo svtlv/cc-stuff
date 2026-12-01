@@ -28,6 +28,9 @@ MOVES = {
 }
 SETTABLE = tuple(s for s in MOVES if s not in ('done', 'merging'))  # what `design step` sets
 HISTORY = 50  # state changes kept per step
+# the step fields that flow status shows
+STATUS_STEP_KEYS = ('title', 'state', 'depends_on', 'blocked_by', 'reason', 'plan', 'session',
+                    'pr', 'branch', 'worktree', 'published_sha', 'merged_sha', 'conflicts')
 
 
 class FlowError(ValueError):
@@ -214,12 +217,48 @@ def dependents(info, sid):
     return [s['id'] for s in step_list(info) if s['id'] in found]
 
 
-def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None):
+def add_history(step, old, new, reason=None):
+    """Append one state change to the history of a step (the last HISTORY changes stay)."""
+    step.setdefault('history', []).append(
+        {'from': old, 'to': new, 't': now(), **({'reason': reason} if reason else {})})
+    step['history'] = step['history'][-HISTORY:]
+
+
+def free_dependents(steps, sid):
+    """Remove sid from the blockers of other steps; queue the ones nothing blocks any more.
+
+    A step blocked by hand stays blocked. Returns the ids of the steps queued again.
+    """
+    freed = []
+    for dep, other in steps.items():
+        by = other.get('blocked_by') or []
+        if sid in by:
+            by.remove(sid)
+            if not by:
+                other.pop('blocked_by', None)
+                if other.get('state') == 'blocked' and not other.get('manual_block'):
+                    other['state'] = 'queued'
+                    freed.append(dep)
+    return freed
+
+
+def record_step(flow, sid, **fields):
+    """Record fields of one design step (None values are skipped); returns the step."""
+    sid = step_id(sid)
+    with edit_flow(flow) as info:
+        step = (info.get('steps') or {}).get(sid)
+        if step is None:
+            raise FlowError(f'flow {flow} has no step {sid}')
+        step.update({k: v for k, v in fields.items() if v is not None})
+        return dict(step)
+
+
+def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None, extra=None):
     """Change the state of one design step; returns the change and the ready steps.
 
     A failed or blocked step blocks every step that needs it; a retry (failed or blocked
     back to queued) frees them again. `planning` needs every dependency done and a free
-    slot (at most MAX_ACTIVE active steps).
+    slot (at most MAX_ACTIVE active steps). extra holds more step fields to record.
     """
     if state == 'done':
         raise FlowError('only design merge sets a step done: it merges the step branch into '
@@ -252,14 +291,13 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None):
                 raise FlowError(f"{len(active)} steps are active ({', '.join(active)}): at most "
                                 f'{MAX_ACTIVE} steps plan, run or merge at the same time')
         step['state'] = state
-        for name, value in (('reason', reason), ('plan', plan), ('session', session), ('pr', pr)):
+        for name, value in (('reason', reason), ('plan', plan), ('session', session), ('pr', pr),
+                            *(extra or {}).items()):
             if value is not None:
                 step[name] = value
         if state == 'blocked':  # set by hand: a retry of a dependency does not free it
             step['manual_block'] = True
-        step.setdefault('history', []).append(
-            {'from': old, 'to': state, 't': now(), **({'reason': reason} if reason else {})})
-        step['history'] = step['history'][-HISTORY:]
+        add_history(step, old, state, reason)
         blocked, freed = [], []
         if state in ('failed', 'blocked'):
             for dep in dependents(info, sid):
@@ -273,15 +311,7 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None):
                         blocked.append(dep)
         elif state == 'queued':
             step.pop('manual_block', None)
-            for dep, other in steps.items():
-                by = other.get('blocked_by') or []
-                if sid in by:
-                    by.remove(sid)
-                    if not by:
-                        other.pop('blocked_by', None)
-                        if other.get('state') == 'blocked' and not other.get('manual_block'):
-                            other['state'] = 'queued'
-                            freed.append(dep)
+            freed = free_dependents(steps, sid)
         return {'flow': flow, 'step': sid, 'state': state, 'from': old, 'blocked': blocked,
                 'unblocked': freed, 'ready': ready_steps(info)}
 
@@ -315,9 +345,8 @@ def status(flow):
                                               'claimed_iso')} for w in workers.values()],
             'active_claims': sorted(k for k, w in workers.items() if w.get('state') == 'active'),
             'restarts': info.get('restarts') or {},
-            'steps': {sid: {k: s.get(k) for k in ('title', 'state', 'depends_on', 'blocked_by',
-                                                  'reason', 'plan', 'session', 'pr')
-                            if s.get(k) not in (None, [])}
+            'epic': info.get('epic'),
+            'steps': {sid: {k: s.get(k) for k in STATUS_STEP_KEYS if s.get(k) not in (None, [])}
                       for sid, s in (info.get('steps') or {}).items()},
             'ready': ready_steps(info) if info.get('steps') else [],
             'baseline_files': len(info.get('baseline') or {}),

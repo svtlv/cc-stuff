@@ -237,6 +237,46 @@ def add_item(repo, fields, flow=None, step=None):
                     readme=readme)
 
 
+def land_items(flow, folder, step=None, steps=None):
+    """Bring backlog items of the flow into the integration worktree folder and its README.
+
+    With step (design merge): the items of that step whose files the merge brought. Without
+    a step (design publish): every item that is not merged yet and that no step brings any
+    more (an item without a step, or of a step that is done, failed, blocked or queued); the
+    stored text is written when its file is missing. Each landed item becomes `merged` in
+    the flow record. Returns the landed items: finding_key, file, written, readme.
+    """
+    folder = Path(folder)
+    landed = []
+    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
+        record = load_record(flow)
+        for key, entry in record['items'].items():
+            if entry.get('state') == 'merged' or not entry.get('file'):
+                continue
+            path, owner = folder / entry['file'], entry.get('step')
+            written = False
+            if step is not None:
+                if owner is None or str(owner) != str(step) or not path.is_file():
+                    continue
+            elif not path.is_file():
+                state = (steps or {}).get(str(owner), {}).get('state')
+                if owner is not None and state not in ('done',) + LOST_STEP_STATES:
+                    continue  # an active step: its merge brings the item
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, 'w', encoding='utf-8', newline='') as fh:
+                    fh.write(entry['text'])
+                written = True
+            readme = readme_add(folder, entry['worth'], entry['title'], Path(entry['file']).name,
+                                entry['priority'])
+            entry.update(state='merged', merged=time.strftime('%Y-%m-%d %H:%M:%S'),
+                         **({'written_by': 'design publish'} if written else {}))
+            landed.append({'finding_key': key, 'file': entry['file'], 'written': written,
+                           'readme': readme})
+        if landed:
+            write_json(record_path(flow), record)
+    return landed
+
+
 def check_fields(args):
     """The fields of `backlog add` checked and normalized; die on a bad value."""
     worth = (args.worth or '').strip().lower()
