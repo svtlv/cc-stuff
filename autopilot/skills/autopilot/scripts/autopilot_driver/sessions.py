@@ -1,7 +1,25 @@
-"""Session discovery for this repository (list)."""
+"""Sessions: discovery (list), shims, tool checks and the plan, plan-review and run commands."""
+import hashlib
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 from . import common
-from .common import emit, read_json, session_active, state_root
+from .common import (
+    detach_kwargs, die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
+    session_active, state_root, write_json)
+from .ini import cli_config_paths, merged
+from .timing import load_policy
+from .capabilities import (
+    codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review)
+from .worktree import dirty_snapshot, flow_baseline
+from .place import implementation_place, prepare_worktree
+from .wake import host_session_id, own_tab
+from .plancheck import check_plan
 
 
 def in_repo(meta, repo):
@@ -27,3 +45,198 @@ def list_sessions(repo=None, all_repos=False):
 
 def cmd_list(args):
     emit({'sessions': list_sessions(common.git_root(), args.all)[:20]})
+
+
+def write_shims(sdir):
+    bindir = sdir / 'bin'
+    bindir.mkdir(exist_ok=True)
+    py, me = sys.executable, str(SCRIPT)
+    for name in ('fzf', 'autopilot-editor'):
+        if common.WINDOWS:
+            with (bindir / f'{name}.cmd').open('w', encoding='utf-8', newline='') as handle:
+                handle.write(f'@echo off\r\n@"{py}" -X utf8 "{me}" _shim {name} %*\r\n'
+                             'exit /b %ERRORLEVEL%\r\n')
+        else:
+            path = bindir / name
+            path.write_text(f'#!/bin/sh\nexec "{py}" "{me}" _shim {name} "$@"\n')
+            path.chmod(0o755)
+    return bindir
+
+
+def require_tools():
+    """Stop before anything starts when the runner or the router is missing."""
+    cli = find_cli()
+    missing = [] if cli else ['ralphex.windows']
+    # AUTOPILOT_NO_ROUTER=1 skips the router check (tests with a fake runner)
+    if not shutil.which(ROUTER) and not os.environ.get('AUTOPILOT_NO_ROUTER'):
+        missing.append(ROUTER)
+    if missing:
+        die(f"not installed: {', '.join(missing)}; run the autopilot-setup skill first")
+    return cli
+
+
+def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None):
+    cli = require_tools()
+    repo = common.git_root()
+    if not repo:
+        die('not inside a git repository')
+    if Path.cwd().resolve() != Path(repo):
+        die(f'run from the repository root: {repo}')
+    for s in list_sessions(repo):
+        if s['alive'] and s['kind'] == kind and s['target'] == target:
+            die(f"session already active for this target: {s['session']}")
+    effective = merged(cli_config_paths(repo)).get('', {})
+    executor = 'codex' if '--codex' in cli_args else (effective.get('executor') or 'claude')
+    capabilities = review_capability(repo, dict(effective, executor=executor))
+    execution = capabilities['execution']
+    executor_note = None
+    if not execution['usable']:
+        if not execution['fallback']:
+            die(f"{execution['reason']}; run autopilot-setup or log in before starting")
+        blocker = codex_fallback_blocker(repo, effective, cli_args)
+        if blocker:
+            die(f"{execution['reason']}; {blocker}")
+        cli_args = codex_fallback_args(cli_args)
+        executor, executor_note = 'codex', execution['reason']
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    sid = f'{stamp}-{kind}-{secrets.token_hex(2)}'
+    sdir = state_root() / 'sessions' / sid
+    (sdir / 'inbox').mkdir(parents=True)
+    write_shims(sdir)
+    review_only = (extra or {}).get('mode') == 'review'
+    review_native = runner_has_plan_review(cli) if kind == 'plan' else None
+    if review_only and review_native is False:
+        die(f"{Path(cli).name} has no --plan-review (it needs v1.7.0-windows.4 or newer): "
+            'upgrade it with autopilot-setup')
+    argv = [cli, '--no-color']
+    if kind == 'plan':
+        argv += ['--plan-review', target] if review_only else ['--plan', target]
+    else:
+        argv += [target]
+    added = []
+    if not any(a == '--wait' or a.startswith('--wait=') for a in cli_args) \
+            and not effective.get('wait_on_limit'):
+        # without it the runner exits on a limit and the whole run restarts;
+        # with it the runner retries the same step in place
+        added = [f"--wait={int(os.environ.get('AUTOPILOT_LIMIT_WAIT', 900))}s"]
+    review_note = None
+    if kind == 'run' and executor == 'claude' and \
+            not any(a.startswith('--external-review-tool') for a in cli_args):
+        code_review = capabilities['code_review']
+        if code_review['tool'] == 'codex' and not code_review['usable']:
+            added.append('--external-review-tool=none')
+            review_note = code_review['reason']
+    argv += added + cli_args
+    _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
+    # the files that had changes before this flow: a move to a new worktree leaves them here
+    baseline = None if flow else dirty_snapshot(repo)
+    write_json(sdir / 'session.json', {
+        'start_branch': start_branch or None,
+        'kind': kind, 'target': target, 'repo': repo, 'argv': argv, 'cli_args': list(cli_args),
+        'owner': host_session_id(), 'tab': own_tab(),
+        'max_restarts': max_restarts, 'created': now(),
+        'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}', 'executor': executor,
+        'policy': load_policy(),
+        'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
+        **({'baseline': baseline} if baseline is not None else {}), **(extra or {})})
+    write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
+                                     **({'plan_file': target} if review_only else {})})
+    if kind == 'plan' and review_native is False:
+        log_decision(sdir, kind='note', by='autopilot',
+                     text='the runner has no plan review: the plan gets no review by another model',
+                     reason=f'{Path(cli).name} is older than v1.7.0-windows.4; upgrade it with '
+                            'autopilot-setup')
+    if executor_note:
+        log_decision(sdir, kind='decision', by='autopilot',
+                     text='switched this session to the Codex executor; phase models reset to routing',
+                     reason=executor_note)
+    for flag in added:
+        if flag.startswith('--wait'):
+            log_decision(sdir, kind='decision', by='autopilot', text=f'added {flag}',
+                         reason='wait_on_limit is not set: let the runner wait on rate limits '
+                                'and retry the same step instead of exiting')
+        else:
+            log_decision(sdir, kind='decision', by='autopilot',
+                         text='skipped the external code review for this run',
+                         reason=review_note)
+    wt = (extra or {}).get('worktree') or {}
+    if wt.get('moved'):
+        names = ', '.join(wt['moved'][:8]) + (f" (+{len(wt['moved']) - 8} more)"
+                                              if len(wt['moved']) > 8 else '')
+        log_decision(sdir, kind='decision', by='autopilot',
+                     text=f"moved {len(wt['moved'])} file(s) changed during the flow to "
+                          f"{wt['path']}: {names}",
+                     reason='the run works in a new worktree; the source checkout got these '
+                            'files back as committed'
+                            + (f"; restore problems: {'; '.join(wt['restore_problems'])}"
+                               if wt.get('restore_problems') else ''))
+    if wt.get('kept_here'):
+        log_decision(sdir, kind='decision', by='autopilot',
+                     text=f"copied but kept in the source checkout: {', '.join(wt['kept_here'][:8])}",
+                     reason='these files had changes before the flow started; only a copy moved')
+    log = open(sdir / 'supervisor.log', 'ab')
+    proc = subprocess.Popen([sys.executable, str(SCRIPT), '_supervise', str(sdir)],
+                            cwd=repo, stdin=subprocess.DEVNULL, stdout=log,
+                            stderr=subprocess.STDOUT, **detach_kwargs())
+    for _ in range(50):
+        st = read_json(sdir / 'state.json', {})
+        if st.get('status') != 'starting':
+            break
+        time.sleep(0.1)
+    meta = read_json(sdir / 'session.json')
+    emit({'session': sid, 'flow': meta['flow'], 'state_dir': str(sdir),
+          'supervisor_pid': proc.pid, 'command': ' '.join(argv),
+          'executor': executor, 'executor_fallback_reason': executor_note,
+          **({'plan_review': review_native} if kind == 'plan' else {})})
+
+
+def cmd_plan(args):
+    start_session('plan', args.desc, args.cli_args, args.max_restarts, args.flow)
+
+
+def cmd_plan_review(args):
+    """The runner's own review of an existing plan file (--plan-review), relayed like planning."""
+    plan = Path(args.plan)
+    if not plan.is_file():
+        die(f'plan file not found: {plan}')
+    start_session('plan', args.plan, args.cli_args, args.max_restarts, args.flow,
+                  extra={'mode': 'review'})
+
+
+def cmd_run(args):
+    require_tools()
+    plan = Path(args.plan)
+    if not plan.exists():
+        die(f'plan file not found: {plan}')
+    verdict = check_plan(plan)
+    if verdict['verdict'] == 'redesign' and not args.force:
+        die('the runner cannot use this plan: ' + '; '.join(verdict['problems']) +
+            '. Redesign it with the autopilot-plan skill (--redesign), or pass --force')
+    repo = common.git_root() or '.'
+    if common.run_quiet(['git', 'check-ignore', '-q', '--', str(plan.resolve())], cwd=repo)[0] == 0:
+        # a setup error in the repository: the run commits its plan, git refuses an ignored one
+        die(f'git ignores the plan {plan}: remove its folder from .gitignore. The run commits '
+            'the plan and archives it to completed/ at the end')
+    cli_args = list(args.cli_args)
+    if getattr(args, 'branch', None) and not any(a == '--branch' or a.startswith('--branch=') for a in cli_args):
+        cli_args += ['--branch', args.branch]  # the runner's flag: the run branch's name
+    new_worktree = args.new_worktree or bool(args.worktree_path)
+    if '--worktree' in cli_args:
+        # the runner's own worktree lands inside .ralphex/worktrees/; make it beside the folder
+        cli_args.remove('--worktree')
+        new_worktree = True
+    place = implementation_place(repo, plan=plan)
+    wanted = 'worktree' if new_worktree else 'here'
+    choice = next(o for o in place['options'] if o['option'] == wanted)
+    if not choice['usable'] and not args.force:
+        die(f"cannot run in {choice['text']}: {choice['reason']}. "
+            + (f"Recommended: {place['recommended']} ({place['why']})" if place['recommended']
+               else 'Fix it first') + '; see the place command')
+    extra = None
+    if new_worktree:
+        wt = prepare_worktree(repo, plan, cli_args, args.worktree_path, flow_baseline(args.flow))
+        os.chdir(wt['path'])
+        plan = Path(wt['plan']).resolve().relative_to(Path(wt['path']).resolve())
+        extra = {'source_repo': repo, 'worktree': wt}
+    start_session('run', plan.as_posix(), cli_args, args.max_restarts, args.flow, extra)

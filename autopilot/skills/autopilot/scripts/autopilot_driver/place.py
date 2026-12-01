@@ -1,0 +1,353 @@
+"""Where a run works: branch names, the default branch, worktree paths and setup."""
+import re
+import shutil
+from pathlib import Path
+
+from . import common
+from .common import die, emit
+from .ini import cli_config_paths, merged
+from .worktree import (
+    dirty_snapshot, flow_baseline, porcelain_paths, restore_paths, session_changes, worktree_of)
+
+
+def plan_branch(meta):
+    """The branch the runner makes for a plan: --branch, or the plan file name without its date."""
+    argv = meta['argv']
+    for i, arg in enumerate(argv):
+        if arg == '--branch' and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith('--branch='):
+            return arg.split('=', 1)[1]
+    name = Path(meta['target']).name
+    name = name[:-3] if name.endswith('.md') else name
+    return re.sub(r'^[\d-]+', '', name).lstrip('-') or name
+
+
+def on_default_branch(repo, branch, cfg=None):
+    cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
+    default = (cfg.get('default_branch') or default_branch(repo) or '').removeprefix('origin/')
+    return branch == default if default else branch in ('main', 'master')
+
+
+def run_work(meta):
+    """(branch, folder, base, base_why) of a run: where its commits are and what they fork from.
+
+    From the default branch the runner makes the plan's branch (in place or in a worktree), so
+    the base is the branch the run started on. On a feature branch it works on that branch; the
+    base is then the branch it was created from (its reflog), else the default branch.
+    """
+    repo = meta['repo']
+    start = meta.get('start_branch')
+    default = default_branch(repo) or ''
+    if meta.get('worktree'):
+        wt = meta['worktree']
+        return wt['branch'], wt['path'], wt['base'], f"the worktree was created from {wt['base']}"
+    if start and not on_default_branch(repo, start):
+        branch, base, why = start, None, None
+        _, log = common.run_quiet(['git', 'reflog', 'show', '--format=%gs', f'refs/heads/{start}'], cwd=repo)
+        created = re.findall(r'branch: Created from (\S+)', log or '')
+        source = created[-1] if created else None
+        if source and source not in ('HEAD', start) and \
+                common.run_quiet(['git', 'rev-parse', '--verify', '-q', source], cwd=repo)[0] == 0:
+            base, why = source.removeprefix('origin/'), f'{start} was created from {source}'
+        if not base:
+            base, why = default.removeprefix('origin/'), 'the default branch (the source of ' \
+                f'{start} is not known)'
+    else:
+        branch = plan_branch(meta)
+        base = (start or default).removeprefix('origin/')
+        why = f'the run started on {base}'
+    folder = repo
+    _, listing = common.run_quiet(['git', 'worktree', 'list', '--porcelain'], cwd=repo)
+    path = None
+    for line in (listing or '').splitlines():
+        if line.startswith('worktree '):
+            path = line[9:]
+        elif line == f'branch refs/heads/{branch}' and path:
+            folder = path
+    return branch, folder, base, why
+
+
+def default_branch(repo):
+    code, out = common.run_quiet(['git', 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], cwd=repo)
+    if code == 0 and out:
+        return out
+    for name in ('main', 'master'):
+        if common.run_quiet(['git', 'rev-parse', '--verify', '-q', name], cwd=repo)[0] == 0:
+            return name
+    return None
+
+
+GIT_OPERATIONS = {'rebase-merge': 'rebase', 'rebase-apply': 'rebase', 'MERGE_HEAD': 'merge',
+                  'CHERRY_PICK_HEAD': 'cherry-pick', 'REVERT_HEAD': 'revert', 'BISECT_LOG': 'bisect'}
+
+
+def implementation_place(repo, cfg=None, plan=None, baseline=None, branch_name=None,
+                         summary=None):
+    """Where the implementation run should work, and the recommended choice for this checkout.
+
+    The runner can make a worktree only from the default branch, and a run on a feature branch
+    works on that branch in place. So: on the default branch in the main checkout, recommend a
+    new worktree (the main checkout stays free for more planning); inside a linked worktree or on
+    a feature branch, recommend staying here. use_worktree = true has no per-run off switch, so it
+    blocks every run that must stay here.
+    """
+    cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
+
+    def git(*argv):
+        code, out = common.run_quiet(['git', *argv], cwd=repo)
+        return out.strip() if code == 0 else None
+
+    git_dir = Path(git('rev-parse', '--absolute-git-dir') or '.')
+    common_dir = git('rev-parse', '--path-format=absolute', '--git-common-dir')
+    linked = bool(common_dir) and git_dir.resolve() != Path(common_dir).resolve()
+    branch = git('branch', '--show-current') or ''
+    default = (cfg.get('default_branch') or default_branch(repo) or '').removeprefix('origin/')
+    on_default = branch == default if default else branch in ('main', 'master')
+    operation = next((name for marker, name in GIT_OPERATIONS.items()
+                      if (git_dir / marker).exists()), None)
+    plan_rel = None
+    if plan:
+        try:
+            plan_rel = Path(plan).resolve().relative_to(Path(repo).resolve()).as_posix()
+        except ValueError:
+            plan_rel = None
+    dirty = [path for path in porcelain_paths(repo) if path != plan_rel]
+    use_worktree = str(cfg.get('use_worktree', '')).lower() == 'true'
+    checkout = 'worktree' if linked else 'main checkout'
+    here_text = (f'this worktree, branch {branch}' if linked and not on_default
+                 else f'this checkout, branch {branch}' if not on_default
+                 else f'a new branch in this {"worktree" if linked else "checkout"}')
+    names = run_names(repo, plan, branch_name, summary) if plan else None
+    new_path = names['path'] if names else str(sibling_path(repo, '<plan branch>'))
+    name_args = ['--branch', names['branch']] if names and names['branch'] != names['slug'] else []
+    worktree = {'option': 'worktree', 'usable': True, 'reason': None, 'path': new_path,
+                'run_args': ['--new-worktree'] + name_args
+                + (['--worktree-path', new_path] if names and names['custom'] else []),
+                'text': f'a new worktree in {new_path} from {default or branch}'}
+    if baseline is not None:
+        changes = session_changes(repo, baseline)
+        worktree.update(moves=changes['move'], keeps=changes['keep'])
+    here = {'option': 'here', 'run_args': name_args if on_default else [], 'usable': True,
+            'reason': None, 'text': here_text}
+    if not branch:
+        worktree.update(usable=False, reason='HEAD is detached')
+        here.update(usable=False, reason='HEAD is detached: check out a branch first')
+    elif not on_default:
+        worktree.update(usable=False,
+                        reason=f'the runner makes worktrees only from {default or "main/master"}; '
+                               f'this {checkout} is on {branch}')
+    if operation:
+        worktree.update(usable=False, reason=f'a {operation} is in progress: finish or abort it')
+        here.update(usable=False, reason=f'a {operation} is in progress: finish or abort it')
+    if on_default and dirty and here['usable']:
+        here.update(usable=False, reason='the runner refuses to branch with uncommitted files: '
+                                         + ', '.join(dirty[:5]))
+    if use_worktree:
+        # the runner would make its own worktree inside .ralphex/worktrees/, and fails on a branch
+        reason = ('use_worktree = true makes the runner make its own worktree inside '
+                  '.ralphex/worktrees/ (or fail on a feature branch): set use_worktree = false')
+        worktree.update(usable=False, reason=reason)
+        if not on_default and here['usable']:
+            here.update(usable=False, reason=reason)
+    if worktree['usable'] and (not linked or not here['usable']):
+        recommended = 'worktree'
+        moved = worktree.get('moves') or []
+        others = [d for d in dirty if d not in moved]
+        why = ('planned on the default branch: the run gets its own worktree and branch in '
+               'workspaces/, and this checkout stays on ' + (default or branch)
+               + (' with your other uncommitted files' if others and moved
+                  else ' with your uncommitted files' if others else '')
+               + (f'; the {len(moved)} file(s) changed during this flow move there, and this '
+                  'checkout gets them back as committed' if moved else ''))
+    elif here['usable']:
+        recommended = 'here'
+        why = (f'already in a worktree on {branch}: work stays in it' if linked and not on_default
+               else f'already on the feature branch {branch}: work stays on it' if not on_default
+               else 'this is already a separate worktree: a new branch here keeps it isolated')
+    else:
+        recommended = None
+        why = here['reason'] or worktree['reason']
+    return {'checkout': checkout, 'branch': branch or None, 'default_branch': default or None,
+            'on_default': on_default, 'dirty': dirty, 'operation': operation,
+            'use_worktree': use_worktree, 'recommended': recommended, 'why': why,
+            'names': names,
+            'options': [o for o in (worktree, here) if o['option'] == recommended]
+            + [o for o in (worktree, here) if o['option'] != recommended]}
+
+
+WORKTREE_PATH = '{parent}/workspaces/{repo}/{summary}'
+
+
+def sibling_path(repo, branch, names=None):
+    """Folder for a new worktree, in the workspaces layout: <parent>/workspaces/<repo>/<summary>.
+
+    <parent> is the folder that holds the main checkout (also when repo is a linked worktree),
+    <summary> is the plan title ("Add the cache" -> "Add-the-cache"); without one it is <Name>,
+    the branch with a capital first letter ("add-cache" -> "Add-cache").
+    """
+    code, common_dir = common.run_quiet(
+        ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=repo)
+    main = Path(common_dir).parent if code == 0 and common_dir and Path(common_dir).name == '.git' \
+        else Path(repo)
+    safe = re.sub(r'[^A-Za-z0-9._-]+', '-', branch).strip('-') or 'run'
+    extra = {k: re.sub(r'[^A-Za-z0-9._-]+', '-', str(v)).strip('-')
+             for k, v in (names or {}).items() if k in ('slug', 'type', 'summary') and v}
+    name = safe[:1].upper() + safe[1:]
+    extra.setdefault('slug', safe)
+    extra.setdefault('type', 'feature')
+    if not extra.get('summary'):
+        extra['summary'] = name
+    path = WORKTREE_PATH.format(parent=main.parent, repo=main.name, branch=safe, Name=name,
+                                **extra)
+    path = re.sub(r'-{2,}', '-', path).replace('/-', '/').replace('-/', '/')
+    path = Path(path).expanduser()
+    return path if path.is_absolute() else main / path
+
+
+FIX_WORDS = re.compile(r'(?i)(?<![a-z])(fix|fixes|fixed|bug|bugs|bugfix|hotfix|regression|repair)(?![a-z])')
+
+
+BRANCH_PATTERN = '{type}/{slug}'
+
+
+def plan_heading(plan):
+    """The plan's first heading without a "Plan:" prefix, or None."""
+    try:
+        for line in Path(plan).read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.startswith('# '):
+                return re.sub(r'(?i)^(implementation\s+)?plan:\s*', '', line[2:]).strip() or None
+    except OSError:
+        pass
+    return None
+
+
+def change_type(*texts):
+    """The change type of a plan: bugfix when its name or title names a fix, else feature."""
+    return 'bugfix' if any(FIX_WORDS.search(t or '') for t in texts) else 'feature'
+
+
+def run_names(repo, plan, branch=None, summary=None):
+    """The branch and worktree folder for a run, after the naming convention.
+
+    The default convention is {type}/{slug}: type is feature, or bugfix when the plan names a
+    fix, and slug is the plan file name without its date (feature/user-service). A branch
+    the user names in the chat wins over the convention.
+    """
+    slug = plan_branch({'argv': ['ralphex'], 'target': str(plan)})
+    title = plan_heading(plan) if plan else None
+    summary = summary or title or slug
+    values = {'slug': slug, 'type': change_type(slug, title),
+              'summary': re.sub(r'[^A-Za-z0-9._-]+', '-', summary).strip('-')}
+
+    def clean(name):
+        name = re.sub(r'[^A-Za-z0-9._/-]+', '-', name)
+        return re.sub(r'-{2,}', '-', re.sub(r'/{2,}', '/', name)).strip('-/')
+
+    if branch:
+        name = clean(branch) or slug
+    else:
+        name = clean(BRANCH_PATTERN.format(**values)) or slug
+    path = sibling_path(repo, name, values)
+    return {'branch': name, 'path': str(path), 'slug': slug, 'type': values['type'],
+            'summary': summary, 'custom': name != slug}
+
+
+def pr_title(plan, branch):
+    """The pull request title: the plan title, else the plan slug or the branch."""
+    slug = plan_branch({'argv': ['ralphex'], 'target': str(plan)}) if plan else branch
+    summary = (plan_heading(plan) if plan else None) or slug
+    return summary.strip() or branch
+
+
+REPO_CONFIGS = ('.ralphex/config', '.agrouter/config', '.autopilot/config')
+
+
+def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
+    """Make (or reuse) the run's worktree in workspaces/, with the plan and repo configs in it.
+
+    The runner's own --worktree puts it in .ralphex/worktrees/ inside the checkout; autopilot
+    makes it in the workspaces layout instead (sibling_path) and runs the runner there on the
+    new branch, which the runner then uses in place. An uncommitted plan and uncommitted
+    repository configs are copied and committed on the new branch, so the run sees them.
+
+    With the flow's baseline (the dirty files when the flow started), every file changed or
+    created during the flow moves: it is copied (a deletion repeated) and committed in the new
+    worktree, and this checkout gets it back as in HEAD. A file that had changes before the
+    flow is copied but kept here. Without a baseline the source files stay.
+    """
+    repo = Path(repo)
+    branch = plan_branch({'argv': ['ralphex', *cli_args], 'target': str(plan)})
+    _, base = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
+    rel = Path(plan).resolve().relative_to(repo.resolve())
+    existing = worktree_of(repo, branch)
+    if existing and Path(existing).resolve() != repo.resolve():
+        return {'path': existing, 'branch': branch, 'base': base, 'plan': str(Path(existing) / rel),
+                'reused': True, 'copied': [], 'removed': [], 'moved': [], 'kept_here': [],
+                'restore_problems': []}
+    if existing:
+        die(f'{branch} is checked out in this folder: run here instead of in a new worktree')
+    title = {'summary': plan_heading(plan)}
+    target = Path(path) if path else sibling_path(repo, branch, title)
+    n = 2
+    while target.exists() and not path:
+        target = Path(f'{sibling_path(repo, branch, title)}-{n}')
+        n += 1
+    if target.exists():
+        die(f'{target} exists and is not a worktree of {branch}')
+    has_branch = common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
+                                  cwd=repo)[0] == 0
+    argv = ['git', 'worktree', 'add', str(target), branch] if has_branch else \
+        ['git', 'worktree', 'add', '-b', branch, str(target), base]
+    code, out = common.run_quiet(argv, cwd=repo, timeout=120)
+    if code != 0:
+        die(f'git worktree add failed: {out[-300:]}')
+    plan_rel = rel.as_posix()
+    move, keep = [], []
+    if baseline is not None and not has_branch:
+        changes = session_changes(repo, baseline)
+        state, move, keep = changes['state'], changes['move'], changes['keep']
+    else:
+        state = dirty_snapshot(repo)
+    dirty = set(state)
+    wanted = [plan_rel] + ([] if has_branch else [
+        c for c in dirty if c in REPO_CONFIGS or c.startswith('.ralphex/scripts/')])
+    wanted = list(dict.fromkeys(wanted + move + keep))
+    copied, removed = [], []
+    for name in wanted:
+        src, dst = repo / name, target / name
+        if name in dirty and state.get(name) is None and not src.exists():
+            # deleted during the flow: delete it on the new branch too
+            if common.run_quiet(['git', 'rm', '-q', '--ignore-unmatch', '--', name], cwd=target)[0] == 0:
+                removed.append(name)
+        elif (src.is_file() or src.is_symlink()) and (name in dirty or not dst.exists()):
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.is_symlink() or dst.exists():
+                dst.unlink()
+            shutil.copy2(src, dst, follow_symlinks=False)
+            copied.append(name)
+    if copied or removed:
+        if copied:
+            code, out = common.run_quiet(['git', 'add', '--', *copied], cwd=target)
+            if code != 0:
+                die(f'could not stage {", ".join(copied[:5])} in {target}: {out[-300:]}')
+        extra = [p for p in copied + removed if p != plan_rel and p not in REPO_CONFIGS
+                 and not p.startswith('.ralphex/scripts/')]
+        msg = f'add plan and flow changes: {branch}' if extra else f'add plan: {branch}'
+        code, out = common.run_quiet(['git', 'commit', '-m', msg], cwd=target, timeout=60)
+        if code != 0:
+            die(f'could not commit the plan in {target}: {out[-300:]}')
+    # only after the commit holds them: give this checkout its files back as in HEAD
+    moved = [p for p in move if p in copied or p in removed]
+    problems = restore_paths(repo, moved) if moved else []
+    return {'path': str(target), 'branch': branch, 'base': base, 'plan': str(target / rel),
+            'reused': False, 'copied': copied, 'removed': removed, 'moved': moved,
+            'kept_here': [p for p in keep if p in copied], 'restore_problems': problems}
+
+
+def cmd_place(args):
+    repo = common.git_root()
+    if not repo:
+        die('not inside a git repository')
+    emit(implementation_place(repo, plan=args.plan, baseline=flow_baseline(args.flow),
+                              branch_name=args.branch, summary=args.summary))

@@ -274,3 +274,9 @@ def detach_kwargs():
 
 def clean_line(line):
     return TS_RE.sub('', line).strip()
+
+
+def log_decision(sdir, **entry):
+    entry = {'t': time.strftime('%Y-%m-%d %H:%M:%S'), **entry}
+    with open(Path(sdir) / 'decisions.jsonl', 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + '\n')

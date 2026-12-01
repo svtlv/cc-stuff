@@ -1,0 +1,243 @@
+"""The argparse front end of autopilot.py."""
+import argparse
+import sys
+
+from . import common
+from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
+from .timing import cmd_ask_timer, cmd_policy, cmd_timer
+from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
+from .docsconfig import cmd_set_docs
+from .capabilities import cmd_catalog
+from .place import cmd_place
+from .plancheck import cmd_check_plan, cmd_plan_rev
+from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
+from .doctor import cmd_config_summary, cmd_doctor
+from .watch import cmd_next, cmd_wait, cmd_watch_status
+from .hooks import cmd_hook, cmd_mark_reported
+from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
+from .publish import cmd_publish
+from .report import cmd_report
+from .supervisor import cmd_supervise
+from .control import cmd_resume, cmd_shim, cmd_stop
+
+
+def build_parser(description=None):
+    """The parser of every command; description is the help text of autopilot.py."""
+    p = argparse.ArgumentParser(prog='autopilot.py', description=description,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('doctor')
+    s.add_argument('--json', action='store_true')
+    s.add_argument('--latest', action='store_true', help='look up latest releases on GitHub')
+    s.add_argument('--updates', action='store_true',
+                   help='report newer releases of the runner and router (looked up once a day)')
+    s.add_argument('--skip-updates', action='store_true',
+                   help='stop offering the releases --updates reports now')
+    s.set_defaults(fn=cmd_doctor)
+    s = sub.add_parser('plan')
+    s.add_argument('--desc', required=True)
+    s.add_argument('--max-restarts', type=int, default=2)
+    s.add_argument('--flow', help='flow id shared by the sessions of one full run')
+    s.set_defaults(fn=cmd_plan)
+    s = sub.add_parser('plan-review')
+    s.add_argument('plan')
+    s.add_argument('--max-restarts', type=int, default=2)
+    s.add_argument('--flow', help='flow id shared by the sessions of one full run')
+    s.set_defaults(fn=cmd_plan_review)
+    s = sub.add_parser('run')
+    s.add_argument('--plan', required=True)
+    s.add_argument('--max-restarts', type=int, default=5)
+    s.add_argument('--force', action='store_true', help='run even when check-plan says redesign')
+    s.add_argument('--flow', help='flow id shared by the sessions of one full run')
+    s.add_argument('--new-worktree', action='store_true',
+                   help='make a worktree in <parent>/workspaces/<repo>/<Summary> and run there')
+    s.add_argument('--worktree-path', help='folder for the new worktree (implies --new-worktree)')
+    s.add_argument('--branch', help='name of the run branch (passed to the runner as --branch)')
+    s.set_defaults(fn=cmd_run)
+    s = sub.add_parser('wait')
+    s.add_argument('session')
+    s.add_argument('--timeout', type=int, default=240)
+    s.add_argument('--since', type=int)
+    s.add_argument('--any', action='store_true', help='also return on phase changes')
+    s.add_argument('--catch-up', action='store_true',
+                   help='start after the last event a wait reported (reattaching)')
+    s.set_defaults(fn=cmd_wait)
+    s = sub.add_parser('next')
+    s.add_argument('session')
+    s.add_argument('--timeout', type=int, default=6900)
+    s.add_argument('--json', action='store_true', help='the full wait report instead of text')
+    s.add_argument('--catch-up', action='store_true',
+                   help='reattach: also return an open prompt an earlier watch reported')
+    s.set_defaults(fn=cmd_next)
+    s = sub.add_parser('watch-status')
+    s.add_argument('session', nargs='?')
+    s.set_defaults(fn=cmd_watch_status)
+    s = sub.add_parser('mark-reported')
+    s.add_argument('session')
+    s.set_defaults(fn=cmd_mark_reported)
+    s = sub.add_parser('resume')
+    s.add_argument('session')
+    s.set_defaults(fn=cmd_resume)
+    s = sub.add_parser('hook')
+    s.add_argument('event', choices=['session-start', 'prompt', 'stop'])
+    s.set_defaults(fn=cmd_hook)
+    s = sub.add_parser('answer')
+    s.add_argument('session')
+    s.add_argument('--choice', type=int)
+    s.add_argument('--text')
+    s.add_argument('--text-file', help='read --text from a file (no shell quoting)')
+    s.add_argument('--action', choices=['accept', 'revise', 'edited', 'reject'])
+    s.add_argument('--yes', action='store_true')
+    s.add_argument('--no', action='store_true')
+    s.add_argument('--by', default='user', choices=['user', 'agent'])
+    s.add_argument('--reason')
+    s.set_defaults(fn=cmd_answer)
+    s = sub.add_parser('recommend')
+    s.add_argument('session')
+    s.add_argument('--choice', type=int)
+    s.add_argument('--text')
+    s.add_argument('--text-file', help='read --text from a file (no shell quoting)')
+    s.add_argument('--action', choices=['accept', 'revise', 'edited', 'reject'])
+    s.add_argument('--yes', action='store_true')
+    s.add_argument('--no', action='store_true')
+    s.add_argument('--reason', required=True)
+    s.set_defaults(fn=cmd_recommend)
+    s = sub.add_parser('log')
+    s.add_argument('session')
+    s.add_argument('--kind', required=True,
+                   choices=['decision', 'recovery', 'fix', 'answer', 'note'])
+    s.add_argument('--text', required=True)
+    s.add_argument('--reason')
+    s.add_argument('--by', default='agent',
+                   help='user, agent, or auto (taken on a timeout without a reply)')
+    s.add_argument('--question', help='what was asked (for timeout decisions)')
+    s.add_argument('--waited', type=float, help='minutes without a reply before a timeout decision')
+    s.set_defaults(fn=cmd_log)
+    s = sub.add_parser('skip-review')
+    s.add_argument('session')
+    s.add_argument('--by', default='user', choices=['user', 'agent'])
+    s.add_argument('--reason')
+    s.set_defaults(fn=cmd_skip_review)
+    s = sub.add_parser('extend')
+    s.add_argument('session')
+    s.add_argument('--by', default='30m', help='more time from now: 10m, 1h, ...')
+    s.add_argument('--never', action='store_true', help='switch auto-answer off')
+    s.set_defaults(fn=cmd_extend)
+    s = sub.add_parser('ask-timer')
+    s.add_argument('action', choices=['start', 'wait', 'cancel', 'extend'])
+    s.add_argument('--id', required=True)
+    s.add_argument('--decision', help='policy key, for start')
+    s.add_argument('--seconds', help='override the policy timeout, for start (10m, 1h, never)')
+    s.add_argument('--max', type=int, default=1500, help='longest single wait call (s)')
+    s.add_argument('--by', default='30m')
+    s.add_argument('--never', action='store_true')
+    s.set_defaults(fn=cmd_ask_timer)
+    s = sub.add_parser('policy')
+    s.set_defaults(fn=cmd_policy)
+    s = sub.add_parser('timer')
+    s.add_argument('seconds', type=int)
+    s.set_defaults(fn=cmd_timer)
+    s = sub.add_parser('report')
+    s.add_argument('session', nargs='?')
+    s.add_argument('--flow')
+    s.set_defaults(fn=cmd_report)
+    s = sub.add_parser('stop')
+    s.add_argument('session')
+    s.add_argument('--after-task', action='store_true',
+                   help='stop once the current task (or review step) is finished and committed')
+    s.add_argument('--cancel', action='store_true', help='cancel a queued --after-task stop')
+    s.add_argument('--by', default='user')
+    s.add_argument('--reason')
+    s.set_defaults(fn=cmd_stop)
+    s = sub.add_parser('publish')
+    s.add_argument('session', help='the run session')
+    s.add_argument('--mode', choices=['pr', 'push', 'off'],
+                   help='default pr; push or off only when the user asks for it in the chat')
+    s.add_argument('--base', help='target branch (default: the branch the run started from)')
+    s.add_argument('--title')
+    s.add_argument('--body-file', help='pull request description (Markdown)')
+    s.add_argument('--draft', action='store_true',
+                   help='open as a draft (always when the run did not finish)')
+    s.set_defaults(fn=cmd_publish)
+    s = sub.add_parser('place')
+    s.add_argument('--plan', help='the plan file (an uncommitted plan does not count as dirty)')
+    s.add_argument('--flow', help='the flow: lists the files a new worktree takes from here')
+    s.add_argument('--branch', help='a run branch name the user asked for (wins over the convention)')
+    s.add_argument('--summary', help='text for {summary} (default: the plan title)')
+    s.set_defaults(fn=cmd_place)
+    s = sub.add_parser('list')
+    s.add_argument('--all', action='store_true')
+    s.set_defaults(fn=cmd_list)
+    s = sub.add_parser('config-set')
+    s.add_argument('file')
+    s.add_argument('key')
+    s.add_argument('--section')
+    s.add_argument('--value')
+    s.add_argument('--value-stdin', action='store_true')
+    s.add_argument('--private', action='store_true', help='0600 file, 0700 directory')
+    s.add_argument('--comment', help='full-line comment(s) written above the key')
+    s.set_defaults(fn=cmd_config_set)
+    s = sub.add_parser('install-wrapper')
+    s.add_argument('--docs', nargs='*', default=[], help='doc files, relative to the repo root')
+    s.add_argument('--doc-dirs', nargs='*', default=[], help='directories whose *.md are docs')
+    s.add_argument('--windows', action='store_true', help='install the .cmd + .py pair')
+    s.add_argument('--force', action='store_true')
+    s.set_defaults(fn=cmd_install_wrapper)
+    s = sub.add_parser('config-init')
+    s.add_argument('dest', nargs='?', help='default: the tool\'s repository config path')
+    s.add_argument('--tool', choices=sorted(CONFIG_DEST), default='ralphex')
+    s.add_argument('--merge', action='store_true',
+                   help='upgrade a partial file: full template plus its current values (backup in the state dir)')
+    s.add_argument('--force', action='store_true')
+    s.set_defaults(fn=cmd_config_init)
+    s = sub.add_parser('plan-rev')
+    s.add_argument('action', choices=['snapshot', 'diff', 'supersede'])
+    s.add_argument('plan')
+    s.add_argument('--by', help='new plan file, for supersede')
+    s.set_defaults(fn=cmd_plan_rev)
+    s = sub.add_parser('check-plan')
+    s.add_argument('plan')
+    s.set_defaults(fn=cmd_check_plan)
+    s = sub.add_parser('config-summary')
+    s.set_defaults(fn=cmd_config_summary)
+    s = sub.add_parser('config-unset')
+    s.add_argument('file')
+    s.add_argument('key')
+    s.add_argument('--section')
+    s.set_defaults(fn=cmd_config_unset)
+    s = sub.add_parser('set-docs')
+    s.add_argument('--docs', nargs='*', default=[])
+    s.add_argument('--doc-dirs', nargs='*', default=[])
+    s.add_argument('--replace-wrapper', action='store_true',
+                   help='replace a hand-written wrapper with the template')
+    s.set_defaults(fn=cmd_set_docs)
+    s = sub.add_parser('config-show')
+    s.add_argument('file')
+    s.set_defaults(fn=cmd_config_show)
+    s = sub.add_parser('catalog')
+    s.set_defaults(fn=cmd_catalog)
+    s = sub.add_parser('_supervise')
+    s.add_argument('sdir')
+    s.set_defaults(fn=cmd_supervise)
+    s = sub.add_parser('_shim')
+    s.add_argument('name')
+    s.add_argument('rest', nargs=argparse.REMAINDER)
+    s.set_defaults(fn=cmd_shim)
+    return p
+
+
+def main(argv=None, description=None):
+    if common.WINDOWS:
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            if hasattr(stream, 'reconfigure'):
+                stream.reconfigure(encoding='utf-8')
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cli_args = []
+    if '--' in argv:
+        i = argv.index('--')
+        argv, cli_args = argv[:i], argv[i + 1:]
+    args = build_parser(description).parse_args(argv)
+    args.cli_args = cli_args
+    if args.cmd == '_shim':
+        args.rest = args.rest + cli_args
+    args.fn(args)

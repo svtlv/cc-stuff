@@ -92,7 +92,7 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 
 | Module (in `autopilot_driver/`) | Concern (code from `autopilot.py`) |
 |---|---|
-| `common.py` | constants (with the stall, heartbeat and wake times and `WRAPPER_MARKER`), `SCRIPT`, emit/die/now, JSON files, `run_quiet`, `command_kwargs`, `find_cli`, `git_root`, `writable`, `state_root`, `detect_host`, session dirs, process helpers, `kill_tree`, `detach_kwargs`, `clean_line` |
+| `common.py` | constants (with the stall, heartbeat and wake times and `WRAPPER_MARKER`), `SCRIPT`, emit/die/now, JSON files, `log_decision`, `run_quiet`, `command_kwargs`, `find_cli`, `git_root`, `writable`, `state_root`, `detect_host`, session dirs, process helpers, `kill_tree`, `detach_kwargs`, `clean_line` |
 | `patterns.py` | runner-output regexes, `PHASES`, review questions, version minimums |
 | `timing.py` | durations (`go_duration`, `parse_duration`, `fmt_duration`), `POLICY`, `autopilot_config`, `load_policy`, `clock`, `policy`/`timer`/`ask-timer` commands |
 | `limits.py` | reset parsing, `limit_view` (the limit wording regexes stay in `patterns.py`) |
@@ -104,18 +104,18 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 | `doctor.py` | `tracked_state`, repo configs, `doctor`, `config-summary`; the config paths, `merged` and `tool_info` live lower (`ini.py`, `updates.py`), so `capabilities.py` and `doctor.py` do not import each other |
 | `plancheck.py` | `check-plan`, `plan-rev` |
 | `sessions.py` | `list`, shims, `require_tools`, `start_session`, `plan`/`plan-review`/`run` |
-| `wake.py` | terminals, `own_tab`, `wake_argv`, `notify`, `wake_mode` |
+| `wake.py` | `host_session_id`, terminals, `own_tab`, `wake_argv`, `notify`, `wake_mode` |
 | `events.py` | model setup and labels, step phrases, `steps_summary`, `event_line` |
-| `watch.py` | `report()`, `events_since`, `watch_status`, `watch`, `wait`/`next`/`watch-status`, `next_text` |
+| `watch.py` | `report()`, `events_since`, `watch_status`, `watch`, `wait`/`next`/`watch-status`, `next_text`, `one_line`, `note_to_post` (writes `to-post.json`) |
 | `answers.py` | `open_prompt`, `build_answer`, `answer`/`recommend`/`extend`/`skip-review`/`log` |
-| `hooks.py` | to-post lines, transcript check, `runs_needing_attention`, `hook`, `mark-reported` |
-| `worktree.py` | porcelain and dirty snapshots, flow baseline, `restore_paths`, `worktree_of`, `prepare_worktree` |
-| `place.py` | `default_branch`, `implementation_place`, `sibling_path`, `run_names`, `pr_title`, `place` |
+| `hooks.py` | unposted to-post lines, transcript check, `runs_needing_attention`, `hook`, `mark-reported` |
+| `worktree.py` | porcelain and dirty snapshots, flow baseline, `session_changes`, `restore_paths`, `worktree_of` |
+| `place.py` | `default_branch`, `plan_branch`, `run_work`, `implementation_place`, `sibling_path`, `run_names`, `pr_title`, `prepare_worktree` (it needs the names here and the snapshots in `worktree.py`, so it lives above both), `place` |
 | `publish.py` | `remote_host`, `publish` |
 | `report.py` | `session_steps`, `router_selections`, `report` |
 | `control.py` | `stop`, `resume`, `_shim` |
-| `cli.py` | argparse `main` |
-| `supervisor/` | `core.py` (state, launch, spawn, attempt, classify, run loop, kill), `scan.py` (reader, lines, review lines, model and router selections), `limits.py` (limit episodes), `prompts.py` (prompts, inbox, deliver, deadlines), `progress.py` (plan progress, steps, heartbeat, commits, done), `attention.py` (needs chat, wake, linger, superseded); `__init__.py` composes `Supervisor` from these mixins and holds `log_decision`, `describe_prompt`, `fallback_answer`, `cmd_supervise` |
+| `cli.py` | argparse `build_parser` and `main` (the help text is the `autopilot.py` docstring, passed as `description`) |
+| `supervisor/` | `core.py` (state, launch, spawn, attempt, classify, run loop, kill), `scan.py` (reader, lines, review lines, model and router selections), `limits.py` (limit episodes), `prompts.py` (prompts, inbox, deliver, deadlines), `progress.py` (plan progress, steps, heartbeat, commits, done), `attention.py` (needs chat, wake, linger, superseded); `__init__.py` composes `Supervisor` from these mixins and holds `ResumeBlocked`, `describe_prompt`, `fallback_answer`, `cmd_supervise` (`log_decision` is in `common.py`: sessions, answers and publish call it too) |
 | v2: `layout.py`, `backlog.py`, `design.py`, `flows.py`, `steps.py`, `questions.py` | docs layout, backlog items, design parsing, flow state and watch, step branches and merges, question queue |
 
 ## Implementation Steps
@@ -140,12 +140,12 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 - Create: `wake.py`, `events.py`, `watch.py`, `answers.py`, `hooks.py`, `worktree.py`, `place.py`, `publish.py`, `report.py`, `control.py`, `cli.py`, `supervisor/__init__.py` (the `Supervisor` class moved as one block for now)
 - Modify: `autopilot_driver/sessions.py` (add the rest of its Module Map concern), `autopilot/skills/autopilot/scripts/autopilot.py`, `tests/test_autopilot.py`
 
-- [ ] move the remaining code into the run-side modules; `autopilot.py` keeps only the docstring, the `sys.path` setup and `sys.exit(main())`
-- [ ] keep the CLI help text: `main()` uses the module `__doc__` as the parser description, so `cli.py` takes the same text (for example, the `autopilot.py` docstring passed to `main` or moved word for word) and `prog='autopilot.py'` stays
-- [ ] make sure `python3 autopilot.py <command>`, `_supervise`, `_shim` and `hook` still work from any cwd, and on Windows through `py -3`
-- [ ] change the tests (and the fake runner, which only imports the driver) to the new modules; replace `autopilot.SCRIPT` and `autopilot.py` references
-- [ ] add a test that the parser still has every v1 command and flag (hard-coded list taken from the current `main`), and a test that the `--help` output equals the v1 output (text captured from the current `main` before the move)
-- [ ] run the full test suite: all tests pass - must pass before task 3
+- [x] move the remaining code into the run-side modules; `autopilot.py` keeps only the docstring, the `sys.path` setup and `sys.exit(main())`
+- [x] keep the CLI help text: `main()` uses the module `__doc__` as the parser description, so `cli.py` takes the same text (for example, the `autopilot.py` docstring passed to `main` or moved word for word) and `prog='autopilot.py'` stays
+- [x] make sure `python3 autopilot.py <command>`, `_supervise`, `_shim` and `hook` still work from any cwd, and on Windows through `py -3` (checked on macOS; the entry has no OS-specific code, Windows is covered by CI only)
+- [x] change the tests (and the fake runner, which only imports the driver) to the new modules; replace `autopilot.SCRIPT` and `autopilot.py` references
+- [x] add a test that the parser still has every v1 command and flag (hard-coded list taken from the current `main`), and a test that the `--help` output equals the v1 output (text captured from the current `main` before the move)
+- [x] run the full test suite: all tests pass - must pass before task 3 (161: 157 + 4 in `tests/test_autopilot_cli.py`)
 
 ### Task 3: Split the supervisor and guard the layout
 
