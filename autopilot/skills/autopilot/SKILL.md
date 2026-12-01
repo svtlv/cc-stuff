@@ -38,6 +38,7 @@ in full when its step begins:
 | The orchestrator: flow start, workers, questions, parallel stories, inline mode | `references/orchestrator.md` |
 | The brief of every worker | `references/worker.md` |
 | Planning and running (worker mode) | `../autopilot-plan/SKILL.md`, `../autopilot-run/SKILL.md` |
+| Writing the epic (design worker) | `../autopilot-design/SKILL.md` and its epic template |
 | Setup | `../autopilot-setup/SKILL.md` |
 | Driver and monitoring | `references/driver.md`, `references/monitoring.md` |
 | Host capabilities | `references/hosts.md` |

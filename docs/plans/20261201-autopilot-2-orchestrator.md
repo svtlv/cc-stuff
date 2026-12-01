@@ -312,18 +312,19 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 **Files:**
 - Create: `autopilot/skills/autopilot-design/SKILL.md`, `autopilot/skills/autopilot-design/references/design-format.md`
 - Modify: `tests/test_host_compatibility.py`, `tests/test_autopilot_design.py`
+- Modify (added while implementing): `autopilot/skills/autopilot/SKILL.md` (a reference row for the new skill), `references/worker.md` and `references/orchestrator.md` (where the design worker finds the skill; a rejected epic ends the flow), `tests/test_autopilot_layout.py` (the `AP` command check also reads `design-format.md`)
 
-- [ ] `SKILL.md` (third-person trigger description with "design this", "write an epic", "plan an epic"; `argument-hint`, `allowed-tools`, `metadata.version`): write an epic in `docs/designs/<YYYYMMDD>-<slug>.md` from a task, working like the ralphex plan mode:
+- [x] `SKILL.md` (third-person trigger description with "design this", "write an epic", "plan an epic"; `argument-hint`, `allowed-tools`, `metadata.version`): write an epic in `docs/designs/<YYYYMMDD>-<slug>.md` from a task, working like the ralphex plan mode:
   1. read the context files and the code the task touches;
   2. ask clarifying questions one at a time, each with numbered options and one recommendation; critical ones (architecture, data model, public API or storage format, new dependency or service, security, scope, the split into stories and their order) go through the queue (`question add --decision question`) as a worker, or to the user directly in inline mode; trivial ones are answered at once and logged (`log --flow`);
   3. write a design draft in the flow folder and send it as a `draft` question (accept / revise with feedback / edited / reject, `design` response time); on revise or edited, rewrite the draft and ask again; on reject, end the flow with a report;
   4. on accept, write the file, run `AP design check` until `ready`, and write the explanation file for the design review;
   the design stays high level: overall design (goal, non-goals, today, target architecture, components, security, decisions) and a high-level plan of stories with scope bullets, `Depends on`, `Done when` and assigned open questions; no task-level detail, which the story plans add
-- [ ] `design-format.md`: the svtlv-based template: head status table, Goal, Non-goals, Today, Target architecture, Components, Security, Implementation stories (graph code block, Note, `### Story <id> — <title>` format, the markers), Open questions settled per step, Decision log; a "Convert an svtlv design" part: add `**Depends on:**` per step from the §11 graph and a `**Done when:**` to every step that has none (for example, Step 8 of the example)
-- [ ] change the expected count in `test_manifest_and_registry_consistency` to `(4, 12)`
-- [ ] test that the template in `design-format.md` passes `design check` with verdict `ready`
-- [ ] test the design question flow with the queue and no subagent: a critical design question queued and answered, a trivial one logged, a draft question answered `revise` with feedback, then `accept`; the epic file exists only after `accept`
-- [ ] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 14
+- [x] `design-format.md`: the svtlv-based template: head status table, Goal, Non-goals, Today, Target architecture, Components, Security, Implementation stories (graph code block, Note, `### Story <id> — <title>` format, the markers), Open questions settled per step, Decision log; a "Convert an svtlv design" part: add `**Depends on:**` per step from the §11 graph and a `**Done when:**` to every step that has none (for example, Step 8 of the example)
+- [x] change the expected count in `test_manifest_and_registry_consistency` to `(4, 12)`
+- [x] test that the template in `design-format.md` passes `design check` with verdict `ready` (also: the conversion table and the Step 8 `Done when` of `design-format.md` match the converted svtlv fixture)
+- [x] test the design question flow with the queue and no subagent: a critical design question queued and answered, a trivial one logged, a draft question answered `revise` with feedback, then `accept`; the epic file exists only after `accept` (`DesignQuestions` in `tests/test_autopilot_design.py`, through the CLI; the report lists the three answers by the user and the trivial decision)
+- [x] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 14 (4 plugins, 12 skills; 358 pass, 1 skipped: 355 + 3)
 
 ### Task 14: Long-context routing by default in setup
 

@@ -198,10 +198,12 @@ summary with `"state": "failed"`.
 ## Design Worker
 
 The design worker writes the epic with the `autopilot-design` skill in
-worker mode. It works like the planner: clarifying questions one at a
-time (critical ones through the queue, trivial ones answered at once and
-logged with `AP log --flow <flow>`), then a design draft as a `draft`
-question with `--decision design`, revised until accepted. It writes the
+worker mode (`autopilot-design/SKILL.md`, beside the `autopilot` skill
+folder; its `references/design-format.md` has the epic template). It
+works like the planner: clarifying questions one at a time (critical
+ones through the queue, trivial ones answered at once and logged with
+`AP log --flow <flow>`), then a design draft as a `draft` question with
+`--decision design`, revised until accepted. It writes the
 file only after the user accepts the draft.
 
 Then it asks the design-review question with `--approve-design <file>`

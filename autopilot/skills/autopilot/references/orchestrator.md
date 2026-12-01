@@ -87,6 +87,10 @@ A worker subagent that returns gives a short JSON summary (`worker.md`).
 Read it, release nothing (the worker released its claim), and start the
 next worker of the flow.
 
+A design worker that returns `"state": "rejected"` (the user rejected
+the epic draft) or `"stopped"` (no to the design-review question) ends
+the flow: run `AP flow stop --flow <flow>`, then report.
+
 ## Relay a Question
 
 The queue serves one question at a time. Only the head (the oldest open

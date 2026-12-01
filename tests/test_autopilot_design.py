@@ -1,6 +1,9 @@
-"""Autopilot 2: design (epic) files: steps, `design check`, dependency waves and the step table."""
+"""Autopilot 2: design (epic) files: steps, `design check`, dependency waves, the step table,
+the epic template of the autopilot-design skill and its questions through the flow queue."""
 import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,8 +13,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
+FORMAT = ROOT / 'autopilot/skills/autopilot-design/references/design-format.md'
 sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import design  # noqa: E402
+from test_autopilot_v2 import Repo  # noqa: E402  (test_autopilot_flows imports this module)
 
 # a complete svtlv-like design: 1 -> 2, 3, 4 -> 5 -> 6a -> 6b; 7 after 3 and 6a
 COMPLETE = textwrap.dedent('''\
@@ -561,6 +567,150 @@ class DesignCommand(unittest.TestCase):
         self.assertEqual(set(out['steps'][0]), {'id', 'title', 'depends_on', 'done_when', 'line'})
         out = self.drive('design', 'check', str(FIXTURES / 'svtlv-design-example.md'))
         self.assertEqual((out['verdict'], len(out['problems'])), ('redesign', 10))
+
+
+def format_doc():
+    return FORMAT.read_text(encoding='utf-8')
+
+
+def template():
+    """The epic template of design-format.md: the text of its ````markdown block."""
+    m = re.search(r'^````markdown\n(.*?)^````$', format_doc(), re.S | re.M)
+    return m.group(1)
+
+
+class DesignFormat(DesignFile):
+    """references/design-format.md of the autopilot-design skill."""
+
+    def test_the_template_passes_design_check(self):
+        text = template()
+        found = self.check(text)
+        self.assertEqual((found['verdict'], found['problems']), ('ready', []))
+        self.assertEqual([(s['id'], s['depends_on']) for s in found['steps']],
+                         [('1', []), ('2', ['1']), ('3', ['1']), ('4', ['2', '3'])])
+        self.assertEqual(found['waves'], [['1'], ['2', '3'], ['4']])
+        self.assertTrue(all(s['done_when'] for s in found['steps']))
+        # the markers sit under the head table, and the driver fills the table between them
+        lines = design.render_steps(text, steps_of(text)).splitlines()
+        start, end = lines.index(design.TABLE_START), lines.index(design.TABLE_END)
+        self.assertEqual(lines[start + 1:end][2:], [
+            f'| {sid} | <title> | {deps} | queued | — | — | — |'
+            for sid, deps in (('1', 'none'), ('2', '1'), ('3', '1'), ('4', '2, 3'))])
+        self.assertLess(next(i for i, l in enumerate(lines) if l.startswith('| Next step |')),
+                        start)
+        # the open questions table assigns its rows to a story
+        self.assertEqual(design.step_questions(text, '2'), [
+            {'#': '1', 'Story': '2', 'Question': '<question>', 'Proposed default': '<default>'}])
+
+    def test_the_conversion_part_matches_the_converted_example(self):
+        doc = format_doc()
+        part = doc[doc.index('## Convert an svtlv Design'):]
+        rows = dict(re.findall(r'^\| (\d+[a-z]?) \| ([^|]+?) \|$', part, re.M))
+        found = design.check_design(FIXTURES / 'svtlv-design-example-converted.md')
+        self.assertEqual({sid: (deps if deps != 'none' else '') for sid, deps in rows.items()},
+                         {s['id']: ', '.join(s['depends_on']) for s in found['steps']})
+        waves = re.search(r'The waves are then (.*?)\. ', part).group(1)
+        self.assertEqual([w.strip('` ').split(', ') for w in waves.split(' → ')],
+                         found['waves'])
+        converted = (FIXTURES / 'svtlv-design-example-converted.md').read_text(encoding='utf-8')
+        done_when = re.search(r'^- \*\*Done when:\*\* no legacy routing.*$', part, re.M).group(0)
+        self.assertIn(done_when, converted.splitlines())
+        self.assertNotIn(done_when, (FIXTURES / 'svtlv-design-example.md').read_text(
+            encoding='utf-8'))
+
+
+class DesignQuestions(Repo):
+    """The questions of the autopilot-design skill in one chat (inline mode, no subagent):
+    the commands of its SKILL.md, in order, through the flow queue."""
+
+    def setUp(self):
+        super().setUp()
+        from test_autopilot_flows import GIT_ID, HOST_VARS  # here: that module imports this one
+        for var in HOST_VARS + ('AUTOPILOT_TIMEOUTS',):
+            self.env.pop(var, None)
+        self.env.update(GIT_ID)
+        self.write('README.md', 'readme\n')
+        for argv in (('add', '.'), ('commit', '-qm', 'init')):
+            subprocess.run(['git', *argv], cwd=self.repo, env=self.env, check=True)
+
+    def relay(self, qid, *answer):
+        """The orchestrator role: flow next returns the head, show it, answer it as the user."""
+        out = self.drive('flow', 'next', '--flow', self.flow, '--timeout', '5', '--json')
+        self.assertEqual((out['question']['qid'], out['question']['head']), (qid, True))
+        self.assertTrue(self.drive('question', 'shown', qid)['shown'])
+        return out['question'], self.drive('question', 'answer', qid, *answer, '--by', 'user')
+
+    def epics(self):
+        return sorted(p.name for p in (self.repo / 'docs/designs').glob('*.md'))
+
+    def draft(self, text, round_no):
+        path = Path(self.flow_dir) / f'epic-draft-{round_no}.md'
+        path.write_text(text, encoding='utf-8')
+        check = self.drive('design', 'check', str(path), '--flow', self.flow,
+                           '--worker', 'design-1')
+        self.assertEqual((check['verdict'], check['problems']), ('ready', []))
+        q = self.drive('question', 'add', '--flow', self.flow, '--from', 'design-1', '--kind',
+                       'draft', '--question', 'Accept the epic draft?', '--recommend', '1',
+                       '--reason', 'it settles every critical question', '--decision',
+                       'design', '--details-file', str(path))
+        self.assertEqual((q['kind'], q['recommended'], q['details_file']),
+                         ('draft', 'accept', str(path.resolve())))
+        return path, q['qid']
+
+    def test_questions_and_drafts_go_through_the_queue_and_the_epic_waits_for_accept(self):
+        # Step 1 (standalone): the flow and the claim
+        start = self.drive('flow', 'start', '--kind', 'complex', '--task',
+                           'build the digest platform')
+        self.flow, self.flow_dir = start['flow'], start['flow_dir']
+        self.assertEqual(start['stage'], 'design')
+        self.drive('flow', 'claim', '--flow', self.flow, '--worker', 'design-1', '--stage',
+                   'design')
+        # Step 3: a critical question through the queue, relayed by the same chat
+        q = self.drive('question', 'add', '--flow', self.flow, '--from', 'design-1',
+                       '--question', 'Which service owns the users?', '--option',
+                       'A new UserService', '--option', 'The Distributor', '--recommend', '1',
+                       '--reason', 'one owner for people', '--decision', 'question')
+        shown, got = self.relay(q['qid'], '--choice', '2')
+        self.assertEqual(shown['decision'], 'question')
+        self.assertEqual((got['state'], got['answer']['summary']), ('answered', 'The Distributor'))
+        # a trivial question: decided at once and logged on the flow
+        self.drive('log', '--flow', self.flow, '--kind', 'decision', '--by', 'agent', '--text',
+                   'story names → the service names', '--reason',
+                   'trivial: the codebase names them so')
+        # Step 4: draft 1, answered revise with feedback: no epic file yet
+        text = template().replace('<Epic title>', 'Digest platform')
+        _, qid = self.draft(text, 1)
+        shown, got = self.relay(qid, '--action', 'revise', '--text', 'add a cleanup story')
+        self.assertTrue(shown['details_file'].endswith('epic-draft-1.md'))
+        self.assertEqual((got['answer']['action'], got['answer']['text']),
+                         ('revise', 'add a cleanup story'))
+        self.assertEqual(self.epics(), [])
+        # draft 2 has the change, then accept
+        revised = text.replace('## 7. Open questions', '### Story 5 — Cleanup\n'
+                               '**Depends on:** 4\n\n- <scope>\n- **Done when:** <result>\n\n'
+                               '## 7. Open questions')
+        path, qid = self.draft(revised, 2)
+        self.assertEqual(self.epics(), [])
+        _, got = self.relay(qid, '--action', 'accept')
+        self.assertEqual(got['answer']['action'], 'accept')
+        # Step 5: only now the accepted draft becomes the epic file, unchanged
+        epic = self.repo / 'docs/designs/20261201-digest-platform.md'
+        epic.parent.mkdir(parents=True)
+        shutil.copyfile(path, epic)
+        check = self.drive('design', 'check', str(epic), '--flow', self.flow,
+                           '--worker', 'design-1')
+        self.assertEqual((check['verdict'], check['title']), ('ready', 'Digest platform'))
+        self.assertEqual(check['waves'], [['1'], ['2', '3'], ['4'], ['5']])
+        self.assertEqual(self.epics(), ['20261201-digest-platform.md'])
+        # the report has every question with who answered, and the trivial decision
+        report = self.drive('report', '--flow', self.flow)
+        self.assertEqual(report['sessions'], [])
+        self.assertEqual([(x['kind'], x['answer'], x['by']) for x in report['questions']], [
+            ('choice', 'The Distributor', 'user'),
+            ('draft', 'revise: add a cleanup story', 'user'),
+            ('draft', 'accept', 'user')])
+        self.assertIn(('agent', 'story names → the service names'),
+                      [(x['by'], x['chosen']) for x in report['without_user']])
 
 
 if __name__ == '__main__':

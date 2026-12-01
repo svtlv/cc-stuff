@@ -137,7 +137,8 @@ def named_commands():
 
     `AP commands` (a label in a diagram of control.md) is no command.
     """
-    docs = sorted(SKILLS.glob('*/SKILL.md')) + sorted(SKILLS.glob('autopilot/references/*.md'))
+    docs = sorted(SKILLS.glob('*/SKILL.md')) + sorted(SKILLS.glob('autopilot/references/*.md')) \
+        + sorted(SKILLS.glob('autopilot-design/references/*.md'))
     for path in docs:
         for m in re.finditer(r'\bAP ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?',
                              path.read_text(encoding='utf-8')):
