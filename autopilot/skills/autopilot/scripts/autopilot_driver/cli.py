@@ -14,10 +14,10 @@ from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .backlog import cmd_backlog_add, cmd_backlog_list
-from .design import cmd_design_check
 from .flows import (
-    cmd_design_step, cmd_flow_claim, cmd_flow_release, cmd_flow_start, cmd_flow_status, KINDS,
-    STAGES, STEP_STATES)
+    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_release, cmd_flow_start,
+    cmd_flow_status, KINDS, STAGES, STEP_STATES)
+from .flowwatch import cmd_flow_list, cmd_flow_next
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -78,6 +78,8 @@ def build_parser(description=None):
     s.add_argument('--any', action='store_true', help='also return on phase changes')
     s.add_argument('--catch-up', action='store_true',
                    help='start after the last event a wait reported (reattaching)')
+    s.add_argument('--worker', metavar='LABEL',
+                   help='a flow worker watches: worker lease and cursor, not the chat\'s')
     s.set_defaults(fn=cmd_wait)
     s = sub.add_parser('next')
     s.add_argument('session')
@@ -85,6 +87,9 @@ def build_parser(description=None):
     s.add_argument('--json', action='store_true', help='the full wait report instead of text')
     s.add_argument('--catch-up', action='store_true',
                    help='reattach: also return an open prompt an earlier watch reported')
+    s.add_argument('--worker', metavar='LABEL',
+                   help='a flow worker watches: worker lease and cursor, no owner change, no '
+                        'update lines for the chat')
     s.set_defaults(fn=cmd_next)
     s = sub.add_parser('watch-status')
     s.add_argument('session', nargs='?')
@@ -120,7 +125,8 @@ def build_parser(description=None):
     s.add_argument('--reason', required=True)
     s.set_defaults(fn=cmd_recommend)
     s = sub.add_parser('log')
-    s.add_argument('session')
+    s.add_argument('session', nargs='?', help='the session (or --flow for a flow decision)')
+    s.add_argument('--flow', help='write a flow-level decision (flows/<flow>/decisions.jsonl)')
     s.add_argument('--kind', required=True,
                    choices=['decision', 'recovery', 'fix', 'answer', 'note'])
     s.add_argument('--text', required=True)
@@ -177,6 +183,8 @@ def build_parser(description=None):
                    help='open as a draft (always when the run did not finish)')
     s.add_argument('--step', help='the story of the run: the PR goes into the integration '
                                   'branch of the epic (default: the step of the session)')
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_publish)
     s = sub.add_parser('place')
     s.add_argument('--plan', help='the plan file (an uncommitted plan does not count as dirty)')
@@ -254,6 +262,8 @@ def build_parser(description=None):
     s.add_argument('--related', action='append', help='related work, one per flag')
     s.add_argument('--flow', help='the flow: one item per key in all worktrees of the flow')
     s.add_argument('--step', help='the design step of this worktree (default: from flow.json)')
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_backlog_add)
     s = backlog.add_parser('list', help='the items of docs/backlog, or of a flow with --flow')
     s.add_argument('--flow')
@@ -262,6 +272,9 @@ def build_parser(description=None):
     design = s.add_subparsers(dest='design_cmd', required=True)
     s = design.add_parser('check', help='check a design (epic) file: sections, steps, dependencies')
     s.add_argument('file')
+    s.add_argument('--flow', help='the flow of --worker')
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_design_check)
     s = design.add_parser('step', help='set the state of one design step (story) of a flow')
     s.add_argument('step', help='the step id, for example 3 or 6a')
@@ -272,27 +285,37 @@ def build_parser(description=None):
     s.add_argument('--plan', help='the plan file of the step')
     s.add_argument('--session', help='the runner session of the step')
     s.add_argument('--pr', help='the pull request of the step')
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_design_step)
     s = design.add_parser('start', help='make the integration branch epic/<slug> and its '
                                         'worktree with the design; queue every story')
     s.add_argument('file', help='the design (epic) file')
     s.add_argument('--flow', required=True)
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_design_start)
     s = design.add_parser('worktree', help='reserve a story and make its branch and worktree '
                                            'from the integration branch')
     s.add_argument('step', help='the story id, for example 3 or 6a')
     s.add_argument('--flow', required=True)
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_design_worktree)
     s = design.add_parser('merge', help='merge the published commit of a story into the '
                                         'integration branch and push it')
     s.add_argument('step', help='the story id')
     s.add_argument('--flow', required=True)
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_design_merge)
     s = design.add_parser('publish', help='open the final pull request of the epic into the '
                                           'base branch')
     s.add_argument('--flow', required=True)
     s.add_argument('--body-file', help='pull request description (Markdown)')
     s.add_argument('--title', help='pull request title (default: the design title)')
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_design_publish)
     s = sub.add_parser('flow')
     flow = s.add_subparsers(dest='flow_cmd', required=True)
@@ -304,6 +327,16 @@ def build_parser(description=None):
     s = flow.add_parser('status', help='stage, claims, restarts, steps and sessions of a flow')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_flow_status)
+    s = flow.add_parser('next', help='the orchestrator chat watches the flow: block until it '
+                                     'needs the chat, then print short text')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--timeout', type=int, default=6900)
+    s.add_argument('--json', action='store_true', help='the full report instead of text')
+    s.set_defaults(fn=cmd_flow_next)
+    s = flow.add_parser('list', help='the flows of this repository (any of its worktrees)')
+    s.add_argument('--repo', help='a folder of the repository (default: the current folder)')
+    s.add_argument('--active', action='store_true', help='only flows that still run')
+    s.set_defaults(fn=cmd_flow_list)
     s = flow.add_parser('claim', help='record the worker of a stage (and step) before it starts')
     s.add_argument('--flow', required=True)
     s.add_argument('--worker', required=True, help='the worker label')
@@ -340,6 +373,8 @@ def build_parser(description=None):
     s = question.add_parser('wait', help='wait for the answer of a question (worker)')
     s.add_argument('qid')
     s.add_argument('--timeout', type=int, default=240)
+    s.add_argument('--worker', metavar='LABEL',
+                   help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_question_wait)
     s = question.add_parser('answer', help='answer a question; a session question goes to its '
                                            'prompt')

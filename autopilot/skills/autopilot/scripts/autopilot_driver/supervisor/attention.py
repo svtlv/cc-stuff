@@ -3,9 +3,10 @@ import time
 
 from .. import common
 from ..common import (
-    LINGER_S, now, read_json, WAKE_AFTER_S, WAKE_CHECK_S, WAKE_EVENTS, WAKE_EVERY_S)
+    LINGER_S, now, read_json, WAKE_AFTER_S, WAKE_CHECK_S, WAKE_EVENTS, WAKE_EVERY_S, write_json)
 from ..wake import notify, wake_argv, wake_mode
 from ..watch import events_since, watch_status
+from ..flows import load_flow
 
 
 def same_step(step):
@@ -17,7 +18,11 @@ class AttentionMixin:
     """Find out why the owner chat is needed, wake it, and linger after the end."""
 
     def needs_chat(self):
-        """Why the owner chat is needed now, or None: unseen news, an open prompt, an unreported end."""
+        """Why the owner chat is needed now, or None: unseen news, an open prompt, an unreported end.
+
+        For a session of a flow with flow.json, only the flow watcher lease (`flow next`) counts
+        as a watching chat (watch_status); a worker lease does not.
+        """
         w = watch_status(self.sdir)
         if w['watched'] or w['reported'] or self.superseded_in_flow():
             return None
@@ -53,9 +58,22 @@ class AttentionMixin:
             return
         self.woke_at = t
         meta = read_json(self.sdir / 'session.json', {}) or self.meta
-        tab = meta.get('tab') if mode == 'type' else None
-        text = (f'autopilot: reattach to run {self.sdir.name} ({why}): run watch-status and '
-                'next --catch-up, then post the missed updates')
+        flow = meta.get('flow')
+        info = load_flow(flow) if flow else None
+        if info is not None:
+            # the chat watches the whole flow with flow next: one wake line for all its sessions,
+            # typed into the tab of the flow's chat (a replacement chat updates it)
+            mark = common.flow_dir(flow) / 'woke.json'
+            if t - ((read_json(mark, {}) or {}).get('t') or 0) < WAKE_EVERY_S:
+                return
+            write_json(mark, {'t': t, 'session': self.sdir.name})
+            tab = info.get('tab') if mode == 'type' else None
+            text = (f'autopilot: reattach to flow {flow} ({why} in run {self.sdir.name}): run '
+                    f'flow next --flow {flow}, then post the missed updates')
+        else:
+            tab = meta.get('tab') if mode == 'type' else None
+            text = (f'autopilot: reattach to run {self.sdir.name} ({why}): run watch-status and '
+                    'next --catch-up, then post the missed updates')
         how = 'notification'
         if tab:
             code, out = common.run_quiet(wake_argv(tab, text), timeout=20)
@@ -63,8 +81,9 @@ class AttentionMixin:
             if code != 0:
                 self.state['wake_error'] = out[-200:]
         if how == 'notification':
-            notify('autopilot', f'{self.sdir.name}: {why}. Open the chat that runs it.')
-        self.event('wake', how=how, why=why)
+            notify('autopilot', f"{f'flow {flow}' if info is not None else self.sdir.name}: "
+                                f'{why}. Open the chat that runs it.')
+        self.event('wake', how=how, why=why, **({'flow': flow} if info is not None else {}))
 
     def superseded_in_flow(self):
         """A later session of the same flow and step (a resume, a recovery restart) carries on.

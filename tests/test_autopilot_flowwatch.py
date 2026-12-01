@@ -1,0 +1,511 @@
+"""Autopilot 2: the flow watcher (flow next), worker leases, flow list and the wake paths."""
+import argparse
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+import types
+import unittest
+import unittest.mock
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
+sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from autopilot_driver import (  # noqa: E402
+    common, flows, flowwatch, publish, questions, steps, watch)
+from autopilot_driver.supervisor import attention  # noqa: E402
+from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
+from test_autopilot_flows import FlowRepo, git  # noqa: E402
+from test_autopilot_questions import default_policy  # noqa: E402
+
+TAB = {'kind': 'tmux', 'handle': '%1', 'bin': '/usr/bin/tmux', 'socket': None}
+
+
+def dead_pid():
+    """The pid of a process that has exited."""
+    proc = subprocess.Popen([sys.executable, '-c', 'pass'])
+    proc.wait()
+    return proc.pid
+
+
+class FlowState(FlowRepo):
+    """A flow and fake runner sessions of it (no supervisor), in this process."""
+
+    def make_session(self, flow, name, step=None, status='running', pid=None, events=(),
+                     started=None, **meta):
+        sdir = self.state / 'sessions' / name
+        (sdir / 'inbox').mkdir(parents=True)
+        common.write_json(sdir / 'session.json', {
+            'kind': meta.pop('kind', 'run'), 'flow': flow, 'repo': str(self.repo),
+            'target': 'docs/plans/x.md', 'owner': meta.pop('owner', None),
+            'queue_prompts': True, **({'step': step} if step is not None else {}), **meta})
+        events = list(events)
+        common.write_json(sdir / 'state.json', {
+            'status': status, 'pid': os.getpid() if pid is None else pid,
+            'seq': events[-1]['seq'] if events else 0, 'events': events,
+            'started': common.now() if started is None else started})
+        return sdir
+
+    def add_events(self, sdir, *events):
+        st = common.read_json(sdir / 'state.json')
+        st['events'] += list(events)
+        st['seq'] = events[-1]['seq']
+        common.write_json(sdir / 'state.json', st)
+
+
+class Clocked(FlowState):
+    """flow next with a clock the test moves: each poll of the watcher moves it by POLL_S."""
+
+    def setUp(self):
+        super().setUp()
+        default_policy(self)
+        self.clock = 1_000_000.0
+        for mod in (questions, flowwatch, flows, watch):
+            patcher = unittest.mock.patch.object(mod, 'now', lambda: self.clock)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for patcher in (
+                unittest.mock.patch.object(flowwatch, 'time', types.SimpleNamespace(
+                    sleep=self.tick)),
+                unittest.mock.patch.object(common, 'now', lambda: self.clock)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'chat-1'
+        self.flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+
+    def tick(self, seconds):
+        self.clock += seconds
+
+    def next(self, timeout=3, flow=None):
+        return flowwatch.flow_next(flow or self.flow, timeout)
+
+    def add(self, question='Which store?', **kw):
+        kw.setdefault('options', ['SQLite', 'Files'])
+        kw.setdefault('recommend', 1)
+        return questions.add(self.flow, kw.pop('sender', 'plan-1'), question, 'fewer services',
+                             kw.pop('decision', 'choice'), **kw)['qid']
+
+
+class FlowNext(Clocked):
+
+    def test_a_new_head_once_then_no_news(self):
+        qid = self.add()
+        out = self.next()
+        q = out['question']
+        self.assertEqual((q['qid'], q['head'], q['replay'], q['reminder']),
+                         (qid, True, False, False))
+        self.assertFalse(out['heartbeat'])
+        text = flowwatch.flow_text(out)
+        self.assertIn(f'QUESTION {qid} (from plan-1, choice) · not shown yet', text)
+        self.assertIn('  2. Files', text)
+        self.assertIn(f'run AP question shown {qid}', text)
+        self.assertIn(f'answer: AP question answer {qid} --choice N --by user', text)
+        # the same chat: the head is not reported again
+        out = self.next()
+        self.assertIsNone(out['question'])
+        self.assertTrue(out['heartbeat'])
+        self.assertIn(f'NO NEWS · run AP flow next --flow {self.flow} again',
+                      flowwatch.flow_text(out))
+        # the next head after an answer is new
+        second = self.add('Which cache?')
+        questions.answer(qid, choice=1, by='user')
+        self.assertEqual(self.next()['question']['qid'], second)
+        lease = common.read_json(self.state / 'flows' / self.flow / 'watcher.json')
+        self.assertEqual((lease['pid'], lease['owner'], lease['ended']),
+                         (None, 'chat-1', self.clock))
+
+    def test_the_reminder_of_the_head_comes_once_at_its_reminder_time(self):
+        qid = self.add('Accept the epic?', kind='draft', options=None, decision='design')
+        self.next()
+        questions.shown(qid)
+        start = self.clock
+        with unittest.mock.patch.object(flowwatch, 'POLL_S', 60):
+            out = self.next(timeout=7200)
+        self.assertEqual(self.clock, start + 2700)  # 60 min timeout, reminder 15 min before
+        q = out['question']
+        self.assertEqual((q['qid'], q['reminder'], q['replay'], q['auto_answer_in_s']),
+                         (qid, True, False, 900))
+        text = flowwatch.flow_text(out)
+        self.assertIn('· REMINDER · auto-answer at', text)
+        self.assertIn('--action accept | --action revise --text "..."', text)
+        self.assertIn('shown before: keep its timer', text)
+        with unittest.mock.patch.object(flowwatch, 'POLL_S', 60):
+            out = self.next(timeout=600)
+        self.assertTrue(out['heartbeat'])
+        # after the deadline the queue takes the recommendation: flow next says so
+        with unittest.mock.patch.object(flowwatch, 'POLL_S', 60):
+            out = self.next(timeout=7200)
+        self.assertEqual([c['qid'] for c in out['closed']], [qid])
+        self.assertIn(f'⏱ {qid} no reply in 60 min: took "accept"', flowwatch.flow_text(out))
+
+    def test_update_lines_of_every_session_tagged_with_the_story(self):
+        commit = {'seq': 1, 'kind': 'commit', 'commit': 'abc123', 'subject': 'add the cache'}
+        plan = self.make_session(self.flow, '20261201-100000-plan-aaaa', kind='plan',
+                                 events=[dict(commit, subject='add the plan')])
+        run = self.make_session(self.flow, '20261201-100001-run-bbbb', step='2',
+                                events=[commit])
+        out = self.next()
+        self.assertEqual(out['updates'], ['[plan] • Commit abc123: add the plan',
+                                          '[story 2 · run] • Commit abc123: add the cache'])
+        self.assertFalse(out['heartbeat'])
+        posted = common.read_json(self.state / 'flows' / self.flow / 'to-post.json')
+        self.assertEqual(posted['lines'], out['updates'])
+        self.assertEqual([common.read_json(d / 'seen.json')['seq'] for d in (plan, run)], [1, 1])
+        self.assertTrue(self.next()['heartbeat'])
+        # a quiet event alone does not return; with a notable one it comes along
+        self.add_events(run, {'seq': 2, 'kind': 'section', 'section': 'Task 2'})
+        self.assertTrue(self.next()['heartbeat'])
+        self.add_events(run, {'seq': 3, 'kind': 'done'})
+        out = self.next()
+        self.assertEqual(out['updates'], ['[story 2 · run] ✓ Run finished. Writing the final '
+                                          'report.'])
+
+    def test_a_step_change_and_a_lost_session(self):
+        flow = self.design_flow()
+        self.assertTrue(self.next(flow=flow)['heartbeat'])  # the first watch notes the states
+        flows.set_step(flow, '1', 'planning')
+        out = self.next(flow=flow)
+        self.assertEqual([(c['step'], c['from'], c['to']) for c in out['steps_changed']],
+                         [('1', 'queued', 'planning')])
+        text = flowwatch.flow_text(out)
+        self.assertIn('STORY 1: queued → planning', text)
+        self.assertIn('stories 0/8 done (1 planning)', text)
+        self.assertTrue(self.next(flow=flow)['heartbeat'])
+        lost = self.make_session(flow, '20261201-100002-run-cccc', step='1', pid=dead_pid())
+        out = self.next(flow=flow)
+        self.assertEqual([s['session'] for s in out['lost']], [lost.name])
+        self.assertIn(f'LOST session {lost.name} (story 1 · run): running but its supervisor '
+                      'exited', flowwatch.flow_text(out))
+        self.assertTrue(self.next(flow=flow)['heartbeat'])  # reported once
+
+    def test_a_worker_without_a_lease_for_the_watch_gap(self):
+        flows.claim(self.flow, 'plan-1', 'plan')
+        self.clock += common.WATCH_GAP_S - 10
+        self.assertTrue(self.next(timeout=5)['heartbeat'])
+        self.clock += 20
+        out = self.next()
+        self.assertEqual([(w['worker'], w['stage']) for w in out['lapsed']], [('plan-1', 'plan')])
+        self.assertIn('QUIET WORKER plan-1 (plan): no lease for 3 min', flowwatch.flow_text(out))
+        self.assertTrue(self.next()['heartbeat'])  # reported once
+        flows.renew_lease(self.flow, 'plan-1', 'question wait')
+        self.assertTrue(self.next()['heartbeat'])
+        self.clock += common.WATCH_GAP_S + 1
+        self.assertEqual([w['worker'] for w in self.next()['lapsed']], ['plan-1'])
+        flows.release(self.flow, 'plan-1')
+        self.clock += common.WATCH_GAP_S + 1
+        self.assertTrue(self.next()['heartbeat'])  # a released claim is no lost worker
+
+    def test_a_live_session_that_no_worker_watches(self):
+        sdir = self.make_session(self.flow, '20261201-100000-run-aaaa', step='1',
+                                 started=self.clock)
+        common.write_json(sdir / 'worker.json', {'pid': os.getpid(), 'worker': 'run-1'})
+        self.clock += common.WATCH_GAP_S + 60
+        self.assertTrue(self.next()['heartbeat'])  # a live worker lease
+        # the worker waits on a question: its flow lease keeps the session watched
+        common.write_json(sdir / 'worker.json', {'pid': None, 'worker': 'run-1',
+                                                 'ended': self.clock - 400})
+        flows.renew_lease(self.flow, 'run-1', 'question wait')
+        self.assertTrue(self.next()['heartbeat'])
+        self.clock += common.WATCH_GAP_S + 1
+        out = self.next()
+        self.assertEqual([(s['session'], s['worker']) for s in out['unwatched']],
+                         [(sdir.name, 'run-1')])
+        self.assertIn(f'NO WORKER session {sdir.name} (story 1 · run) (worker run-1)',
+                      flowwatch.flow_text(out))
+        self.assertTrue(self.next()['heartbeat'])
+
+    def test_a_newer_flow_next_takes_over(self):
+        def other_watch(seconds):
+            common.write_json(self.state / 'flows' / self.flow / 'watcher.json', {'pid': 1})
+            self.clock += seconds
+        with unittest.mock.patch.object(flowwatch, 'time',
+                                        types.SimpleNamespace(sleep=other_watch)):
+            self.assertIsNone(self.next(timeout=30))
+
+
+class Replay(Clocked):
+
+    def test_a_new_chat_gets_the_shown_head_again_with_its_deadline(self):
+        qid = self.add()
+        self.next()
+        self.assertEqual(questions.shown(qid)['auto_answer_in_s'], 600)
+        self.clock += 100
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'chat-2'
+        os.environ['TMUX_PANE'] = '%5'
+        with unittest.mock.patch('shutil.which', lambda name: f'/usr/bin/{name}'):
+            out = self.next()
+        q = out['question']
+        self.assertEqual((q['qid'], q['replay'], q['shown'], q['auto_answer_in_s']),
+                         (qid, True, True, 500))
+        self.assertIn('REPLAY (shown to an earlier chat) · auto-answer at',
+                      flowwatch.flow_text(out))
+        info = self.flow_json(self.flow)
+        self.assertEqual((info['owner'], info['tab']['handle']), ('chat-2', '%5'))
+        again = questions.shown(qid)  # the new chat shows it: the deadline stays
+        self.assertEqual((again['already_shown'], again['auto_answer_in_s']), (True, 500))
+        self.assertTrue(self.next()['heartbeat'])  # chat-2 has it now
+
+    def test_without_chat_ids_a_watch_after_the_gap_counts_as_a_new_chat(self):
+        os.environ.pop('CLAUDE_CODE_SESSION_ID')
+        qid = self.add()
+        self.next()
+        self.assertTrue(self.next()['heartbeat'])  # the same chat a moment later
+        self.clock += common.WATCH_GAP_S + 1
+        self.assertEqual((self.next()['question'] or {}).get('qid'), qid)
+
+    def test_a_new_chat_hears_about_a_reported_lost_worker_again(self):
+        flows.claim(self.flow, 'plan-1', 'plan')
+        self.clock += common.WATCH_GAP_S + 1
+        self.assertEqual(len(self.next()['lapsed']), 1)
+        self.assertTrue(self.next()['heartbeat'])
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'chat-2'
+        self.assertEqual([w['worker'] for w in self.next()['lapsed']], ['plan-1'])
+
+
+class WorkerWatch(FlowState):
+    """next --worker and wait --worker: the worker lease, not the chat's."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'chat-1'
+        self.flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+
+    def test_next_worker_keeps_the_owner_and_leaves_the_update_lines_to_the_chat(self):
+        sdir = self.make_session(self.flow, '20261201-100000-run-aaaa', step='1', owner='chat-1',
+                                 tab=TAB, events=[{'seq': 3, 'kind': 'commit', 'commit': 'abc',
+                                                   'subject': 'add x'}])
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'worker-chat'
+        args = argparse.Namespace(session=str(sdir), timeout=5, json=False, catch_up=False,
+                                  worker='run-1')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            watch.cmd_next(args)
+        self.assertIn('• Commit abc: add x', out.getvalue())
+        meta = common.read_json(sdir / 'session.json')
+        self.assertEqual((meta['owner'], meta['tab']), ('chat-1', TAB))
+        lease = common.read_json(sdir / 'worker.json')
+        self.assertEqual((lease['pid'], lease['worker']), (None, 'run-1'))
+        self.assertFalse((sdir / 'watcher.json').exists())
+        self.assertFalse((sdir / 'to-post.json').exists())
+        self.assertFalse((sdir / 'seen.json').exists())
+        self.assertEqual(common.read_json(sdir / 'worker-seen.json')['seq'], 3)
+        lease = common.read_json(flows.lease_file(self.flow, 'run-1'))
+        self.assertEqual((lease['command'], lease['holding']), ('watch', False))
+        # the chat still gets the line through flow next
+        self.assertEqual(flowwatch.flow_next(self.flow, 1)['updates'],
+                         ['[story 1 · run] • Commit abc: add x'])
+        # wait --worker --catch-up continues after the worker's own cursor
+        args = argparse.Namespace(session=str(sdir), timeout=0, since=None, any=False,
+                                  catch_up=True, worker='run-1')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            watch.cmd_wait(args)
+        self.assertEqual(json.loads(out.getvalue())['new_events'], [])
+
+    def test_a_queue_prompt_shows_the_relay_command_to_the_worker(self):
+        sdir = self.make_session(self.flow, '20261201-100000-run-aaaa', status='waiting')
+        st = common.read_json(sdir / 'state.json')
+        st['waiting'] = {'id': 4, 'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'],
+                         'queue': True, 'deadline': None, 'policy_key': 'question'}
+        common.write_json(sdir / 'state.json', st)
+        text = watch.next_text(watch.report(sdir, st, 0), sdir, 'run-1')
+        self.assertIn('PROMPT choice (id 4) · no timer of its own: relay it with question add',
+                      text)
+        self.assertIn(f'relay: AP question add --flow {self.flow} --from run-1 --session '
+                      f'{sdir.name} --prompt 4', text)
+        self.assertNotIn('recommended: none registered', text)
+
+    def test_log_flow_writes_a_flow_decision(self):
+        out = self.ap('log', '--flow', self.flow, '--kind', 'decision', '--text', 'COMPLEX',
+                      '--reason', 'three parts')
+        self.assertEqual(out, {'ok': True})
+        entry = json.loads((self.state / 'flows' / self.flow / 'decisions.jsonl')
+                           .read_text(encoding='utf-8'))
+        self.assertEqual((entry['kind'], entry['text'], entry['reason']),
+                         ('decision', 'COMPLEX', 'three parts'))
+        self.assertEqual(self.ap('log', '--kind', 'note', '--text', 'x', ok=False)[1],
+                         {'error': 'give a session or --flow ID, not both'})
+        self.assertIn('unknown flow', self.ap('log', '--flow', 'flow-nope', '--kind', 'note',
+                                              '--text', 'x', ok=False)[1]['error'])
+
+    def test_a_worker_label_needs_a_flow(self):
+        path = self.write('docs/designs/x.md', '# X\n')
+        code, out = self.ap('design', 'check', str(path), '--worker', 'design-1', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('--worker design-1 needs a flow', out['error'])
+        out = self.ap('design', 'check', str(path), '--worker', 'design-1', '--flow', self.flow)
+        self.assertEqual(out['verdict'], 'redesign')
+        self.assertTrue(flows.lease_file(self.flow, 'design-1').exists())
+
+
+class LongCommands(FlowState):
+    """A worker in a long command renews its lease: flow next never calls it lost."""
+
+    def setUp(self):
+        super().setUp()
+        for patcher in (unittest.mock.patch.object(common, 'WATCH_GAP_S', 0.5),
+                        unittest.mock.patch.object(flows, 'LEASE_RENEW_S', 0.05)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.flow = flows.start_flow('complex', 'build it', str(self.repo))['flow']
+        flows.claim(self.flow, 'story-1', 'run')
+
+    def busy(self, call, seconds=1.2):
+        """Run call in a thread for seconds; the lapsed workers seen meanwhile."""
+        seen = []
+        thread = threading.Thread(target=call)
+        with contextlib.redirect_stdout(io.StringIO()):
+            thread.start()
+            end = time.monotonic() + seconds
+            while thread.is_alive() and time.monotonic() < end + 5:
+                seen += [w['worker'] for w in flows.lapsed_workers(self.flow)]
+                seen += [w['worker'] for w in flowwatch.FlowWatch(self.flow).check(False)
+                         .get('lapsed', [])]
+                time.sleep(0.05)
+            thread.join()
+        return seen
+
+    def slow(self, seconds=1.2, result=None):
+        def run(*args, **kwargs):
+            time.sleep(seconds)
+            return result or {'ok': True}
+        return run
+
+    def test_question_wait_design_merge_and_publish_keep_the_worker(self):
+        qid = questions.add(self.flow, 'story-1', 'Which name?', 'free text', 'question')['qid']
+        wait = argparse.Namespace(qid=qid, timeout=1.2, worker='story-1')
+        self.assertEqual(self.busy(lambda: questions.cmd_question_wait(wait)), [])
+        merge = argparse.Namespace(flow=self.flow, step='1', worker='story-1')
+        with unittest.mock.patch.object(steps, 'merge_step', self.slow()):
+            self.assertEqual(self.busy(lambda: steps.cmd_design_merge(merge)), [])
+        sdir = self.make_session(self.flow, '20261201-100000-run-aaaa', step='1')
+        pub = argparse.Namespace(session=str(sdir), worker='story-1')
+        with unittest.mock.patch.object(publish, 'publish_run', self.slow()):
+            self.assertEqual(self.busy(lambda: publish.cmd_publish(pub)), [])
+        lease = common.read_json(flows.lease_file(self.flow, 'story-1'))
+        self.assertEqual((lease['command'], lease['holding']), ('publish', False))
+        time.sleep(0.6)  # no command for longer than the watch gap: now it is quiet
+        self.assertEqual([w['worker'] for w in flows.lapsed_workers(self.flow)], ['story-1'])
+
+
+class WakeTheFlowChat(FlowState):
+
+    def setUp(self):
+        super().setUp()
+        self.flow = flows.start_flow('complex', 'build it', str(self.repo))['flow']
+        self.edit_flow_json(self.flow, owner='chat-1', tab=TAB)
+
+    def supervisor(self, name, step):
+        sdir = self.make_session(self.flow, name, step=step, owner='chat-1',
+                                 tab=dict(TAB, handle='%9'), status='waiting')
+        common.write_json(sdir / 'worker.json', {'pid': os.getpid(), 'worker': 'run-1'})
+        sup = AttentionMixin()
+        sup.sdir, sup.meta = sdir, common.read_json(sdir / 'session.json')
+        sup.state = dict(common.read_json(sdir / 'state.json'),
+                         waiting={'id': 1, 'kind': 'choice'})
+        sup.events = []
+        sup.event = lambda kind, **kw: sup.events.append(dict(kw, kind=kind))
+        sup.unwatched_since = common.now() - 3600
+        return sup
+
+    def test_only_the_flow_watcher_lease_counts_and_the_wake_line_names_flow_next(self):
+        one, two = (self.supervisor(f'20261201-10000{n}-run-aaa{n}', str(n)) for n in (1, 2))
+        self.assertEqual(one.needs_chat(), 'a question is waiting')  # a worker lease only
+        status = watch.watch_status(one.sdir)
+        self.assertEqual((status['watched'], status['worker_watched'], status['flow_watch'],
+                          status['owner']), (False, True, True, 'chat-1'))
+        typed = []
+        with unittest.mock.patch.object(attention, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(attention.common, 'run_quiet',
+                                           lambda argv, **kw: typed.append(argv) or (0, '')):
+            one.check_wake()
+            two.check_wake()  # one wake line for the flow, not one per session
+        self.assertEqual(len(typed), 1)
+        line = next(a for a in typed[0] if a.startswith('autopilot:'))
+        self.assertEqual(line, f'autopilot: reattach to flow {self.flow} (a question is waiting '
+                               f'in run {one.sdir.name}): run flow next --flow {self.flow}, '
+                               'then post the missed updates')
+        self.assertIn('%1', typed[0])  # the tab of the flow's chat, not of the session
+        self.assertEqual((one.events[-1]['kind'], one.events[-1]['flow']), ('wake', self.flow))
+        common.write_json(self.state / 'flows' / self.flow / 'watcher.json',
+                          {'pid': os.getpid(), 'owner': 'chat-1'})
+        self.assertIsNone(one.needs_chat())
+
+
+class FindTheFlow(FlowState):
+    """flow list and the hooks: a new chat finds a flow before any runner session exists."""
+
+    def hook(self, event, chat, cwd=None, **data):
+        res = subprocess.run([sys.executable, str(DRIVER), 'hook', event], cwd=cwd or self.repo,
+                             env=self.env, input=json.dumps(dict(
+                                 data, session_id=chat, cwd=str(cwd or self.repo))),
+                             capture_output=True, text=True, timeout=60)
+        return json.loads(res.stdout) if res.stdout.strip() else None
+
+    def start(self, kind='complex', chat='chat-1'):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=chat)
+        return self.ap('flow', 'start', '--kind', kind, '--task', 'build the digest',
+                       env=env)['flow']
+
+    def test_a_flow_in_triage_from_the_main_folder_and_a_linked_worktree(self):
+        flow = self.start()
+        self.assertEqual(self.ap('flow', 'list', '--active')['flows'], [])  # no work yet
+        self.ap('flow', 'claim', '--flow', flow, '--worker', 'triage-1', '--stage', 'triage')
+        wt = Path(self.tmp.name) / 'wt'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feature-x', str(wt))
+        for cwd in (self.repo, wt):
+            out = self.ap('flow', 'list', '--active', cwd=cwd)
+            self.assertEqual([f['flow'] for f in out['flows']], [flow])
+            f = out['flows'][0]
+            self.assertEqual((f['stage'], f['why_active'], f['sessions'], f['watched']),
+                             ('triage', ['active worker(s) triage-1'], [], False))
+        other = Path(self.tmp.name) / 'other'
+        other.mkdir()
+        git(other, 'init', '-q')
+        self.assertEqual(self.ap('flow', 'list', '--repo', str(other))['flows'], [])
+        self.assertEqual(self.ap('flow', 'list', '--repo', str(wt))['count'], 1)
+        ctx = self.hook('session-start', 'chat-2', cwd=wt)
+        text = ctx['hookSpecificOutput']['additionalContext']
+        self.assertIn(f'autopilot complex flow {flow} (build the digest) is at stage triage '
+                      '(active worker(s) triage-1); no chat is watching it', text)
+        self.assertIn('Another chat started it', text)
+        self.assertIn('flow next --flow <flow>', text)
+        self.ap('flow', 'release', '--flow', flow, '--worker', 'triage-1')
+        self.assertEqual(self.ap('flow', 'list', '--active')['flows'], [])
+        self.assertIsNone(self.hook('session-start', 'chat-2'))
+
+    def test_the_stop_hook_directs_the_owner_chat_to_flow_next(self):
+        flow = self.start()
+        sdir = self.make_session(flow, '20261201-100000-run-aaaa', step='1', owner='chat-1',
+                                 events=[{'seq': 1, 'kind': 'commit', 'commit': 'abc',
+                                          'subject': 'add x'}])
+        out = self.hook('stop', 'chat-1')
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn(f'start `python3 "{common.SCRIPT}" flow next --flow {flow}` in the '
+                      'background', out['reason'])
+        self.assertNotIn(f'next {sdir.name}', out['reason'])
+        self.assertIn('1 update(s) not posted yet. This chat started it.', out['reason'])
+        self.assertIsNone(self.hook('stop', 'chat-2'))  # another chat's flow: no block
+        # a watched flow: nothing to say
+        common.write_json(self.state / 'flows' / flow / 'watcher.json', {'pid': os.getpid()})
+        self.assertIsNone(self.hook('stop', 'chat-1'))
+        self.assertIsNone(self.hook('prompt', 'chat-2'))
+
+    def test_the_stop_hook_checks_the_update_lines_of_flow_next(self):
+        flow = self.start()
+        common.write_json(self.state / 'flows' / flow / 'watcher.json', {'pid': os.getpid()})
+        common.write_json(self.state / 'flows' / flow / 'to-post.json',
+                          {'t': time.time(), 'lines': ['[story 1 · run] • Commit abc: add x']})
+        out = self.hook('stop', 'chat-1', last_assistant_message='Working on it.')
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn(f'update lines for flow {flow}', out['reason'])
+        self.assertIn('[story 1 · run] • Commit abc: add x', out['reason'])
+        self.assertFalse((self.state / 'flows' / flow / 'to-post.json').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -9,7 +9,7 @@ from .backlog import README, land_items
 from .design import check_design, parse_steps, render_steps
 from .flows import (
     FlowError, add_history, edit_flow, free_dependents, ready_steps, record_step, require_flow,
-    run_flow_command, set_design, set_step, step_id)
+    run_flow_command, set_design, set_step, step_id, with_lease)
 from .layout import BACKLOG_DIR
 from .place import REPO_CONFIGS, change_type, sibling_path
 from .publish import (
@@ -463,15 +463,18 @@ def publish_epic(flow, body=None, title=None):
 
 
 def cmd_design_start(args):
-    run_flow_command(start_epic, args.flow, args.file)
+    with with_lease(args, args.flow, 'design start'):
+        run_flow_command(start_epic, args.flow, args.file)
 
 
 def cmd_design_worktree(args):
-    run_flow_command(open_step, args.flow, args.step)
+    with with_lease(args, args.flow, 'design worktree'):
+        run_flow_command(open_step, args.flow, args.step)
 
 
 def cmd_design_merge(args):
-    run_flow_command(merge_step, args.flow, args.step)
+    with with_lease(args, args.flow, 'design merge'):
+        run_flow_command(merge_step, args.flow, args.step)
 
 
 def cmd_design_publish(args):
@@ -479,4 +482,5 @@ def cmd_design_publish(args):
         body = Path(args.body_file).read_text(encoding='utf-8') if args.body_file else None
     except OSError as exc:
         common.die(f'cannot read --body-file: {exc}')
-    run_flow_command(publish_epic, args.flow, body=body, title=args.title)
+    with with_lease(args, args.flow, 'design publish'):
+        run_flow_command(publish_epic, args.flow, body=body, title=args.title)

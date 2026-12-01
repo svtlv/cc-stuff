@@ -10,7 +10,7 @@ from .common import die, emit, log_decision, read_json, session_dir
 from .worktree import porcelain_paths
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
-from .flows import FlowError, load_flow, record_step, step_id
+from .flows import FlowError, load_flow, record_step, step_id, with_lease
 
 TOOLS = {'github': 'gh', 'gitlab': 'glab'}
 
@@ -141,6 +141,13 @@ def story_target(meta, args):
 
 
 def cmd_publish(args):
+    """publish RUN_SESSION; with --worker it renews that worker's lease while it pushes."""
+    meta = read_json(session_dir(args.session) / 'session.json', {}) or {}
+    with with_lease(args, meta.get('flow'), 'publish'):
+        publish_run(args)
+
+
+def publish_run(args):
     """Push the run's branch and open (or reuse) a pull request against its base branch."""
     sdir = session_dir(args.session)
     meta = read_json(sdir / 'session.json', {}) or {}

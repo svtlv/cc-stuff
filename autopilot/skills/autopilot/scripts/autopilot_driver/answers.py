@@ -8,6 +8,7 @@ from . import common
 from .common import die, emit, log_decision, now, OTHER, read_json, session_dir, write_json
 from .timing import parse_duration
 from .watch import answer_pending, one_line
+from .flows import load_flow
 
 
 def open_prompt(sdir):
@@ -132,8 +133,17 @@ def cmd_extend(args):
 
 
 def cmd_log(args):
-    """Record an agent decision (recovery, fix, choice) in the session's decision log."""
-    sdir = session_dir(args.session)
+    """Record an agent decision (recovery, fix, choice) in the decision log of the session, or
+    of the flow with --flow (flow-level decisions: triage, the epic, a story order)."""
+    flow = getattr(args, 'flow', None)
+    if bool(args.session) == bool(flow):
+        die('give a session or --flow ID, not both')
+    if flow:
+        if load_flow(flow) is None:
+            die(f'unknown flow {flow}: it has no flow.json; start it with flow start')
+        sdir = common.flow_dir(flow)
+    else:
+        sdir = session_dir(args.session)
     extra = {}
     if args.question:
         extra['question'] = one_line(args.question)

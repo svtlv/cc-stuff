@@ -1,4 +1,4 @@
-"""The Stop hook: update lines the chat must post, runs that need attention."""
+"""The Stop hook: update lines the chat must post, runs and flows that need attention."""
 import json
 import os
 import sys
@@ -8,6 +8,8 @@ from . import common
 from .common import emit, now, read_json, SCRIPT, session_dir, state_root, write_json
 from .sessions import in_repo
 from .watch import short_text, TO_POST, watch_status
+from .flows import FlowError, load_flow, watcher_state
+from .flowwatch import flow_list
 
 
 def squash(text):
@@ -67,17 +69,26 @@ def last_message(data, since):
 
 
 def unposted_updates(data, chat):
-    """[(session, lines)] that `next` gave this chat and its last message does not hold.
+    """[(session or flow, lines)] that `next` or `flow next` gave this chat and its last
+    message does not hold.
 
     Each check clears the list, so a missing line blocks the stop once, never in a loop."""
-    root = state_root() / 'sessions'
-    if not chat or not root.exists():
+    if not chat:
         return []
+    found = []
+    root = state_root() / 'sessions'
+    for d in sorted(root.iterdir(), reverse=True)[:40] if root.exists() else []:
+        if (d / TO_POST).exists() and \
+                (read_json(d / 'session.json', {}) or {}).get('owner') == chat:
+            found.append((d.name, d))
+    root = state_root() / 'flows'
+    for d in sorted(root.iterdir(), reverse=True)[:40] if root.exists() else []:
+        if (d / TO_POST).exists() and (load_flow(d.name) or {}).get('owner') == chat:
+            found.append((f'flow {d.name}', d))
     out = []
-    for d in sorted(root.iterdir(), reverse=True)[:40]:
+    for name, d in found:
         pending = read_json(d / TO_POST, {}) or {}
-        if not pending.get('lines') or \
-                (read_json(d / 'session.json', {}) or {}).get('owner') != chat:
+        if not pending.get('lines'):
             continue
         text = last_message(data, pending.get('t') or 0)
         if text is None:
@@ -88,7 +99,7 @@ def unposted_updates(data, chat):
             pass
         missing = [line for line in pending['lines'] if squash(line) not in text]
         if missing:
-            out.append((d.name, missing))
+            out.append((name, missing))
     return out
 
 
@@ -109,10 +120,53 @@ def runs_needing_attention(cwd):
         if not in_repo(meta, repo) or 'owner' not in meta:
             continue
         w = watch_status(d)
+        if w['flow_watch']:
+            continue  # the chat watches a flow with flow.json as a whole: flows_needing_attention
         if (w['alive'] and not w['watched']) or (
                 not w['alive'] and w['unseen_updates'] and not w['reported']):
             out.append(w)
     return out
+
+
+def flows_needing_attention(cwd):
+    """The flows of this repository (any of its worktrees) that no chat watches although they
+    still run or their sessions have updates the chat has not seen.
+
+    A flow in triage or design has no runner session yet: its claims and questions keep it
+    active, so a new chat finds it here too.
+    """
+    try:
+        os.chdir(cwd)
+    except OSError:
+        return []
+    if not common.git_root():
+        return []
+    try:
+        flows = flow_list(limit=40)[:20]
+    except (FlowError, OSError):
+        return []
+    out = []
+    for f in flows:
+        if f['watched']:
+            continue
+        unseen = 0
+        for sid in f['sessions']:
+            w = watch_status(state_root() / 'sessions' / sid)
+            unseen += 0 if w['reported'] else w['unseen_updates']
+        if f['active'] or unseen:
+            out.append(dict(f, unseen_updates=unseen))
+    return out
+
+
+def describe_flow(f, chat):
+    who = 'This chat started it' if f.get('owner') and f.get('owner') == chat \
+        else 'Another chat started it'
+    stories = f"; stories {f['stories']['done']}/{f['stories']['total']} done" \
+        if f.get('stories') else ''
+    why = '; '.join(f.get('why_active') or []) or 'it ended'
+    return (f"autopilot {f['kind']} flow {f['flow']} ({short_text(f['task'])}) is at stage "
+            f"{f['stage']}{stories} ({why}); no chat is watching it; "
+            f"{f.get('unseen_updates', 0)} update(s) not posted yet. {who}.")
 
 
 def describe_run(w, chat):
@@ -148,18 +202,29 @@ def cmd_hook(args):
                 'their model, effort and how, and no tool call after it (monitoring.md, '
                 '"Update Formats"):\n' + body)}))
             return
-    runs = runs_needing_attention(data.get('cwd') or os.getcwd())
-    if not runs:
+    cwd = data.get('cwd') or os.getcwd()
+    runs = runs_needing_attention(cwd)
+    flows = flows_needing_attention(cwd)
+    if not runs and not flows:
         return
     ap = f'python3 "{SCRIPT}"'
     if args.event == 'stop':
         if data.get('stop_hook_active'):
             return
         mine = [w for w in runs if w.get('owner') and w['owner'] == chat]
-        if mine:
+        mine_flows = [f for f in flows if f.get('owner') and f['owner'] == chat]
+        if mine or mine_flows:
             time.sleep(2)  # a wait started in the background a moment ago may not have its lease yet
             mine = [w for w in mine if not watch_status(state_root() / 'sessions' / w['session'])
                     ['watched'] or not w['alive']]
+            mine_flows = [f for f in mine_flows if not watcher_state(f['flow'])['watched']]
+        if mine_flows:
+            f = mine_flows[0]
+            print(json.dumps({'decision': 'block', 'reason': describe_flow(f, chat) + (
+                f" Before ending the turn, start `{ap} flow next --flow {f['flow']}` in the "
+                'background (Bash timeout 7200000 ms), post its updates and show its question '
+                '(autopilot skill: the orchestrator watches its flow).')}))
+            return
         if not mine:
             return
         w = mine[0]
@@ -173,12 +238,20 @@ def cmd_hook(args):
         return
     # a live run between two watches of its chat is watched: say nothing about it
     runs = [w for w in runs if not (w['alive'] and w.get('between_watches'))]
-    if not runs:
+    flows = [f for f in flows if not (f['active'] and f.get('between_watches'))]
+    if not runs and not flows:
         return
-    lines = [describe_run(w, chat) for w in runs]
-    lines.append(f'To take charge here, follow "Staying in Charge" in the autopilot-run skill: '
-                 f'`{ap} next <session> --catch-up` posts what was missed. Answer the user first; '
-                 'in a chat that did not start the run, offer this instead of doing it.')
+    lines = [describe_flow(f, chat) for f in flows] + [describe_run(w, chat) for w in runs]
+    if flows:
+        lines.append(f'To take charge of a flow, start `{ap} flow next --flow <flow>` in the '
+                     'background: it shows the open question again and posts what was missed. '
+                     'Answer the user first; in a chat that did not start the flow, offer this '
+                     'instead of doing it.')
+    if runs:
+        lines.append(f'To take charge here, follow "Staying in Charge" in the autopilot-run '
+                     f'skill: `{ap} next <session> --catch-up` posts what was missed. Answer the '
+                     'user first; in a chat that did not start the run, offer this instead of '
+                     'doing it.')
     print(json.dumps({'hookSpecificOutput': {
         'hookEventName': 'SessionStart' if args.event == 'session-start' else 'UserPromptSubmit',
         'additionalContext': ' '.join(lines)}}))

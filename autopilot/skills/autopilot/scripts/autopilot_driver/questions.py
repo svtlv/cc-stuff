@@ -18,7 +18,8 @@ from .common import OTHER, log_decision, now, read_json, write_json
 from .timing import fmt_duration, load_policy, parse_duration
 from .watch import answer_pending, one_line
 from .answers import build_answer, post_answer
-from .flows import FlowError, flow_questions, require_flow, run_flow_command
+from .flows import (
+    FlowError, flow_questions, renew_lease, require_flow, run_flow_command, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
 YESNO = ['yes', 'no']
@@ -329,7 +330,8 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
              'shown': None, 'deadline': None, 'remind_at': None, 'reminded': False,
              'never': False, 'extended_s': None, 'answer': None}
         save(q)
-        return view(q, questions + [q])
+    renew_lease(flow, sender, 'question add')
+    return view(q, questions + [q])
 
 
 def shown(qid):
@@ -414,6 +416,22 @@ def wait(qid, timeout=240):
         time.sleep(POLL_S)
 
 
+def poll(flow):
+    """For `flow next`: (questions after the sweep, head view or None, reminder due now).
+
+    A due reminder of a shown head is marked (`reminded`), so it is reported once.
+    """
+    with queue_lock(flow):
+        questions = sweep(flow)
+        head = head_of(questions)
+        due = bool(head and head.get('remind_at') and not head.get('reminded')
+                   and now() >= head['remind_at'])
+        if due:
+            head['reminded'] = True
+            save(head)
+    return questions, (view(head, questions) if head else None), due
+
+
 def list_questions(flow):
     require_flow(flow)
     with queue_lock(flow):
@@ -447,7 +465,12 @@ def cmd_question_extend(args):
 
 
 def cmd_question_wait(args):
-    run_flow_command(wait, args.qid, args.timeout)
+    m = QID_RE.fullmatch(args.qid or '')
+    if not m:  # a bad id: the error of the queue, not of the lease
+        run_flow_command(wait, args.qid, args.timeout)
+        return
+    with with_lease(args, m['flow'], 'question wait'):
+        run_flow_command(wait, args.qid, args.timeout)
 
 
 def cmd_question_list(args):

@@ -40,6 +40,9 @@ WAKE_EVENTS = {'task-done', 'phase-start', 'restart', 'failed', 'done', 'stopped
 
 WRAPPER_MARKER = 'autopilot-wrapper'
 
+# a chat restarts its watch within this time; a worker renews its lease within it too
+WATCH_GAP_S = float(os.environ.get('AUTOPILOT_WATCH_GAP_S', 180))
+
 # file_lock: the longest wait for a lock, and the age after which the lock of an exited
 # owner is taken over (the lock of a live owner is never taken over)
 LOCK_WAIT_S = float(os.environ.get('AUTOPILOT_LOCK_WAIT_S', 900))

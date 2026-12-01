@@ -1,12 +1,16 @@
-"""Flow state: <state>/flows/<flow>/flow.json, worker claims and the step states of a design."""
+"""Flow state: <state>/flows/<flow>/flow.json, worker claims and leases, the step states of a
+design, the flow watcher lease and the flows of a repository."""
 import contextlib
 import os
+import re
 import secrets
+import threading
 import time
 from pathlib import Path
 
 from . import common
 from .common import FLOW_ID_RE, die, emit, now, read_json, session_active, write_json
+from . import design
 from .design import ACTIVE_STATES, MAX_ACTIVE, check_design, ready, step_brief
 from .wake import host_session_id, own_tab
 from .worktree import dirty_snapshot
@@ -100,7 +104,8 @@ def start_flow(kind, task, repo, base_branch=None, flow=None):
             'tab': own_tab(), 'repo': str(repo), 'base_branch': base_branch,
             'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
             'state_root': str(root), 'stage': FIRST_STAGE[kind], 'design': None, 'steps': {},
-            'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo)}
+            'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo),
+            'git_dir': str(common.git_common_dir(repo) or '') or None}
     with common.file_lock(folder / 'flow.lock'):
         if (folder / 'flow.json').exists():
             raise FlowError(f'flow {flow} exists already')
@@ -159,7 +164,8 @@ def claim(flow, worker, stage, step=None):
         mine['restarts'] = restarts.get(key, 0)
         workers[worker] = mine
         info['stage'] = 'steps' if step is not None else stage
-        return dict(mine, flow=flow, replaced=replaced)
+    renew_lease(flow, worker, 'flow claim')
+    return dict(mine, flow=flow, replaced=replaced)
 
 
 def release(flow, worker):
@@ -316,6 +322,13 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None, ex
                 'unblocked': freed, 'ready': ready_steps(info)}
 
 
+def session_entry(d, meta):
+    st = read_json(d / 'state.json', {}) or {}
+    return {'session': d.name, 'kind': meta.get('kind'), 'step': meta.get('step'),
+            'target': meta.get('target'), 'status': st.get('status'),
+            'alive': session_active(st)}
+
+
 def flow_sessions(flow):
     """The runner sessions of a flow, oldest first."""
     root = common.state_root() / 'sessions'
@@ -324,12 +337,8 @@ def flow_sessions(flow):
         return out
     for d in sorted(root.iterdir()):
         meta = read_json(d / 'session.json', {}) or {}
-        if meta.get('flow') != flow:
-            continue
-        st = read_json(d / 'state.json', {}) or {}
-        out.append({'session': d.name, 'kind': meta.get('kind'), 'step': meta.get('step'),
-                    'target': meta.get('target'), 'status': st.get('status'),
-                    'alive': session_active(st)})
+        if meta.get('flow') == flow:
+            out.append(session_entry(d, meta))
     return out
 
 
@@ -403,12 +412,114 @@ def queue_prompts(flow):
     return load_flow(flow) is not None
 
 
+# a worker command renews its lease this often while it runs (well under the watch gap)
+LEASE_RENEW_S = float(os.environ.get('AUTOPILOT_LEASE_RENEW_S', 30))
+LABEL_RE = re.compile(r'[^A-Za-z0-9._-]+')
+
+
+def lease_file(flow, worker):
+    """The lease file of a worker: <state>/flows/<flow>/leases/<label>.json."""
+    name = LABEL_RE.sub('-', str(worker).strip()).strip('-.') or 'worker'
+    return common.flow_dir(flow) / 'leases' / f'{name}.json'
+
+
+def _write_lease(flow, worker, command, holding):
+    try:
+        path = lease_file(flow, worker)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {'worker': worker, 'pid': os.getpid(), 't': now(), 'command': command,
+                          'holding': holding})
+    except OSError:
+        pass  # a lease is a hint for the flow watcher: it never fails a command
+
+
+def renew_lease(flow, worker, command=None):
+    """Record that worker of the flow is alive now (no flow.json or no worker: nothing)."""
+    worker = (worker or '').strip()
+    if worker and load_flow(flow) is not None:
+        _write_lease(flow, worker, command, False)
+
+
+@contextlib.contextmanager
+def worker_lease(flow, worker, command):
+    """Hold the lease of worker while the with block runs.
+
+    The lease is renewed every LEASE_RENEW_S from a thread, so a command that waits long (a
+    question wait, a push, a merge) never looks like a lost worker to `flow next`. Without a
+    worker label or a flow.json it does nothing.
+    """
+    worker = (worker or '').strip()
+    if not worker or load_flow(flow) is None:
+        yield
+        return
+    stop = threading.Event()
+    _write_lease(flow, worker, command, True)
+
+    def beat():
+        while not stop.wait(LEASE_RENEW_S):
+            _write_lease(flow, worker, command, True)
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        _write_lease(flow, worker, command, False)
+
+
+def lease_time(flow, claim_info):
+    """The last sign of life of a claimed worker: its lease, else its claim time."""
+    lease = read_json(lease_file(flow, claim_info['worker']), {}) or {}
+    return max(lease.get('t') or 0, claim_info.get('claimed') or 0,
+               claim_info.get('renewed') or 0)
+
+
+def lapsed_workers(flow, info=None):
+    """The active claims whose worker renewed no lease for longer than the watch gap."""
+    info = info or load_flow(flow) or {}
+    out = []
+    for label, w in (info.get('workers') or {}).items():
+        if w.get('state') != 'active':
+            continue
+        quiet = now() - lease_time(flow, dict(w, worker=label))
+        if quiet > common.WATCH_GAP_S:
+            out.append({'worker': label, 'stage': w.get('stage'), 'step': w.get('step'),
+                        'quiet_s': int(quiet), 'since': lease_time(flow, dict(w, worker=label))})
+    return out
+
+
+def watcher_state(flow):
+    """The flow watcher lease (flows/<flow>/watcher.json): who watches and whether it is live.
+
+    `watched`: a `flow next` process holds the lease now. `between_watches`: the last watch
+    ended less than the watch gap ago, so its chat starts the next one in a moment.
+    """
+    w = read_json(common.flow_dir(flow) / 'watcher.json', {}) or {}
+    watched = bool(w.get('pid')) and common.pid_alive(w.get('pid'))
+    return {'watched': watched,
+            'between_watches': not watched and not w.get('pid') and bool(w.get('ended'))
+            and now() - w['ended'] < common.WATCH_GAP_S,
+            'watcher_owner': w.get('owner')}
+
+
 def run_flow_command(fn, *args, **kwargs):
     """Call fn and emit its result; a FlowError or a lock timeout ends the command with an error."""
     try:
         emit(fn(*args, **kwargs))
     except (FlowError, common.LockTimeout) as exc:
         die(str(exc))
+
+
+def with_lease(args, flow, command):
+    """worker_lease for the --worker label of args (no label: no lease).
+
+    A label without a flow ends the command with an error: the lease belongs to a flow.
+    """
+    worker = getattr(args, 'worker', None)
+    if worker and not flow:
+        die(f'--worker {worker} needs a flow: give --flow ID (a worker lease belongs to a flow)')
+    return worker_lease(flow, worker, command)
 
 
 def cmd_flow_start(args):
@@ -442,6 +553,13 @@ def cmd_flow_release(args):
     run_flow_command(release, args.flow, args.worker)
 
 
+def cmd_design_check(args):
+    """design check FILE; with --worker it renews that worker's lease in --flow."""
+    with with_lease(args, getattr(args, 'flow', None), 'design check'):
+        design.cmd_design_check(args)
+
+
 def cmd_design_step(args):
-    run_flow_command(set_step, args.flow, args.step, args.state, reason=args.reason,
-                     plan=args.plan, session=args.session, pr=args.pr)
+    with with_lease(args, args.flow, 'design step'):
+        run_flow_command(set_step, args.flow, args.step, args.state, reason=args.reason,
+                         plan=args.plan, session=args.session, pr=args.pr)
