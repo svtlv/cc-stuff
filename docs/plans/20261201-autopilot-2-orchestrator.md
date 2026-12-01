@@ -305,7 +305,7 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 - [x] use the terms in every user-facing text of the skills and references: triage asks "one story or an epic?", update lines and questions name the epic and the story (`Story 3: UserService`), the report has an "Epic" line and a "Stories" table; test that `next`/`flow next` update lines of a step session name `Story <id>`
 - [x] update `driver.md` (new commands), `response-times.md` (`triage`, `design`, the queue head timer), `report.md` (design line, step table, "Backlog items added" section), `hosts.md` (subagents row), `control.md` and `recovery.md` (flows, workers, conflicts); `autopilot-setup` offers `AP layout --create`; `autopilot-plan` and `autopilot-run` describe worker mode
 - [x] extend `tests/test_autopilot_layout.py`: every command named in `driver.md` exists in the parser, and every reference path that a `SKILL.md` names exists (also every `--flag` of the driver.md command table, and every `AP <command>` that a skill or reference names)
-- [x] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 13 (TESTCOUNT)
+- [x] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 13 (355 pass, 1 skipped)
 
 ### Task 13: autopilot-design skill
 
@@ -325,7 +325,21 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 - [ ] test the design question flow with the queue and no subagent: a critical design question queued and answered, a trivial one logged, a draft question answered `revise` with feedback, then `accept`; the epic file exists only after `accept`
 - [ ] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 14
 
-### Task 14: Release 2.0.0
+### Task 14: Long-context routing by default in setup
+
+User request (2026-12-01, during the run): from Task 11 on, every routing request of this run failed with `request_too_long` at the model stage (TypeSafe without long context allows 30000 tokens; code and logs pack more than `bytes_per_token = 3` assumes), so agrouter fell back to the Claude defaults. Long context is the right default for every repository that passes routing docs; the short context stays the global default for manual use of `agrouter` on the console.
+
+**Files:**
+- Modify: `autopilot/skills/autopilot-setup/SKILL.md`, `autopilot/skills/autopilot-setup/references/config-recipes.md`, `autopilot/skills/autopilot-setup/references/reconfigure.md`, `autopilot/skills/autopilot/references/limits.md`, `autopilot/skills/autopilot/references/recovery.md`, `autopilot_driver/doctor.py` (or the module that builds `config-summary` issues), `tests/test_autopilot.py` or a new `tests/test_autopilot_router_context.py`
+
+- [ ] `config-recipes.md`: replace "Large Doc Sets" (offered only above about 60 KB) with "Long Context": setup writes `[classifier.typesafe] long_context = true`, `request_tokens = 128000`, `bytes_per_token = 2.5` and `[agrouter] timeout = 120s` into the repository `.agrouter/config` for every repository that passes routing docs (`CLAUDE.md`/`AGENTS.md` or `README.md`) with the TypeSafe classifier; explain why (task prompts, plans and progress logs grow during a run; `request_too_long` makes agrouter fall back to the CLI defaults); keep the global config on the short context for manual console use; OpenAI: no long-context flag, keep its `request_tokens`
+- [ ] `autopilot-setup/SKILL.md` Stage 4 step 4 and `reconfigure.md`: write the long-context keys by default (not only above 60 KB); reconfigure lists missing keys as an issue and offers to add them
+- [ ] `doctor --json` and `config-summary`: when the repository routes through agrouter (`uses_router`) with routing docs and the TypeSafe classifier, and the effective repository router config has no `long_context = true`, add a `setup_incomplete` item and a summary issue ("router: short context; long task prompts fail with request_too_long"); no item for OpenAI or without a router
+- [ ] `limits.md` and `recovery.md`: a `router-fallback` with code `request_too_long` is not a failure; the run continues on the CLI defaults; recommend the long-context keys (setup `reconfigure`) and apply them between tasks
+- [ ] tests: the doctor and config-summary item with short context, none with long context, none for OpenAI, none without router; the recipe table and the setup skill name the same four keys and values
+- [ ] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 15
+
+### Task 15: Release 2.0.0
 
 **Files:**
 - Modify: `autopilot/.claude-plugin/plugin.json`, `autopilot/.codex-plugin/plugin.json`, `autopilot/skills/*/SKILL.md`, `autopilot/README.md`, `README.md`, `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`
@@ -334,9 +348,9 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 - [ ] update the Claude marketplace description and keep the Codex entry in step
 - [ ] `autopilot/README.md`: the orchestrator, triage, both paths, the docs layout, backlog items, the new skill, the new commands, the Code Layout; root `README.md`: table row 2.0.0, plugin overview and the invocation lines for both hosts (`/autopilot:autopilot-design`, `$autopilot-design`)
 - [ ] add a test that every autopilot `SKILL.md` `metadata.version` equals the manifest version
-- [ ] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 15
+- [ ] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 16
 
-### Task 15: Verify acceptance criteria
+### Task 16: Verify acceptance criteria
 
 **Files:**
 - Create: `tests/test_autopilot_e2e.py`
@@ -350,7 +364,7 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 - [ ] check that every new module (`layout`, `backlog`, `design`, `flows`, `steps`, `questions`) has direct unit tests (no coverage tool: standard library only)
 - [ ] check that `autopilot.py` still runs `doctor --json`, `list`, `policy` and `check-plan` from the repository root
 
-### Task 16: Update documentation
+### Task 17: Update documentation
 
 - [ ] update `README.md` and `autopilot/README.md` if a later task changed user-facing behaviour
 - [ ] update `AGENTS.md`: a helper script that grows large becomes a package beside a thin entry point (`partner_agents`, `autopilot_driver`); tests patch names where they are looked up
