@@ -264,6 +264,7 @@ class SupervisorCore:
                 checked = now()
                 self.track_progress()
                 self.check_wake()
+                self.record_router_pids()
             time.sleep(0.2)
         time.sleep(0.3)  # let the reader drain
         self.track_progress()

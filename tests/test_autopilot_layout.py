@@ -15,14 +15,14 @@ from autopilot_driver import supervisor  # noqa: E402
 MAX_MODULE_LINES = 600
 MAX_ENTRY_LINES = 40
 
-# every method of the 1.x Supervisor class, by the mixin module that holds it now
+# every method of the Supervisor class (1.x and v2), by the mixin module that holds it now
 SUPERVISOR_METHODS = {
     'core': ['__init__', 'save', 'event', 'worktree_mode', 'run_branch', 'launch', 'spawn',
              'break_external_review', 'kill_child', 'safe_point', 'attempt', 'classify', 'run',
              'sleep_interruptible'],
     'scan': ['reader', 'scan_line', 'scan_review', 'scan_model', 'codex_step', 'router_log',
              'router_log_mark', 'take_selection', 'use_logged_selection', 'selection_from_log',
-             'use_selection', 'count_model'],
+             'use_selection', 'count_model', 'record_router_pids'],
     'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
                 'review_plan_file', 'process_inbox', 'deliver', 'set_deadline', 'check_deadline'],

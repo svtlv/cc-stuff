@@ -274,16 +274,17 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 ### Task 11: Report for flows, designs, steps and backlog
 
 **Files:**
-- Modify: `autopilot_driver/report.py`, `supervisor/scan.py`, `tests/test_autopilot_design.py`
+- Create: `autopilot_driver/routerlog.py`, `tests/test_autopilot_report.py`
+- Modify: `autopilot_driver/report.py`, `supervisor/scan.py`, `supervisor/core.py`, `tests/test_autopilot_layout.py`
 
-- [ ] `report --flow` merges the flow decisions (`decisions.jsonl`) into `decisions`, `timeouts` and `without_user`
-- [ ] support flows that end before a runner starts (for example, stopped at triage or at the design): with a `flow.json` and no runner session, `report --flow` builds the report from the flow state, decisions and questions with an empty `sessions` list instead of `no sessions for flow`
-- [ ] the Git summary of a COMPLEX flow comes from the integration branch `epic/<slug>` against the base branch, not from the last run branch; a SIMPLE flow keeps the v1 summary
-- [ ] model choices of parallel workers: when the agrouter log is shared (an absolute log path in the global config) and other sessions overlap in time, `router_selections()` and the supervisor's `selection_from_log()` (live update lines) keep only the lines whose pid belongs to the session; the supervisor records the agrouter pids of its runner process tree in `router-pids.json`; a line that no session can claim is not given to any session
-- [ ] add `design` (path, integration branch, worktree, final PR), `steps` (id, title, state, plan, branch, PR, sessions), `backlog` (items added in the flow) and `questions` (relayed questions with who answered); `report.md` (Task 12) presents them as the epic line and the story table, and each story's task table
-- [ ] keep the v1 report fields unchanged for flows without a design
-- [ ] tests: a SIMPLE flow report equals v1 plus empty new fields; a COMPLEX flow report has the steps and backlog and the Git summary of `epic/<slug>`; a flow without runner sessions gives a report; two overlapping sessions with one shared agrouter log each report only their own selections and show only their own model in live update lines
-- [ ] run the full test suite - must pass before task 12
+- [x] `report --flow` merges the flow decisions (`decisions.jsonl`) into `decisions`, `timeouts` and `without_user`
+- [x] support flows that end before a runner starts (for example, stopped at triage or at the design): with a `flow.json` and no runner session, `report --flow` builds the report from the flow state, decisions and questions with an empty `sessions` list instead of `no sessions for flow`
+- [x] the Git summary of a COMPLEX flow comes from the integration branch `epic/<slug>` against the base branch, not from the last run branch; a SIMPLE flow keeps the v1 summary
+- [x] model choices of parallel workers: when the agrouter log is shared (an absolute log path in the global config) and other sessions overlap in time, `router_selections()` and the supervisor's `selection_from_log()` (live update lines) keep only the lines whose pid belongs to the session; the supervisor records the agrouter pids of its runner process tree in `router-pids.json`; a line that no session can claim is not given to any session (in the new module `routerlog.py`; the supervisor samples its runner process tree every progress tick and before it reads the log; a session alone on the log keeps the v1 time-window rule)
+- [x] add `design` (path, integration branch, worktree, final PR), `steps` (id, title, state, plan, branch, PR, sessions), `backlog` (items added in the flow) and `questions` (relayed questions with who answered); `report.md` (Task 12) presents them as the epic line and the story table, and each story's task table
+- [x] keep the v1 report fields unchanged for flows without a design
+- [x] tests: a SIMPLE flow report equals v1 plus empty new fields; a COMPLEX flow report has the steps and backlog and the Git summary of `epic/<slug>`; a flow without runner sessions gives a report; two overlapping sessions with one shared agrouter log each report only their own selections and show only their own model in live update lines (10 tests in the new `tests/test_autopilot_report.py`, because `routerlog.py` is a new module)
+- [x] run the full test suite - must pass before task 12 (341 pass, 1 skipped: 331 + 10)
 
 ### Task 12: Orchestrator skill and references
 

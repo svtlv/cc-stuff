@@ -3,15 +3,21 @@ import json
 import re
 import time
 
+from pathlib import Path
+
 from . import common
-from .common import die, emit, now, read_json, session_dir, state_root
+from .common import FLOW_ID_RE, die, emit, now, read_json, session_dir, state_root
 from .ini import router_log_path
 from .place import default_branch, run_work
 from .events import model_how, model_label, model_setup, selection_model
 from .hooks import iso_epoch
+from .flows import flow_questions, load_flow
+from .backlog import load_record
+from .routerlog import SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_filter
 
 
-ROUTER_LOG_LINE_RE = re.compile(r'^(\S+) pid=(\d+) agrouter: selection: (\{.*\})\s*$')
+# the fields of a flow question in the report
+QUESTION_KEYS = ('qid', 'from', 'question', 'kind', 'decision', 'state', 'created_iso')
 
 
 def session_steps(sdir, meta):
@@ -57,6 +63,7 @@ def router_selections(sdir, meta, st):
     out['found'] = True
     start = (meta.get('created') or 0) - 5
     end = (st.get('ended') or now()) + 5
+    mine = line_filter(sdir, path, start, end)  # a shared log: only this session's pids
     steps = session_steps(sdir, meta)
     try:
         setup = model_setup(meta['repo'], meta.get('cli_args'), meta.get('executor'))
@@ -69,7 +76,7 @@ def router_selections(sdir, meta, st):
     for line in lines:
         m = ROUTER_LOG_LINE_RE.match(line)
         at = iso_epoch(m.group(1)) if m else None
-        if at is None or not start <= at <= end:
+        if at is None or not start <= at <= end or not mine(int(m.group(2))):
             continue
         try:
             sel = json.loads(m.group(3))
@@ -87,6 +94,101 @@ def router_selections(sdir, meta, st):
     return out
 
 
+def read_decisions(path, session):
+    out = []
+    if path.exists():
+        for line in path.read_text(encoding='utf-8').splitlines():
+            try:
+                out.append({'session': session, **json.loads(line)})
+            except ValueError:
+                pass
+    return out
+
+
+def session_report(d):
+    meta, st = read_json(d / 'session.json', {}), read_json(d / 'state.json', {}) or {}
+    return meta, {
+        'session': d.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
+        'status': st.get('status'), 'plan_file': st.get('plan_file'),
+        'started': meta.get('created_iso'),
+        'minutes': round(((st.get('ended') or now()) - meta.get('created', now())) / 60, 1),
+        'attempts': st.get('attempt'), 'tasks': st.get('tasks'),
+        'executor': meta.get('executor'), 'models_used': st.get('models_used', {}),
+        'task_log': st.get('task_log', {}), 'steps': st.get('steps', []),
+        'router_fallbacks': st.get('router_fallbacks', []),
+        'router_log': router_selections(d, meta, st),
+        'restarts': st.get('restarts', []), 'last_error': st.get('last_error'),
+        'errors': st.get('errors', []), 'phases': [
+            e['section'] for e in st.get('events', []) if e['kind'] == 'section'],
+        'log': str(d / 'output.log')}
+
+
+def git_summary(repo, branch, base, folder, decisions):
+    git = {'branch': branch, 'base': base, 'folder': folder}
+    published = [d for d in decisions if d.get('by') == 'autopilot'
+                 and re.match(r'(Opened|Updated) pull request|Pushed |Did not publish',
+                              d.get('text') or '')]
+    if published:
+        git['published'] = published[-1]['text']
+    if base and branch and branch != base.split('/')[-1]:
+        _, commits = common.run_quiet(['git', 'log', '--oneline', '--no-decorate',
+                                       f'{base}..{branch}'], cwd=folder)
+        _, stat = common.run_quiet(['git', 'diff', '--stat', f'{base}...{branch}'], cwd=folder)
+        git['commits'] = commits.splitlines()[:60]
+        git['diffstat'] = stat.splitlines()[-25:]
+    return git
+
+
+def flow_git(info, repo, metas, decisions):
+    """The Git summary: epic/<slug> against the base for a design, else the v1 summary."""
+    epic = (info or {}).get('epic') or {}
+    if epic.get('branch'):
+        folder = epic.get('worktree') if epic.get('worktree') and \
+            Path(epic['worktree']).is_dir() else repo
+        git = git_summary(repo, epic['branch'], info.get('base_branch') or epic.get('base'),
+                          folder, decisions)
+        if epic.get('pr'):
+            git['published'] = f"Opened pull request {epic['pr']}"
+        return git
+    runs = [m for m in metas if m.get('kind') == 'run' and m.get('repo')]
+    if runs:
+        branch, folder, base, _ = run_work(runs[-1])
+    else:
+        base = default_branch(repo)
+        folder = repo
+        _, branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
+    return git_summary(repo, branch, base, folder, decisions)
+
+
+def flow_parts(flow, info, sessions):
+    """The v2 fields: design, steps, backlog items and relayed questions (empty for v1)."""
+    info = info or {}
+    found, epic = info.get('design') or {}, info.get('epic') or {}
+    design = {'path': found.get('path'), 'title': found.get('title'),
+              'branch': epic.get('branch'), 'worktree': epic.get('worktree'),
+              'base': info.get('base_branch') or epic.get('base'),
+              'pr': epic.get('pr')} if found else None
+    steps = [{'id': sid, 'title': st.get('title'), 'state': st.get('state'),
+              'depends_on': st.get('depends_on') or [], 'plan': st.get('plan'),
+              'branch': st.get('branch'), 'pr': st.get('pr'),
+              'reason': st.get('reason'),
+              'sessions': [x['session'] for x in sessions if x['step'] == sid]}
+             for sid, st in (info.get('steps') or {}).items()]
+    valid = bool(flow and FLOW_ID_RE.fullmatch(flow))
+    items = load_record(flow)['items'] if valid else {}
+    backlog = [{'finding_key': key, **{k: e.get(k) for k in (
+        'file', 'title', 'worth', 'priority', 'step', 'state')}}
+        for key, e in sorted(items.items(), key=lambda x: x[1].get('written') or '')]
+    questions = []
+    for q in flow_questions(flow) if valid and info else []:
+        a = q.get('answer') or {}
+        questions.append({**{k: q.get(k) for k in QUESTION_KEYS},
+                          'answer': a.get('summary'), 'by': a.get('by'),
+                          'reason': a.get('reason') or q.get('stale_reason'),
+                          'waited_min': a.get('waited_min')})
+    return {'design': design, 'steps': steps, 'backlog': backlog, 'questions': questions}
+
+
 def cmd_report(args):
     """Everything that happened in a flow (or one session), for the final report."""
     root = state_root() / 'sessions'
@@ -100,33 +202,17 @@ def cmd_report(args):
         if flow and root.exists() else []
     if args.session and not dirs:
         dirs = [session_dir(args.session)]
-    if not dirs:
+    info = load_flow(flow)
+    if not dirs and info is None:
         die(f'no sessions for flow {flow}')
-    sessions, decisions, repo = [], [], None
+    sessions, metas, decisions = [], [], []
     for d in dirs:
-        meta, st = read_json(d / 'session.json', {}), read_json(d / 'state.json', {}) or {}
-        repo = meta.get('repo')
-        sessions.append({
-            'session': d.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
-            'status': st.get('status'), 'plan_file': st.get('plan_file'),
-            'started': meta.get('created_iso'),
-            'minutes': round(((st.get('ended') or now()) - meta.get('created', now())) / 60, 1),
-            'attempts': st.get('attempt'), 'tasks': st.get('tasks'),
-            'executor': meta.get('executor'), 'models_used': st.get('models_used', {}),
-            'task_log': st.get('task_log', {}), 'steps': st.get('steps', []),
-            'router_fallbacks': st.get('router_fallbacks', []),
-            'router_log': router_selections(d, meta, st),
-            'restarts': st.get('restarts', []), 'last_error': st.get('last_error'),
-            'errors': st.get('errors', []), 'phases': [
-                e['section'] for e in st.get('events', []) if e['kind'] == 'section'],
-            'log': str(d / 'output.log')})
-        path = d / 'decisions.jsonl'
-        if path.exists():
-            for line in path.read_text(encoding='utf-8').splitlines():
-                try:
-                    decisions.append({'session': d.name, **json.loads(line)})
-                except ValueError:
-                    pass
+        meta, entry = session_report(d)
+        metas.append(meta)
+        sessions.append(entry)
+        decisions.extend(read_decisions(d / 'decisions.jsonl', d.name))
+    if info is not None:  # the decisions of the flow itself: triage, design, questions, notes
+        decisions.extend(read_decisions(common.flow_dir(flow) / 'decisions.jsonl', None))
     decisions.sort(key=lambda e: e.get('t', ''))
     # every choice taken on a timeout, by the supervisor or by the agent, for its own section
     timeouts = [{'t': d.get('t'), 'session': d['session'], 'kind': d.get('prompt') or d.get('kind'),
@@ -140,27 +226,9 @@ def cmd_report(args):
                      'chosen': d.get('answer') or d.get('text'), 'reason': d.get('reason'),
                      'waited_min': d.get('waited_min'), 'recommended': d.get('recommended')}
                     for d in decisions if d.get('by', 'user') != 'user' and d.get('kind') != 'note']
-    git = {}
-    runs = [read_json(d / 'session.json', {}) for d in dirs]
-    runs = [m for m in runs if m.get('kind') == 'run' and m.get('repo')]
-    if repo:
-        if runs:
-            branch, folder, base, _ = run_work(runs[-1])
-        else:
-            base = default_branch(repo)
-            folder = repo
-            _, branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
-        git = {'branch': branch, 'base': base, 'folder': folder}
-        published = [d for d in decisions if d.get('by') == 'autopilot'
-                     and re.match(r'(Opened|Updated) pull request|Pushed |Did not publish',
-                                  d.get('text') or '')]
-        if published:
-            git['published'] = published[-1]['text']
-        if base and branch and branch != base.split('/')[-1]:
-            _, commits = common.run_quiet(['git', 'log', '--oneline', '--no-decorate',
-                                           f'{base}..{branch}'], cwd=folder)
-            _, stat = common.run_quiet(['git', 'diff', '--stat', f'{base}...{branch}'], cwd=folder)
-            git['commits'] = commits.splitlines()[:60]
-            git['diffstat'] = stat.splitlines()[-25:]
+    repo = next((m.get('repo') for m in reversed(metas) if m.get('repo')), None) or \
+        (info or {}).get('repo')
+    git = flow_git(info, repo, metas, decisions) if repo else {}
+    linked = [{'session': d.name, 'step': m.get('step')} for d, m in zip(dirs, metas)]
     emit({'flow': flow, 'sessions': sessions, 'decisions': decisions, 'timeouts': timeouts,
-          'without_user': without_user, 'git': git})
+          'without_user': without_user, 'git': git, **flow_parts(flow, info, linked)})

@@ -10,6 +10,7 @@ from ..patterns import (
 from ..common import clean_line, log_decision, now
 from ..ini import router_log_path
 from ..events import fallback_values, selection_model
+from .. import routerlog
 
 
 class ScanMixin:
@@ -217,10 +218,15 @@ class ScanMixin:
             return None
         whole = data[:data.rfind(b'\n') + 1]
         self.router_mark = (path, start + len(whole))
+        if not whole:
+            return None
+        # a log shared with a parallel session: only the lines of this runner's pids
+        self.record_router_pids()
+        mine = routerlog.line_filter(self.sdir, path, self.step['at'] - 5, now() + 5)
         found = None
         for line in whole.decode('utf-8', 'replace').splitlines():
             m = re.search(r'agrouter: selection: (\{.*\})\s*$', line)
-            if m:
+            if m and mine(routerlog.line_pid(line)):
                 try:
                     sel = json.loads(m.group(1))
                 except ValueError:
@@ -228,6 +234,13 @@ class ScanMixin:
                 if sel.get('cli') in (None, want):
                     found = sel
         return found
+
+    def record_router_pids(self):
+        """Record the pids of the runner process tree, which agrouter writes in its log."""
+        proc = getattr(self, 'proc', None)
+        if proc is None or proc.poll() is not None or not self.router_log():
+            return
+        routerlog.record_pids(self.sdir, proc.pid)
 
     def use_selection(self, sel):
         if self.step:
