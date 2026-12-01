@@ -166,12 +166,12 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 - Create: `autopilot_driver/layout.py`, `tests/test_autopilot_v2.py`
 - Modify: `autopilot_driver/cli.py`, `doctor.py`, `sessions.py`
 
-- [ ] `layout.py`: detect `docs/designs`, the plans folder (the effective `plans_dir`, default `docs/plans`), `<plans>/completed`, `docs/backlog` (+ `README.md`), optional `docs/architecture`, `CLAUDE.md`, `AGENTS.md`; return `context_files` (`CLAUDE.md`, `AGENTS.md`, `docs/architecture/*.md` that exist)
-- [ ] `AP layout [--create]`: print the layout JSON; `--create` makes the missing folders (`.gitkeep` in empty ones) and a `docs/backlog/README.md` navigation skeleton; it never creates `docs/architecture` and never puts designs under the plans folder
-- [ ] `doctor --json` adds `docs_layout`
-- [ ] `plan` appends a context block to the description: read the context files before planning, and the side-finding rule (small fix in scope now, else a backlog item in `docs/backlog/`); `--no-context` turns it off
-- [ ] tests: detection with and without each folder, `--create` on an empty repo, a custom `plans_dir`, the context block in the runner argv, `--no-context`
-- [ ] run the full test suite - must pass before task 5
+- [x] `layout.py`: detect `docs/designs`, the plans folder (the effective `plans_dir`, default `docs/plans`), `<plans>/completed`, `docs/backlog` (+ `README.md`), optional `docs/architecture`, `CLAUDE.md`, `AGENTS.md`; return `context_files` (`CLAUDE.md`, `AGENTS.md`, `docs/architecture/*.md` that exist)
+- [x] `AP layout [--create]`: print the layout JSON; `--create` makes the missing folders (`.gitkeep` in empty ones) and a `docs/backlog/README.md` navigation skeleton; it never creates `docs/architecture` and never puts designs under the plans folder
+- [x] `doctor --json` adds `docs_layout`
+- [x] `plan` appends a context block to the description: read the context files before planning, and the side-finding rule (small fix in scope now, else a backlog item in `docs/backlog/`); `--no-context` turns it off
+- [x] tests: detection with and without each folder, `--create` on an empty repo, a custom `plans_dir`, the context block in the runner argv, `--no-context`
+- [x] run the full test suite - must pass before task 5 (182 pass, 1 skipped: 170 + 12 in `tests/test_autopilot_v2.py`)
 
 ### Task 5: Backlog items
 

@@ -18,6 +18,7 @@ from .updates import (install_via, latest_versions, pending_updates, runner_vers
 from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
                            runner_has_plan_review, spec_mode, spec_problems)
 from .sessions import list_sessions
+from .layout import detect_layout
 
 
 def tracked_state(repo, path):
@@ -148,6 +149,7 @@ def cmd_doctor(args):
         'tools': {n: bool(shutil.which(n)) for n in
                   ('claude', 'codex', 'brew', 'apt', 'dnf', 'gh', 'git', 'fzf')},
         'repo': repo,
+        'docs_layout': None,
     }
     if cli:
         info['cli']['name'] = Path(cli).name
@@ -156,6 +158,7 @@ def cmd_doctor(args):
         _, branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
         info['repo_clean'] = not status
         info['branch'] = branch
+        info['docs_layout'] = detect_layout(repo)
     cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
     cfg = merged(cpaths).get('', {})
     info['cli_config'] = {

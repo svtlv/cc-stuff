@@ -12,6 +12,7 @@ from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
 from .doctor import cmd_config_summary, cmd_doctor
+from .layout import cmd_layout
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -38,6 +39,8 @@ def build_parser(description=None):
     s.add_argument('--desc', required=True)
     s.add_argument('--max-restarts', type=int, default=2)
     s.add_argument('--flow', help='flow id shared by the sessions of one full run')
+    s.add_argument('--no-context', action='store_true',
+                   help='do not add the context files and the side-finding rule to the description')
     s.set_defaults(fn=cmd_plan)
     s = sub.add_parser('plan-review')
     s.add_argument('plan')
@@ -216,6 +219,10 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_config_show)
     s = sub.add_parser('catalog')
     s.set_defaults(fn=cmd_catalog)
+    s = sub.add_parser('layout')
+    s.add_argument('--create', action='store_true',
+                   help='make the missing docs folders and the backlog README skeleton')
+    s.set_defaults(fn=cmd_layout)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
     s.set_defaults(fn=cmd_supervise)

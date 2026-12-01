@@ -20,6 +20,7 @@ from .worktree import dirty_snapshot, flow_baseline
 from .place import implementation_place, prepare_worktree
 from .wake import host_session_id, own_tab
 from .plancheck import check_plan
+from .layout import context_block, detect_layout
 
 
 def in_repo(meta, repo):
@@ -75,7 +76,8 @@ def require_tools():
     return cli
 
 
-def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None):
+def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, prompt=None):
+    """Start a supervised runner session; prompt replaces target in the runner argv only."""
     cli = require_tools()
     repo = common.git_root()
     if not repo:
@@ -110,7 +112,7 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None):
             'upgrade it with autopilot-setup')
     argv = [cli, '--no-color']
     if kind == 'plan':
-        argv += ['--plan-review', target] if review_only else ['--plan', target]
+        argv += ['--plan-review', target] if review_only else ['--plan', prompt or target]
     else:
         argv += [target]
     added = []
@@ -191,8 +193,20 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None):
           **({'plan_review': review_native} if kind == 'plan' else {})})
 
 
+def plan_prompt(desc, repo, no_context=False):
+    """(runner description, session extra): desc plus the context block, unless switched off."""
+    if no_context or not repo:
+        return desc, {'context': None}
+    layout = detect_layout(repo)
+    return f'{desc.rstrip()} {context_block(layout)}', {
+        'context': {'files': layout['context_files'],
+                    'backlog': layout['folders']['backlog']['path']}}
+
+
 def cmd_plan(args):
-    start_session('plan', args.desc, args.cli_args, args.max_restarts, args.flow)
+    prompt, extra = plan_prompt(args.desc, common.git_root(), getattr(args, 'no_context', False))
+    start_session('plan', args.desc, args.cli_args, args.max_restarts, args.flow, extra=extra,
+                  prompt=prompt)
 
 
 def cmd_plan_review(args):
