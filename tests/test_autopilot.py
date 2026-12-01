@@ -2358,6 +2358,21 @@ class SupervisorUnits(unittest.TestCase):
         self.assertEqual(self.sup.state['model'],
                          {'cli': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'})
 
+    def test_wake_helpers_are_patched_in_the_attention_mixin(self):
+        # each mixin imports its helpers by name: a test patches the mixin module that calls them
+        self.sup.state['waiting'] = {'id': 1, 'kind': 'text', 'prompt': 'Enter your answer'}
+        self.sup.unwatched_since = common.now() - 3600
+        attention = supervisor.attention
+        with unittest.mock.patch.object(attention, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(attention, 'notify') as notify, \
+                unittest.mock.patch.object(attention, 'watch_status',
+                                           return_value={'watched': False, 'reported': False}):
+            self.sup.check_wake()
+        notify.assert_called_once()
+        wake = self.sup.state['events'][-1]
+        self.assertEqual((wake['kind'], wake['how'], wake['why']),
+                         ('wake', 'notification', 'a question is waiting'))
+
     def run_supervisor(self, ralphex_cfg, cli_args=(), router_cfg='', executor='claude'):
         repo = Path(self.tmp.name) / 'repo'
         (repo / '.ralphex/scripts').mkdir(parents=True)

@@ -1,0 +1,405 @@
+"""The supervisor's state, the runner process and the restart loop."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from .. import common
+from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
+from ..common import (
+    clean_line, command_kwargs, HOST_SESSION_VARS, log_decision, now, PROGRESS_S, read_json,
+    write_json)
+from ..ini import cli_config_paths, merged
+from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
+from ..place import plan_branch
+from ..events import model_setup
+from ..watch import WAIT_QUIET
+from .prompts import describe_prompt
+
+
+class ResumeBlocked(Exception):
+    """Restarting this worktree run would lose its progress."""
+
+
+class SupervisorCore:
+    """State and events, the launch of each attempt, the runner process and the run loop."""
+
+    def __init__(self, sdir):
+        self.sdir = Path(sdir)
+        self.meta = read_json(self.sdir / 'session.json')
+        self.state = read_json(self.sdir / 'state.json', {}) or {}
+        self.state.update({'status': 'running', 'pid': os.getpid(), 'attempt': 0,
+                           'restarts': [], 'seq': 0, 'events': [], 'started': now()})
+        self.lock = threading.Lock()
+        self.state_lock = threading.RLock()
+        self.buf = ''           # output of the current attempt
+        self.consumed = 0       # buffer length when the last prompt was answered
+        self.last_output = now()
+        self.stop_requested = False
+        self.restart_now = False
+        self.proc = None
+        self.last_draft = None  # output offset of the draft whose copies were last written
+        self.log = open(self.sdir / 'output.log', 'a', encoding='utf-8')
+        # milestones: one event per step start (with its model), task done and commit
+        self.sel_lines = None   # lines of a selection JSON printed under its own header
+        self.step = None        # the section running now, announced once its model is known
+        self.plan_path = None   # the plan file progress is read from (worktree copy or repo)
+        self.plan_tasks = []    # [(title, done, total)] from the last progress read
+        self.complete = None    # titles of finished tasks; None until the first read
+        self.done_pending = []  # finished tasks waiting briefly for their commit
+        self.head = None        # last commit already reported
+        self.head_where = None  # the checkout self.head belongs to
+        self.stalled = False
+        self.findings = None    # plan review findings being read, None outside that block
+        self.state.setdefault('task_log', {})
+        self.router_mark = None  # (agrouter.log path, size) when a codex step started
+        self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
+        try:
+            self.setup = model_setup(self.meta['repo'], self.meta.get('cli_args'),
+                                     self.meta.get('executor'))
+        except Exception:  # never let the model-source label stop a run
+            self.setup = None
+
+    def save(self):
+        with self.state_lock:
+            self.state['updated'] = now()
+            write_json(self.sdir / 'state.json', self.state)
+
+    def event(self, kind, **data):
+        if kind in ('done', 'failed', 'stopped'):
+            self.state['ended'] = now()
+        if kind not in WAIT_QUIET:
+            self.last_news = now()
+        with self.state_lock:
+            self.state['seq'] += 1
+            ev = {'seq': self.state['seq'], 't': time.strftime('%H:%M:%S'),
+                  'kind': kind, **data}
+            self.state['events'] = (self.state['events'] + [ev])[-40:]
+            self.save()
+            # the full timeline: a chat that reattaches after hours catches up from here
+            with open(self.sdir / 'events.jsonl', 'a', encoding='utf-8') as fh:
+                fh.write(json.dumps(ev, ensure_ascii=False) + '\n')
+
+    def worktree_mode(self):
+        argv = self.meta['argv']
+        if '--worktree' in argv:
+            return 'flag'
+        cfg = merged(cli_config_paths(self.meta['repo'])).get('', {})
+        return 'config' if cfg.get('use_worktree', '').lower() == 'true' else None
+
+    def run_branch(self):
+        """The branch the runner uses for this plan (--branch, or the plan name sans date)."""
+        return plan_branch(self.meta)
+
+    def launch(self):
+        """(cwd, argv) for the next attempt.
+
+        A worktree run that already has its branch must not start with --worktree again: the
+        runner would copy the source checkout's plan (unchecked, when it was never committed
+        there) over the branch's ticked plan and redo finished tasks. Such a run continues
+        inside the branch's worktree without --worktree; the runner then works on the
+        checked-out branch and reads its plan with the progress kept.
+        """
+        repo, argv = self.meta['repo'], list(self.meta['argv'])
+        mode = self.meta.get('kind') == 'run' and self.worktree_mode()
+        if not mode:
+            return repo, argv
+        branch = self.run_branch()
+        target = Path(self.meta['target'])
+        try:
+            rel = (target if not target.is_absolute()
+                   else target.resolve().relative_to(Path(repo).resolve())).as_posix()
+        except ValueError:
+            return repo, argv
+        if common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'], cwd=repo)[0] != 0 \
+                or common.run_quiet(['git', 'cat-file', '-e', f'{branch}:{rel}'], cwd=repo)[0] != 0:
+            return repo, argv  # first start: the runner creates the branch and commits the plan
+        wt = Path(repo) / '.ralphex' / 'worktrees' / branch
+        if not wt.is_dir():
+            common.run_quiet(['git', 'worktree', 'prune'], cwd=repo)
+            code, out = common.run_quiet(['git', 'worktree', 'add', str(wt), branch], cwd=repo, timeout=60)
+            if code != 0:
+                raise ResumeBlocked(f'cannot check out {branch} in {wt}: {out}')
+        if mode == 'config' or merged([cli_config_paths(None)[0], wt / '.ralphex/config']).get(
+                '', {}).get('use_worktree', '').lower() == 'true':
+            raise ResumeBlocked(
+                f'use_worktree = true would make the runner copy the unticked plan over the '
+                f'progress on {branch}; set use_worktree = false (or remove it) and start the run '
+                f'again with -- --worktree, which autopilot resumes in {wt}')
+        result, skip = [], False
+        for arg in argv:
+            if skip:
+                skip = False
+            elif arg == '--branch':
+                skip = True
+            elif arg == '--worktree' or arg.startswith('--branch='):
+                continue
+            else:
+                result.append(rel if arg == self.meta['target'] else arg)
+        if not self.state.get('resumed_in'):
+            self.state['resumed_in'] = str(wt)
+            log_decision(self.sdir, kind='recovery', by='autopilot',
+                         text=f'continued the run on branch {branch} in {wt} without --worktree',
+                         reason='the branch already holds the ticked plan; --worktree would '
+                                'replace it with the unticked source plan')
+        return str(wt), result
+
+    def spawn(self):
+        env = {k: v for k, v in os.environ.items() if k not in HOST_SESSION_VARS}
+        bindir = self.sdir / 'bin'
+        env['PATH'] = str(bindir) + os.pathsep + env.get('PATH', '')
+        env['AUTOPILOT_SESSION'] = str(self.sdir)
+        env['VISUAL'] = env['EDITOR'] = 'autopilot-editor'
+        env['NO_COLOR'] = '1'
+        env['PYTHONUTF8'] = '1'
+        env['AUTOPILOT_PYTHON'] = sys.executable
+        kwargs = {} if common.WINDOWS else {'start_new_session': True}
+        if common.WINDOWS:
+            kwargs['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
+        cwd, argv = self.launch()
+        if self.state.get('skip_external'):
+            # Replace explicit flags too: Windows resumes without the review after a stop.
+            result, skip = [], False
+            for arg in argv:
+                if skip:
+                    skip = False
+                elif arg == '--external-review-tool':
+                    skip = True
+                elif not arg.startswith('--external-review-tool='):
+                    result.append(arg)
+            argv = result
+            argv.append('--external-review-tool=none')
+        self.proc = subprocess.Popen(**command_kwargs(argv), cwd=cwd, env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, **kwargs)
+        self.state['child_pid'] = self.proc.pid
+        threading.Thread(target=self.reader, daemon=True).start()
+
+    def break_external_review(self):
+        """End the running external review: SIGQUIT is the runner's manual break.
+
+        The runner treats SIGQUIT as "end the external review loop" only in that phase; during
+        tasks it pauses instead, so this is called only while the review runs. Windows has no
+        SIGQUIT: the attempt is stopped and restarted with --external-review-tool=none.
+        """
+        if not self.proc or self.proc.poll() is not None:
+            return
+        if common.WINDOWS or not hasattr(signal, 'SIGQUIT'):
+            self.restart_now = True
+            common.kill_tree(self.proc.pid)
+            self.event('review-skipped', how='restart without external review')
+            return
+        os.kill(self.proc.pid, signal.SIGQUIT)
+        self.event('review-skipped', how='manual break (SIGQUIT)')
+
+    def kill_child(self):
+        """Stop the runner's process group and reap it.
+
+        kill_tree checks liveness with signal 0, which an unreaped child (a zombie) still
+        passes; the Popen handle sees the exit, so stopping takes a moment, not 30 s.
+        """
+        proc = self.proc
+        if not proc or proc.poll() is not None:
+            return
+        if common.WINDOWS:
+            common.kill_tree(proc.pid)
+            return
+        try:
+            pgid = os.getpgid(proc.pid)
+        except ProcessLookupError:
+            return
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(pgid, sig)
+            except ProcessLookupError:
+                return
+            for _ in range(50):
+                if proc.poll() is not None:
+                    return
+                time.sleep(0.2)
+
+    def safe_point(self, where):
+        """A task or step just finished: stop here when the user asked to."""
+        if not self.state.get('stop_after') or self.stop_requested:
+            return
+        self.stop_requested = True
+        self.state['stopped_after'] = where
+        self.kill_child()
+
+    def attempt(self):
+        self.state['attempt'] += 1
+        with self.lock:
+            self.buf, self.consumed = '', 0
+        # a prompt of the previous process is gone with it: never answer it into the new one
+        stale = self.state.get('waiting')
+        self.state['waiting'] = None
+        self.last_draft = None
+        if stale:
+            self.event('prompt-dropped', prompt_id=stale.get('id'),
+                       question=describe_prompt(stale), reason='the runner restarted')
+        self.log.write(f"\n===== autopilot attempt {self.state['attempt']} "
+                       f"{time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
+        self.log.flush()
+        try:
+            self.spawn()
+        except ResumeBlocked as exc:
+            return exc
+        self.state['status'] = 'running'
+        self.event('started', attempt=self.state['attempt'])
+        if self.head is None:
+            self.plan_progress()
+            self.new_commits()
+        checked = now()
+        while self.proc.poll() is None:
+            self.process_inbox()
+            prompt = self.detect_prompt()
+            if prompt:
+                self.handle_prompt(prompt)
+            self.check_deadline()
+            if now() - checked >= PROGRESS_S:
+                checked = now()
+                self.track_progress()
+                self.check_wake()
+            time.sleep(0.2)
+        time.sleep(0.3)  # let the reader drain
+        self.track_progress()
+        self.flush_done(force=True)
+        self.announce_step(timed_out=True)
+        self.step = None
+        return self.proc.returncode
+
+    def classify(self):
+        with self.lock:
+            lines = [clean_line(l) for l in self.buf.splitlines()[-80:]]
+        lines = [l for l in lines if l]
+        failed = next((l for l in reversed(lines) if l.startswith('Failed:')), None)
+        err = failed or next((l for l in reversed(lines) if ERROR_RE.search(l)), None) \
+            or next((l for l in reversed(lines) if EXIT_RE.search(l)), None)
+        err = err or (lines[-1] if lines else 'exited without output')
+        text = '\n'.join(lines[-30:])
+        if FATAL_RE.search(text):
+            return 'fatal', err
+        if self.state.get('limit') or STRONG_LIMIT_RE.search(text):
+            limit_line = (self.state.get('limit') or {}).get('message')
+            return 'limit', limit_line or err
+        return 'transient', err
+
+    def run(self):
+        self.save()
+        max_restarts = int(self.meta.get('max_restarts', 5))
+        streak, last_sig = 0, None
+        while True:
+            rc = self.attempt()
+            if isinstance(rc, ResumeBlocked):
+                self.state['status'] = 'failed'
+                self.state['last_error'] = str(rc)
+                log_decision(self.sdir, kind='recovery', by='autopilot',
+                             text='did not restart: it would redo finished tasks', reason=str(rc))
+                self.event('failed', error=str(rc), category='fatal',
+                           reason='restarting would lose the progress on the run branch')
+                return
+            self.state['exit_code'] = rc
+            if self.stop_requested:
+                self.state['status'] = 'stopped'
+                self.event('stopped', after=self.state.get('stopped_after'))
+                return
+            if rc == 0:
+                self.state['status'] = 'done'
+                self.state['waiting'] = None
+                self.event('done', plan_file=self.state.get('plan_file'))
+                return
+            if self.restart_now:
+                self.restart_now = False
+                continue
+            category, err = self.classify()
+            self.state['last_error'] = err
+            with self.lock:
+                recent = '\n'.join(self.buf.splitlines()[-60:])
+            if self.state.get('phase') == 'external review' and CODEX_DOWN_RE.search(recent) \
+                    and not self.state.get('skip_external') and self.meta.get('executor') != 'codex':
+                self.state['skip_external'] = True
+                log_decision(self.sdir, kind='recovery', by='autopilot',
+                             text='codex failed during the external review: restarted without it',
+                             reason=err)
+                self.event('restart', error=err, category='review-skipped', delay_s=0,
+                           restart=len(self.state['restarts']) + 1)
+                self.state['restarts'].append({'t': time.strftime('%H:%M:%S'), 'error': err,
+                                               'category': 'review-skipped', 'exit_code': rc})
+                continue
+            if self.meta.get('executor') == 'claude' and category != 'limit' \
+                    and self.state.get('phase') != 'external review' \
+                    and CLAUDE_DOWN_RE.search('\n'.join(clean_line(l) for l in recent.splitlines())):
+                cfg = merged(cli_config_paths(self.meta['repo'])).get('', {})
+                cap = review_capability(self.meta['repo'], cfg)
+                blocker = codex_fallback_blocker(self.meta['repo'], cfg, self.meta['argv'])
+                if cap['codex']['usable'] and not blocker:
+                    self.meta['argv'] = codex_fallback_args(self.meta['argv'])
+                    self.meta['executor'] = 'codex'
+                    write_json(self.sdir / 'session.json', self.meta)
+                    self.state.update({'waiting': None, 'model': None, 'phase': None})
+                    log_decision(self.sdir, kind='recovery', by='autopilot',
+                                 text='Claude unavailable: restarted with the Codex executor; '
+                                      'phase models reset to routing', reason=err)
+                    self.state['restarts'].append({'t': time.strftime('%H:%M:%S'), 'error': err,
+                                                   'category': 'executor-fallback', 'exit_code': rc})
+                    self.event('restart', error=err, category='executor-fallback', delay_s=0,
+                               restart=len(self.state['restarts']), executor='codex')
+                    continue
+                reason = blocker if cap['codex']['usable'] else cap['codex']['reason']
+                self.state['status'] = 'failed'
+                log_decision(self.sdir, kind='recovery', by='autopilot',
+                             text=f'Claude unavailable; Codex fallback unavailable: {reason}', reason=err)
+                self.event('failed', error=err, category='fatal', exit_code=rc,
+                           reason=f'Claude unavailable; Codex fallback unavailable: {reason}')
+                return
+            if category == 'limit':
+                if self.wait_out_limit(err):
+                    continue
+                return
+            tasks = self.state.get('tasks') or {}
+            sig = (err, tasks.get('done'))
+            streak = streak + 1 if sig == last_sig else 1
+            last_sig = sig
+            used = len([r for r in self.state['restarts'] if r['category'] != 'limit'])
+            reason = None
+            if category == 'fatal':
+                reason = 'needs a fix before it can continue'
+            elif used >= max_restarts:
+                reason = f'restart limit reached ({max_restarts})'
+            elif streak >= 3:
+                reason = 'same error three times with no progress'
+            if reason:
+                self.state['status'] = 'failed'
+                log_decision(self.sdir, kind='recovery', by='autopilot',
+                             text=f'stopped restarting: {reason}', reason=err)
+                self.event('failed', error=err, category=category, reason=reason, exit_code=rc)
+                return
+            delay = min(int(os.environ.get('AUTOPILOT_BACKOFF', 30)) * 2 ** used, 600)
+            self.state['restarts'].append({'t': time.strftime('%H:%M:%S'), 'error': err,
+                                           'category': category, 'exit_code': rc})
+            log_decision(self.sdir, kind='recovery', by='autopilot',
+                         text=f'restarted after a {category} failure (restart {used + 1}, '
+                              f'after {delay} s)', reason=err)
+            self.state['status'] = 'restarting'
+            self.state['next_attempt_at'] = now() + delay
+            self.event('restart', error=err, category=category, delay_s=delay,
+                       restart=used + 1, max_restarts=max_restarts)
+            if not self.sleep_interruptible(delay):
+                return
+
+    def sleep_interruptible(self, delay):
+        """Sleep while serving the inbox; False when a stop arrived."""
+        end = now() + delay
+        while now() < end:
+            self.process_inbox()
+            if self.stop_requested:
+                self.state['status'] = 'stopped'
+                self.event('stopped')
+                return False
+            self.check_wake()
+            time.sleep(0.5)
+        return True

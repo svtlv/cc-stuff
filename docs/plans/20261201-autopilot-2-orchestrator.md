@@ -115,7 +115,7 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 | `report.py` | `session_steps`, `router_selections`, `report` |
 | `control.py` | `stop`, `resume`, `_shim` |
 | `cli.py` | argparse `build_parser` and `main` (the help text is the `autopilot.py` docstring, passed as `description`) |
-| `supervisor/` | `core.py` (state, launch, spawn, attempt, classify, run loop, kill), `scan.py` (reader, lines, review lines, model and router selections), `limits.py` (limit episodes), `prompts.py` (prompts, inbox, deliver, deadlines), `progress.py` (plan progress, steps, heartbeat, commits, done), `attention.py` (needs chat, wake, linger, superseded); `__init__.py` composes `Supervisor` from these mixins and holds `ResumeBlocked`, `describe_prompt`, `fallback_answer`, `cmd_supervise` (`log_decision` is in `common.py`: sessions, answers and publish call it too) |
+| `supervisor/` | `core.py` (state, launch, spawn, attempt, classify, run loop, kill, `ResumeBlocked`), `scan.py` (reader, lines, review lines, model and router selections), `limits.py` (limit episodes, `wait_out_limit`), `prompts.py` (prompts, inbox, deliver, deadlines, `describe_prompt`, `fallback_answer`), `progress.py` (plan progress, steps, heartbeat, commits, done), `attention.py` (needs chat, wake, linger, superseded); `__init__.py` composes `Supervisor` from these mixins, holds `cmd_supervise` and re-exports `ResumeBlocked`, `describe_prompt`, `fallback_answer` (they live in the mixin modules that use them, so no mixin imports the package `__init__`; `log_decision` is in `common.py`: sessions, answers and publish call it too) |
 | v2: `layout.py`, `backlog.py`, `design.py`, `flows.py`, `steps.py`, `questions.py` | docs layout, backlog items, design parsing, flow state and watch, step branches and merges, question queue |
 
 ## Implementation Steps
@@ -154,11 +154,11 @@ The release is version 2.0.0: both plugin manifests, every skill `metadata.versi
 - Modify: `autopilot_driver/supervisor/__init__.py`, `tests/test_autopilot.py`, `autopilot/skills/autopilot/references/driver.md`
 - Create: `tests/test_autopilot_layout.py`
 
-- [ ] split `Supervisor` into the mixin modules of the Module Map; `supervisor/__init__.py` composes the class with the same name, attributes and method names
-- [ ] update `SupervisorUnits` and the other supervisor tests to patch the right modules
-- [ ] add `tests/test_autopilot_layout.py`: every package module has 600 lines or fewer, `autopilot.py` has 40 lines or fewer, every module parses with `ast.parse(..., feature_version=(3, 9))`, and every import is the standard library or the package (skip that check when `sys.stdlib_module_names` is missing)
-- [ ] add a "Code Layout" table (module → concern) to `references/driver.md`
-- [ ] run the full test suite - must pass before task 4
+- [x] split `Supervisor` into the mixin modules of the Module Map; `supervisor/__init__.py` composes the class with the same name, attributes and method names (all 56 methods byte-identical to v1)
+- [x] update `SupervisorUnits` and the other supervisor tests to patch the right modules (existing patches target `common`, stdlib modules and instances, so they stay; new test patches `supervisor.attention`)
+- [x] add `tests/test_autopilot_layout.py`: every package module has 600 lines or fewer, `autopilot.py` has 40 lines or fewer, every module parses with `ast.parse(..., feature_version=(3, 9))`, and every import is the standard library or the package (skip that check when `sys.stdlib_module_names` is missing)
+- [x] add a "Code Layout" table (module → concern) to `references/driver.md`
+- [x] run the full test suite - must pass before task 4 (170 pass, 1 skipped on Python 3.9: the stdlib import check needs 3.10+)
 
 ### Task 4: Docs layout and planner context
 

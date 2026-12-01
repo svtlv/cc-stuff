@@ -227,3 +227,64 @@ when the runner removed it) and drops `--worktree`. The runner then works on
 the checked-out branch and keeps the ticks. With `use_worktree = true` in a
 runner config this cannot be turned off per run, so the driver stops with
 `restarting would lose the progress on the run branch` (see `recovery.md`).
+
+## Code Layout
+
+`scripts/autopilot.py` is the entry file only: it puts its folder on
+`sys.path` and calls `autopilot_driver.cli.main`. The supervisor, the shims
+and the hook start this file (`common.SCRIPT`), never a package module.
+
+```
+autopilot.py
+  └─► cli
+        supervisor/ · report
+        answers · hooks
+        watch · doctor · control
+        sessions
+        capabilities · events · publish · templates
+        timing · place · plancheck · docsconfig
+        ini · limits · updates · wake · worktree
+        common
+        patterns
+```
+**Note:** each line imports only from the lines below it, so the package
+has no import cycles. The shared helpers (`WINDOWS`, `run_quiet`,
+`git_root`, `writable`, `pid_alive`, `win_pid_alive`, `kill_tree`) are
+called as `common.<name>`, so one test patch reaches every caller.
+
+| Module (in `scripts/autopilot_driver/`) | Concern |
+|---|---|
+| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state folders |
+| `patterns.py` | regular expressions and fixed texts that read the runner output |
+| `timing.py` | durations, the response-time policy, `policy`, `timer`, `ask-timer` |
+| `limits.py` | usage-limit reset times, the limit view of a session |
+| `ini.py` | INI files and config paths, `config-set`, `config-show`, `config-unset` |
+| `templates.py` | config templates and states, `config-init`, `install-wrapper` |
+| `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs` |
+| `updates.py` | tool versions, release lookup, pending and skipped updates |
+| `capabilities.py` | Claude and Codex status, executor fallback, review support, `catalog` |
+| `doctor.py` | repository config states, `doctor`, `config-summary` |
+| `plancheck.py` | `check-plan`, `plan-rev` |
+| `sessions.py` | `list`, shims, tool checks, `plan`, `plan-review`, `run` |
+| `wake.py` | the owner's terminal tab, the wake line, desktop notices |
+| `events.py` | model setup and labels, step phrases, the text of each event |
+| `watch.py` | reports, events, watch status, `wait`, `next`, `watch-status` |
+| `answers.py` | `answer`, `recommend`, `extend`, `skip-review`, `log` |
+| `hooks.py` | the Stop hook, `hook`, `mark-reported` |
+| `worktree.py` | changed files, snapshots, flow baselines, restores |
+| `place.py` | branch names, the default branch, worktree paths and setup, `place` |
+| `publish.py` | push the run branch, open its pull or merge request |
+| `report.py` | the final report: sessions, steps, router selections, Git |
+| `control.py` | `stop`, `resume`, `_shim` |
+| `cli.py` | the argparse parser and `main` |
+| `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
+| `supervisor/core.py` | state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |
+| `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections |
+| `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
+| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines, `describe_prompt`, `fallback_answer` |
+| `supervisor/progress.py` | plan progress, task starts and ends, heartbeats, stalls, commits |
+| `supervisor/attention.py` | why the owner chat is needed, waking it, lingering after the end |
+
+`tests/test_autopilot_layout.py` keeps this layout: every package module has
+600 lines or fewer, `autopilot.py` has 40 lines or fewer, every module parses
+as Python 3.9, and every import is the standard library or the package.
