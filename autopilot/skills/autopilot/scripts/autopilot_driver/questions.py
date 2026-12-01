@@ -19,7 +19,8 @@ from .timing import fmt_duration, load_policy, parse_duration
 from .watch import answer_pending, one_line
 from .answers import build_answer, post_answer
 from .flows import (
-    FlowError, flow_questions, renew_lease, require_flow, run_flow_command, with_lease)
+    FlowError, accept_design, blob_hash, design_rel, flow_questions, renew_lease,
+    require_flow, run_flow_command, story_label, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
 YESNO = ['yes', 'no']
@@ -207,7 +208,30 @@ def settle(q, a, by, reason=None, waited=None):
                  options=q.get('options') or None, answer=a['summary'], reason=reason, **auto)
     q.update(state='answered', answer=dict(a, by=by, reason=reason, t=now(), **auto),
              ended=now())
+    review = q.get('design_review')
+    if review and a.get('choice') == 1:  # the design-review question: yes approves the epic
+        try:
+            q['accepted'] = accept_design(q['flow'], review, by, q['qid'])
+        except (FlowError, common.LockTimeout) as exc:
+            q['accept_error'] = str(exc)
     save(q)
+
+
+def cancel(flow, why, sender=None):
+    """Cancel the open questions of the flow (of one worker with sender): nothing is sent.
+
+    A worker in `question wait` gets the state `cancelled`. Returns the cancelled ids.
+    """
+    done = []
+    with queue_lock(flow):
+        for q in sweep(flow):
+            if q['state'] == 'open' and (sender is None or q['from'] == sender):
+                q.update(state='cancelled', stale_reason=why, ended=now())
+                save(q)
+                flow_log(q, kind='note', by='autopilot', text=f"question {q['qid']} cancelled",
+                         reason=why, question=q['question'])
+                done.append(q['qid'])
+    return done
 
 
 def sweep(flow):
@@ -257,13 +281,44 @@ def view(q, questions):
             'auto_answer_in_s': max(0, left) if left is not None else None,
             'never_expires': bool(never_expires(q)), 'remind_at': q.get('remind_at'),
             'answer': q.get('answer'), 'delivered': q.get('delivered'),
+            'story': q.get('story'), 'design_review': q.get('design_review'),
+            'accepted': q.get('accepted'),
             **({'stale_reason': q['stale_reason']} if q.get('stale_reason') else {})}
 
 
+def design_review(flow, info, path, kind):
+    """The {path, blob} a design-review question approves (question add --approve-design)."""
+    if info.get('kind') != 'complex':
+        raise QuestionError(f"flow {flow} is {info.get('kind')}: only a complex flow has an "
+                            'epic to approve')
+    if kind not in (None, 'yesno'):
+        raise QuestionError('--approve-design asks a yes/no question: drop --kind or use yesno')
+    path = Path(path)
+    if not path.is_file():
+        raise QuestionError(f'epic file not found: {path}')
+    return {'path': design_rel(path, info['repo']), 'blob': blob_hash(path)}
+
+
+def question_story(info, sender, session_dir):
+    """The story a question is about: the step of its session, else of the sender's claim."""
+    step = (read_json(session_dir / 'session.json', {}) or {}).get('step') \
+        if session_dir else None
+    if step is None:
+        step = ((info.get('workers') or {}).get(sender) or {}).get('step')
+    return story_label(info, step)
+
+
 def add(flow, sender, question, reason, decision, options=None, kind=None, recommend=None,
-        recommend_text=None, details_file=None, session=None, prompt=None):
-    """Add a question at the end of the flow's queue; returns its view."""
-    require_flow(flow)
+        recommend_text=None, details_file=None, session=None, prompt=None, approve_design=None):
+    """Add a question at the end of the flow's queue; returns its view.
+
+    With approve_design (an epic file) it is the design-review question: a yes records the
+    file's revision as accepted (design start takes only that revision).
+    """
+    info = require_flow(flow)
+    review = design_review(flow, info, approve_design, kind) if approve_design else None
+    if review:
+        kind = 'yesno'
     sender, question, reason = (one_line(x) for x in (sender, question, reason))
     for value, flag in ((sender, '--from'), (question, '--question'), (reason, '--reason')):
         if not value:
@@ -328,7 +383,9 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
              'draft_file': w.get('draft_file'), 'edited_file': w.get('edited_file'),
              'state': 'open', 'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
              'shown': None, 'deadline': None, 'remind_at': None, 'reminded': False,
-             'never': False, 'extended_s': None, 'answer': None}
+             'never': False, 'extended_s': None, 'answer': None,
+             'story': question_story(info, sender, find_session(bound[0]) if bound else None),
+             'design_review': review}
         save(q)
     renew_lease(flow, sender, 'question add')
     return view(q, questions + [q])
@@ -446,7 +503,8 @@ def cmd_question_add(args):
     run_flow_command(add, args.flow, args.sender, args.question, args.reason, args.decision,
                      options=args.option, kind=args.kind, recommend=args.recommend,
                      recommend_text=args.recommend_text, details_file=args.details_file,
-                     session=args.session, prompt=args.prompt)
+                     session=args.session, prompt=args.prompt,
+                     approve_design=getattr(args, 'approve_design', None))
 
 
 def cmd_question_shown(args):

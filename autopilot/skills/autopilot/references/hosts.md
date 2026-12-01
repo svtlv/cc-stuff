@@ -38,10 +38,14 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Scheduled prompts (Claude Code: `CronCreate`) | Optional watchdog when the tab cannot be typed into | Typed wake line, notification |
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
 | Loading a skill by name (Skill tool, `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
-| Subagents | Diagnosis, large report walkthroughs | Do the same work inline |
+| Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
 
 Never block on a question tool while a session runs: it stops monitoring
 and recovery. Ask runtime questions in plain text (`monitoring.md`).
+
+A worker subagent never talks to the user and never uses a question tool:
+it sends critical questions to the flow's queue (`worker.md`). Only the
+orchestrator chat asks the user.
 
 A turn that ends while a session runs is fine only when something will wake
 the agent again (a completion notice). Without one, keep the turn active

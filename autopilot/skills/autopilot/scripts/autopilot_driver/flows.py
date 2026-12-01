@@ -1,6 +1,7 @@
 """Flow state: <state>/flows/<flow>/flow.json, worker claims and leases, the step states of a
 design, the flow watcher lease and the flows of a repository."""
 import contextlib
+import hashlib
 import os
 import re
 import secrets
@@ -10,15 +11,16 @@ from pathlib import Path
 
 from . import common
 from .common import FLOW_ID_RE, die, emit, now, read_json, session_active, write_json
-from . import design
 from .design import ACTIVE_STATES, MAX_ACTIVE, check_design, ready, step_brief
 from .wake import host_session_id, own_tab
 from .worktree import dirty_snapshot
 
 KINDS = ('simple', 'complex')
+PENDING = 'pending'  # a flow in triage: its kind comes with flow kind
+STOP_STATES = ('stopping', 'stopped')
 STAGES = ('triage', 'design', 'design-review', 'plan', 'explain', 'decide', 'run', 'publish',
           'merge', 'report')
-FIRST_STAGE = {'simple': 'plan', 'complex': 'design'}
+FIRST_STAGE = {'simple': 'plan', 'complex': 'design', PENDING: 'triage'}
 STEP_STATES = ('queued', 'planning', 'running', 'merging', 'done', 'failed', 'blocked')
 # the changes `design step` may make; `done` and `merging` belong to `design merge`
 MOVES = {
@@ -91,8 +93,13 @@ def abs_state_root():
 
 
 def start_flow(kind, task, repo, base_branch=None, flow=None):
-    """Make the flow folder and its flow.json; the dirty files of repo become the baseline."""
-    if kind not in KINDS:
+    """Make the flow folder and its flow.json; the dirty files of repo become the baseline.
+
+    No kind (or `pending`) starts the flow in triage: the triage question gets a flow id for
+    the queue, and flow kind records the result.
+    """
+    kind = kind or PENDING
+    if kind not in KINDS + (PENDING,):
         raise FlowError(f'bad kind {kind!r}: use simple or complex')
     flow = flow or new_flow_id()
     folder = common.flow_dir(flow, create=True)
@@ -103,7 +110,8 @@ def start_flow(kind, task, repo, base_branch=None, flow=None):
     info = {'flow': flow, 'kind': kind, 'task': task, 'owner': host_session_id(),
             'tab': own_tab(), 'repo': str(repo), 'base_branch': base_branch,
             'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
-            'state_root': str(root), 'stage': FIRST_STAGE[kind], 'design': None, 'steps': {},
+            'state_root': str(root), 'stage': FIRST_STAGE[kind], 'state': 'active',
+            'design': None, 'steps': {},
             'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo),
             'git_dir': str(common.git_common_dir(repo) or '') or None}
     with common.file_lock(folder / 'flow.lock'):
@@ -122,6 +130,74 @@ def step_id(step):
         if text.startswith(word):
             text = text[len(word):].strip()
     return text
+
+
+def story_label(info, step):
+    """How the user-facing text names a story: "Story 3: UserService" (or "Story 3")."""
+    if step is None:
+        return None
+    sid = step_id(step)
+    title = (((info or {}).get('steps') or {}).get(sid) or {}).get('title')
+    return f'Story {sid}: {title}' if title else f'Story {sid}'
+
+
+def launch_problem(flow, info=None):
+    """Why the flow starts no runner now (a pending or stopped flow), or None.
+
+    start_session calls it for every runner launch (plan, plan-review, run, resume), and
+    design start and design worktree call it too.
+    """
+    info = info if info is not None else load_flow(flow)
+    if not info:
+        return None
+    if info.get('kind') == PENDING:
+        return (f'flow {flow} waits for triage: record the result first with flow kind --flow '
+                f'{flow} --kind simple|complex')
+    if info.get('state') in STOP_STATES:
+        return f"flow {flow} is {info['state']} (flow stop): it starts no new runner"
+    return None
+
+
+def blob_hash(path):
+    """The Git blob hash of a file's bytes (what `git hash-object` gives without filters)."""
+    data = Path(path).read_bytes()
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def design_rel(path, repo):
+    """The path of a design file relative to repo (posix), or its absolute path outside it."""
+    path = Path(path).resolve()
+    try:
+        return path.relative_to(Path(repo).resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def accept_design(flow, revision, by, qid=None):
+    """Record the design revision the user approved (design-review question): path and blob."""
+    with edit_flow(flow) as info:
+        if info.get('kind') != 'complex':
+            raise FlowError(f"flow {flow} is {info.get('kind')}: only a complex flow has an epic")
+        info['accepted_design'] = {'path': revision['path'], 'blob': revision['blob'], 'by': by,
+                                   'qid': qid, 't': now(),
+                                   't_iso': time.strftime('%Y-%m-%dT%H:%M:%S')}
+        info['stage'] = 'design-review' if info.get('stage') in ('design', 'design-review') \
+            else info.get('stage')
+        return dict(info['accepted_design'])
+
+
+def design_problem(info, rel, path):
+    """Why design start must not take the file (no approval, or a change after it), or None."""
+    accepted = info.get('accepted_design') or {}
+    if not accepted.get('blob'):
+        return ('the epic has no accepted revision: ask the design-review question (question '
+                'add --approve-design FILE) and get it approved first')
+    if accepted.get('path') != rel:
+        return f"the accepted epic is {accepted.get('path')}, not {rel}"
+    if blob_hash(path) != accepted['blob']:
+        return (f'the epic {rel} changed after its approval: ask the design-review question '
+                'again for this revision')
+    return None
 
 
 def claim_key(stage, step):
@@ -363,11 +439,12 @@ def status(flow):
     info = require_flow(flow)
     workers = info.get('workers') or {}
     return {'flow': flow, 'kind': info.get('kind'), 'stage': info.get('stage'),
-            'task': info.get('task'), 'repo': info.get('repo'),
+            'state': info.get('state') or 'active', 'task': info.get('task'),
+            'repo': info.get('repo'), 'accepted_design': info.get('accepted_design'),
             'base_branch': info.get('base_branch'), 'owner': info.get('owner'),
             'state_root': str(abs_state_root()), 'design': info.get('design'),
             'claims': [{k: w.get(k) for k in ('worker', 'stage', 'step', 'state', 'restarts',
-                                              'claimed_iso')} for w in workers.values()],
+                                              'claimed_iso', 'story')} for w in workers.values()],
             'active_claims': sorted(k for k, w in workers.items() if w.get('state') == 'active'),
             'restarts': info.get('restarts') or {},
             'epic': info.get('epic'),
@@ -520,46 +597,3 @@ def with_lease(args, flow, command):
     if worker and not flow:
         die(f'--worker {worker} needs a flow: give --flow ID (a worker lease belongs to a flow)')
     return worker_lease(flow, worker, command)
-
-
-def cmd_flow_start(args):
-    repo = common.git_root()
-    if not repo:
-        die('not inside a git repository')
-    task = ' '.join((args.task or '').split())
-    if not task:
-        die('--task is empty')
-
-    def start():
-        info = start_flow(args.kind, task, repo, base_branch=args.base)
-        return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
-                'repo': info['repo'], 'base_branch': info['base_branch'],
-                'state_root': info['state_root'],
-                'flow_dir': str(common.flow_dir(info['flow'])),
-                'baseline_files': len(info['baseline']),
-                'env': f"AUTOPILOT_STATE_DIR={info['state_root']}"}
-    run_flow_command(start)
-
-
-def cmd_flow_status(args):
-    run_flow_command(status, args.flow)
-
-
-def cmd_flow_claim(args):
-    run_flow_command(claim, args.flow, args.worker, args.stage, args.step)
-
-
-def cmd_flow_release(args):
-    run_flow_command(release, args.flow, args.worker)
-
-
-def cmd_design_check(args):
-    """design check FILE; with --worker it renews that worker's lease in --flow."""
-    with with_lease(args, getattr(args, 'flow', None), 'design check'):
-        design.cmd_design_check(args)
-
-
-def cmd_design_step(args):
-    with with_lease(args, args.flow, 'design step'):
-        run_flow_command(set_step, args.flow, args.step, args.state, reason=args.reason,
-                         plan=args.plan, session=args.session, pr=args.pr)

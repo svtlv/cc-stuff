@@ -1,0 +1,169 @@
+"""The flow commands: flow start, kind, status, claim, release and stop; design check and step.
+
+`flow kind` records the triage result of a pending flow once. `flow stop` stops a whole
+flow: the flow becomes `stopping`, so start_session refuses every new runner launch of it;
+the runner sessions stop (at once, or after their current task) and the flow becomes
+`stopped` when no claim and no runner session of it is left (settle_stop).
+"""
+import time
+
+from . import common
+from .common import die, log_decision, now
+from . import design, questions
+from .control import stop_session
+from .flows import (
+    edit_flow, FIRST_STAGE, flow_sessions, FlowError, KINDS, load_flow, PENDING, release,
+    run_flow_command, set_step, start_flow, status, step_id, with_lease, claim)
+
+
+def flow_note(flow, text, reason=None, by='autopilot'):
+    log_decision(common.flow_dir(flow), kind='note', by=by, text=text, reason=reason)
+
+
+def set_kind(flow, kind, reason=None):
+    """Record the triage result of a pending flow (once): simple (one story) or complex (an epic)."""
+    if kind not in KINDS:
+        raise FlowError(f"bad kind {kind!r}: use {' or '.join(KINDS)}")
+    with edit_flow(flow) as info:
+        if info.get('kind') != PENDING:
+            raise FlowError(f"flow {flow} is {info.get('kind')} already: triage records its "
+                            'result once')
+        info.update(kind=kind, stage=FIRST_STAGE[kind],
+                    triage={'kind': kind, 'reason': reason, 't': now(),
+                            't_iso': time.strftime('%Y-%m-%dT%H:%M:%S')})
+    flow_note(flow, 'triage: ' + ('one story (simple)' if kind == 'simple' else 'an epic (complex)'),
+              reason)
+    return {'flow': flow, 'kind': kind, 'stage': FIRST_STAGE[kind]}
+
+
+def live_steps(flow):
+    """The story ids (None for a session without a story) of the live runner sessions."""
+    return {step_id(s['step']) for s in flow_sessions(flow) if s['alive']}
+
+
+def settle_stop(flow):
+    """End what a `stopping` flow has finished: claims whose runner stopped, then the flow.
+
+    A claim ends (`stopped`) when no live runner session of its story is left, and its open
+    questions are cancelled. The flow becomes `stopped` when no active claim and no live
+    session is left; its last open questions are cancelled then. Returns what changed.
+    """
+    info = load_flow(flow)
+    if not info or info.get('state') != 'stopping':
+        return None
+    live = live_steps(flow)
+    ended = []
+    with edit_flow(flow) as info:
+        for label, w in (info.get('workers') or {}).items():
+            if w.get('state') == 'active' and step_id(w.get('step')) not in live:
+                w.update(state='stopped', ended=now())
+                ended.append(label)
+        left = [k for k, w in (info.get('workers') or {}).items() if w.get('state') == 'active']
+        done = not left and not live
+        if done:
+            info['state'] = 'stopped'
+            info.setdefault('stop', {})['stopped'] = now()
+    cancelled = []
+    for label in ended:
+        cancelled += questions.cancel(flow, f'flow stop: worker {label} stopped', sender=label)
+    if done:
+        cancelled += questions.cancel(flow, 'flow stop: the flow stopped')
+        flow_note(flow, 'the flow stopped', 'flow stop: no worker and no runner session is left')
+    return {'ended_claims': ended, 'cancelled': cancelled,
+            'state': 'stopped' if done else 'stopping'}
+
+
+def stop_flow(flow, after_task=False, by='user', reason=None):
+    """`flow stop`: no new runner launch; stop the runner sessions, at once or after their task.
+
+    At once: the open questions are cancelled, every live session stops and every active
+    claim becomes `stopped`. After the task: the questions and claims stay, so a worker can
+    still answer what its runner needs to reach the task boundary; settle_stop ends each
+    claim when its runner session stops.
+    """
+    with edit_flow(flow) as info:
+        if info.get('state') == 'stopped':
+            raise FlowError(f'flow {flow} is stopped already')
+        info['state'] = 'stopping'
+        info['stop'] = {'after_task': bool(after_task), 'by': by, 'reason': reason, 't': now()}
+    flow_note(flow, 'flow stop' + (' after the current task' if after_task else ''),
+              reason, by=by)
+    sessions = []
+    for s in flow_sessions(flow):
+        if not s['alive']:
+            continue
+        sdir = common.state_root() / 'sessions' / s['session']
+        try:
+            sessions.append(dict(stop_session(sdir, after_task=after_task, by=by,
+                                              reason=reason or 'flow stop'), step=s['step']))
+        except FlowError as exc:
+            sessions.append({'session': s['session'], 'step': s['step'], 'error': str(exc)})
+    cancelled, stopped = [], []
+    if not after_task:
+        cancelled = questions.cancel(flow, 'flow stop: the flow stopped at once')
+        with edit_flow(flow) as info:
+            for label, w in (info.get('workers') or {}).items():
+                if w.get('state') == 'active':
+                    w.update(state='stopped', ended=now())
+                    stopped.append(label)
+    settled = settle_stop(flow) or {}
+    return {'flow': flow, 'after_task': bool(after_task), 'sessions': sessions,
+            'cancelled': cancelled + settled.get('cancelled', []),
+            'stopped_claims': stopped + settled.get('ended_claims', []),
+            'state': (load_flow(flow) or {}).get('state'),
+            'next': 'stop the finished worker subagents with the host tool; flow next reports '
+                    'when the flow is stopped'}
+
+
+def cmd_flow_start(args):
+    repo = common.git_root()
+    if not repo:
+        die('not inside a git repository')
+    task = ' '.join((args.task or '').split())
+    if not task:
+        die('--task is empty')
+
+    def start():
+        info = start_flow(args.kind, task, repo, base_branch=args.base)
+        return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
+                'repo': info['repo'], 'base_branch': info['base_branch'],
+                'state_root': info['state_root'],
+                'flow_dir': str(common.flow_dir(info['flow'])),
+                'baseline_files': len(info['baseline']),
+                'env': f"AUTOPILOT_STATE_DIR={info['state_root']}"}
+    run_flow_command(start)
+
+
+def cmd_flow_kind(args):
+    run_flow_command(set_kind, args.flow, args.kind, args.reason)
+
+
+def cmd_flow_status(args):
+    def current():
+        settle_stop(args.flow)
+        return status(args.flow)
+    run_flow_command(current)
+
+
+def cmd_flow_stop(args):
+    run_flow_command(stop_flow, args.flow, args.after_task, args.by, args.reason)
+
+
+def cmd_flow_claim(args):
+    run_flow_command(claim, args.flow, args.worker, args.stage, args.step)
+
+
+def cmd_flow_release(args):
+    run_flow_command(release, args.flow, args.worker)
+
+
+def cmd_design_check(args):
+    """design check FILE; with --worker it renews that worker's lease in --flow."""
+    with with_lease(args, getattr(args, 'flow', None), 'design check'):
+        design.cmd_design_check(args)
+
+
+def cmd_design_step(args):
+    with with_lease(args, args.flow, 'design step'):
+        run_flow_command(set_step, args.flow, args.step, args.state, reason=args.reason,
+                         plan=args.plan, session=args.session, pr=args.pr)

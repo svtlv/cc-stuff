@@ -224,3 +224,26 @@ user's attention and can run beside the monitor loop:
 
 Keep subagents read-only while the run is active. Without subagent support,
 do the same work inline between `next` calls.
+
+The flow workers are subagents of another kind: they run the driver
+commands and own their sessions (`worker.md`). They are not read-only.
+
+## Monitoring a Flow
+
+In a flow with workers, the orchestrator watches the whole flow with one
+`AP flow next --flow <flow>` instead of one `next` per session. The loop
+above stays the same:
+
+| Session loop | Flow loop |
+|---|---|
+| `AP next <session>` | `AP flow next --flow <flow>` |
+| Update lines as written | Update lines with a tag: `[Story 3: UserService · run] ✓ Task 2/5 done ...`, or `[plan] ...` for a session without a story |
+| `PROMPT <kind> (id N)` | `QUESTION <qid> (from <worker>, Story 3: UserService, <kind>)`: relay it ("Relay a Question" in `orchestrator.md`) |
+| `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: restart the worker |
+| — | `Story 3: UserService: planning → running`, `FLOW stopping → stopped` |
+
+Post the tagged lines as they are, with their tag. A worker watches its
+own session with `AP next <session> --worker <label>`. The `next` text of
+a story session names the story too: `session <id> · Story 3: UserService
+· run · running` and `[Story 3: UserService] ...` lines. The worker posts
+nothing: only the orchestrator writes to the user.

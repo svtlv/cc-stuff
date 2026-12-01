@@ -1,7 +1,9 @@
 """The autopilot driver stays a thin entry file over a package of small, portable modules."""
+import argparse
 import ast
 import inspect
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -11,6 +13,13 @@ ENTRY = SCRIPTS / 'autopilot.py'
 PACKAGE = SCRIPTS / 'autopilot_driver'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import supervisor  # noqa: E402
+from autopilot_driver.cli import build_parser  # noqa: E402
+
+SKILLS = ROOT / 'autopilot/skills'
+DRIVER_DOC = SKILLS / 'autopilot/references/driver.md'
+GROUPS = ('flow', 'question', 'design', 'backlog')  # commands with their own subcommands
+# a path in a SKILL.md that the skill reads: its references, sibling skills and scripts
+SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
 MAX_MODULE_LINES = 600
 MAX_ENTRY_LINES = 40
@@ -103,6 +112,86 @@ class SupervisorComposition(unittest.TestCase):
         self.assertTrue(issubclass(supervisor.ResumeBlocked, Exception))
         self.assertIsInstance(inspect.getattr_static(supervisor.Supervisor, 'set_deadline'),
                               staticmethod)
+
+
+def subparsers(parser):
+    """{name: parser} of the subcommands of parser."""
+    action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    return action.choices
+
+
+def documented_commands():
+    """(command words, the first cell) of every row of the Commands table in driver.md."""
+    text = DRIVER_DOC.read_text(encoding='utf-8')
+    table = text.split('## Commands', 1)[1].split('\n## ', 1)[0]
+    for line in table.splitlines():
+        m = re.match(r'\| `([^`]+)`', line)
+        if not m or m[1].startswith('--'):  # a row about a flag of many commands
+            continue
+        words = m[1].replace('\\|', '|').split()
+        yield (words[:2] if words[0] in GROUPS else words[:1]), m[1]
+
+
+def named_commands():
+    """(file, words) of every `AP <command> [<subcommand>]` that the skills and references name.
+
+    `AP commands` (a label in a diagram of control.md) is no command.
+    """
+    docs = sorted(SKILLS.glob('*/SKILL.md')) + sorted(SKILLS.glob('autopilot/references/*.md'))
+    for path in docs:
+        for m in re.finditer(r'\bAP ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?',
+                             path.read_text(encoding='utf-8')):
+            if m[1] != 'commands':
+                yield path.name, [m[1], m[2]] if m[1] in GROUPS else [m[1]]
+
+
+class DocsMatchTheDriver(unittest.TestCase):
+    def setUp(self):
+        self.top = subparsers(build_parser())
+
+    def parser_of(self, words):
+        found = self.top.get(words[0])
+        if found is not None and len(words) > 1:
+            found = subparsers(found).get(words[1])
+        return found
+
+    def test_every_command_in_driver_md_exists_in_the_parser(self):
+        rows = list(documented_commands())
+        self.assertGreater(len(rows), 40)
+        for words, cell in rows:
+            with self.subTest(command=' '.join(words)):
+                parser = self.parser_of(words)
+                self.assertIsNotNone(parser, f'driver.md names {cell!r}')
+                flags = {o for a in parser._actions for o in a.option_strings}
+                for flag in re.findall(r'(?<![\w-])(--[a-z][a-z-]*)', cell):
+                    self.assertIn(flag, flags, f'{flag} of {cell!r}')
+        named = list(named_commands())
+        self.assertGreater(len(named), 100)
+        for name, words in named:
+            with self.subTest(doc=name, named=' '.join(words)):
+                self.assertIsNotNone(self.parser_of(words), f"{name}: AP {' '.join(words)}")
+
+    def test_the_new_flow_commands_are_documented(self):
+        documented = {' '.join(words) for words, _ in documented_commands()}
+        for name in ('flow kind', 'flow stop', 'flow next', 'flow list', 'question add'):
+            self.assertIn(name, documented)
+        self.assertIn('--approve-design', DRIVER_DOC.read_text(encoding='utf-8'))
+
+    def test_every_reference_path_a_skill_names_exists(self):
+        skills = sorted(SKILLS.glob('*/SKILL.md'))
+        self.assertGreaterEqual(len(skills), 4)
+        for skill in skills:
+            text = skill.read_text(encoding='utf-8')
+            paths = SKILL_PATH_RE.findall(text)
+            self.assertTrue(paths, skill)
+            for rel in paths:
+                with self.subTest(skill=skill.parent.name, path=rel):
+                    self.assertTrue((skill.parent / rel).exists(), f'{skill}: {rel}')
+
+    def test_the_orchestrator_skill_links_its_new_references(self):
+        text = (SKILLS / 'autopilot/SKILL.md').read_text(encoding='utf-8')
+        for name in ('orchestrator.md', 'worker.md', 'backlog.md', 'docs-layout.md'):
+            self.assertIn(f'`references/{name}`', text)
 
 
 if __name__ == '__main__':

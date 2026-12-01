@@ -24,7 +24,8 @@ from pathlib import Path
 
 from .flows import (
     FlowError, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow, queue_summary,
-    require_flow, run_flow_command, session_entry, watcher_state)
+    require_flow, run_flow_command, session_entry, story_label, watcher_state)
+from .flowcmd import settle_stop
 from .questions import poll as poll_queue
 
 POLL_S = float(os.environ.get('AUTOPILOT_FLOW_POLL_S', 1))
@@ -51,10 +52,11 @@ def flow_session_dirs(flow, cache):
     return cache['dirs']
 
 
-def tag(meta):
-    """The tag of a session's update lines: its story and kind."""
+def tag(meta, info=None):
+    """The tag of a session's update lines: its story ("Story 3: UserService") and kind."""
     kind = meta.get('kind') or 'session'
-    return f"[story {meta['step']} · {kind}]" if meta.get('step') is not None else f'[{kind}]'
+    return (f"[{story_label(info, meta['step'])} · {kind}]" if meta.get('step') is not None
+            else f'[{kind}]')
 
 
 def worker_quiet(flow, d, st):
@@ -98,7 +100,11 @@ class FlowWatch:
     def check(self, replay):
         """What needs the chat now: a dict of findings (empty: nothing yet)."""
         flow, cur, found = self.flow, self.cursor, {}
+        settle_stop(flow)  # a stopping flow ends its finished claims, then becomes stopped
         info = load_flow(flow) or {}
+        state = info.get('state') or 'active'
+        if state != (cur.get('state') or 'active'):
+            found['flow_state'] = {'from': cur.get('state') or 'active', 'to': state}
         questions, head, due = poll_queue(flow)
         if head:
             if head['qid'] != cur.get('head'):
@@ -153,6 +159,7 @@ class FlowWatch:
         if lapsed:
             found['lapsed'] = lapsed
         self.last = {'info': info, 'questions': questions, 'head': head, 'steps': steps,
+                     'state': state,
                      'sessions': sessions, 'quiet_sessions': quiet_sessions}
         return found
 
@@ -161,7 +168,8 @@ class FlowWatch:
         last, cur = self.last, self.cursor
         updates = []
         for d, meta, st, fresh in last['sessions']:
-            lines = [f'{tag(meta)} {line}' for line in (event_line(e) for e in fresh) if line]
+            label = tag(meta, last['info'])
+            lines = [f'{label} {line}' for line in (event_line(e) for e in fresh) if line]
             updates += lines
             if fresh:
                 write_json(d / 'seen.json', {'seq': st.get('seq', 0), 't': now()})
@@ -172,7 +180,9 @@ class FlowWatch:
         questions = last['questions']
         head = last['head']
         out = {'flow': self.flow, 'kind': info.get('kind'), 'stage': info.get('stage'),
+               'state': last['state'], 'flow_state': found.get('flow_state'),
                'task': info.get('task'),
+               'epic': (info.get('design') or {}).get('title'),
                'stories': {'done': states.count('done'), 'total': len(states),
                            'active': active} if steps else None,
                'open_questions': sum(q['state'] == 'open' for q in questions),
@@ -181,15 +191,16 @@ class FlowWatch:
                            'answer': q.get('answer'), 'stale_reason': q.get('stale_reason')}
                           for q in found.get('closed') or []],
                'steps_changed': found.get('steps') or [], 'lost': found.get('lost') or [],
-               'unwatched': found.get('unwatched') or [], 'lapsed': found.get('lapsed') or []}
+               'unwatched': found.get('unwatched') or [], 'lapsed': found.get('lapsed') or [],
+               'titles': {sid: st.get('title') for sid, st in steps.items()}}
         out['heartbeat'] = not (updates or any(out[k] for k in (
-            'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed')))
+            'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed', 'flow_state')))
         # the cursor: what this chat has now; problems that went away may be reported again
         lapsed_now = {w['worker']: w['since'] for w in lapsed_workers(self.flow, info)}
         reported_lapsed = dict(cur.get('lapsed') or {}, **{w['worker']: w['since']
                                                           for w in out['lapsed']})
         cur.update(
-            head=head['qid'] if head else None, steps=last['steps'],
+            head=head['qid'] if head else None, steps=last['steps'], state=last['state'],
             closed=sorted({q['qid'] for q in questions if q['state'] != 'open'},
                           key=lambda x: int(x.rsplit('.q', 1)[-1]))[-KEEP_CLOSED:],
             lost=sorted(set(cur.get('lost') or []) | {x['session'] for x in out['lost']}),
@@ -257,7 +268,8 @@ def question_lines(q):
             else 'not shown yet: its timer starts at question shown')
     mark = ' · REPLAY (shown to an earlier chat)' if q.get('replay') else ''
     mark += ' · REMINDER' if q.get('reminder') else ''
-    lines = [f"QUESTION {q['qid']} (from {q['from']}, {q['kind']}){mark} · {when}",
+    about = f", {q['story']}" if q.get('story') else ''
+    lines = [f"QUESTION {q['qid']} (from {q['from']}{about}, {q['kind']}){mark} · {when}",
              'question: ' + one_line(q['question'])]
     lines += [f'  {i}. {one_line(opt)}' for i, opt in enumerate(q.get('options') or [], 1)]
     if q.get('recommended'):
@@ -275,10 +287,19 @@ def question_lines(q):
     return lines
 
 
+def named(out):
+    """The story titles of a report as tag() takes them (a flow.json shape)."""
+    return {'steps': {sid: {'title': t} for sid, t in (out.get('titles') or {}).items()}}
+
+
 def flow_text(out):
     """The `flow next` report as short plain text: one line per fact, the question last."""
     ap, flow = 'AP', out['flow']
     head = [f"flow {flow} · {out.get('kind')} · stage {out.get('stage')}"]
+    if out.get('epic'):
+        head.append(f"epic {out['epic']}")
+    if (out.get('state') or 'active') != 'active':
+        head.append(out['state'])
     stories = out.get('stories')
     if stories:
         active = ', '.join(f'{sid} {state}' for sid, state in stories['active'].items())
@@ -287,25 +308,28 @@ def flow_text(out):
     if out.get('open_questions'):
         head.append(f"{out['open_questions']} open question(s)")
     lines = [' · '.join(head)]
+    if out.get('flow_state'):
+        lines.append(f"FLOW {out['flow_state']['from']} → {out['flow_state']['to']}")
     lines += out.get('updates') or []
     for c in out.get('steps_changed') or []:
         why = f" ({one_line(c['reason'])})" if c.get('reason') and c['to'] in (
             'failed', 'blocked') else ''
-        lines.append(f"STORY {c['step']}: {c.get('from') or 'new'} → {c['to']}{why}")
+        name = f"Story {c['step']}" + (f": {c['title']}" if c.get('title') else '')
+        lines.append(f"{name}: {c.get('from') or 'new'} → {c['to']}{why}")
     for q in out.get('closed') or []:
         a = q.get('answer') or {}
         lines.append(f"⏱ {q['qid']} no reply in {round(a.get('waited_min') or 0)} min: took "
                      f"\"{a.get('summary')}\"" if q['state'] == 'answered' else
                      f"• {q['qid']} is stale, nothing sent: {q.get('stale_reason')}")
     for s in out.get('lost') or []:
-        lines.append(f"LOST session {s['session']} ({tag(s)[1:-1]}): {s['status']} but its "
-                     f"supervisor exited · log: {s['log']}")
+        lines.append(f"LOST session {s['session']} ({tag(s, named(out))[1:-1]}): "
+                     f"{s['status']} but its supervisor exited · log: {s['log']}")
     for s in out.get('unwatched') or []:
         who = f" (worker {s['worker']})" if s.get('worker') else ''
-        lines.append(f"NO WORKER session {s['session']} ({tag(s)[1:-1]}){who}: no worker "
-                     f"watched it for {round(s['quiet_s'] / 60)} min")
+        lines.append(f"NO WORKER session {s['session']} ({tag(s, named(out))[1:-1]}){who}: "
+                     f"no worker watched it for {round(s['quiet_s'] / 60)} min")
     for w in out.get('lapsed') or []:
-        where = w['stage'] + (f", story {w['step']}" if w.get('step') is not None else '')
+        where = w['stage'] + (f", Story {w['step']}" if w.get('step') is not None else '')
         lines.append(f"QUIET WORKER {w['worker']} ({where}): no lease for "
                      f"{round(w['quiet_s'] / 60)} min · check it; restart it with a new label "
                      f'(flow claim)')

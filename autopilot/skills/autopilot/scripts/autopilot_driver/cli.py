@@ -14,9 +14,10 @@ from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .backlog import cmd_backlog_add, cmd_backlog_list
-from .flows import (
-    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_release, cmd_flow_start,
-    cmd_flow_status, KINDS, STAGES, STEP_STATES)
+from .flows import KINDS, STAGES, STEP_STATES
+from .flowcmd import (
+    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_kind, cmd_flow_release,
+    cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
@@ -320,10 +321,24 @@ def build_parser(description=None):
     s = sub.add_parser('flow')
     flow = s.add_subparsers(dest='flow_cmd', required=True)
     s = flow.add_parser('start', help='make the flow folder and flow.json; prints the state root')
-    s.add_argument('--kind', required=True, choices=KINDS)
+    s.add_argument('--kind', choices=KINDS,
+                   help='without it the flow starts in triage (kind pending): see flow kind')
     s.add_argument('--task', required=True, help='the task of the user, in one line')
     s.add_argument('--base', help='the base branch (default: the current branch)')
     s.set_defaults(fn=cmd_flow_start)
+    s = flow.add_parser('kind', help='record the triage result of a pending flow (once)')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--kind', required=True, choices=KINDS,
+                   help='simple: one story; complex: an epic')
+    s.add_argument('--reason')
+    s.set_defaults(fn=cmd_flow_kind)
+    s = flow.add_parser('stop', help='stop the whole flow: no new runner, stop its sessions')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--after-task', action='store_true',
+                   help='let each runner finish and commit its current task first')
+    s.add_argument('--by', default='user')
+    s.add_argument('--reason')
+    s.set_defaults(fn=cmd_flow_stop)
     s = flow.add_parser('status', help='stage, claims, restarts, steps and sessions of a flow')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_flow_status)
@@ -365,6 +380,9 @@ def build_parser(description=None):
     s.add_argument('--details-file', help='more for the user (Markdown), relayed with the question')
     s.add_argument('--session', help='the runner session whose prompt this question is')
     s.add_argument('--prompt', type=int, help='the ID of the open prompt of --session')
+    s.add_argument('--approve-design', metavar='FILE',
+                   help='the design-review question of this epic file: a yes records its '
+                        'revision as accepted (design start takes only that revision)')
     s.set_defaults(fn=cmd_question_add)
     s = question.add_parser('shown', help='the orchestrator showed the head question: its '
                                           'timer starts')

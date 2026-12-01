@@ -106,6 +106,7 @@ class EpicRepo(FlowRepo):
     def start(self, text=SMALL):
         self.write(DESIGN, text)
         flow = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']
+        self.approve(flow)
         return flow, steps.start_epic(flow, self.repo / DESIGN)
 
     def gh(self):
@@ -215,6 +216,7 @@ class DesignStart(EpicRepo):
     def test_design_start_is_refused_without_a_remote_or_a_signed_in_gh(self):
         self.write(DESIGN, SMALL)
         flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
+        self.approve(flow)
         git(self.repo, 'remote', 'rename', 'origin', 'upstream')
         git(self.repo, 'remote', 'remove', 'upstream')
         with self.assertRaisesRegex(flows.FlowError, 'has no git remote'):

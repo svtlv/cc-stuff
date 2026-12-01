@@ -236,6 +236,13 @@ Finally recommend committing the files ("Committing"), and explain why: an
 uncommitted config blocks runs on the default branch, and teammates need it.
 Keeping them local is the alternative.
 
+8. Run `AP layout`. When `missing` lists folders, offer `AP layout
+   --create` (Recommended): it makes `docs/designs/`, the plans folder,
+   `docs/backlog/` and the backlog README skeleton
+   (`../autopilot/references/docs-layout.md`). It changes no other file.
+   Show each `problems` entry with its fix: a `plans_dir` that holds
+   `docs/designs/` must move beside it.
+
 ## Stage 4b — Response Times (optional)
 
 Show `AP policy` as a short table (decision, wait, reminder) and ask:

@@ -22,7 +22,8 @@ from .wake import host_session_id, own_tab
 from .plancheck import check_plan
 from .layout import context_block, detect_layout
 from .flows import (
-    FlowError, load_flow, queue_prompts, session_owner, set_step, step_description, step_id)
+    FlowError, launch_problem, load_flow, queue_prompts, session_owner, set_step,
+    step_description, step_id)
 
 
 def in_repo(meta, repo):
@@ -82,8 +83,10 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
                   report=True):
     """Start a supervised runner session; prompt replaces target in the runner argv only.
 
-    Returns the start result; report=False leaves the output to the caller.
+    Returns the start result; report=False leaves the output to the caller. Every runner
+    launch comes here, so a flow in triage or a stopped flow is refused here.
     """
+    refuse_launch(flow)
     cli = require_tools()
     repo = common.git_root()
     if not repo:
@@ -208,6 +211,13 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
     return result
 
 
+def refuse_launch(flow):
+    """End the command when the flow starts no runner now (pending or stopping/stopped)."""
+    problem = launch_problem(flow)
+    if problem:
+        die(problem)
+
+
 def plan_prompt(desc, repo, no_context=False):
     """(runner description, session extra): desc plus the context block, unless switched off."""
     if no_context or not repo:
@@ -220,6 +230,7 @@ def plan_prompt(desc, repo, no_context=False):
 
 def cmd_plan(args):
     desc, step_extra = args.desc, {}
+    refuse_launch(args.flow)
     repo = common.git_root()
     if getattr(args, 'step', None) is not None:
         if not args.flow:
@@ -246,6 +257,7 @@ def cmd_plan_review(args):
 
 
 def cmd_run(args):
+    refuse_launch(args.flow)
     require_tools()
     plan = Path(args.plan)
     if not plan.exists():

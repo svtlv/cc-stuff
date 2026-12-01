@@ -8,8 +8,9 @@ from .common import now, read_json
 from .backlog import README, land_items
 from .design import check_design, parse_steps, render_steps
 from .flows import (
-    FlowError, add_history, edit_flow, free_dependents, ready_steps, record_step, require_flow,
-    run_flow_command, set_design, set_step, step_id, with_lease)
+    FlowError, add_history, design_problem, design_rel, edit_flow, free_dependents,
+    launch_problem, ready_steps, record_step, require_flow, run_flow_command, set_design,
+    set_step, step_id, with_lease)
 from .layout import BACKLOG_DIR
 from .place import REPO_CONFIGS, change_type, sibling_path
 from .publish import (
@@ -178,6 +179,9 @@ def start_epic(flow, design_file, cwd=None):
     every story is queued.
     """
     info = require_flow(flow)
+    problem = launch_problem(flow, info)
+    if problem:
+        raise FlowError(problem)
     if info.get('kind') != 'complex':
         raise FlowError(f"flow {flow} is {info.get('kind')}: design start needs a complex flow")
     src = Path(design_file)
@@ -189,6 +193,9 @@ def start_epic(flow, design_file, cwd=None):
     check = check_design(src)
     if check['verdict'] != 'ready':
         raise FlowError('the design is not ready: ' + '; '.join(check['problems']))
+    problem = design_problem(info, design_rel(src, root), src)
+    if problem:  # the user approves one revision of the epic: that revision starts
+        raise FlowError(problem)
     repo = Path(info['repo'])
     access = publish_access(repo)
     base = info.get('base_branch')
@@ -238,6 +245,9 @@ def open_step(flow, sid):
     """
     sid = step_id(sid)
     info = require_flow(flow)
+    problem = launch_problem(flow, info)
+    if problem:
+        raise FlowError(problem)
     epic = require_epic(info)
     state = require_step(info, sid).get('state') or 'queued'
     if state == 'queued':

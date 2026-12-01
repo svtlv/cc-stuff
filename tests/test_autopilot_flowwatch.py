@@ -152,7 +152,7 @@ class FlowNext(Clocked):
                                 events=[commit])
         out = self.next()
         self.assertEqual(out['updates'], ['[plan] • Commit abc123: add the plan',
-                                          '[story 2 · run] • Commit abc123: add the cache'])
+                                          '[Story 2 · run] • Commit abc123: add the cache'])
         self.assertFalse(out['heartbeat'])
         posted = common.read_json(self.state / 'flows' / self.flow / 'to-post.json')
         self.assertEqual(posted['lines'], out['updates'])
@@ -163,7 +163,7 @@ class FlowNext(Clocked):
         self.assertTrue(self.next()['heartbeat'])
         self.add_events(run, {'seq': 3, 'kind': 'done'})
         out = self.next()
-        self.assertEqual(out['updates'], ['[story 2 · run] ✓ Run finished. Writing the final '
+        self.assertEqual(out['updates'], ['[Story 2 · run] ✓ Run finished. Writing the final '
                                           'report.'])
 
     def test_a_step_change_and_a_lost_session(self):
@@ -174,13 +174,13 @@ class FlowNext(Clocked):
         self.assertEqual([(c['step'], c['from'], c['to']) for c in out['steps_changed']],
                          [('1', 'queued', 'planning')])
         text = flowwatch.flow_text(out)
-        self.assertIn('STORY 1: queued → planning', text)
+        self.assertIn('Story 1: Crawler catalog: queued → planning', text)
         self.assertIn('stories 0/8 done (1 planning)', text)
         self.assertTrue(self.next(flow=flow)['heartbeat'])
         lost = self.make_session(flow, '20261201-100002-run-cccc', step='1', pid=dead_pid())
         out = self.next(flow=flow)
         self.assertEqual([s['session'] for s in out['lost']], [lost.name])
-        self.assertIn(f'LOST session {lost.name} (story 1 · run): running but its supervisor '
+        self.assertIn(f'LOST session {lost.name} (Story 1: Crawler catalog · run): running but its supervisor '
                       'exited', flowwatch.flow_text(out))
         self.assertTrue(self.next(flow=flow)['heartbeat'])  # reported once
 
@@ -216,7 +216,7 @@ class FlowNext(Clocked):
         out = self.next()
         self.assertEqual([(s['session'], s['worker']) for s in out['unwatched']],
                          [(sdir.name, 'run-1')])
-        self.assertIn(f'NO WORKER session {sdir.name} (story 1 · run) (worker run-1)',
+        self.assertIn(f'NO WORKER session {sdir.name} (Story 1 · run) (worker run-1)',
                       flowwatch.flow_text(out))
         self.assertTrue(self.next()['heartbeat'])
 
@@ -298,7 +298,7 @@ class WorkerWatch(FlowState):
         self.assertEqual((lease['command'], lease['holding']), ('watch', False))
         # the chat still gets the line through flow next
         self.assertEqual(flowwatch.flow_next(self.flow, 1)['updates'],
-                         ['[story 1 · run] • Commit abc: add x'])
+                         ['[Story 1 · run] • Commit abc: add x'])
         # wait --worker --catch-up continues after the worker's own cursor
         args = argparse.Namespace(session=str(sdir), timeout=0, since=None, any=False,
                                   catch_up=True, worker='run-1')
@@ -499,11 +499,11 @@ class FindTheFlow(FlowState):
         flow = self.start()
         common.write_json(self.state / 'flows' / flow / 'watcher.json', {'pid': os.getpid()})
         common.write_json(self.state / 'flows' / flow / 'to-post.json',
-                          {'t': time.time(), 'lines': ['[story 1 · run] • Commit abc: add x']})
+                          {'t': time.time(), 'lines': ['[Story 1 · run] • Commit abc: add x']})
         out = self.hook('stop', 'chat-1', last_assistant_message='Working on it.')
         self.assertEqual(out['decision'], 'block')
         self.assertIn(f'update lines for flow {flow}', out['reason'])
-        self.assertIn('[story 1 · run] • Commit abc: add x', out['reason'])
+        self.assertIn('[Story 1 · run] • Commit abc: add x', out['reason'])
         self.assertFalse((self.state / 'flows' / flow / 'to-post.json').exists())
 
 

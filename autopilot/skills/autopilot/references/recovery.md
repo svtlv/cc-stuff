@@ -76,3 +76,23 @@ AP log <session> --kind fix --text "<commit sha: what changed>" --reason "<root 
 
 - Tell the user in one or two lines what failed, what was done, and that the
   run is starting again.
+
+## Flows, Workers and Conflicts
+
+In a flow with workers (`orchestrator.md`), the worker of a stage does the
+recovery of its own session with this playbook. The orchestrator recovers
+the workers themselves:
+
+| Problem | Action |
+|---|---|
+| A worker subagent ends without its JSON summary | Read `AP flow status --flow <flow>`. Start a new worker with a new label and a resume brief ("Restart a Worker" in `orchestrator.md`). |
+| `flow next` reports `LOST session` | The supervisor exited. The new worker runs `AP resume <session>` for a run (the story stays on the session), or starts the plan again with the same `--flow` and `--step`. |
+| `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. Start a new worker with a new label; its claim marks the old one `lost`. |
+| 3 restarts of one stage and story (`restarts` in `flow status`) | Start no new worker. Ask a `recovery` question: retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
+| `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again. |
+| A conflict the worker cannot resolve safely | The worker asks a `recovery` question with the conflicting files in a details file. Never take one side of a conflict without a check. |
+| A failed story | Its dependents are `blocked`. A retry queues it again (`design step <id> --state queued`), which also frees them. |
+
+The 3 recovery rounds count per session, and the 3 worker restarts count
+per stage and story. Log each restart on the flow: `AP log --flow <flow>
+--kind recovery --text "<what>" --reason "<why>"`.

@@ -74,6 +74,12 @@ class FlowRepo(Repo):
         info.update(changes)
         path.write_text(json.dumps(info), encoding='utf-8')
 
+    def approve(self, flow, rel=DESIGN):
+        """Record the epic file as approved (what a yes to the design-review question does)."""
+        path = self.repo / rel
+        return flows.accept_design(flow, {'path': flows.design_rel(path, self.repo),
+                                          'blob': flows.blob_hash(path)}, 'user')
+
     def design_flow(self, text=COMPLETE, kind='complex'):
         """A flow with a design attached (what `design start` does in Task 8)."""
         path = self.write(DESIGN, text)

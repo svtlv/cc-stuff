@@ -12,7 +12,7 @@ from .limits import limit_view
 from .wake import host_session_id, own_tab
 from .sessions import in_repo
 from .events import event_line, model_label
-from .flows import load_flow, watcher_state, worker_lease
+from .flows import load_flow, story_label, watcher_state, worker_lease
 
 
 def report(sdir, st, since):
@@ -248,7 +248,8 @@ def next_text(out, sdir, worker=None):
     sid = out['session']
     ap = 'AP'
     again = f'{ap} next {sid}' + (f' --worker {worker}' if worker else '')
-    head = [f"session {sid} · {out.get('kind')} · {out.get('status')}"]
+    story = f" · {out['story']}" if out.get('story') else ''
+    head = [f"session {sid}{story} · {out.get('kind')} · {out.get('status')}"]
     if out.get('section'):
         head.append(out['section'])
     tasks = out.get('tasks') or {}
@@ -329,6 +330,14 @@ def next_text(out, sdir, worker=None):
     return '\n'.join(lines)
 
 
+def session_story(sdir):
+    """The story of a session of a design ("Story 3: UserService"), or None."""
+    meta = read_json(sdir / 'session.json', {}) or {}
+    if meta.get('step') is None:
+        return None
+    return story_label(load_flow(meta.get('flow')), meta['step'])
+
+
 def cmd_next(args):
     """The one call the chat makes: block until the runner needs it, then print short text.
 
@@ -347,6 +356,10 @@ def cmd_next(args):
     if args.json:
         emit(out)
         return
+    story = session_story(sdir)
+    if story:  # the update lines of a story session name the story: "[Story 3: UserService]"
+        out['story'] = story
+        out['updates'] = [f'[{story}] {u}' for u in out.get('updates') or []]
     if not worker:  # update lines are for the chat: a worker posts nothing to the user
         note_to_post(sdir, out.get('updates'))
     print(next_text(out, sdir, worker))

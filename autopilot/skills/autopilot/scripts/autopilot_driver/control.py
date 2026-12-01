@@ -9,7 +9,7 @@ from pathlib import Path
 from . import common
 from .common import die, emit, now, read_json, session_active, session_dir, write_json
 from .flows import FlowError, load_flow, record_step, step_id
-from .sessions import start_session
+from .sessions import refuse_launch, start_session
 
 # the keys of session.json that start_session writes itself
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
@@ -19,17 +19,20 @@ SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'o
 FIRST_START_KEYS = ('source_repo', 'worktree', 'mode')
 
 
-def cmd_stop(args):
-    sdir = session_dir(args.session)
+def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
+    """The v1 stop of one session: at once, or queued after the current task (or cancelled).
+
+    Returns the result that `stop` prints; a queued stop of a session that does not run
+    raises FlowError.
+    """
     st = read_json(sdir / 'state.json', {}) or {}
-    if args.after_task or args.cancel:
+    if after_task or cancel:
         if not session_active(st):
-            die('the session is not running')
+            raise FlowError('the session is not running')
         (sdir / 'inbox' / f'{time.time_ns()}.json').write_text(json.dumps(
-            {'stop_after_task': bool(args.after_task), 'by': args.by, 'reason': args.reason}))
-        emit({'ok': True, 'session': sdir.name,
-              'status': 'stop queued' if args.after_task else 'stop cancelled'})
-        return
+            {'stop_after_task': bool(after_task), 'by': by, 'reason': reason}))
+        return {'ok': True, 'session': sdir.name,
+                'status': 'stop queued' if after_task else 'stop cancelled'}
     if common.pid_alive(st.get('pid')):
         inbox = sdir / 'inbox'
         (inbox / f'{time.time_ns()}.json').write_text(json.dumps({'stop': True}))
@@ -40,7 +43,15 @@ def cmd_stop(args):
         common.kill_tree(st.get('pid'), graceful=False)
     if common.pid_alive(st.get('child_pid')):
         common.kill_tree(st.get('child_pid'))
-    emit({'ok': True, 'session': sdir.name, 'status': 'stopped'})
+    return {'ok': True, 'session': sdir.name, 'status': 'stopped'}
+
+
+def cmd_stop(args):
+    try:
+        emit(stop_session(session_dir(args.session), args.after_task, args.cancel, args.by,
+                          args.reason))
+    except FlowError as exc:
+        die(str(exc))
 
 
 def cmd_resume(args):
@@ -52,6 +63,7 @@ def cmd_resume(args):
         die('only run sessions can be resumed; start planning again with plan')
     if session_active(st):
         die('the session is still running')
+    refuse_launch(meta.get('flow'))  # before anything changes: a stopped flow starts no runner
     os.chdir(meta['repo'])
     write_json(sdir / 'reported.json', {'t': now(), 'by': 'resume'})  # the new session carries on
     extra = resume_extra(meta)

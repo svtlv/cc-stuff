@@ -15,6 +15,25 @@ questions, writes the drafts, writes the plan file and reviews it. This
 chat is the watcher between ralphex and the user. Stop once the reviewed
 plan file exists. Do not start implementation: that is `autopilot-run`.
 
+## Worker Mode
+
+The `autopilot` orchestrator starts this skill in a worker subagent with a
+brief (`../autopilot/references/worker.md`). In worker mode:
+
+- never ask the user: answer trivial prompts at once (`--by agent`) and
+  send the critical ones to the flow's queue with `AP question add
+  --session <session> --prompt <id>`, then `AP question wait <qid> --worker
+  <label>`;
+- watch with `AP next <session> --worker <label>`, and post nothing;
+- pass the brief's `--flow`; for a story of an epic also `--step <id>`
+  (the description comes from the epic, and the plan runs in the story's
+  worktree);
+- skip Step 0 (the orchestrator ran the gate) and Step 6 (the worker
+  continues per its brief), and return the JSON summary of `worker.md`.
+
+A story plan that changes the scope of its story asks a critical
+question. The plan draft and the plan review questions stay trivial.
+
 ## Paths
 
 Resolve paths from the directory holding this `SKILL.md`:
@@ -33,6 +52,8 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
+| Worker brief (worker mode) | `../autopilot/references/worker.md` |
+| Docs folders and terms | `../autopilot/references/docs-layout.md` |
 
 Read `driver.md` before the first driver call. Below, `AP` means
 `python3 <absolute driver path>` (`py -3` on Windows if `python3` is
