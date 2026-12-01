@@ -63,6 +63,8 @@ To answer a trivial prompt:
 | `review_pick` | The runner's "Review the plan before implementation?": External reviewer, Same agent or Skip review | 10 min | — | External reviewer, else Same agent (after a revision: Skip review) |
 | `review_apply` | The runner's "Which findings should be applied?" | 15 min | — | the findings the agent's assessment accepts; with no recommendation, the CRITICAL and MAJOR ones |
 | `plan_check` | Redesign a plan the runner cannot use (or run one with warnings) | 15 min | — | redesign (or run as is, for minor warnings) |
+| `triage` | One story or an epic: the path of a new task | 15 min | — | recommended path |
+| `design` | Design (epic) draft review | 60 min | 15 min before | accept, or revise with the gaps found |
 | `text` | Free-text prompt without a safe default | never | — | waits |
 
 Never timed, always waiting for the user: the task description, missing

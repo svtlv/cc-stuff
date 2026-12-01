@@ -118,7 +118,7 @@ class PromptMixin:
             return
         current = dict(self.state.get('waiting') or {})
         for field in ('id', 'asked_at', 'deadline', 'remind_at', 'reminded', 'policy_key',
-                      'review'):
+                      'review', 'queue'):
             current.pop(field, None)
         if current != prompt:
             prompt['id'] = self.state['seq'] + 1
@@ -131,7 +131,13 @@ class PromptMixin:
                 key = 'review_pick' if review['step'] == 'pick' else 'review_apply'
             rule = (self.meta.get('policy') or load_policy()).get(key) or {}
             prompt['policy_key'] = key
-            self.set_deadline(prompt, rule.get('timeout'), rule.get('remind_before'))
+            if self.meta.get('queue_prompts'):
+                # a flow worker sends the prompt to the question queue, whose head timer
+                # decides: the prompt has no deadline and no reminder of its own
+                prompt['queue'] = True
+                self.set_deadline(prompt, None)
+            else:
+                self.set_deadline(prompt, rule.get('timeout'), rule.get('remind_before'))
             self.state['waiting'] = prompt
             self.state['status'] = 'waiting'
             self.event('waiting', prompt=prompt)
@@ -242,16 +248,21 @@ class PromptMixin:
                 continue
             if waiting:
                 self.deliver(waiting, msg['send'], msg.get('summary', ''),
-                             msg.get('by', 'user'), msg.get('reason'))
+                             msg.get('by', 'user'), msg.get('reason'),
+                             recommended=msg.get('recommended'), waited=msg.get('waited_min'),
+                             qid=msg.get('qid'))
 
-    def deliver(self, waiting, send, summary, by, reason=None, recommended=None):
+    def deliver(self, waiting, send, summary, by, reason=None, recommended=None, waited=None,
+                qid=None):
         self.send(send)
-        extra = {}
+        extra = {'qid': qid} if qid else {}
         if by == 'auto':
             # timeouts get their own report section: how long nobody answered, and whether
-            # the answer was the agent's recommendation or the driver's blind fallback
-            extra = {'waited_min': round((now() - waiting.get('asked_at', now())) / 60, 1),
-                     'recommended': bool(recommended)}
+            # the answer was the agent's recommendation or the driver's blind fallback; a
+            # queue question counts the minutes from when the user saw it (waited)
+            extra.update(waited_min=waited if waited is not None else
+                         round((now() - waiting.get('asked_at', now())) / 60, 1),
+                         recommended=bool(recommended))
         self.state['answered_at'] = now()
         self.state['waiting'] = None
         self.state['status'] = 'running'

@@ -21,7 +21,8 @@ from .place import implementation_place, prepare_worktree
 from .wake import host_session_id, own_tab
 from .plancheck import check_plan
 from .layout import context_block, detect_layout
-from .flows import FlowError, load_flow, session_owner, set_step, step_description, step_id
+from .flows import (
+    FlowError, load_flow, queue_prompts, session_owner, set_step, step_description, step_id)
 
 
 def in_repo(meta, repo):
@@ -140,6 +141,8 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
     # a session of a flow with flow.json belongs to the flow's owner chat and tab (the
     # orchestrator), not to the worker that starts it
     owner, tab = session_owner(flow)
+    # a worker session: its prompts wait for the flow's question queue, with no timer of their own
+    queued = queue_prompts(flow)
     write_json(sdir / 'session.json', {
         'start_branch': start_branch or None,
         'kind': kind, 'target': target, 'repo': repo, 'argv': argv, 'cli_args': list(cli_args),
@@ -149,7 +152,8 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
         'policy': load_policy(),
         'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
-        **({'baseline': baseline} if baseline is not None else {}), **(extra or {})})
+        **({'baseline': baseline} if baseline is not None else {}),
+        **({'queue_prompts': True} if queued else {}), **(extra or {})})
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
                                      **({'plan_file': target} if review_only else {})})
     if kind == 'plan' and review_native is False:

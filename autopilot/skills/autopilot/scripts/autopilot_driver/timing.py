@@ -39,6 +39,8 @@ POLICY = {
     'plan_review': (1800, None, 'any changes to the finished plan (plan-only flow)'),
     'review_pick': (600, None, "the runner's plan review: External reviewer, Same agent or Skip review"),
     'review_apply': (900, None, "which of the runner's plan review findings to apply"),
+    'triage': (900, None, 'one story or an epic: the path of a new task'),
+    'design': (3600, 900, 'design (epic) draft review'),
 }
 
 

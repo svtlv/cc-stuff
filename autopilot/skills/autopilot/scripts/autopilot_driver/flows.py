@@ -333,6 +333,22 @@ def flow_sessions(flow):
     return out
 
 
+def flow_questions(flow):
+    """The question records of the flow's queue (questions/q<N>.json), oldest first."""
+    folder = common.flow_dir(flow) / 'questions'
+    found = [read_json(p) for p in folder.glob('q*.json')] if folder.is_dir() else []
+    return sorted((q for q in found if isinstance(q, dict) and isinstance(q.get('seq'), int)),
+                  key=lambda q: q['seq'])
+
+
+def queue_summary(flow):
+    """The open questions of the flow and its head (the oldest open question)."""
+    open_ = [q for q in flow_questions(flow) if q.get('state') == 'open']
+    head = open_[0] if open_ else None
+    return {'open': len(open_), 'head': head['qid'] if head else None,
+            'head_shown': bool(head and head.get('shown'))}
+
+
 def status(flow):
     """What a new chat needs to carry on: the stage, the claims, the restarts and the steps."""
     info = require_flow(flow)
@@ -350,6 +366,7 @@ def status(flow):
                       for sid, s in (info.get('steps') or {}).items()},
             'ready': ready_steps(info) if info.get('steps') else [],
             'baseline_files': len(info.get('baseline') or {}),
+            'questions': queue_summary(flow),
             'sessions': flow_sessions(flow)}
 
 
@@ -375,6 +392,15 @@ def session_owner(flow):
     """(owner chat, tab) of the flow for a new session, or (None, None) without flow.json."""
     info = load_flow(flow) or {}
     return info.get('owner'), info.get('tab')
+
+
+def queue_prompts(flow):
+    """True when the prompts of a new session go to the flow's question queue.
+
+    Every session of a flow with flow.json belongs to a worker (or the inline loop), which
+    sends the critical prompts with `question add`; the queue head timer decides then.
+    """
+    return load_flow(flow) is not None
 
 
 def run_flow_command(fn, *args, **kwargs):

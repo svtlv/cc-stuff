@@ -1,0 +1,454 @@
+"""The question queue of a flow: workers add questions, the orchestrator shows and answers them.
+
+One file per question: <state>/flows/<flow>/questions/q<N>.json. The queue is FIFO: the
+oldest open question is the head, and only the head has a running timer. The timer starts
+when the orchestrator runs `question shown` after it showed the question, so no question
+expires before the user saw it. Every queue call holds the queue lock and first checks the
+queue (sweep): a session question whose prompt is gone becomes stale, and a shown head past
+its deadline takes its recommendation (by auto).
+"""
+import argparse
+import os
+import re
+import time
+from pathlib import Path
+
+from . import common
+from .common import OTHER, log_decision, now, read_json, write_json
+from .timing import fmt_duration, load_policy, parse_duration
+from .watch import answer_pending, one_line
+from .answers import build_answer, post_answer
+from .flows import FlowError, flow_questions, require_flow, run_flow_command
+
+KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
+YESNO = ['yes', 'no']
+DRAFT_ACTIONS = ['accept', 'revise', 'edited', 'reject']
+NEEDS_RECOMMENDATION = ('choice', 'yesno', 'draft')
+QID_RE = re.compile(r'(?P<flow>[A-Za-z0-9][A-Za-z0-9._-]*)\.q(?P<n>[0-9]+)')
+POLL_S = float(os.environ.get('AUTOPILOT_QUESTION_POLL_S', 1))  # `question wait` checks
+
+
+class QuestionError(FlowError):
+    """A queue command that cannot be done; the text says why and what to do."""
+
+
+def parse_qid(qid):
+    """(flow, number) of a question id `<flow>.q<N>`."""
+    m = QID_RE.fullmatch(qid or '')
+    if not m:
+        raise QuestionError(f'bad question id {qid!r}: it looks like <flow>.q<N>')
+    return m['flow'], int(m['n'])
+
+
+def queue_lock(flow):
+    return common.file_lock(common.flow_dir(flow) / 'questions.lock')
+
+
+def save(q):
+    folder = common.flow_dir(q['flow']) / 'questions'
+    folder.mkdir(parents=True, exist_ok=True)
+    write_json(folder / f"q{q['seq']}.json", q)
+
+
+def find_session(ref):
+    """The folder of a runner session (id or path), or None."""
+    path = Path(ref)
+    if path.is_dir() and (path / 'session.json').is_file():
+        return path
+    path = common.state_root() / 'sessions' / str(ref)
+    return path if (path / 'session.json').is_file() else None
+
+
+def open_prompt_of(q):
+    """(session folder, open prompt) of a session question, or (None, why it is stale)."""
+    sdir = find_session(q['session'])
+    if sdir is None:
+        return None, 'the session is gone'
+    st = read_json(sdir / 'state.json', {}) or {}
+    w = st.get('waiting') or {}
+    if not w or w.get('id') != q['prompt_id']:
+        return None, (f"the session now waits on prompt {w['id']}" if w.get('id') is not None
+                      else 'the session prompt was answered, dropped or ended')
+    if answer_pending(sdir, st):
+        return None, 'the session prompt was answered outside the queue'
+    return sdir, w
+
+
+def prompt_shape(w):
+    """(queue kind, options) of a session prompt."""
+    kind = w.get('kind')
+    if kind == 'yesno':
+        return 'yesno', list(YESNO)
+    if kind == 'draft':
+        return 'draft', list(DRAFT_ACTIONS)
+    if kind in ('choice', 'question'):
+        return kind, list(w.get('options') or [])
+    return 'text', []
+
+
+def resolve(q, choice=None, action=None, text=None):
+    """The answer {choice, action, text, summary} to q from the answer flags.
+
+    The same rules as build_answer, so every answer the queue keeps can be sent to a
+    session prompt: yes/no are options 1 and 2, a draft takes an action (revise with its
+    text), a choice takes an option (other text only with the Other option).
+    """
+    kind, opts = q['kind'], q.get('options') or []
+    text = one_line(text) or None if text is not None else None
+    if kind == 'draft':
+        if choice is not None:
+            if action is not None:
+                raise QuestionError('give --choice or --action, not both')
+            if not 1 <= choice <= len(DRAFT_ACTIONS):
+                raise QuestionError('choice must be 1-4: accept, revise, edited, reject')
+            action = DRAFT_ACTIONS[choice - 1]
+        if action not in DRAFT_ACTIONS:
+            raise QuestionError('a draft takes --action accept|revise|edited|reject '
+                                '(or --choice 1-4)')
+        if action == 'revise' and not text:
+            raise QuestionError('revise needs --text with the revision text')
+        return {'choice': DRAFT_ACTIONS.index(action) + 1, 'action': action, 'text': text,
+                'summary': action + (f': {text}' if text else '')}
+    if action is not None:
+        raise QuestionError(f'--action is only for a draft; this question is a {kind}')
+    if kind == 'yesno':
+        if choice is None and text:
+            choice = {'yes': 1, 'y': 1, 'no': 2, 'n': 2}.get(text.lower())
+        if choice not in (1, 2):
+            raise QuestionError('a yes/no question takes --choice 1 (yes) or 2 (no), '
+                                'or --text yes|no')
+        return {'choice': choice, 'action': None, 'text': None, 'summary': YESNO[choice - 1]}
+    if choice is not None:
+        if not opts:
+            raise QuestionError('this question has no options: give --text')
+        if not 1 <= choice <= len(opts):
+            raise QuestionError(f'choice must be 1-{len(opts)}')
+        return {'choice': choice, 'action': None, 'text': None, 'summary': opts[choice - 1]}
+    if not text:
+        raise QuestionError('give --choice N or --text')
+    if kind == 'choice':
+        if text in opts:
+            return {'choice': opts.index(text) + 1, 'action': None, 'text': None,
+                    'summary': text}
+        if OTHER not in opts:
+            raise QuestionError('give --choice N, or --text matching an option')
+    return {'choice': None, 'action': None, 'text': text, 'summary': text}
+
+
+def recommendation(q, number, text):
+    """The recommended answer of a new question; refused when build_answer could not use it."""
+    try:
+        if q['kind'] == 'draft':
+            action = None
+            if number is None and text and text.strip().lower() in DRAFT_ACTIONS:
+                action, text = text.strip().lower(), None
+            rec = resolve(q, choice=number, action=action, text=text)
+            if rec['action'] == 'edited':
+                raise QuestionError('edited needs an edit by the user: recommend accept, '
+                                    'revise (with --recommend-text) or reject')
+            return rec
+        if number is not None and text is not None:
+            raise QuestionError('give --recommend N or --recommend-text T, not both')
+        return resolve(q, choice=number, text=text)
+    except QuestionError as exc:
+        raise QuestionError(f'bad recommendation: {exc}') from None
+
+
+def answer_args(q, a):
+    """The answer flags of build_answer for answer a to q."""
+    kind = q['kind']
+    return argparse.Namespace(
+        choice=a['choice'] if kind in ('choice', 'question') else None, text=a['text'],
+        text_file=None, action=a['action'],
+        yes=kind == 'yesno' and a['choice'] == 1, no=kind == 'yesno' and a['choice'] == 2)
+
+
+def never_expires(q):
+    timeout = q['extended_s'] if q.get('extended_s') is not None else q.get('timeout')
+    return not q.get('recommend') or q.get('never') or timeout is None
+
+
+def start_timer(q, seconds, remind=True):
+    """Set the deadline of a shown head: seconds from now; none without a recommendation."""
+    q['deadline'] = None if never_expires(q) or seconds is None else now() + seconds
+    q['remind_at'] = (q['deadline'] - q['remind_before']
+                      if q['deadline'] and remind and q.get('remind_before') else None)
+    q['reminded'] = False
+
+
+def flow_log(q, **entry):
+    log_decision(common.flow_dir(q['flow']), qid=q['qid'], **entry)
+
+
+def mark_stale(q, why):
+    q.update(state='stale', stale_reason=why, ended=now())
+    save(q)
+    flow_log(q, kind='note', by='autopilot', text=f"question {q['qid']} is stale: nothing sent",
+             reason=why, question=q['question'])
+
+
+def settle(q, a, by, reason=None, waited=None):
+    """Answer q with a: send it to the session prompt (a session question), log it, save it.
+
+    A session prompt that is not open any more makes the question stale; nothing is sent.
+    """
+    auto = {'waited_min': waited, 'recommended': True} if by == 'auto' else {}
+    if q.get('session'):
+        sdir, w = open_prompt_of(q)
+        if sdir is None:
+            mark_stale(q, w)
+            return
+        send, summary = build_answer(w, answer_args(q, a))
+        post_answer(sdir, w, send, summary, by, reason, qid=q['qid'], **auto)
+        q['delivered'] = {'session': sdir.name, 'prompt_id': w.get('id'), 'sent': summary[:200]}
+    else:  # a session question is logged by its supervisor when it sends the answer
+        flow_log(q, kind='answer', by=by, prompt=q['kind'], question=q['question'],
+                 options=q.get('options') or None, answer=a['summary'], reason=reason, **auto)
+    q.update(state='answered', answer=dict(a, by=by, reason=reason, t=now(), **auto),
+             ended=now())
+    save(q)
+
+
+def sweep(flow):
+    """The questions of the flow after the checks of every queue call (hold the queue lock).
+
+    An open session question whose prompt is gone becomes stale; a shown head past its
+    deadline takes its recommendation. A head that is not shown never expires.
+    """
+    questions = flow_questions(flow)
+    for q in questions:
+        if q['state'] == 'open' and q.get('session'):
+            sdir, why = open_prompt_of(q)
+            if sdir is None:
+                mark_stale(q, why)
+    head = head_of(questions)
+    if head and head.get('deadline') and now() >= head['deadline']:
+        waited = round((now() - (head.get('shown') or head['created'])) / 60, 1)
+        settle(head, head['recommend'], 'auto',
+               f'no reply in {round(waited)} min: took the recommended option. '
+               + (head.get('reason') or ''), waited=waited)
+    return questions
+
+
+def head_of(questions):
+    return next((q for q in questions if q['state'] == 'open'), None)
+
+
+def pick(questions, qid):
+    _, n = parse_qid(qid)
+    q = next((q for q in questions if q['seq'] == n), None)
+    if q is None:
+        raise QuestionError(f'unknown question {qid}')
+    return q
+
+
+def view(q, questions):
+    """The question as the commands print it: position in the queue, timer, answer."""
+    open_ = [x['seq'] for x in questions if x['state'] == 'open']
+    position = open_.index(q['seq']) + 1 if q['seq'] in open_ else None
+    left = int(q['deadline'] - now()) if q.get('deadline') else None
+    return {'qid': q['qid'], 'flow': q['flow'], 'state': q['state'], 'from': q['from'],
+            'kind': q['kind'], 'question': q['question'], 'options': q['options'],
+            'recommended': (q.get('recommend') or {}).get('summary'), 'reason': q['reason'],
+            'decision': q['decision'], 'details_file': q.get('details_file'),
+            'session': q.get('session'), 'prompt_id': q.get('prompt_id'),
+            'position': position, 'head': position == 1, 'shown': bool(q.get('shown')),
+            'auto_answer_in_s': max(0, left) if left is not None else None,
+            'never_expires': bool(never_expires(q)), 'remind_at': q.get('remind_at'),
+            'answer': q.get('answer'), 'delivered': q.get('delivered'),
+            **({'stale_reason': q['stale_reason']} if q.get('stale_reason') else {})}
+
+
+def add(flow, sender, question, reason, decision, options=None, kind=None, recommend=None,
+        recommend_text=None, details_file=None, session=None, prompt=None):
+    """Add a question at the end of the flow's queue; returns its view."""
+    require_flow(flow)
+    sender, question, reason = (one_line(x) for x in (sender, question, reason))
+    for value, flag in ((sender, '--from'), (question, '--question'), (reason, '--reason')):
+        if not value:
+            raise QuestionError(f'{flag} is empty')
+    rule = load_policy().get(decision)
+    if not rule:
+        raise QuestionError(f'unknown decision {decision!r}: use a key of the policy command')
+    bound = None
+    if session is not None or prompt is not None:
+        if session is None or prompt is None:
+            raise QuestionError('--session and --prompt go together: the session and the ID of '
+                                'its open prompt (from next or wait)')
+        sdir = find_session(session)
+        if sdir is None:
+            raise QuestionError(f'unknown session: {session}')
+        if (read_json(sdir / 'session.json', {}) or {}).get('flow') != flow:
+            raise QuestionError(f'session {sdir.name} is not a session of flow {flow}')
+        sdir, w = open_prompt_of({'session': str(sdir), 'prompt_id': prompt})
+        if sdir is None:
+            raise QuestionError(f'session {session} has no open prompt {prompt}: {w}')
+        if options:
+            raise QuestionError('--option is for a question without --session: a session '
+                                'question takes the options of its prompt')
+        shape = prompt_shape(w)
+        if kind and kind != shape[0]:
+            raise QuestionError(f'the prompt is a {shape[0]}, not a {kind}')
+        kind, opts = shape
+        bound = (sdir.name, w)
+    else:
+        opts = [one_line(o) for o in options or [] if one_line(o)]
+        kind = kind or ('choice' if opts else 'question')
+        fixed = {'yesno': YESNO, 'draft': DRAFT_ACTIONS}.get(kind)
+        if fixed:
+            if opts and [o.lower() for o in opts] != fixed:
+                raise QuestionError(f"a {kind} question has the options {', '.join(fixed)}")
+            opts = list(fixed)
+        elif kind == 'choice' and len(opts) < 2:
+            raise QuestionError('a choice needs two or more --option values')
+    if kind not in KINDS + ('text',):
+        raise QuestionError(f"bad kind {kind!r}: use {', '.join(KINDS)}")
+    details = None
+    if details_file:
+        details = Path(details_file)
+        if not details.is_file():
+            raise QuestionError(f'details file not found: {details_file}')
+        details = str(details.resolve())
+    rec = None
+    if recommend is not None or recommend_text is not None:
+        rec = recommendation({'kind': kind, 'options': opts}, recommend, recommend_text)
+    elif kind in NEEDS_RECOMMENDATION:
+        raise QuestionError(f'a {kind} question needs a recommendation: --recommend N or '
+                            '--recommend-text T')
+    with queue_lock(flow):
+        questions = sweep(flow)
+        n = max((x['seq'] for x in questions), default=0) + 1
+        w = bound[1] if bound else {}
+        q = {'qid': f'{flow}.q{n}', 'flow': flow, 'seq': n, 'from': sender,
+             'question': question, 'kind': kind, 'options': opts, 'recommend': rec,
+             'reason': reason, 'decision': decision, 'timeout': rule['timeout'],
+             'remind_before': rule['remind_before'], 'details_file': details,
+             'session': bound[0] if bound else None, 'prompt_id': w.get('id'),
+             'draft_file': w.get('draft_file'), 'edited_file': w.get('edited_file'),
+             'state': 'open', 'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
+             'shown': None, 'deadline': None, 'remind_at': None, 'reminded': False,
+             'never': False, 'extended_s': None, 'answer': None}
+        save(q)
+        return view(q, questions + [q])
+
+
+def shown(qid):
+    """The orchestrator showed the head question: its timer starts now (only once)."""
+    flow, _ = parse_qid(qid)
+    require_flow(flow)
+    with queue_lock(flow):
+        questions = sweep(flow)
+        q = pick(questions, qid)
+        if q['state'] != 'open':
+            raise QuestionError(f"question {qid} is {q['state']}: nothing to show")
+        head = head_of(questions)
+        if head['seq'] != q['seq']:
+            raise QuestionError(f"{qid} is not the head of the queue: show {head['qid']} first "
+                                '(one question at a time)')
+        again = bool(q.get('shown'))
+        if not again:
+            q['shown'] = now()
+            custom = q.get('extended_s') is not None
+            start_timer(q, q['extended_s'] if custom else q['timeout'], remind=not custom)
+            save(q)
+        return dict(view(q, questions), already_shown=again)
+
+
+def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
+    """Answer an open question (any position); a session question goes to its prompt."""
+    flow, _ = parse_qid(qid)
+    require_flow(flow)
+    if by not in ('user', 'agent'):
+        raise QuestionError('--by is user or agent')
+    with queue_lock(flow):
+        questions = sweep(flow)
+        q = pick(questions, qid)
+        if q['state'] == 'open':
+            a = resolve(q, choice, action, text)
+            settle(q, a, by, one_line(reason) or None if reason else None)
+        elif q['state'] != 'stale':
+            done = q.get('answer') or {}
+            raise QuestionError(f"question {qid} is {q['state']}" + (
+                f" (by {done.get('by')}: {done.get('summary')})" if done else ''))
+        return dict(view(q, questions), sent=q['state'] == 'answered' and bool(
+            q.get('delivered') or not q.get('session')))
+
+
+def extend(qid, by='30m', never=False):
+    """More time for an open question from now (or from when it is shown), or no auto-answer."""
+    flow, _ = parse_qid(qid)
+    require_flow(flow)
+    try:
+        seconds = None if never else parse_duration(by)
+    except ValueError as exc:
+        raise QuestionError(f'{exc}: use 10m, 1h, 90s or never') from None
+    with queue_lock(flow):
+        questions = sweep(flow)
+        q = pick(questions, qid)
+        if q['state'] != 'open':
+            raise QuestionError(f"question {qid} is {q['state']}")
+        if seconds is None:
+            q.update(never=True, deadline=None, remind_at=None, reminded=False)
+        else:
+            q.update(never=False, extended_s=seconds)
+            if q.get('shown'):
+                start_timer(q, seconds, remind=False)
+        save(q)
+        flow_log(q, kind='note', by='user', text='more time to answer: ' + (
+            fmt_duration(seconds) if seconds is not None else 'no auto-answer'),
+            reason=q['question'])
+        return view(q, questions)
+
+
+def wait(qid, timeout=240):
+    """Block until the question is answered, stale or cancelled, or timeout seconds pass."""
+    flow, _ = parse_qid(qid)
+    require_flow(flow)
+    end = time.monotonic() + max(0, timeout)
+    while True:
+        with queue_lock(flow):
+            questions = sweep(flow)
+            q = pick(questions, qid)
+        if q['state'] != 'open' or time.monotonic() >= end:
+            return view(q, questions)
+        time.sleep(POLL_S)
+
+
+def list_questions(flow):
+    require_flow(flow)
+    with queue_lock(flow):
+        questions = sweep(flow)
+    head = head_of(questions)
+    return {'flow': flow, 'head': head['qid'] if head else None,
+            'open': sum(q['state'] == 'open' for q in questions),
+            'questions': [view(q, questions) for q in questions]}
+
+
+def cmd_question_add(args):
+    run_flow_command(add, args.flow, args.sender, args.question, args.reason, args.decision,
+                     options=args.option, kind=args.kind, recommend=args.recommend,
+                     recommend_text=args.recommend_text, details_file=args.details_file,
+                     session=args.session, prompt=args.prompt)
+
+
+def cmd_question_shown(args):
+    run_flow_command(shown, args.qid)
+
+
+def cmd_question_answer(args):
+    if args.text_file:
+        args.text = Path(args.text_file).read_text(encoding='utf-8')
+    run_flow_command(answer, args.qid, choice=args.choice, action=args.action, text=args.text,
+                     by=args.by, reason=args.reason)
+
+
+def cmd_question_extend(args):
+    run_flow_command(extend, args.qid, by=args.by, never=args.never)
+
+
+def cmd_question_wait(args):
+    run_flow_command(wait, args.qid, args.timeout)
+
+
+def cmd_question_list(args):
+    run_flow_command(list_questions, args.flow)

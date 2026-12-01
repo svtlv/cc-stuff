@@ -37,6 +37,12 @@ wrapper pair, Python selection and review-skip recovery.
 | `flow status --flow ID` | What a new chat needs to carry on: `kind`, `stage` (`steps` while design steps run), `task`, `repo`, `base_branch`, `owner`, `state_root`, `design` (`path`, `file`, `title`), `epic` (after `design start`: `branch`, `worktree`, `base`, `remote`, `pr`), `claims` (`worker`, `stage`, `step`, `state` = `active`, `released` or `lost`, `restarts`, `claimed_iso`), `active_claims`, `restarts` (`<stage>:<step or ->` → count), `steps` (state, `blocked_by`, `reason`, `plan`, `session`, `pr`, `branch`, `worktree`, `published_sha`, `merged_sha`, `conflicts`), `ready` and the flow's `sessions` (with their `step`). An unknown flow is an `error`. |
 | `flow claim --flow ID --worker LABEL --stage triage\|design\|design-review\|plan\|explain\|decide\|run\|publish\|merge\|report [--step N]` | Record a worker before any runner starts: worker, stage, step, claim time and `restarts`. An active claim of another worker for the same stage and step belongs to a lost worker: it becomes `lost` (`replaced`) and the restart count of that stage and step goes up by one. The same worker claiming the same stage and step only renews its claim; a released claim is no lost worker. Give a restarted worker a new label (for example `story-3-r1`). Refuses a step that the design does not have. |
 | `flow release --flow ID --worker LABEL` | End the claim of a worker (`released`). |
+| `question add --flow ID --from LABEL --question T [--option O...] [--kind question\|choice\|yesno\|draft] [--recommend N\|--recommend-text T] --reason T --decision KEY [--details-file F] [--session SID --prompt PID]` | A worker sends a critical question to the flow's queue (`<state>/flows/<flow>/questions/q<N>.json`); the orchestrator shows it to the user. Prints the question with `qid` (`<flow>.q<N>`), `position`, `head`, `recommended` and `never_expires`. With `--session` and `--prompt` the question is bound to that open prompt of a session of the flow: it takes the prompt's kind and options (yes/no: `yes`, `no`; draft: `accept`, `revise`, `edited`, `reject`). Without them the kind is `--kind`, else `choice` with options, else `question` (free text). `choice`, `yesno` and `draft` need a recommendation; a `question` without one never expires. A draft recommends `--recommend 2 --recommend-text "revision text"` for revise; `edited` is never a recommendation. A recommendation the answer flags cannot send is an `error`. `--decision` is a policy key (its response time and reminder). |
+| `question shown QID` | The orchestrator showed the head question to the user: its timer starts now (the `--decision` timeout and reminder; `remind_at` is stored). Only the head (the oldest open question) can be shown, one question at a time; a head that is not shown never expires. A second `shown` keeps the deadline (`already_shown`). |
+| `question answer QID (--choice N \| --action accept\|revise\|edited\|reject \| --text T) [--text T] [--text-file F] --by user\|agent [--reason T]` | Answer an open question (any position). `--action revise` takes the revision text in `--text`. A session question goes to its prompt through the same rules as `answer` (`sent: true`); when the session waits on another prompt or none, the question becomes `stale` and nothing is sent. Answers of questions without a session are logged in the flow's `decisions.jsonl`; the supervisor logs the others when it sends them (with `qid`). |
+| `question wait QID [--timeout S]` | The worker waits for the answer: returns at `answered`, `stale` or `cancelled`, or `open` after `S` seconds (default 240). |
+| `question extend QID (--by 30m \| --never)` | More time from now (a question that is not shown yet gets this time when it is shown), or no auto-answer. |
+| `question list --flow ID` | Every question of the flow, oldest first, with `head` and `open`. Every queue call first checks the queue: an open session question whose prompt is gone becomes `stale`, and a shown head past its deadline takes its recommendation (`by auto`, `waited_min` since `shown`, logged). |
 | `layout [--create]` | The docs layout: `folders` (`designs` = `docs/designs`, `plans` = the effective `plans_dir`, `completed`, `backlog` = `docs/backlog`, optional `architecture`), `files` (`CLAUDE.md`, `AGENTS.md`, the backlog `README.md`), `context_files` (`CLAUDE.md`, `AGENTS.md`, `docs/architecture/*.md` that exist), `missing` and `problems` (a plans folder that holds `docs/designs`). `--create` makes the missing folders (`.gitkeep` in empty ones) and a backlog `README.md` navigation skeleton, and lists them in `created`. It never makes `docs/architecture` and never makes the designs folder inside the plans folder. |
 | `backlog add --title T --slug S --worth yes\|no\|later --priority P1\|P2\|P3 --finding-key K [--where path:line] --evidence-file F --criterion TEXT... [--related TEXT] [--flow ID] [--step ID]` | Write one item `docs/backlog/<YYYYMMDD>-<slug>.md` (no commit): front matter (`worth`, `added`, optional `where`, `finding_key`, `priority`), the title, `## Evidence` (the file F), `## Acceptance criteria` (one checkbox per `--criterion`), `## Related work`. Adds a link line under the heading of its `worth` in `docs/backlog/README.md` (makes the heading or the file when missing, keeps all other text, never adds a second line for a file). An item with the same `finding_key` in this checkout, or in the flow with `--flow`, is returned (`created: false`) and nothing is written. With `--flow` the check and the write hold the flow lock, and the flow record (`flows/<flow>/backlog.json`) keeps the full item, its step and `state` (`written`, `merged`); when the step of the first copy failed, was queued again or lost its file, the stored item is written here (`recovered: true`) and the record moves to this step. In a step worktree of a complex flow (`--step`, or the worktree or branch of a step in `flow.json`) the README stays as it is (`readme: skipped ...`): `design merge` updates it. A bad `worth` or `priority`, an empty field or a file name that another item uses is an `error`. |
 | `backlog list [--flow ID]` | The items of `docs/backlog` (`yes`, then `later`, then `no`; oldest first), or of the flow record with `--flow` (with `exists`: the file is still in its worktree). |
@@ -259,7 +265,8 @@ and the hook start this file (`common.SCRIPT`), never a package module.
 autopilot.py
   └─► cli
         supervisor/ · report
-        answers · hooks
+        questions · hooks
+        answers
         watch · doctor · control
         sessions · steps
         capabilities · events · publish · templates
@@ -291,12 +298,13 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `layout.py` | the docs folders, context files and the plan context line, `layout` |
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
 | `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
-| `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, step states, the plan description of a step, `flow start`, `flow status`, `flow claim`, `flow release`, `design step` |
+| `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, step states, the plan description of a step, `flow start`, `flow status`, `flow claim`, `flow release`, `design step`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
 | `sessions.py` | `list`, shims, tool checks, `plan` (with `--step`), `plan-review`, `run` (with `--step`); the owner of a flow session |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices |
 | `events.py` | model setup and labels, step phrases, the text of each event |
 | `watch.py` | reports, events, watch status, `wait`, `next`, `watch-status` |
-| `answers.py` | `answer`, `recommend`, `extend`, `skip-review`, `log` |
+| `answers.py` | `answer`, `recommend`, `extend`, `skip-review`, `log`; `post_answer` (the inbox message of an answer) |
+| `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions |
 | `hooks.py` | the Stop hook, `hook`, `mark-reported` |
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |
@@ -309,7 +317,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/core.py` | state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |
 | `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections |
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
-| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines, `describe_prompt`, `fallback_answer` |
+| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (none for a `queue_prompts` session: `queue: true`), `describe_prompt`, `fallback_answer` |
 | `supervisor/progress.py` | plan progress, task starts and ends, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed, waking it, lingering after the end, a later session of the same flow and step |
 

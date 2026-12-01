@@ -73,17 +73,25 @@ def build_answer(w, args):
     return text + '\n', text
 
 
+def post_answer(sdir, w, send, summary, by, reason=None, **extra):
+    """Put the answer to prompt w in the session inbox; the supervisor sends it to the runner.
+
+    extra goes into the inbox message (the question queue adds qid, recommended, waited_min).
+    """
+    inbox = Path(sdir) / 'inbox'
+    tmp = inbox / f'.{time.time_ns()}.tmp'
+    tmp.write_text(json.dumps({'send': send, 'summary': summary[:200], 'by': by,
+                               'reason': reason, 'prompt_id': w.get('id'), **extra}),
+                   encoding='utf-8')
+    os.replace(tmp, inbox / f'{time.time_ns()}.json')
+    write_json(Path(sdir) / 'answered.json', {'prompt_id': w.get('id')})
+
+
 def cmd_answer(args):
     sdir = session_dir(args.session)
     w = open_prompt(sdir)
     send, summary = build_answer(w, args)
-    inbox = sdir / 'inbox'
-    tmp = inbox / f'.{time.time_ns()}.tmp'
-    tmp.write_text(json.dumps({'send': send, 'summary': summary[:200], 'by': args.by,
-                               'reason': args.reason, 'prompt_id': w.get('id')}),
-                   encoding='utf-8')
-    os.replace(tmp, inbox / f'{time.time_ns()}.json')
-    write_json(sdir / 'answered.json', {'prompt_id': w.get('id')})
+    post_answer(sdir, w, send, summary, args.by, args.reason)
     emit({'ok': True, 'answered': summary[:200], 'by': args.by})
 
 

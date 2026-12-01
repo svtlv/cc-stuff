@@ -21,6 +21,9 @@ from .flows import (
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
+from .questions import (
+    cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
+    cmd_question_shown, cmd_question_wait, KINDS as QUESTION_KINDS)
 from .publish import cmd_publish
 from .steps import (
     cmd_design_merge, cmd_design_publish, cmd_design_start, cmd_design_worktree)
@@ -311,6 +314,51 @@ def build_parser(description=None):
     s.add_argument('--flow', required=True)
     s.add_argument('--worker', required=True)
     s.set_defaults(fn=cmd_flow_release)
+    s = sub.add_parser('question')
+    question = s.add_subparsers(dest='question_cmd', required=True)
+    s = question.add_parser('add', help='add a critical question of a worker to the flow\'s queue')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--from', dest='sender', required=True, help='the worker label')
+    s.add_argument('--question', required=True, help='the question, in one line')
+    s.add_argument('--option', action='append', help='an option, one per flag (not with --session)')
+    s.add_argument('--kind', choices=QUESTION_KINDS,
+                   help='default: the kind of the session prompt, else choice with options, '
+                        'else question (free text)')
+    s.add_argument('--recommend', type=int, metavar='N', help='the recommended option')
+    s.add_argument('--recommend-text', metavar='T',
+                   help='the recommended text (a draft: the revision text of --recommend 2)')
+    s.add_argument('--reason', required=True, help='why the recommendation')
+    s.add_argument('--decision', required=True, help='the policy key of the response time')
+    s.add_argument('--details-file', help='more for the user (Markdown), relayed with the question')
+    s.add_argument('--session', help='the runner session whose prompt this question is')
+    s.add_argument('--prompt', type=int, help='the ID of the open prompt of --session')
+    s.set_defaults(fn=cmd_question_add)
+    s = question.add_parser('shown', help='the orchestrator showed the head question: its '
+                                          'timer starts')
+    s.add_argument('qid')
+    s.set_defaults(fn=cmd_question_shown)
+    s = question.add_parser('wait', help='wait for the answer of a question (worker)')
+    s.add_argument('qid')
+    s.add_argument('--timeout', type=int, default=240)
+    s.set_defaults(fn=cmd_question_wait)
+    s = question.add_parser('answer', help='answer a question; a session question goes to its '
+                                           'prompt')
+    s.add_argument('qid')
+    s.add_argument('--choice', type=int)
+    s.add_argument('--action', choices=['accept', 'revise', 'edited', 'reject'])
+    s.add_argument('--text', help='the answer text (with --action revise: the revision text)')
+    s.add_argument('--text-file', help='read --text from a file (no shell quoting)')
+    s.add_argument('--by', required=True, choices=['user', 'agent'])
+    s.add_argument('--reason')
+    s.set_defaults(fn=cmd_question_answer)
+    s = question.add_parser('extend', help='more time for a question, or no auto-answer')
+    s.add_argument('qid')
+    s.add_argument('--by', default='30m', help='more time from now: 10m, 1h, ...')
+    s.add_argument('--never', action='store_true', help='switch auto-answer off')
+    s.set_defaults(fn=cmd_question_extend)
+    s = question.add_parser('list', help='the questions of a flow, the head first among the open')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_question_list)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
     s.set_defaults(fn=cmd_supervise)
