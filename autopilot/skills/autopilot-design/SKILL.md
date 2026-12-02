@@ -4,7 +4,7 @@ description: This skill should be used when the user runs "/autopilot-design" or
 argument-hint: "[task description | --convert <design file>]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Skill
 metadata:
-  version: "1.1.1"
+  version: "2.0.0"
 ---
 
 # Autopilot Design

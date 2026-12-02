@@ -7,7 +7,7 @@
     {
       "name": "autopilot",
       "source": "./autopilot",
-      "description": "Plan with the user, explain the plan, then implement it under supervision with auto-restarts; guided runner and router setup"
+      "description": "Orchestrate worker subagents from task to pull request: triage, plan or epic design, parallel stories, supervised runs with auto-restarts, backlog items; guided runner and router setup"
     },
     {
       "name": "code-explainer",

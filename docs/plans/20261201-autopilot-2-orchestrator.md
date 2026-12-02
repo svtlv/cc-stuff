@@ -345,11 +345,11 @@ User request (2026-12-01, during the run): from Task 11 on, every routing reques
 **Files:**
 - Modify: `autopilot/.claude-plugin/plugin.json`, `autopilot/.codex-plugin/plugin.json`, `autopilot/skills/*/SKILL.md`, `autopilot/README.md`, `README.md`, `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`
 
-- [ ] set version `2.0.0` in both manifests and in every autopilot skill `metadata.version`; update the manifest descriptions and keywords (orchestrator, design, backlog)
-- [ ] update the Claude marketplace description and keep the Codex entry in step
-- [ ] `autopilot/README.md`: the orchestrator, triage, both paths, the docs layout, backlog items, the new skill, the new commands, the Code Layout; root `README.md`: table row 2.0.0, plugin overview and the invocation lines for both hosts (`/autopilot:autopilot-design`, `$autopilot-design`)
-- [ ] add a test that every autopilot `SKILL.md` `metadata.version` equals the manifest version
-- [ ] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 16
+- [x] set version `2.0.0` in both manifests and in every autopilot skill `metadata.version`; update the manifest descriptions and keywords (orchestrator, design, epic, backlog)
+- [x] update the Claude marketplace description and keep the Codex entry in step (the Codex entry has no description field; its name, path, policy and category stay the same)
+- [x] `autopilot/README.md`: the orchestrator, triage, both paths, the docs layout, backlog items, the new skill, the new commands, the Code Layout; root `README.md`: table row 2.0.0, plugin overview and the invocation lines for both hosts (`/autopilot:autopilot-design`, `$autopilot-design`); also the setup list (docs folders step) and the reconfigure wording (long-context routing)
+- [x] add a test that every autopilot `SKILL.md` `metadata.version` equals the manifest version (`tests/test_autopilot_release.py`: also the shared manifest version, the root README table version, every skill named for both hosts in both READMEs, and the v2 keywords)
+- [x] run `python3 scripts/validate_plugins.py` and the full test suite - must pass before task 16 (4 plugins, 12 skills; 377 pass, 1 skipped: 372 + 5)
 
 ### Task 16: Verify acceptance criteria
 
