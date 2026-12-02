@@ -93,6 +93,20 @@ Keep this documentation-only field in the Claude manifest; it is not a runtime d
 
 Never hardcode absolute paths inside hook commands or MCP server configs. Hook commands may use `${CLAUDE_PLUGIN_ROOT}` (also supplied by Codex for compatibility). Scripts should accept `${PLUGIN_ROOT}` first and fall back to `${CLAUDE_PLUGIN_ROOT}` or their own file location. Skill shell commands must resolve helpers from the active skill path because these environment variables are not guaranteed outside hooks. Codex hooks require trust review in the host before running.
 
+## Large Helper Scripts
+
+A skill helper script starts as one file. When it grows large, turn it into a package beside a thin entry point, as these plugins do:
+
+| Entry point | Package |
+|---|---|
+| `partner-agents/skills/partner/scripts/partner.py` | `partner_agents/` |
+| `autopilot/skills/autopilot/scripts/autopilot.py` | `autopilot_driver/` |
+
+- Keep the entry file at its old path: hooks, wrappers, briefings and detached processes start it. It only imports the package's `cli.main` and calls it; it defines no functions.
+- Give the package a name that differs from the entry file. A package named `autopilot` would hide `autopilot.py` on `import autopilot`.
+- Split the package by concern into small modules without import cycles. Keep the standard library only.
+- Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
+
 ## Testing a Plugin Locally
 
 ```bash

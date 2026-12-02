@@ -368,8 +368,8 @@ User request (2026-12-01, during the run): from Task 11 on, every routing reques
 
 ### Task 17: Update documentation
 
-- [ ] update `README.md` and `autopilot/README.md` if a later task changed user-facing behaviour
-- [ ] update `AGENTS.md`: a helper script that grows large becomes a package beside a thin entry point (`partner_agents`, `autopilot_driver`); tests patch names where they are looked up
+- [x] update `README.md` and `autopilot/README.md` if a later task changed user-facing behaviour (no change: task 16 added tests only; task 15 already wrote the 2.0.0 READMEs, and their Code Layout matches the modules on disk)
+- [x] update `AGENTS.md`: a helper script that grows large becomes a package beside a thin entry point (`partner_agents`, `autopilot_driver`); tests patch names where they are looked up (new section "Large Helper Scripts"; `tests/test_helper_script_layout.py` checks its table and examples against the files: 384 pass, 1 skipped: 381 + 3)
 
 ## Post-Completion
 
