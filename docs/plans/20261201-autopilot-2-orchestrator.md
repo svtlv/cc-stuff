@@ -355,15 +355,16 @@ User request (2026-12-01, during the run): from Task 11 on, every routing reques
 
 **Files:**
 - Create: `tests/test_autopilot_e2e.py`
+- Modify (added while implementing): `tests/test_autopilot.py` (the fake runner's `commit` mode)
 
-- [ ] add end-to-end tests with the fake runner, temporary git repos and a bare remote (`gh` mocked): a SIMPLE flow (flow start, claim, plan, a worker question delivered through `flow next`, `question shown` and `question answer`, run, publish, report) and a COMPLEX flow (design start, two parallel steps, both merged, a dependent step from the merged head, the final PR, report); recovery after worker loss (a claim without a lease, a new claim with a higher restart count, the step session resumed with its `step`)
-- [ ] add an end-to-end test of the decisions before any runner starts: a `pending` flow, the triage question answered `complex`, the design worker's clarifying question and design draft (one `revise`, then `accept`), the design-review question approved (accepted revision recorded), `design start`; then a chat loss while a step question is open after `question shown`: a new chat finds the flow with `flow list`, `flow next` replays the head with its existing deadline, and the answer reaches the step session prompt
-- [ ] run the full test suite: `python3 -m unittest discover -s tests`
-- [ ] run the full test suite on Python 3.9 to check runtime compatibility, which `ast.parse()` cannot check: `python3.9 -m unittest discover -s tests`, or `uv run --python 3.9 python -m unittest discover -s tests` when `python3.9` is not installed
-- [ ] run `python3 scripts/validate_plugins.py`
-- [ ] run `python3 -m compileall -q autopilot/skills/autopilot/scripts` (the repository has no linter)
-- [ ] check that every new module (`layout`, `backlog`, `design`, `flows`, `steps`, `questions`) has direct unit tests (no coverage tool: standard library only)
-- [ ] check that `autopilot.py` still runs `doctor --json`, `list`, `policy` and `check-plan` from the repository root
+- [x] add end-to-end tests with the fake runner, temporary git repos and a bare remote (`gh` mocked): a SIMPLE flow (flow start, claim, plan, a worker question delivered through `flow next`, `question shown` and `question answer`, run, publish, report) and a COMPLEX flow (design start, two parallel steps, both merged, a dependent step from the merged head, the final PR, report); recovery after worker loss (a claim without a lease, a new claim with a higher restart count, the step session resumed with its `step`) (`SimpleFlow` and `ComplexFlow` in the new `tests/test_autopilot_e2e.py`; the fake runner of `tests/test_autopilot.py` got a `commit` mode that does its plan and commits the work, as the runner does, so publish and `design merge` have a commit; the lost worker is found with `AUTOPILOT_WATCH_GAP_S=1`)
+- [x] add an end-to-end test of the decisions before any runner starts: a `pending` flow, the triage question answered `complex`, the design worker's clarifying question and design draft (one `revise`, then `accept`), the design-review question approved (accepted revision recorded), `design start`; then a chat loss while a step question is open after `question shown`: a new chat finds the flow with `flow list`, `flow next` replays the head with its existing deadline, and the answer reaches the step session prompt (`DecisionsBeforeAnyRunner`: also the trivial decision logged with `log --flow`, and the report lists the six relayed questions answered by the user)
+- [x] run the full test suite: `python3 -m unittest discover -s tests` (381 pass, 1 skipped: 377 + 4)
+- [x] run the full test suite on Python 3.9 to check runtime compatibility, which `ast.parse()` cannot check: `python3.9 -m unittest discover -s tests`, or `uv run --python 3.9 python -m unittest discover -s tests` when `python3.9` is not installed (`python3` on this machine is 3.9.6: the run above; also Python 3.14.9 from uv, where the stdlib import check runs too: 381 pass, none skipped)
+- [x] run `python3 scripts/validate_plugins.py` (4 plugins, 12 skills)
+- [x] run `python3 -m compileall -q autopilot/skills/autopilot/scripts` (the repository has no linter)
+- [x] check that every new module (`layout`, `backlog`, `design`, `flows`, `steps`, `questions`) has direct unit tests (no coverage tool: standard library only) (`test_autopilot_v2.py`, `test_autopilot_backlog.py`, `test_autopilot_design.py`, `test_autopilot_flows.py`, `test_autopilot_steps.py`, `test_autopilot_questions.py`)
+- [x] check that `autopilot.py` still runs `doctor --json`, `list`, `policy` and `check-plan` from the repository root (each exits 0 with JSON; `doctor --json` has `docs_layout`; `check-plan` of this plan: `ready`)
 
 ### Task 17: Update documentation
 

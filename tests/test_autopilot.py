@@ -176,6 +176,18 @@ FAKE = textwrap.dedent('''\
         out('ANSWER-CONTINUE: ' + line())
         sys.exit(0)
     mode = os.environ.get('FAKE_MODE', '')
+    if mode == 'commit':
+        # a run that does every task of its plan and commits the work, as the runner does
+        plan = Path(args[0])
+        out('--- task iteration 1 ---')
+        out('[26-01-01 10:00:00] Task 1: ' + plan.stem)
+        plan.write_text(plan.read_text().replace('- [ ]', '- [x]'))
+        Path('src').mkdir(exist_ok=True)
+        Path('src', plan.stem + '.py').write_text('done = True\\n')
+        subprocess.run(['git', 'add', '-A'], check=True, capture_output=True)
+        subprocess.run(['git', 'commit', '-q', '-m', 'Task 1: ' + plan.stem], check=True,
+                       capture_output=True)
+        sys.exit(0)
     if mode in ('review', 'review-later'):
         import signal, time
         if '--external-review-tool=none' in args:
