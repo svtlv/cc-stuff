@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
+import types
 import unittest
 import unittest.mock
 
@@ -13,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, flowcmd, flows, questions, steps  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, flowcmd, flows, questions, sessions, steps, supervisor)
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
@@ -162,6 +165,112 @@ class StoppedFlow(FlowState):
         self.assertEqual({k: w['state'] for k, w in info['workers'].items()},
                          {'design-1': 'stopped', 'story-1': 'stopped'})
         self.assertEqual(info['state'], 'stopped')
+
+
+class StopDuringALaunch(FlowState):
+    """flow stop while start_session prepares or registers its runner."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True}}
+        for name, value in (('require_tools', 'ralphex'), ('review_capability', usable),
+                            ('runner_has_plan_review', True)):
+            patcher = unittest.mock.patch.object(sessions, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_processes(self, popen):
+        return unittest.mock.patch.object(sessions, 'subprocess', types.SimpleNamespace(
+            Popen=popen, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT))
+
+    def test_a_stop_before_the_launch_starts_no_runner(self):
+        popen = unittest.mock.Mock()
+        with unittest.mock.patch.object(sessions, 'write_shims',
+                                        lambda sdir: flowcmd.stop_flow(self.flow)), \
+                self.fake_processes(popen), \
+                unittest.mock.patch.object(common, 'emit') as emit, \
+                unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:
+            with self.assertRaises(SystemExit):
+                sessions.start_session('plan', 'x', [], 1, self.flow, report=False)
+        emit.assert_not_called()
+        popen.assert_not_called()
+        self.assertIn('is stopped (flow stop)', die.call_args[0][0])
+        self.assertEqual(flows.flow_sessions(self.flow), [])
+
+    def failed_launch(self, popen, flow):
+        with self.fake_processes(popen), \
+                unittest.mock.patch.object(common, 'emit') as emit, \
+                unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:
+            with self.assertRaises(SystemExit):
+                sessions.start_session('plan', 'x', [], 1, flow, report=False)
+        emit.assert_not_called()
+        return die.call_args[0][0]
+
+    def test_a_supervisor_that_exits_before_it_registers_fails_the_launch(self):
+        dirs = []
+
+        def popen(argv, **kwargs):
+            dirs.append(Path(argv[-1]))
+            return types.SimpleNamespace(pid=dead_pid(), poll=lambda: 1)
+
+        for flow in (self.flow, None):
+            with self.subTest(flow=flow):
+                error = self.failed_launch(popen, flow)
+                self.assertIn('exited before it started the runner', error)
+                state = common.read_json(dirs[-1] / 'state.json')
+                self.assertEqual((state['status'], state['last_error']), ('failed', error))
+
+    def test_a_supervisor_that_does_not_register_in_time_is_stopped(self):
+        popen = unittest.mock.Mock(return_value=types.SimpleNamespace(pid=1, poll=lambda: None))
+        with unittest.mock.patch.object(sessions, 'REGISTER_WAIT_S', 0), \
+                unittest.mock.patch.object(common, 'kill_tree') as kill:
+            error = self.failed_launch(popen, self.flow)
+        kill.assert_called_once_with(1, graceful=False)
+        self.assertIn('did not start in 0s and was stopped', error)
+        self.assertEqual([s['status'] for s in flows.flow_sessions(self.flow)], ['failed'])
+
+    def test_a_supervisor_that_registers_after_a_stop_starts_no_runner(self):
+        sdir = self.state / 'sessions' / '20261201-100000-plan-0001'
+        sdir.mkdir(parents=True)
+        common.write_json(sdir / 'session.json', {
+            'kind': 'plan', 'target': 'x', 'repo': str(self.repo), 'argv': ['ralphex'],
+            'cli_args': [], 'flow': self.flow, 'executor': 'claude'})
+        common.write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': []})
+        # the launcher was interrupted: it holds no lock, and the stop finds no pid
+        self.assertEqual(flowcmd.stop_flow(self.flow)['state'], 'stopped')
+        sup = supervisor.Supervisor(sdir)
+        self.addCleanup(sup.log.close)
+        with unittest.mock.patch.object(sup, 'attempt') as attempt:
+            sup.run()
+        attempt.assert_not_called()
+        state = common.read_json(sdir / 'state.json')
+        self.assertEqual(state['status'], 'stopped')
+        self.assertIn('is stopped (flow stop)', state['last_error'])
+
+    def test_a_stop_during_the_launch_sees_the_session(self):
+        found, seen = {}, []
+        stopper = threading.Thread(target=lambda: found.update(flowcmd.stop_flow(self.flow)))
+
+        def popen(argv, **kwargs):
+            stopper.start()
+            time.sleep(0.3)  # the stop now waits for the launch
+            common.write_json(Path(argv[-1]) / 'state.json',
+                              {'status': 'running', 'pid': os.getpid()})
+            return types.SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+
+        def stop(sdir, **kwargs):
+            seen.append(sdir.name)
+            return {'session': sdir.name, 'status': 'stopped'}
+
+        with self.fake_processes(popen), \
+                unittest.mock.patch.object(flowcmd, 'stop_session', stop):
+            result = sessions.start_session('plan', 'x', [], 1, self.flow, report=False)
+            stopper.join(timeout=30)
+        self.assertEqual(seen, [result['session']])
+        self.assertEqual([s['session'] for s in found['sessions']], [result['session']])
 
 
 class StoryNames(FlowState):

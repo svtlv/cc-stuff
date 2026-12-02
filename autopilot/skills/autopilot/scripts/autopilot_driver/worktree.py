@@ -111,6 +111,16 @@ def worktree_of(repo, branch):
     return None
 
 
+def owner_key(branch):
+    return f'branch.{branch}.autopilotflow'
+
+
+def branch_owner(repo, branch):
+    """The flow that made branch, or None. Git drops the entry when it deletes the branch."""
+    code, out = common.run_quiet(['git', 'config', '--get', owner_key(branch)], cwd=str(repo))
+    return out if code == 0 else None
+
+
 def restore_paths(repo, paths):
     """Give paths back their HEAD state in repo: tracked ones checked out, new ones removed."""
     repo = Path(repo)

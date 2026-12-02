@@ -4,6 +4,7 @@ import importlib
 import json
 import re
 import os
+import shlex
 import shutil
 from pathlib import Path
 import pkgutil
@@ -37,6 +38,21 @@ def python_tool(path, source):
     path.write_text(f'#!{sys.executable}\n' + source, encoding='utf-8')
     path.chmod(0o755)
     return path
+
+
+def fake_ssh(fakebin, remote):
+    """An `ssh` that serves every repository from the bare folder remote; the env for git."""
+    python_tool(fakebin / 'ssh', textwrap.dedent(f'''\
+        import subprocess, sys
+        if sys.argv[1] == '-G':
+            print('hostname ' + sys.argv[-1].split('@')[-1])
+            sys.exit(0)
+        service = sys.argv[-1].split()[0].replace('git-', '', 1)
+        sys.exit(subprocess.call(['git', service, {str(remote)!r}]))
+        '''))
+    script = fakebin / ('ssh.py' if os.name == 'nt' else 'ssh')
+    command = shlex.join([Path(sys.executable).as_posix(), script.as_posix()])
+    return {'GIT_SSH_COMMAND': command, 'GIT_SSH_VARIANT': 'ssh'}
 
 
 def system_tool_path():
@@ -2011,9 +2027,11 @@ class Publish(unittest.TestCase):
         (self.repo / 'README.md').write_text('x')
         git(self.repo, 'add', '.')
         git(self.repo, 'commit', '-qm', 'init')
-        git(self.repo, 'remote', 'add', 'origin', 'https://github.com/o/r.git')
-        git(self.repo, 'config', 'remote.origin.pushurl', str(self.remote))
-        git(self.repo, 'config', 'url.' + str(self.remote) + '.insteadOf', 'https://github.com/o/r.git')
+        git(self.repo, 'remote', 'add', 'origin', 'git@github.com:o/r.git')
+        ssh = fake_ssh(fakebin, self.remote)
+        patcher = unittest.mock.patch.dict(os.environ, ssh)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         git(self.repo, 'push', '-q', 'origin', 'master')
         self.calls = base / 'gh.jsonl'
         python_tool(fakebin / 'gh', textwrap.dedent(f'''\

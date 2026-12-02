@@ -1,4 +1,5 @@
 """Sessions: discovery (list), shims, tool checks and the plan, plan-review and run commands."""
+import contextlib
 import hashlib
 import os
 import secrets
@@ -24,6 +25,7 @@ from .layout import context_block, detect_layout
 from .flows import (
     FlowError, launch_problem, load_flow, queue_prompts, session_owner, set_step,
     step_description, step_id)
+from .gitlock import story_launch
 
 
 def in_repo(meta, repo):
@@ -79,14 +81,81 @@ def require_tools():
     return cli
 
 
+# how long a launch of a flow session may hold the flow lock until its supervisor registers
+REGISTER_WAIT_S = 60
+
+
+def launch_lock(flow):
+    """The flow lock of a flow with flow.json (else nothing), for the launch of one runner.
+
+    flow stop changes the state under this lock: so it either sees the registered session,
+    or the launch sees the stop and starts nothing.
+    """
+    if load_flow(flow) is None:
+        return contextlib.nullcontext()
+    return common.file_lock(common.flow_dir(flow) / 'flow.lock')
+
+
+def launch_supervisor(sdir, repo, flow):
+    """Start the supervisor of sdir and wait until it has recorded its pid in state.json.
+
+    A supervisor that exits before it did so fails the launch. A flow session is checked
+    again and registered under the flow lock; one that does not register in time is killed,
+    because flow stop could not see it.
+    """
+    guarded = load_flow(flow) is not None
+    with launch_lock(flow):
+        problem = launch_problem(flow)
+        if problem:
+            moved = (read_json(sdir / 'session.json', {}).get('worktree') or {})
+            shutil.rmtree(sdir, ignore_errors=True)  # nothing started: no session to report
+            die(problem + (f"; the files of this run are in {moved['path']}"
+                           if moved.get('moved') else ''))
+        with open(sdir / 'supervisor.log', 'ab') as log:  # the supervisor keeps its own handle
+            proc = subprocess.Popen([sys.executable, str(SCRIPT), '_supervise', str(sdir)],
+                                    cwd=repo, stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, **detach_kwargs())
+        deadline = time.monotonic() + (REGISTER_WAIT_S if guarded else 5)
+        while read_json(sdir / 'state.json', {}).get('status') == 'starting':
+            if proc.poll() is not None or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        exited = proc.poll() is not None  # before the read: its last write is then visible
+        state = read_json(sdir / 'state.json', {})
+        if state.get('status') == 'starting' and (exited or guarded):
+            if exited:
+                problem = 'the supervisor exited before it started the runner'
+            else:
+                common.kill_tree(proc.pid, graceful=False)
+                problem = f'the supervisor did not start in {REGISTER_WAIT_S}s and was stopped'
+            problem += f"; see {sdir / 'supervisor.log'}"
+            write_json(sdir / 'state.json', dict(state, status='failed', last_error=problem))
+            die(problem)
+    return proc
+
+
 def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, prompt=None,
                   report=True):
     """Start a supervised runner session; prompt replaces target in the runner argv only.
 
     Returns the start result; report=False leaves the output to the caller. Every runner
-    launch comes here, so a flow in triage or a stopped flow is refused here.
+    launch comes here, so a flow in triage or a stopped flow is refused here. A story run
+    waits for a running design merge of its flow, and a merged story is refused.
     """
     refuse_launch(flow)
+    step = (extra or {}).get('step') if kind == 'run' else None
+    try:
+        with story_launch(flow, step):
+            result = launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt)
+    except (FlowError, common.LockTimeout) as exc:
+        die(str(exc))
+    if report:
+        emit(result)
+    return result
+
+
+def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
+    """The checks, the session folder and the supervisor of start_session."""
     cli = require_tools()
     repo = common.git_root()
     if not repo:
@@ -192,22 +261,12 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
         log_decision(sdir, kind='decision', by='autopilot',
                      text=f"copied but kept in the source checkout: {', '.join(wt['kept_here'][:8])}",
                      reason='these files had changes before the flow started; only a copy moved')
-    log = open(sdir / 'supervisor.log', 'ab')
-    proc = subprocess.Popen([sys.executable, str(SCRIPT), '_supervise', str(sdir)],
-                            cwd=repo, stdin=subprocess.DEVNULL, stdout=log,
-                            stderr=subprocess.STDOUT, **detach_kwargs())
-    for _ in range(50):
-        st = read_json(sdir / 'state.json', {})
-        if st.get('status') != 'starting':
-            break
-        time.sleep(0.1)
+    proc = launch_supervisor(sdir, repo, flow)
     meta = read_json(sdir / 'session.json')
     result = {'session': sid, 'flow': meta['flow'], 'state_dir': str(sdir),
               'supervisor_pid': proc.pid, 'command': ' '.join(argv),
               'executor': executor, 'executor_fallback_reason': executor_note,
               **({'plan_review': review_native} if kind == 'plan' else {})}
-    if report:
-        emit(result)
     return result
 
 

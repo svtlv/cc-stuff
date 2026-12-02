@@ -3,7 +3,7 @@
 `flow kind` records the triage result of a pending flow once. `flow stop` stops a whole
 flow: the flow becomes `stopping`, so start_session refuses every new runner launch of it;
 the runner sessions stop (at once, or after their current task) and the flow becomes
-`stopped` when no claim and no runner session of it is left (settle_stop).
+`stopped` when no claim, no runner session and no Git command of it is left (settle_stop).
 """
 import time
 
@@ -14,6 +14,7 @@ from .control import stop_session
 from .flows import (
     edit_flow, FIRST_STAGE, flow_sessions, FlowError, KINDS, load_flow, PENDING, release,
     run_flow_command, set_step, start_flow, status, step_id, with_lease, claim)
+from .gitlock import idle_git_lock
 
 
 def flow_note(flow, text, reason=None, by='autopilot'):
@@ -46,23 +47,27 @@ def settle_stop(flow):
 
     A claim ends (`stopped`) when no live runner session of its story is left, and its open
     questions are cancelled. The flow becomes `stopped` when no active claim and no live
-    session is left; its last open questions are cancelled then. Returns what changed.
+    session is left and no command holds git_lock (a design command that passed its stop
+    check can still change Git); its last open questions are cancelled then. Returns what
+    changed.
     """
     info = load_flow(flow)
     if not info or info.get('state') != 'stopping':
         return None
-    live = live_steps(flow)
     ended = []
-    with edit_flow(flow) as info:
-        for label, w in (info.get('workers') or {}).items():
-            if w.get('state') == 'active' and step_id(w.get('step')) not in live:
-                w.update(state='stopped', ended=now())
-                ended.append(label)
-        left = [k for k, w in (info.get('workers') or {}).items() if w.get('state') == 'active']
-        done = not left and not live
-        if done:
-            info['state'] = 'stopped'
-            info.setdefault('stop', {})['stopped'] = now()
+    with idle_git_lock(flow) as idle:
+        live = live_steps(flow)
+        with edit_flow(flow) as info:
+            for label, w in (info.get('workers') or {}).items():
+                if w.get('state') == 'active' and step_id(w.get('step')) not in live:
+                    w.update(state='stopped', ended=now())
+                    ended.append(label)
+            left = [k for k, w in (info.get('workers') or {}).items()
+                    if w.get('state') == 'active']
+            done = idle and not left and not live
+            if done:
+                info['state'] = 'stopped'
+                info.setdefault('stop', {})['stopped'] = now()
     cancelled = []
     for label in ended:
         cancelled += questions.cancel(flow, f'flow stop: worker {label} stopped', sender=label)

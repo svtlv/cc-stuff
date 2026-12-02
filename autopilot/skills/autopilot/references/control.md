@@ -185,6 +185,7 @@ AP flow stop --flow <flow> [--after-task] [--reason T]
 **Note:** both forms block new runner launches at once. The at-once form
 ends everything now. The `--after-task` form lets each runner reach its
 task boundary, so its worker can still answer what the runner needs.
+Both forms report `stopping` while a Git command of the flow still runs.
 
 | User says | Action |
 |---|---|
@@ -196,4 +197,6 @@ After `flow stop`, stop the finished worker subagents with the host tool.
 A worker in `question wait` gets `cancelled` and returns. `flow next`
 reports `FLOW stopping → stopped` when no claim and no live session is
 left. Then write the final report. A stopped flow does not start again:
-start a new flow for the remaining work.
+start a new flow for the remaining work. A new flow does not take over the
+`epic/<slug>` branch: merge its finished stories first, then write the
+remaining stories as an epic with another slug.

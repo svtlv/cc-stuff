@@ -78,7 +78,7 @@ class FlowRepo(Repo):
         """Record the epic file as approved (what a yes to the design-review question does)."""
         path = self.repo / rel
         return flows.accept_design(flow, {'path': flows.design_rel(path, self.repo),
-                                          'blob': flows.blob_hash(path)}, 'user')
+                                          'blob': flows.blob_hash(path.read_bytes())}, 'user')
 
     def design_flow(self, text=COMPLETE, kind='complex'):
         """A flow with a design attached (what `design start` does in Task 8)."""

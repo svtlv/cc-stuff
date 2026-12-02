@@ -263,13 +263,17 @@ def title_of(lines):
     return m.group(2) if m else None
 
 
-def check_design(path):
-    """Can autopilot run this design: its sections, steps and dependencies."""
+def check_design(path, data=None):
+    """Can autopilot run this design: its sections, steps and dependencies.
+
+    data are the bytes of the file when the caller read them already.
+    """
     path = Path(path)
-    if not path.is_file():
+    if data is None and not path.is_file():
         return {'verdict': 'redesign', 'title': None, 'problems': [f'file not found: {path}'],
                 'steps': [], 'waves': []}
-    text = path.read_text(encoding='utf-8', errors='replace')
+    data = path.read_bytes() if data is None else data
+    text = data.decode('utf-8', errors='replace')
     lines = text.replace('\r\n', '\n').split('\n')
     steps, step_problems = parse_steps(text)
     problems = section_problems(lines) + step_problems

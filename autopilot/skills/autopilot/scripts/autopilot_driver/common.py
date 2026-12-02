@@ -103,12 +103,13 @@ def write_json(path, data):
 NO_WINDOW = {'creationflags': 0x08000000} if WINDOWS else {}  # CREATE_NO_WINDOW
 
 
-def run_quiet(argv, timeout=15, cwd=None):
+def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True):
+    """(exit code, output); stderr=False leaves the diagnostics out of an output to parse."""
     try:
         res = subprocess.run(**command_kwargs(argv), capture_output=True, text=True,
                              encoding='utf-8', errors='replace', timeout=timeout,
-                             cwd=cwd, stdin=subprocess.DEVNULL, **NO_WINDOW)
-        return res.returncode, (res.stdout + res.stderr).strip()
+                             cwd=cwd, env=env, stdin=subprocess.DEVNULL, **NO_WINDOW)
+        return res.returncode, (res.stdout + (res.stderr if stderr else '')).strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
 

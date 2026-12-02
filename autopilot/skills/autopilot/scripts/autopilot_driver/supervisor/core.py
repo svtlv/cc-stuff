@@ -17,6 +17,7 @@ from ..ini import cli_config_paths, merged
 from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
 from ..place import plan_branch
 from ..events import model_setup
+from ..flows import launch_problem
 from ..watch import WAIT_QUIET
 from .prompts import describe_prompt
 
@@ -291,6 +292,16 @@ class SupervisorCore:
 
     def run(self):
         self.save()
+        # Registered first, then checked: either flow stop sees this session, or the session
+        # sees the stop. This holds when the launcher was interrupted and holds no flow lock.
+        problem = launch_problem(self.meta.get('flow'))
+        if problem:
+            self.state['status'] = 'stopped'
+            self.state['last_error'] = problem
+            log_decision(self.sdir, kind='decision', by='autopilot',
+                         text='did not start the runner', reason=problem)
+            self.event('stopped', reason=problem)
+            return
         max_restarts = int(self.meta.get('max_restarts', 5))
         streak, last_sig = 0, None
         while True:

@@ -185,7 +185,8 @@ Ask again after every change. Repeat as often as the user wants.
 1. Write the accepted draft, unchanged, to
    `docs/designs/<YYYYMMDD>-<slug>.md`: today's date and a short
    kebab-case slug of the title. The slug names the integration branch
-   `epic/<slug>`. Make `docs/designs/` when it is missing. Never put the
+   `epic/<slug>`, so use a slug that no earlier epic has: `design start`
+   refuses an existing `epic/<slug>` branch of another flow. Make `docs/designs/` when it is missing. Never put the
    epic in the plans folder (`docs-layout.md`).
 2. Run `AP design check <file> --flow <flow> --worker <label>` until the
    verdict is `ready`. A fix that changes the design (scope, stories,

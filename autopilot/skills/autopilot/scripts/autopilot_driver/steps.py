@@ -9,13 +9,15 @@ from .backlog import README, land_items
 from .design import check_design, parse_steps, render_steps
 from .flows import (
     FlowError, add_history, design_problem, design_rel, edit_flow, free_dependents,
-    launch_problem, ready_steps, record_step, require_flow, run_flow_command, set_design,
+    ready_steps, record_step, require_flow, run_flow_command, set_design,
     set_step, step_id, with_lease)
+from .gitlock import git_lock, publish_lock, require_launch
 from .layout import BACKLOG_DIR
 from .place import REPO_CONFIGS, change_type, sibling_path
 from .publish import (
-    BaseMismatch, TOOLS, git_remote, open_pr, remote_host, remote_sha, url_hostname)
-from .worktree import porcelain_paths, worktree_of
+    BaseMismatch, TOOLS, git_remote, mark_ready, open_pr, remote_host, remote_sha, repo_url,
+    safe_url, url_hostname)
+from .worktree import branch_owner, owner_key, porcelain_paths, worktree_of
 
 EPIC_PREFIX = 'epic/'
 SLUG_LIMIT = 40  # characters of a story title in its branch name
@@ -47,9 +49,9 @@ def design_slug(rel):
     return slugify(re.sub(r'^[\d-]+', '', stem) or stem, limit=80) or 'epic'
 
 
-def git_lock(flow):
-    """One Git change of the integration branch at a time: worktrees, merges, the final PR."""
-    return common.file_lock(common.flow_dir(flow, create=True) / 'git.lock')
+def epic_lock(repo):
+    """One new epic branch at a time in a repository: the flows of it share the branch names."""
+    return common.file_lock(common.git_common_dir(repo) / 'autopilot-epic.lock')
 
 
 def require_epic(info):
@@ -57,7 +59,28 @@ def require_epic(info):
     if not epic.get('branch') or not epic.get('worktree'):
         raise FlowError(f"flow {info.get('flow')} has no integration branch: run design start "
                         'first')
+    require_owner(info, epic['branch'])
     return epic
+
+
+def require_owner(info, branch):
+    """FlowError when branch is gone, or was deleted and made again since this flow made it."""
+    if branch_owner(info['repo'], branch) != info['flow']:
+        raise FlowError(f"the branch {branch} is not the one that flow {info['flow']} made (it "
+                        'was deleted, or made again): start a new flow with an epic of another '
+                        'slug for the remaining work')
+
+
+def require_checkout(wt, branch):
+    """FlowError unless the integration worktree wt has branch checked out.
+
+    The merge, the table commit and the backlog commit go to its HEAD, but the push sends
+    branch.
+    """
+    if git(wt, 'symbolic-ref', '-q', 'HEAD') != (0, f'refs/heads/{branch}'):
+        raise FlowError(f'the integration worktree {wt} does not have {branch} checked out: '
+                        f'switch it back (git -C "{wt}" switch {branch}), or run design start '
+                        'again when the folder is gone, then repeat this command')
 
 
 def require_step(info, sid):
@@ -72,24 +95,28 @@ def is_ancestor(folder, sha, branch):
     return git(folder, 'merge-base', '--is-ancestor', sha, f'refs/heads/{branch}')[0] == 0
 
 
-def publish_access(repo):
+def publish_access(repo, recorded=None):
     """The remote and the signed-in pull request tool of repo; FlowError when one is missing.
 
-    Every story merge needs a pull request, so a COMPLEX flow starts only with both.
+    Every story merge needs a pull request, so a COMPLEX flow starts only with both. recorded
+    is the remote of an epic that started before: a second start stays on it.
     """
-    remote, url = git_remote(repo)
+    remote, url = git_remote(repo, recorded)
+    if recorded and not url:
+        raise FlowError(f'the remote {recorded} of the epic is gone: add it again '
+                        f'(git remote add {recorded} <url>)')
     if not remote:
         raise FlowError('the repository has no git remote: every story goes through a pull '
                         'request; add one (git remote add origin <url>) and start again')
-    host = remote_host(url)
+    host = remote_host(url, repo)
     tool = TOOLS.get(host)
     if not tool:
-        raise FlowError(f'no pull request support for {url}: autopilot opens pull requests '
-                        'with gh (GitHub) or glab (GitLab)')
+        raise FlowError(f'no pull request support for {safe_url(url)}: autopilot opens '
+                        'pull requests with gh (GitHub) or glab (GitLab)')
     if not shutil.which(tool):
         raise FlowError(f'{tool} is not installed: install it and log in ({tool} auth login), '
                         'because every story goes through a pull request')
-    hostname = url_hostname(url)
+    hostname = url_hostname(repo_url(url, repo) or url)  # an SSH alias gives its real host
     code, out = common.run_quiet([tool, 'auth', 'status'] +
                                  (['--hostname', hostname] if hostname else []), timeout=30)
     if code != 0:
@@ -173,6 +200,42 @@ def write_text(path, text):
         fh.write(text)
 
 
+def own_worktree(flow, repo, branch, target, start):
+    """add_worktree for a branch that flow owns; the owner is recorded before the branch.
+
+    So a failed or interrupted start never leaves a branch that no flow owns.
+    """
+    owned = branch_owner(repo, branch) == flow
+    if not owned:
+        git_ok(repo, 'config', owner_key(branch), flow)
+    try:
+        return add_worktree(repo, branch, target, start)
+    except Exception:
+        if not owned and git(repo, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}')[0] != 0:
+            git(repo, 'config', '--unset', owner_key(branch))
+        raise
+
+
+def check_epic_branch(flow, repo, remote, branch):
+    """FlowError when branch exists and this flow did not make it.
+
+    Epics of different dates can have the same slug: a shared branch would put this design
+    into the work and the open pull request of the other epic.
+    """
+    if branch_owner(repo, branch) == flow:
+        return
+    there = remote_sha(repo, remote, branch)
+    if there is None:
+        raise FlowError(f'cannot read the branches of {remote}: check the network and the '
+                        'login, then start again')
+    local = git(repo, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}')[0] == 0
+    if local or there:
+        raise FlowError(f"the branch {branch} exists already {'here' if local else 'on ' + remote}"
+                        ' and this flow did not make it (an epic with the same slug): give the '
+                        'epic file another slug and ask the design-review question again, or '
+                        'delete the branch when that epic is finished')
+
+
 def start_epic(flow, design_file, cwd=None):
     """`design start`: the integration branch epic/<slug> and its worktree, with the design.
 
@@ -181,9 +244,7 @@ def start_epic(flow, design_file, cwd=None):
     every story is queued.
     """
     info = require_flow(flow)
-    problem = launch_problem(flow, info)
-    if problem:
-        raise FlowError(problem)
+    require_launch(flow, info)
     if info.get('kind') != 'complex':
         raise FlowError(f"flow {flow} is {info.get('kind')}: design start needs a complex flow")
     src = Path(design_file)
@@ -192,14 +253,15 @@ def start_epic(flow, design_file, cwd=None):
     if not src.is_file() or not root:
         raise FlowError(f'the design must be a file inside the repository: {design_file}')
     rel = src.relative_to(Path(root)).as_posix()
-    check = check_design(src)
+    data = src.read_bytes()  # one read: the bytes that were approved are the committed ones
+    check = check_design(src, data)
     if check['verdict'] != 'ready':
         raise FlowError('the design is not ready: ' + '; '.join(check['problems']))
-    problem = design_problem(info, design_rel(src, root), src)
+    problem = design_problem(info, design_rel(src, root), data)
     if problem:  # the user approves one revision of the epic: that revision starts
         raise FlowError(problem)
     repo = Path(info['repo'])
-    access = publish_access(repo)
+    access = publish_access(repo, (info.get('epic') or {}).get('remote'))
     base = info.get('base_branch')
     if not base or git(repo, 'rev-parse', '--verify', '-q', f'refs/heads/{base}')[0] != 0:
         raise FlowError(f'the base branch {base} of the flow is not a local branch: start the '
@@ -207,26 +269,31 @@ def start_epic(flow, design_file, cwd=None):
     slug = design_slug(rel)
     branch, title = EPIC_PREFIX + slug, check['title'] or slug
     with git_lock(flow):
-        target = sibling_path(str(repo), branch, {'summary': title})
-        wt, reused = add_worktree(repo, branch, target, base)
+        with epic_lock(repo):
+            check_epic_branch(flow, repo, access['remote'], branch)
+            require_launch(flow)
+            target = sibling_path(str(repo), branch, {'summary': title})
+            wt, reused = own_worktree(flow, repo, branch, target, base)
         dst = Path(wt) / rel
-        text = read_text(src)  # the approved revision, also on a second call
+        text = data.decode('utf-8', errors='replace')
         steps, _ = parse_steps(text)
         dst.parent.mkdir(parents=True, exist_ok=True)
         write_text(dst, render_steps(text, steps, info.get('steps') or {}))
         configs = copy_configs(repo, wt)
         commit = commit_paths(wt, [rel], f'docs(design): add the epic {title}')
+        require_launch(flow)
         pushed = push_branch(wt, access['remote'], branch)
-    set_design(flow, dst, wt)
-    with edit_flow(flow) as info:
-        epic = info.get('epic') or {'started': now()}
-        epic.update(branch=branch, slug=slug, worktree=str(wt), base=base, path=rel,
-                    remote=access['remote'], host=access['host'], title=title)
-        info['epic'], info['stage'] = epic, 'steps'
-        return {'flow': flow, 'epic': branch, 'worktree': str(wt), 'base': base, 'design': rel,
-                'reused': reused, 'commit': commit, 'pushed': pushed, 'configs': configs,
-                'steps': {k: s.get('state') for k, s in info['steps'].items()},
-                'ready': ready_steps(info)}
+        set_design(flow, dst, wt)
+        with edit_flow(flow) as info:
+            epic = info.get('epic') or {'started': now()}
+            epic.update(branch=branch, slug=slug, worktree=str(wt), base=base, path=rel,
+                        remote=access['remote'], host=access['host'], title=title)
+            info['epic'], info['stage'] = epic, 'steps'
+            return {'flow': flow, 'epic': branch, 'worktree': str(wt), 'base': base,
+                    'design': rel, 'reused': reused, 'commit': commit, 'pushed': pushed,
+                    'configs': configs,
+                    'steps': {k: s.get('state') for k, s in info['steps'].items()},
+                    'ready': ready_steps(info)}
 
 
 def step_names(info, sid):
@@ -246,9 +313,7 @@ def open_step(flow, sid):
     """
     sid = step_id(sid)
     info = require_flow(flow)
-    problem = launch_problem(flow, info)
-    if problem:
-        raise FlowError(problem)
+    require_launch(flow, info)
     epic = require_epic(info)
     state = require_step(info, sid).get('state') or 'queued'
     if state == 'queued':
@@ -259,6 +324,7 @@ def open_step(flow, sid):
     try:
         with git_lock(flow):
             info = require_flow(flow)
+            require_launch(flow, info)
             step = require_step(info, sid)
             branch, target = step_names(info, sid)
             branch = step.get('branch') or branch
@@ -290,8 +356,11 @@ def last_run(flow, sid):
     return name, (read_json(d / 'state.json', {}) or {}).get('status')
 
 
-def check_run(flow, sid, step, state, wt, branch):
-    """FlowError unless the story has a finished, published run that is new to the epic."""
+def check_run(flow, sid, step, state, wt, branch, retry=False):
+    """FlowError unless the story has a finished, published run that is new to the epic.
+
+    A retry of an interrupted merge takes a commit that the epic already has.
+    """
     if state not in ('running', 'merging') and not (state == 'blocked' and step.get('conflicts')):
         raise FlowError(f'story {sid} is {state}: design merge takes a story whose run ended '
                         'done and that was published')
@@ -306,10 +375,18 @@ def check_run(flow, sid, step, state, wt, branch):
     if not step.get('pr') or not sha:
         raise FlowError(f'story {sid} has no pull request yet: run publish {session} --step '
                         f'{sid} first')
+    # A run after the merge commit that adds nothing has nothing to publish: publish records
+    # nothing for a branch without commits ahead of the epic.
+    nothing_new = retry and is_ancestor(wt, sha, branch) \
+        and is_ancestor(wt, f"refs/heads/{step.get('branch')}", branch)
+    published = (step.get('published_session'), step.get('published_status'))
+    if not nothing_new and published != (session, 'done'):
+        raise FlowError(f'the published commit of story {sid} is not from the finished run '
+                        f'{session}: run publish {session} --step {sid} first')
     if git(wt, 'cat-file', '-e', f'{sha}^{{commit}}')[0] != 0:
         raise FlowError(f'the published commit {sha[:12]} of story {sid} is not in the '
                         'repository: publish the story again')
-    if is_ancestor(wt, sha, branch):
+    if not retry and is_ancestor(wt, sha, branch):
         raise FlowError(f'the published commit {sha[:12]} of story {sid} is already in {branch}: '
                         'publish the new work of the story first')
     if state == 'blocked' and step.get('conflict_sha') == sha:
@@ -384,41 +461,51 @@ def merge_step(flow, sid):
 
     The order is: check the run, store `merging`, merge (--no-ff, the published commit, not
     the local step head), render the table and the README, commit, push, set `done`. A retry
-    after an interruption skips each part that is already done, so it never makes a second
-    merge commit. A conflict aborts the merge and blocks the story with the conflicting files.
+    after an interruption checks the run again (it can be resumed meanwhile) and skips each
+    part that is already done, so it never makes a second merge commit. A conflict aborts the
+    merge and blocks the story with the conflicting files. A publish of the story that is in
+    progress ends first.
     """
     sid = step_id(sid)
     with git_lock(flow):
-        info = require_flow(flow)
-        epic = require_epic(info)
-        step = require_step(info, sid)
-        state = step.get('state') or 'queued'
-        wt, branch = epic['worktree'], epic['branch']
-        result = {'flow': flow, 'step': sid, 'epic': branch, 'merged': True}
-        if state == 'done':
-            return dict(result, state='done', already=True, merged_sha=step.get('merged_sha'),
-                        ready=ready_steps(info))
-        sha = step.get('published_sha')
-        abort_leftover(wt)
-        retry = state == 'merging' and bool(sha) and step.get('merging_sha') == sha
-        if not retry:
-            check_run(flow, sid, step, state, wt, branch)
-            begin_merge(flow, sid, state, sha)
-        result.update(published_sha=sha, retry=retry, merge_commit=None)
-        if not is_ancestor(wt, sha, branch):
-            pr = f" ({step['pr']})" if step.get('pr') else ''
-            conflicts = merge_commit(wt, sha, f"Merge story {sid}: {step.get('title')}{pr}")
-            if conflicts is not None:
-                out = set_step(flow, sid, 'blocked', reason='merge conflict in '
-                               f"{branch}: {', '.join(conflicts[:5])}",
-                               extra={'conflicts': conflicts, 'conflict_sha': sha})
-                return dict(result, merged=False, state='blocked', conflicts=conflicts,
-                            blocked=out['blocked'], ready=out['ready'])
-            result['merge_commit'] = git(wt, 'rev-parse', 'HEAD')[1]
-        paths = update_epic_files(flow, sid, wt)
-        result['table_commit'] = commit_paths(wt, paths, f'docs(epic): story {sid} done')
-        result['pushed'] = push_branch(wt, epic['remote'], branch)
-        return finish_merge(flow, sid, wt, result)
+        require_step(require_flow(flow), sid)  # only a known story names a lock file
+        with publish_lock(flow, sid):
+            return merge_locked(flow, sid)
+
+
+def merge_locked(flow, sid):
+    """merge_step while it holds the Git lock and the publish lock of the story."""
+    info = require_flow(flow)
+    epic = require_epic(info)
+    step = require_step(info, sid)
+    state = step.get('state') or 'queued'
+    wt, branch = epic['worktree'], epic['branch']
+    result = {'flow': flow, 'step': sid, 'epic': branch, 'merged': True}
+    if state == 'done':
+        return dict(result, state='done', already=True, merged_sha=step.get('merged_sha'),
+                    ready=ready_steps(info))
+    sha = step.get('published_sha')
+    require_checkout(wt, branch)  # before the abort: another branch has its own merge
+    abort_leftover(wt)
+    retry = state == 'merging' and bool(sha) and step.get('merging_sha') == sha
+    check_run(flow, sid, step, state, wt, branch, retry)
+    if not retry:
+        begin_merge(flow, sid, state, sha)
+    result.update(published_sha=sha, retry=retry, merge_commit=None)
+    if not is_ancestor(wt, sha, branch):
+        pr = f" ({step['pr']})" if step.get('pr') else ''
+        conflicts = merge_commit(wt, sha, f"Merge story {sid}: {step.get('title')}{pr}")
+        if conflicts is not None:
+            out = set_step(flow, sid, 'blocked', reason='merge conflict in '
+                           f"{branch}: {', '.join(conflicts[:5])}",
+                           extra={'conflicts': conflicts, 'conflict_sha': sha})
+            return dict(result, merged=False, state='blocked', conflicts=conflicts,
+                        blocked=out['blocked'], ready=out['ready'])
+        result['merge_commit'] = git(wt, 'rev-parse', 'HEAD')[1]
+    paths = update_epic_files(flow, sid, wt)
+    result['table_commit'] = commit_paths(wt, paths, f'docs(epic): story {sid} done')
+    result['pushed'] = push_branch(wt, epic['remote'], branch)
+    return finish_merge(flow, sid, wt, result)
 
 
 def epic_body(info):
@@ -435,7 +522,8 @@ def epic_body(info):
 def publish_epic(flow, body=None, title=None):
     """`design publish`: the final pull request from epic/<slug> into the flow's base branch.
 
-    It is a draft while a story is not done. The stored backlog items of stories that did
+    It opens as a draft while a story is not done, and a reused draft becomes ready when
+    every story is done. The stored backlog items of stories that did
     not merge are written and committed first. The base is the recorded one; it must be on
     the remote, and an open request of the branch must go into it.
     """
@@ -444,6 +532,7 @@ def publish_epic(flow, body=None, title=None):
         epic = require_epic(info)
         wt, branch, remote = epic['worktree'], epic['branch'], epic['remote']
         base = info.get('base_branch') or epic.get('base')
+        require_checkout(wt, branch)
         landed = land_items(flow, wt, steps=info.get('steps') or {})
         # A failed commit leaves the landed items `merged` but untracked: a retry lands nothing
         # new, so it also takes every dirty file of the backlog folder.
@@ -462,18 +551,22 @@ def publish_epic(flow, body=None, title=None):
                             f'goes only into it; push it (git push -u {remote} {base}) and '
                             'publish again')
         pushed = push_branch(wt, remote, branch)
-        _, url = git_remote(wt)
+        _, url = git_remote(wt, remote)  # the request goes where the branch was pushed
         waiting = [k for k, s in info['steps'].items() if s.get('state') != 'done']
         try:
             pr, skipped = open_pr(wt, url, branch, base, title or epic.get('title') or branch,
                                   body or epic_body(info), bool(waiting), strict=True)
         except BaseMismatch as exc:
             raise FlowError(str(exc))
+        if pr and not waiting and pr.get('draft'):  # reused: opened while a story was not done
+            skipped = mark_ready(wt, remote_host(url, wt), pr['url'])
+            pr['draft'] = bool(skipped)
     with edit_flow(flow) as info:
         if pr:
             info['epic'].update(pr=pr['url'], published_at=now())
     return {'flow': flow, 'epic': branch, 'base': base, 'pushed': pushed, 'pr': pr,
-            'skipped': skipped, 'draft': bool(waiting), 'not_done': waiting,
+            'skipped': skipped, 'not_done': waiting,
+            'draft': bool(pr.get('draft')) if pr else bool(waiting),
             'backlog': {'items': landed, 'commit': backlog}}
 
 

@@ -296,7 +296,7 @@ def design_review(flow, info, path, kind):
     path = Path(path)
     if not path.is_file():
         raise QuestionError(f'epic file not found: {path}')
-    return {'path': design_rel(path, info['repo']), 'blob': blob_hash(path)}
+    return {'path': design_rel(path, info['repo']), 'blob': blob_hash(path.read_bytes())}
 
 
 def question_story(info, sender, session_dir):

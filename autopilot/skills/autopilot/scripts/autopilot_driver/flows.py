@@ -158,9 +158,8 @@ def launch_problem(flow, info=None):
     return None
 
 
-def blob_hash(path):
+def blob_hash(data):
     """The Git blob hash of a file's bytes (what `git hash-object` gives without filters)."""
-    data = Path(path).read_bytes()
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
@@ -186,15 +185,15 @@ def accept_design(flow, revision, by, qid=None):
         return dict(info['accepted_design'])
 
 
-def design_problem(info, rel, path):
-    """Why design start must not take the file (no approval, or a change after it), or None."""
+def design_problem(info, rel, data):
+    """Why design start must not take these bytes of the file rel, or None."""
     accepted = info.get('accepted_design') or {}
     if not accepted.get('blob'):
         return ('the epic has no accepted revision: ask the design-review question (question '
                 'add --approve-design FILE) and get it approved first')
     if accepted.get('path') != rel:
         return f"the accepted epic is {accepted.get('path')}, not {rel}"
-    if blob_hash(path) != accepted['blob']:
+    if blob_hash(data) != accepted['blob']:
         return (f'the epic {rel} changed after its approval: ask the design-review question '
                 'again for this revision')
     return None
@@ -321,14 +320,16 @@ def free_dependents(steps, sid):
     return freed
 
 
-def record_step(flow, sid, **fields):
-    """Record fields of one design step (None values are skipped); returns the step."""
+def record_step(flow, sid, drop=(), **fields):
+    """Record fields of one design step (None values are skipped) and remove the drop ones."""
     sid = step_id(sid)
     with edit_flow(flow) as info:
         step = (info.get('steps') or {}).get(sid)
         if step is None:
             raise FlowError(f'flow {flow} has no step {sid}')
         step.update({k: v for k, v in fields.items() if v is not None})
+        for name in drop:
+            step.pop(name, None)
         return dict(step)
 
 
