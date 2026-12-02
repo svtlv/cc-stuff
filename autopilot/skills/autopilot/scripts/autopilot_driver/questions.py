@@ -282,7 +282,7 @@ def view(q, questions):
             'never_expires': bool(never_expires(q)), 'remind_at': q.get('remind_at'),
             'answer': q.get('answer'), 'delivered': q.get('delivered'),
             'story': q.get('story'), 'design_review': q.get('design_review'),
-            'accepted': q.get('accepted'),
+            'accepted': q.get('accepted'), 'accept_error': q.get('accept_error'),
             **({'stale_reason': q['stale_reason']} if q.get('stale_reason') else {})}
 
 

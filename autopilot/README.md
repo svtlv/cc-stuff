@@ -275,6 +275,14 @@ Run `/autopilot:autopilot-setup` (or `$autopilot-setup`) directly. It walks thro
    it into the repository. Setup recommends committing them, because
    teammates need them and ralphex will not start on the default branch
    with uncommitted config.
+
+   For TypeSafe with routing docs, setup writes long-context keys into
+   `.agrouter/config` (`long_context = true`, `request_tokens = 128000`,
+   `bytes_per_token = 2.5`, `timeout = 120s`). Without them, long task
+   prompts and plans fail with `request_too_long` and agrouter falls back to
+   the CLI defaults. `doctor` and reconfigure mode flag a repository that
+   lacks these keys. Your global config keeps the short context for manual
+   console use.
 5. **Docs folders** — `AP layout --create` makes the missing
    `docs/designs/`, plans folder and `docs/backlog/` (with its `README.md`
    skeleton). It changes no other file. See "Docs Layout" above.

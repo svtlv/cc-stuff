@@ -215,7 +215,11 @@ def publish_run(args):
     out['remote'] = remote
     if not remote:
         return finish('the repository has no git remote')
-    if story and not remote_sha(folder, remote, base):
+    base_sha = remote_sha(folder, remote, base) if story else 'unused'
+    if base_sha is None:
+        die(f'cannot read the branches of {remote}: check the network and the login, then '
+            'publish again')
+    if not base_sha:
         die(f'the integration branch {base} is not on {remote}: a story pull request goes '
             f'only into it; push it (git push -u {remote} {base}) and publish again')
     _, local = git('rev-parse', f'refs/heads/{branch}')
@@ -245,7 +249,10 @@ def publish_run(args):
     try:
         pr, skipped = open_pr(folder, url, branch, base, title, body, draft, strict=bool(story))
     except BaseMismatch as exc:  # only a story (strict) checks the base of an open request
-        record_step(story[0], story[1], published_sha=out.get('published_sha'),
-                    session=sdir.name)
+        try:
+            record_step(story[0], story[1], published_sha=out.get('published_sha'),
+                        session=sdir.name)
+        except (FlowError, common.LockTimeout):
+            pass  # the base mismatch is the error to show
         die(str(exc))
     return finish(skipped, pr=pr)

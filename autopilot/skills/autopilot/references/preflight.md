@@ -1,6 +1,6 @@
 # Preflight: Setup Gate
 
-The `autopilot`, `autopilot-plan` and `autopilot-run` skills run this gate
+The `autopilot`, `autopilot-design`, `autopilot-plan` and `autopilot-run` skills run this gate
 before anything else: before asking for a task description, before
 starting a session, before reading the plan.
 

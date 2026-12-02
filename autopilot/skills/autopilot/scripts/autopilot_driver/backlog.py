@@ -7,7 +7,7 @@ from . import common
 from .common import FLOW_ID_RE, die, emit, read_json, write_json
 from .layout import BACKLOG_DIR, BACKLOG_HEADINGS, BACKLOG_README
 from .worktree import dirty_snapshot, flow_baseline
-from .flows import with_lease
+from .flows import step_id, with_lease
 
 WORTH = tuple(BACKLOG_HEADINGS)  # yes, later, no: also the order of the README headings
 PRIORITIES = ('P1', 'P2', 'P3')
@@ -162,7 +162,7 @@ def lost(entry, steps, repo, step):
     if same_path(entry.get('worktree'), repo):
         return not (Path(repo) / entry['file']).is_file()
     first = entry.get('step')
-    if first is not None and step is not None and str(first) == str(step):
+    if first is not None and step is not None and step_id(first) == step_id(step):
         return True
     if first is not None and steps.get(str(first), {}).get('state') in LOST_STEP_STATES:
         return True
@@ -191,7 +191,7 @@ def add_item(repo, fields, flow=None, step=None):
     with common.file_lock(lock):
         kind, steps = flow_steps(flow)
         branch = git_out(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
-        step = str(step) if step is not None else step_of(steps, repo, branch)
+        step = step_id(step) if step is not None else step_of(steps, repo, branch)
         record = load_record(flow) if flow else None
         entry = record['items'].get(key) if record else None
         out = {'flow': flow, 'step': step, 'finding_key': key, 'created': False,

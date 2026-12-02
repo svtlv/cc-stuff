@@ -1278,6 +1278,22 @@ class Reconfigure(unittest.TestCase):
         self.ap('config-unset', '.ralphex/config', 'plan_model')
         self.assertEqual(self.ap('config-summary')['phases']['plan_model']['value'], 'opus:high')
 
+    def test_config_set_refuses_a_secret_in_a_repository_config(self):
+        res = self.ap('config-set', '.ralphex/config', 'api_key', '--value', 'sk-123')
+        self.assertIn('refusing', res['error'])
+        self.assertNotIn('sk-123', (self.repo / '.ralphex/config').read_text())
+
+    def test_config_set_takes_a_secret_from_stdin_outside_the_repository_and_hides_it(self):
+        target = Path(self.tmp.name) / 'global/r/config'
+        res = subprocess.run(
+            [sys.executable, str(DRIVER), 'config-set', str(target), 'api_key', '--value-stdin',
+             '--private'], cwd=self.repo, env=self.env, input='sk-123\n',
+            capture_output=True, text=True)
+        out = json.loads(res.stdout)
+        self.assertEqual(out['value'], '<set>')
+        self.assertIn('sk-123', target.read_text())
+        self.assertNotIn('sk-123', res.stdout)
+
     def test_set_docs_preserves_and_refreshes_the_windows_wrapper_pair(self):
         installed = self.ap('install-wrapper', '--windows', '--docs', 'AGENTS.md')
         command = installed['codex_command']

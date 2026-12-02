@@ -56,10 +56,10 @@ continues either way, and `list`/`next` reattach later.
 
 Write next-step commands in the form the current host uses:
 
-| Host | Full run | Plan only | Run only | Setup |
-|---|---|---|---|---|
-| Claude Code (plugin) | `/autopilot:autopilot` | `/autopilot:autopilot-plan` | `/autopilot:autopilot-run` | `/autopilot:autopilot-setup` |
-| Codex | `$autopilot` | `$autopilot-plan` | `$autopilot-run` | `$autopilot-setup` |
+| Host | Full run | Epic design | Plan only | Run only | Setup |
+|---|---|---|---|---|---|
+| Claude Code (plugin) | `/autopilot:autopilot` | `/autopilot:autopilot-design` | `/autopilot:autopilot-plan` | `/autopilot:autopilot-run` | `/autopilot:autopilot-setup` |
+| Codex | `$autopilot` | `$autopilot-design` | `$autopilot-plan` | `$autopilot-run` | `$autopilot-setup` |
 | Other hosts | the host's skill invocation, or a request such as "use the autopilot-run skill on docs/plans/x.md" |
 
 ## Finding explain-summarize
@@ -83,8 +83,8 @@ round.
 
 ## Installing Outside the Plugin Hosts
 
-Copy or symlink the four directories `autopilot`, `autopilot-plan`,
-`autopilot-run` and `autopilot-setup` (from `autopilot/skills/`) into a
+Copy or symlink the five directories `autopilot`, `autopilot-design`,
+`autopilot-plan`, `autopilot-run` and `autopilot-setup` (from `autopilot/skills/`) into a
 directory the host loads skills from. Keep them side by side: the skills
 reference each other with `../`. Add `code-explainer/skills/*` the same way
 for the plan report.

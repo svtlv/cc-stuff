@@ -43,12 +43,15 @@ def flow_session_dirs(flow, cache):
     except OSError:
         return []
     if cache.get('stamp') != stamp:
-        found = []
+        found, complete = [], True
         for d in sorted(root.iterdir()):
             meta = read_json(d / 'session.json', {}) or {}
             if meta.get('flow') == flow:
                 found.append((d, meta))
-        cache.update(stamp=stamp, dirs=found)
+            elif not meta and d.is_dir():  # a new session writes session.json after its folder
+                complete = False
+        # a folder without session.json may still get one: read the listing again next time
+        cache.update(stamp=stamp if complete else None, dirs=found)
     return cache['dirs']
 
 
@@ -188,7 +191,8 @@ class FlowWatch:
                'open_questions': sum(q['state'] == 'open' for q in questions),
                'updates': updates, 'question': found.get('question'),
                'closed': [{'qid': q['qid'], 'state': q['state'], 'question': q['question'],
-                           'answer': q.get('answer'), 'stale_reason': q.get('stale_reason')}
+                           'answer': q.get('answer'), 'stale_reason': q.get('stale_reason'),
+                           'accept_error': q.get('accept_error')}
                           for q in found.get('closed') or []],
                'steps_changed': found.get('steps') or [], 'lost': found.get('lost') or [],
                'unwatched': found.get('unwatched') or [], 'lapsed': found.get('lapsed') or [],
@@ -321,6 +325,9 @@ def flow_text(out):
         lines.append(f"⏱ {q['qid']} no reply in {round(a.get('waited_min') or 0)} min: took "
                      f"\"{a.get('summary')}\"" if q['state'] == 'answered' else
                      f"• {q['qid']} is stale, nothing sent: {q.get('stale_reason')}")
+    for q in out.get('closed') or []:
+        if q.get('accept_error'):
+            lines.append(f"! {q['qid']}: the epic was not accepted: {q['accept_error']}")
     for s in out.get('lost') or []:
         lines.append(f"LOST session {s['session']} ({tag(s, named(out))[1:-1]}): "
                      f"{s['status']} but its supervisor exited · log: {s['log']}")
@@ -370,7 +377,7 @@ def flow_activity(flow, info, sessions=None):
     if live:
         why.append(f'{len(live)} live session(s)')
     left = [sid for sid, s in (info.get('steps') or {}).items() if s.get('state') in WORK_LEFT]
-    if left:
+    if left and info.get('state') not in ('stopping', 'stopped'):  # a stop leaves stories as they are
         why.append(f"stories left: {', '.join(left)}")
     return why
 

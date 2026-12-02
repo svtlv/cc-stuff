@@ -274,10 +274,7 @@ def set_design(flow, path, repo=None):
     if result['verdict'] != 'ready':
         raise FlowError('the design is not ready: ' + '; '.join(result['problems']))
     path = Path(path).resolve()
-    try:
-        rel = path.relative_to(Path(repo).resolve()).as_posix() if repo else path.as_posix()
-    except ValueError:
-        rel = path.as_posix()
+    rel = design_rel(path, repo) if repo else path.as_posix()
     with edit_flow(flow) as info:
         old = info.get('steps') or {}
         info['design'] = {'path': rel, 'file': str(path), 'title': result['title']}
