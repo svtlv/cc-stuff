@@ -14,3 +14,9 @@ Do 3 before 2: the flow expert needs a partner that runs without a terminal tab.
    Run a partner with no terminal tab. The mode is not decided yet.
 4. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Start with triage: one story with one plan, or an epic with a design and several plans.
+
+## Autopilot 2 review follow-ups
+
+1. [Remove the design file that `design start` leaves behind](20261202-autopilot-design-source-file-cleanup.md) (P2).
+2. [Give a queued flow prompt a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
+3. [Close the test gaps and small duplicates of the review](20261202-autopilot-review-test-gaps.md) (P3).

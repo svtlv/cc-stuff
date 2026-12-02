@@ -7,7 +7,7 @@ from . import common
 from .common import FLOW_ID_RE, die, emit, read_json, write_json
 from .layout import BACKLOG_DIR, BACKLOG_HEADINGS, BACKLOG_README
 from .worktree import dirty_snapshot, flow_baseline
-from .flows import step_id, with_lease
+from .flows import load_flow, step_id, with_lease
 
 WORTH = tuple(BACKLOG_HEADINGS)  # yes, later, no: also the order of the README headings
 PRIORITIES = ('P1', 'P2', 'P3')
@@ -136,10 +136,8 @@ def load_record(flow):
 
 def flow_steps(flow):
     """(kind, {step id: step}) from the flow's flow.json; (None, {}) when there is none."""
-    info = (read_json(common.flow_dir(flow) / 'flow.json', {}) or {}) if flow else {}
+    info = (load_flow(flow) or {}) if flow else {}
     steps = info.get('steps') or {}
-    if isinstance(steps, list):
-        steps = {str(s.get('id')): s for s in steps if isinstance(s, dict)}
     return info.get('kind'), {str(k): v for k, v in steps.items() if isinstance(v, dict)}
 
 

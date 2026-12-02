@@ -7,7 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import backlog, common, flowwatch, limits, questions  # noqa: E402
+from autopilot_driver import backlog, common, design, flowwatch, limits, publish, questions  # noqa: E402
 from test_autopilot_flowwatch import Clocked  # noqa: E402
 
 
@@ -82,6 +82,36 @@ class LimitTimes(unittest.TestCase):
         self.assertEqual(view['resets_in_s'], 0)
         self.assertTrue(0 < view['next_retry_in_s'] <= 90)
         self.assertGreaterEqual(view['waiting_min'], 2)
+
+
+class DependencyLines(unittest.TestCase):
+    def test_a_value_with_more_than_one_id_in_a_part_is_unreadable(self):
+        for raw in ('1-3', '1, 2, 4-6', '2 or 3', '1 2', '1/2', 'Story 1 + Story 2'):
+            with self.subTest(raw=raw):
+                ids, bad = design.parse_deps(raw)
+                self.assertIsNone(ids)
+                self.assertTrue(bad)
+
+    def test_readable_values_still_give_their_ids(self):
+        self.assertEqual(design.parse_deps('Story 1, step 2a and 3 (the parser)'),
+                         (['1', '2a', '3'], None))
+        self.assertEqual(design.parse_deps('none'), ([], None))
+
+
+class RemoteUrls(unittest.TestCase):
+    def test_the_host_of_https_ssh_and_scp_like_remote_urls(self):
+        for url, host in (('https://github.com/o/r.git', 'github.com'),
+                          ('ssh://git@gitlab.example.com:22/o/r.git', 'gitlab.example.com'),
+                          ('git@github.com:o/r.git', 'github.com'),
+                          ('gitea.local:o/r.git', 'gitea.local'),
+                          ('/local/path/r.git', None), ('', None)):
+            with self.subTest(url=url):
+                self.assertEqual(publish.url_hostname(url), host)
+
+    def test_the_tool_of_a_remote(self):
+        self.assertEqual(publish.remote_host('git@github.com:o/r.git'), 'github')
+        self.assertEqual(publish.remote_host('https://gitlab.com/o/r.git'), 'gitlab')
+        self.assertIsNone(publish.remote_host('https://example.com/o/r.git'))
 
 
 if __name__ == '__main__':

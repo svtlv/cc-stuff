@@ -20,9 +20,17 @@ cc-stuff/
 │   ├── agents/             # Specialized subagents (optional)
 │   ├── hooks/              # Event hooks (optional)
 │   └── README.md           # Plugin documentation
+├── docs/
+│   ├── backlog/            # Deferred work, one file per item, with a README.md index
+│   ├── designs/            # Epics (multi-plan designs); never inside docs/plans/
+│   └── plans/              # Plans for the plan runner
+├── scripts/                # validate_plugins.py
+├── tests/                  # python3 -m unittest discover -s tests
 ├── AGENTS.md               # This file
 └── README.md               # Marketplace overview
 ```
+
+Keep epics out of `docs/plans/`: the plan runner reads every file there as a plan.
 
 ## Marketplace Registry
 

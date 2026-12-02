@@ -213,6 +213,23 @@ class DesignStart(EpicRepo):
         self.assertEqual((again['reused'], again['commit'], again['pushed']), (True, None, False))
         self.assertEqual(git(wt, 'rev-list', '--count', EPIC), '2')
 
+    def test_a_second_start_takes_the_re_approved_revision(self):
+        flow, out = self.start()
+        wt = Path(out['worktree'])
+        self.write(DESIGN, SMALL.replace('Digest setups', 'Digest rules'))
+        self.approve(flow)
+        again = steps.start_epic(flow, self.repo / DESIGN)
+        self.assertIn('Digest rules', (wt / DESIGN).read_text(encoding='utf-8'))
+        self.assertTrue(again['commit'])
+
+    def test_a_worktree_whose_folder_was_deleted_is_made_again(self):
+        flow, out = self.start()
+        wt = Path(out['worktree'])
+        subprocess.run(['rm', '-rf', str(wt)], check=True)
+        again = steps.start_epic(flow, self.repo / DESIGN)
+        self.assertFalse(again['reused'])
+        self.assertTrue((Path(again['worktree']) / DESIGN).is_file())
+
     def test_design_start_is_refused_without_a_remote_or_a_signed_in_gh(self):
         self.write(DESIGN, SMALL)
         flow = flows.start_flow('complex', 'x', str(self.repo))['flow']

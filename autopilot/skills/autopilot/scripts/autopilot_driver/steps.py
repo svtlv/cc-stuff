@@ -126,8 +126,10 @@ def copy_configs(source, target):
 def add_worktree(repo, branch, target, start):
     """(path, reused): the worktree of branch, or a new one (a new branch from start)."""
     existing = worktree_of(str(repo), branch)
-    if existing:
+    if existing and Path(existing).is_dir():
         return existing, True
+    if existing:  # the folder was deleted by hand: forget it and make the worktree again
+        git(repo, 'worktree', 'prune')
     has = git(repo, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}')[0] == 0
     path, n = Path(target), 2
     while path.exists():
@@ -208,11 +210,10 @@ def start_epic(flow, design_file, cwd=None):
         target = sibling_path(str(repo), branch, {'summary': title})
         wt, reused = add_worktree(repo, branch, target, base)
         dst = Path(wt) / rel
-        if not info.get('epic') or not dst.is_file():
-            text = read_text(src)
-            steps, _ = parse_steps(text)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            write_text(dst, render_steps(text, steps, info.get('steps') or {}))
+        text = read_text(src)  # the approved revision, also on a second call
+        steps, _ = parse_steps(text)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        write_text(dst, render_steps(text, steps, info.get('steps') or {}))
         configs = copy_configs(repo, wt)
         commit = commit_paths(wt, [rel], f'docs(design): add the epic {title}')
         pushed = push_branch(wt, access['remote'], branch)

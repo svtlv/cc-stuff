@@ -20,7 +20,7 @@ NEAR_STEP_RE = re.compile(r'(?i)^###\s+(?:story|step)\b')
 HEADING_RE = re.compile(r'^(#{1,6})\s+(.*?)\s*#*\s*$')
 FIELD_RE = re.compile(r'(?i)^\s*(?:[-*+]\s+)?\*\*(depends on|done when)(?::\*\*|\*\*\s*:)\s*(.*?)\s*$')
 LIST_ITEM_RE = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s+')
-DEP_RE = re.compile(r'(?i)^(?:(?:story|step)\s+)?(\d+[a-z]?)\b')
+DEP_RE = re.compile(r'(?i)(?:(?:story|step)\s+)?(\d+[a-z]?)')
 NONE_DEPS = ('none', 'nothing', 'n/a', '-', '\u2014', '\u2013')
 STATUS_ROW_RE = re.compile(r'(?i)^\|\s*(?:\*\*)?status(?:\*\*)?\s*\|')
 NOTE_RE = re.compile(r'^\*\*Note:\*\*')
@@ -79,7 +79,7 @@ def parse_deps(raw):
     for part in re.split(r'(?i)\s*(?:,|;|&|\band\b)\s*', value):
         if not part:
             continue
-        m = DEP_RE.match(part)
+        m = DEP_RE.fullmatch(part.strip())
         if not m:
             return None, part
         if m.group(1).lower() not in ids:
@@ -209,10 +209,10 @@ def state_of(states, sid):
     return (value.get('state') or 'queued') if isinstance(value, dict) else value
 
 
-def ready(steps, states, limit=MAX_ACTIVE):
+def ready(steps, states):
     """Queued steps whose dependencies are all `done`, in file order, while slots are free.
 
-    At most `limit` steps are active (planning, running or merging) at a time. A step
+    At most MAX_ACTIVE steps are active (planning, running or merging) at a time. A step
     without a state is queued.
     """
     deps = dependency_map(steps)
@@ -226,7 +226,7 @@ def ready(steps, states, limit=MAX_ACTIVE):
             continue
         if all(state_of(states, dep) == 'done' for dep in deps[sid]):
             out.append(sid)
-    return out[:max(0, limit - active)]
+    return out[:max(0, MAX_ACTIVE - active)]
 
 
 def section_problems(lines):

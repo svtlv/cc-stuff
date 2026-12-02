@@ -441,7 +441,7 @@ def status(flow):
             'base_branch': info.get('base_branch'), 'owner': info.get('owner'),
             'state_root': str(abs_state_root()), 'design': info.get('design'),
             'claims': [{k: w.get(k) for k in ('worker', 'stage', 'step', 'state', 'restarts',
-                                              'claimed_iso', 'story')} for w in workers.values()],
+                                              'claimed_iso')} for w in workers.values()],
             'active_claims': sorted(k for k, w in workers.items() if w.get('state') == 'active'),
             'restarts': info.get('restarts') or {},
             'epic': info.get('epic'),
