@@ -640,6 +640,27 @@ class FinalPullRequest(EpicRepo):
         # a second publish writes nothing again
         self.assertEqual(steps.publish_epic(flow)['backlog'], {'items': [], 'commit': None})
 
+    def test_a_publish_retry_commits_the_items_a_failed_commit_left_behind(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        item = self.backlog_add(flow, wt, 'lost-item')
+        flows.set_step(flow, '1', 'failed', reason='the run failed')
+        real = steps.git_ok
+
+        def failing(folder, *args, **kwargs):
+            if args and args[0] == 'commit':
+                raise steps.FlowError('git commit failed: a hook refused it')
+            return real(folder, *args, **kwargs)
+
+        with unittest.mock.patch.object(steps, 'git_ok', side_effect=failing):
+            with self.assertRaises(steps.FlowError):
+                steps.publish_epic(flow)
+        out = steps.publish_epic(flow)  # the record says `merged`, the file is still untracked
+        epic = self.epic_wt(flow)
+        self.assertIsNotNone(out['backlog']['commit'])
+        self.assertEqual(git(epic, 'status', '--porcelain'), '')
+        self.assertEqual(git(epic, 'ls-files', item['file']), item['file'])
+
 
 if __name__ == '__main__':
     unittest.main()

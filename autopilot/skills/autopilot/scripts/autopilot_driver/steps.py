@@ -444,10 +444,14 @@ def publish_epic(flow, body=None, title=None):
         wt, branch, remote = epic['worktree'], epic['branch'], epic['remote']
         base = info.get('base_branch') or epic.get('base')
         landed = land_items(flow, wt, steps=info.get('steps') or {})
-        written = [i for i in landed if i['written']]
+        # A failed commit leaves the landed items `merged` but untracked: a retry lands nothing
+        # new, so it also takes every dirty file of the backlog folder.
+        left = [p for p in porcelain_paths(str(wt)) if p.startswith(f'{BACKLOG_DIR}/')]
+        files = [i['file'] for i in landed] + left
+        written = [i for i in landed if i['written']] or [p for p in left if p != NAV]
         message = (f'docs(backlog): add {len(written)} item(s) of stories that did not merge'
                    if written else 'docs(backlog): update the navigation')
-        backlog = commit_paths(wt, [NAV] + [i['file'] for i in landed], message)
+        backlog = commit_paths(wt, [NAV] + files, message)
         there = remote_sha(wt, remote, base)
         if there is None:
             raise FlowError(f'cannot read the branches of {remote}: check the network and the '
