@@ -21,3 +21,10 @@ Do 3 before 2: the flow expert needs a partner that runs without a terminal tab.
 2. [Give a queued flow prompt a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
 3. [Close the test gaps and small duplicates of the review](20261202-autopilot-review-test-gaps.md) (P3).
 4. [Refuse a story branch that an earlier epic left behind](20261202-autopilot-stale-story-branch-reuse.md) (P3).
+
+## Autopilot runner defects seen in the 2.0.0 run
+
+1. [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md) (P1).
+   The supervisor died eight times during limit waits; each restart repeated work.
+2. [Stop after a task only when its commit exists](20261202-autopilot-stop-after-task-before-commit.md) (P2).
+3. [No task start line when every task is done](20261202-autopilot-task-line-after-all-done.md) (P3).
