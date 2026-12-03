@@ -40,6 +40,9 @@ Resolve from the directory holding this `SKILL.md`:
 | Windows scripts and PowerShell commands | `../autopilot/references/windows.md` |
 
 Read `install.md` before Stage 2 and `config-recipes.md` before Stages 3–4.
+When the driver fails with a Python error (for example a `SyntaxError` or a
+missing standard-library name), tell the user to update Python to the latest
+stable version.
 
 ## Interaction Rules
 

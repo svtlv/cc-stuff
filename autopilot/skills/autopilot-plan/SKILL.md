@@ -59,6 +59,9 @@ Read `driver.md` before the first driver call. Below, `AP` means
 `python3 <absolute driver path>` (`py -3` on Windows if `python3` is
 missing). If the `autopilot` directory is missing, stop and say that this
 skill needs the whole `autopilot` plugin installed.
+When the driver fails with a Python error (for example a `SyntaxError`
+or a missing standard-library name), tell the user to update Python to the
+latest stable version.
 
 ## Step 0 — Setup Gate
 

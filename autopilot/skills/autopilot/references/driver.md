@@ -3,6 +3,9 @@
 `scripts/autopilot.py` (in the `autopilot` skill directory) wraps the plan
 runner CLI (`ralphex.windows` or `ralphex`, found on `PATH`; override with
 `AUTOPILOT_CLI`). It needs Python 3.9+ and only the standard library.
+When it fails with a Python error (for example a `SyntaxError` or a missing
+standard-library name), tell the user to update Python to the latest stable
+version.
 
 The response times (`[timeouts]`, `AUTOPILOT_TIMEOUTS`) are the only
 autopilot setting. Names, the update check, waking, limit waits
