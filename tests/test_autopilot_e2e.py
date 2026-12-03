@@ -363,7 +363,8 @@ class DecisionsBeforeAnyRunner(EndToEnd):
                          DESIGN, '--recommend', '1', '--reason', 'the epic is ready',
                          '--decision', 'design')
         _, got = self.relay(flow, review['qid'], '--choice', '1')
-        self.assertEqual(got['accepted']['blob'], git(self.repo, 'hash-object', DESIGN))
+        self.assertEqual(got['accepted']['blob'],
+                         git(self.repo, 'hash-object', '--no-filters', DESIGN))
         self.assertEqual(self.ap('design', 'start', DESIGN, '--flow', flow)['ready'], ['1', '2'])
         # story 1 plans; its planner asks, and the head question is shown to chat-1
         self.ap('flow', 'claim', '--flow', flow, '--worker', 'story-1', '--stage', 'plan',

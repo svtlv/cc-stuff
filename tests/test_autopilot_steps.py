@@ -101,10 +101,14 @@ class EpicRepo(FlowRepo):
         git(self.repo, 'remote', 'add', 'origin', 'git@github.com:o/r.git')
         fakebin = base / 'bin'
         fakebin.mkdir()
-        python_tool(fakebin / 'gh', GH)
         self.calls = base / 'gh.jsonl'
         extra = {'PATH': f"{fakebin}{os.pathsep}{os.environ['PATH']}",
                  'FAKE_GH_CALLS': str(self.calls), **fake_ssh(fakebin, self.remote)}
+        if os.name == 'nt':  # cmd.exe cuts %* at a newline of --body: run gh.py without CMD
+            (fakebin / 'gh.py').write_text(GH, encoding='utf-8')
+            extra['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
+        else:
+            python_tool(fakebin / 'gh', GH)
         self.env.update(extra)
         patcher = unittest.mock.patch.dict(os.environ, extra)
         patcher.start()

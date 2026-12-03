@@ -84,7 +84,7 @@ class DesignApproval(EpicRepo):
         q = self.ap('question', 'add', '--flow', flow, '--from', 'design-1', '--question',
                     'Start the stories of this epic?', '--approve-design', DESIGN,
                     '--recommend', '1', '--reason', 'revised', '--decision', 'design')
-        blob = git(self.repo, 'hash-object', DESIGN)
+        blob = git(self.repo, 'hash-object', '--no-filters', DESIGN)
         self.assertEqual(q['design_review'], {'path': DESIGN, 'blob': blob})
         out = self.ap('question', 'answer', q['qid'], '--choice', '1', '--by', 'user')
         self.assertEqual((out['accepted']['path'], out['accepted']['blob'],

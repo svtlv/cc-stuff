@@ -153,8 +153,8 @@ def copy_configs(source, target):
 def add_worktree(repo, branch, target, start):
     """(path, reused): the worktree of branch, or a new one (a new branch from start)."""
     existing = worktree_of(str(repo), branch)
-    if existing and Path(existing).is_dir():
-        return existing, True
+    if existing and Path(existing).is_dir():  # Git lists C:/x on Windows: the form of a new one
+        return str(Path(existing)), True
     if existing:  # the folder was deleted by hand: forget it and make the worktree again
         git(repo, 'worktree', 'prune')
     has = git(repo, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}')[0] == 0
