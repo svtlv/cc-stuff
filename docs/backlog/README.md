@@ -28,6 +28,8 @@ Do 3 before 2: the flow expert needs a partner that runs without a terminal tab.
    The supervisor died eight times during limit waits; each restart repeated work.
 2. [Stop after a task only when its commit exists](20261202-autopilot-stop-after-task-before-commit.md) (P2).
 3. [No task start line when every task is done](20261202-autopilot-task-line-after-all-done.md) (P3).
+4. [Make the routed codex wrapper carry ralphex session resumes](20261203-autopilot-codex-wrapper-resume.md) (P2).
+   ralphex adds `resume <id> -` for any `codex_command`; setup must keep the forward correct.
 
 ## Autopilot defects seen in the Windows ATH-2391 run (before 2.0)
 
