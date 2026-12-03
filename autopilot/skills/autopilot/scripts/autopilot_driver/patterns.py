@@ -1,0 +1,84 @@
+"""Regular expressions and fixed texts that read the runner output."""
+import re
+
+
+SECTION_RE = re.compile(r'^--- (.+) ---$')
+TS_RE = re.compile(r'^\[\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ?')
+# lines the CLI itself prints on trouble; model output mentioning "error" is ignored
+ERROR_RE = re.compile(r"(?i)^(ERROR:|Failed:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"
+                      r"hit your (?:usage |session |weekly |org's monthly )?limit|"
+                      r'API Error: \d{3}')
+# broader net used only to pick the line that explains a failed attempt
+EXIT_RE = re.compile(r'(?i)(\berror\b|failed|panic|exit status|limit|denied|not found)')
+FATAL_RE = re.compile(r'(?i)(unknown flag|unknown option|no such file|not found in PATH|'
+                      r'executable file not found|not a git repository|repository root|'
+                      r'worktree already exists|not logged in|authentication|invalid api key|'
+                      r'config(?:uration)? error|plan file .*not found|uncommitted changes|'
+                      r'unfinished git operation|interactive plan creation is not available)')
+# ralphex waiting on a rate limit itself (wait_on_limit / --wait)
+LIMIT_WAIT_RE = re.compile(r'rate limit detected: "(.+?)" in (\S+) output, waiting (\S+) before retry')
+# ralphex retrying a transient API error as a session timeout
+TRANSIENT_RE = re.compile(r'transient (\S+) error detected: "(.+?)"')
+# reset time in agrouter's quota line ("resets at 2026-10-13T15:00:00Z") or the CLI's own text
+RESET_ISO_RE = re.compile(r'resets? at (\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:?\d\d)?)')
+RESET_TEXT_RE = re.compile(r'(?i)\bresets? (?:at |on )?([^;|]{2,60})')
+# lines that belong to a limit episode: limit wording only, so agrouter config errors and
+# ordinary model text still count as normal output
+LIMIT_LINE_RE = re.compile(r"(?i)(hit your (?:usage |session |weekly |org's monthly |individual spend )?"
+                           r'limit|quota (?:exhausted|exceeded)|insufficient_quota|rate limit|'
+                           r'API Error: 429|429 Too Many Requests|at capacity)')
+# wording only the CLIs and the router print: may start an episode on its own
+STRONG_LIMIT_RE = re.compile(r"(?i)(hit your (?:usage |session |weekly |org's monthly |individual "
+                             r'spend )?limit|quota (?:exhausted|exceeded)|insufficient_quota|'
+                             r'API Error: 429|429 Too Many Requests|Selected model is at capacity)')
+DIAG_PREFIX_RE = re.compile(r'(?i)^(agrouter:|ERROR:|error: detected)')
+# the router refusing to start the CLI while its quota is out ("routing skipped: claude
+# subscription quota exhausted; ..."), often wrapped after "quota"
+ROUTER_SKIP_RE = re.compile(r'(?i)^agrouter: routing skipped: .*\b(quota|limit)')
+# the runner's hint after a pattern error; neither a limit line nor new work
+HELP_LINE_RE = re.compile(r"^run '.+' for more information")
+# what is actually running: the router's selection line, or the codex executor's banner
+SELECTION_RE = re.compile(r'^agrouter: selection: (\{.*\})')
+ROUTER_WARNING_RE = re.compile(r'^agrouter: warning: (.+)')
+
+BANNER_RE = re.compile(r'^(model|reasoning effort): (\S+)$')
+CLAUDE_FAMILY = re.compile(r'(?i)^(opus|sonnet|fable|haiku|claude-)')
+CODEX_FAMILY = re.compile(r'(?i)^(gpt-|o\d|codex)')
+# codex itself cannot run (as opposed to a finding or a limit)
+CODEX_DOWN_RE = re.compile(r'(?i)(codex[^\n]*(executable file not found|not found in PATH|no such file|'
+                           r'not logged in|login|unauthori[sz]ed|authentication)|'
+                           r'(not logged in|please run codex login))')
+CLAUDE_DOWN_RE = re.compile(r'(?im)^(?:(?:ERROR:|error:|agrouter:)\s*claude[^\n]*'
+                            r'(?:executable file not found|not found in PATH|not logged in|'
+                            r'authentication failed|unauthori[sz]ed)|'
+                            r'Not logged in(?:\b.*)?$|Please run claude auth login\b)')
+PHASES = [
+    (re.compile(r'^task iteration'), 'implementing tasks'),
+    (re.compile(r'^claude review|^review \d'), 'code review'),
+    (re.compile(r'^codex iteration|^custom review|evaluating codex findings'), 'external review'),
+    (re.compile(r'^plan iteration'), 'planning'),
+    (re.compile(r'^plan review round'), 'plan review'),
+    (re.compile(r'finali[sz]e'), 'finalizing'),
+]
+# the runner's own plan review (ralphex.windows v1.7.0-windows.4+): its stable prompt texts
+REVIEW_PICK_Q = 'Review the plan before implementation?'
+REVIEW_APPLY_Q = 'Which findings should be applied?'
+REVIEW_EXTERNAL, REVIEW_SAME, REVIEW_SKIP = 'External reviewer', 'Same agent', 'Skip review'
+REVIEW_ALL, REVIEW_NONE = 'All findings', 'None'
+PLAN_REVIEW_MIN = (1, 7, 0, 4)
+# a retried review round resumes its own session (ralphex.windows v1.7.0-windows.5+)
+REVIEW_RESUME_MIN = (1, 7, 0, 5)
+# agrouter names the source of each field (effective.*.source) on every selection (v1.0.0+)
+ROUTER_SOURCES_MIN = (1, 0, 0)
+# "  2. MAJOR: Task 3 - text" under "plan review findings:" (the indent is gone after clean_line)
+REVIEW_FINDING_RE = re.compile(r'^(\d+)\.\s+(CRITICAL|MAJOR|MINOR):\s*(.*)$')
+# lines that end the findings list: a section, the questions, a menu, the answer prompt
+FINDINGS_END_RE = re.compile(r'^--- .+ ---$|' + re.escape(REVIEW_APPLY_Q) + '|'
+                             + re.escape(REVIEW_PICK_Q) + r'|^Enter your answer|^\d+\)\s|'
+                             r'^(plan review|plan revis|applying selected|SELECTED:)')
+# the review loop's outcome lines: posted to the chat as plan review updates
+REVIEW_LINE_RE = re.compile(
+    r'^(plan review skipped|plan review found no issues|no findings selected, plan left unchanged|'
+    r'applying selected findings to the plan|plan revised$|max plan review rounds|'
+    r'warning: .*(plan review|plan revision|review round|read-only guard|valid findings selection)|'
+    r'note: ralphex does not revert)')

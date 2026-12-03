@@ -87,7 +87,7 @@ will need syncing. Do not use Unix `ln -s` in PowerShell.
 
 Run `python -m unittest discover -s tests -p test_autopilot.py` on Windows.
 The GitHub Actions workflow runs the driver suite on native Windows and
-Linux with Python 3.11 and 3.13. It exercises planning, editor shims,
-restarts, queued review skips, login checks, wrapper installation and
-argument/stdin forwarding with fake model CLIs. Paid model calls still
-require a separate integration run.
+Linux with the development Python of `.python-version`. It exercises
+planning, editor shims, restarts, queued review skips, login checks, wrapper
+installation and argument/stdin forwarding with fake model CLIs. Paid model
+calls still require a separate integration run.

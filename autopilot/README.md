@@ -1,30 +1,121 @@
 # autopilot
 
-Take a task from description to implemented code, with you in the loop.
+Take a task from description to a pull request, with you in the loop.
 autopilot drives the [ralphex](https://github.com/svtlv/ralphex) plan runner
 (the `ralphex.windows` build) and the
 [agrouter](https://github.com/svtlv/agrouter) model router from Claude Code
-or Codex: it plans with you, explains the plan, asks whether to build it,
-then builds it under supervision.
+or Codex. In version 2 the chat is an orchestrator: it starts worker
+subagents, relays their critical questions to you one at a time, keeps
+them alive and writes the final report. Workers do the work and never
+talk to you.
 
 ```
- task ─► autopilot-plan ─► explain-summarize ─► implement? ─┬─► autopilot-run ─► report
-            (Q&A, drafts)     (plan report)                 └─► stop: plan kept
+ task ─► triage: one story or an epic?
+           ├─ SIMPLE ─► one worker: plan ─► explain ─► implement? ─► run ─► publish ─┐
+           └─ COMPLEX ─► design worker: epic ─► design review ─► design start        │
+                           └─► story workers (parallel): plan ─► run ─► publish ─► merge
+                                 └─► final worker: one pull request into the base ───┤
+                                                                            report ◄─┘
 ```
-**Note:** `autopilot` chains the other skills. Each one also works on its own.
+**Note:** triage picks the path. A SIMPLE flow is one plan and one pull
+request. A COMPLEX flow first writes an epic (a design document), then
+runs one plan per story, in parallel where the stories do not depend on
+each other.
+
+The terms are the same in every skill, question, update line and report:
+
+| Term | Artifact | Where |
+|---|---|---|
+| Epic | a design document | `docs/designs/<YYYYMMDD>-<slug>.md` |
+| Story | one implementation step of the epic = one ralphex plan | `### Story <id> — <title>` in the epic, then `docs/plans/<YYYYMMDD>-<slug>.md` |
+| Task | one `### Task N:` section of a plan | inside the plan file |
 
 ## Skills
 
 | Skill | Claude Code | Codex | What it does |
 |---|---|---|---|
-| Full run | `/autopilot:autopilot [task \| plan.md]` | `$autopilot` | Plan → explain → implement or stop. A file path goes to the run, which checks it first. Asks for a description when none is given. |
+| Full run | `/autopilot:autopilot [task \| plan.md]` | `$autopilot` | The orchestrator: triage, then the SIMPLE or the COMPLEX path, then the report. A plan file skips triage and goes to a SIMPLE worker, which checks it first. Asks for a description when none is given. |
+| Epic | `/autopilot:autopilot-design [task \| --convert file]` | `$autopilot-design` | Writes an epic the way the runner's plan mode writes a plan: clarifying questions one at a time, a draft (accept, revise, edit, reject), then `docs/designs/<YYYYMMDD>-<slug>.md` with one story per future plan, checked with `design check`. `--convert` turns an svtlv design into an epic. |
 | Plan only | `/autopilot:autopilot-plan [task \| --redesign file]` | `$autopilot-plan` | Starts the runner's interactive planning and relays every question and draft (accept, revise, edit, reject). Ends with `docs/plans/<name>.md`. `--redesign` turns a design doc or an unsuitable plan into a runnable plan, leaving the original untouched. |
 | Run only | `/autopilot:autopilot-run <plan.md> [-- flags]` | `$autopilot-run` | Checks the plan against the runner's format (tasks, checkboxes, tests); an unsuitable one is redesigned with autopilot-plan first. Executes it, reports phase, task and current activity every few minutes, quotes every error and restarts failed attempts automatically. |
-| Setup | `/autopilot:autopilot-setup [tools\|key\|repo]` | `$autopilot-setup` | Installs or upgrades both tools, stores the classifier key globally, and writes this repository's config with routed, pinned or fixed models. |
+| Setup | `/autopilot:autopilot-setup [tools\|key\|repo]` | `$autopilot-setup` | Installs or upgrades both tools, stores the classifier key globally, writes this repository's config with routed, pinned or fixed models, and offers the docs folders (`AP layout --create`). |
 
 Flags after `--` go to the runner unchanged, for example
 `/autopilot:autopilot-run docs/plans/cache.md -- --tasks-only`. `-- --worktree`
 means a new worktree, which autopilot makes in `<parent>/workspaces/<repo>/<Summary>`.
+The plan and run skills also work as workers of the orchestrator: then
+they send their critical questions to the flow's question queue and post
+nothing to you.
+
+## The Orchestrator and Its Workers
+
+```
+ you ◄──► orchestrator (main chat) ◄── AP flow next ◄── driver state: <state>/flows/<flow>/
+                │ starts, watches, restarts                         ▲
+                ▼                                                   │ question add · design step · backlog add
+          worker subagents ── AP plan | run | publish | design ... ─┘
+```
+**Note:** the orchestrator only watches the flow and relays questions.
+Workers run the driver commands. The driver keeps the flow state, the
+question queue and the story states on disk, so a lost worker or a lost
+chat can continue.
+
+| Situation | Behavior |
+|---|---|
+| A new task | The flow starts in triage. The first question is "One story or an epic?" with a recommendation: an epic when the task has two or more parts that can ship alone, needs an architecture decision first, or is too large for one plan of about ten tasks. 15 minutes without a reply takes the recommendation. |
+| Several workers ask at once | Every critical question goes into the flow's question queue. You see one question at a time, oldest first. Only the question on screen has a timer, and it starts when the chat shows it, so no question expires unseen. |
+| SIMPLE path | One worker plans with ralphex, explains the plan, asks whether to implement (60 min), runs the plan and opens the pull request. |
+| COMPLEX path | The design worker asks its clarifying questions, shows the epic draft (60 min), writes the file after you accept it, and asks the design-review question. Your yes records that exact revision of the file; a later change needs a new yes. Then the stories run without an implement question: the approved epic is the consent. |
+| Stories in parallel | A story starts only after all the stories it depends on are merged. At most 3 stories are active at a time. Each story has its own worktree, branch and pull request into the integration branch `epic/<slug>`. |
+| A story is finished | The driver merges it into `epic/<slug>` at once and pushes, so dependent stories do not wait for a person. The final pull request from `epic/<slug>` into the base branch is the review gate. |
+| A merge conflict | The story and every story that needs it become `blocked`. Its worker merges `epic/<slug>` into the story branch, resolves the conflict and publishes again; when it cannot, you get a `recovery` question. |
+| A worker is lost | Every worker holds a lease. The chat starts a new worker with a resume brief; a live runner session continues and a stopped one resumes. After 3 restarts of one story, you choose: retry, skip the story or stop the flow. |
+| The chat is lost | A new chat finds the flow with `AP flow list --active` and continues with `AP flow next`. The open question comes back with its old deadline. |
+| No subagents in the host | Inline mode: the chat takes both roles with the same commands, one story at a time, and never blocks on its own question. |
+| "Stop" | `AP flow stop` cancels the open questions, stops every runner of the flow and refuses new launches. "Stop after the current task" lets each runner reach its task boundary first. |
+
+```
+ base ──► epic/<slug> ──┬── feature/<slug>-2-<story> ── PR into epic/<slug> ──┐ driver merges
+                        ├── feature/<slug>-3-<story> ── PR into epic/<slug> ──┤ (local, no wait
+                        ├── feature/<slug>-4-<story> ── PR into epic/<slug> ──┤  for a person)
+                        │                                                     ▼
+                        └─ after 2, 3, 4 merged ─► feature/<slug>-5-<story> ── PR ─► merge
+ epic/<slug> ── one final PR ──► base
+```
+**Note:** each story branch starts from the current `epic/<slug>`, so a
+dependent story starts from the merged work of the stories it needs. Only
+the final pull request waits for your review.
+
+## Docs Layout
+
+Autopilot keeps its documents in fixed folders. `AP layout` shows them and
+`AP layout --create` makes the missing ones.
+
+| Folder | Holds |
+|---|---|
+| `docs/designs/` | Epics. Never inside the plans folder: the runner reads every file there as a plan. |
+| `docs/plans/` (the runner's `plans_dir`) | Stories: one plan per story or SIMPLE task |
+| `docs/plans/completed/` | Plans the runner finished |
+| `docs/backlog/` | Backlog items and their `README.md` navigation |
+| `docs/architecture/` | Optional notes that every planner reads first |
+
+Each plan description gets a context line: read `CLAUDE.md`, `AGENTS.md`
+and `docs/architecture/*.md` before planning, fix a small side finding in
+scope now, and record any other real problem as a backlog item.
+`--no-context` drops the line.
+
+## Backlog Items
+
+A real problem that the current work does not fix becomes one file:
+`docs/backlog/<YYYYMMDD>-<slug>.md` with `worth`, `added`, `where`,
+`finding_key` and `priority` in the frontmatter, then Evidence, Acceptance
+criteria and Related work. `AP backlog add` writes the file and a link
+line in `docs/backlog/README.md`, and refuses a second item with the same
+`finding_key`, also across the worktrees of one flow. It never commits
+while a runner works: `publish` commits a SIMPLE flow's items before the
+push, and `design merge` brings a story's items into `epic/<slug>`. The
+report lists every item added. A later fix removes the file with `git rm`
+in the fixing commit.
 
 ## How It Works
 
@@ -48,7 +139,11 @@ finishes, with the model agrouter picked, a review, a commit, a router
 fallback, a problem, or a runner prompt it has not shown yet) and replies
 with `answer`. Each milestone is one fixed chat line; nothing is posted on a
 timer. `next` prints a few lines of plain text and returns only on news, so
-a waiting chat costs no tokens.
+a waiting chat costs no tokens. In a flow, workers watch their sessions with
+`next --worker` and post nothing; the orchestrator watches the whole flow
+with `flow next`, which gives the update lines of every session tagged with
+the story (`[Story 3: UserService · run]`), the head question, story state
+changes and lost workers.
 
 | Situation | Behavior |
 |---|---|
@@ -71,17 +166,17 @@ a waiting chat costs no tokens.
 | Same error three times with no progress | The driver stops; the agent diagnoses and fixes. |
 | Driver gives up (fatal error, restart limit) | The agent recovers on its own: known fixes (worktree instead of a dirty tree, stale worktree cleanup, config fixes, router bypass when the key fails) or a diagnosed code/plan fix committed on the run's branch, then starts again. Up to 3 rounds; never destructive git commands. |
 | Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan draft (accept or revise), the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
-| You don't answer | Each critical question has a recommended answer, chosen with a reason, and a response time that fits it: 10 min for planner questions, 30 min for the plan draft, 60 min to decide whether to implement (reminders before the long ones; say "wait" for more). Then the recommendation is taken and the work continues to the end. Response times are the only autopilot setting: set them in the repository's `.autopilot/config` (committed) or your `~/.config/autopilot/config`. Installing software and credentials always wait for you. |
+| You don't answer | Each critical question has a recommended answer, chosen with a reason, and a response time that fits it: 10 min for planner questions, 15 min for triage, 30 min for the plan draft, 60 min for the epic draft, the design review and the decision to implement (reminders before the long ones; say "wait" for more). Then the recommendation is taken and the work continues to the end. Response times are the only autopilot setting: set them in the repository's `.autopilot/config` (committed) or your `~/.config/autopilot/config`. Installing software and credentials always wait for you. |
 | You ask about or change the run mid-way | The chat that started it stays in charge: it answers from the log and the branch's commits while the run continues. Code, plan or model changes go through a safe point: "pause after this task", change, "resume". |
-| The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (Orca tab, tmux, WezTerm, kitty or iTerm2), which works for Claude Code, Codex or any other agent CLI; otherwise it shows a desktop notification. The chat then posts the updates you missed. |
+| The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (Orca tab, tmux, WezTerm, kitty or iTerm2), which works for Claude Code, Codex or any other agent CLI; otherwise it shows a desktop notification. The chat then posts the updates you missed. For a flow, the wake line is `autopilot: reattach to flow <flow>`, one per flow, and the chat continues with `AP flow next`. |
 | Run finished | Autopilot pushes the run branch and opens a pull request into the branch the run started from (for example `master` for a worktree run planned on `master`), or into the default branch when that branch is not on the remote. An open pull request is reused, and a run that did not finish opens a draft. It needs `gh` or `glab`; without them it pushes only. No config changes this: tell the chat "push only", "keep it local" or "open a draft" during the flow. |
-| Flow ends (any outcome) | A short report in two main parts: first every decision made without you (with why and how to change it), then the goal and what was done. Open items follow only when you must act. Saved next to the session state. |
+| Flow ends (any outcome) | A short report in two main parts: first every decision made without you (with why and how to change it), then the goal and what was done. An epic adds the "Epic" line (file, integration branch, final pull request) and the "Stories" table with each story's tasks; every flow lists the backlog items added and who answered each relayed question. A flow that ends at triage or at the epic gets a report too. Open items follow only when you must act. Saved next to the session state. |
 
 In hosts that notify on background commands (Claude Code) the monitor runs
 in the background, so you can keep chatting during a run; elsewhere it runs
 in the foreground with commentary updates (see the table under Install).
-When the host supports subagents, autopilot may use read-only subagents to
-diagnose failures while the run continues.
+When the host supports subagents, the workers are subagents; without them
+the chat works inline, one story at a time, with the same commands.
 
 ### Hooks
 
@@ -92,16 +187,56 @@ tell the chat, and keep the chat that started the run from ending its turn
 without a watcher. The `Stop` hook also holds that chat back once when an
 update line (with the model, effort and who chose them) that `AP next` gave
 it is not in the last message of the turn: only that message stays in the
-chat history. Codex runs them after you trust them in its hook review.
-Hosts without hooks still get the typed wake line. See
-[control.md](skills/autopilot/references/control.md).
+chat history. For an active flow, both hooks direct the chat to `AP flow
+next --flow <flow>`, also before any runner session exists (in triage or
+at the epic), so a new chat can continue the flow. Codex runs them after
+you trust them in its hook review. Hosts without hooks still get the typed
+wake line. See [control.md](skills/autopilot/references/control.md).
 
 Session state lives in `~/.local/state/autopilot/` (`%LOCALAPPDATA%\autopilot`
-on Windows; `AUTOPILOT_STATE_DIR` overrides), outside the repository.
+on Windows; `AUTOPILOT_STATE_DIR` overrides), outside the repository. Each
+flow has a folder `flows/<flow>/` there with `flow.json`, the question queue
+and the leases. All worktrees of a repository share one state root.
+
+### Driver Commands
+
+`AP` is `python3 skills/autopilot/scripts/autopilot.py`. Version 2 adds
+these commands to the v1 set (`plan`, `run`, `next`, `answer`, `publish`,
+`report`, ...); [driver.md](skills/autopilot/references/driver.md) has
+every flag.
+
+| Command | Purpose |
+|---|---|
+| `flow start`, `flow kind`, `flow status`, `flow list`, `flow stop` | Start a flow (in triage without `--kind`), record the triage result, show the state for a new chat, find the flows of a repository, stop a whole flow |
+| `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
+| `flow next` | The orchestrator's watch call for the whole flow |
+| `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown |
+| `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
+| `layout [--create]` | Show the docs folders, or make the missing ones |
+| `backlog add`, `backlog list` | Write a backlog item, list the items |
+
+### Code Layout
+
+`scripts/autopilot.py` is a thin entry file. The code lives in the package
+`scripts/autopilot_driver/` beside it, in modules of 600 lines or fewer
+(a test checks the limit, Python 3.9 syntax and standard-library imports).
+
+| Modules | Concern |
+|---|---|
+| `common`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks; runner output patterns; response times; usage limits; INI configs |
+| `templates`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, routing docs, tool versions, host capabilities, `doctor` |
+| `plancheck`, `sessions`, `place`, `worktree`, `publish`, `control` | plans and runs: `check-plan`, session start, branch and worktree names, changed files, push and pull request, stop and resume |
+| `events`, `watch`, `answers`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, wake lines, hooks, the final report, agrouter log lines per session |
+| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `questions`, `steps` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the question queue, stories in Git |
+| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention` |
+| `cli` | the argparse parser and `main` |
+
+The full module table and the import order are in "Code Layout" in
+[driver.md](skills/autopilot/references/driver.md).
 
 ## Setup
 
-The other three skills check for ralphex.windows and agrouter first. When
+The other skills check for ralphex.windows and agrouter first. When
 either is missing, they ask to run setup and continue your original request
 afterwards; nothing starts without both tools. A missing key or repository
 config gets an offer to run setup, with the option to continue anyway.
@@ -131,7 +266,7 @@ Run `/autopilot:autopilot-setup` (or `$autopilot-setup`) directly. It walks thro
    .ralphex/config                     runner template, routed keys explained
    .ralphex/scripts/codex-agrouter.sh  Codex through agrouter
    .agrouter/config                    router template: classifier provider, Codex quota prefix,
-                                       disabled CLIs, long-context limits for large doc sets
+                                       disabled CLIs, long-context limits (TypeSafe with docs)
    .autopilot/config                   autopilot template: response times only
    ```
    **Note:** on Windows the wrapper is `codex-agrouter.cmd` plus
@@ -140,14 +275,26 @@ Run `/autopilot:autopilot-setup` (or `$autopilot-setup`) directly. It walks thro
    it into the repository. Setup recommends committing them, because
    teammates need them and ralphex will not start on the default branch
    with uncommitted config.
-5. **Verify** — one routing request to confirm the key and config.
+
+   For TypeSafe with routing docs, setup writes long-context keys into
+   `.agrouter/config` (`long_context = true`, `request_tokens = 128000`,
+   `bytes_per_token = 2.5`, `timeout = 120s`). Without them, long task
+   prompts and plans fail with `request_too_long` and agrouter falls back to
+   the CLI defaults. `doctor` and reconfigure mode flag a repository that
+   lacks these keys. Your global config keeps the short context for manual
+   console use.
+5. **Docs folders** — `AP layout --create` makes the missing
+   `docs/designs/`, plans folder and `docs/backlog/` (with its `README.md`
+   skeleton). It changes no other file. See "Docs Layout" above.
+6. **Verify** — one routing request to confirm the key and config.
 
 On a repository that is already set up, setup switches to **reconfigure
 mode**: it shows every property with its current value and where it comes
 from (this repository, your global config, or built in), lists issues such
-as doc drift, and changes only the properties you pick — executor, phase
-models, routing docs, router on/off, external review, limits, large-doc
-routing, routable CLIs, classifier and key, response times, tool versions.
+as doc drift or missing long-context keys, and changes only the properties
+you pick — executor, phase models, routing docs, router on/off, external
+review, limits, long-context routing, routable CLIs, classifier and key,
+response times, tool versions.
 A missing `.agrouter/config` or `.autopilot/config` is listed as an
 issue and offered first. It then shows the diff and offers to commit or undo. Hand-written wrapper
 scripts are never overwritten without asking.
@@ -183,7 +330,7 @@ codex plugin add code-explainer@svtlv-cc-stuff        # optional
 Local development: `claude --plugin-dir ./autopilot`.
 
 Any other agent host that loads `SKILL.md` skills (Gemini CLI, OpenCode,
-Cursor, Copilot, ...): copy or symlink the four directories in
+Cursor, Copilot, ...): copy or symlink the five directories in
 `autopilot/skills/` side by side into the host's skills directory (they
 reference each other with `../`), plus `code-explainer/skills/*` for plan
 reports. Invoke them by name ("use the autopilot skill to add caching").
@@ -199,8 +346,9 @@ The skills adapt to what the host can do, not to its name:
 | load skills by name, ask with a question tool, start subagents | used when present; otherwise files are read directly, questions go in plain text, work is done inline |
 
 Sandboxed shells need full access (network and long-lived processes) for
-autopilot commands; session state falls back to `.git/autopilot` when the
-home directory is not writable. The host and the executor are independent:
+autopilot commands; session state falls back to `.git/autopilot` (the main
+checkout's `.git`, shared by all its worktrees) when the home directory is
+not writable. The host and the executor are independent:
 a Codex or Gemini host can drive runs executed by Claude Code, and the
 other way round.
 

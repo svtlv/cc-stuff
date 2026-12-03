@@ -4,7 +4,7 @@ description: This skill should be used when the user runs "/autopilot-run" or "$
 argument-hint: "<plan file> [-- extra runner flags such as --tasks-only]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Agent, CronCreate, CronDelete
 metadata:
-  version: "1.1.1"
+  version: "2.0.0"
 ---
 
 # Autopilot Run
@@ -12,6 +12,27 @@ metadata:
 Execute an implementation plan with the autonomous plan runner (ralphex) and
 stay with it until it finishes: report progress, surface every error, and
 restart automatically after failures.
+
+## Worker Mode
+
+The `autopilot` orchestrator starts this skill in a worker subagent with a
+brief (`../autopilot/references/worker.md`). In worker mode:
+
+- never ask the user: answer trivial prompts at once (`--by agent`) and
+  send the critical ones to the flow's queue with `AP question add
+  --session <session> --prompt <id>`, then `AP question wait <qid> --worker
+  <label>`;
+- watch with `AP next <session> --worker <label>`, and post nothing;
+- pass the brief's `--flow`; for a story of an epic run `AP run --plan
+  <plan> --flow <flow> --step <id>` in the story's worktree, then `AP
+  publish <session> --step <id> --worker <label>` and `AP design merge
+  <id> --flow <flow> --worker <label>`;
+- skip Step 0 and the start question of Step 2 (the decide question or
+  the approved epic is the consent), recover per `recovery.md`, and
+  return the JSON summary of `worker.md` instead of Step 5.
+
+A flow stop (`flow stop`) cancels the open questions of the worker: end
+the stage and return `"state": "stopped"`.
 
 ## Paths
 
@@ -32,11 +53,16 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
+| Worker brief (worker mode) | `../autopilot/references/worker.md` |
+| Docs folders and terms | `../autopilot/references/docs-layout.md` |
 
 Read both references before the first driver call. Below, `AP` means
 `python3 <absolute driver path>` (`py -3` on Windows if `python3` is
 missing). If the `autopilot` directory is missing, stop and say that this
 skill needs the whole `autopilot` plugin installed.
+When the driver fails with a Python error (for example a `SyntaxError`
+or a missing standard-library name), tell the user to update Python to the
+latest stable version.
 
 ## Step 0 — Setup Gate
 
@@ -83,7 +109,7 @@ repository root when setup ran in between).
 | `cli_config.spec_problems` not empty | The phase specs would send the wrong executor's models. Recommend starting with `-- --plan-model=: --task-model=: --review-model=:` (this run only) and fixing `.ralphex/config` later; `preflight` response time. |
 | `active_sessions` has a live `run` for this plan | Attach to it: skip Step 3 and go to Step 4 with that session. |
 | `reviews.code_review`: tool `codex`, not usable | The driver skips the external review for this run on its own; say why in one line (from `reason`) and how to fix it. |
-| Where the run works | Run `AP place --plan <path>` and use the recommended option's `run_args` ("Where the Run Works" in `../autopilot/SKILL.md`): a new worktree in `<parent>/workspaces/<repo>/<Summary>` when the plan is on the default branch in the main checkout, here when this is already a worktree or a feature branch. Uncommitted files other than the plan block "here" on the default branch; the worktree leaves them untouched. Never stash or discard them. When the user passed `--worktree` and `place` shows it is not usable, say why and offer the recommended place. `recommended: null`: show `why` and stop until the user fixes it. |
+| Where the run works | Run `AP place --plan <path>` and use the recommended option's `run_args` ("Where the Run Works" in `../autopilot/references/worker.md`): a new worktree in `<parent>/workspaces/<repo>/<Summary>` when the plan is on the default branch in the main checkout, here when this is already a worktree or a feature branch. Uncommitted files other than the plan block "here" on the default branch; the worktree leaves them untouched. Never stash or discard them. When the user passed `--worktree` and `place` shows it is not usable, say why and offer the recommended place. `recommended: null`: show `why` and stop until the user fixes it. |
 
 State what will run in one short table: plan, where (`place`: new
 worktree, this worktree or this checkout), branch (current or the one the
@@ -155,10 +181,10 @@ a new chat, or after any interruption, reattach with `AP next <session>
 
 ## Step 5 — Final Report
 
-Always, whatever the outcome. When invoked by the `autopilot` skill,
-return control to it (it publishes and writes the report for the whole
-flow). Otherwise publish first, as Step 6 of `../autopilot/SKILL.md`
-describes (`AP publish <session> --body-file <file>`: push the branch,
+Always, whatever the outcome. In worker mode, publish as the brief says
+and return the JSON summary: the orchestrator writes the report for the
+whole flow. Otherwise publish first, as "Publish" in
+`../autopilot/references/worker.md` describes (`AP publish <session> --body-file <file>`: push the branch,
 open a pull request against the branch the run started from), then
 follow `report.md` with `AP report --flow <id>`: first every decision
 made without the user (`without_user`), then the goal and what was done

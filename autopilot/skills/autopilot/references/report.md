@@ -27,6 +27,21 @@ decision that the user did not make (by `auto`, `agent`, `autopilot`,
 commits and a diffstat against the default branch. Also read the final
 plan file (it may have moved to `<plans_dir>/completed/`).
 
+A flow with workers adds four fields; they are empty or null for a SIMPLE
+flow:
+
+| Field | Holds |
+|---|---|
+| `design` | the epic: `path`, `title`, `branch` (`epic/<slug>`), `worktree`, `base`, `pr` (the final pull request) |
+| `steps` | one row per story: `id`, `title`, `state`, `depends_on`, `plan`, `branch`, `pr`, `reason`, `sessions` |
+| `backlog` | the backlog items of the flow: `finding_key`, `file`, `title`, `worth`, `priority`, `step`, `state` |
+| `questions` | every relayed question: `qid`, `from`, the question, `answer`, `by` (`user`, `agent` or `auto`), `reason`, `waited_min` |
+
+For a COMPLEX flow the Git summary is `epic/<slug>` against the base
+branch. A flow that stopped before any runner started (at triage or at
+the epic) has an empty `sessions` list; the report then comes from the
+flow state, the decisions and the questions.
+
 For "what was done", summarize the branch changes with code-explainer's
 `summarize` on the branch (`branch` or `changes` target) when it is
 available; otherwise read the diff of the main files and summarize them
@@ -63,6 +78,7 @@ which task stopped and why, at the top.
 # Autopilot report: <task in a few words>
 
 **Result:** done | partly done | failed | stopped · <branch> · <N> commits · <duration>
+**Epic:** <title> · `<design path>` · `epic/<slug>`, only for a COMPLEX flow
 **Pull request:** <link> into <base> (draft when not done) | pushed only: <reason> | not published: <reason>
 **Worktree:** <path> (kept for review; after the merge: `git worktree remove <path>`), only for a run in a new worktree
 **Decided without you:** <N> decisions. Review them below.
@@ -107,6 +123,15 @@ a model. Only when `router_log.found` is false (no agrouter, or no
 Take Status, Minutes and Commit from each run session's `task_log`. "What
 was done" is `did` and `changes` (shorten to one line), or `about` with
 "not finished" for a task that did not end.
+
+For a COMPLEX flow, first give the stories as a table from `steps`:
+| Story | State | Plan | Pull request | Depends on |
+Name each story with its ID and title (`Story 3: UserService`). Then give
+the task table of each story under a line `**Story 3: UserService**`.
+
+## Backlog items added
+One line per item of `backlog`: `- [<title>](<file>) (<worth>, <priority>)`,
+with the story when it has one. When the list is empty, write "None."
 
 ## 3. Open items
 Only items that need the user: failed or skipped tasks, problems that

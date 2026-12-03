@@ -184,7 +184,7 @@ each, and commits outside tasks (review fixes) get their own line.
 | `task-start`, `phase-start` | `▶` | None |
 | `task-done`, `commit` | `✓`, `•` | None |
 | `restart`, `error` | `⚠` | None; recovery follows only on `failed` |
-| `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run |
+| `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run. For `request_too_long`, recommend the long-context keys and apply them between tasks (`limits.md`) |
 | `stalled` (no output for 20 min) | `⚠` | Read the last lines of `log` and add one plain sentence on what it is stuck on; recover only when the process is gone |
 | `limit`, `limit-cleared` | `⏸`, `▶` | The reset as a clock time, per `limits.md` |
 | `auto-answered` | `⏱` | None |
@@ -224,3 +224,26 @@ user's attention and can run beside the monitor loop:
 
 Keep subagents read-only while the run is active. Without subagent support,
 do the same work inline between `next` calls.
+
+The flow workers are subagents of another kind: they run the driver
+commands and own their sessions (`worker.md`). They are not read-only.
+
+## Monitoring a Flow
+
+In a flow with workers, the orchestrator watches the whole flow with one
+`AP flow next --flow <flow>` instead of one `next` per session. The loop
+above stays the same:
+
+| Session loop | Flow loop |
+|---|---|
+| `AP next <session>` | `AP flow next --flow <flow>` |
+| Update lines as written | Update lines with a tag: `[Story 3: UserService · run] ✓ Task 2/5 done ...`, or `[plan] ...` for a session without a story |
+| `PROMPT <kind> (id N)` | `QUESTION <qid> (from <worker>, Story 3: UserService, <kind>)`: relay it ("Relay a Question" in `orchestrator.md`) |
+| `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: restart the worker |
+| — | `Story 3: UserService: planning → running`, `FLOW stopping → stopped` |
+
+Post the tagged lines as they are, with their tag. A worker watches its
+own session with `AP next <session> --worker <label>`. The `next` text of
+a story session names the story too: `session <id> · Story 3: UserService
+· run · running` and `[Story 3: UserService] ...` lines. The worker posts
+nothing: only the orchestrator writes to the user.

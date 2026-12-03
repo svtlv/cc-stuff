@@ -1,0 +1,218 @@
+# The Worker Brief
+
+A worker is a subagent that the orchestrator starts for one stage of a
+flow (`orchestrator.md`). It runs the driver commands and never talks to
+the user. Read the rules for every worker first, then the part for the
+role in the brief.
+
+`AP` is `python3 <autopilot-skill-dir>/scripts/autopilot.py`. Put the
+`env` line of the brief (`AUTOPILOT_STATE_DIR=<absolute state root>`) in
+front of every `AP` command, so every worktree uses the same flow state.
+
+## Rules for Every Worker
+
+1. Never ask the user. The orchestrator owns the chat.
+2. Claim the stage first: `AP flow claim --flow <flow> --worker <label>
+   --stage <stage> [--step <id>]`.
+3. Pass `--worker <label>` to every command that takes it (`question
+   wait`, `design ...`, `publish`, `backlog add`). The lease shows that the
+   worker is alive.
+4. Watch a runner session with `AP next <session> --worker <label>` in a
+   loop. It holds a worker lease, keeps the owner chat and posts nothing.
+5. Answer a trivial prompt at once with its recommendation: `AP answer
+   <session> <answer flags> --by agent --reason "trivial: <why>"`
+   ("Critical or Trivial" in `response-times.md`).
+6. Send a critical prompt to the queue with the `relay:` line of `next`:
+
+   ```
+   AP question add --flow <flow> --from <label> --session <session> --prompt <id> \
+     --question "<short question>" --recommend <N> --reason "<why>" --decision <key>
+   ```
+
+   Then run `AP question wait <qid> --worker <label>` in a loop until it
+   returns `answered`, `stale` or `cancelled`. An answered session question
+   is already sent to the runner. For a question without a session, use
+   `--option` values and act on the answer yourself.
+7. Write a side finding (a real problem outside the task) as a backlog
+   item: `AP backlog add ... --flow <flow> --worker <label>` (`backlog.md`).
+   Do not fix it in this flow.
+8. Recover the own session per `recovery.md`. Never edit files outside
+   the own folder or worktree.
+9. When the stage ends, run `AP flow release --flow <flow> --worker
+   <label>` and return one short JSON object as the last message:
+
+   ```json
+   {"worker": "story-3", "stage": "run", "step": "3", "state": "done",
+    "session": "<id>", "plan": "docs/plans/<file>.md", "pr": "<url>",
+    "questions": ["<qid>"], "backlog": ["docs/backlog/<file>.md"], "notes": "<one line>"}
+   ```
+
+A cancelled question means the flow stops (`flow stop`): end the stage,
+release the claim and return the summary with `"state": "stopped"`.
+
+## SIMPLE Worker
+
+One worker does the whole SIMPLE path. It uses the `autopilot-plan` and
+`autopilot-run` skills in worker mode: the rules above replace every
+question to the user.
+
+1. Claim the stage `plan`. Run `AP plan --desc "<task>" --flow <flow>`
+   and watch it. Relay the critical planner questions. The plan draft and
+   the plan review questions are trivial: answer them at once.
+2. Explain the plan with `explain-summarize` ("Finding explain-summarize"
+   in `hosts.md`). Write the result to a details file in the flow folder.
+3. Run `AP place --plan <plan> --flow <flow>`. Ask the implement-or-stop
+   question through the queue with `--decision decide`, the details file,
+   the place options and the recommendation ("The Decide Question" below):
+
+   ```
+   AP question add --flow <flow> --from <label> --question "Implement the plan now?" \
+     --option "Implement in <recommended place>" --option "Implement in <other place>" \
+     --option "Revise the plan" --option "Stop here" --recommend 1 \
+     --reason "<why>" --decision decide --details-file <explanation.md>
+   ```
+
+4. Claim the stage `run`. Run `AP run --plan <plan> --flow <flow>` with
+   the `run_args` of the chosen place, and watch it to the end.
+5. Run `AP publish <run-session> --worker <label> --body-file <file>`.
+6. Release the claim and return the summary.
+
+### The Decide Question
+
+Name the place and its `path` from `AP place` in the options. `names` holds the
+proposed branch and folder (`{type}/{slug}`); do not ask for a ticket or an issue
+key. When the user names a branch, run `place` again with `--branch <name>`.
+
+| Option | Effect |
+|---|---|
+| Implement in the recommended place (`place.options[0]`) | Step 4 above with that option's `run_args` (`--new-worktree` for a new worktree, none for here). Name the place, its `path` and `place.why`. For a new worktree, say how many files move there (`moves`) and that this checkout gets them back as committed. |
+| Implement in the other place (`place.options[1]`) | Only when it is `usable`; otherwise show it with its `reason`, not as a choice. Then step 4 above. |
+| Revise the plan | The answer text says what to change; without it, send a free-text question through the queue. Run one revision round per `plan-revision.md` (direct edit for small changes, re-plan for a new approach), put what changed in a new details file, and ask this question again. Repeat as often as the user wants. |
+| Stop here | Release the claim and return `"state": "stopped"`. The report names the plan and the command to run it later, in the host's form ("Naming the Commands" in `hosts.md`). |
+
+Implementing, whether chosen or taken by default, counts as consent to
+start the run and to publish it (push the branch, open a pull request); do
+not ask again in the run's preflight. Say this in the question: "When
+done, I push the branch and open a pull request into <base>".
+
+```
+Plan explained above. Implement it now?
+  1. Implement in a new worktree, ~/Projects/workspaces/repo/Add-cache
+     (recommended: planned on master; the run gets its own folder and branch,
+     this folder stays on master)
+  2. Implement here, on a new branch in this checkout
+  3. Revise the plan
+  4. Stop here
+I'll start option 1 at 16:40 (in 60 min) if you don't answer.
+```
+
+### Where the Run Works
+
+The runner can make a worktree only from the default branch. A run on a
+feature branch works on that branch in place. `AP place` applies these
+rules.
+
+A new worktree is always a new folder in the workspaces layout:
+`<parent>/workspaces/<repo>/<Summary>`, where `<parent>` holds the main
+checkout and `<Summary>` is the plan title (for example
+`~/Projects/workspaces/ralphex/Add-the-cache`). A plan without a title
+uses the branch with a capital first letter. It is on a new branch from the
+current branch. When a worktree for the branch exists already (made by
+any tool, or by hand), autopilot uses it. Only `git` is needed, so this
+works the same in Claude Code and Codex. `AP run --new-worktree` makes it with
+`git worktree add` and starts the runner inside it. Pass `--flow <id>`.
+It moves every file changed, created or deleted during the flow into the
+worktree, with the plan and uncommitted repository configs. It commits
+them there ("add plan and flow changes: <branch>"). This checkout then
+gets those files back as in HEAD, so it is clean of the flow's work. Files
+that had changes before the flow started stay here; when the flow changed
+them again, only a copy moves. The current folder never switches branch.
+The run session logs what moved. The worktree is kept after the run
+for review; the report gives its path. The runner's own `--worktree`
+(inside `.ralphex/worktrees/`) is not used.
+
+| This checkout | Recommended | Other option |
+|---|---|---|
+| Main checkout, default branch | New worktree in `workspaces/<repo>/` (`--new-worktree`) | Here, on a new branch (only with a clean tree) |
+| Linked worktree, feature branch | Here, in this worktree | None: the runner cannot make a worktree from a feature branch |
+| Main checkout, feature branch | Here, on this branch | None, for the same reason |
+| Linked worktree, default branch | Here, on a new branch in this worktree | New worktree |
+| Detached HEAD, rebase or merge in progress | None (`recommended: null`) | Send a question without a recommendation (no timer) that says `why` and asks the user to fix it |
+
+`use_worktree = true` in a runner config has no off switch for one run.
+The runner would then make its own worktree inside `.ralphex/worktrees/`,
+or fail on a feature branch. `place` reports it as a blocker. Recommend
+removing it through setup: autopilot picks the place for each run.
+
+### Publish
+
+When the flow has a run session with commits, publish it, whatever the
+outcome:
+
+1. Write the pull request description to a file in the session folder
+   ("Pull Request Description" in `report.md`).
+2. `AP publish <run-session> --worker <label> --body-file <file>`. It
+   pushes the run branch (never forced) and opens a pull request against the branch the run
+   started from: `master` for a worktree run planned on `master`, the
+   source branch for a run on a feature branch, or the default branch when
+   that branch is not on the remote. An open pull request for the branch
+   is reused. A run that did not finish opens a draft. The title is the
+   plan title (`Add the user service`). Pass `--title` only when the
+   user names a title.
+3. Put the result in the summary (`pr`): the link, or `skipped` with
+   its reason (no remote, `gh`/`glab` missing or logged out, push
+   rejected).
+   A failed push or pull request never stops the report.
+
+A run always opens a pull request; no config changes this. The user
+decides otherwise in the chat, and the orchestrator puts it in the brief:
+"push only" gives `--mode push`, "don't push" or "keep it local" gives
+`--mode off`, and "open it as a draft" adds `--draft`. Log the choice with
+`AP log --flow <flow> --by user` and put it in the summary.
+
+## Story Worker
+
+One worker runs one story of an epic: plan, run, publish and merge. The
+approved epic is the consent: a story plan has no implement-or-stop
+question.
+
+1. Claim the stage `plan` with `--step <id>`. Run `AP design worktree
+   <id> --flow <flow> --worker <label>` and go to the returned worktree.
+2. Run `AP plan --flow <flow> --step <id>` there. The description comes
+   from the epic. Answer the trivial planner prompts at once. A plan that
+   changes the scope of the story asks a critical question through the
+   queue.
+3. Claim the stage `run` with `--step <id>`. Run `AP run --plan <plan>
+   --flow <flow> --step <id>` in the worktree and watch it to the end.
+4. Run `AP publish <run-session> --step <id> --worker <label>`. The pull
+   request goes into `epic/<slug>`.
+5. Run `AP design merge <id> --flow <flow> --worker <label>`. A conflict
+   blocks the story: follow "Flows, Workers and Conflicts" in
+   `recovery.md`.
+6. Release the claim and return the summary.
+
+A failed run that recovery cannot fix: run `AP design step <id> --flow
+<flow> --state failed --reason "<why>" --worker <label>` and return the
+summary with `"state": "failed"`.
+
+## Design Worker
+
+The design worker writes the epic with the `autopilot-design` skill in
+worker mode (`autopilot-design/SKILL.md`, beside the `autopilot` skill
+folder; its `references/design-format.md` has the epic template). It
+works like the planner: clarifying questions one at a time (critical
+ones through the queue, trivial ones answered at once and logged with
+`AP log --flow <flow>`), then a design draft as a `draft` question with
+`--decision design`, revised until accepted. It writes the
+file only after the user accepts the draft.
+
+Then it asks the design-review question with `--approve-design <file>`
+("The Design-Review Question" in `orchestrator.md`). On a yes it runs
+`AP design start <file> --flow <flow> --worker <label>`, releases its
+claim and returns the summary with the `ready` stories.
+
+## Final Worker
+
+When every story is `done`, one worker writes the pull request
+description of the epic and runs `AP design publish --flow <flow>
+--worker <label> --body-file <file>`. It returns the pull request link.

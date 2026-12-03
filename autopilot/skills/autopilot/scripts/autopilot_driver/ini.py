@@ -1,0 +1,194 @@
+"""INI config files: read, merge, set, unset and show keys."""
+import os
+import re
+import sys
+from pathlib import Path
+
+from . import common
+from .common import die, emit
+
+
+# secret keys: api_key, *_token (not bytes_per_token), *secret*, *password*
+SECRET_KEY = re.compile(r'(?i)(api_key|(?<!_per)_token$|^token$|secret|password|passwd)')
+
+HEADER_RE = re.compile(r'^\s*([#;]\s*)?\[([^\]]+)\]\s*$')
+
+
+def _key_re(key):
+    return re.compile(r'^\s*([#;]\s*)?' + re.escape(key) + r'\s*=')
+
+
+def ini_set(text, key, value, section=None, comment=None):
+    """Set key (optionally in [section]), reusing a commented template line.
+
+    comment, when given, is written as full-line comments right above the key
+    (inline comments would become part of the value) unless already present.
+    """
+    if not value:
+        text = ini_set(text, key, '\0', section, comment)
+        return text.replace(f'{key} = \0', f'{key} =')
+    if comment:
+        text = ini_set(text, key, value, section)
+        lines = text.splitlines()
+        start = lines.index(f'[{section}]') if section else 0
+        target = next(i for i in range(start, len(lines))
+                      if lines[i].strip() == f'{key} = {value}'.strip())
+        notes = [f'# {c}'.rstrip() for c in comment.splitlines()]
+        if lines[max(0, target - len(notes)):target] != notes:
+            lines[target:target] = notes
+        return '\n'.join(lines) + '\n'
+    lines = text.splitlines()
+    start, end = 0, len(lines)
+    if section:
+        start = None
+        for i, line in enumerate(lines):
+            m = HEADER_RE.match(line)
+            if m and m.group(2).strip() == section and (start is None or not m.group(1)):
+                start = i
+                if not m.group(1):
+                    break
+        if start is None:
+            if lines and lines[-1].strip():
+                lines.append('')
+            lines += [f'[{section}]', f'{key} = {value}']
+            return '\n'.join(lines) + '\n'
+        lines[start] = f'[{section}]'
+        start += 1
+        end = next((i for i in range(start, len(lines)) if HEADER_RE.match(lines[i])
+                    and not HEADER_RE.match(lines[i]).group(1)), len(lines))
+        # a commented header of another section also ends a template section
+        end = next((i for i in range(start, end) if HEADER_RE.match(lines[i])), end)
+    else:
+        end = next((i for i, l in enumerate(lines) if HEADER_RE.match(l)
+                    and not HEADER_RE.match(l).group(1)), len(lines))
+    pattern = _key_re(key)
+    active = [i for i in range(start, end) if pattern.match(lines[i])
+              and not pattern.match(lines[i]).group(1)]
+    commented = [i for i in range(start, end) if pattern.match(lines[i])]
+    target = active[-1] if active else (commented[-1] if commented else None)
+    if target is None:
+        insert = end
+        while insert > start and not lines[insert - 1].strip():
+            insert -= 1
+        lines.insert(insert, f'{key} = {value}')
+    else:
+        lines[target] = f'{key} = {value}'
+    return '\n'.join(lines) + '\n'
+
+
+def ini_active(text):
+    """Yield (section, key, value) for active lines."""
+    section = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line[0] in '#;':
+            continue
+        m = HEADER_RE.match(line)
+        if m:
+            section = m.group(2).strip()
+            continue
+        if '=' in line:
+            key, value = line.split('=', 1)
+            yield section, key.strip(), value.strip()
+
+
+def redact(key, value):
+    return '<set>' if value and SECRET_KEY.search(key) else value
+
+
+def cmd_config_set(args):
+    path = Path(args.file).expanduser()
+    if args.value_stdin:
+        value = sys.stdin.readline().strip()
+    else:
+        value = args.value if args.value is not None else ''
+    if args.value_stdin and not value:
+        die('no value on stdin')
+    repo = common.git_root()
+    if value and SECRET_KEY.search(args.key) and repo and \
+            path.resolve().is_relative_to(Path(repo).resolve()):
+        die(f'refusing to write the secret {args.key} into {path}: repository configs are '
+            'committed; store it in the global config or the environment')
+    text = path.read_text(encoding='utf-8') if path.exists() else ''
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if args.private and not common.WINDOWS:
+        os.chmod(path.parent, 0o700)
+    path.write_text(ini_set(text, args.key, value, args.section, args.comment),
+                    encoding='utf-8')
+    if args.private and not common.WINDOWS:
+        os.chmod(path, 0o600)
+    where = f'[{args.section}] ' if args.section else ''
+    emit({'ok': True, 'file': str(path), 'set': f'{where}{args.key}',
+          'value': redact(args.key, value) if not args.value_stdin else '<set>'})
+
+
+def cmd_config_show(args):
+    path = Path(args.file).expanduser()
+    if not path.exists():
+        die(f'missing: {path}')
+    out, last = [], object()
+    for section, key, value in ini_active(path.read_text(encoding='utf-8')):
+        if section != last and section:
+            out.append(f'[{section}]')
+        last = section
+        out.append(f'{key} = {redact(key, value)}')
+    print('\n'.join(out) if out else '(no active settings: template only)')
+
+
+def router_config_paths(repo):
+    base = os.environ.get('AGROUTER_CONFIG_DIR')
+    glob = Path(base) if base else Path.home() / '.config/agrouter'
+    paths = [glob / 'config']
+    if repo:
+        paths.append(Path(repo) / '.agrouter/config')
+    return paths
+
+
+def router_log_path(repo):
+    """agrouter's console log for a repo (<log_dir>/agrouter.log), or None without log_dir."""
+    if not repo:
+        return None
+    repo = Path(repo)
+    log_dir = merged(router_config_paths(repo)).get('agrouter', {}).get('log_dir')
+    if not log_dir:
+        return None
+    path = Path(log_dir).expanduser()
+    return (path if path.is_absolute() else repo / path) / 'agrouter.log'
+
+
+def cli_config_paths(repo):
+    base = os.environ.get('RALPHEX_CONFIG_DIR')
+    glob = Path(base) if base else Path.home() / '.config/ralphex'
+    paths = [glob / 'config']
+    if repo:
+        paths.append(Path(repo) / '.ralphex/config')
+    return paths
+
+
+def merged(paths):
+    data = {}
+    for path in paths:
+        if path.exists():
+            for section, key, value in ini_active(path.read_text(encoding='utf-8')):
+                data.setdefault(section or '', {})[key] = value
+    return data
+
+
+def cmd_config_unset(args):
+    """Comment out a key so it inherits again (global config or default)."""
+    path = Path(args.file).expanduser()
+    if not path.exists():
+        die(f'missing: {path}')
+    lines = path.read_text(encoding='utf-8').splitlines()
+    section, changed = None, 0
+    for i, line in enumerate(lines):
+        m = HEADER_RE.match(line)
+        if m and not m.group(1):
+            section = m.group(2).strip()
+            continue
+        km = _key_re(args.key).match(line)
+        if km and not km.group(1) and section == args.section:
+            lines[i] = '# ' + line
+            changed += 1
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    emit({'ok': True, 'file': str(path), 'unset': args.key, 'lines': changed})

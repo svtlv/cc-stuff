@@ -20,9 +20,17 @@ cc-stuff/
 │   ├── agents/             # Specialized subagents (optional)
 │   ├── hooks/              # Event hooks (optional)
 │   └── README.md           # Plugin documentation
+├── docs/
+│   ├── backlog/            # Deferred work, one file per item, with a README.md index
+│   ├── designs/            # Epics (multi-plan designs); never inside docs/plans/
+│   └── plans/              # Plans for the plan runner
+├── scripts/                # validate_plugins.py
+├── tests/                  # python3 -m unittest discover -s tests
 ├── AGENTS.md               # This file
 └── README.md               # Marketplace overview
 ```
+
+Keep epics out of `docs/plans/`: the plan runner reads every file there as a plan.
 
 ## Marketplace Registry
 
@@ -89,9 +97,27 @@ When a plugin benefits from another plugin but does not require it, declare it i
 
 Keep this documentation-only field in the Claude manifest; it is not a runtime dependency declaration and Claude validation may warn that it is ignored. Document the same optional integration in the plugin README for both hosts. Skills that use an optional dependency must detect at runtime whether the dependency's skills appear in the active session, and fall back gracefully (offer install instructions or an alternative path) when they do not.
 
+## Python Version
+
+`.python-version` holds the development Python. CI runs only that version (`python-version-file` in `.github/workflows/tests.yml`); change it only when the project moves to another Python. Keep helpers backward compatible with the documented minimum (`Python 3.9+`): `tests/test_autopilot_layout.py` parses the autopilot driver as Python 3.9. A skill that runs a Python helper tells the user to update Python to the latest stable version when the helper fails with a Python error.
+
 ## Path Portability
 
 Never hardcode absolute paths inside hook commands or MCP server configs. Hook commands may use `${CLAUDE_PLUGIN_ROOT}` (also supplied by Codex for compatibility). Scripts should accept `${PLUGIN_ROOT}` first and fall back to `${CLAUDE_PLUGIN_ROOT}` or their own file location. Skill shell commands must resolve helpers from the active skill path because these environment variables are not guaranteed outside hooks. Codex hooks require trust review in the host before running.
+
+## Large Helper Scripts
+
+A skill helper script starts as one file. When it grows large, turn it into a package beside a thin entry point, as these plugins do:
+
+| Entry point | Package |
+|---|---|
+| `partner-agents/skills/partner/scripts/partner.py` | `partner_agents/` |
+| `autopilot/skills/autopilot/scripts/autopilot.py` | `autopilot_driver/` |
+
+- Keep the entry file at its old path: hooks, wrappers, briefings and detached processes start it. It only imports the package's `cli.main` and calls it; it defines no functions.
+- Give the package a name that differs from the entry file. A package named `autopilot` would hide `autopilot.py` on `import autopilot`.
+- Split the package by concern into small modules without import cycles. Keep the standard library only.
+- Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
 
 ## Testing a Plugin Locally
 

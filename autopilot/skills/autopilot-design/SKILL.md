@@ -1,0 +1,263 @@
+---
+name: autopilot-design
+description: This skill should be used when the user runs "/autopilot-design" or "$autopilot-design", or asks to "design this", "write an epic", "plan an epic", "write a design document for autopilot", "split this into stories", "design it before planning" or "convert this svtlv design into an epic". It writes an epic (a design document in docs/designs/<YYYYMMDD>-<slug>.md) from a task the way the plan runner's plan mode writes a plan - it reads the context files and the code, asks clarifying questions one at a time (the critical ones reach the user through the flow's question queue with a recommended answer and a response time, the trivial ones are answered at once and logged), shows a design draft and revises it until it is accepted, then writes the file, checks it with the driver's design check and prepares the design review. The epic stays high level - the overall design and one story per future plan, with its scope, dependencies and "Done when".
+argument-hint: "[task description | --convert <design file>]"
+allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Skill
+metadata:
+  version: "2.0.0"
+---
+
+# Autopilot Design
+
+Write an epic: a design document that gives the overall design and a
+high-level plan of stories. Each story later becomes one ralphex plan, one
+run and one pull request. Work like the plan mode of the runner:
+clarifying questions first, then a draft, revised until it is accepted.
+Write the epic file only after the draft is accepted.
+
+```
+ task ─► context + code ─► clarifying questions ─► draft ─► accept?
+                            critical: queue          ▲         ├─ revise / edited ─┐
+                            trivial: answer + log    └─────────┼───────────────────┘
+                                                               ├─ reject ─► end the flow, report
+                                                               └─ accept ─► docs/designs/<file>.md
+                                                                              ─► design check ─► design review
+```
+**Note:** the user sees only the critical questions and the drafts. The
+epic file appears in `docs/designs/` only after the user (or the response
+time) accepts a draft. The design-review question then decides whether
+the stories start.
+
+## Modes
+
+| Mode | Who starts it | Critical questions |
+|---|---|---|
+| Worker | the `autopilot` orchestrator, in a subagent, with a brief ("Design Worker" in `../autopilot/references/worker.md`) | `AP question add`, then `AP question wait` in a loop; never ask the user |
+| Inline | the orchestrator chat itself, when the host has no subagents | `AP question add`, then the same chat relays it ("Inline Mode" in `../autopilot/references/orchestrator.md`); never block in `question wait` |
+| Standalone | the user runs this skill directly | as inline, in a flow that Step 1 starts |
+
+Every mode uses the flow's queue, so each critical question has a
+recommendation, a response time and a log entry.
+
+## Paths
+
+Resolve paths from the directory holding this `SKILL.md`:
+
+| Item | Path |
+|---|---|
+| Epic template and svtlv conversion | `references/design-format.md` |
+| Driver | `../autopilot/scripts/autopilot.py` |
+| Driver reference | `../autopilot/references/driver.md` |
+| Worker brief | `../autopilot/references/worker.md` |
+| Relay, inline mode, design review | `../autopilot/references/orchestrator.md` |
+| Response times | `../autopilot/references/response-times.md` |
+| Docs folders and terms | `../autopilot/references/docs-layout.md` |
+| Backlog items | `../autopilot/references/backlog.md` |
+| Setup gate | `../autopilot/references/preflight.md` |
+| Host capabilities | `../autopilot/references/hosts.md` |
+| Final report | `../autopilot/references/report.md` |
+
+Below, `AP` means `python3 <absolute driver path>` (`py -3` on Windows
+if `python3` is missing), with the `env` line of the flow
+(`AUTOPILOT_STATE_DIR=<absolute state root>`) in front. If the
+`autopilot` directory is missing, stop and say that this skill needs the
+whole `autopilot` plugin installed.
+When the driver fails with a Python error (for example a `SyntaxError`
+or a missing standard-library name), tell the user to update Python to the
+latest stable version.
+
+## Step 0 — Setup Gate
+
+Standalone only: follow `preflight.md` first. A worker and the inline
+chat skip it, because the orchestrator ran it.
+
+## Step 1 — Flow and Claim
+
+1. Standalone: run `AP flow start --kind complex --task "<task in one
+   line>"` from the repository root. Keep `flow`, `flow_dir` and `env`.
+   A worker takes them from its brief.
+2. Claim the stage: `AP flow claim --flow <flow> --worker <label> --stage
+   design`. Use the label of the brief, else `design-1`.
+3. The flow folder (`<state root>/flows/<flow>/`) holds the drafts and
+   the review file. Never put them in the repository.
+
+`--convert <file>`: the input is an existing design, for example an svtlv
+design without `**Depends on:**` lines. Run `AP design check <file>` for
+its problems and follow "Convert an svtlv Design" in `design-format.md`.
+The converted text is the first draft (Step 4). The original file stays
+untouched until a draft is accepted.
+
+## Step 2 — Read the Context
+
+Read before the first question, so each recommendation rests on facts:
+
+1. `AP layout`: the `context_files` (`CLAUDE.md`, `AGENTS.md`,
+   `docs/architecture/*.md`) and the folders. Read every context file.
+2. The epics in `docs/designs/`: their style, and work that overlaps.
+3. The open items in `docs/backlog/` that the task touches.
+4. The code the task touches: entry points, data model, public APIs,
+   configuration, tests. Read enough to write "Today" from facts.
+
+A real problem outside the task is a backlog item, not part of the epic:
+`AP backlog add ... --flow <flow> --worker <label>` (`backlog.md`).
+
+## Step 3 — Clarifying Questions
+
+Ask one question at a time. Give 2–4 numbered options, one
+recommendation and its reason. Ask only what changes the design. Put the
+details that a story plan can settle in the Open questions table, with
+the story that settles them.
+
+| Critical: ask through the queue | Trivial: answer at once |
+|---|---|
+| The architecture, a component boundary, which service owns what | A name of a component, a file or a story |
+| The data model, a public API or a storage format | A location that the codebase already shows |
+| A new dependency, library or service | A choice that the code, the task or an earlier answer settles |
+| Security, credentials, data loss, shared or remote state | The order of stories that do not depend on each other |
+| The scope: what is in, what is out, what the user sees | The wording of a "Done when" that the scope settles |
+| The split into stories and their order | |
+
+When in doubt, the question is critical.
+
+A critical question:
+
+```
+AP question add --flow <flow> --from <label> --question "<question>" \
+  --option "<option 1>" --option "<option 2>" --recommend <N> \
+  --reason "<why>" --decision question
+```
+
+- Worker: run `AP question wait <qid> --worker <label>` in a loop until
+  it returns `answered` or `cancelled`. Use `answer.summary` (or
+  `answer.text` for free text).
+- Inline and standalone: relay it ("Relay a Question" in
+  `orchestrator.md`): `AP flow next --flow <flow> --timeout 60` returns
+  `QUESTION <qid>`; show it, run `AP question shown <qid>`, and on the
+  reply run its `answer:` command with `--by user`. Without a reply, run
+  `flow next` in the background; at the deadline it returns the
+  recommendation (`by auto`).
+- A question without a safe default (a name only the user knows) uses
+  `--kind question` and no recommendation: it waits without a timer.
+
+A trivial question: decide it and log it:
+
+```
+AP log --flow <flow> --kind decision --by agent --text "<question> → <answer>" \
+  --reason "trivial: <why>"
+```
+
+Inline and standalone also post one line: `⏩ <question, short> →
+<answer> (<why>)`. A worker posts nothing.
+
+A `cancelled` answer means the flow stops: release the claim and end
+(worker: return the summary with `"state": "stopped"`).
+
+## Step 4 — The Draft
+
+1. Write the whole epic in the template of `design-format.md` to
+   `<flow_dir>/epic-draft-<round>.md` (round 1, 2, ...). Keep it high
+   level (see Rules). Record every answer in the Decision log, with who
+   decided (user, agent or auto).
+2. Run `AP design check <draft> --flow <flow> --worker <label>`. Fix every
+   problem before the user sees the draft.
+3. Ask:
+
+   ```
+   AP question add --flow <flow> --from <label> --kind draft \
+     --question "Accept the epic draft?" --recommend 1 --reason "<why>" \
+     --decision design --details-file <flow_dir>/epic-draft-<round>.md
+   ```
+
+   Recommend `accept` when the draft settles every critical question and
+   passes the check. When a gap stays that only the user can close,
+   recommend `revise` with the gap (`--recommend 2 --recommend-text
+   "<gap>"`). Relay or wait as in Step 3.
+4. Act on the answer:
+
+| Answer | Action |
+|---|---|
+| `accept` | Step 5 with this draft. |
+| `revise: <feedback>` | Change the draft per the feedback in the next round file. A feedback that opens a new critical choice asks it first (Step 3). Run the check, then ask again. |
+| `edited` | The user changed the draft file. Read it, keep every edit, fix only the check problems, and say which in the reason. Ask again. |
+| `reject` | Log it. Worker: release the claim and return `"state": "rejected"`; the orchestrator stops the flow and reports. Inline and standalone: `AP flow stop --flow <flow> --reason "epic rejected"`, then the report. |
+
+Ask again after every change. Repeat as often as the user wants.
+
+## Step 5 — Write and Check the Epic
+
+1. Write the accepted draft, unchanged, to
+   `docs/designs/<YYYYMMDD>-<slug>.md`: today's date and a short
+   kebab-case slug of the title. The slug names the integration branch
+   `epic/<slug>`, so use a slug that no earlier epic has: `design start`
+   refuses an existing `epic/<slug>` branch of another flow. Make `docs/designs/` when it is missing. Never put the
+   epic in the plans folder (`docs-layout.md`).
+2. Run `AP design check <file> --flow <flow> --worker <label>` until the
+   verdict is `ready`. A fix that changes the design (scope, stories,
+   dependencies) needs a new draft round (Step 4).
+3. Do not commit the file: `design start` commits it on `epic/<slug>`.
+4. Write the review file `<flow_dir>/epic-review.md` for the
+   design-review question. Use `explain-summarize` on the epic when it is
+   available ("Finding explain-summarize" in `hosts.md`). Otherwise write
+   it: the goal in two sentences, the story table (story, title, depends
+   on, done when), the waves of `design check` (which stories run in
+   parallel), the graph with its Note, the open questions per story and
+   the decisions made without the user.
+
+## Step 6 — Design Review and Hand-Over
+
+1. Claim the stage `design-review` (`AP flow claim ... --stage
+   design-review`).
+2. Ask the design-review question ("The Design-Review Question" in
+   `orchestrator.md`):
+
+   ```
+   AP question add --flow <flow> --from <label> --approve-design docs/designs/<file>.md \
+     --question "Start the stories of this epic?" --recommend 1 \
+     --reason "<why>" --decision design --details-file <flow_dir>/epic-review.md
+   ```
+
+3. On `yes`, run `AP design start <file> --flow <flow> --worker <label>`.
+   It records the integration branch, its worktree and the `ready`
+   stories.
+4. On `no`, the epic stays in `docs/designs/` and no story starts.
+
+Then hand over:
+
+- Worker: run `AP flow release --flow <flow> --worker <label>` and
+  return the JSON summary of `worker.md` with `"design"` (the epic path)
+  and `"ready"` (the story IDs), or `"state": "stopped"` after a `no`.
+- Inline: continue the orchestrator flow ("COMPLEX Path" in
+  `../autopilot/SKILL.md`).
+- Standalone: after a `yes`, continue the flow with the `autopilot` skill
+  (it finds the flow with `AP flow list --active`). After a `no`, report
+  with `AP report --flow <flow>` (`report.md`). Name the epic and how to
+  start its stories later.
+
+## Rules
+
+- Never write the epic file before a draft is accepted.
+- Stay high level: architecture, components, decisions and stories. No
+  tasks, no file-by-file changes, no code: the story plans add them.
+- One story is one plan of about ten tasks or fewer and one pull request.
+  It ships alone and keeps the system working.
+- A story depends only on what it needs (the code, data or API of an
+  earlier story). Stories without a dependency run in parallel, at most
+  3 at a time.
+- Each "Done when" is a result that someone can check.
+- A worker never talks to the user. The orchestrator owns the chat.
+
+## Output Language
+
+Write all text for the user in ASD-STE100 Simplified Technical English:
+questions, drafts, the epic and the review file. Do not apply it to code,
+identifiers, file paths, commands, quotes, error messages or the driver's
+update lines.
+
+- Use one word for one meaning. Use the terms epic, story and task
+  (`docs-layout.md`).
+- Write sentences of 20 words or fewer for instructions and 25 words or
+  fewer for descriptions.
+- Use the active voice, simple tenses and the imperative for
+  instructions. Keep paragraphs to six sentences or fewer.
+- When the user writes in a different language, use that language with
+  the same short, simple rules.

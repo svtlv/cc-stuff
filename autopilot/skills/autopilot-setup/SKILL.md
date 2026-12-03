@@ -4,7 +4,7 @@ description: This skill should be used when the user runs "/autopilot-setup" or 
 argument-hint: "[tools | key | repo | reconfigure] (default: all, or reconfigure when the repository is already set up)"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion
 metadata:
-  version: "1.1.1"
+  version: "2.0.0"
 ---
 
 # Autopilot Setup
@@ -40,6 +40,9 @@ Resolve from the directory holding this `SKILL.md`:
 | Windows scripts and PowerShell commands | `../autopilot/references/windows.md` |
 
 Read `install.md` before Stage 2 and `config-recipes.md` before Stages 3–4.
+When the driver fails with a Python error (for example a `SyntaxError` or a
+missing standard-library name), tell the user to update Python to the latest
+stable version.
 
 ## Interaction Rules
 
@@ -216,9 +219,14 @@ teammates and CI may have no global config.
    Windows pair on Windows), then set `codex_command` to the returned path.
 4. Set the router keys from "Recipe: Repository Router Config" in
    `config-recipes.md`: the classifier provider, the Codex quota prefix,
-   `[cli.<name>] enabled = false` for a missing or unwanted CLI and, when
-   the chosen docs exceed about 60 KB in total (sum file sizes), the
-   long-context limits ("Large Doc Sets"). Never a key.
+   `[cli.<name>] enabled = false` for a missing or unwanted CLI and, for
+   every repository with routing docs and the TypeSafe classifier, the
+   "Long Context" keys: `[classifier.typesafe] long_context = true`,
+   `request_tokens = 128000`, `bytes_per_token = 2.5` and
+   `[agrouter] timeout = 120s`. Without them, long task prompts fail
+   with `request_too_long` and the run falls back to the CLI defaults.
+   Write them by default, whatever the size of the docs. The OpenAI
+   classifier gets none of them. Never a key.
 5. `.autopilot/config` keeps its template defaults. Response times
    (Stage 4b) go there when the user changes them for this repository.
    They are the only autopilot setting.
@@ -235,6 +243,13 @@ teammates and CI may have no global config.
 Finally recommend committing the files ("Committing"), and explain why: an
 uncommitted config blocks runs on the default branch, and teammates need it.
 Keeping them local is the alternative.
+
+8. Run `AP layout`. When `missing` lists folders, offer `AP layout
+   --create` (Recommended): it makes `docs/designs/`, the plans folder,
+   `docs/backlog/` and the backlog README skeleton
+   (`../autopilot/references/docs-layout.md`). It changes no other file.
+   Show each `problems` entry with its fix: a `plans_dir` that holds
+   `docs/designs/` must move beside it.
 
 ## Stage 4b — Response Times (optional)
 

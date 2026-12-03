@@ -150,3 +150,53 @@ After a limit, a restart of the chat, or a new chat taking charge:
 
 The wake line, the watchdog and the hooks all lead here, so a run is never
 left without its chat for long after a limit resets.
+
+## Flows With Workers
+
+In a flow with workers (`orchestrator.md`), the orchestrator chat owns
+every session of the flow. Workers start the sessions, but the update
+lines, the wake line and the hooks go to the orchestrator.
+
+| v1 (one session) | Flow with workers |
+|---|---|
+| `AP next <session>` | `AP flow next --flow <flow>` |
+| `AP next <session> --catch-up` | `AP flow next --flow <flow>` (a new chat gets the head question again with `REPLAY`) |
+| Wake line `autopilot: reattach to run <session> ...` | `autopilot: reattach to flow <flow> (...)`, one line per flow |
+| The hooks name `AP next <session>` | The hooks name `AP flow next --flow <flow>` |
+| `AP watch-status` | `AP flow list --active`, then `AP flow status --flow <flow>` |
+
+A worker watches its own session with `next <session> --worker <label>`.
+Its worker lease does not count as a watching chat: only `flow next`
+does. A request about one story goes to that story's worker through the
+same commands as in v1 (`stop <session> --after-task`, `resume`).
+
+## Stop a Whole Flow
+
+```
+AP flow stop --flow <flow> [--after-task] [--reason T]
+     │
+     ├─ flow state ─► stopping: plan, plan-review, run, resume, design start
+     │                and design worktree refuse new launches of the flow
+     ├─ at once ─────► cancel the open questions, stop every live session,
+     │                 mark the active claims stopped ─► stopped
+     └─ --after-task ► each runner finishes and commits its current task;
+                       questions and claims stay until its session stops ─► stopped
+```
+**Note:** both forms block new runner launches at once. The at-once form
+ends everything now. The `--after-task` form lets each runner reach its
+task boundary, so its worker can still answer what the runner needs.
+Both forms report `stopping` while a Git command of the flow still runs.
+
+| User says | Action |
+|---|---|
+| "Stop everything", "stop the flow" | `AP flow stop --flow <flow>` |
+| "Stop after the current tasks" | `AP flow stop --flow <flow> --after-task` |
+| "Stop story 3 only" | `AP stop <session of story 3> --after-task`; the other stories continue |
+
+After `flow stop`, stop the finished worker subagents with the host tool.
+A worker in `question wait` gets `cancelled` and returns. `flow next`
+reports `FLOW stopping → stopped` when no claim and no live session is
+left. Then write the final report. A stopped flow does not start again:
+start a new flow for the remaining work. A new flow does not take over the
+`epic/<slug>` branch: merge its finished stories first, then write the
+remaining stories as an epic with another slug.

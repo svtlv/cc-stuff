@@ -12,7 +12,7 @@ failed ─► classify ─► known fix? ──yes──► apply ─► log ─
                                                    no ─► stop: report + what is needed
         ◄──────────────── up to 3 recovery rounds per flow ─────────────────────────┘
 ```
-**Note:** the driver already retries crashes, and the runner and driver wait out rate limits on their own (`limits.md`); a limited run is never a failure to recover from. This
+**Note:** the driver already retries crashes, and the runner and driver wait out rate limits on their own (`limits.md`); a limited run is never a failure to recover from, and neither is a router fallback. This
 playbook starts where the driver gives up: fatal errors, the restart limit,
 or the same error three times.
 
@@ -31,6 +31,7 @@ or the same error three times.
 | Codex missing or logged out during the external review | Handled by the driver: it restarts the run without the review (`review-skipped`). Report it; offer `codex login` or `external_review_tool = none` for later. | yes (automatic) |
 | `unknown flag` / `unknown option` | Remove the offending flag from the extra arguments or the config line it came from; start again. | yes |
 | `agrouter: ... config` / exit 2 from the router | `AP config-show` the router configs, fix the key named in the error per `config-recipes.md`. | yes, except the API key |
+| `router-fallback` with code `request_too_long` | Not a failure: the run continues on the CLI defaults. Recommend the long-context keys (setup `reconfigure`, property 8) and apply them between tasks, after a `task-done` line ("Router Fallback: request_too_long" in `limits.md`). TypeSafe only. | yes (between tasks) |
 | `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. Log it as a critical decision and say so in the report. | bypass yes, key no |
 | Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps. Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
@@ -76,3 +77,23 @@ AP log <session> --kind fix --text "<commit sha: what changed>" --reason "<root 
 
 - Tell the user in one or two lines what failed, what was done, and that the
   run is starting again.
+
+## Flows, Workers and Conflicts
+
+In a flow with workers (`orchestrator.md`), the worker of a stage does the
+recovery of its own session with this playbook. The orchestrator recovers
+the workers themselves:
+
+| Problem | Action |
+|---|---|
+| A worker subagent ends without its JSON summary | Read `AP flow status --flow <flow>`. Start a new worker with a new label and a resume brief ("Restart a Worker" in `orchestrator.md`). |
+| `flow next` reports `LOST session` | The supervisor exited. The new worker runs `AP resume <session>` for a run (the story stays on the session), or starts the plan again with the same `--flow` and `--step`. |
+| `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. Start a new worker with a new label; its claim marks the old one `lost`. |
+| 3 restarts of one stage and story (`restarts` in `flow status`) | Start no new worker. Ask a `recovery` question: retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
+| `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again. |
+| A conflict the worker cannot resolve safely | The worker asks a `recovery` question with the conflicting files in a details file. Never take one side of a conflict without a check. |
+| A failed story | Its dependents are `blocked`. A retry queues it again (`design step <id> --state queued`), which also frees them. |
+
+The 3 recovery rounds count per session, and the 3 worker restarts count
+per stage and story. Log each restart on the flow: `AP log --flow <flow>
+--kind recovery --text "<what>" --reason "<why>"`.

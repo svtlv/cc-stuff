@@ -19,7 +19,9 @@ are optional. The driver uses the same Python implementation on all platforms.
 | Reading files | Sibling skills and references are loaded by path | — |
 
 State goes to `~/.local/state/autopilot` (`%LOCALAPPDATA%\autopilot`), or
-to `<repo>/.git/autopilot` when a sandbox blocks the home directory. The
+to `<repo>/.git/autopilot` when a sandbox blocks the home directory (the
+common `.git` of the main checkout, so every linked worktree uses the same
+folder). The
 driver strips the host's own session variables (`CLAUDECODE`,
 `CODEX_THREAD_ID`, `CODEX_SANDBOX`, ...) from the runner's environment, so
 a nested `claude` or `codex` never believes it runs inside the host.
@@ -36,10 +38,14 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Scheduled prompts (Claude Code: `CronCreate`) | Optional watchdog when the tab cannot be typed into | Typed wake line, notification |
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
 | Loading a skill by name (Skill tool, `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
-| Subagents | Diagnosis, large report walkthroughs | Do the same work inline |
+| Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
 
 Never block on a question tool while a session runs: it stops monitoring
 and recovery. Ask runtime questions in plain text (`monitoring.md`).
+
+A worker subagent never talks to the user and never uses a question tool:
+it sends critical questions to the flow's queue (`worker.md`). Only the
+orchestrator chat asks the user.
 
 A turn that ends while a session runs is fine only when something will wake
 the agent again (a completion notice). Without one, keep the turn active
@@ -50,10 +56,10 @@ continues either way, and `list`/`next` reattach later.
 
 Write next-step commands in the form the current host uses:
 
-| Host | Full run | Plan only | Run only | Setup |
-|---|---|---|---|---|
-| Claude Code (plugin) | `/autopilot:autopilot` | `/autopilot:autopilot-plan` | `/autopilot:autopilot-run` | `/autopilot:autopilot-setup` |
-| Codex | `$autopilot` | `$autopilot-plan` | `$autopilot-run` | `$autopilot-setup` |
+| Host | Full run | Epic design | Plan only | Run only | Setup |
+|---|---|---|---|---|---|
+| Claude Code (plugin) | `/autopilot:autopilot` | `/autopilot:autopilot-design` | `/autopilot:autopilot-plan` | `/autopilot:autopilot-run` | `/autopilot:autopilot-setup` |
+| Codex | `$autopilot` | `$autopilot-design` | `$autopilot-plan` | `$autopilot-run` | `$autopilot-setup` |
 | Other hosts | the host's skill invocation, or a request such as "use the autopilot-run skill on docs/plans/x.md" |
 
 ## Finding explain-summarize
@@ -77,8 +83,8 @@ round.
 
 ## Installing Outside the Plugin Hosts
 
-Copy or symlink the four directories `autopilot`, `autopilot-plan`,
-`autopilot-run` and `autopilot-setup` (from `autopilot/skills/`) into a
+Copy or symlink the five directories `autopilot`, `autopilot-design`,
+`autopilot-plan`, `autopilot-run` and `autopilot-setup` (from `autopilot/skills/`) into a
 directory the host loads skills from. Keep them side by side: the skills
 reference each other with `../`. Add `code-explainer/skills/*` the same way
 for the plan report.

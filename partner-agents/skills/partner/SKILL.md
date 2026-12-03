@@ -27,7 +27,7 @@ After `init` a short wrapper also exists at `.partner/p.cmd` (Windows) or `.part
 
 Use `/partner-agents:partner` in Claude Code and `$partner` in Codex. Interpret `/partner` below as shorthand for either invocation. Use the host's available shell, file, search, question, and skill-loading tools; Claude tool names in frontmatter do not require those tools in Codex. When no Skill tool exists, read the requested skill's `SKILL.md` and follow it in the current session.
 
-Resolve `P` from the active skill's installed directory: `<skill-directory>/scripts/partner.py`. In hooks, `${PLUGIN_ROOT}` (Codex) or `${CLAUDE_PLUGIN_ROOT}` (Claude Code and Codex compatibility) points to the plugin root. These variables are not guaranteed in ordinary skill shell calls; never guess a cache path. Read [host integration](references/hosts.md) before starting a session or arming its background `wait`.
+Resolve `P` from the active skill's installed directory: `<skill-directory>/scripts/partner.py`. In hooks, `${PLUGIN_ROOT}` (Codex) or `${CLAUDE_PLUGIN_ROOT}` (Claude Code and Codex compatibility) points to the plugin root. These variables are not guaranteed in ordinary skill shell calls; never guess a cache path. Read [host integration](references/hosts.md) before starting a session or arming its background `wait`. When `partner.py` fails with a Python error (for example a `SyntaxError` or a missing standard-library name), tell the user to update Python to the latest stable version.
 
 ## The write baton
 

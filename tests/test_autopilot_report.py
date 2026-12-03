@@ -1,0 +1,257 @@
+"""Autopilot 2: the report of a flow (decisions, design, stories, backlog, questions) and the
+agrouter log lines of parallel sessions that share one log."""
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import unittest.mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_autopilot_flows import DESIGN, FlowRepo  # noqa: E402
+from test_autopilot_steps import EPIC, EpicRepo  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, flows, questions, report, routerlog, steps, supervisor, timing)
+
+NEW_FIELDS = ('design', 'steps', 'backlog', 'questions')
+
+
+class FlowReport(FlowRepo):
+    """Report of a flow with sessions written straight into the state folder."""
+
+    def plan_session(self, flow, name='20261201-100000-plan-0001', step=None):
+        sdir = self.state / 'sessions' / name
+        sdir.mkdir(parents=True)
+        created = time.time() - 600
+        common.write_json(sdir / 'session.json', {
+            'kind': 'plan', 'target': 'add caching', 'repo': str(self.repo), 'flow': flow,
+            'created': created, 'created_iso': '2026-12-01T10:00:00',
+            **({'step': step} if step else {})})
+        common.write_json(sdir / 'state.json', {'status': 'done', 'ended': created + 300,
+                                                'attempt': 1, 'events': []})
+        common.log_decision(sdir, kind='answer', by='auto', prompt='draft',
+                            question='Accept the plan?', answer='accept', waited_min=15,
+                            recommended=True, reason='no reply')
+        return sdir
+
+    def test_a_simple_flow_report_is_v1_plus_empty_new_fields(self):
+        flow = 'flow-20261201-100000-abcd'
+        self.plan_session(flow)
+        v1 = self.ap('report', '--flow', flow)  # a v1 flow: no flow.json
+        flows.start_flow('simple', 'add caching', str(self.repo), flow=flow)
+        v2 = self.ap('report', '--flow', flow)
+        self.assertEqual((v2['design'], v2['steps'], v2['backlog'], v2['questions']),
+                         (None, [], [], []))
+        self.assertEqual({k: v for k, v in v2.items() if k not in NEW_FIELDS},
+                         {k: v for k, v in v1.items() if k not in NEW_FIELDS})
+        self.assertEqual(v2['git']['branch'], self.branch)
+        self.assertEqual(len(v2['timeouts']), 1)
+
+    def test_the_flow_decisions_and_questions_join_the_report(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.plan_session(flow)
+        fdir = self.state / 'flows' / flow
+        # a triage question the user answered, and one the queue answered on its timeout
+        q1 = questions.add(flow, 'orchestrator', 'One story or an epic?', 'size', 'triage',
+                           options=['one story', 'an epic'], recommend=1)
+        questions.answer(q1['qid'], choice=1, by='user')
+        q2 = questions.add(flow, 'worker-1', 'Use Redis?', 'cache', 'triage', kind='yesno',
+                           recommend=1)
+        questions.shown(q2['qid'])
+        with unittest.mock.patch.object(questions, 'now', return_value=time.time() + 7200):
+            questions.list_questions(flow)
+        common.log_decision(fdir, kind='recovery', by='orchestrator', worker='plan-1',
+                            text='restarted the plan worker')
+        out = self.ap('report', '--flow', flow)
+        flow_rows = [d for d in out['decisions'] if d['session'] is None]
+        self.assertEqual([(d['by'], d.get('kind')) for d in flow_rows],
+                         [('user', 'answer'), ('auto', 'answer'), ('orchestrator', 'recovery')])
+        self.assertEqual(sorted((t['session'] or 'flow', t['question']) for t in out['timeouts']),
+                         [('20261201-100000-plan-0001', 'Accept the plan?'),
+                          ('flow', 'Use Redis?')])
+        self.assertIn(('orchestrator', 'restarted the plan worker'),
+                      [(d['by'], d['chosen']) for d in out['without_user']])
+        self.assertNotIn('user', [d['by'] for d in out['without_user']])
+        self.assertEqual([(q['qid'], q['from'], q['state'], q['answer'], q['by'])
+                          for q in out['questions']],
+                         [(q1['qid'], 'orchestrator', 'answered', 'one story', 'user'),
+                          (q2['qid'], 'worker-1', 'answered', 'yes', 'auto')])
+        self.assertGreater(out['questions'][1]['waited_min'], 0)
+
+    def test_a_flow_without_runner_sessions_gives_a_report(self):
+        flow = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']
+        q = questions.add(flow, 'orchestrator', 'One story or an epic?', 'size', 'triage',
+                          options=['one story', 'an epic'], recommend=2)
+        questions.answer(q['qid'], choice=2, by='user')
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual((out['flow'], out['sessions'], out['design'], out['steps']),
+                         (flow, [], None, []))
+        self.assertEqual([x['answer'] for x in out['questions']], ['an epic'])
+        self.assertEqual(out['git']['branch'], self.branch)
+        self.assertEqual(out['git']['folder'], str(self.repo))
+        # a flow id with neither a flow.json nor sessions is still unknown
+        code, _ = self.ap('report', '--flow', 'flow-20261201-000000-ffff', ok=False)
+        self.assertNotEqual(code, 0)
+
+
+class ComplexFlowReport(EpicRepo):
+
+    def test_a_complex_flow_report_has_the_epic_the_stories_and_the_backlog(self):
+        flow, _ = self.start()
+        wt1, s1 = self.story(flow, '1', {'a.txt': 'a\n'})
+        self.backlog_add(flow, wt1, 'cache-ttl')
+        self.publish(s1, wt1)
+        wt2, s2 = self.story(flow, '2', {'b.txt': 'b\n'})
+        steps.merge_step(flow, '1')
+        steps.merge_step(flow, '2')
+        final = steps.publish_epic(flow)
+        out = self.ap('report', '--flow', flow)
+        epic_wt = str(self.epic_wt(flow))
+        self.assertEqual(out['design'], {
+            'path': DESIGN, 'title': self.flow_json(flow)['design']['title'], 'branch': EPIC,
+            'worktree': epic_wt, 'base': self.branch, 'pr': final['pr']['url']})
+        rows_title = {s['id']: s['title'] for s in out['steps']}
+        rows = {s['id']: (s['state'], s['branch'], bool(s['pr']), s['sessions'])
+                for s in out['steps']}
+        self.assertEqual(rows['1'], ('done', 'feature/digest-1-crawler-catalog', True, [s1]))
+        self.assertEqual(rows['2'], ('done', 'feature/digest-2-digest-setups', True, [s2]))
+        self.assertEqual(rows['3'], ('queued', None, False, []))
+        self.assertEqual([(b['finding_key'], b['step'], b['title']) for b in out['backlog']],
+                         [('cache-ttl', '1', 'Item cache-ttl')])
+        # the Git summary is epic/<slug> against the base, not the last story branch
+        self.assertEqual((out['git']['branch'], out['git']['base'], out['git']['folder']),
+                         (EPIC, self.branch, epic_wt))
+        subjects = [line.split(' ', 1)[1] for line in out['git']['commits']]
+        for sid in ('1', '2'):
+            pr = next(x['pr'] for x in out['steps'] if x['id'] == sid)
+            self.assertIn(f"Merge story {sid}: {rows_title[sid]} ({pr})", subjects)
+        self.assertIn('docs(design): add the epic ' + out['design']['title'], subjects)
+        self.assertTrue(any('a.txt' in line for line in out['git']['diffstat']))
+        self.assertTrue(any('b.txt' in line for line in out['git']['diffstat']))
+        self.assertEqual(out['git']['published'], f"Opened pull request {final['pr']['url']}")
+
+
+SEL = '{"cli":"claude","model":"%s","effort":"high"}'
+
+
+class SharedRouterLog(FlowRepo):
+    """Two sessions in two worktrees log to one agrouter log (an absolute log_dir)."""
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name)
+        glob = base / 'agrouter-global'
+        glob.mkdir()
+        self.log = base / 'shared-logs' / 'agrouter.log'
+        self.log.parent.mkdir()
+        (glob / 'config').write_text(f'[agrouter]\nlog_dir = {self.log.parent}\n')
+        patcher = unittest.mock.patch.dict(os.environ, {
+            'AGROUTER_CONFIG_DIR': str(glob), 'RALPHEX_CONFIG_DIR': str(base / 'none')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.start = time.time() - 3600
+
+    def session(self, name, pids, offset=0, ended=None, repo=None):
+        sdir = self.state / 'sessions' / name
+        (sdir / 'inbox').mkdir(parents=True)
+        repo = repo or Path(self.tmp.name) / f'wt-{name}'
+        repo.mkdir(exist_ok=True)
+        common.write_json(sdir / 'session.json', {
+            'kind': 'run', 'target': 'p.md', 'repo': str(repo), 'executor': 'claude',
+            'argv': ['ralphex', 'p.md'], 'cli_args': [], 'created': self.start + offset,
+            'policy': timing.load_policy()})
+        common.write_json(sdir / 'state.json', {'status': 'running', 'events': [],
+                                                **({'ended': ended} if ended else {})})
+        if pids is not None:
+            common.write_json(sdir / routerlog.PIDS_FILE, {'pids': pids})
+        return sdir
+
+    def line(self, at, pid, model):
+        utc = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.start + at))
+        return f'{utc} pid={pid} agrouter: selection: {SEL % model}\n'
+
+    def models(self, sdir):
+        meta = common.read_json(sdir / 'session.json')
+        out = report.router_selections(sdir, meta, common.read_json(sdir / 'state.json'))
+        return [x['model'].split(' ')[0] for x in out['selections']]
+
+    def test_each_overlapping_session_reports_only_its_own_selections(self):
+        a = self.session('a', [100, 101])
+        b = self.session('b', [200], offset=60)
+        self.log.write_text(self.line(10, 100, 'model-a1') + self.line(70, 200, 'model-b1')
+                            + self.line(80, 300, 'model-nobody') + self.line(90, 101, 'model-a2'))
+        self.assertEqual(self.models(a), ['model-a1', 'model-a2'])
+        self.assertEqual(self.models(b), ['model-b1'])
+
+    def test_a_session_alone_on_the_log_keeps_every_line(self):
+        # session b ended before a started: no overlap, so the v1 rule (the time window) holds
+        b = self.session('b', [200], offset=-3000, ended=self.start - 2000)
+        a = self.session('a', None)
+        self.log.write_text(self.line(10, 100, 'model-a1') + self.line(20, 300, 'model-a2'))
+        self.assertEqual(self.models(a), ['model-a1', 'model-a2'])
+        self.assertEqual(routerlog.sharing_sessions(a, self.log, self.start, time.time()), [])
+        self.assertEqual(self.models(b), [])
+
+    def test_live_update_lines_show_only_the_sessions_own_model(self):
+        for name, own, other in (('a', 100, 200), ('b', 200, 100)):
+            with self.subTest(session=name):
+                self.log.write_text('')
+                shutil.rmtree(self.state / 'sessions', ignore_errors=True)
+                a = self.session('a', [100], offset=3500)
+                b = self.session('b', [200], offset=3500)
+                sup = supervisor.Supervisor(a if name == 'a' else b)
+                self.addCleanup(sup.log.close)
+                sup.scan_line('--- claude review 0: all findings ---')
+                with open(self.log, 'a') as fh:
+                    fh.write(self.line(3590, own, f'model-{name}')
+                             + self.line(3591, other, 'model-other')
+                             + self.line(3592, 999, 'model-nobody'))
+                sup.scan_line('agrouter: selection: ' + SEL % 'printed-model')
+                phase = [e for e in sup.state['events'] if e['kind'] == 'phase-start'][-1]
+                self.assertEqual((phase['model']['model'], phase['via']),
+                                 (f'model-{name}', 'agrouter log'))
+
+
+class ProcessTree(unittest.TestCase):
+
+    def test_the_tree_under_a_pid_from_the_process_table(self):
+        table = '  1     0\n 10     1\n 11    10\n 12    11\n 20     1\n 13    10\nbad line\n'
+        with unittest.mock.patch.object(common, 'run_quiet', return_value=(0, table)):
+            self.assertEqual(routerlog.process_tree(10), {10, 11, 12, 13})
+        with unittest.mock.patch.object(common, 'run_quiet', return_value=(1, 'no ps')):
+            self.assertEqual(routerlog.process_tree(10), set())
+        self.assertEqual(routerlog.process_tree(None), set())
+
+    @unittest.skipIf(common.WINDOWS, 'the real process table check uses ps')
+    def test_a_real_child_is_in_the_tree_and_recorded(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertIn(child.pid, routerlog.process_tree(os.getpid()))
+        with tempfile.TemporaryDirectory() as tmp:
+            common.write_json(Path(tmp) / routerlog.PIDS_FILE, {'pids': [1]})
+            pids = routerlog.record_pids(tmp, os.getpid())
+            self.assertTrue({1, os.getpid(), child.pid} <= pids)
+            self.assertEqual(routerlog.read_pids(tmp), pids)
+
+    def test_the_supervisor_records_the_pids_of_its_runner_only_while_it_runs(self):
+        sup = unittest.mock.Mock(spec=['proc', 'router_log', 'sdir'])
+        sup.proc.poll.return_value = None
+        sup.proc.pid = 42
+        sup.router_log.return_value = Path('agrouter.log')
+        with unittest.mock.patch.object(routerlog, 'record_pids') as record:
+            supervisor.Supervisor.record_router_pids(sup)
+            sup.proc.poll.return_value = 0
+            supervisor.Supervisor.record_router_pids(sup)
+            sup.proc.poll.return_value = None
+            sup.router_log.return_value = None
+            supervisor.Supervisor.record_router_pids(sup)
+        record.assert_called_once_with(sup.sdir, 42)
+
+
+if __name__ == '__main__':
+    unittest.main()

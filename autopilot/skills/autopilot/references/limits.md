@@ -97,6 +97,42 @@ driver tracks the episode, questions keep their response times. A limit
 during planning never auto-answers anything; a timer only runs while a
 prompt is open.
 
+## Router Fallback: request_too_long
+
+A `router-fallback` event with code `request_too_long` is not a limit and
+not a failure. The routing request (docs and task prompt) was too long for
+the classifier's short context, so agrouter chose nothing. The step runs
+on the CLI defaults, and the run continues.
+
+```
+ task prompt grows ─► agrouter: request_too_long ─► router-fallback event ─► step on CLI defaults
+                                                          │
+                                     recommend long context ─► apply after task-done ─► next task routed
+```
+**Note:** a fallback costs only the model choice; the work goes on.
+Fix the config between tasks, never inside one.
+
+1. Post the `⚠ Router fallback` line once. Do not stop or restart the run.
+2. Recommend the long-context keys ("Long Context" in the setup skill's
+   `references/config-recipes.md`; setup `reconfigure`, property 8). For
+   the TypeSafe classifier only: OpenAI has no long-context flag.
+3. Apply them between tasks: after the next `task-done` line, set the four
+   keys in `.agrouter/config` of the run's folder (the session's
+   `worktree`, else the repository). Run the commands in that folder:
+
+   ```
+   AP config-set .agrouter/config long_context --section classifier.typesafe --value true
+   AP config-set .agrouter/config request_tokens --section classifier.typesafe --value 128000
+   AP config-set .agrouter/config bytes_per_token --section classifier.typesafe --value 2.5
+   AP config-set .agrouter/config timeout --section agrouter --value 120s
+   ```
+
+   The router reads its config on each request, so the next task routes
+   with the long context; no restart. Do not commit while the runner works
+   in the folder: `publish` or the next commit takes the change. Log it
+   (`AP log <session> --kind recovery --text "long-context router keys set"
+   --reason request_too_long`) and name it in the report.
+
 ## Configuration Checklist
 
 | Setting | Why |
@@ -105,3 +141,4 @@ prompt is open.
 | `codex_limit_patterns` contains `hit your usage limit` | Matches the router's Codex quota line, so it waits instead of failing |
 | Router `[cli.codex.availability.limits] error_prefix = "ERROR: agrouter: "` | The Codex executor only checks severity-prefixed lines |
 | Leave `idle_timeout` unset or long | Not involved in limit sleeps, but kills routing pauses when too short |
+| Router "Long Context" keys in `.agrouter/config` (TypeSafe with routing docs) | Long task prompts route instead of falling back with `request_too_long` |

@@ -1,7 +1,7 @@
 {
   "name": "autopilot",
-  "version": "1.1.1",
-  "description": "Plan and implement tasks autonomously: interactive planning with the user, a plan explanation, then a supervised implementation run with automatic restarts and live status, plus guided setup of the plan runner and model router.",
+  "version": "2.0.0",
+  "description": "Take a task from idea to a pull request autonomously: the chat orchestrates worker subagents, triages one story or an epic, plans with the user, runs supervised implementations with automatic restarts and live status, runs the stories of an epic in parallel worktrees, records backlog items, plus guided setup of the plan runner and model router.",
   "author": {
     "name": "svtlv",
     "url": "https://github.com/svtlv"
@@ -11,8 +11,12 @@
   "license": "MIT",
   "keywords": [
     "autonomous",
+    "orchestrator",
     "planning",
     "plan-execution",
+    "design",
+    "epic",
+    "backlog",
     "model-routing",
     "ralphex",
     "agrouter",
