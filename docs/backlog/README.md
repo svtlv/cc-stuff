@@ -28,3 +28,10 @@ Do 3 before 2: the flow expert needs a partner that runs without a terminal tab.
    The supervisor died eight times during limit waits; each restart repeated work.
 2. [Stop after a task only when its commit exists](20261202-autopilot-stop-after-task-before-commit.md) (P2).
 3. [No task start line when every task is done](20261202-autopilot-task-line-after-all-done.md) (P3).
+
+## Autopilot defects seen in the Windows ATH-2391 run (before 2.0)
+
+1. [Start the runner on Windows without its own console window](20261203-autopilot-windows-runner-console-window.md) (P2).
+   Closing the runner's console window stopped the run and used up a restart.
+2. [Run Windows PowerShell commands with a clean module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
+3. [Open a ready pull request when a stopped run finished its work](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
