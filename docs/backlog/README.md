@@ -17,7 +17,8 @@ Do 3 before 2: the flow expert needs a partner that runs without a terminal tab.
 
 ## Autopilot 2 review follow-ups
 
-1. [Remove the design file that `design start` leaves behind](20261202-autopilot-design-source-file-cleanup.md) (P2).
+1. [Move the design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md) (P2).
+   `design start` leaves the design, new backlog items and README edits in the source checkout.
 2. [Give a queued flow prompt a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
 3. [Close the test gaps and small duplicates of the review](20261202-autopilot-review-test-gaps.md) (P3).
 4. [Refuse a story branch that an earlier epic left behind](20261202-autopilot-stale-story-branch-reuse.md) (P3).
