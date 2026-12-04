@@ -35,6 +35,7 @@ Ralphex flow `flow-20261203-143539-9fab` (epic "Persistent session resume", 2026
 - [ ] Before a wait, the orchestrator (and `resume`) runs a quota probe with the current environment (agrouter's claude quota probe, or one cheap CLI call). Free quota: resume at once. Limited: wait for the reset that probe reports.
 - [ ] `limits.md` and `orchestrator.md`: a new chat or a "Continue where you left off" after a limit first checks the account and the probe, then decides to resume or wait. A worker lost on a chat limit is resumed (`SendMessage`) on the new account without waiting for the old reset.
 - [ ] `resume` passes the current account to the new supervisor on purpose (not by accident of inheritance), and logs `account: <profile>` in the session decisions.
+- [ ] A run that is still alive but waits on the old account's limit is restarted under the new account too (not only lost runs): stop it, then `resume` with the current account. The restart relies on ralphex session resume and phase skipping (ralphex epic "Persistent session resume"), so no finished work repeats.
 - [ ] A test: a limited session recorded for profile A, a watch from profile B with free quota → `ACCOUNT CHANGED` and a resume, no wait.
 
 ## Related work

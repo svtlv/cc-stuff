@@ -25,6 +25,8 @@ What changed against the earlier runs, where limit waits finished well: the chat
 
 - [ ] Prove the cause: start two detached dummy processes from an Orca chat, one with and one without the `ORCA_*` and `CLAUDE*` host variables, then end the chat through a profile switch; record which survives. Repeat with a `launchd` job.
 - [ ] Start the supervisor outside the host's ownership: remove the host session variables from its environment (as the driver already does for the runner), and launch it as a user job (`launchctl submit` or `launchctl asuser` on macOS, `systemd-run --user` on Linux, `CREATE_BREAKAWAY_FROM_JOB` with a detached process on Windows), with a plain `Popen` fallback.
+- [ ] The ralphex child keeps running too: neither the supervisor nor ralphex stops when the chat ends, hits its limit or switches account. ralphex waits out a limit in place (`--wait`) and continues on its own; nothing outside the run kills it (user requirement, 2026-12-04).
+- [ ] On a Claude account switch (see the account-switch item), a run that waits on the old account's limit is restarted under the new account at once: the supervisor (or the watchdog) stops ralphex and starts it again with the current account's environment. With the ralphex epic "Persistent session resume" (session record and Story 7, phase skipping) the restart continues the interrupted session and skips finished phases, so it costs almost nothing.
 - [ ] A supervisor that dies anyway is restarted on its own: a small user-level watchdog (the same job mechanism) checks every live session, and when the pid is gone it runs `resume` with the same flow, after the limit reset when a limit episode was open. The event `supervisor-restarted` names the old and new session.
 - [ ] `next` and `watch-status` report a lost supervisor with its last write time and the open limit episode, and the hooks tell a new chat to resume, not only to watch.
 - [ ] Hold a macOS idle-sleep assertion (`caffeinate -i -w <supervisor pid>`) while a run is active, so in-place limit retries happen on time; release it when the run ends.
@@ -34,4 +36,6 @@ What changed against the earlier runs, where limit waits finished well: the chat
 ## Related work
 
 - ralphex `docs/backlog/session-ids-lost-on-process-restart.md`: the runner side of the same loss (persist plan, task and review session ids so a new process continues the session).
+- ralphex epic "Persistent session resume" (flow `flow-20261203-143539-9fab`, branch `epic/persistent-session-resume`): implements that item and also skips finished phases on a restart (Story 7).
+- [Continue a limited flow at once after a Claude account switch](20261203-autopilot-account-switch-stalls-flow.md) and [Continue a limited flow on its own at the reset](20261204-autopilot-flow-no-auto-continue-after-limit.md).
 - `20261202-autopilot-stop-after-task-before-commit.md` and `20261202-autopilot-task-line-after-all-done.md`: other defects seen in the same run.
