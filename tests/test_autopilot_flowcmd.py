@@ -16,7 +16,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, flowcmd, flows, questions, sessions, steps, supervisor)
+    common, flowcmd, flows, jobs, questions, sessions, steps, supervisor)
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
@@ -272,6 +272,11 @@ class StoppedFlow(FlowState):
         self.assertEqual(info['state'], 'stopped')
 
 
+def session_dir_of(argv):
+    """The session folder of a `_supervise <sdir> --launch-method ...` command."""
+    return Path(argv[argv.index('_supervise') + 1])
+
+
 class StopDuringALaunch(FlowState):
     """flow stop while start_session prepares or registers its runner."""
 
@@ -286,9 +291,13 @@ class StopDuringALaunch(FlowState):
             patcher = unittest.mock.patch.object(sessions, name, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # no test calls a real launchctl or systemd: the launch uses the plain start
+        patcher = unittest.mock.patch.dict(os.environ, {jobs.LAUNCH_METHOD_ENV: 'popen'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def fake_processes(self, popen):
-        return unittest.mock.patch.object(sessions, 'subprocess', types.SimpleNamespace(
+        return unittest.mock.patch.object(jobs, 'subprocess', types.SimpleNamespace(
             Popen=popen, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT))
 
     def test_a_stop_before_the_launch_starts_no_runner(self):
@@ -318,7 +327,7 @@ class StopDuringALaunch(FlowState):
         dirs = []
 
         def popen(argv, **kwargs):
-            dirs.append(Path(argv[-1]))
+            dirs.append(session_dir_of(argv))
             return types.SimpleNamespace(pid=dead_pid(), poll=lambda: 1)
 
         for flow in (self.flow, None):
@@ -362,7 +371,7 @@ class StopDuringALaunch(FlowState):
         def popen(argv, **kwargs):
             stopper.start()
             time.sleep(0.3)  # the stop now waits for the launch
-            common.write_json(Path(argv[-1]) / 'state.json',
+            common.write_json(session_dir_of(argv) / 'state.json',
                               {'status': 'running', 'pid': os.getpid()})
             return types.SimpleNamespace(pid=os.getpid(), poll=lambda: None)
 

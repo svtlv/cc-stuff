@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import common, uncommitted
+from . import common, jobs, uncommitted
 from .common import die, emit, now, read_json, session_active, session_dir, write_json
 from .flows import FlowError, load_flow, record_step, step_id
 from .sessions import refuse_launch, start_session
@@ -14,7 +14,7 @@ from .sessions import refuse_launch, start_session
 # the keys of session.json that start_session writes itself
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
                 'max_restarts', 'created', 'flow', 'executor', 'policy', 'created_iso',
-                'repo_hash', 'plan_review', 'baseline')
+                'repo_hash', 'plan_review', 'baseline', 'launch')
 # v1 extras that belong to the first start of a run only
 FIRST_START_KEYS = ('source_repo', 'worktree', 'mode')
 
@@ -43,6 +43,11 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
         common.kill_tree(st.get('pid'), graceful=False)
     if common.pid_alive(st.get('child_pid')):
         common.kill_tree(st.get('child_pid'))
+    # a supervisor that was killed could not remove its own job from the service manager
+    launch = (read_json(sdir / 'session.json', {}) or {}).get('launch')
+    if not isinstance(launch, dict):
+        launch = {}
+    jobs.release_job(launch.get('method'), launch.get('label'))
     return {'ok': True, 'session': sdir.name, 'status': 'stopped'}
 
 

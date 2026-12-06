@@ -8,11 +8,10 @@ import threading
 import time
 from pathlib import Path
 
-from .. import common
+from .. import common, hostenv
 from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
 from ..common import (
-    clean_line, command_kwargs, HOST_SESSION_VARS, log_decision, now, PROGRESS_S, read_json,
-    write_json)
+    clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json, write_json)
 from ..ini import cli_config_paths, merged
 from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
 from ..place import plan_branch
@@ -150,7 +149,8 @@ class SupervisorCore:
         return str(wt), result
 
     def spawn(self):
-        env = {k: v for k, v in os.environ.items() if k not in HOST_SESSION_VARS}
+        # no host session variable reaches the runner or its nested claude/codex children
+        env = hostenv.clean_env()
         bindir = self.sdir / 'bin'
         env['PATH'] = str(bindir) + os.pathsep + env.get('PATH', '')
         env['AUTOPILOT_SESSION'] = str(self.sdir)

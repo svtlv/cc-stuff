@@ -60,6 +60,14 @@ V1_COMMANDS = {
     '_shim': ['name', 'rest'],
 }
 
+# the commands and flags that the limit-recovery epic adds (Story 1): the launch options of the
+# supervisor and the host-lifetime probe with its hidden beat process
+NEW_COMMANDS = {
+    '_supervise': ['sdir', '--env-file', '--launch-method', '--launch-label'],
+    'probe': ['name', '--report', '--stop'],
+    '_probe_beat': ['dir', '--env-file', '--launch-method', '--launch-label'],
+}
+
 # `COLUMNS=100 python3 autopilot.py --help` of the 1.x driver (Python 3.9)
 V1_HELP = '''\
 usage: autopilot.py [-h]
@@ -130,12 +138,20 @@ class CommandLine(unittest.TestCase):
                 self.assertIn(name, now)
                 self.assertEqual([f for f in flags if f not in now[name]], [])
 
+    def test_the_new_commands_and_flags_are_there(self):
+        now = parser_commands(cli.build_parser())
+        for name, flags in NEW_COMMANDS.items():
+            with self.subTest(command=name):
+                self.assertIn(name, now)
+                self.assertEqual([f for f in flags if f not in now[name]], [])
+
     def test_help_is_the_v1_help(self):
         res = self.run_driver('--help')
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(normal(res.stdout), normal(V1_HELP))
         listed = re.search(r'\{([a-z_,-]+)\}', res.stdout).group(1).split(',')
         self.assertEqual([c for c in V1_COMMANDS if c not in listed], [])
+        self.assertEqual([c for c in NEW_COMMANDS if c not in listed], [])
 
     def test_entry_file_runs_commands_from_any_folder(self):
         res = self.run_driver('policy')

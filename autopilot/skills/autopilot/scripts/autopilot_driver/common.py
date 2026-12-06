@@ -208,15 +208,12 @@ def flow_dir(flow, create=False):
     return path
 
 
-# environment of the host agent's own session: never inherited by the runner's children,
-# so a nested claude/codex does not think it runs inside the host's session or sandbox
-HOST_SESSION_VARS = ('CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID',
-                     'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
-                     'GEMINI_CLI', 'OPENCODE')
-
-
 def detect_host():
-    """Best-effort hint about the agent host running this script."""
+    """Best-effort hint about the agent host running this script.
+
+    It reads the launcher environment, so it runs before `hostenv.clean_env()` removes the
+    session variables (the clean environment of the supervisor and the runner is in `hostenv`).
+    """
     env = os.environ
     if env.get('CLAUDECODE') or env.get('CLAUDE_CODE_SESSION_ID'):
         name = 'claude-code'

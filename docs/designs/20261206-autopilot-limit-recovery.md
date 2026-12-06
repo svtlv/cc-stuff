@@ -11,25 +11,25 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Start the supervisor outside the host | none | running | `docs/plans/20261206-story-1-start-the-supervisor-outside-the-host.md` | `feature/autopilot-limit-recovery-1-start-the-supervisor-outside-the-host` | — |
+| 1 | Start the supervisor outside the host | none | done | `docs/plans/20261206-story-1-start-the-supervisor-outside-the-host.md` | `feature/autopilot-limit-recovery-1-start-the-supervisor-outside-the-host` | [#5](https://github.com/svtlv/cc-stuff/pull/5) |
 | 2 | Make the driver state and operations kill-safe | none | running | `docs/plans/20261206-autopilot-story-2-kill-safe-driver.md` | `feature/autopilot-limit-recovery-2-make-the-driver-state-and-operations-kil` | — |
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
 | 4 | Resume every autopilot process at its exact step | 2 | queued | — | — | — |
-| 5 | Record the account and probe the quota | 1 | queued | — | — | — |
-| 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
-| 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
-| 8 | Restart lost supervisors with a watchdog | 1, 4 | queued | — | — | — |
-| 9 | Wake the chat at the reset and continue the flow | 6, 8 | queued | — | — | — |
-| 10 | Count a task as done only with its commit | none | queued | — | — | — |
+| 5 | Record the account and probe the quota | 1 | blocked | — | — | — |
+| 6 | Follow an account switch at any stage | 4, 5 | blocked | — | — | — |
+| 7 | Keep the exact runner resume across an account switch | 6 | blocked | — | — | — |
+| 8 | Restart lost supervisors with a watchdog | 1, 4 | blocked | — | — | — |
+| 9 | Wake the chat at the reset and continue the flow | 6, 8 | blocked | — | — | — |
+| 10 | Count a task as done only with its commit | none | planning | — | `feature/autopilot-limit-recovery-10-count-a-task-as-done-only-with-its-commi` | — |
 | 11 | Open a ready pull request when a stopped run finished | 2, 10 | queued | — | — | — |
 | 12 | Give queued prompts a safety deadline | 2 | queued | — | — | — |
 | 13 | Start the epic clean and guard story branches | 2 | queued | — | — | — |
 | 14 | Carry Codex session resumes through the generated wrappers | none | queued | — | — | — |
 | 15 | Keep the ralphex resume match in configs and restarts | 4, 14 | queued | — | — | — |
 | 16 | Route subagents through agrouter | none | queued | — | — | — |
-| 17 | Clean Windows process launches | 1 | queued | — | — | — |
-| 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17 | queued | — | — | — |
-| 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
+| 17 | Clean Windows process launches | 1 | blocked | — | — | — |
+| 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17 | blocked | — | — | — |
+| 19 | Release autopilot 2.1.0 | 18 | blocked | — | — | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
@@ -205,7 +205,7 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - Hold an idle-sleep assertion while a run is active, so the in-place limit retries happen on time. It ends with the supervisor:
   - macOS: `caffeinate -i -w <supervisor pid>`.
   - Windows: the supervisor calls `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` through `ctypes` and clears it at the end.
-  - Linux: `systemd-inhibit --what=idle:sleep --mode=block` around a process that ends with the supervisor; none when `systemd-inhibit` is missing.
+  - Linux: `systemd-inhibit --what=idle --mode=block` around a process that ends with the supervisor (`idle` only, so a manual suspend stays free); none when `systemd-inhibit` or `tail` is missing.
   - The assertion does not stop a sleep that the user starts (lid close, sleep command). `limits.md` and `doctor` say so.
 - Add the host-lifetime probe `AP probe host-lifetime`: it starts dummy processes with and without the host variables, and one as a user job, and a later call reports which survived. Document the manual check in `recovery.md`: run the probe, end the Orca chat through a profile switch, read the result. The probe is a check, not a blocker for the code.
 - Tests: the clean environment has no host session variable and keeps the account variables; the launch argv for macOS, Linux and Windows; the fallback; the sleep assertion for each of the three systems and its release.
@@ -350,8 +350,14 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - A queued flow prompt that no `question add` claimed gets a long safety deadline (2 to 3 times the `runtime` timeout).
 - At that deadline the supervisor sends the v1 fallback answer and logs it.
 - `question add --session` replaces the safety deadline with the queue head timer.
+- Implement without asking. `[timeouts] decide = 0` (also `0s`, `now`) means "do not ask the implement question". This is a timeout value, not a new config key. The default stays 60 min.
+  - With `decide = 0`, a worker (complex or simple flow) and the standalone skill start the run right after the plan review. They add no `decide` question to the queue and start no `ask-timer`.
+  - They log the decision `--by auto` with the reason `decide = 0`, and post one line: `⏩ Implement <story or plan> → implement in <place> (decide = 0)`.
+  - The place is the one `AP place` recommends (the story worktree in an epic). The run, the publish and the merge continue as before.
+  - The orchestrator brief and every worker brief read `AP policy` and carry the rule. A `decide` question that still arrives while `decide = 0` is answered at once with the recommended option, `--by auto`.
+  - `response-times.md`, `worker.md`, `orchestrator.md`, the setup skill and the README document `decide = 0`. Setup offers it as a choice ("Ask before each implementation" (default) or "Implement without asking").
 - Delete `20261202-autopilot-flow-prompt-safety-deadline.md` and its README line.
-- **Done when:** a test with a worker that never adds the question shows the fallback answer at the safety deadline, and a test with `question add` shows the queue timer instead.
+- **Done when:** a test with a worker that never adds the question shows the fallback answer at the safety deadline, and a test with `question add` shows the queue timer instead. Tests also show that `decide = 0` parses as "do not ask", that a flow worker with `decide = 0` adds no `decide` question and logs the `auto` decision, that the standalone skill starts no `ask-timer`, and that the default 60 min still asks.
 
 ### Story 13 — Start the epic clean and guard story branches
 **Depends on:** 2
@@ -366,10 +372,11 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - The runner and its task agents do not get the real `AUTOPILOT_STATE_DIR`. The driver passes the state path to the runner only in the form its own hooks need, so a clean-up command in a task agent cannot delete the live state folder.
 - A supervisor survives a lost session folder or a lost state folder. It reports the loss as an update line and keeps its runner alive while it restores the state (next point). It stops the runner cleanly only when no restore is possible. It does not exit without a word.
 - A deleted working folder does not lose the flow. The driver keeps a mirror of each flow folder (`flow.json`, questions, decisions, backlog record, leases excluded) and of each session record (`session.json`, `state.json`, `decisions.jsonl`) in the common Git folder of the repository (`<git common dir>/autopilot-mirror/`), outside the state root. It updates the mirror after each atomic write. When `flow next`, `flow status`, a worker command or a supervisor finds a flow or session folder missing, it restores the folder from the mirror, logs a `recovery` decision and posts one update line. The flow then continues at the step where it was.
-- `AP flow rebuild --flow ID` rebuilds a flow when the mirror is lost too: it starts the flow with the same ID, records the earlier approval of the same epic blob from the epic branch, takes over the `epic/<slug>` branch owner, reuses the epic and story worktrees and marks each story by its branch and plan checkboxes. `recovery.md` documents both the automatic restore and the rebuild.
+- `AP flow rebuild --flow ID` rebuilds a flow when the mirror is lost too: it starts the flow with the same ID, records the earlier approval of the same epic blob from the epic branch, takes over the `epic/<slug>` branch owner, reuses the epic and story worktrees and marks each story by its branch and plan checkboxes (a merged story whose branch was deleted is found by its `Merge story N` commit in the epic branch). `recovery.md` documents both the automatic restore and the rebuild.
 - A task agent never deletes the folder it works from or another flow folder. The runner task prompt forbids `rm` of the worktree, the state root and the mirror. A supervisor that finds its worktree gone reports it at once and does not start the next task.
+- Remove each story worktree after its merge. When `design merge` has merged a story into `epic/<slug>`, it removes that story's worktree with `git worktree remove` (no `--force`), then deletes the remote story branch when it is still there (`git push <remote> --delete`, only when it is merged into `epic/<slug>`). Then it tries to delete the local story branch with `git branch -d`. When that fails (the branch is not merged locally, or another worktree uses it), it keeps the branch, logs a `note` decision and goes on: a kept local branch is not an error. It removes nothing when the worktree has changes or files that are not committed, or when the branch is not merged: it reports them and logs a `recovery` decision. A simple flow removes its run worktree and remote branch after the merge of its pull request in the same way. At the end of an epic, only the epic worktree and the epic branch are left (plus any local story branch that `git branch -d` could not delete). The step record keeps the worktree path with `worktree_removed: true`, so `flow status`, the mirror restore and `flow rebuild` do not look for it.
 - Delete `20261202-autopilot-design-source-file-cleanup.md`, `20261202-autopilot-stale-story-branch-reuse.md` and `20261206-autopilot-runner-deletes-state-root.md` and their README lines.
-- **Done when:** tests show a clean source checkout after `design start`, a kept file with changes from before the flow, a clean `git pull` after the final merge, a refused story branch of another epic and a reused own branch. Tests also show a refused `backlog add --flow` in the base checkout, a runner environment without the real state root, a supervisor that reports a removed state folder, and the test rule in the worker brief and runner prompt texts. A kill test deletes the whole state root during a live run (in a temp state root and a temp repository): the flow and its sessions come back from the mirror, and the run continues at the same task. Another test deletes the mirror too and shows that `flow rebuild` restores the flow from its branches.
+- **Done when:** tests show a clean source checkout after `design start`, a kept file with changes from before the flow, a clean `git pull` after the final merge, a refused story branch of another epic and a reused own branch. Tests also show a refused `backlog add --flow` in the base checkout, a runner environment without the real state root, a supervisor that reports a removed state folder, and the test rule in the worker brief and runner prompt texts. A kill test deletes the whole state root during a live run (in a temp state root and a temp repository): the flow and its sessions come back from the mirror, and the run continues at the same task. Another test deletes the mirror too and shows that `flow rebuild` restores the flow from its branches. Tests also show that `design merge` removes a clean story worktree, deletes its merged remote and local branches, keeps a local branch that `git branch -d` refuses without an error, keeps a worktree with changes that are not committed, and keeps a remote branch that is not merged. A test shows that `flow rebuild` marks a merged story as done after its branches were deleted.
 
 ### Story 14 — Carry Codex session resumes through the generated wrappers
 **Depends on:** none
@@ -423,8 +430,15 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 
 - Add a test for each listed gap: interrupted merge recovery, the GitLab path in `publish.py`, `questions.settle` with `accept_error` and a stale session branch, answer validation errors, the `run --step` guards, the `check_plan` warnings, the kitty and iTerm wake branches, and a standard-library-only, no-cycle import check on Python 3.9.
 - Give each duplicate one implementation: `questions.resolve` and `answers.build_answer`; `flows.design_rel` and `layout.rel`; the one-line helpers in `backlog`, `design`, `watch` and `hooks`; `flowwatch.named()`; `flows.queue_prompts`.
-- Delete `20261202-autopilot-review-test-gaps.md` and its README line.
-- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes.
+- End a finished flow and its watcher (backlog item `20261206-autopilot-finished-flow-stays-active.md`):
+  - A flow has a `done` state. `design publish` sets it when every story is `done` and the epic pull request exists. A simple flow gets it when its run is done and published. `flow done --flow ID` sets it by hand.
+  - `flow next` on a `done` flow, or on a flow that reaches `done` while it waits, prints one `FLOW done` line and exits at once.
+  - The Stop and UserPromptSubmit hooks ask for no watcher and report no missing watcher for a `done` flow.
+  - `mark-reported --flow ID` marks every session of the flow in one call.
+  - `orchestrator.md` ("Parallel Stories", the publish step) and the simple flow say: after the publish and the final report, stop the flow watcher and do not start a new one.
+- Move a finished design to the completed folder, as the runner does with plans. `design publish` moves the epic from `docs/designs/` to `docs/designs/completed/` (`git mv`) in the epic branch before it opens the final pull request, and updates the links to it (the designs `README.md`, the plans and the backlog). `AP layout` lists `designs_completed`. The flow records the new path, so a second `design publish` finds the design.
+- Delete `20261202-autopilot-review-test-gaps.md` and `20261206-autopilot-finished-flow-stays-active.md` and their README lines.
+- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated.
 
 ### Story 19 — Release autopilot 2.1.0
 **Depends on:** 18
