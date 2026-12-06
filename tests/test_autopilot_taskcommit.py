@@ -158,6 +158,24 @@ class UncommittedWork(GitCase):
                         encoding='utf-8')
         self.assertEqual(uncommitted.uncommitted_work(plan)['tasks'], ['Task 2: Second'])
 
+    def test_a_plan_that_git_ignores_gives_none(self):
+        plan = make_repo(self.repo, commit_plan=False)
+        (self.repo / '.gitignore').write_text('docs/\n', encoding='utf-8')
+        plan.write_text(TASK1_TICKED, encoding='utf-8')
+        (self.repo / 'README.md').write_text('changed\n', encoding='utf-8')
+        self.assertIsNone(uncommitted.uncommitted_work(plan))
+
+    def test_a_plan_that_is_not_committed_counts_every_ticked_task(self):
+        plan = make_repo(self.repo, plan_text=TASK1_TICKED, commit_plan=False)
+        found = uncommitted.uncommitted_work(plan)
+        self.assertEqual(found['tasks'], ['Task 1: First'])
+        self.assertIn(PLAN_REL, found['untracked'])
+
+    def test_a_git_status_failure_lists_no_files(self):
+        make_repo(self.repo)
+        with mock.patch.object(uncommitted.common, 'run_quiet', return_value=(1, '')):
+            self.assertEqual(uncommitted.changed_files(self.repo), ([], []))
+
     def test_a_plan_outside_git_gives_none(self):
         folder = self.tmp / 'plain'
         folder.mkdir()

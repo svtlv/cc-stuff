@@ -128,7 +128,7 @@ def resume_block(meta):
     if not found:
         return None
     where = shlex.quote(found['dir'])
-    untracked = set(found.get('untracked', []))
+    untracked = set(found['untracked'])
     tracked = [f for f in found['files'] if f not in untracked]
     lost = [f for f in found['files'] if f in untracked]
     discard = []

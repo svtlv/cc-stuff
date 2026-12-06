@@ -288,7 +288,7 @@ autopilot.py
         backlog
         flows
         design
-        timing · place · plancheck · docsconfig · layout · routerlog
+        timing · place · uncommitted · plancheck · docsconfig · layout · routerlog
         ini · limits · updates · wake · worktree
         common
         patterns
@@ -328,6 +328,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat), `mark-reported` |
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |
+| `uncommitted.py` | the plan a run ticks, the tasks with all boxes ticked but no commit, and the `resume` refusal text |
 | `publish.py` | push the run branch, open its pull or merge request; a story publish into `epic/<slug>` with the recorded base; the pull request helpers |
 | `gitlock.py` | the Git locks of a flow: `git.lock` (the story steps and the launch of a story run) and the publish lock of each story (a publish and `design merge`); the stop checks under `git.lock` (`require_launch`, `idle_git_lock`) |
 | `steps.py` | stories in Git: `design start` (the integration branch and its worktree), `design worktree`, `design merge` (with retries), `design publish` (the final pull request) |
@@ -341,7 +342,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections |
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
 | `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (none for a `queue_prompts` session: `queue: true`), `describe_prompt`, `fallback_answer` |
-| `supervisor/progress.py` | plan progress, task starts and ends, heartbeats, stalls, commits |
+| `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed, waking it (the flow's chat and one wake line per flow for a flow session), lingering after the end, a later session of the same flow and step |
 
 `tests/test_autopilot_layout.py` keeps this layout: every package module has

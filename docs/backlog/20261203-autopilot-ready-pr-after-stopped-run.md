@@ -19,6 +19,3 @@ In the Windows run of ATH-2391 (autopilot before 2.0), the publish step opened a
 - [ ] When `publish` opens a draft, the pull request body and the command output say why: open tasks, or reviews that did not finish.
 - [ ] `--draft` still forces a draft.
 - [ ] Tests: a stopped run with all tasks and reviews done gives a ready pull request; a run that stopped during the reviews gives a draft with the reason.
-
-## Related work
-
