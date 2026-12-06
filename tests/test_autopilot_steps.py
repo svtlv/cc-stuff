@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
-from autopilot_driver import common, control, flowcmd, flows, publish, sessions, steps  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, control, epicmerge, flowcmd, flows, publish, sessions, steps)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -308,7 +309,7 @@ class DesignStart(EpicRepo):
         with self.assertRaisesRegex(flows.FlowError, f'{EPIC} exists already here'):
             steps.start_epic(old, self.repo / DESIGN)
         for call in (lambda: steps.publish_epic(old), lambda: steps.open_step(old, '1'),
-                     lambda: steps.merge_step(old, '1')):
+                     lambda: epicmerge.merge_step(old, '1')):
             with self.assertRaisesRegex(flows.FlowError, 'is not the one that flow'):
                 call()
         self.assertEqual(self.remote_sha(EPIC), tip)
@@ -656,14 +657,14 @@ class PublishStory(EpicRepo):
         self.assertEqual(self.remote_sha(step['branch']), late)
         self.assertIsNone(self.flow_json(flow)['steps']['1'].get('pr'))
         with self.assertRaises(flows.FlowError):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         with unittest.mock.patch.object(publish, 'open_pr', side_effect=Interrupted), \
                 self.assertRaises(Interrupted), redirect_stdout(io.StringIO()):
             publish.publish_run(args)
         step = self.flow_json(flow)['steps']['1']
         self.assertEqual((step['published_sha'], step.get('pr')), (late, None))
         with self.assertRaises(flows.FlowError):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
 
     def test_publish_pushes_the_recorded_commit_when_the_branch_advances(self):
         flow, _ = self.start()
@@ -727,7 +728,7 @@ class PublishStory(EpicRepo):
         head = self.work(wt, {'more.txt': 'm\n'})
         merged = []
         self.assertTrue(self.during_the_pr_call(
-            name, wt, lambda: merged.append(steps.merge_step(flow, '1'))))
+            name, wt, lambda: merged.append(epicmerge.merge_step(flow, '1'))))
         self.assertEqual(merged[0]['published_sha'], head)
         self.work(wt, {'after.txt': 'a\n'})
         code, out = self.publish(name, wt, ok=False)
@@ -791,7 +792,7 @@ class PublishStory(EpicRepo):
                 step = self.flow_json(flow)['steps']['1']
                 self.assertEqual((step.get('pr'), step['published_sha']), (None, sha))
                 with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):
-                    steps.merge_step(flow, '1')
+                    epicmerge.merge_step(flow, '1')
 
 
 class Merge(EpicRepo):
@@ -800,7 +801,7 @@ class Merge(EpicRepo):
         flow, _ = self.start()
         self.story(flow, '1', {'a.txt': 'a\n'})
         self.story(flow, '2', {'b.txt': 'b\n'})
-        two = steps.merge_step(flow, '2')
+        two = epicmerge.merge_step(flow, '2')
         self.assertEqual((two['merged'], two['state'], two['retry'], two['ready']),
                          (True, 'done', False, []))
         wt = self.epic_wt(flow)
@@ -811,7 +812,7 @@ class Merge(EpicRepo):
         self.assertIn('| 2 | Digest setups | none | done | — | `feature/digest-2-digest-setups` |'
                       ' [#', text)
         self.assertIn('| 1 | Crawler catalog | none | running |', text)
-        one = steps.merge_step(flow, '1')
+        one = epicmerge.merge_step(flow, '1')
         self.assertEqual(one['ready'], ['3'])
         self.assertEqual(self.merges(flow), [
             'Merge story 1: Crawler catalog (https://github.com/o/r/pull/11)',
@@ -829,10 +830,10 @@ class Merge(EpicRepo):
         flow, _ = self.start()
         self.story(flow, '1', {'shared.txt': 'one\n'})
         wt2, name2 = self.story(flow, '2', {'shared.txt': 'two\n'})
-        steps.merge_step(flow, '1')
+        epicmerge.merge_step(flow, '1')
         wt = self.epic_wt(flow)
         head = git(wt, 'rev-parse', 'HEAD')
-        out = steps.merge_step(flow, '2')
+        out = epicmerge.merge_step(flow, '2')
         self.assertEqual((out['merged'], out['state'], out['conflicts'], out['blocked']),
                          (False, 'blocked', ['shared.txt'], ['3']))
         self.assertEqual(git(wt, 'rev-parse', 'HEAD'), head)
@@ -842,12 +843,12 @@ class Merge(EpicRepo):
         self.assertEqual((info['steps']['2']['conflicts'], info['steps']['3']['state'],
                           info['steps']['3']['blocked_by']), (['shared.txt'], 'blocked', ['2']))
         with self.assertRaisesRegex(flows.FlowError, 'still has the commit that conflicted'):
-            steps.merge_step(flow, '2')
+            epicmerge.merge_step(flow, '2')
         # the worker merges the epic into the story, resolves and publishes again
         subprocess.run(['git', 'merge', '-q', EPIC], cwd=wt2, capture_output=True)
         self.work(wt2, {'shared.txt': 'one and two\n'}, 'resolve the conflict')
         self.publish(name2, wt2)
-        done = steps.merge_step(flow, '2')
+        done = epicmerge.merge_step(flow, '2')
         self.assertEqual((done['state'], done['unblocked'], done['ready']), ('done', ['3'], ['3']))
         self.assertEqual((wt / 'shared.txt').read_text(encoding='utf-8'), 'one and two\n')
         self.assertNotIn('conflicts', self.flow_json(flow)['steps']['2'])
@@ -863,7 +864,7 @@ class Merge(EpicRepo):
             flows.set_step(flow, sid, 'running', session=name)
             self.assertEqual(len(self.publish(name, wt)['backlog']['files']), 1)
         for sid in ('1', '2'):
-            out = steps.merge_step(flow, sid)
+            out = epicmerge.merge_step(flow, sid)
             self.assertEqual(out['state'], 'done')
         wt = self.epic_wt(flow)
         readme = (wt / 'docs/backlog/README.md').read_text(encoding='utf-8')
@@ -881,16 +882,16 @@ class Merge(EpicRepo):
         wt = Path(steps.open_step(flow, '1')['worktree'])
         self.work(wt, {'a.txt': 'a\n'})
         with self.assertRaisesRegex(flows.FlowError, 'story 1 is planning: design merge takes'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         flows.set_step(flow, '1', 'running')
         with self.assertRaisesRegex(flows.FlowError, 'story 1 has no run session'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         name = self.session(flow, '1', wt, status='running')
         with self.assertRaisesRegex(flows.FlowError, 'is running, not done'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         self.set_status(name, 'done')
         with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet: run publish'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         code, out = self.ap('design', 'merge', '1', '--flow', flow, ok=False)
         self.assertEqual(code, 1)
         self.assertIn('has no pull request yet', out['error'])
@@ -904,22 +905,22 @@ class Merge(EpicRepo):
         self.work(wt, {'b.txt': 'b\n'}, 'the rest')
         name = self.session(flow, '1', wt, status='running')
         with self.assertRaisesRegex(flows.FlowError, 'is running, not done'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         self.set_status(name, 'done')
         with self.assertRaisesRegex(flows.FlowError, f'not from the finished run {name}'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         # a publish while the run still works is not enough either
         self.set_status(name, 'running')
         self.publish(name, wt)
         self.set_status(name, 'done')
         with self.assertRaisesRegex(flows.FlowError, f'not from the finished run {name}'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         self.assertEqual(self.merges(flow), [])
         draft = {**self.env, 'FAKE_PR_BASE': EPIC, 'FAKE_PR_DRAFT': '1'}
         out = self.publish(name, wt, env=draft)
         self.assertFalse(out['pr']['draft'])
         self.assertEqual(self.gh()[-1][:2], ['pr', 'ready'])
-        self.assertTrue(steps.merge_step(flow, '1')['merged'])
+        self.assertTrue(epicmerge.merge_step(flow, '1')['merged'])
         self.assertTrue((self.epic_wt(flow) / 'b.txt').is_file())
 
     def test_the_merge_takes_the_published_commit_when_the_story_head_moved(self):
@@ -927,7 +928,7 @@ class Merge(EpicRepo):
         wt, _ = self.story(flow, '1', {'a.txt': 'a\n'})
         published = self.flow_json(flow)['steps']['1']['published_sha']
         late = self.work(wt, {'late.txt': 'not published\n'}, 'later work')
-        out = steps.merge_step(flow, '1')
+        out = epicmerge.merge_step(flow, '1')
         self.assertEqual(out['published_sha'], published)
         epic = self.epic_wt(flow)
         self.assertTrue((epic / 'a.txt').is_file())
@@ -946,14 +947,14 @@ class Merge(EpicRepo):
             with self.subTest(after=point):
                 if sid == '3':
                     self.story(flow, '3', {'c.txt': 'c\n'})
-                with unittest.mock.patch.object(steps, point, side_effect=Interrupted):
+                with unittest.mock.patch.object(epicmerge, point, side_effect=Interrupted):
                     with self.assertRaises(Interrupted):
-                        steps.merge_step(flow, sid)
+                        epicmerge.merge_step(flow, sid)
                 step = self.flow_json(flow)['steps'][sid]
                 self.assertEqual((step['state'], step['merging_sha']),
                                  ('merging', step['published_sha']))
                 self.assertFalse((self.state / 'flows' / flow / 'git.lock').exists())
-                out = steps.merge_step(flow, sid)
+                out = epicmerge.merge_step(flow, sid)
                 self.assertEqual((out['state'], out['retry'], out['merge_commit']),
                                  ('done', True, None))
                 self.assertEqual(out['table_commit'] is None, point != 'update_epic_files')
@@ -969,22 +970,22 @@ class Merge(EpicRepo):
         _, name = self.story(flow, '1', {'a.txt': 'a\n'})
         wt = self.flow_json(flow)['steps']['1']['worktree']
         tip = self.remote_sha(EPIC)
-        with unittest.mock.patch.object(steps, 'merge_commit', side_effect=Interrupted):
+        with unittest.mock.patch.object(epicmerge, 'merge_commit', side_effect=Interrupted):
             with self.assertRaises(Interrupted):
-                steps.merge_step(flow, '1')
+                epicmerge.merge_step(flow, '1')
         self.publish(name, wt, ok=False, env=dict(self.env, FAKE_PR_BASE=self.branch))
         with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         self.assertEqual((self.remote_sha(EPIC), self.merges(flow)), (tip, []))
         self.publish(name, wt, env=dict(self.env, FAKE_PR_BASE=EPIC))
-        out = steps.merge_step(flow, '1')
+        out = epicmerge.merge_step(flow, '1')
         self.assertEqual((out['state'], out['retry']), ('done', True))
 
 
     def interrupt(self, flow, point):
-        with unittest.mock.patch.object(steps, point, side_effect=Interrupted):
+        with unittest.mock.patch.object(epicmerge, point, side_effect=Interrupted):
             with self.assertRaises(Interrupted):
-                steps.merge_step(flow, '1')
+                epicmerge.merge_step(flow, '1')
 
     def test_a_retry_before_the_merge_checks_a_resumed_run(self):
         flow, _ = self.start()
@@ -992,14 +993,14 @@ class Merge(EpicRepo):
         self.interrupt(flow, 'merge_commit')
         name = self.session(flow, '1', wt, status='running')
         with self.assertRaisesRegex(flows.FlowError, 'is running, not done'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         self.set_status(name, 'done')
         with self.assertRaisesRegex(flows.FlowError, f'not from the finished run {name}'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         self.assertEqual((self.merges(flow), self.states(flow)['1']), ([], 'merging'))
         self.work(wt, {'b.txt': 'b\n'}, 'the rest')
         self.publish(name, wt)
-        self.assertEqual(steps.merge_step(flow, '1')['state'], 'done')
+        self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
         self.assertTrue((self.epic_wt(flow) / 'b.txt').is_file())
 
     def test_a_retry_after_the_merge_checks_a_resumed_run(self):
@@ -1008,11 +1009,11 @@ class Merge(EpicRepo):
         self.interrupt(flow, 'update_epic_files')
         name = self.session(flow, '1', wt, status='running')
         with self.assertRaisesRegex(flows.FlowError, 'is running, not done'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         self.assertEqual(self.states(flow)['1'], 'merging')
         # it added nothing, so there is nothing to publish
         self.set_status(name, 'done')
-        out = steps.merge_step(flow, '1')
+        out = epicmerge.merge_step(flow, '1')
         self.assertEqual((out['state'], out['retry'], out['merge_commit']), ('done', True, None))
 
     def test_new_work_after_the_merge_commit_needs_a_publish(self):
@@ -1022,9 +1023,9 @@ class Merge(EpicRepo):
         self.work(wt, {'b.txt': 'b\n'}, 'the rest')
         name = self.session(flow, '1', wt)
         with self.assertRaisesRegex(flows.FlowError, f'not from the finished run {name}'):
-            steps.merge_step(flow, '1')
+            epicmerge.merge_step(flow, '1')
         self.publish(name, wt)
-        out = steps.merge_step(flow, '1')
+        out = epicmerge.merge_step(flow, '1')
         self.assertEqual((out['state'], out['retry']), ('done', False))
         self.assertTrue((self.epic_wt(flow) / 'b.txt').is_file())
 
@@ -1045,7 +1046,7 @@ class Merge(EpicRepo):
                 pass
 
         thread = threading.Thread(target=launch)
-        real = steps.merge_commit
+        real = epicmerge.merge_commit
 
         def resume_then_merge(*args):  # the retry passed its check of the last run
             thread.start()
@@ -1055,8 +1056,8 @@ class Merge(EpicRepo):
 
         with unittest.mock.patch.object(sessions, 'die', die), \
                 unittest.mock.patch.object(sessions, 'launch_session') as start, \
-                unittest.mock.patch.object(steps, 'merge_commit', resume_then_merge):
-            self.assertEqual(steps.merge_step(flow, '1')['state'], 'done')
+                unittest.mock.patch.object(epicmerge, 'merge_commit', resume_then_merge):
+            self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
             thread.join(timeout=60)
         self.assertEqual((waited, start.called), ([True], False))
         self.assertEqual(refused, ['story 1 is done (merged): it starts no new run'])
@@ -1067,12 +1068,12 @@ class Merge(EpicRepo):
         wt = self.epic_wt(flow)
         tip = git(wt, 'rev-parse', 'HEAD')
         git(wt, 'switch', '-qc', 'debug')
-        for call in (lambda: steps.merge_step(flow, '1'), lambda: steps.publish_epic(flow)):
+        for call in (lambda: epicmerge.merge_step(flow, '1'), lambda: steps.publish_epic(flow)):
             with self.assertRaisesRegex(flows.FlowError, f'does not have {EPIC} checked out'):
                 call()
         self.assertEqual((git(wt, 'rev-parse', 'HEAD'), self.states(flow)['1']), (tip, 'running'))
         git(wt, 'switch', '-q', EPIC)
-        self.assertEqual(steps.merge_step(flow, '1')['state'], 'done')
+        self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
 
 
 class FinalPullRequest(EpicRepo):
@@ -1080,7 +1081,7 @@ class FinalPullRequest(EpicRepo):
     def test_the_final_pr_is_a_draft_until_every_story_is_done(self):
         flow, _ = self.start()
         self.story(flow, '1', {'a.txt': 'a\n'})
-        steps.merge_step(flow, '1')
+        epicmerge.merge_step(flow, '1')
         out = steps.publish_epic(flow)
         self.assertEqual((out['draft'], out['not_done'], out['base']), (True, ['2', '3'], self.branch))
         create = self.gh()[-1]
@@ -1125,7 +1126,7 @@ class FinalPullRequest(EpicRepo):
         flow, _ = self.start()
         git(self.repo, 'remote', 'add', 'origin', 'https://github.com/other/fork.git')
         self.story(flow, '1', {'a.txt': 'a\n'})
-        steps.merge_step(flow, '1')
+        epicmerge.merge_step(flow, '1')
         self.assertFalse(steps.start_epic(flow, self.repo / DESIGN)['pushed'])
         self.assertEqual(self.flow_json(flow)['epic']['remote'], 'upstream')
         self.assertTrue(steps.publish_epic(flow)['pr'])

@@ -69,6 +69,24 @@ class DriverLayout(unittest.TestCase):
             with self.subTest(module=path.name):
                 ast.parse(path.read_text(encoding='utf-8'), str(path), feature_version=(3, 9))
 
+    def test_design_merge_lives_in_epicmerge_and_steps_does_not_import_it(self):
+        from autopilot_driver import epicmerge, steps
+        tree = ast.parse((PACKAGE / 'steps.py').read_text(encoding='utf-8'))
+        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                    for alias in node.names} | \
+            {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+        self.assertNotIn('epicmerge', imported)  # epicmerge imports steps: no cycle
+        moved = ('last_run', 'check_run', 'begin_merge', 'abort_leftover', 'merge_commit',
+                 'update_epic_files', 'finish_merge', 'merge_step', 'merge_locked',
+                 'cmd_design_merge')
+        for name in moved:
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(steps, name))
+                self.assertEqual(getattr(epicmerge, name).__module__,
+                                 'autopilot_driver.epicmerge')
+        merge = subparsers(subparsers(build_parser())['design'])['merge']
+        self.assertIs(merge.get_default('fn'), epicmerge.cmd_design_merge)
+
     @unittest.skipUnless(hasattr(sys, 'stdlib_module_names'),
                          'sys.stdlib_module_names needs Python 3.10 or newer')
     def test_every_import_is_the_standard_library_or_the_package(self):

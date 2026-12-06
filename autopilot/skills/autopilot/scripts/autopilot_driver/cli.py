@@ -26,8 +26,8 @@ from .questions import (
     cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
     cmd_question_shown, cmd_question_wait, KINDS as QUESTION_KINDS)
 from .publish import cmd_publish
-from .steps import (
-    cmd_design_merge, cmd_design_publish, cmd_design_start, cmd_design_worktree)
+from .steps import cmd_design_publish, cmd_design_start, cmd_design_worktree
+from .epicmerge import cmd_design_merge
 from .report import cmd_report
 from .supervisor import cmd_supervise
 from .control import cmd_resume, cmd_shim, cmd_stop

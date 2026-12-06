@@ -117,12 +117,12 @@ Answers to the open questions of this story:
 - Create: `autopilot_driver/epicmerge.py`
 - Modify: `autopilot_driver/steps.py`, `autopilot_driver/cli.py`, `tests/test_autopilot_steps.py`, `tests/test_autopilot_flowwatch.py`
 
-- [ ] move `last_run`, `check_run`, `begin_merge`, `abort_leftover`, `merge_commit`, `update_epic_files`, `finish_merge`, `merge_step`, `merge_locked` and `cmd_design_merge` from `steps.py` to the new `epicmerge.py`. The new module imports the shared helpers (`git`, `git_ok`, `tail`, `is_ancestor`, `require_*`, `commit_paths`, `push_branch`, `read_text`, `write_text`, `NAV`) from `steps`. `steps.py` does not import `epicmerge`, so there is no cycle
-- [ ] point `cli.py` at `epicmerge.cmd_design_merge`. Change no behavior
-- [ ] update the patches in `tests/test_autopilot_steps.py` (`steps.merge_commit`, `steps.update_epic_files`, `steps.push_branch`, `steps.finish_merge`, `steps.merge_step`) to the module that looks the name up, `epicmerge`. Keep `steps.push_branch` where `start_epic` calls it
-- [ ] update `tests/test_autopilot_flowwatch.py`: it patches `steps.merge_step` and calls `steps.cmd_design_merge`. Change both to `epicmerge`. Search all of `tests/` for the other moved names (`steps.<moved name>`) and fix each hit
-- [ ] check that `steps.py` and every module is 600 lines or fewer, with room for Tasks 6 and 7
-- [ ] run the project test suite (every existing merge test passes unchanged in behavior) - must pass before Task 4
+- [x] move `last_run`, `check_run`, `begin_merge`, `abort_leftover`, `merge_commit`, `update_epic_files`, `finish_merge`, `merge_step`, `merge_locked` and `cmd_design_merge` from `steps.py` to the new `epicmerge.py`. The new module imports the shared helpers (`git`, `git_ok`, `tail`, `is_ancestor`, `require_*`, `commit_paths`, `push_branch`, `read_text`, `write_text`, `NAV`) from `steps`. `steps.py` does not import `epicmerge`, so there is no cycle
+- [x] point `cli.py` at `epicmerge.cmd_design_merge`. Change no behavior
+- [x] update the patches in `tests/test_autopilot_steps.py` (`steps.merge_commit`, `steps.update_epic_files`, `steps.push_branch`, `steps.finish_merge`, `steps.merge_step`) to the module that looks the name up, `epicmerge`. Keep `steps.push_branch` where `start_epic` calls it
+- [x] update `tests/test_autopilot_flowwatch.py`: it patches `steps.merge_step` and calls `steps.cmd_design_merge`. Change both to `epicmerge`. Search all of `tests/` for the other moved names (`steps.<moved name>`) and fix each hit
+- [x] check that `steps.py` and every module is 600 lines or fewer, with room for Tasks 6 and 7
+- [x] run the project test suite (every existing merge test passes unchanged in behavior) - must pass before Task 4
 
 ### Task 4: Journal the file move of `run --new-worktree` and its session launch
 
