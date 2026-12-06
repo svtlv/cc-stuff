@@ -205,7 +205,7 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - Hold an idle-sleep assertion while a run is active, so the in-place limit retries happen on time. It ends with the supervisor:
   - macOS: `caffeinate -i -w <supervisor pid>`.
   - Windows: the supervisor calls `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` through `ctypes` and clears it at the end.
-  - Linux: `systemd-inhibit --what=idle:sleep --mode=block` around a process that ends with the supervisor; none when `systemd-inhibit` is missing.
+  - Linux: `systemd-inhibit --what=idle --mode=block` around a process that ends with the supervisor (`idle` only, so a manual suspend stays free); none when `systemd-inhibit` or `tail` is missing.
   - The assertion does not stop a sleep that the user starts (lid close, sleep command). `limits.md` and `doctor` say so.
 - Add the host-lifetime probe `AP probe host-lifetime`: it starts dummy processes with and without the host variables, and one as a user job, and a later call reports which survived. Document the manual check in `recovery.md`: run the probe, end the Orca chat through a profile switch, read the result. The probe is a check, not a blocker for the code.
 - Tests: the clean environment has no host session variable and keeps the account variables; the launch argv for macOS, Linux and Windows; the fallback; the sleep assertion for each of the three systems and its release.

@@ -4,14 +4,13 @@ import hashlib
 import os
 import secrets
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import common
+from . import common, hostenv, jobs
 from .common import (
-    detach_kwargs, die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
+    die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
 from .ini import cli_config_paths, merged
 from .timing import load_policy
@@ -83,6 +82,8 @@ def require_tools():
 
 # how long a launch of a flow session may hold the flow lock until its supervisor registers
 REGISTER_WAIT_S = 60
+# how long a launch with no flow waits for a supervisor that has a pid (popen, job-breakaway)
+PLAIN_WAIT_S = 5
 
 
 def launch_lock(flow):
@@ -96,12 +97,52 @@ def launch_lock(flow):
     return common.file_lock(common.flow_dir(flow) / 'flow.lock')
 
 
+def wait_for_registration(job, sdir, wait_s):
+    """Wait until the supervisor leaves `starting` in state.json; (exited, state).
+
+    A manager job has no pid yet, so asking the manager costs a process: it is asked about once
+    a second. A job with a pid is polled at every step.
+    """
+    deadline = time.monotonic() + wait_s
+    tick = 0
+    while read_json(sdir / 'state.json', {}).get('status') == 'starting':
+        tick += 1
+        if (job.proc is not None or tick % 10 == 0) and job.poll() is not None:
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    exited = job.poll() is not None  # before the read: its last write is then visible
+    return exited, read_json(sdir / 'state.json', {})
+
+
+def start_job(sdir, repo, force=None):
+    """Start `_supervise` as a user job (see jobs.py); the handle knows how it started."""
+    argv = [sys.executable, str(SCRIPT), '_supervise', str(sdir)]
+    env = hostenv.clean_env()
+    # the launcher may use the fallback root below .git when the home folder is read-only for
+    # it; the supervisor (no sandbox) must then look at the same folder for flows and questions
+    env['AUTOPILOT_STATE_DIR'] = str(common.state_root())
+    return jobs.launch_job(argv, repo, sdir / 'supervisor.log', sdir, env, force=force)
+
+
+def note_launch_attempts(sdir, job):
+    """One decision note for the manager methods that failed before this one worked."""
+    if job.attempts:
+        log_decision(sdir, kind='note', by='autopilot',
+                     text=f'started the supervisor with the {job.method} method',
+                     reason='; '.join(f'{method}: {reason}' for method, reason in job.attempts))
+
+
 def launch_supervisor(sdir, repo, flow):
     """Start the supervisor of sdir and wait until it has recorded its pid in state.json.
 
-    A supervisor that exits before it did so fails the launch. A flow session is checked
-    again and registered under the flow lock; one that does not register in time is killed,
-    because flow stop could not see it.
+    The supervisor starts as a user job in a clean environment (jobs.py), outside the chat. A
+    supervisor that exits before it has registered fails the launch. A job that died in a
+    manager gets one more start with the plain `popen` method, under the same flow lock. A
+    flow session, and every manager job (it has no pid until it registers), is checked again
+    and registered under the flow lock; one that does not register in time is stopped, because
+    flow stop could not see it. Returns the job handle.
     """
     guarded = load_flow(flow) is not None
     with launch_lock(flow):
@@ -111,27 +152,32 @@ def launch_supervisor(sdir, repo, flow):
             shutil.rmtree(sdir, ignore_errors=True)  # nothing started: no session to report
             die(problem + (f"; the files of this run are in {moved['path']}"
                            if moved.get('moved') else ''))
-        with open(sdir / 'supervisor.log', 'ab') as log:  # the supervisor keeps its own handle
-            proc = subprocess.Popen([sys.executable, str(SCRIPT), '_supervise', str(sdir)],
-                                    cwd=repo, stdin=subprocess.DEVNULL, stdout=log,
-                                    stderr=subprocess.STDOUT, **detach_kwargs())
-        deadline = time.monotonic() + (REGISTER_WAIT_S if guarded else 5)
-        while read_json(sdir / 'state.json', {}).get('status') == 'starting':
-            if proc.poll() is not None or time.monotonic() >= deadline:
+        job = start_job(sdir, repo)
+        for retry in (True, False):
+            watched = guarded or job.method in jobs.MANAGER_METHODS
+            exited, state = wait_for_registration(
+                job, sdir, REGISTER_WAIT_S if watched else PLAIN_WAIT_S)
+            if not (exited and state.get('status') == 'starting' and retry
+                    and job.method != 'popen'):
                 break
-            time.sleep(0.1)
-        exited = proc.poll() is not None  # before the read: its last write is then visible
-        state = read_json(sdir / 'state.json', {})
-        if state.get('status') == 'starting' and (exited or guarded):
+            # the manager accepted the job and then lost it: no job or env file may stay
+            job.stop()
+            log_decision(sdir, kind='note', by='autopilot',
+                         text=f'the {job.method} job ended before it registered: started the '
+                              'supervisor again with the popen method',
+                         reason=f"see {sdir / 'supervisor.log'}")
+            job = start_job(sdir, repo, force='popen')
+        if state.get('status') == 'starting' and (exited or watched):
             if exited:
                 problem = 'the supervisor exited before it started the runner'
             else:
-                common.kill_tree(proc.pid, graceful=False)
+                job.stop()
                 problem = f'the supervisor did not start in {REGISTER_WAIT_S}s and was stopped'
             problem += f"; see {sdir / 'supervisor.log'}"
             write_json(sdir / 'state.json', dict(state, status='failed', last_error=problem))
             die(problem)
-    return proc
+        note_launch_attempts(sdir, job)
+    return job
 
 
 def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, prompt=None,
@@ -261,10 +307,10 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
         log_decision(sdir, kind='decision', by='autopilot',
                      text=f"copied but kept in the source checkout: {', '.join(wt['kept_here'][:8])}",
                      reason='these files had changes before the flow started; only a copy moved')
-    proc = launch_supervisor(sdir, repo, flow)
+    job = launch_supervisor(sdir, repo, flow)
     meta = read_json(sdir / 'session.json')
     result = {'session': sid, 'flow': meta['flow'], 'state_dir': str(sdir),
-              'supervisor_pid': proc.pid, 'command': ' '.join(argv),
+              'supervisor_pid': job.pid, 'launch_method': job.method, 'command': ' '.join(argv),
               'executor': executor, 'executor_fallback_reason': executor_note,
               **({'plan_review': review_native} if kind == 'plan' else {})}
     return result

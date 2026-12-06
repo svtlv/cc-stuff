@@ -13,6 +13,7 @@ from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
+from .probe import NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .flows import KINDS, STAGES, STEP_STATES
 from .flowcmd import (
@@ -436,8 +437,26 @@ def build_parser(description=None):
     s = question.add_parser('list', help='the questions of a flow, the head first among the open')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_question_list)
+    s = sub.add_parser('probe')
+    s.add_argument('name', choices=[PROBE], help='check what survives the end of a chat (a check '
+                   f'only): start three dummy processes ({", ".join(PROBE_NAMES)}) and compare '
+                   'them after the chat ends')
+    s.add_argument('--report', action='store_true',
+                   help='read the dummies: alive, beat, host variables, survived')
+    s.add_argument('--stop', action='store_true', help='end the dummies and release the job')
+    s.set_defaults(fn=cmd_probe)
+    s = sub.add_parser('_probe_beat')
+    s.add_argument('dir')
+    s.add_argument('--env-file', help='the clean environment of a service-manager start')
+    s.add_argument('--launch-method', default='popen', help='how the launcher started this process')
+    s.add_argument('--launch-label', default='', help='the job label in the service manager')
+    s.set_defaults(fn=cmd_probe_beat)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
+    s.add_argument('--env-file', help='the clean environment of a service-manager start: load, '
+                                      'delete and re-execute with it')
+    s.add_argument('--launch-method', default='popen', help='how the launcher started this process')
+    s.add_argument('--launch-label', default='', help='the job label in the service manager')
     s.set_defaults(fn=cmd_supervise)
     s = sub.add_parser('_nudge')
     s.add_argument('flow')

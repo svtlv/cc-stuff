@@ -65,6 +65,31 @@ follows the question.
 Make fixes only while no session runs. Then start the run again with the
 same `--flow`.
 
+## Checking What Survives the End of a Chat
+
+When a supervisor disappears while its chat ends (a `lost` session with no
+`stopped` or `failed` event), check what the host ends. The check starts
+three dummy processes, so it costs no run.
+
+1. Run `AP probe host-lifetime`. It starts the dummies `inherited` (host
+   variables kept), `clean` (clean environment) and `job` (the user job, as
+   the supervisor starts) and prints their pids.
+2. End the Orca chat through a profile switch.
+3. Run `AP probe host-lifetime --report`. Read which dummies `survived`.
+4. Run `AP probe host-lifetime --stop`, so no dummy stays.
+
+| Dummies that survived | Reading |
+|---|---|
+| `clean` and `job`, not `inherited` | The host ends processes by their session variables. The clean environment is enough. |
+| `job` only | The host ends the processes that the chat started. Only the user job survives. |
+| none | The host ends every process of the chat, also a user job. Look at the host settings. |
+| all | The host is not the cause. Look at machine sleep and at `lost` sessions with another cause. |
+
+The probe is a check and blocks no code: no command reads its result. Write
+the result in the backlog item `20261202-autopilot-supervisor-dies-with-chat.md`.
+A `pid reused` or `identity unknown` line means the probe could not confirm
+the process: it never signals such a pid.
+
 ## Guardrails
 
 - At most **3 recovery rounds** per flow. After that, stop and report.
