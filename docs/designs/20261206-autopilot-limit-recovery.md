@@ -429,8 +429,14 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 
 - Add a test for each listed gap: interrupted merge recovery, the GitLab path in `publish.py`, `questions.settle` with `accept_error` and a stale session branch, answer validation errors, the `run --step` guards, the `check_plan` warnings, the kitty and iTerm wake branches, and a standard-library-only, no-cycle import check on Python 3.9.
 - Give each duplicate one implementation: `questions.resolve` and `answers.build_answer`; `flows.design_rel` and `layout.rel`; the one-line helpers in `backlog`, `design`, `watch` and `hooks`; `flowwatch.named()`; `flows.queue_prompts`.
-- Delete `20261202-autopilot-review-test-gaps.md` and its README line.
-- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes.
+- End a finished flow and its watcher (backlog item `20261206-autopilot-finished-flow-stays-active.md`):
+  - A flow has a `done` state. `design publish` sets it when every story is `done` and the epic pull request exists. A simple flow gets it when its run is done and published. `flow done --flow ID` sets it by hand.
+  - `flow next` on a `done` flow, or on a flow that reaches `done` while it waits, prints one `FLOW done` line and exits at once.
+  - The Stop and UserPromptSubmit hooks ask for no watcher and report no missing watcher for a `done` flow.
+  - `mark-reported --flow ID` marks every session of the flow in one call.
+  - `orchestrator.md` ("Parallel Stories", the publish step) and the simple flow say: after the publish and the final report, stop the flow watcher and do not start a new one.
+- Delete `20261202-autopilot-review-test-gaps.md` and `20261206-autopilot-finished-flow-stays-active.md` and their README lines.
+- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions.
 
 ### Story 19 — Release autopilot 2.1.0
 **Depends on:** 18
