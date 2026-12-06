@@ -20,7 +20,7 @@ critical prompt waits for the user.
 
 | Always critical: ask the user | Trivial: answer at once |
 |---|---|
-| The implement-or-stop decision (`decide`) | The plan draft: accept, or revise with the gaps found |
+| The implement-or-stop decision (`decide`), unless `decide = 0` | The plan draft: accept, or revise with the gaps found |
 | The architecture, the data model, a public API or a storage format | The plan review: which reviewer, which findings to apply |
 | A new dependency, a library or a service to use | A name: of a file, a class, a branch, a flag or a test |
 | Security, credentials, data loss, or changes to shared or remote state | A file location or a code style that the codebase already shows |
@@ -71,6 +71,24 @@ Never timed, always waiting for the user: the task description, missing
 tools, setup (installs, keys, logins) and anything the recovery guardrails
 forbid.
 
+### Implement Without Asking
+
+`decide = 0` (also `0s`, `now`) means: do not ask the implement question.
+It is a value of the `decide` key, not a new config key. The default stays
+60 min.
+
+| Who | With `decide = 0` |
+|---|---|
+| SIMPLE worker | Skips the explanation and the question. Runs after the plan review. |
+| Story worker | Runs in its story worktree, as before. |
+| `autopilot-run` | Skips the start question and starts no `ask-timer`. |
+| The question queue | Answers a `decide` question that still arrives with its recommendation, at once, `by auto`. |
+
+The workers and `autopilot-run` log the decision `by auto` with the reason
+`decide = 0`. The chat posts one line: `⏩ Implement <story or plan> →
+implement in <place> (decide = 0)`. The report lists the decision with
+those made without the user, not with the timeouts.
+
 Overrides, later wins:
 
 ```ini
@@ -84,6 +102,7 @@ question = never
 ```
 
 `AUTOPILOT_TIMEOUTS="decide=2h,question=15m"` overrides for one shell.
+`decide` also takes `0`, `0s` or `now` ("Implement Without Asking").
 Values: `90s`, `10m`, `1h`, `1h30m`, `never`. `<key>.remind = never` turns the
 reminder of that key off, also the built-in third-of-the-wait default. A session keeps the policy it
 started with.

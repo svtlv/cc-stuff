@@ -125,22 +125,22 @@ queued prompt ──▶ safety deadline (3 x runtime)
 - Modify: `autopilot/README.md`
 - Modify: `tests/test_autopilot_decide.py`
 
-- [ ] `orchestrator.md`: read `AP policy` at the flow start. Add an "Implement" field to the worker brief (`ask` or `decide = 0`)
-- [ ] `orchestrator.md`, "Watch the Flow": add a table row for the `⏩ ... (decide = 0)` line: post it as one line; the run starts without the implement question
-- [ ] `worker.md`, rules for every worker: read `AP policy`. With `decide = 0`, add no `decide` question. Take the place that `AP place` recommends. Log the decision before `AP run`: `AP log --flow <flow> --kind decision --by auto --question "Implement <story or plan>?" --text "Implement <story or plan> → implement in <place>" --reason "decide = 0"`
-- [ ] `worker.md`: the SIMPLE worker goes from the plan review to the run (no explain step, no question). The story worker uses its story worktree. Run, publish and merge do not change
-- [ ] `worker.md`: with `decide = 0` and `recommended: null` from `AP place`, do not add a `decide` question. Add a recovery question with no recommendation (so no timer): `AP question add --flow <flow> --from <label> --kind question --question "No place for the run: <why>. Fix it, then reply." --reason "<why>" --decision recovery`. After the reply, run `AP place` again. With a place, go on without asking. With `null`, ask again. A "stop" reply releases the claim and returns `"state": "stopped"`
-- [ ] `autopilot-run/SKILL.md`: with `decide = 0`, skip the start question and start no `ask-timer`. Start the run, log the decision `--by auto` on the session with the reason `decide = 0`, and post `⏩ Implement <plan> → implement in <place> (decide = 0)`
-- [ ] `autopilot/SKILL.md`: name the exception in Step 3 and in the "Ask before starting implementation" rule
-- [ ] `response-times.md`: document `decide = 0` (`0s`, `now`) in the policy part and the overrides
-- [ ] `autopilot-setup` (Stage 4b and `reconfigure.md`): offer "Ask before each implementation" (default) or "Implement without asking". The second choice runs `AP config-set <file> decide --section timeouts --value 0`. The first removes the key (`AP config-unset`, only when the file exists)
-- [ ] `autopilot-setup`, after the first choice: read `AP policy`. When the `decide` timeout is still 0 (global config), run `AP config-set .autopilot/config decide --section timeouts --value 1h` and read `AP policy` again. When it is still 0, `AUTOPILOT_TIMEOUTS` sets it: tell the user to change that variable
-- [ ] `autopilot/README.md`: document `decide = 0` in the tables about implementation and response times
-- [ ] Tests: the docs carry the rule (both briefs read `AP policy`; the run skill says no `ask-timer` with `decide = 0` and keeps it for the default; setup offers both choices)
-- [ ] Test: `config-set ... decide --value 0` makes `AP policy` show timeout 0
-- [ ] Test: with a global `decide = 0` (a temporary `AUTOPILOT_CONFIG`) and a temporary repository, `config-unset` leaves timeout 0, and `--value 1h` in the repository file gives 3600. The setup docs name this check
-- [ ] Test: the docs name the recovery question for `recommended: null` and the `⏩` watch row; a `recovery` question without a recommendation stays open with no deadline after `question shown`
-- [ ] Run `python3 -m unittest discover -s tests` - must pass before task 4
+- [x] `orchestrator.md`: read `AP policy` at the flow start. Add an "Implement" field to the worker brief (`ask` or `decide = 0`)
+- [x] `orchestrator.md`, "Watch the Flow": add a table row for the `⏩ ... (decide = 0)` line: post it as one line; the run starts without the implement question
+- [x] `worker.md`, rules for every worker: read `AP policy`. With `decide = 0`, add no `decide` question. Take the place that `AP place` recommends. Log the decision before `AP run`: `AP log --flow <flow> --kind decision --by auto --question "Implement <story or plan>?" --text "Implement <story or plan> → implement in <place>" --reason "decide = 0"`
+- [x] `worker.md`: the SIMPLE worker goes from the plan review to the run (no explain step, no question). The story worker uses its story worktree. Run, publish and merge do not change
+- [x] `worker.md`: with `decide = 0` and `recommended: null` from `AP place`, do not add a `decide` question. Add a recovery question with no recommendation (so no timer): `AP question add --flow <flow> --from <label> --kind question --question "No place for the run: <why>. Fix it, then reply." --reason "<why>" --decision recovery`. After the reply, run `AP place` again. With a place, go on without asking. With `null`, ask again. A "stop" reply releases the claim and returns `"state": "stopped"`
+- [x] `autopilot-run/SKILL.md`: with `decide = 0`, skip the start question and start no `ask-timer`. Start the run, log the decision `--by auto` on the session with the reason `decide = 0`, and post `⏩ Implement <plan> → implement in <place> (decide = 0)`
+- [x] `autopilot/SKILL.md`: name the exception in Step 3 and in the "Ask before starting implementation" rule
+- [x] `response-times.md`: document `decide = 0` (`0s`, `now`) in the policy part and the overrides
+- [x] `autopilot-setup` (Stage 4b and `reconfigure.md`): offer "Ask before each implementation" (default) or "Implement without asking". The second choice runs `AP config-set <file> decide --section timeouts --value 0`. The first removes the key (`AP config-unset`, only when the file exists)
+- [x] `autopilot-setup`, after the first choice: read `AP policy`. When the `decide` timeout is still 0 (global config), run `AP config-set .autopilot/config decide --section timeouts --value 1h` and read `AP policy` again. When it is still 0, `AUTOPILOT_TIMEOUTS` sets it: tell the user to change that variable
+- [x] `autopilot/README.md`: document `decide = 0` in the tables about implementation and response times
+- [x] Tests: the docs carry the rule (both briefs read `AP policy`; the run skill says no `ask-timer` with `decide = 0` and keeps it for the default; setup offers both choices)
+- [x] Test: `config-set ... decide --value 0` makes `AP policy` show timeout 0
+- [x] Test: with a global `decide = 0` (a temporary `AUTOPILOT_CONFIG`) and a temporary repository, `config-unset` leaves timeout 0, and `--value 1h` in the repository file gives 3600. The setup docs name this check
+- [x] Test: the docs name the recovery question for `recommended: null` and the `⏩` watch row; a `recovery` question without a recommendation stays open with no deadline after `question shown`
+- [x] Run `python3 -m unittest discover -s tests` - must pass before task 4
 
 ### Task 4: Verify acceptance criteria
 

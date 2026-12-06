@@ -1,6 +1,8 @@
 """Autopilot: `[timeouts] decide = 0` means that nobody is asked the implement question."""
 import os
 from pathlib import Path
+import re
+import shlex
 import sys
 import unittest
 import unittest.mock
@@ -15,6 +17,33 @@ from test_autopilot_flows import FlowRepo  # noqa: E402
 from test_autopilot_questions import Killed, default_policy  # noqa: E402
 
 PLACE = 'Implement Story 1 → implement in /work/story-1'
+SKILLS = ROOT / 'autopilot/skills'
+WORKER = 'autopilot/references/worker.md'
+ORCHESTRATOR = 'autopilot/references/orchestrator.md'
+SETUP = 'autopilot-setup/SKILL.md'
+RUN = 'autopilot-run/SKILL.md'
+
+
+def doc(rel):
+    return (SKILLS / rel).read_text(encoding='utf-8')
+
+
+def section(rel, start, end=None):
+    """The text between two headings of a skill document, on one line."""
+    body = doc(rel).split(f'\n{start}', 1)[1]
+    if end:
+        body = body.split(f'\n{end}', 1)[0]
+    return re.sub(r'\s+', ' ', body)
+
+
+def documented(rel, start, **values):
+    """The driver arguments of the command in rel that starts with start, with the
+    <placeholders> filled in: `story_or_plan` fills <story or plan>."""
+    block = start + doc(rel).split(start, 1)[1].split('```', 1)[0]
+    argv = shlex.split(block.replace('\\\n', ' '))[1:]  # without `AP`
+    for name, value in values.items():
+        argv = [a.replace(f"<{name.replace('_', ' ')}>", value) for a in argv]
+    return argv
 
 
 class Decide(FlowRepo):
@@ -171,6 +200,128 @@ class Report(Decide):
                                  ('yes', 'auto', timing.NOT_ASKED),
                                  ('took the default', 'auto', 'no reply')]))
         self.assertEqual([d['chosen'] for d in out['timeouts']], ['took the default'])
+
+
+class DocumentedCommands(Decide):
+    """The commands that the documents give work with the driver as written."""
+
+    def test_the_worker_log_command_gives_the_posted_line(self):
+        argv = documented(WORKER, 'AP log --flow <flow>', flow=self.flow,
+                          story_or_plan='Story 1', place='/work/story-1')
+        self.ap(*argv)
+        self.assertEqual(self.next()['updates'], [f'⏩ {PLACE} (decide = 0)'])
+        self.assertEqual(flows.flow_questions(self.flow), [])
+
+    def test_the_recovery_question_waits_with_no_deadline(self):
+        self.set_decide('0')
+        out = self.ap(*documented(WORKER, 'AP question add --flow <flow> --from <label> '
+                                          '--kind question', flow=self.flow,
+                                  label='simple-1', why='HEAD is detached'))
+        self.assertEqual((out['state'], out['decision'], out['recommended']),
+                         ('open', 'recovery', None))
+        shown = self.ap('question', 'shown', out['qid'])
+        self.assertEqual((shown['never_expires'], shown['auto_answer_in_s']), (True, None))
+        found, head, _ = questions.poll(self.flow)
+        self.assertEqual((head['qid'], head['auto_answer_in_s']), (out['qid'], None))
+
+    def test_the_run_skill_log_command_writes_the_session_decision(self):
+        sdir = common.make_dirs(self.state / 'sessions' / '20261201-120000-run-1')
+        common.write_json(sdir / 'session.json', {'kind': 'run', 'flow': self.flow})
+        self.ap(*documented(RUN, 'AP log <session>', session=sdir.name, plan='the plan',
+                            place='this worktree'))
+        line, = common.read_jsonl(sdir / 'decisions.jsonl')
+        self.assertEqual((line['by'], line['reason'], line['text']),
+                         ('auto', timing.NOT_ASKED,
+                          'Implement the plan → implement in this worktree'))
+
+
+class Config(Decide):
+
+    def set_wait(self, value, file='.autopilot/config'):
+        self.ap('config-set', str(file), 'decide', '--section', 'timeouts', '--value', value)
+
+    def wait_time(self):
+        return self.ap('policy')['policy']['decide']['timeout']
+
+    def test_config_set_zero_makes_the_policy_show_zero(self):
+        self.assertEqual(self.wait_time(), 3600)
+        self.set_wait('0')
+        self.assertEqual(self.wait_time(), 0)
+
+    def test_a_global_zero_needs_a_wait_in_the_repository_file(self):
+        user_file = Path(self.tmp.name) / 'user-autopilot-config'
+        self.env['AUTOPILOT_CONFIG'] = str(user_file)
+        self.set_wait('0', user_file)
+        self.set_wait('0')
+        self.ap('config-unset', '.autopilot/config', 'decide', '--section', 'timeouts')
+        self.assertEqual(self.wait_time(), 0)  # the user's file still sets it
+        self.set_wait('1h')
+        self.assertEqual(self.wait_time(), 3600)
+
+
+class Documents(unittest.TestCase):
+
+    def has(self, text, *parts):
+        for part in parts:
+            with self.subTest(part=part):
+                self.assertIn(part, text)
+
+    def test_every_worker_reads_the_policy_and_has_the_rule(self):
+        rules = section(WORKER, '## Rules for Every Worker', '## SIMPLE Worker')
+        self.has(rules, 'Run `AP policy`', '`[timeouts] decide = 0` (also `0s`, `now`)',
+                 'Add no `decide` question.', 'Take the place that `AP place` recommends.',
+                 'A story worker uses its story worktree.')
+        self.has(section(WORKER, '## SIMPLE Worker', '### The Decide Question'),
+                 'With `decide = 0`, go from the plan review', 'Skip steps 2 and 3')
+        self.has(section(WORKER, '## Story Worker', '## Design Worker'),
+                 'With `decide = 0`, log the decision before step 3')
+
+    def test_the_worker_names_the_recovery_question_for_no_place(self):
+        rules = section(WORKER, '### No Implement Question', '## SIMPLE Worker')
+        self.has(rules, '`recommended: null`', '--decision recovery', 'it has no timer',
+                 'run `AP place` again', '`"state": "stopped"`')
+
+    def test_the_orchestrator_reads_the_policy_and_fills_the_brief(self):
+        self.has(section(ORCHESTRATOR, '## Start the Flow', '## Start a Worker'),
+                 'run `AP policy`', '`decide = 0`', 'else `ask`')
+        self.has(section(ORCHESTRATOR, '## Start a Worker', '### Route the Worker'),
+                 '| Implement | `ask` or `decide = 0`')
+        self.has(section(ORCHESTRATOR, '## Watch the Flow', '## Relay a Question'),
+                 '| `⏩ ... (decide = 0)` | Post it as one line.',
+                 'without the implement question')
+
+    def test_the_run_skill_starts_no_ask_timer_only_with_decide_zero(self):
+        step = section(RUN, '## Step 2', '## Step 3')
+        self.has(step, 'skip the start question and start no `ask-timer`',
+                 '`⏩ Implement <plan> → implement in <place> (decide = 0)`',
+                 'With any other `decide` value, the default too, ask the start question.',
+                 'Run `ask-timer start` with `--decision run_start`')
+
+    def test_the_autopilot_skill_names_the_exception(self):
+        skill = 'autopilot/SKILL.md'
+        self.has(section(skill, '## Step 3', '## Step 4'), 'The exception is `[timeouts] decide = 0`')
+        self.has(section(skill, '## Rules', '## Output Language'),
+                 'The one exception is `decide = 0`')
+
+    def test_the_references_and_the_readme_document_the_value(self):
+        self.has(section('autopilot/references/response-times.md', '## Policy',
+                         '## Three Kinds of Timers'),
+                 '`decide = 0` (also `0s`, `now`)', '`AUTOPILOT_TIMEOUTS="decide=2h',
+                 '`decide` also takes `0`, `0s` or `now`')
+        self.has((ROOT / 'autopilot/README.md').read_text(encoding='utf-8'),
+                 '| Implement without asking |', 'With `decide = 0` it skips')
+        self.has(doc('autopilot/references/report.md'), '"autopilot, not asked"')
+
+    def test_setup_offers_both_choices_and_checks_the_result(self):
+        stage = section(SETUP, '## Stage 4b', '## Stage 5')
+        self.has(stage, '| Ask before each implementation (default', '| Implement without asking |',
+                 'AP config-set <file> decide --section timeouts --value 0',
+                 'AP config-unset <file> decide --section timeouts', '(only when the file exists)',
+                 'read `AP policy`', 'timeout is still 0',
+                 'AP config-set .autopilot/config decide --section timeouts --value 1h',
+                 'read `AP policy` again', '`AUTOPILOT_TIMEOUTS` sets it')
+        self.has(doc('autopilot-setup/references/reconfigure.md'),
+                 '"Ask before each implementation"', '"Implement without asking"')
 
 
 if __name__ == '__main__':

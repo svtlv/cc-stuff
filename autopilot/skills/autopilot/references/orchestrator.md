@@ -48,6 +48,10 @@ a plan (`docs-layout.md`).
 A plan file as the input skips triage: run `AP flow start --kind simple
 --task "<plan title>"` and start a SIMPLE worker with the plan.
 
+At the start of each flow, also with a plan file, run `AP policy` from
+the repository root. It sets the `Implement` field of every worker brief:
+`decide = 0` when the `timeout` of `decide` is 0, else `ask`.
+
 ## Start a Worker
 
 Start each worker as a subagent with the host tool (Claude Code: the
@@ -60,6 +64,7 @@ Agent tool, in the background; Codex: a subagent). Give it a brief with:
 | Flow | the flow ID and the `env` line |
 | Folder | the repository root (a story worker moves to its worktree) |
 | Input | the task, the plan path, or the epic file and the story ID |
+| Implement | `ask` or `decide = 0`, from `AP policy` ("No Implement Question" in `worker.md`) |
 | Rules | read `references/worker.md` and follow the part for its role |
 | Resume | for a restart: what the last worker finished (`flow status`, the session) |
 
@@ -124,6 +129,7 @@ the flow watcher lease and returns when the flow needs the chat:
 | `QUESTION <qid> ...` | Relay it (below). The marks `REPLAY`, `REPOST` and `NOT SHOWN` also need the full text again. |
 | `Story 3: UserService: planning → running` | Post it as one line. A new `ready` story can start: see "Parallel Stories". |
 | `⏱ <qid> no reply ...` | Post it. The queue took the recommendation. |
+| `⏩ ... (decide = 0)` | Post it as one line. The run starts without the implement question. |
 | `waiting for you: <qid> (worker <label>)` in the flow line, or ` · waiting for you: <qid>` in an update tag | A worker or a session waits for the answer of the user. Say so when the user asks what the flow does. |
 | `LOST`, `NO WORKER`, `QUIET WORKER` | Restart the worker ("Restart a Worker"). |
 | `FLOW stopping → stopped` | The flow stopped: stop the finished worker subagents, then report. |
