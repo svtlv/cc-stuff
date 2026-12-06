@@ -18,8 +18,8 @@ Settled rules (Story 14):
 - The options are `--skip-git-repo-check` (the folder is no repository) and
   `--sandbox read-only` (the probe writes nothing). `--json` is not passed: it hides the banner.
   The options stand before `resume`, as ralphex puts them.
-- A refused argv, a missing banner or an exit code other than 0 gives `ok: false` with the
-  stderr tail of the run.
+- A refused argv, a missing banner, an exit code other than 0, a timeout or a resume that opens
+  another session gives `ok: false`. A failed run also gives the stderr tail.
 
 `AUTOPILOT_PROBE_CODEX_TIMEOUT_S` changes the time limit of one run. It is a test hook.
 
@@ -29,6 +29,7 @@ through `ini`.
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -74,16 +75,32 @@ def find_wrapper(wrapper_arg):
 
 
 def run_wrapper(wrapper, argv, prompt, folder):
-    """Run the wrapper with `argv` and `prompt` on stdin: (exit code, stdout, stderr)."""
+    """Run the wrapper with `argv` and `prompt` on stdin: (exit code, stdout, stderr).
+
+    The wrapper starts agrouter and codex. On a timeout the whole process group stops, so no
+    Codex session keeps running and no child holds the pipes open.
+    """
+    group = {} if common.WINDOWS else {'start_new_session': True}
     try:
-        res = subprocess.run(**common.command_kwargs([wrapper, *argv]), input=prompt,
-                             capture_output=True, text=True, encoding='utf-8', errors='replace',
-                             cwd=folder, timeout=RUN_TIMEOUT_S, **common.NO_WINDOW)
-    except subprocess.TimeoutExpired:
-        return None, '', f'the run took more than {RUN_TIMEOUT_S:g} s'
+        proc = subprocess.Popen(**common.command_kwargs([wrapper, *argv]), stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                encoding='utf-8', errors='replace', cwd=folder,
+                                **common.NO_WINDOW, **group)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, '', str(exc)
-    return res.returncode, res.stdout, res.stderr
+    try:
+        out, err = proc.communicate(prompt, timeout=RUN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        if common.WINDOWS:
+            common.run_quiet(['taskkill', '/T', '/F', '/PID', str(proc.pid)])
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        proc.communicate()
+        return None, '', f'the run took more than {RUN_TIMEOUT_S:g} s'
+    return proc.returncode, out, err
 
 
 def read_banner(stderr):
@@ -122,8 +139,8 @@ def cmd_probe_codex_resume(args):
         if not first['error']:
             second = step(wrapper, ['exec', *OPTIONS, 'resume', first['session_id'], '-'],
                           SECOND_PROMPT, folder)
-    ok = bool(second) and not second['error']
-    result = {'probe': PROBE, 'ok': ok, 'wrapper': str(wrapper),
-              'same_session': bool(ok and first['session_id'] == second['session_id']),
+    ran = bool(second) and not second['error']
+    same = bool(ran and first['session_id'] == second['session_id'])
+    result = {'probe': PROBE, 'ok': same, 'wrapper': str(wrapper), 'same_session': same,
               'first': first, 'resume': second}
     common.emit(result)

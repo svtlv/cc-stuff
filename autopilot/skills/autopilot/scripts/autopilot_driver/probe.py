@@ -369,7 +369,7 @@ def cmd_probe(args):
     if args.name == RESUME_PROBE:
         cmd_probe_codex_resume(args)
         return
-    if getattr(args, 'wrapper', None):
+    if args.wrapper:
         common.die(f'--wrapper belongs to `probe {RESUME_PROBE}`', 2)
     if args.report and args.stop:
         common.die('use --report or --stop, not both')

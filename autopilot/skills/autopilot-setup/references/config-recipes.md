@@ -328,7 +328,8 @@ Manual check `AP probe codex-resume`. It needs `codex` and `agrouter` on
 3. It resumes that session through the wrapper as
    `exec <options> resume <id> -` and reads the second banner.
 4. Read the JSON result. `same_session: true` means the resume kept the
-   session. `ok: false` shows the stderr tail of the failed run.
+   session and gives `ok: true`. `ok: false` means a run failed (its stderr tail
+   is shown) or the resume opened another session.
 
 The probe is a check only. No command reads its result.
 

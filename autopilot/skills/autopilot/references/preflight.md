@@ -75,7 +75,9 @@ question.
    within the `preflight` response time (10 min, `response-times.md`),
    continue with the current settings and log it; setup needs
    the user and never runs unattended. Missing tools (step 2) have no
-   timeout: nothing can run without them.
+   timeout: nothing can run without them. A line in `warnings` (a
+   hand-written Codex wrapper that may drop arguments) is not a setup item:
+   show it in one line and ask nothing.
 5. **`cli_config.doc_drift` is set**: the `--doc` list in `claude_args`
    names files that no longer exist (`missing`) or misses docs the Codex
    wrapper picks up from its folders (`unlisted`), so Claude and Codex calls

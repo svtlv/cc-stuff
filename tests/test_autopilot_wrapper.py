@@ -190,6 +190,10 @@ class ForwardsArgs(unittest.TestCase):
     def test_cmd_python_and_powershell_forms(self):
         self.assertTrue(docsconfig.forwards_args('agrouter exec codex -- %*\n', '.cmd'))
         self.assertFalse(docsconfig.forwards_args('agrouter exec codex -- %1\n', '.cmd'))
+        for comment in ('rem %* is only in a comment', 'REM %*', '  :: %*'):
+            with self.subTest(comment=comment):
+                self.assertFalse(docsconfig.forwards_args(
+                    f'@echo off\n{comment}\nagrouter exec codex -- %1\n', '.cmd'))
         self.assertTrue(docsconfig.forwards_args('run(["a", "--"] + sys.argv[1:])', '.py'))
         self.assertTrue(docsconfig.forwards_args('run(["a", "--"] + sys.argv[2:])', '.py'))
         self.assertFalse(docsconfig.forwards_args('run(["a", "--", sys.argv[1]])', '.py'))
@@ -236,6 +240,9 @@ class DoctorWrapper(unittest.TestCase):
     def lines(self):
         return [x for x in self.ap('doctor', '--json')['setup_incomplete'] if 'Codex wrapper' in x]
 
+    def warnings(self):
+        return [x for x in self.ap('doctor', '--json')['warnings'] if 'Codex wrapper' in x]
+
     def test_an_old_generated_wrapper_gives_the_upgrade_line(self):
         path = self.point_at('codex-agrouter.sh', self.generated(self.OLD))
         found = self.lines()
@@ -254,23 +261,37 @@ class DoctorWrapper(unittest.TestCase):
 
     def test_a_hand_written_wrapper_that_forwards_gives_no_warning(self):
         self.point_at('mine.sh', '#!/bin/bash\nexec agrouter exec codex -- "$@"\n')
-        self.assertEqual(self.lines(), [])
+        self.assertEqual((self.lines(), self.warnings()), ([], []))
 
     def test_a_hand_written_wrapper_that_does_not_forward_gives_the_warning(self):
         for body in ('exec agrouter exec codex -- -c foo', 'exec agrouter exec codex'):
             with self.subTest(body=body):
                 path = self.point_at('mine.sh', f'#!/bin/bash\n{body}\n')
-                found = self.lines()
+                found = self.warnings()
                 self.assertEqual(len(found), 1, found)
+                # setup cannot change a hand-written wrapper: it is no setup item
+                self.assertEqual(self.lines(), [])
                 for part in (path, 'could not be seen to forward all arguments',
                              'exec <options> resume <id> -', 'Codex session resume'):
                     self.assertIn(part, found[0])
 
+    def test_a_cmd_whose_python_file_drops_arguments_gives_the_warning(self):
+        (self.repo / '.ralphex/scripts/mine.py').write_text(
+            'import subprocess\nsubprocess.run(["agrouter", "exec", "codex"])\n', encoding='utf-8')
+        path = self.point_at('mine.cmd', '@echo off\npython "%~dp0mine.py" %*\n')
+        found = self.warnings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(path, found[0])
+        (self.repo / '.ralphex/scripts/mine.py').write_text(
+            'import subprocess, sys\nsubprocess.run(["agrouter", "--"] + sys.argv[1:])\n',
+            encoding='utf-8')
+        self.assertEqual(self.warnings(), [])
+
     def test_a_repository_without_a_wrapper_gives_neither_line(self):
-        self.assertEqual(self.lines(), [])
+        self.assertEqual((self.lines(), self.warnings()), ([], []))
         (self.repo / '.ralphex/config').write_text(
             'codex_command = .ralphex/scripts/missing.sh\n', encoding='utf-8')
-        self.assertEqual(self.lines(), [])
+        self.assertEqual((self.lines(), self.warnings()), ([], []))
 
     def test_config_summary_shows_version_and_forwards(self):
         self.point_at('codex-agrouter.sh', self.generated(self.OLD))
@@ -282,9 +303,6 @@ class DoctorWrapper(unittest.TestCase):
         self.assertEqual((wrapper['version'], wrapper['forwards'], wrapper['style']),
                          (None, False, 'hand-written'))
 
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 FAKE_AGROUTER_RUNS_CODEX = textwrap.dedent('''\
@@ -299,6 +317,9 @@ FAKE_CODEX = textwrap.dedent('''\
     sys.stdin.read()
     with open(os.environ['FAKE_CODEX_LOG'], 'a', encoding='utf-8') as log:
         log.write(' '.join(argv) + '\\n')
+    if os.environ.get('FAKE_CODEX_SLEEP'):
+        import time
+        time.sleep(float(os.environ['FAKE_CODEX_SLEEP']))
     session = os.environ.get('FAKE_CODEX_ID', '019e0000-0000-7000-8000-000000000001')
     if 'resume' in argv:
         session = os.environ.get('FAKE_CODEX_RESUME_ID') or argv[argv.index('resume') + 1]
@@ -307,6 +328,8 @@ FAKE_CODEX = textwrap.dedent('''\
     if os.environ.get('FAKE_CODEX_NO_BANNER') != '1':
         sys.stderr.write('OpenAI Codex v0\\nmodel: gpt-fake\\nreasoning effort: high\\n'
                          f'session id: {session}\\n')
+    if 'resume' in argv and os.environ.get('FAKE_CODEX_RESUME_EXIT'):
+        sys.exit(int(os.environ['FAKE_CODEX_RESUME_EXIT']))
     sys.exit(int(os.environ.get('FAKE_CODEX_EXIT', '0')))
     ''')
 
@@ -368,8 +391,9 @@ class ProbeCodexResume(unittest.TestCase):
         code, out = self.ap('probe', 'codex-resume',
                             env={'FAKE_CODEX_RESUME_ID': '019e0000-0000-7000-8000-000000000002'})
         self.assertEqual(code, 0, out)
-        self.assertTrue(out['ok'])
+        self.assertFalse(out['ok'])  # a resume that opens another session fails the check
         self.assertFalse(out['same_session'])
+        self.assertIsNone(out['resume']['error'])
 
     def test_a_missing_banner_gives_ok_false(self):
         self.install()
@@ -385,6 +409,40 @@ class ProbeCodexResume(unittest.TestCase):
         self.assertFalse(out['ok'])
         self.assertEqual(out['first']['exit_code'], 3)
         self.assertIn('session id', out['first']['stderr_tail'])
+
+    def test_a_failed_resume_gives_ok_false_with_the_stderr_tail(self):
+        self.install()
+        _code, out = self.ap('probe', 'codex-resume', env={'FAKE_CODEX_RESUME_EXIT': '4'})
+        self.assertFalse(out['ok'])
+        self.assertFalse(out['same_session'])
+        self.assertIsNone(out['first']['error'])
+        self.assertEqual(out['resume']['exit_code'], 4)
+        self.assertEqual(out['resume']['error'], 'exit code 4')
+        self.assertIn('session id', out['resume']['stderr_tail'])
+
+    def test_a_run_over_the_time_limit_stops_and_gives_ok_false(self):
+        self.install()
+        _code, out = self.ap('probe', 'codex-resume', env={
+            'AUTOPILOT_PROBE_CODEX_TIMEOUT_S': '1', 'FAKE_CODEX_SLEEP': '30'})
+        self.assertFalse(out['ok'])
+        self.assertIsNone(out['first']['exit_code'])
+        self.assertIn('took more than 1 s', out['first']['error'])
+        self.assertIsNone(out['resume'])
+
+    def test_a_wrapper_path_that_does_not_exist_stops_with_one_clear_line(self):
+        code, out = self.ap('probe', 'codex-resume', '--wrapper', str(self.repo / 'none.sh'))
+        self.assertEqual(code, 1)
+        self.assertIn('does not exist', out['error'])
+
+    def test_a_hand_written_wrapper_needs_the_wrapper_flag(self):
+        (self.repo / '.ralphex/scripts').mkdir(parents=True)
+        (self.repo / '.ralphex/scripts/mine.sh').write_text(
+            '#!/bin/bash\nexec agrouter exec codex -- "$@"\n', encoding='utf-8')
+        (self.repo / '.ralphex/config').write_text(
+            'codex_command = .ralphex/scripts/mine.sh\n', encoding='utf-8')
+        code, out = self.ap('probe', 'codex-resume')
+        self.assertEqual(code, 1)
+        self.assertIn('is hand-written: pass --wrapper', out['error'])
 
     def test_a_missing_cli_stops_with_one_clear_line(self):
         self.install()
@@ -421,3 +479,7 @@ class ProbeCodexResume(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('codex-resume', out['error'])
         self.assertFalse((Path(self.env['AUTOPILOT_STATE_DIR']) / 'probes').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -41,6 +41,12 @@ def _without_comments(text, marks):
     return '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith(marks))
 
 
+def _without_cmd_comments(text):
+    """The batch text with its `rem` and `::` lines removed."""
+    return '\n'.join(line for line in text.splitlines()
+                     if not re.match(r'\s*(rem(\s|$)|::)', line, re.IGNORECASE))
+
+
 def _sh_whole_list(text):
     """True when the shell text holds a word that stands for every argument."""
     for found in SH_WHOLE_LIST.finditer(text):
@@ -59,7 +65,7 @@ def forwards_args(text, suffix):
     """
     suffix = (suffix or '').lower()
     if suffix in ('.cmd', '.bat'):
-        return '%*' in text
+        return '%*' in _without_cmd_comments(text)
     if suffix == '.py':
         return bool(re.search(r'sys\.argv\[[12]:\]', _without_comments(text, '#')))
     if suffix == '.ps1':

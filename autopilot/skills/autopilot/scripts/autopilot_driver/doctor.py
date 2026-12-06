@@ -229,21 +229,25 @@ def missing_repo_configs(repo, cfg):
 
 
 def wrapper_problems(repo, cfg):
-    """Lines about the Codex wrapper: an old generated one, or a hand-written one that drops arguments."""
+    """(setup lines, warnings) about the Codex wrapper.
+
+    An old generated wrapper is a setup line: `AP upgrade-wrapper` clears it. A hand-written
+    wrapper that may drop arguments is a warning: setup never changes a hand-written wrapper.
+    """
     wrapper = parse_wrapper(repo, cfg.get('codex_command'))
     if not wrapper:
-        return []
+        return [], []
     if wrapper['style'] == 'autopilot':
         if wrapper['version'] is not None and wrapper['version'] < WRAPPER_VERSION:
             return [f"the Codex wrapper {wrapper['path']} is version {wrapper['version']} "
-                    f'(current {WRAPPER_VERSION}): run AP upgrade-wrapper']
-        return []
+                    f'(current {WRAPPER_VERSION}): run AP upgrade-wrapper'], []
+        return [], []
     if wrapper['forwards']:
-        return []
-    return [f"the hand-written Codex wrapper {wrapper['path']} could not be seen to forward all "
-            'arguments (a heuristic check): ralphex resumes a Codex session through codex_command '
-            'as `exec <options> resume <id> -`, so the wrapper must pass every argument on '
-            '(see "Codex session resume" in config-recipes.md)']
+        return [], []
+    return [], [f"the hand-written Codex wrapper {wrapper['path']} could not be seen to forward "
+                'all arguments (a heuristic check): ralphex resumes a Codex session through '
+                'codex_command as `exec <options> resume <id> -`, so the wrapper must pass every '
+                'argument on (see "Codex session resume" in config-recipes.md)']
 
 
 def cmd_doctor(args):
@@ -321,6 +325,7 @@ def cmd_doctor(args):
     if not info['router']['path']:
         missing.append('model router (agrouter) is not installed')
     incomplete = []
+    warnings = []
     if cli:
         info['cli']['plan_review'] = runner_has_plan_review(cli)
         if info['cli']['plan_review'] is False:
@@ -342,7 +347,10 @@ def cmd_doctor(args):
     if repo:
         info['repo_configs'] = repo_config_states(repo, cfg)
         incomplete += missing_repo_configs(repo, cfg)
-        incomplete += wrapper_problems(repo, cfg)
+        wrapper_setup, wrapper_warnings = wrapper_problems(repo, cfg)
+        incomplete += wrapper_setup
+        warnings += wrapper_warnings
+    info['warnings'] = warnings
     info['state_dir'] = str(state_root())
     if info['host']['network_disabled']:
         incomplete.append('the shell runs in a sandbox without network: run autopilot '
