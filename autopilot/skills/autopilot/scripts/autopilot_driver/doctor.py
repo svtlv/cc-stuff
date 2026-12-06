@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import common
+from . import common, jobs, sleepguard
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, find_cli, ROUTER, state_root
 from .ini import cli_config_paths, ini_active, merged, router_config_paths
@@ -27,6 +27,45 @@ LONG_CONTEXT_KEYS = (('classifier.typesafe', 'long_context', 'true'),
                      ('classifier.typesafe', 'request_tokens', '128000'),
                      ('classifier.typesafe', 'bytes_per_token', '2.5'),
                      ('agrouter', 'timeout', '120s'))
+
+
+LAUNCH_NOTE = ('preferred is the method a new launch tries first, from the tools found; a tool can '
+               'be present and still fail (for example systemd-run with no user bus), so the '
+               'method that a session recorded is the real one')
+SLEEP_NOTE = ('the assertion stops only the automatic idle sleep while a run is active; a sleep '
+              'that the user starts (lid close, sleep command) still stops the run and its limit '
+              'retries')
+
+
+def active_launches(sessions):
+    """The recorded launch of each active session: method, label, the session variables that
+    remained (`host_vars`, empty when the environment is clean), the kept account names (names
+    only, never values) and the sleep guard of that run. A session from before the launch record
+    shows `method: null`."""
+    out = []
+    for row in sessions:
+        meta = common.read_json(state_root() / 'sessions' / row['session'] / 'session.json', {})
+        launch = (meta or {}).get('launch')
+        launch = launch if isinstance(launch, dict) else {}
+        out.append({'session': row['session'], 'method': launch.get('method'),
+                    'label': launch.get('label'), 'host_vars': launch.get('host_vars'),
+                    'kept_account_vars': launch.get('kept_account_vars'),
+                    'sleep_guard': launch.get('sleep_guard')})
+    return out
+
+
+def sleep_guard_report(launches):
+    """`{tool, available, reason, note}` of the sleep assertion.
+
+    `reason` is the reason of a guard that failed in an active session; else the reason that
+    this system has no tool for it; else null. Starts nothing.
+    """
+    found = sleepguard.availability()
+    failed = [(x['sleep_guard'] or {}).get('reason') for x in launches
+              if isinstance(x['sleep_guard'], dict) and not x['sleep_guard'].get('active')]
+    reason = next((text for text in failed if text), None) or found['reason']
+    return {'tool': found['tool'], 'available': found['available'], 'reason': reason,
+            'note': SLEEP_NOTE}
 
 
 def routes_through_router(repo, cfg):
@@ -310,6 +349,9 @@ def cmd_doctor(args):
     info['setup_incomplete'] = incomplete
     sessions = [s for s in list_sessions(repo) if s['alive']] if repo else []
     info['active_sessions'] = sessions
+    info['supervisor_launch'] = {'preferred': jobs.preferred_method(), 'note': LAUNCH_NOTE}
+    info['sessions'] = active_launches(sessions)
+    info['sleep_guard'] = sleep_guard_report(info['sessions'])
     if args.json:
         emit(info)
         return

@@ -72,6 +72,37 @@ runner wraps them) belong to the limit: they are not errors and do not end it.
 Never call a limited run hung, and never stop or restart it because it is
 quiet: the runner is sleeping on purpose.
 
+## While a Run Waits: the Chat and the Machine
+
+The supervisor starts as a user job in a clean environment (`_supervise` in
+`driver.md`), so the end of the chat does not stop it. While the supervisor
+lives, the runner lives too: the end of the chat, a limit episode, an
+account switch, a change of owner chat and a wake do not stop it. A
+supervisor crash is a different case. It closes the pipes of the runner, and
+the runner can die. The recovery from a crash belongs to later stories.
+
+A sleeping machine stops the in-place retries. So the supervisor holds an
+idle-sleep assertion from the start of the run to its end. It releases the
+assertion before it lingers to wake the chat.
+
+| System | Assertion | Ends |
+|---|---|---|
+| macOS | `caffeinate -i -w <supervisor pid>` | with the supervisor, also after `SIGKILL` |
+| Linux | `systemd-inhibit --what=idle --mode=block` around `tail --pid=<supervisor pid>` | with the supervisor, also after `SIGKILL` |
+| Windows | `SetThreadExecutionState(ES_CONTINUOUS + ES_SYSTEM_REQUIRED)` on the supervisor thread | with the process |
+
+The assertion has limits:
+
+- It does not stop a sleep that the user starts: a lid close or a sleep
+  command still stops the run and its limit retries. They go on when the
+  machine wakes.
+- On Linux the lock is `idle` only. A manual `systemctl suspend` and the lid
+  close stay free, as the user expects. A desktop that suspends by its own
+  timer, without the `idle` lock, can still sleep.
+- A guard can fail while its tool is present (for example `logind` denies
+  the lock). The run goes on. The event log gets one `sleep-guard` note with
+  the reason, and `doctor --json` shows it in `sleep_guard.reason`.
+
 ## Long Limits: the Agent Decides
 
 When the reset is far (category `limit` failure, or `resets_in_s` above

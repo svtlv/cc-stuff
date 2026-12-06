@@ -21,8 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
-    capabilities, common, docsconfig, events, hooks, ini, patterns, place, plancheck, report,
-    sessions, supervisor, templates, timing, updates, wake, watch, worktree)
+    capabilities, common, docsconfig, doctor, events, hooks, ini, jobs, patterns, place, plancheck,
+    report, sessions, sleepguard, supervisor, templates, timing, updates, wake, watch, worktree)
 
 
 def python_tool(path, source):
@@ -1069,6 +1069,168 @@ class AutopilotDriver(unittest.TestCase):
         rep = self.until(sid, 'failed')
         self.assertEqual(rep['restarts'], 0)
         self.assertIn('unknown flag', rep['last_error'])
+
+
+class DoctorLaunch(unittest.TestCase):
+    """`doctor --json` shows how the supervisors started and whether a sleep guard holds.
+
+    Every test uses its own temporary state folder, passed as AUTOPILOT_STATE_DIR only to the
+    command under test. No test reads or changes the real state folder.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = (base / 'repo').resolve()
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        self.state = base / 'state'
+        self.env = dict(os.environ, AUTOPILOT_STATE_DIR=str(self.state), AUTOPILOT_NO_ROUTER='1',
+                        AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
+                        RALPHEX_CONFIG_DIR=str(base / 'no-runner-config'),
+                        AGROUTER_CONFIG_DIR=str(base / 'no-router-config'), PYTHONUTF8='1')
+
+    def doctor_json(self):
+        res = subprocess.run([sys.executable, str(DRIVER), 'doctor', '--json'], cwd=self.repo,
+                             env=self.env, capture_output=True, text=True, encoding='utf-8',
+                             timeout=60)
+        self.assertTrue(res.stdout.strip(), res.stderr)
+        return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def add_session(self, name, launch=None, alive=True):
+        """A session folder in the temporary state; alive takes this test process as its pid."""
+        sdir = self.state / 'sessions' / name
+        sdir.mkdir(parents=True)
+        meta = {'kind': 'run', 'repo': str(self.repo), 'created_iso': '2026-12-06T10:00:00'}
+        if launch is not None:
+            meta['launch'] = launch
+        (sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
+        (sdir / 'state.json').write_text(
+            json.dumps({'pid': os.getpid() if alive else None, 'status': 'running'}),
+            encoding='utf-8')
+
+    def test_doctor_has_the_launch_keys_and_the_sleep_note(self):
+        report = self.doctor_json()
+        self.assertIn(report['supervisor_launch']['preferred'], jobs.METHODS)
+        self.assertIn('present and still fail', report['supervisor_launch']['note'])
+        self.assertIn('systemd-run', report['supervisor_launch']['note'])
+        self.assertEqual(report['sessions'], [])
+        guard = report['sleep_guard']
+        self.assertEqual(sorted(guard), ['available', 'note', 'reason', 'tool'])
+        self.assertIn('lid close', guard['note'])
+        self.assertIn('sleep command', guard['note'])
+
+    def test_doctor_shows_the_recorded_method_next_to_the_preferred_one(self):
+        self.add_session('s-launchd', {
+            'method': 'launchd', 'label': 'autopilot-s-launchd-ab12cd', 'host_vars': [],
+            'kept_account_vars': ['CLAUDE_CODE_OAUTH_TOKEN'],
+            'sleep_guard': {'tool': 'caffeinate', 'active': True, 'reason': None}})
+        report = self.doctor_json()
+        self.assertIn(report['supervisor_launch']['preferred'], jobs.METHODS)
+        self.assertEqual(report['sessions'], [{
+            'session': 's-launchd', 'method': 'launchd', 'label': 'autopilot-s-launchd-ab12cd',
+            'host_vars': [], 'kept_account_vars': ['CLAUDE_CODE_OAUTH_TOKEN'],
+            'sleep_guard': {'tool': 'caffeinate', 'active': True, 'reason': None}}])
+        self.assertEqual([x['session'] for x in report['active_sessions']], ['s-launchd'])
+
+    def test_a_session_from_before_the_launch_record_shows_no_method(self):
+        self.add_session('s-old')
+        entry = self.doctor_json()['sessions'][0]
+        self.assertEqual((entry['session'], entry['method'], entry['host_vars']),
+                         ('s-old', None, None))
+
+    def test_a_finished_session_is_not_listed(self):
+        self.add_session('s-gone', {'method': 'popen', 'label': '', 'host_vars': [],
+                                    'kept_account_vars': []}, alive=False)
+        self.assertEqual(self.doctor_json()['sessions'], [])
+
+    def test_the_reason_of_a_guard_that_failed_in_an_active_session_is_shown(self):
+        self.add_session('s-fail', {
+            'method': 'popen', 'label': '', 'host_vars': [], 'kept_account_vars': [],
+            'sleep_guard': {'tool': 'systemd-inhibit', 'active': False,
+                            'reason': 'systemd-inhibit exited with code 1: access denied'}})
+        report = self.doctor_json()
+        self.assertEqual(report['sleep_guard']['reason'],
+                         'systemd-inhibit exited with code 1: access denied')
+
+    def test_no_secret_value_reaches_the_report(self):
+        self.env['CLAUDE_CODE_OAUTH_TOKEN'] = 'secret-oauth-token'
+        self.add_session('s-token', {'method': 'popen', 'label': '', 'host_vars': [],
+                                     'kept_account_vars': ['CLAUDE_CODE_OAUTH_TOKEN']})
+        res = subprocess.run([sys.executable, str(DRIVER), 'doctor', '--json'], cwd=self.repo,
+                             env=self.env, capture_output=True, text=True, encoding='utf-8',
+                             timeout=60)
+        self.assertNotIn('secret-oauth-token', res.stdout)
+        self.assertIn('CLAUDE_CODE_OAUTH_TOKEN', res.stdout)
+
+    def test_the_text_form_of_doctor_prints_the_new_keys(self):
+        res = subprocess.run([sys.executable, str(DRIVER), 'doctor'], cwd=self.repo, env=self.env,
+                             capture_output=True, text=True, encoding='utf-8', timeout=60)
+        for key in ('supervisor_launch:', 'sessions:', 'sleep_guard:'):
+            self.assertIn(key, res.stdout)
+
+
+class DoctorSleepGuardReport(unittest.TestCase):
+    """The pure parts of the new doctor keys, with a patched tool lookup."""
+
+    def available(self, **found):
+        base = {'tool': 'caffeinate', 'available': True, 'reason': None}
+        return unittest.mock.patch.object(sleepguard, 'availability',
+                                          return_value=dict(base, **found))
+
+    def entry(self, guard):
+        return {'session': 's', 'method': 'popen', 'label': '', 'host_vars': [],
+                'kept_account_vars': [], 'sleep_guard': guard}
+
+    def test_an_available_guard_has_no_reason(self):
+        with self.available():
+            report = doctor.sleep_guard_report([self.entry(
+                {'tool': 'caffeinate', 'active': True, 'reason': None})])
+        self.assertEqual((report['tool'], report['available'], report['reason']),
+                         ('caffeinate', True, None))
+        self.assertEqual(report['note'], doctor.SLEEP_NOTE)
+
+    def test_a_missing_tool_gives_the_reason_of_the_system(self):
+        with self.available(tool='systemd-inhibit', available=False,
+                            reason='tail is not installed'):
+            report = doctor.sleep_guard_report([])
+        self.assertEqual((report['available'], report['reason']),
+                         (False, 'tail is not installed'))
+
+    def test_the_failure_of_a_session_comes_before_the_reason_of_the_system(self):
+        with self.available(available=False, reason='tail is not installed'):
+            report = doctor.sleep_guard_report([
+                self.entry({'tool': 'systemd-inhibit', 'active': False, 'reason': 'logind denied'}),
+                self.entry(None)])
+        self.assertEqual(report['reason'], 'logind denied')
+
+    def test_a_session_with_no_guard_record_is_no_failure(self):
+        with self.available():
+            self.assertIsNone(doctor.sleep_guard_report([self.entry(None)])['reason'])
+
+    def test_active_launches_reads_the_session_files_of_the_state_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp) / 'sessions' / 's1'
+            sdir.mkdir(parents=True)
+            (sdir / 'session.json').write_text(json.dumps({'kind': 'run', 'launch': {
+                'method': 'systemd-run', 'label': 'autopilot-s1-aa', 'host_vars': [],
+                'kept_account_vars': []}}), encoding='utf-8')
+            with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': tmp}):
+                found = doctor.active_launches([{'session': 's1'}, {'session': 'missing'}])
+        self.assertEqual([x['method'] for x in found], ['systemd-run', None])
+        self.assertEqual(found[0]['label'], 'autopilot-s1-aa')
+        self.assertEqual(found[1]['host_vars'], None)
+
+    def test_a_launch_record_that_is_not_an_object_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp) / 'sessions' / 's1'
+            sdir.mkdir(parents=True)
+            (sdir / 'session.json').write_text(json.dumps({'kind': 'run', 'launch': 'bad'}),
+                                               encoding='utf-8')
+            with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': tmp}):
+                found = doctor.active_launches([{'session': 's1'}])
+        self.assertIsNone(found[0]['method'])
 
 
 class HostPortability(unittest.TestCase):
