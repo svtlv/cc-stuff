@@ -14,7 +14,7 @@ from .sessions import refuse_launch, start_session
 # the keys of session.json that start_session writes itself
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
                 'max_restarts', 'created', 'flow', 'executor', 'policy', 'created_iso',
-                'repo_hash', 'plan_review', 'baseline', 'launch')
+                'repo_hash', 'plan_review', 'baseline', 'launch', 'account')
 # v1 extras that belong to the first start of a run only
 FIRST_START_KEYS = ('source_repo', 'worktree', 'mode')
 

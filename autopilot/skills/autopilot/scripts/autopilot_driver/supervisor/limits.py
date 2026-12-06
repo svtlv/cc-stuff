@@ -4,10 +4,20 @@ import time
 
 from ..patterns import (
     DIAG_PREFIX_RE, HELP_LINE_RE, LIMIT_LINE_RE, LIMIT_WAIT_RE, ROUTER_SKIP_RE, STRONG_LIMIT_RE)
+from .. import account
 from ..common import log_decision, now
 from ..timing import go_duration
 from ..limits import parse_reset
 from ..events import model_how, model_label
+
+
+def episode_account(meta):
+    """The account record of an episode: the one of the session, else the one of this process.
+
+    An old session has no record. Its supervisor started from the environment of the chat, so
+    the environment of this process still names the account it runs under.
+    """
+    return (meta or {}).get('account') or account.current()
 
 
 class LimitMixin:
@@ -16,7 +26,7 @@ class LimitMixin:
     def new_limit(self):
         """A new rate-limit episode, with the model the step ran on when it started."""
         step = self.step or {}
-        return {'since': now(), 'retries': 0,
+        return {'since': now(), 'retries': 0, 'account': episode_account(self.meta),
                 'before': model_label(step['model']) if step.get('model') else None}
 
     def scan_limit(self, line):
@@ -118,7 +128,8 @@ class LimitMixin:
 
     def wait_out_limit(self, err):
         """The CLI exited on a limit: wait for the reset and restart, or hand over."""
-        limit = self.state.get('limit') or {'since': now(), 'retries': 0}
+        limit = self.state.get('limit') or {'since': now(), 'retries': 0,
+                                            'account': episode_account(self.meta)}
         default = int(os.environ.get('AUTOPILOT_LIMIT_WAIT', 900))
         longest = int(os.environ.get('AUTOPILOT_MAX_LIMIT_WAIT', 6 * 3600))
         margin = int(os.environ.get('AUTOPILOT_LIMIT_MIN', 60))

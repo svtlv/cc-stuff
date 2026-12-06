@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -20,7 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 PACKAGE = DRIVER.parent / 'autopilot_driver'
 sys.path.insert(0, str(DRIVER.parent))
-from autopilot_driver import account, cli  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from autopilot_driver import (  # noqa: E402
+    account, cli, common, control, jobs, limits, sessions, supervisor, timing)
+from test_autopilot import FAKE, python_tool  # noqa: E402
 
 DEFAULT = 'default'
 FIELDS = ('claude_config_dir', 'codex_home', 'orca_profile')
@@ -255,6 +259,345 @@ class AccountCommand(TempHome):
         for value in SECRETS.values():
             self.assertNotIn(value, res.stdout + res.stderr)
         self.assertEqual(list(tmp_state.iterdir()), [])  # the command writes no state
+
+
+LIMIT_LINE = ('[26-01-01 10:00:02] rate limit detected: "You\'ve hit your limit" in claude output, '
+              'waiting 2s before retry...')
+# the fields of the record of the profile `A` of the tests
+def profile_record(home, name, codex=DEFAULT):
+    path = str(home / 'orca' / 'claude-profiles' / name / 'home')
+    return {'claude_config_dir': path, 'codex_home': codex, 'orca_profile': name}
+
+
+class EpisodeAccount(TempHome):
+    """The limit episode of the supervisor holds the account of its session (no process)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp_state = Path(tempfile.mkdtemp(prefix='ap-account-sup-'))
+        self.addCleanup(shutil.rmtree, self.tmp_state, ignore_errors=True)
+
+    def supervisor(self, **meta):
+        sdir = self.tmp_state / 'run'
+        (sdir / 'inbox').mkdir(parents=True)
+        common.write_json(sdir / 'session.json', {
+            'kind': 'run', 'target': 'p.md', 'repo': str(self.tmp_state), 'executor': 'claude',
+            'argv': ['ralphex', 'p.md'], 'cli_args': [], 'policy': timing.load_policy(), **meta})
+        sup = supervisor.Supervisor(sdir)
+        self.addCleanup(sup.log.close)
+        return sup
+
+    def test_a_limit_line_opens_an_episode_with_the_account_of_the_session(self):
+        record = profile_record(self.tmp_home, 'A')
+        sup = self.supervisor(account=record)
+        sup.scan_limit(LIMIT_LINE)
+        self.assertEqual(sup.state['limit']['account'], record)
+        stored = json.loads((sup.sdir / 'state.json').read_text(encoding='utf-8'))
+        self.assertEqual(stored['limit']['account'], record)
+
+    def test_a_session_under_the_default_account_has_the_default_record(self):
+        record = {'claude_config_dir': DEFAULT, 'codex_home': DEFAULT, 'orca_profile': DEFAULT}
+        sup = self.supervisor(account=record)
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.profile_dir('other')}):
+            sup.scan_limit(LIMIT_LINE)  # the process environment does not decide: the record does
+        self.assertEqual(sup.state['limit']['account'], record)
+
+    def test_the_session_record_with_only_codex_home_set(self):
+        record = {'claude_config_dir': DEFAULT, 'codex_home': str(self.tmp_home / 'cx'),
+                  'orca_profile': DEFAULT}
+        sup = self.supervisor(account=record)
+        sup.scan_limit(LIMIT_LINE)
+        self.assertEqual(sup.state['limit']['account'], record)
+        self.assertEqual(account.label(sup.state['limit']['account']), DEFAULT)
+
+    def test_an_old_session_with_no_record_reads_the_environment_of_the_supervisor(self):
+        sup = self.supervisor()
+        env = {'CLAUDE_CONFIG_DIR': self.profile_dir('Z')}
+        with unittest.mock.patch.dict(os.environ, env):
+            sup.scan_limit(LIMIT_LINE)
+        self.assertEqual(sup.state['limit']['account'], account.current(env))
+        self.assertEqual(sup.state['limit']['account']['orca_profile'], 'Z')
+
+    def test_the_fallback_episode_of_a_limit_exit_has_the_account_too(self):
+        record = profile_record(self.tmp_home, 'A')
+        sup = self.supervisor(account=record)
+        self.assertIsNone(sup.state.get('limit'))  # the exit came with no limit line before it
+        sup.state['exit_code'] = 1
+        with unittest.mock.patch.object(sup, 'sleep_interruptible', return_value=True):
+            self.assertTrue(sup.wait_out_limit('limit hit'))
+        self.assertEqual(sup.state['limit']['account'], record)
+        self.assertEqual(sup.state['limit']['handled_by'], 'autopilot')
+
+    def test_the_fallback_episode_of_an_old_session_reads_the_environment(self):
+        sup = self.supervisor()
+        sup.state['exit_code'] = 1
+        env = {'CLAUDE_CONFIG_DIR': self.profile_dir('Y')}
+        with unittest.mock.patch.dict(os.environ, env), \
+                unittest.mock.patch.object(sup, 'sleep_interruptible', return_value=True):
+            sup.wait_out_limit('limit hit')
+        self.assertEqual(sup.state['limit']['account'], account.current(env))
+
+    def test_an_open_episode_keeps_its_account_when_the_exit_comes(self):
+        record = profile_record(self.tmp_home, 'A')
+        sup = self.supervisor(account=record)
+        sup.scan_limit(LIMIT_LINE)
+        sup.state['exit_code'] = 1
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.profile_dir('B')}), \
+                unittest.mock.patch.object(sup, 'sleep_interruptible', return_value=True):
+            sup.wait_out_limit('limit hit')
+        self.assertEqual(sup.state['limit']['account'], record)
+
+
+class LimitViewAccount(TempHome):
+    def test_an_episode_with_a_record_shows_the_profile_label(self):
+        view = limits.limit_view({'since': common.now(), 'tool': 'claude',
+                                  'account': profile_record(self.tmp_home, 'A')})
+        self.assertEqual(view['account'], 'A')
+
+    def test_an_episode_under_the_default_account_shows_default(self):
+        record = {'claude_config_dir': DEFAULT, 'codex_home': DEFAULT, 'orca_profile': DEFAULT}
+        self.assertEqual(limits.limit_view({'since': common.now(), 'account': record})['account'],
+                         DEFAULT)
+
+    def test_a_plain_config_folder_shows_its_path(self):
+        path = str(self.tmp_home / 'work')
+        record = {'claude_config_dir': path, 'codex_home': DEFAULT, 'orca_profile': DEFAULT}
+        self.assertEqual(limits.limit_view({'since': common.now(), 'account': record})['account'],
+                         path)
+
+    def test_an_old_episode_with_no_account_key_shows_unknown(self):
+        view = limits.limit_view({'since': common.now(), 'tool': 'claude', 'retries': 1})
+        self.assertEqual(view['account'], account.UNKNOWN)
+
+    def test_a_damaged_record_shows_unknown_and_never_raises(self):
+        for bad in (None, {}, 'A', 7, {'claude_config_dir': 'x'}):
+            with self.subTest(bad=bad):
+                view = limits.limit_view({'since': common.now(), 'account': bad})
+                self.assertEqual(view['account'], account.UNKNOWN)
+
+    def test_no_episode_has_no_view(self):
+        self.assertIsNone(limits.limit_view(None))
+        self.assertIsNone(limits.limit_view({}))
+
+    def test_the_view_holds_the_label_and_not_the_record(self):
+        view = limits.limit_view({'since': common.now(), 'account': profile_record(self.tmp_home, 'A')})
+        self.assertIsInstance(view['account'], str)
+
+
+class SupervisorEnvironment(TempHome):
+    """start_job passes the recorded account on purpose (no job starts: launch_job is patched)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp_state = Path(tempfile.mkdtemp(prefix='ap-account-job-'))
+        self.addCleanup(shutil.rmtree, self.tmp_state, ignore_errors=True)
+        self.sdir = self.tmp_state / 'sessions' / 's1'
+        self.sdir.mkdir(parents=True)
+        patch = unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.tmp_state)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def job_env(self, record, **environ):
+        """The environment that start_job hands to the job, for a session.json with `record`."""
+        meta = {} if record is None else {'account': record}
+        common.write_json(self.sdir / 'session.json', meta)
+        with unittest.mock.patch.dict(os.environ, environ), \
+                unittest.mock.patch.object(jobs, 'launch_job') as launch:
+            for name in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
+                if name not in environ:
+                    os.environ.pop(name, None)
+            sessions.start_job(self.sdir, str(self.tmp_state))
+        launch.assert_called_once()
+        return launch.call_args[0][4]
+
+    def test_the_job_gets_the_recorded_values(self):
+        record = profile_record(self.tmp_home, 'A', codex=str(self.tmp_home / 'cx'))
+        env = self.job_env(record)
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], record['claude_config_dir'])
+        self.assertEqual(env['CODEX_HOME'], record['codex_home'])
+
+    def test_the_recorded_value_beats_the_value_of_the_launcher(self):
+        record = profile_record(self.tmp_home, 'A')
+        env = self.job_env(record, CLAUDE_CONFIG_DIR=self.profile_dir('B'),
+                           CODEX_HOME=str(self.tmp_home / 'cx-b'))
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], record['claude_config_dir'])
+        self.assertNotIn('CODEX_HOME', env)  # the record says default: the value is dropped
+
+    def test_a_default_record_drops_both_values(self):
+        record = {'claude_config_dir': DEFAULT, 'codex_home': DEFAULT, 'orca_profile': DEFAULT}
+        env = self.job_env(record, CLAUDE_CONFIG_DIR=self.profile_dir('B'),
+                           CODEX_HOME=str(self.tmp_home / 'cx-b'))
+        self.assertNotIn('CLAUDE_CONFIG_DIR', env)
+        self.assertNotIn('CODEX_HOME', env)
+
+    def test_the_other_values_stay_and_the_state_folder_is_passed(self):
+        env = self.job_env(profile_record(self.tmp_home, 'A'), KEEP_ME='1')
+        self.assertEqual(env['KEEP_ME'], '1')
+        self.assertEqual(env['AUTOPILOT_STATE_DIR'], str(self.tmp_state))
+
+    def test_a_session_with_no_record_keeps_the_environment_as_it_is(self):
+        env = self.job_env(None, CLAUDE_CONFIG_DIR=self.profile_dir('B'))
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], self.profile_dir('B'))
+
+    def test_the_host_variables_are_still_cleaned(self):
+        env = self.job_env(profile_record(self.tmp_home, 'A'), CLAUDECODE='1',
+                           ORCA_AGENT_SESSION_ID='x')
+        self.assertNotIn('CLAUDECODE', env)
+        self.assertNotIn('ORCA_AGENT_SESSION_ID', env)
+
+    def test_the_token_values_of_the_launcher_still_reach_the_job(self):
+        # the record omits them, but the login of the account must work in the runner
+        env = self.job_env(profile_record(self.tmp_home, 'A'), **SECRETS)
+        for name, value in SECRETS.items():
+            self.assertEqual(env[name], value)
+
+
+class ResumeKeys(unittest.TestCase):
+    def test_account_is_a_key_that_start_session_writes_itself(self):
+        self.assertIn('account', control.SESSION_KEYS)
+
+    def test_resume_extra_drops_the_old_account(self):
+        meta = {'kind': 'run', 'target': 'p.md', 'account': {'orca_profile': 'A'}, 'step': '1',
+                'design': 'd.md', 'context': None}
+        self.assertEqual(control.resume_extra(meta), {'step': '1', 'design': 'd.md', 'context': None})
+
+
+class DriverProcess(TempHome):
+    """Real driver processes with the fake runner: the account in the files of a session."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='ap-account-run-'))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.repo = self.tmp / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        fake = self.tmp / ('fake-cli.py' if os.name == 'nt' else 'fake-cli')
+        fake.write_text(f'#!{sys.executable}\n' + FAKE, encoding='utf-8')
+        fake.chmod(0o755)
+        clis = self.tmp / 'bin'
+        clis.mkdir()
+        for name in ('claude', 'codex'):
+            python_tool(clis / name, ("import json, sys\nif '--version' in sys.argv:\n"
+                                      "    print('cli 0.169.0')\nelif 'auth' in sys.argv:\n"
+                                      "    print(json.dumps({'loggedIn': True}))\nelse:\n"
+                                      "    print('No findings.')\n"))
+        self.state = self.tmp / 'state'
+        self.env = dict(os.environ, AUTOPILOT_CLI=str(fake), AUTOPILOT_STATE_DIR=str(self.state),
+                        AUTOPILOT_BACKOFF='0', AUTOPILOT_NO_ROUTER='1', AUTOPILOT_LIMIT_MIN='1',
+                        AUTOPILOT_CODEX_LOGIN_OK='1', AUTOPILOT_LAUNCH_METHOD='popen',
+                        AUTOPILOT_SLEEP_GUARD='off', AUTOPILOT_WAKE='off', PYTHONUTF8='1',
+                        RALPHEX_CONFIG_DIR=str(self.tmp / 'no-runner-config'),
+                        AGROUTER_CONFIG_DIR=str(self.tmp / 'no-router-config'),
+                        AUTOPILOT_CONFIG=str(self.tmp / 'no-autopilot-config'),
+                        AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), FAKE_COUNTER=str(self.tmp / 'counter'),
+                        PATH=str(clis) + os.pathsep + os.environ['PATH'])
+        for var in ('ORCA_TERMINAL_HANDLE', 'TMUX', 'TMUX_PANE', 'WEZTERM_PANE', 'KITTY_WINDOW_ID',
+                    'KITTY_LISTEN_ON', 'ITERM_SESSION_ID', 'CLAUDE_CODE_SESSION_ID',
+                    'CODEX_THREAD_ID', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
+            self.env.pop(var, None)
+        super().setUp()
+        (self.repo / 'p.md').write_text('### Task 1: a\n- [ ] a\n', encoding='utf-8')
+
+    def drive(self, *args, **env):
+        res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo,
+                             env=dict(self.env, **env), capture_output=True, text=True,
+                             encoding='utf-8', timeout=60)
+        self.assertTrue(res.stdout.strip(), res.stderr)
+        return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def until(self, sid, status):
+        since, deadline, rep = 0, time.time() + 40, None
+        while time.time() < deadline:
+            rep = self.drive('wait', sid, '--timeout', '20', '--since', str(since))
+            if rep['status'] == status:
+                return rep
+            since = rep['seq']
+        self.fail(f'never reached {status}: {rep}')
+
+    def sdir(self, sid):
+        return self.state / 'sessions' / sid
+
+    def meta(self, sid):
+        return json.loads((self.sdir(sid) / 'session.json').read_text(encoding='utf-8'))
+
+    def decisions(self, sid):
+        lines = (self.sdir(sid) / 'decisions.jsonl').read_text(encoding='utf-8').splitlines()
+        return [json.loads(line) for line in lines if line.strip()]
+
+    def test_a_session_under_profile_a_records_a_in_session_json_and_in_its_limit_episode(self):
+        record = profile_record(self.tmp_home, 'A')
+        start = self.drive('run', '--plan', 'p.md', FAKE_MODE='limit-wait',
+                           CLAUDE_CONFIG_DIR=record['claude_config_dir'])
+        sid = start['session']
+        self.assertEqual(self.meta(sid)['account'], record)
+        rep = self.drive('wait', sid, '--timeout', '20')
+        self.assertEqual(rep['limit']['account'], 'A')  # the label of the episode of the limit line
+        self.assertEqual(json.loads((self.sdir(sid) / 'state.json').read_text())['limit']['account'],
+                         record)
+        self.until(sid, 'done')
+
+    def test_a_session_with_no_variable_records_default(self):
+        sid = self.drive('run', '--plan', 'p.md', FAKE_MODE='env')['session']
+        self.assertEqual(self.meta(sid)['account'],
+                         {'claude_config_dir': DEFAULT, 'codex_home': DEFAULT, 'orca_profile': DEFAULT})
+        self.until(sid, 'done')
+
+    def test_a_session_with_only_codex_home_set(self):
+        cx = str(self.tmp_home / 'cx')
+        sid = self.drive('run', '--plan', 'p.md', FAKE_MODE='env', CODEX_HOME=cx)['session']
+        self.assertEqual(self.meta(sid)['account'],
+                         {'claude_config_dir': DEFAULT, 'codex_home': cx, 'orca_profile': DEFAULT})
+        self.until(sid, 'done')
+
+    def test_the_decision_log_names_the_account(self):
+        sid = self.drive('run', '--plan', 'p.md', FAKE_MODE='env',
+                         CLAUDE_CONFIG_DIR=self.profile_dir('A'))['session']
+        notes = [d for d in self.decisions(sid) if d.get('text') == 'account: A']
+        self.assertEqual(len(notes), 1)
+        self.assertEqual((notes[0]['kind'], notes[0]['by']), ('note', 'autopilot'))
+        self.until(sid, 'done')
+
+    def test_resume_from_a_chat_under_profile_b_records_b_and_not_a(self):
+        first = self.drive('run', '--plan', 'p.md', FAKE_MODE='env',
+                           CLAUDE_CONFIG_DIR=self.profile_dir('A'))['session']
+        self.until(first, 'done')
+        self.assertEqual(self.meta(first)['account']['orca_profile'], 'A')
+        resumed = self.drive('resume', first, FAKE_MODE='env',
+                             CLAUDE_CONFIG_DIR=self.profile_dir('B'))['session']
+        self.assertNotEqual(resumed, first)
+        self.assertEqual(self.meta(resumed)['account'], profile_record(self.tmp_home, 'B'))
+        self.assertEqual(self.meta(first)['account']['orca_profile'], 'A')  # the old record stays
+        self.assertIn('account: B', [d.get('text') for d in self.decisions(resumed)])
+        self.until(resumed, 'done')
+
+    def test_the_runner_runs_under_the_recorded_account(self):
+        cli_file = self.tmp / 'show-account'
+        python_tool(cli_file, "import os\nprint('CFG=' + os.environ.get('CLAUDE_CONFIG_DIR', 'unset'))\n"
+                              "print('CDX=' + os.environ.get('CODEX_HOME', 'unset'))\n")
+        cx = str(self.tmp_home / 'cx')
+        sid = self.drive('run', '--plan', 'p.md', AUTOPILOT_CLI=str(cli_file),
+                         CLAUDE_CONFIG_DIR=self.profile_dir('A'), CODEX_HOME=cx)['session']
+        log = Path(self.until(sid, 'done')['log']).read_text(encoding='utf-8')
+        self.assertIn('CFG=' + self.profile_dir('A'), log)
+        self.assertIn('CDX=' + cx, log)
+        # a session of the default account runs with neither variable
+        sid = self.drive('run', '--plan', 'p.md', AUTOPILOT_CLI=str(cli_file))['session']
+        log = Path(self.until(sid, 'done')['log']).read_text(encoding='utf-8')
+        self.assertIn('CFG=unset', log)
+        self.assertIn('CDX=unset', log)
+
+    def test_no_token_value_reaches_the_files_of_the_session(self):
+        sid = self.drive('run', '--plan', 'p.md', FAKE_MODE='env',
+                         CLAUDE_CONFIG_DIR=self.profile_dir('A'), **SECRETS)['session']
+        self.until(sid, 'done')
+        files = [f for f in self.sdir(sid).rglob('*') if f.is_file()]
+        self.assertTrue(any(f.name == 'session.json' for f in files))
+        for path in files:
+            text = path.read_text(encoding='utf-8', errors='replace')
+            for name, value in SECRETS.items():
+                self.assertNotIn(value, text, f'{name} in {path.name}')
+        for name in ('session.json', 'state.json', 'decisions.jsonl'):
+            self.assertTrue((self.sdir(sid) / name).exists(), name)
 
 
 class ModuleLayer(unittest.TestCase):
