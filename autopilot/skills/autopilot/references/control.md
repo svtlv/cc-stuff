@@ -23,9 +23,11 @@ repository files during a run. Changes go through a safe point: `AP stop
 review, the current review round), then stops. Ticked boxes without the
 commit do not count: the update line says `waiting for the commit` and the
 stop waits. If the runner stops with uncommitted ticked work anyway, the
-`stopped` event names the task and the files, and `AP resume` refuses until
-the changes are committed or the listed files are discarded. `AP resume <session>` starts
-again with the same plan, flags and flow, from the first open task.
+`stopped` event names the task and the files, and `AP resume` refuses
+(`exact resume lost: <reason>`) until the changes are committed or the
+listed files are discarded. `AP resume <session>` starts a run again with
+the same plan, flags and flow, from the first open task. It also starts a
+plan session again, with the same description, flow and story.
 
 | User asks | Action |
 |---|---|
@@ -36,7 +38,7 @@ again with the same plan, flags and flow, from the first open task.
 | "Change task N", "skip task N", "add a task" | Pause after this task, revise per `plan-revision.md` (mark a skipped task's boxes done with a note, never delete finished work), show the diff, resume |
 | "Use another model for the rest" | Pause after this task, change the router or runner setting (`autopilot-setup` reconfigure, or a runner flag on resume), resume |
 | "Pause", "stop after this task" | `AP stop <session> --after-task`; "never mind" → `AP stop <session> --cancel` |
-| "Resume", "continue" | `AP resume <session>`, then watch the new session |
+| "Resume", "continue" | `AP resume <session>` (a run or a plan session), then watch the new session |
 | "Stop now" | `AP stop <session>`: immediate; the current task may be left half done (the next resume redoes it) |
 | "Skip the external review" | `AP skip-review <session>` |
 | A question the runner is waiting on | Answer it (`AP answer`), per "Unattended Defaults" in `monitoring.md` |
@@ -159,6 +161,9 @@ After a limit, a restart of the chat, or a new chat taking charge:
 4. A run that ended meanwhile: post the missed lines, write the final report
    (`report.md`), then `AP mark-reported <session>`. A `stopped` run waits for
    "resume"; a `failed` one goes through `recovery.md`.
+5. A `lost` session (a run or a plan; its supervisor died) has not ended:
+   run `AP resume <session>`, or in a flow with workers `AP flow recover
+   --flow <flow>` ("After a Kill" in `recovery.md`).
 
 The wake line, the watchdog and the hooks all lead here, so a run is never
 left without its chat for long after a limit resets.
@@ -176,6 +181,7 @@ lines, the wake line and the hooks go to the orchestrator.
 | Wake line `autopilot: reattach to run <session> ...` | `autopilot: reattach to flow <flow> (...)`, one line per flow |
 | The hooks name `AP next <session>` | The hooks name `AP flow next --flow <flow>` |
 | `AP watch-status` | `AP flow list --active`, then `AP flow status --flow <flow>` |
+| `AP resume <session>` for a lost session | `AP flow recover --flow <flow>`: the action and the brief for each lost worker and session ("Restart a Worker" in `orchestrator.md`) |
 
 A worker watches its own session with `next <session> --worker <label>`.
 Its worker lease does not count as a watching chat: only `flow next`

@@ -61,7 +61,7 @@ Agent tool, in the background; Codex: a subagent). Give it a brief with:
 | Folder | the repository root (a story worker moves to its worktree) |
 | Input | the task, the plan path, or the epic file and the story ID |
 | Rules | read `references/worker.md` and follow the part for its role |
-| Resume | for a restart: what the last worker finished (`flow status`, the session) |
+| Resume | for a restart: the brief of `AP flow recover`, in place of this table ("Restart a Worker") |
 
 The worker claims its stage first (`AP flow claim --flow <flow> --worker
 <label> --stage <stage> [--step <id>]`). The claim records the worker
@@ -125,7 +125,7 @@ the flow watcher lease and returns when the flow needs the chat:
 | `Story 3: UserService: planning → running` | Post it as one line. A new `ready` story can start: see "Parallel Stories". |
 | `⏱ <qid> no reply ...` | Post it. The queue took the recommendation. |
 | `waiting for you: <qid> (worker <label>)` in the flow line, or ` · waiting for you: <qid>` in an update tag | A worker or a session waits for the answer of the user. Say so when the user asks what the flow does. |
-| `LOST`, `NO WORKER`, `QUIET WORKER` | Restart the worker ("Restart a Worker"). |
+| `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`, which the line names ("Restart a Worker"). |
 | `FLOW stopping → stopped` | The flow stopped: stop the finished worker subagents, then report. |
 | `NO NEWS` | Post nothing. Run `flow next` again. |
 
@@ -135,7 +135,9 @@ next worker of the flow.
 
 A design worker that returns `"state": "rejected"` (the user rejected
 the epic draft) or `"stopped"` (no to the design-review question) ends
-the flow: run `AP flow stop --flow <flow>`, then report.
+the flow: run `AP flow stop --flow <flow>`, then report. A worker that
+returns `"state": "blocked"` needs a step of the user: start no worker for
+its part, and put the step in the report.
 
 ## Relay a Question
 
@@ -179,23 +181,37 @@ default. This includes the answer to an unrelated message of the user.
 ## Restart a Worker
 
 A worker is lost when its subagent ends without a summary, or `flow
-next` reports `LOST`, `NO WORKER` or `QUIET WORKER`. Then:
+next` reports `LOST`, `NO WORKER` or `QUIET WORKER`.
 
-1. Read `AP flow status --flow <flow>`: the claims, `restarts` and the
-   story states and sessions.
-2. Start a new worker with a new label (`story-3-r1`) and a resume brief:
-   the stage, the story, the session to watch, and what is done. The new
-   claim marks the old one `lost` and counts one restart.
-3. A live session continues: the new worker watches it with `next
-   <session> --worker <label>`. A stopped or failed run continues with
-   `resume <session>` (the story stays on the session).
-   When the lost worker left an open journal of its stage (a `.json`
-   file in an `ops/` folder, "After a Kill" in `recovery.md`), the new
-   worker first runs the stopped command again with the same arguments.
+```
+lost worker, session or command ─► AP flow recover --flow <flow> ─► one item for each lost part
+                                                                      │
+     ┌──────────────────────┬──────────────────────┬──────────────────┤
+     ▼                      ▼                      ▼                  ▼
+ start worker <label>   worker <label> lives   run here           BLOCKED
+ with this brief        send it this brief     the chat runs it   ask the user
+```
+**Note:** the driver finds the action and writes the brief from the flow
+state. The orchestrator only starts or informs the worker.
 
-After 3 restarts of one stage and story, start no new worker. Ask a
-`recovery` question instead: retry, skip the story (`design step <id>
---state failed`), or stop the flow.
+1. A quiet worker can still work: a long edit renews no lease. Look at its
+   subagent first. When the subagent still works, change nothing. Never let
+   two workers do one stage.
+2. Run `AP flow recover --flow <flow>`. It only reads the state, so it is
+   always safe. On `nothing to recover`, run `flow next` again: it reports a
+   lost worker after 3 minutes without its lease.
+3. Do each item as it says. Give the brief to the worker word for word.
+   Write no brief by hand and add no step: the brief has the stage, the
+   story, the session, the open questions and what is done.
+
+| The item says | Do |
+|---|---|
+| `start worker <label> with this brief` | Save the brief as `<flow_dir>/briefs/<label>.md`, pick the model ("Route the Worker") and start the worker with it. Its claim marks the old one `lost` and counts one restart. |
+| `worker <label> lives: send it this brief` | Send the brief to that subagent (Claude Code: `SendMessage`, also to one that ended). When the host cannot, start a subagent with the same brief and the same label. |
+| `run here` | Run the command in this chat. |
+| `BLOCKED` with `exact resume lost: <reason>` | Start no worker. Only the user can do the step below it ("Exact Resume Lost" in `recovery.md`). |
+| `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |
+| `worker <label> has no work left` | Run the `flow release` command of the line. |
 
 ## Parallel Stories
 
@@ -283,3 +299,7 @@ A new chat finds the flows of the repository with `AP flow list --active`
 and continues with `AP flow next --flow <flow>`. The head question comes
 back with `REPLAY` and its deadline. The wake line `autopilot: reattach to
 flow <flow> (...)` and the hook text name the same command.
+
+The workers of an old chat can be gone with it. When this chat has no
+worker of the flow, run `AP flow recover --flow <flow>` too ("Restart a
+Worker").

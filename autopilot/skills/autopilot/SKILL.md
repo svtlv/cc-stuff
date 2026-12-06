@@ -154,7 +154,8 @@ consent to run and to open the pull request.
 
 On each return of `AP flow next`: post the tagged update lines as they
 are, relay the head question as "Showing Questions" says, restart lost
-workers and start the next ready stories (`references/orchestrator.md`). The user can ask about the
+workers with `AP flow recover` and start the next ready stories
+(`references/orchestrator.md`). The user can ask about the
 flow or have it changed at any time: "stop" gives `AP flow stop`, a
 request about one story goes to its session (`references/control.md`).
 

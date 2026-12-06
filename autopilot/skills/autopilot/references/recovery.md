@@ -5,6 +5,8 @@ fix what is safe to fix, log it, and start again. Ask the user only for what
 cannot be done without them (credentials, logins, choices that lose work).
 
 ```
+lost ───► "After a Kill": AP flow recover or AP resume ─► the same step again
+
 failed ─► classify ─► known fix? ──yes──► apply ─► log ─► start again (same flow) ─┐
                          │                                                          │
                          no ─► diagnose (subagent or inline) ─► safe fix? ─yes─► ───┤
@@ -25,26 +27,90 @@ follows the question.
 ## After a Kill
 
 A kill (a closed terminal, a reboot, a power loss) can stop a driver
-command in the middle of its work. Run the same command again, with the
-same arguments. It reads its journal and continues at the first open step.
-It does not repeat a push, a pull request, a merge or an answer that is
-already done (`resumed: true` in its output).
+command, a supervisor, a worker or the chat. The state on disk stays, so
+the work continues at the exact step.
 
-Do not remove an `ops/` file by hand. The file records the steps that are
-done; without it, the next run cannot tell which steps to skip.
+```
+kill ─► work of a flow? ─ yes ─► AP flow recover --flow <flow> ─► do the one action of each item
+                        └ no ──► a lost session: AP resume <session>
+                                 a stopped command: the same command again
+```
+**Note:** `flow recover` finds what the kill stopped and changes nothing.
+Work outside a flow (`AP flow list` does not show it) needs only one command.
 
-A pending recovery is an open journal: a `.json` file in an `ops/` folder
-of the state folder (`state_dir` in `AP doctor --json`): `flows/<flow>/ops/`,
-`sessions/<id>/ops/` or `ops/`. The file name tells the operation (see
-"Kill Safety" in `driver.md`). When the driver has a `flow recover`
-command, use it to find and finish the pending operations of a flow.
+| Action of `flow recover` | Do |
+|---|---|
+| `finish-op` | Run the given command: the one that the kill stopped, with the same arguments. It reads its journal and continues at the first open step. It does not repeat a push, a pull request, a merge or an answer that is already done (`resumed: true` in its output). |
+| `watch` | The session still runs. Watch it with the given `AP next` command. |
+| `resume` | Run `AP resume <session>`: for a run and for a plan session. For a `failed` session, find and fix the cause first ("Known Problems"). |
+| `continue`, `new-worker` | The worker, or a new one, runs the given command of the next stage. |
+| `blocked` | The user must do a step first ("Exact Resume Lost"). |
+
+Do not remove an `ops/` file by hand. The file is the journal of a command:
+it records the steps that are done. Without it, the next run cannot tell
+which steps to skip ("Kill Safety" in `driver.md`).
+
+### What a Resume Restores
+
+`AP resume` starts the same runner again: the same arguments, executor,
+folder, flow and story. Ralphex finds its own place in the plan. A runner
+that a lost supervisor left behind is stopped first.
+
+A session is lost when its supervisor is dead and its status is not `done`,
+`failed` or `stopped`. For a lost session only, the new supervisor also
+restores this state:
+
+| State | After the resume |
+|---|---|
+| Limit wait | The old retry time stays, and the supervisor waits only the rest. When that time has passed, the runner starts at once. When ralphex handles the limit, only the record is restored and ralphex keeps its own wait. |
+| Queued stop | A `stop --after-task` still stops the run at the next task end or review round end. |
+| Open prompt | Its queue question keeps its `qid`, its timer and its shown state. An answer in between is kept. It goes to the runner once, when the runner asks the same prompt again. |
+| Counters | The restart and attempt counters go on. |
+
+**Note:** each row is one part of the state. A session that ended as
+`stopped` or `failed` restores nothing: an old queued stop would end the
+new run at once, and so would a spent restart counter.
+
+### Exact Resume Lost
+
+Recovery changes no file of the run folder before a resume: no commit, no
+rebase and no plan edit. When a change must come first, the exact resume is
+lost, and the log has the line `exact resume lost: <reason>`.
+
+| Where | Reason | Step |
+|---|---|---|
+| The `blocked` action, or an error of `AP resume` | A task has all its boxes ticked but no commit. The runner skips a ticked task, so its work would be lost. | The user commits the ticked work, or discards only the listed files. Autopilot makes no commit for it. |
+| The `blocked` action | The folder of the session is gone. | The user makes the folder again (`git worktree add`). |
+| A `failed` session | `restarting would lose the progress on the run branch` | See "Known Problems". The driver logs the line. |
+| "Diagnosing Unknown Failures" | The fix changes the plan or the code. | Log the line before the change: `AP log <session> --kind recovery --text "exact resume lost: <reason>" --reason "<the fix>"`. |
+
+The `blocked` action also names a journal that cannot be read: show that
+file to the user.
+
+For a `blocked` action, write the whole text of the item to a details file
+and ask the user. The recommendation changes nothing, so the other stories
+go on while the user is away:
+
+```
+AP question add --flow <flow> --from <label> --question "<reason> Do the step in the details?" \
+  --option "Done: I did the step" --option "Not now: leave it as it is" --recommend 2 \
+  --reason "only the user can do this step" --decision recovery --details-file <file>
+```
+
+| Answer | Do |
+|---|---|
+| Done | Run `AP flow recover --flow <flow>` again. |
+| Not now (also on no reply) | Change nothing. Put the reason and the step in the report. |
+
+Outside a flow, show the error of `AP resume` in the chat. Run `AP resume
+<session>` again when the user says that the step is done.
 
 ## Known Problems
 
 | Signal in `last_error` / `recent_errors` | Fix | Safe without asking |
 |---|---|---|
 | `uncommitted changes` / `cannot create branch` | Start again with `--new-worktree` (the new folder ignores the uncommitted files here). Never stash or discard the user's changes. | yes |
-| `worktree already exists` | Check that no session runs it (`AP list`). Then check for pending recovery (an open journal in an `ops/` folder, see "After a Kill"). When a journal is pending, run the same command again and make no change in the worktree: a change can break a pending step. Only when no journal is pending, keep the worktree: when `git -C <worktree> status --porcelain` shows changes, commit them inside it (`git -C <path> add -A && git -C <path> commit -m "wip: autopilot recovery"`). Then start the same run again with `-- --worktree`. The driver sees the branch already holds the plan and continues inside that worktree without `--worktree`, so ticked tasks stay ticked. Never remove the worktree to let the runner recreate it: it would copy the unticked source plan over the branch's progress and redo finished tasks. | yes |
+| `worktree already exists` | Check that no session runs it (`AP list`). Keep the worktree and change no file in it: no commit and no plan edit. Then follow "After a Kill": `AP flow recover --flow <flow>`, or outside a flow `AP resume <session>` for the run that failed. The driver sees the branch already holds the plan and continues inside that worktree without `--worktree`, so ticked tasks stay ticked. Never remove the worktree to let the runner recreate it: it would copy the unticked source plan over the branch's progress and redo finished tasks. | yes, but not after `exact resume lost:` |
 | `holds an unfinished run with other params` / `holds an unfinished run of this plan` | An earlier run of the same command stopped. Run that earlier command again with its old arguments (`params` in the named `ops/` file). Then start the new one. Do not remove the file. | yes |
 | `cannot be read: it is kept for a manual check` | Show the named `ops/` file to the user. Do not remove or edit it without asking. | no |
 | `of a stopped <kind> still runs` | A child (`git worktree add`, `gh pr create`) of a killed run still works. Wait until that pid ends, then run the same command again. | yes |
@@ -64,7 +130,8 @@ command, use it to find and finish the pending operations of a flow.
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
 | `Not logged in` for the only usable executor | Needs the user to log in. Stop and say which CLI. | no |
 | Category `limit` (reset far away) | Decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
-| `lost` (supervisor died) | Start the same `run` again with the same flags; the runner resumes at the first unchecked task (a worktree run continues in its worktree, as above). | yes |
+| `lost` (supervisor died) | Run `AP flow recover --flow <flow>` and do its action, or outside a flow `AP resume <session>`: for a run and for a plan session ("After a Kill"). A worktree run continues in its worktree, as above. | yes, but not after `exact resume lost:` |
+| `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
 | Same task fails 3× (validation/tests fail) | Diagnose (below). | per fix |
 
 ## Diagnosing Unknown Failures
@@ -83,8 +150,9 @@ command, use it to find and finish the pending operations of a flow.
 | A bug the runner keeps failing to fix | Fix it directly with the smallest change, run the validation commands from the plan, commit on the run's branch with a message starting `fix(autopilot):`. |
 | Test failing for reasons unrelated to the change | Check it on the base branch in a temporary worktree (`git worktree add <tmp> <base>`, run the test, `git worktree remove <tmp>`). Failing there too means it is pre-existing: note it in the plan's task as a known failure, commit, start again. Passing there means the change broke it: treat it as a bug. |
 
-Make fixes only while no session runs. Then start the run again with the
-same `--flow`.
+Make fixes only while no session runs. A fix that changes the plan or the
+code needs its `exact resume lost: <reason>` line first ("Exact Resume
+Lost"). Then start the run again with the same `--flow`.
 
 ## Checking What Survives the End of a Chat
 
@@ -120,6 +188,8 @@ the process: it never signals such a pid.
   writing secrets.
 - Work only on the run's branch or worktree. Never commit fixes to the
   default branch.
+- Recovery changes no file of the run folder before the resume of a lost or
+  stopped session: no commit, no rebase and no plan edit.
 - Every recovery step is logged before the restart:
 
 ```
@@ -138,10 +208,11 @@ the workers themselves:
 
 | Problem | Action |
 |---|---|
-| A worker subagent ends without its JSON summary | Read `AP flow status --flow <flow>`. Start a new worker with a new label and a resume brief ("Restart a Worker" in `orchestrator.md`). |
-| `flow next` reports `LOST session` | The supervisor exited. The new worker runs `AP resume <session>` for a run (the story stays on the session), or starts the plan again with the same `--flow` and `--step`. |
-| `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. Start a new worker with a new label; its claim marks the old one `lost`. |
-| 3 restarts of one stage and story (`restarts` in `flow status`) | Start no new worker. Ask a `recovery` question through the queue ("Showing a Question" in `hosts.md`): retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
+| A worker subagent ends without its JSON summary | Run `AP flow recover --flow <flow>` and do the action of each item ("Restart a Worker" in `orchestrator.md`). Write no brief by hand. |
+| `flow next` reports `LOST session` | The supervisor exited. Run `AP flow recover --flow <flow>`: its worker runs `AP resume <session>`, for a run and for a plan session (the story stays on the session). |
+| `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. When its subagent ended, run `AP flow recover --flow <flow>`: it gives the new label and the brief. |
+| `flow recover` gives `blocked` | Start no worker. Ask the user ("Exact Resume Lost"). |
+| 3 restarts of one stage and story (`flow recover` says so) | Start no new worker. Ask a `recovery` question through the queue ("Showing a Question" in `hosts.md`): retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
 | `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again. |
 | A conflict the worker cannot resolve safely | The worker asks a `recovery` question with the conflicting files in a details file. Never take one side of a conflict without a check. |
 | A failed story | Its dependents are `blocked`. A retry queues it again (`design step <id> --state queued`), which also frees them. |

@@ -100,6 +100,19 @@ class Clocked(FlowState):
 
 class FlowNext(Clocked):
 
+    def assert_names_recover(self, out, mark, flow=None):
+        """The one line of the flow next text that starts with mark ends with flow recover."""
+        [line] = [x for x in flowwatch.flow_text(out).splitlines() if x.startswith(f'{mark} ')]
+        self.assertTrue(line.endswith(f'run AP flow recover --flow {flow or self.flow}'), line)
+
+    def test_only_a_problem_line_names_flow_recover(self):
+        self.add()
+        self.make_session(self.flow, '20261201-100000-plan-aaaa', kind='plan', events=[
+            {'seq': 1, 'kind': 'commit', 'commit': 'abc123', 'subject': 'add the plan'}])
+        out = self.next()
+        self.assertTrue(out['question'] and out['updates'])
+        self.assertNotIn('flow recover', flowwatch.flow_text(out))
+
     def test_a_new_head_once_then_no_news(self):
         qid = self.add()
         out = self.next()
@@ -241,6 +254,7 @@ class FlowNext(Clocked):
         self.assertEqual([s['session'] for s in out['lost']], [lost.name])
         self.assertIn(f'LOST session {lost.name} (Story 1: Crawler catalog · run): running but its supervisor '
                       'exited', flowwatch.flow_text(out))
+        self.assert_names_recover(out, 'LOST', flow)
         self.assertTrue(self.next(flow=flow)['heartbeat'])  # reported once
 
     def test_a_worker_without_a_lease_for_the_watch_gap(self):
@@ -251,6 +265,7 @@ class FlowNext(Clocked):
         out = self.next()
         self.assertEqual([(w['worker'], w['stage']) for w in out['lapsed']], [('plan-1', 'plan')])
         self.assertIn('QUIET WORKER plan-1 (plan): no lease for 3 min', flowwatch.flow_text(out))
+        self.assert_names_recover(out, 'QUIET WORKER')
         self.assertTrue(self.next()['heartbeat'])  # reported once
         flows.renew_lease(self.flow, 'plan-1', 'question wait')
         self.assertTrue(self.next()['heartbeat'])
@@ -277,6 +292,7 @@ class FlowNext(Clocked):
                          [(sdir.name, 'run-1')])
         self.assertIn(f'NO WORKER session {sdir.name} (Story 1 · run) (worker run-1)',
                       flowwatch.flow_text(out))
+        self.assert_names_recover(out, 'NO WORKER')
         self.assertTrue(self.next()['heartbeat'])
 
     def test_a_newer_flow_next_takes_over(self):

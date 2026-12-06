@@ -138,13 +138,14 @@ Restore applies only to a LOST session: its status is not an end status (`runnin
 
 **Files:**
 - Modify: `references/orchestrator.md` ("Restart a Worker"), `references/recovery.md`, `references/control.md`, `references/worker.md`, `references/driver.md`, `flowwatch.py` (LOST, NO WORKER and QUIET WORKER lines name `flow recover`)
+- Modify (the same rule in short form): `references/monitoring.md`, `SKILL.md` of `autopilot`, `autopilot-plan` and `autopilot-run`
 - Modify: `tests/test_autopilot_layout.py`, `tests/test_autopilot_flowwatch.py`
 
-- [ ] "Restart a Worker": the orchestrator runs `AP flow recover --flow <flow>` and follows the action and brief; it writes no brief by hand
-- [ ] `recovery.md`: remove the `wip: autopilot recovery` commit from the "worktree already exists" row; say that recovery changes no file of the run folder before a resume and logs `exact resume lost: <reason>` otherwise; the "After a Kill" and the "lost" rows use `flow recover` and `AP resume` (also for plan sessions); explain the restored state (limit wait, queued stop, prompt, counters) and that it applies to a lost session only; explain the `blocked` action and the `exact resume lost:` text
-- [ ] `driver.md`: add `recover.py` and `supervisor/restore.py` to the Code Layout diagram and table at their import level, plus a "Resume and recovery" note; `control.md` and `worker.md`: `resume` accepts plan sessions; workers run `flow recover` after a kill
-- [ ] write tests: the layout test passes with the new modules; the `flow next` lines name `flow recover`; no reference keeps the `wip: autopilot recovery` text
-- [ ] run project test suite - must pass before task 7
+- [x] "Restart a Worker": the orchestrator runs `AP flow recover --flow <flow>` and follows the action and brief; it writes no brief by hand
+- [x] `recovery.md`: remove the `wip: autopilot recovery` commit from the "worktree already exists" row; say that recovery changes no file of the run folder before a resume and logs `exact resume lost: <reason>` otherwise; the "After a Kill" and the "lost" rows use `flow recover` and `AP resume` (also for plan sessions); explain the restored state (limit wait, queued stop, prompt, counters) and that it applies to a lost session only; explain the `blocked` action and the `exact resume lost:` text
+- [x] `driver.md`: add `recover.py` and `supervisor/restore.py` to the Code Layout diagram and table at their import level, plus a "Resume and recovery" note; `control.md` and `worker.md`: `resume` accepts plan sessions; workers run `flow recover` after a kill
+- [x] write tests: the layout test passes with the new modules; the `flow next` lines name `flow recover`; no reference keeps the `wip: autopilot recovery` text
+- [x] run project test suite - must pass before task 7
 
 ### Task 7: Verify acceptance criteria
 

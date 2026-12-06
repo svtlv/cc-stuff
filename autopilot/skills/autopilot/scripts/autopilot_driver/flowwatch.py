@@ -355,18 +355,18 @@ def flow_text(out):
     for q in out.get('closed') or []:
         if q.get('accept_error'):
             lines.append(f"! {q['qid']}: the epic was not accepted: {q['accept_error']}")
+    recover = f'run {ap} flow recover --flow {flow}'  # it gives the one action for each problem
     for s in out.get('lost') or []:
         lines.append(f"LOST session {s['session']} ({tag(s, named(out))[1:-1]}): "
-                     f"{s['status']} but its supervisor exited · log: {s['log']}")
+                     f"{s['status']} but its supervisor exited · log: {s['log']} · {recover}")
     for s in out.get('unwatched') or []:
         who = f" (worker {s['worker']})" if s.get('worker') else ''
         lines.append(f"NO WORKER session {s['session']} ({tag(s, named(out))[1:-1]}){who}: "
-                     f"no worker watched it for {round(s['quiet_s'] / 60)} min")
+                     f"no worker watched it for {round(s['quiet_s'] / 60)} min · {recover}")
     for w in out.get('lapsed') or []:
         where = w['stage'] + (f", Story {w['step']}" if w.get('step') is not None else '')
         lines.append(f"QUIET WORKER {w['worker']} ({where}): no lease for "
-                     f"{round(w['quiet_s'] / 60)} min · check it; restart it with a new label "
-                     f'(flow claim)')
+                     f"{round(w['quiet_s'] / 60)} min · check it, then {recover}")
     if out.get('question'):
         lines += question_lines(out['question'])
     if out.get('heartbeat'):

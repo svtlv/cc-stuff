@@ -44,8 +44,8 @@ front of every `AP` command, so every worktree uses the same flow state.
 7. Write a side finding (a real problem outside the task) as a backlog
    item: `AP backlog add ... --flow <flow> --worker <label>` (`backlog.md`).
    Do not fix it in this flow.
-8. Recover the own session per `recovery.md`. Never edit files outside
-   the own folder or worktree.
+8. Recover the own session per `recovery.md`; after a kill, see "After a
+   Kill" below. Never edit files outside the own folder or worktree.
 9. When the stage ends, run `AP flow release --flow <flow> --worker
    <label>` and return one short JSON object as the last message:
 
@@ -57,6 +57,35 @@ front of every `AP` command, so every worktree uses the same flow state.
 
 A cancelled question means the flow stops (`flow stop`): end the stage,
 release the claim and return the summary with `"state": "stopped"`.
+
+## After a Kill
+
+A kill can stop the session (`AP next` reports `LOST`), a driver command or
+the worker itself. Run `AP flow recover --flow <flow>` and do the item of
+the own story (in a SIMPLE flow, the only item). Leave the other items to
+the orchestrator. `AP resume <session>` takes a run or a plan session, so a
+lost planner continues too. Commit nothing and edit no plan first.
+
+`flow recover` also writes the brief of a worker that continues the work of
+a lost one. Use its lines in this order:
+
+| Line | Use |
+|---|---|
+| `worker`, `flow`, `env` | The label, the role and the flow. Read the part for that role below. |
+| `at`, `done`, `draft`, `why` | Where the work stopped, and what is done. Do nothing of this again. |
+| `first` | Run this claim first. |
+| `folder` | Go to this folder. |
+| `run` | Run this command, then go on with the next step of the role. |
+| `open questions` | Questions that still wait for the user. Do not ask them again. After `run`, wait for each one with `AP question wait <qid> --worker <label>`. |
+
+**Note:** the table shows the order of the work. The `run` command comes
+before the wait: only a resumed runner can take the answer. A line that has
+no value is missing in the brief.
+
+An item `BLOCKED`, or a refused `AP resume`, says `exact resume lost:
+<reason>`: ask the user as "Exact Resume Lost" in `recovery.md` says. On
+"not now", release the claim and return the summary with `"state":
+"blocked"`.
 
 ## SIMPLE Worker
 
