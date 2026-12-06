@@ -1601,6 +1601,10 @@ class Helpers(unittest.TestCase):
                     unittest.mock.patch.object(sys, 'platform', platform):
                 self.assertEqual(jobs.system(), expected)
 
+    def test_the_launchd_domain_names_the_user_of_the_gui_session(self):
+        with unittest.mock.patch.object(os, 'getuid', return_value=501, create=True):
+            self.assertEqual(jobs.user_domain(), 'gui/501')
+
     def test_every_method_name_is_listed(self):
         self.assertEqual(set(jobs.METHODS),
                          {'launchd', 'launchctl-submit', 'systemd-run', 'job-breakaway', 'popen'})

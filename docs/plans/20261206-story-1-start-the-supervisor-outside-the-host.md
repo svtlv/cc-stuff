@@ -158,12 +158,12 @@ More decisions:
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] run `python3 -m unittest discover -s tests`
-- [ ] run `python3 scripts/validate_plugins.py`
-- [ ] run `claude plugin validate ./autopilot`
-- [ ] check that every new module compiles under Python 3.9 syntax rules (no `X | Y` types, no `match`) and stays under 600 lines
-- [ ] check the new code with the repo test coverage tool when one exists; every new function has a test
-- [ ] check the "Done when" list: `session.json` shows the method and an empty `host_vars` (the session variables; the four kept account values show only in `kept_account_vars`) (e2e test); `AP probe host-lifetime` reports (probe tests); all tests pass
+- [x] run `python3 -m unittest discover -s tests` (668 tests pass, 1 skipped; a first run under a parallel validator load failed two old stop-after-task timing tests, which pass alone and in a quiet full run)
+- [x] run `python3 scripts/validate_plugins.py`
+- [x] run `claude plugin validate ./autopilot` (passes; one icon warning that is not part of this story)
+- [x] check that every new module compiles under Python 3.9 syntax rules (no `X | Y` types, no `match`) and stays under 600 lines (all 46 scripts parse as 3.9; the four new modules have 79, 362, 219 and 359 lines)
+- [x] check the new code with the repo test coverage tool when one exists; every new function has a test (no coverage tool in the repo; a stdlib call trace of `test_autopilot_launch` showed one untested function, `jobs.user_domain`, and a test now covers it)
+- [x] check the "Done when" list: `session.json` shows the method and an empty `host_vars` (the session variables; the four kept account values show only in `kept_account_vars`) (e2e test); `AP probe host-lifetime` reports (probe tests); all tests pass
 
 ## Post-Completion
 
