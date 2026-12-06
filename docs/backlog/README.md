@@ -15,25 +15,23 @@ The linked records contain the requirements, status, and owner decisions. This o
    Restart an old-account wait only after the account and quota check. This depends on persistent ralphex resume and phase skipping.
 4. [Continue at the limit reset](20261204-autopilot-flow-no-auto-continue-after-limit.md) (P1).
    Arrange a wake-up outside the limited chat. Run the account and quota check before recovery.
-5. [Route autopilot subagents through agrouter](20261201-autopilot-agrouter-subagent-model-routing.md) (P2).
-   Feature step 1: select the model and effort for each subagent, with a host-default fallback.
-6. [Add background partner mode](20261201-partner-background-mode.md) (P2).
+5. [Add background partner mode](20261201-partner-background-mode.md) (P2).
    Feature step 3: select the mode in a design. Complete it before feature step 2 below.
-7. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
+6. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
    Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
-8. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
+7. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
-9. [Move design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md) (P2).
+8. [Move design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md) (P2).
    Move all flow changes, not only the design. Keep changes that existed before the flow in the source checkout.
-10. [Give queued prompts a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
+9. [Give queued prompts a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
    Cover a worker that never adds its question. Keep the normal queue-head timer after admission.
-11. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
+10. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
     Preserve stop, review-break, and restart behavior.
-12. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-13. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
-14. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
+11. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
+12. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
+13. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
-15. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+14. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
     `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
 
 ## Value decision open (`worth: later`)
@@ -59,3 +57,5 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Check a Codex session resume through the wrapper with the real CLIs](20261206-autopilot-codex-resume-real-cli-check.md) (P3).
 - [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
+- [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
+  Closes the gap between the driver check and the agrouter config read.

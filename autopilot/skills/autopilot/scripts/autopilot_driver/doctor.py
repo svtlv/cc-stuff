@@ -9,7 +9,7 @@ from pathlib import Path
 from . import common, jobs, sleepguard
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, find_cli, ROUTER, state_root, WRAPPER_VERSION
-from .ini import cli_config_paths, ini_active, merged, router_config_paths
+from .ini import cli_config_paths, ini_active, is_false, merged, router_config_paths
 from .timing import autopilot_config_paths, load_policy, POLICY
 from .templates import CONFIG_DEST, config_state, OBSOLETE_SECTIONS
 from .docsconfig import claude_docs, doc_drift, parse_wrapper
@@ -166,7 +166,7 @@ def cmd_config_summary(args):
             'long_context_missing': missing_long_context(repo, eff),
             'disabled_clis': sorted(s[4:] for s, v in rall.items()
                                     if s.startswith('cli.') and s.count('.') == 1
-                                    and v.get('enabled') == 'false'),
+                                    and is_false(v.get('enabled'))),
         },
         'classifier': {'provider': provider,
                        'key_set': bool(rall.get(f'classifier.{provider}', {}).get('api_key')

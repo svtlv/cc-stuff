@@ -9,7 +9,8 @@ from . import common
 from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
-from .ini import cli_config_paths, ini_active, merged, router_config_paths
+from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config, router_config_paths,
+                  unquote)
 from .docsconfig import parse_wrapper
 from .updates import runner_version, tool_info
 
@@ -52,7 +53,7 @@ def codex_status(router_cfg=None):
     version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info('codex')['version'] or '')
     if version and tuple(map(int, version.groups())) < (0, 130, 0):
         return False, 'codex is older than 0.130.0'
-    if (router_cfg or {}).get('cli.codex', {}).get('enabled') == 'false':
+    if is_false((router_cfg or {}).get('cli.codex', {}).get('enabled')):
         return False, 'codex is disabled for routing in the agrouter config'
     if os.environ.get('AUTOPILOT_CODEX_LOGIN_OK') != '1' and not codex_custom_provider():
         code, _ = common.run_quiet([path, 'login', 'status'], timeout=20)
@@ -66,7 +67,7 @@ def claude_status(router_cfg=None):
     path = shutil.which('claude')
     if not path:
         return False, 'claude is not installed'
-    if (router_cfg or {}).get('cli.claude', {}).get('enabled') == 'false':
+    if is_false((router_cfg or {}).get('cli.claude', {}).get('enabled')):
         return False, 'claude is disabled for routing in the agrouter config'
     code, output = common.run_quiet([path, 'auth', 'status', '--json'], timeout=20)
     try:
@@ -312,17 +313,17 @@ def router_catalog(repo):
     data = {}
     if paths[0].exists():
         text = '\n'.join(re.sub(r'^\s*[#;]\s?', '', l)
-                         for l in paths[0].read_text(encoding='utf-8').splitlines())
+                         for l in config_lines(read_config(paths[0])))
         for section, key, value in ini_active(text):
-            data.setdefault(section or '', {})[key] = value
+            data.setdefault(section or '', {})[key] = unquote(value)
     for section, values in merged(paths).items():
-        data.setdefault(section, {}).update(values)
+        data.setdefault(section, {}).update({k: unquote(v) for k, v in values.items()})
     models = {}
     for section, values in data.items():
-        if not section.startswith('model.') or values.get('enabled') == 'false':
+        if not section.startswith('model.') or is_false(values.get('enabled')):
             continue
         cli = values.get('cli', '?')
-        if data.get(f'cli.{cli}', {}).get('enabled') == 'false':
+        if is_false(data.get(f'cli.{cli}', {}).get('enabled')):
             continue
         models.setdefault(cli, []).append({
             'name': values.get('name', section[6:]),

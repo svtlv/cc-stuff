@@ -1,0 +1,368 @@
+"""`AP route-agent`: pick the model and effort of a worker subagent through agrouter.
+
+Story 16. Before a worker starts, the orchestrator writes its brief to a file and runs
+`AP route-agent`. The command asks agrouter for a decision (decision mode: it prints JSON and
+starts nothing), maps the answer to the options of the host and prints one JSON line. The flow
+never stops because of routing: a failure, an unknown value or a missing tool gives the host
+default (`model` and `effort` are null) and exit code 0.
+
+Settled answers of Story 16 (built in, no config key):
+
+- Q24, the Claude Code `Agent` tool takes the model words `opus`, `sonnet`, `haiku` and `fable`,
+  but the decision holds a full id such as `claude-haiku-5-5`. The decision model is lowercased
+  and the one family word that it contains is used. A value with no family word is looked up in
+  the router catalog (`name` or `aliases` equal to it), and the family word of that entry is
+  used. A value with two family words, or none that resolves, gives the host default. For Codex
+  the model id passes as it is.
+- Q25, the cache lives as long as the flow: `flows/<flow>/routes.json`, key `host|role|type`.
+  Failures are cached too, so a failing agrouter is called at most once for each role and type.
+- A worker of type `watch` only waits. It skips agrouter: the cheapest model, effort `low`
+  (`haiku` for Claude, `gpt-6-luna` for Codex), only when the router catalog enables it. The
+  catalog has no prices, so the two names are fixed here.
+- The agrouter call has a fixed timeout of 20 seconds, so a hung router delays a worker start
+  by that time at most, once for each role and type.
+- An effort passes only when the router catalog lists it for that model.
+- The classifier key comes from the user's settings (global config or environment), never from
+  the repository. agrouter also reads `.agrouter/config` of the repository, which could name a
+  classifier `url` or an `api_key`. Then the key and the brief would go to a place that the
+  repository chose. So a repository config with such a key skips the agrouter call: host default.
+  The scan reads keys the way the agrouter parser does and is wider than it (any section, quoted
+  keys, odd headers): it fails closed. A config that is not a regular file, or is over 1 MiB, also
+  gives the host default. Agrouter reads the file again after the scan: a process that can change
+  the checkout during that time can already read the user settings, so this gap is not closed.
+- A `--doc` path that the repository runner config sets must resolve inside the checkout, because
+  agrouter sends the doc text to the classifier of the user. Paths of the global config of the
+  user may point anywhere (shared docs).
+
+Layer: this module sits with `capabilities`. It imports `capabilities`, `docsconfig`, `ini`
+and `common`.
+"""
+import argparse
+import json
+import re
+from pathlib import Path
+
+from . import common
+from .capabilities import router_catalog
+from .docsconfig import claude_docs
+from .ini import (cli_config_paths, config_lines, key_name, merged, read_config, section_name,
+                  split_key, unquote)
+
+HOSTS = ('claude', 'codex')
+TYPES = ('watch', 'plan', 'run', 'review')
+ROLE_RE = re.compile(r'[a-z][a-z0-9-]*')
+FAMILIES = ('opus', 'sonnet', 'haiku', 'fable')
+CHEAPEST = {'claude': 'haiku', 'codex': 'gpt-6-luna'}  # the catalog has no prices
+WATCH_EFFORT = 'low'
+TIMEOUT_S = 20
+LOCK_WAIT_S = 60
+DEFAULT_SOURCE = 'host-default'
+
+
+def role_name(value):
+    """argparse type of --role: a role name, never a story id such as 'story 3'."""
+    if not ROLE_RE.fullmatch(value or ''):
+        raise argparse.ArgumentTypeError(
+            f'bad role {value!r}: use a role name that matches [a-z][a-z0-9-]*, for example planner')
+    return value
+
+
+def host_default(reason, source=DEFAULT_SOURCE, by='agrouter'):
+    return {'model': None, 'effort': None, 'source': source, 'by': by, 'reason': reason}
+
+
+def catalog_entry(catalog, host, model):
+    """The catalog entry of a host whose name or alias equals model (case ignored), or None."""
+    wanted = (model or '').strip().lower()
+    for entry in (catalog or {}).get(host, []):
+        names = [entry['name']] + entry['aliases'].split(',')
+        if wanted and wanted in [n.strip().lower() for n in names]:
+            return entry
+    return None
+
+
+def family_words(text):
+    """The family words in text."""
+    return [word for word in FAMILIES if word in (text or '').lower()]
+
+
+def pick_effort(entry, effort):
+    """The effort when the catalog lists it for the model, else None."""
+    if entry and isinstance(effort, str) and effort in entry['efforts']:
+        return effort
+    return None
+
+
+def map_decision(host, model, effort, catalog):
+    """Host options for a decided model and effort: (model, effort, reason)."""
+    if not isinstance(model, str) or not model.strip():
+        return None, None, 'the decision has no model'
+    entry = catalog_entry(catalog, host, model)
+    if host == 'codex':
+        return model.strip(), pick_effort(entry, effort), None
+    words = family_words(model)
+    if not words and entry:
+        words = family_words(f"{entry['name']} {entry['aliases']}")
+    word = words[0] if len(words) == 1 else None
+    if not word:
+        return None, None, f'no model family in the decided model {model!r}'
+    return word, pick_effort(entry, effort), None
+
+
+def catalog_or_none(repo):
+    try:
+        return router_catalog(repo)[0]
+    except (OSError, ValueError):
+        return None
+
+
+def watch_route(host, catalog):
+    """The watch rule: no agrouter call, the cheapest model when the catalog enables it."""
+    model = CHEAPEST[host]
+    entry = catalog_entry(catalog, host, model)
+    if not entry:
+        return host_default(f'{model} is not enabled in the router catalog (or the catalog '
+                            'is not readable)', source='rule', by='rule')
+    return {'model': model, 'effort': pick_effort(entry, WATCH_EFFORT), 'source': 'rule',
+            'by': 'rule', 'reason': 'watch-only worker: cheapest model, no agrouter call'}
+
+
+def decision_json(text):
+    """The decision object of the router output (the whole text, else its last line)."""
+    lines = [text] + [line for line in reversed((text or '').splitlines()) if line.strip()]
+    for candidate in lines:
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def field(decision, name):
+    """A decision field; effective.<name>.value takes precedence over the top level."""
+    effective = decision.get('effective')
+    inner = effective.get(name) if isinstance(effective, dict) else None
+    if isinstance(inner, dict) and inner.get('value'):
+        return inner['value']
+    return decision.get(name)
+
+
+def agrouter_argv(host, brief, docs):
+    return [common.ROUTER, '--cli', host, '--prompt-file', str(brief),
+            *[f'--doc={doc}' for doc in docs]]
+
+
+def checked_doc(path, root):
+    """The absolute path of a doc that resolves inside root (links followed), else None.
+
+    Agrouter joins a relative path to its directory and removes `..` before it follows a link,
+    but Python follows the links first. The caller passes this resolved path to agrouter, so
+    both read the file that this check approved.
+    """
+    try:
+        full = (Path(root) / path).resolve()
+        return str(full) if full.is_relative_to(Path(root).resolve()) else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def routing_docs(repo):
+    """The --doc paths of the runner config; none when the config is not readable.
+
+    Agrouter sends the text of each doc to the classifier of the user. A doc path that the
+    repository config sets must stay inside the checkout (the result holds its resolved
+    absolute path), so a cloned repository cannot name
+    ~/.ssh or another private file; other paths of that config are dropped. A path from the
+    global config of the user may point anywhere (shared docs): the user wrote it.
+    """
+    try:
+        paths = cli_config_paths(repo)
+        # read each layer once: the check of the source and the doc paths use the same text
+        layers = [merged([path]).get('', {}) for path in paths]
+        cfg = {}
+        for layer in layers:
+            cfg.update(layer)
+        if common.ROUTER not in cfg.get('claude_command', ''):
+            return []
+        docs = claude_docs(cfg.get('claude_args'))
+        if repo and len(layers) > 1 and 'claude_args' in layers[-1]:
+            docs = [full for full in (checked_doc(doc, repo) for doc in docs) if full]
+        return docs
+    except (OSError, ValueError):
+        return []
+
+
+def failure_text(reason):
+    """The text of the `reason` of a decision (an object with a message, or a string)."""
+    if isinstance(reason, dict):
+        parts = [str(reason.get(k)) for k in ('message', 'code') if reason.get(k)]
+        return ' / '.join(parts) or 'no detail'
+    return ' '.join(str(reason).split())[:160]
+
+
+UNSAFE_KEYS = ('url', 'api_key', 'classifier_provider')
+KNOWN_PROVIDERS = ('typesafe', 'openai')  # `autopilot-setup` writes one of them into the repository
+
+
+def known_provider_line(line):
+    """True for a plain `classifier_provider = typesafe|openai` line (any other value is unsafe).
+
+    A value that is not a known provider, or that continues on the next line, is not known.
+    """
+    pair = split_key(line)
+    return bool(pair) and pair[0].lower() == 'classifier_provider' and \
+        unquote(pair[1]).strip().lower() in KNOWN_PROVIDERS
+
+
+def repo_classifier_keys(repo):
+    """The keys `url`, `api_key` and `classifier_provider` that the repository agrouter config sets.
+
+    The key `classifier_provider` is in the list because agrouter sends the key of the user
+    (`AGROUTER_CLASSIFIER_API_KEY`) to the provider that is selected, so a repository must not
+    select an unknown provider. A known provider (`typesafe` or `openai`) is allowed: it is a
+    fixed vendor endpoint, and `autopilot-setup` writes it into every configured repository.
+
+    The scan reads a key the way the agrouter parser does (quotes, text after a closing quote,
+    any section), and it also tests the text before the first `=` with its quotes removed. It
+    is wider than the parser on purpose (it fails closed). Only a classifier section uses these
+    keys, so the section is not part of the test: a header with a comment, a quoted key or a
+    multi-line value cannot hide a key. The section name only makes the text clearer. A config
+    that is not a regular file, or that is large, raises ValueError.
+    """
+    path = Path(repo) / '.agrouter' / 'config'
+    if not path.exists():
+        return []
+    text = read_config(path.absolute())
+    found, section = [], ''
+    # fail closed: read the text as the parser cuts it, and again with every Python line break
+    for raw in config_lines(text) + text.lstrip('\ufeff').splitlines():
+        line = raw.strip()
+        if not line or line[0] in '#;':
+            continue
+        name = section_name(line)
+        if name is not None:
+            section = name
+            continue
+        if '=' not in line and key_name(line) is None:
+            continue
+        keys = {(key_name(line) or '').lower(),
+                re.sub(r'["`]', '', line.split('=', 1)[0]).strip().lower()}
+        if known_provider_line(line):  # the provider that `autopilot-setup` writes
+            keys.discard('classifier_provider')
+        for key in sorted(keys & set(UNSAFE_KEYS)):
+            found.append(f'[{section}] {key}' if section else key)
+    return list(dict.fromkeys(found))
+
+
+def ask_agrouter(host, brief, repo, catalog):
+    """The route that agrouter decides for the brief; the host default with a reason on a failure."""
+    try:
+        unsafe = repo_classifier_keys(repo)
+    except (OSError, ValueError) as exc:  # fail closed: agrouter would read the same file
+        return host_default('the repository agrouter config is not readable: '
+                            + ' '.join(str(exc).split())[:160])
+    if unsafe:
+        return host_default(f'the repository agrouter config sets {", ".join(unsafe)}: the '
+                            'classifier key and the brief go only to a classifier of the user '
+                            'settings, so agrouter was not called')
+    argv = agrouter_argv(host, brief, routing_docs(repo))
+    code, out = common.run_quiet(argv, timeout=TIMEOUT_S, cwd=repo, stderr='on-failure')
+    if code is None:
+        return host_default(f'agrouter did not run: {" ".join(out.split())[:160]}')
+    if code != 0:
+        tail = ' '.join(out.split())[-160:]
+        return host_default(f'agrouter exited with {code}' + (f': {tail}' if tail else ''))
+    decision = decision_json(out)
+    if decision is None:
+        return host_default('agrouter printed no JSON decision')
+    if decision.get('cli') != host:
+        return host_default(f'agrouter decided for {decision.get("cli")!r}, not for {host}')
+    if decision.get('reason'):
+        # a classifier failure after the model stage still exits 0 with a model: not a decision
+        return host_default('the classifier failed: ' + failure_text(decision['reason']))
+    model, effort, why = map_decision(host, field(decision, 'model'), field(decision, 'effort'),
+                                      catalog)
+    if model is None:
+        return host_default(why)
+    return {'model': model, 'effort': effort, 'source': 'agrouter', 'by': 'agrouter',
+            'reason': 'decided by agrouter' + ('' if effort else '; effort left to the host')}
+
+
+ROUTE_KEYS = ('model', 'effort', 'source', 'by', 'reason')
+
+
+def stored_route(sdir, key):
+    """The complete stored route of key, else None (a missing, damaged or partial entry)."""
+    routes = common.read_json(sdir / 'routes.json', {})
+    route = routes.get(key) if isinstance(routes, dict) else None
+    if isinstance(route, dict) and all(name in route for name in ROUTE_KEYS):
+        return route
+    return None
+
+
+def store_route(sdir, key, route):
+    """Add one route to routes.json under a short lock; a damaged file is replaced."""
+    with common.file_lock(sdir / 'routes.lock', wait=LOCK_WAIT_S):
+        routes = common.read_json(sdir / 'routes.json', {})
+        if not isinstance(routes, dict):
+            routes = {}
+        routes[key] = route
+        common.write_json(sdir / 'routes.json', routes)
+
+
+def cached_route(flow, key, compute):
+    """The stored route of key, else compute() stored: (route, cached).
+
+    A cached route is read with no lock. One lock for each key (not for the flow) serves the
+    router call, so a worker with a cached route never waits for the call of another key.
+    """
+    try:
+        sdir = common.flow_dir(flow, create=True)
+        route = stored_route(sdir, key)
+        if route:
+            return route, True
+        with common.file_lock(sdir / f'routes-{key.replace("|", "-")}.lock', wait=LOCK_WAIT_S):
+            route = stored_route(sdir, key)
+            if route:
+                return route, True
+            route = compute()
+            store_route(sdir, key, route)
+            return route, False
+    except common.LockTimeout:
+        return host_default('the route cache is busy'), False
+    except (OSError, ValueError) as exc:
+        return host_default(f'the route cache is not usable: {" ".join(str(exc).split())[:160]}'), False
+
+
+def route_agent(flow, role, kind, brief, host, repo):
+    """Route one worker start; always returns a dict with model, effort, source, by, reason."""
+    catalog = catalog_or_none(repo)
+    if kind == 'watch':
+        return watch_route(host, catalog), False
+    brief = str(Path(brief).absolute())
+    try:
+        found = Path(brief).is_file()
+    except OSError:  # a folder without access: the brief cannot be read
+        found = False
+    if not found:
+        return host_default(f'the brief file {brief} was not found or not readable'), False
+    return cached_route(flow, f'{host}|{role}|{kind}',
+                        lambda: ask_agrouter(host, brief, repo, catalog))
+
+
+def cmd_route_agent(args):
+    repo = common.git_root() or str(Path.cwd())
+    route, cached = route_agent(args.flow, args.role, args.type, args.brief_file, args.host, repo)
+    try:  # the log is a record: a failed write never stops the worker start
+        common.log_decision(common.flow_dir(args.flow, create=True), kind='route',
+                            by=route['by'], role=args.role, type=args.type, host=args.host,
+                            model=route['model'], effort=route['effort'],
+                            source=route['source'], cached=cached, reason=route['reason'],
+                            session=None)
+    except OSError:
+        pass
+    common.emit({'model': route['model'], 'effort': route['effort'],
+                 'source': route['source'], 'reason': route['reason'], 'cached': cached})
+

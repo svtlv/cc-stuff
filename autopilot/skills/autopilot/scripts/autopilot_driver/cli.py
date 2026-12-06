@@ -9,6 +9,7 @@ from .timing import cmd_policy, cmd_timer
 from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
 from .docsconfig import cmd_set_docs, cmd_upgrade_wrapper
 from .capabilities import cmd_catalog
+from .routing import HOSTS as ROUTE_HOSTS, TYPES as ROUTE_TYPES, cmd_route_agent, role_name
 from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
@@ -265,6 +266,14 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_config_show)
     s = sub.add_parser('catalog')
     s.set_defaults(fn=cmd_catalog)
+    s = sub.add_parser('route-agent')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--role', required=True, type=role_name,
+                   help='worker role name, e.g. planner (never a story id)')
+    s.add_argument('--type', required=True, choices=ROUTE_TYPES, help='brief type')
+    s.add_argument('--brief-file', required=True, help='the worker brief (not parsed here)')
+    s.add_argument('--host', required=True, choices=ROUTE_HOSTS)
+    s.set_defaults(fn=cmd_route_agent)
     s = sub.add_parser('layout')
     s.add_argument('--create', action='store_true',
                    help='make the missing docs folders and the backlog README skeleton')

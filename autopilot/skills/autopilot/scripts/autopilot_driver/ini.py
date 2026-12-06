@@ -1,6 +1,7 @@
 """INI config files: read, merge, set, unset and show keys."""
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -79,20 +80,116 @@ def ini_set(text, key, value, section=None, comment=None):
     return '\n'.join(lines) + '\n'
 
 
+def split_key(line):
+    """(key, value) of a stripped config line the way the agrouter INI parser reads it, or None.
+
+    A key in double quotes, triple double quotes or backticks ends at its closing quote, and
+    text may follow that quote before the `=`. Any other key is the text before the first `=`.
+    A line with no `=` gives None (the agrouter parser rejects it).
+    """
+    quote = ''
+    if line[:1] == '"':
+        quote = '"""' if len(line) > 6 and line[:3] == '"""' else '"'
+    elif line[:1] == '`':
+        quote = '`'
+    start = 0
+    if quote:
+        end = line.find(quote, len(quote))
+        if end < 0:
+            return None
+        key, start = line[len(quote):end].strip(), end + len(quote)
+    cut = line.find('=', start)
+    if cut < 0:
+        return None
+    return (key if quote else line[:cut].strip()), line[cut + 1:].strip()
+
+
+def key_name(line):
+    """The key name of a stripped config line, or None (see split_key)."""
+    pair = split_key(line)
+    return pair[0] if pair else None
+
+
+def section_name(line):
+    """The section name of a stripped `[name]` line (text after the last `]` is a comment)."""
+    if line[:1] == '[' and ']' in line:
+        return line[1:line.rindex(']')].strip()
+    return None
+
+
+def config_lines(text):
+    """The lines of a config text the way the agrouter parser cuts them.
+
+    The parser drops one leading byte order mark and cuts only at a newline. The Python
+    `splitlines` also cuts at \\x0b, \\x0c, \\x1c-\\x1e, \\x85, \\u2028, \\u2029 and a lone \\r.
+    Use this function to read a line as the parser reads it.
+    """
+    if text.startswith('\ufeff'):
+        text = text[1:]
+    return text.split('\n')
+
+
 def ini_active(text):
-    """Yield (section, key, value) for active lines."""
+    """Yield (section, key, value) for active lines.
+
+    A value that ends in a backslash continues on the next lines, as the agrouter parser reads it.
+    """
     section = None
-    for raw in text.splitlines():
-        line = raw.strip()
+    lines = config_lines(text)
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        i += 1
         if not line or line[0] in '#;':
             continue
-        m = HEADER_RE.match(line)
-        if m:
-            section = m.group(2).strip()
+        name = section_name(line)
+        if name is not None:
+            section = name
             continue
-        if '=' in line:
-            key, value = line.split('=', 1)
-            yield section, key.strip(), value.strip()
+        pair = split_key(line)
+        if not pair:
+            continue
+        key, value = pair
+        if value.endswith('\\'):
+            value = value[:-1]
+            while i < len(lines):
+                more = lines[i].strip()
+                i += 1
+                if not more:
+                    break
+                value += more
+                if not value.endswith('\\'):
+                    break
+                value = value[:-1]
+        yield section, key, value
+
+
+GO_FALSE = ('0', 'f', 'F', 'FALSE', 'false', 'False')  # what agrouter's Go ParseBool reads as false
+
+
+def unquote(value):
+    """A config value as the agrouter INI parser reads it (inline comments are not cut).
+
+    A value that starts with three double quotes or a backquote ends at the last such quote;
+    text after it is dropped. Otherwise one pair of single or double quotes is dropped when it
+    wraps the whole value and no other quote of that kind is inside.
+    """
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    quote = '"""' if len(text) > 3 and text.startswith('"""') else '`' if text.startswith('`') else ''
+    if quote:
+        end = text[len(quote):].rfind(quote)
+        return text[len(quote):len(quote) + end] if end >= 0 else value
+    for q in ("'", '"'):
+        if len(text) >= 2 and text[0] == q and text[-1] == q and text[1:].find(q) == len(text) - 2:
+            return text[1:-1]
+    return value
+
+
+def is_false(value):
+    """True when a config value is false the way agrouter reads it (`false`, `"0"`, `f`, ...)."""
+    return unquote(value) in GO_FALSE
 
 
 def redact(key, value):
@@ -219,11 +316,31 @@ def cli_config_paths(repo):
     return paths
 
 
+MAX_CONFIG_BYTES = 1024 * 1024
+
+
+def read_config(path, limit=MAX_CONFIG_BYTES):
+    """The text of a regular config file; a ValueError for any other kind or a file over limit.
+
+    A repository can link its config file to a pipe or a device. The read opens without
+    blocking, checks the opened file (not the path) and reads at most limit bytes.
+    """
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(str(path), flags)
+    with os.fdopen(fd, 'rb') as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError(f'{path} is not a regular file')
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f'{path} is larger than {limit} bytes')
+    return data.decode('utf-8')
+
+
 def merged(paths):
     data = {}
     for path in paths:
         if path.exists():
-            for section, key, value in ini_active(path.read_text(encoding='utf-8')):
+            for section, key, value in ini_active(read_config(path)):
                 data.setdefault(section or '', {})[key] = value
     return data
 
