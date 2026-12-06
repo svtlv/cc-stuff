@@ -52,6 +52,7 @@ class ScanMixin:
             label = m.group(1)
             phase = next((p for rx, p in PHASES if rx.search(label)), label)
             self.state.update({'section': label, 'phase': phase})
+            self.limit_kept = False  # the work starts: what comes now tells about a limit
             self.event('section', section=label, phase=phase)
             self.sel_lines = None
             with self.state_lock:  # the runner moved on: track_progress ends the wait for a commit

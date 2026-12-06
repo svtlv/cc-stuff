@@ -283,6 +283,48 @@ class RestoredLimit(RestoreCase):
         self.assertEqual(sup.state['limit'], mine)
 
     @both_ways
+    def test_the_start_lines_of_the_new_runner_do_not_end_the_episode(self, start):
+        sup = start(self.lost(limit=limit(handled_by='ralphex')))
+        for line in ('starting ralphex loop: docs/plans/x.md', 'progress log: x.txt',
+                     '--- task iteration 1 ---',
+                     'rate limit detected: "hit your limit" in claude output, waiting 60s '
+                     'before retry...'):
+            sup.scan_line(line)
+        self.assertEqual((sup.state['limit']['retries'], sup.state['limit']['since']),
+                         (3, CLOCK - 600))
+        self.assertEqual(self.kinds(sup), ['section', 'limit-retry'])
+        self.assertEqual(self.decisions(sup), [])
+        sup.scan_line('the work goes on')
+        self.assertIsNone(sup.state['limit'])
+        self.assertEqual(self.kinds(sup)[-1], 'limit-cleared')
+
+    @both_ways
+    def test_a_runner_that_works_again_ends_the_episode(self, start):
+        sup = start(self.lost(limit=limit(handled_by='ralphex')))
+        for line in ('progress log: x.txt', '--- task iteration 1 ---', 'the work goes on'):
+            sup.scan_line(line)
+        self.assertEqual(self.kinds(sup), ['section', 'limit-cleared'])
+
+    @both_ways
+    def test_a_runner_that_fails_at_its_start_did_not_fail_at_the_restored_limit(self, start):
+        sup = start(self.lost(limit=limit(handled_by='ralphex')))
+        sup.buf = 'progress log: x.txt\nerror: cannot open the log\n'
+        self.assertEqual(sup.classify()[0], 'transient')
+        sup.scan_line('progress log: x.txt')  # the next start: the old rule
+        self.assertIsNone(sup.state['limit'])
+
+    @both_ways
+    def test_a_runner_that_fails_at_the_limit_again_waits_again(self, start):
+        for line in ("ERROR: You've hit your limit", 'rate limit detected: "hit your limit" in '
+                     'claude output, waiting 60s before retry...'):
+            with self.subTest(line=line):
+                sup = start(self.lost(limit=limit(handled_by='ralphex')))
+                sup.scan_line('progress log: x.txt')
+                sup.scan_line(line)
+                sup.buf = 'it ended\n'
+                self.assertEqual(sup.classify()[0], 'limit')
+
+    @both_ways
     def test_a_limit_with_no_retry_time_starts_at_once(self, start):
         sup = start(self.lost(limit=limit(next_retry_at=None)))
         with self.steps(sup) as order:

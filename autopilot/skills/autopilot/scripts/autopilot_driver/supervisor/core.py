@@ -70,6 +70,8 @@ class SupervisorCore(RestoreMixin):
         self.state.setdefault('task_log', {})
         self.router_mark = None  # (agrouter.log path, size) when a codex step started
         self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
+        # a restored limit that the new runner has not come to yet: its start lines do not end it
+        self.limit_kept = bool(self.restored and self.state.get('limit'))
         try:
             self.setup = model_setup(self.meta['repo'], self.meta.get('cli_args'),
                                      self.meta.get('executor'))
@@ -330,7 +332,9 @@ class SupervisorCore(RestoreMixin):
         text = '\n'.join(lines[-30:])
         if FATAL_RE.search(text):
             return 'fatal', err
-        if self.state.get('limit') or STRONG_LIMIT_RE.search(text):
+        # a runner that failed before it came to a restored limit did not fail because of it
+        kept, self.limit_kept = self.limit_kept, False
+        if (self.state.get('limit') and not kept) or STRONG_LIMIT_RE.search(text):
             limit_line = (self.state.get('limit') or {}).get('message')
             return 'limit', limit_line or err
         return 'transient', err

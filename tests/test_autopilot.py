@@ -110,6 +110,19 @@ FAKE = textwrap.dedent('''\
     args = [a for a in sys.argv[1:] if a != '--no-color']
     if args == ['--version']:
         print('ralphex v1.7.0-windows.4'); sys.exit(0)
+    if os.environ.get('FAKE_STARTS'):
+        # one line for each start: its command, its process, the time, and the runners that
+        # started before it and still live
+        import json, time
+        from autopilot_driver import common
+        log = Path(os.environ['FAKE_STARTS'])
+        before = [json.loads(s) for s in log.read_text().splitlines()] if log.exists() else []
+        with log.open('a') as fh:
+            fh.write(json.dumps({
+                'argv': sys.argv, 'cwd': os.getcwd(), 'pid': os.getpid(),
+                'token': common.own_token(), 'at': time.time(),
+                'alive': [s['pid'] for s in before
+                          if not common.owner_gone(s['pid'], s['token'])]}) + '\\n')
     def out(s, end='\\n'):
         sys.stdout.write(s + end); sys.stdout.flush()
     def line():
@@ -219,6 +232,34 @@ FAKE = textwrap.dedent('''\
         subprocess.run(['git', 'commit', '-q', '-m', 'Task 1: ' + plan.stem], check=True,
                        capture_output=True)
         sys.exit(0)
+    if mode == 'gates':
+        # a run that the test leads: each task and each review round ends when its gate, a file
+        # in FAKE_GATES, is there. The wait prints nothing: the runner outlives its supervisor.
+        import time
+        def gate(name):
+            for _ in range(6000):
+                if Path(os.environ['FAKE_GATES'], name).exists():
+                    return
+                time.sleep(0.05)
+            sys.exit(3)  # the test is gone
+        def section(name):
+            out('--- ' + name + ' ---')
+            out('agrouter: selection: {"cli":"claude","model":"claude-opus-5-5","effort":"high"}')
+        plan, n = Path(args[0]), 0
+        while '- [ ] ' in plan.read_text():
+            n += 1
+            section('task iteration %d' % n)
+            box = plan.read_text().split('- [ ] ', 1)[1].splitlines()[0]
+            gate(box)
+            plan.write_text(plan.read_text().replace('- [ ] ' + box, '- [x] ' + box))
+            Path(box + '.txt').write_text(box)
+            subprocess.run(['git', 'add', '-A'], check=True, capture_output=True)
+            subprocess.run(['git', 'commit', '-q', '-m', 'work: ' + box], check=True,
+                           capture_output=True)
+        for name in ('claude review 1', 'claude review 2'):
+            section(name)
+            gate(name)
+        sys.exit(0)
     if mode in ('review', 'review-later'):
         import signal, time
         if '--external-review-tool=none' in args:
@@ -302,6 +343,7 @@ FAKE = textwrap.dedent('''\
         sys.exit(0)
     if mode == 'limit-wait':
         import time
+        out('progress log: .ralphex/progress/progress-p.txt')  # a start line of the real runner
         out('--- task iteration 1 ---')
         out('[26-01-01 10:00:00] I am adding rate limit middleware to the API')
         out('[26-01-01 10:00:01] Task 1: add rate limiting')

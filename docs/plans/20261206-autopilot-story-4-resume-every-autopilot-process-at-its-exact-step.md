@@ -124,14 +124,15 @@ Restore applies only to a LOST session: its status is not an end status (`runnin
 
 **Files:**
 - Create: `tests/test_autopilot_resume_kill.py` (uses the fake runner from `tests/test_autopilot.py`)
+- Modify: `supervisor/core.py`, `supervisor/limits.py`, `supervisor/scan.py` (the start lines of the new runner do not end a restored limit), `tests/test_autopilot_restore.py`
 - Modify: `tests/test_autopilot.py` (extend the fake runner only if needed: a recorded argv and a counter)
 
-- [ ] kill the supervisor (not the runner) during a task, a review round, a limit wait and a planning prompt; the fake runner records its argv in a file; the test signals only pids it started
-- [ ] `AP resume` then starts the same runner argv once (compare the argv files), keeps the limit `next_retry_at` and the question `qid`, and repeats no autopilot step (no second `limit` decision line, no second `stop-queued` event, no second queue question)
-- [ ] an orphan runner of the killed supervisor is stopped first (the test polls until its pid is gone, then checks the new runner started after that)
-- [ ] the queued after-task stop survives the kill and stops the new runner at the next safe point
-- [ ] use a Windows branch or a skip with a reason for any POSIX-only kill signal; use `common.pid_alive` and `common.kill_tree`; use polling with a bounded deadline, no fixed sleeps
-- [ ] run project test suite - must pass before task 6
+- [x] kill the supervisor (not the runner) during a task, a review round, a limit wait and a planning prompt; the fake runner records its argv in a file; the test signals only pids it started
+- [x] `AP resume` then starts the same runner argv once (compare the argv files), keeps the limit `next_retry_at` and the question `qid`, and repeats no autopilot step (no second `limit` decision line, no second `stop-queued` event, no second queue question)
+- [x] an orphan runner of the killed supervisor is stopped first (the test polls until its pid is gone, then checks the new runner started after that)
+- [x] the queued after-task stop survives the kill and stops the new runner at the next safe point
+- [x] use a Windows branch or a skip with a reason for any POSIX-only kill signal; use `common.pid_alive` and `common.kill_tree`; use polling with a bounded deadline, no fixed sleeps
+- [x] run project test suite - must pass before task 6
 
 ### Task 6: Use `flow recover` in the skills and references
 

@@ -34,7 +34,7 @@ class LimitMixin:
         limit = self.state.get('limit')
         m = LIMIT_WAIT_RE.search(line)
         if m:
-            self.limit_tail = 0
+            self.limit_tail, self.limit_kept = 0, False
             wait_s = go_duration(m.group(3)) or 0
             # the router's quota line may have opened the episode: the first wait still counts
             first = not limit or not limit.get('retries')
@@ -59,6 +59,7 @@ class LimitMixin:
         starts = STRONG_LIMIT_RE.search(line) or ROUTER_SKIP_RE.search(line) or (
             diag and LIMIT_LINE_RE.search(line))
         if starts or tail or (limit and LIMIT_LINE_RE.search(line)):
+            self.limit_kept = False
             epoch, text = parse_reset(line)
             limit = limit or self.new_limit()
             limit['message'] = (f"{limit.get('message', '')} {line}" if tail else line)[:200]
@@ -71,7 +72,7 @@ class LimitMixin:
             return True
         if HELP_LINE_RE.search(line):
             return True
-        if limit and line:
+        if limit and line and not self.limit_kept:
             return self.end_limit()
         return False
 
