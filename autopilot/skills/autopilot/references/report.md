@@ -156,7 +156,7 @@ one next step.
 Do not add other sections. Problems that autopilot solved are already
 rows in "Decided without you". Routine restarts need only a count in the
 **Result** line when there are any. Give the executor and models used
-only in the task and step tables.
+only in the task and step tables and in the "Subagents" section.
 
 ## Delivery
 

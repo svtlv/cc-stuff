@@ -59,7 +59,8 @@ class RouteCase(unittest.TestCase):
     def router(self, out='', code=0):
         """Patch the process run: record the argv, answer (code, out) or the given callable."""
         def fake(argv, timeout=15, cwd=None, env=None, stderr=True):
-            self.runs.append({'argv': list(argv), 'timeout': timeout, 'cwd': cwd})
+            self.runs.append({'argv': list(argv), 'timeout': timeout, 'cwd': cwd,
+                              'stderr': stderr})
             return out(argv) if callable(out) else (code, out)
         patch = unittest.mock.patch.object(common, 'run_quiet', side_effect=fake)
         patch.start()
@@ -106,6 +107,19 @@ class AgrouterCall(RouteCase):
         self.route()
         self.assertEqual(self.runs[0]['timeout'], 20)
         self.assertEqual(self.runs[0]['cwd'], str(self.tmp))
+
+    def test_stderr_of_the_router_stays_out_of_the_decision_text(self):
+        self.router(decision())
+        self.route()
+        self.assertIs(self.runs[0]['stderr'], False)
+
+    def test_a_relative_brief_path_reaches_the_router_as_an_absolute_path(self):
+        self.router(decision())
+        old = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, old)
+        self.route(brief='brief.md')
+        self.assertEqual(self.runs[0]['argv'][4], str(Path('brief.md').absolute()))
 
     def test_the_codex_host_asks_for_codex(self):
         self.router(decision('codex', 'gpt-6.2-sol', 'high'))
@@ -250,6 +264,28 @@ class Failures(RouteCase):
 
 
 class Cache(RouteCase):
+    def test_a_cache_file_that_is_not_an_object_is_replaced_not_a_crash(self):
+        flow = self.state / 'flows' / 'f1'
+        flow.mkdir(parents=True)
+        for text in ('[]', 'null', '"x"', '{broken'):
+            (flow / 'routes.json').write_text(text, encoding='utf-8')
+            self.runs.clear()
+            self.router(decision(model='claude-sonnet-5-5', effort='high'))
+            out = self.route()
+            self.assertEqual((out['model'], out['cached']), ('sonnet', False), text)
+            self.assertEqual(len(self.runs), 1)
+            self.assertIn('claude|planner|plan',
+                          json.loads((flow / 'routes.json').read_text(encoding='utf-8')))
+
+    def test_a_busy_cache_gives_the_host_default_without_a_call_or_a_stored_route(self):
+        self.router(decision())
+        with unittest.mock.patch.object(common, 'file_lock', side_effect=common.LockTimeout('x')):
+            out = self.route()
+        self.assertEqual((out['model'], out['effort'], out['cached']), (None, None, False))
+        self.assertIn('busy', out['reason'])
+        self.assertEqual(self.runs, [])
+        self.assertFalse((self.state / 'flows' / 'f1' / 'routes.json').exists())
+
     def test_a_second_worker_of_the_same_role_and_type_makes_no_new_call(self):
         self.router(decision(model='claude-sonnet-5-5', effort='high'))
         first = self.route()

@@ -69,10 +69,9 @@ def catalog_entry(catalog, host, model):
     return None
 
 
-def family_word(text):
-    """The one family word in text, or None for none or for two."""
-    found = [word for word in FAMILIES if word in (text or '').lower()]
-    return found[0] if len(found) == 1 else None
+def family_words(text):
+    """The family words in text."""
+    return [word for word in FAMILIES if word in (text or '').lower()]
 
 
 def pick_effort(entry, effort):
@@ -89,10 +88,10 @@ def map_decision(host, model, effort, catalog):
     entry = catalog_entry(catalog, host, model)
     if host == 'codex':
         return model.strip(), pick_effort(entry, effort), None
-    words = [word for word in FAMILIES if word in model.lower()]
-    word = words[0] if len(words) == 1 else None
+    words = family_words(model)
     if not words and entry:
-        word = family_word(f"{entry['name']} {entry['aliases']}")
+        words = family_words(f"{entry['name']} {entry['aliases']}")
+    word = words[0] if len(words) == 1 else None
     if not word:
         return None, None, f'no model family in the decided model {model!r}'
     return word, pick_effort(entry, effort), None
@@ -178,15 +177,16 @@ def cached_route(flow, key, compute):
     try:
         with common.file_lock(sdir / 'routes.lock', wait=LOCK_WAIT_S):
             routes = common.read_json(sdir / 'routes.json', {})
+            if not isinstance(routes, dict):
+                routes = {}
             if isinstance(routes.get(key), dict):
                 return routes[key], True
             route = compute()
-            routes = routes if isinstance(routes, dict) else {}
             routes[key] = route
             common.write_json(sdir / 'routes.json', routes)
             return route, False
     except common.LockTimeout:
-        return host_default('the route cache is busy', by='agrouter'), False
+        return host_default('the route cache is busy'), False
 
 
 def route_agent(flow, role, kind, brief, host, repo):
@@ -194,6 +194,7 @@ def route_agent(flow, role, kind, brief, host, repo):
     catalog = catalog_or_none(repo)
     if kind == 'watch':
         return watch_route(host, catalog), False
+    brief = str(Path(brief).absolute())
     if not Path(brief).is_file():
         return host_default(f'the brief file {brief} was not found'), False
     return cached_route(flow, f'{host}|{role}|{kind}',

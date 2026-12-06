@@ -92,8 +92,17 @@ Rules for the flags:
 - `--role` is a role name that matches `[a-z][a-z0-9-]*`, for example
   `planner`, `runner` or `watcher`. It is never a story id such as
   `story 3`, and the command refuses a space or a capital.
-- `--type` is one of `watch`, `plan`, `run` or `review`: the work of the
-  worker.
+- `--role` is not the `Role` field of the brief. Do not pass `simple`,
+  `design` or `story-3`. Use the table below.
+- `--type` is one of `watch`, `plan`, `run` or `review`: the main work of
+  the worker.
+
+| Worker | `--role` | `--type` |
+|---|---|---|
+| SIMPLE worker, design worker | `planner` | `plan` |
+| Story worker | `runner` | `run` |
+| A worker that only reviews | `reviewer` | `review` |
+| A worker that only waits | `watcher` | `watch` |
 - The cache key is the host, the role and the type. The first brief decides
   for the role and type, and every later worker with the same role and type
   in the flow reuses that decision. A failed decision is cached too.

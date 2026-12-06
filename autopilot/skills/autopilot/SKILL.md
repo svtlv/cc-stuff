@@ -169,7 +169,7 @@ or ended at triage or at the epic. Follow `references/report.md` with `AP
 report --flow <flow>`. The report has two main parts: first every
 decision made without the user (`without_user`), then the goal and what
 was done. A COMPLEX flow adds the "Epic" line and the "Stories" table.
-Every flow adds the "Backlog items added" section.
+Every flow adds the "Subagents" and "Backlog items added" sections.
 
 After the report, run `AP mark-reported <session>` for each run session
 and delete the watchdog cron job, when one exists.
