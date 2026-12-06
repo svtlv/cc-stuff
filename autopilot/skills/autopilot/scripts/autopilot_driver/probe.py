@@ -37,8 +37,10 @@ Settled rules (Story 1):
 `AUTOPILOT_PROBE_BEAT_S` and `AUTOPILOT_PROBE_LIFETIME_S` change the timing. They are test
 hooks, not user settings.
 
-This module starts and reads processes. It imports `common`, `hostenv`, `jobs` and `wake` from
-the package.
+The other probe, `codex-resume`, lives in `proberesume.py`; `cmd_probe` hands it over.
+
+This module starts and reads processes. It imports `common`, `hostenv`, `jobs`, `proberesume`
+and `wake` from the package.
 """
 import os
 import re
@@ -49,6 +51,7 @@ import time
 from pathlib import Path
 
 from . import common, hostenv, jobs
+from .proberesume import PROBE as RESUME_PROBE, cmd_probe_codex_resume
 from .wake import host_session_id
 
 PROBE = 'host-lifetime'
@@ -110,7 +113,7 @@ def run_beat(folder, method, label, beat_s=None, lifetime_s=None):
     state = {'pid': os.getpid(), 'status': 'running', 'method': method,
              'host_vars': hostenv.host_vars_in(os.environ), 'started': started}
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        common.make_dirs(folder)
         common.write_json(folder / 'state.json', state)
         while not stop and common.now() < started + lifetime_s:
             common.write_json(folder / 'beat.json', {'pid': os.getpid(), 'time': common.now()})
@@ -229,7 +232,7 @@ def live_probe_dummies(record):
 
 def start_dummy(name, folder):
     """Start one dummy; returns its `Job` handle."""
-    folder.mkdir(parents=True, exist_ok=True)
+    common.make_dirs(folder)
     argv = [sys.executable, str(common.SCRIPT), BEAT_COMMAND, str(folder)]
     log = folder / 'probe.log'
     cwd = str(Path.cwd())
@@ -273,7 +276,7 @@ def start_probe():
         for job in handles:
             job.stop()
         common.die(f'cannot start the {name} dummy: {exc}')
-    probes_root().mkdir(parents=True, exist_ok=True)
+    common.make_dirs(probes_root())
     common.write_json(record_path(), {'probe': PROBE, 'started': started,
                                       'chat': host_session_id(), 'dummies': dummies})
     common.emit({'probe': PROBE, 'started': started,
@@ -362,7 +365,12 @@ def stop_probe():
 
 
 def cmd_probe(args):
-    """`probe host-lifetime [--report] [--stop]`."""
+    """`probe host-lifetime [--report] [--stop]` and `probe codex-resume [--wrapper <path>]`."""
+    if args.name == RESUME_PROBE:
+        cmd_probe_codex_resume(args)
+        return
+    if args.wrapper:
+        common.die(f'--wrapper belongs to `probe {RESUME_PROBE}`', 2)
     if args.report and args.stop:
         common.die('use --report or --stop, not both')
     if args.report:

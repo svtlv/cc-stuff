@@ -171,6 +171,9 @@ outcome:
    its reason (no remote, `gh`/`glab` missing or logged out, push
    rejected).
    A failed push or pull request never stops the report.
+   An `error` from `publish` (a failed request lookup, a kill, a child
+   of a stopped publish that still runs) leaves its journal: run the same
+   `publish` command again. It does not push or open a request twice.
 
 A run always opens a pull request; no config changes this. The user
 decides otherwise in the chat, and the orchestrator puts it in the brief:

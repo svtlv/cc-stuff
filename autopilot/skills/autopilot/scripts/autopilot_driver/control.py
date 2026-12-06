@@ -14,9 +14,10 @@ from .sessions import refuse_launch, start_session
 # the keys of session.json that start_session writes itself
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
                 'max_restarts', 'created', 'flow', 'executor', 'policy', 'created_iso',
-                'repo_hash', 'plan_review', 'baseline', 'launch', 'account')
-# v1 extras that belong to the first start of a run only
-FIRST_START_KEYS = ('source_repo', 'worktree', 'mode')
+                'repo_hash', 'plan_review', 'baseline', 'launch', 'account',
+                'executor_fallback_reason')
+# extras that belong to the first start of a run only (op_id: the run --step that started it)
+FIRST_START_KEYS = ('source_repo', 'worktree', 'mode', 'op_id')
 
 
 def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
@@ -29,13 +30,12 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
     if after_task or cancel:
         if not session_active(st):
             raise FlowError('the session is not running')
-        (sdir / 'inbox' / f'{time.time_ns()}.json').write_text(json.dumps(
+        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps(
             {'stop_after_task': bool(after_task), 'by': by, 'reason': reason}))
         return {'ok': True, 'session': sdir.name,
                 'status': 'stop queued' if after_task else 'stop cancelled'}
     if common.pid_alive(st.get('pid')):
-        inbox = sdir / 'inbox'
-        (inbox / f'{time.time_ns()}.json').write_text(json.dumps({'stop': True}))
+        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps({'stop': True}))
         for _ in range(150):
             if not common.pid_alive(st.get('pid')):
                 break
@@ -91,7 +91,8 @@ def resume_extra(meta):
     """The session metadata that start_session takes as extra: step, design, context ...
 
     The keys start_session writes itself are made again; the v1 extras of the first start
-    (the new worktree it made, its source checkout, a review mode) do not repeat.
+    (the new worktree it made, its source checkout, a review mode, the op_id of the run
+    --step that started it) do not repeat.
     """
     return {k: v for k, v in meta.items() if k not in SESSION_KEYS + FIRST_START_KEYS}
 
@@ -105,8 +106,8 @@ def cmd_shim(args):
             i = rest.index('--prompt')
             prompt = rest[i + 1] if i + 1 < len(rest) else ''
         options = sys.stdin.read()
-        (sdir / 'fzf-options.txt').write_text(options, encoding='utf-8')
-        (sdir / 'fzf-question.txt').write_text(prompt, encoding='utf-8')
+        common.write_text_atomic(sdir / 'fzf-options.txt', options)
+        common.write_text_atomic(sdir / 'fzf-question.txt', prompt)
         sys.exit(1)  # "no match": the CLI then reads a typed answer from stdin
     if args.name == 'autopilot-editor':
         edited = sdir / 'draft-edited.md'

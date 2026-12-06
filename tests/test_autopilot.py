@@ -1,5 +1,6 @@
 """Exercise the autopilot driver against a fake plan runner CLI."""
 import argparse
+import contextlib
 import importlib
 import json
 import re
@@ -22,7 +23,21 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
     capabilities, common, docsconfig, doctor, events, hooks, ini, jobs, patterns, place, plancheck,
-    report, sessions, sleepguard, supervisor, templates, timing, updates, wake, watch, worktree)
+    report, runcmd, sessions, sleepguard, supervisor, templates, timing, updates, wake, watch,
+    worktree)
+
+
+def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
+    """The Git steps of run --new-worktree with no journal and no lock (each step runs do,
+    unless its check finds the effect): the worktree move without a session."""
+    def step(name, do, check=None):
+        found = check() if check else None
+        return do() if found is None or found is False else found
+
+    branch = place.plan_branch({'argv': ['ralphex', *cli_args], 'target': str(plan)})
+    return place.move_to_worktree(step, repo, branch,
+                                  place.worktree_plan(repo, plan, branch, path, baseline),
+                                  contextlib.nullcontext)
 
 
 def python_tool(path, source):
@@ -2137,7 +2152,7 @@ class ImplementationPlace(unittest.TestCase):
         env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
                'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
         with unittest.mock.patch.dict(os.environ, env):
-            wt = place.prepare_worktree(str(self.repo), plan, [])
+            wt = prepare_worktree(str(self.repo), plan, [])
         path = Path(wt['path'])
         self.assertEqual(path.resolve(), (self.repo.parent / 'workspaces/repo/Add-cache').resolve())
         self.assertEqual((wt['branch'], wt['base'], wt['reused']), ('add-cache', 'master', False))
@@ -2150,7 +2165,7 @@ class ImplementationPlace(unittest.TestCase):
         self.assertEqual(subprocess.check_output(['git', 'branch', '--show-current'],
                                                  cwd=self.repo, text=True).strip(), 'master')
         self.assertTrue((self.repo / 'notes.txt').exists())
-        again = place.prepare_worktree(str(self.repo), plan, [])
+        again = prepare_worktree(str(self.repo), plan, [])
         self.assertEqual((again['reused'], Path(again['path']).resolve()), (True, path.resolve()))
         where = self.place(path)
         self.assertEqual((where['checkout'], where['recommended']), ('worktree', 'here'))
@@ -2181,7 +2196,7 @@ class ImplementationPlace(unittest.TestCase):
         env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
                'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
         with unittest.mock.patch.dict(os.environ, env):
-            wt = place.prepare_worktree(str(self.repo), plan, [], baseline=baseline)
+            wt = prepare_worktree(str(self.repo), plan, [], baseline=baseline)
         path = Path(wt['path'])
         self.assertEqual(wt['moved'], ['README.md', 'docs/plans/20261116-add-cache.md',
                                        'gone.txt', 'src/new.py'])
@@ -2240,15 +2255,17 @@ class ImplementationPlace(unittest.TestCase):
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.repo)
         env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
-               'GIT_COMMITTER_EMAIL': 't@t', 'RALPHEX_CONFIG_DIR': str(Path(self.tmp.name) / 'none')}
+               'GIT_COMMITTER_EMAIL': 't@t', 'RALPHEX_CONFIG_DIR': str(Path(self.tmp.name) / 'none'),
+               'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
         with unittest.mock.patch.dict(os.environ, env), \
                 unittest.mock.patch.object(sessions, 'require_tools'), \
-                unittest.mock.patch.object(sessions, 'start_session') as start:
+                unittest.mock.patch.object(sessions, 'start_session',
+                                           return_value={'session': 'S1'}) as start:
             args = argparse.Namespace(plan='docs/plans/20261116-add-cache.md',
                                       cli_args=['--worktree', '--wait=900s'], force=False,
                                       max_restarts=1, flow='f', new_worktree=False,
                                       worktree_path=None)
-            sessions.cmd_run(args)
+            runcmd.cmd_run(args)
             started_in = Path(os.getcwd()).resolve()
         kind, target, cli_args, _, flow, extra = start.call_args.args
         self.assertEqual(started_in, (self.repo.parent / 'workspaces/repo/Add-cache').resolve())
@@ -2269,7 +2286,8 @@ class ImplementationPlace(unittest.TestCase):
             res = subprocess.run([sys.executable, str(DRIVER), 'place', '--plan', 'p.md'],
                                  cwd=wt, capture_output=True, text=True)
         self.assertEqual(json.loads(res.stdout)['recommended'], 'here')
-        with unittest.mock.patch.object(sessions, 'require_tools'), \
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': env['AUTOPILOT_STATE_DIR']}), \
+                unittest.mock.patch.object(sessions, 'require_tools'), \
                 unittest.mock.patch.object(sessions, 'start_session') as start, \
                 unittest.mock.patch.object(common, 'git_root', return_value=str(wt)), \
                 unittest.mock.patch.object(place, 'cli_config_paths', return_value=[]), \
@@ -2279,11 +2297,11 @@ class ImplementationPlace(unittest.TestCase):
                                       new_worktree=False, worktree_path=None)
             with self.assertRaises(SystemExit), \
                     unittest.mock.patch('sys.stdout', new_callable=__import__('io').StringIO) as out:
-                sessions.cmd_run(args)
+                runcmd.cmd_run(args)
             self.assertIn('Recommended: here', out.getvalue())
             start.assert_not_called()
             args.cli_args = []
-            sessions.cmd_run(args)
+            runcmd.cmd_run(args)
             start.assert_called_once()
 
 
@@ -2313,12 +2331,11 @@ class Publish(unittest.TestCase):
             import json, os, sys
             with open({str(self.calls)!r}, 'a') as f:
                 f.write(json.dumps(sys.argv[1:]) + '\\n')
-            if sys.argv[1:3] == ['pr', 'view']:
-                if os.environ.get('FAKE_PR_OPEN'):
-                    print(json.dumps({{'url': 'https://github.com/o/r/pull/7', 'state': 'OPEN',
-                                      'baseRefName': 'master'}}))
-                    sys.exit(0)
-                sys.exit(1)
+            if sys.argv[1:3] == ['pr', 'list']:
+                found = [{{'url': 'https://github.com/o/r/pull/7', 'state': 'OPEN',
+                          'baseRefName': 'master'}}] if os.environ.get('FAKE_PR_OPEN') else []
+                print(json.dumps(found))
+                sys.exit(0)
             print('https://github.com/o/r/pull/8')
             '''))
         self.env = dict(os.environ, PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}",
@@ -2548,6 +2565,162 @@ class WrapperInstall(unittest.TestCase):
     def test_no_docs_works_on_old_bash(self):
         self.assertEqual(self.run_wrapper([], []),
                          ['exec', 'codex', '--', '-c', 'model="x y"', '--json'])
+
+
+class UpgradeWrapper(unittest.TestCase):
+    """The versioned wrapper marker, AP upgrade-wrapper and set-docs (Story 14)."""
+    DOCS = ["Agent's Guide.md", 'AGENTS.md']
+    DOC_DIRS = ['docs/arch']
+    V1 = 'autopilot-wrapper: generated by autopilot-setup; set-docs regenerates it.'
+    V2 = f'autopilot-wrapper v{common.WRAPPER_VERSION}: generated by autopilot-setup; set-docs regenerates it.'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        (self.repo / 'docs/arch').mkdir(parents=True)
+        (base / 'global').mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        for name in (*self.DOCS, 'README.md', 'docs/arch/a.md'):
+            (self.repo / name).write_text('x')
+        (self.repo / '.ralphex').mkdir()
+        self.config = self.repo / '.ralphex/config'
+        self.env = dict(os.environ, RALPHEX_CONFIG_DIR=str(base / 'global'),
+                        AGROUTER_CONFIG_DIR=str(base / 'global/r'),
+                        AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none')
+
+    def ap(self, *args):
+        res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo, env=self.env,
+                             capture_output=True, text=True, encoding='utf-8')
+        return json.loads(res.stdout)
+
+    def install(self, *flags, old=True):
+        """Install the wrapper, point codex_command at it and (old) give it the v1 marker."""
+        out = self.ap('install-wrapper', '--docs', *self.DOCS, '--doc-dirs', *self.DOC_DIRS, *flags)
+        command = out['codex_command']
+        self.config.write_text(f'codex_command = {command}\n')
+        if old:
+            for name in out['files']:
+                path = self.repo / name
+                data = path.read_bytes()
+                self.assertEqual(data.count(self.V2.encode()), 1, name)
+                path.write_bytes(data.replace(self.V2.encode(), self.V1.encode()))
+        return command
+
+    def parsed(self, command):
+        return docsconfig.parse_wrapper(str(self.repo), command)
+
+    def test_wrapper_version_reads_the_marker(self):
+        self.assertEqual(common.wrapper_version('# autopilot-wrapper: generated'), 1)
+        self.assertEqual(common.wrapper_version('# autopilot-wrapper\n'), 1)
+        self.assertEqual(common.wrapper_version('# autopilot-wrapper v2: generated'), 2)
+        self.assertEqual(common.wrapper_version('rem autopilot-wrapper v10: x'), 10)
+        self.assertIsNone(common.wrapper_version('exec agrouter exec codex -- "$@"'))
+        self.assertIsNone(common.wrapper_version(None))
+
+    def test_every_template_carries_the_current_version(self):
+        assets = ROOT / 'autopilot/skills/autopilot-setup/assets'
+        for name in ('codex-agrouter.sh', 'codex-agrouter.py', 'codex-agrouter.cmd'):
+            with self.subTest(template=name):
+                text = (assets / name).read_text(encoding='utf-8')
+                self.assertEqual(common.wrapper_version(text), common.WRAPPER_VERSION)
+                self.assertIn(self.V2, text.splitlines()[1] if name.endswith(('.sh', '.cmd'))
+                              else text.splitlines()[0])
+
+    def test_a_new_install_is_current_and_a_pair_counts_as_its_older_file(self):
+        command = self.install('--windows', old=False)
+        self.assertEqual(self.parsed(command)['version'], common.WRAPPER_VERSION)
+        payload = (self.repo / command).with_suffix('.py')
+        payload.write_text(payload.read_text(encoding='utf-8').replace(self.V2, self.V1),
+                           encoding='utf-8')
+        self.assertEqual(self.parsed(command)['version'], 1)
+
+    def test_a_hand_written_wrapper_has_no_version(self):
+        hand = self.repo / '.ralphex/scripts/mine.sh'
+        hand.parent.mkdir()
+        hand.write_text('exec agrouter exec codex -- "$@"\n')
+        self.assertIsNone(self.parsed('.ralphex/scripts/mine.sh')['version'])
+
+    def test_upgrade_writes_an_old_sh_wrapper_again_and_keeps_its_docs(self):
+        command = self.install()
+        before = self.parsed(command)
+        self.assertEqual((before['version'], before['docs'], before['doc_dirs']),
+                         (1, list(self.DOCS), self.DOC_DIRS))
+        config = self.config.read_bytes()
+        out = self.ap('upgrade-wrapper')
+        self.assertEqual((out['ok'], out['upgraded'], out['version'], out['to']),
+                         (True, True, 1, common.WRAPPER_VERSION))
+        after = self.parsed(command)
+        self.assertEqual((after['version'], after['style'], after['docs'], after['doc_dirs']),
+                         (common.WRAPPER_VERSION, 'autopilot', before['docs'], before['doc_dirs']))
+        text = (self.repo / command).read_text(encoding='utf-8')
+        self.assertIn(self.V2, text)
+        self.assertNotIn(self.V1, text)
+        self.assertEqual(self.config.read_bytes(), config)  # same path: the config stays
+
+    def test_upgrade_keeps_the_cmd_and_python_pair_and_its_docs(self):
+        command = self.install('--windows')
+        self.assertEqual(self.parsed(command)['version'], 1)
+        out = self.ap('upgrade-wrapper')
+        self.assertTrue(out['upgraded'], out)
+        after = self.parsed(command)
+        self.assertEqual((after['version'], after['style'], after['docs'], after['doc_dirs']),
+                         (common.WRAPPER_VERSION, 'autopilot', list(self.DOCS), self.DOC_DIRS))
+        for suffix in ('.cmd', '.py'):
+            text = (self.repo / command).with_suffix(suffix).read_text(encoding='utf-8')
+            self.assertIn(self.V2, text)
+        self.assertFalse((self.repo / '.ralphex/scripts/codex-agrouter.sh').exists())
+        self.assertIn(f'codex_command = {command}', self.config.read_text())
+
+    def test_upgrade_follows_a_wrapper_at_another_path_and_rewrites_the_config(self):
+        command = self.install()
+        elsewhere = self.repo / 'tools'
+        elsewhere.mkdir()
+        scripts = self.repo / '.ralphex/scripts'
+        for path in sorted(scripts.iterdir()):  # the .sh file, or the .cmd and .py pair on Windows
+            shutil.move(str(path), str(elsewhere / path.name))
+        moved = f'tools/{Path(command).name}'
+        self.config.write_text(f'codex_command = {moved}\n')
+        out = self.ap('upgrade-wrapper')
+        self.assertTrue(out['upgraded'], out)
+        self.assertEqual(out['codex_command'], command)
+        self.assertIn(f'codex_command = {command}', self.config.read_text())
+        self.assertEqual(self.parsed(command)['docs'], list(self.DOCS))
+        self.assertIn(self.V1, (self.repo / moved).read_text(encoding='utf-8'))  # the old file is not touched
+
+    def test_a_hand_written_wrapper_keeps_its_bytes(self):
+        hand = self.repo / '.ralphex/scripts/codex-agrouter.sh'
+        hand.parent.mkdir()
+        body = b'docs=(\n  --doc="$root/AGENTS.md"\n)\nexec agrouter exec codex "${docs[@]}" -- "$@"\n'
+        hand.write_bytes(body)
+        self.config.write_text('codex_command = .ralphex/scripts/codex-agrouter.sh\n')
+        out = self.ap('upgrade-wrapper')
+        self.assertEqual((out['ok'], out['upgraded']), (True, False))
+        self.assertIn('hand-written', out['message'])
+        self.assertEqual(hand.read_bytes(), body)
+
+    def test_a_current_wrapper_keeps_its_bytes(self):
+        command = self.install(old=False)
+        before = (self.repo / command).read_bytes()
+        out = self.ap('upgrade-wrapper')
+        self.assertEqual((out['ok'], out['upgraded']), (True, False))
+        self.assertIn('current', out['message'])
+        self.assertEqual((self.repo / command).read_bytes(), before)
+
+    def test_no_configured_wrapper_is_nothing_to_upgrade(self):
+        out = self.ap('upgrade-wrapper')
+        self.assertEqual((out['ok'], out['upgraded']), (True, False))
+        self.assertIn('nothing to upgrade', out['message'])
+
+    def test_set_docs_writes_v2_over_a_v1_wrapper(self):
+        command = self.install()
+        out = self.ap('set-docs', '--docs', 'AGENTS.md', 'README.md', '--doc-dirs', 'docs/arch')
+        self.assertTrue(out['wrapper']['ok'], out)
+        after = self.parsed(command)
+        self.assertEqual((after['version'], after['docs'], after['doc_dirs']),
+                         (common.WRAPPER_VERSION, ['AGENTS.md', 'README.md'], ['docs/arch']))
+        self.assertIn(self.V2, (self.repo / command).read_text(encoding='utf-8'))
 
 
 class DocDrift(unittest.TestCase):
@@ -2941,6 +3114,15 @@ class SupervisorUnits(unittest.TestCase):
                 self.assertIs(got['resumes'], want)
                 self.assertEqual(got['reason'] is None, want is True)
 
+    def test_a_plan_mode_no_that_cannot_be_sent_is_not_logged(self):
+        self.sup.proc = FakeProc(rc=None)
+        self.sup.proc.stdin.write.side_effect = BrokenPipeError('the runner is gone')
+        self.sup.handle_prompt({'kind': 'yesno', 'free_text': False,
+                                'question': 'Continue with plan implementation?'})
+        self.assertEqual(common.read_jsonl(self.sdir / 'decisions.jsonl'), [])
+        self.assertNotIn('auto-answer', [e['kind'] for e in self.sup.state.get('events', [])])
+        self.assertIsNone(self.sup.state.get('waiting'))
+
     def test_a_restart_drops_the_open_prompt_and_its_recommendation(self):
         choice = {'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'], 'free_text': False}
         self.sup.handle_prompt(dict(choice))
@@ -3253,11 +3435,32 @@ class RunNames(unittest.TestCase):
         args = argparse.Namespace(plan='docs/plans/20261119-user-service.md',
                                   cli_args=[], force=False, max_restarts=1, flow='f',
                                   new_worktree=True, worktree_path=None, branch=None)
-        with unittest.mock.patch.object(sessions, 'require_tools'), \
+        state = {'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
+        with unittest.mock.patch.dict(os.environ, state), \
+                unittest.mock.patch.object(sessions, 'require_tools'), \
                 unittest.mock.patch.object(sessions, 'start_session') as start, \
-                unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:
+                unittest.mock.patch.object(runcmd, 'die', side_effect=SystemExit) as die:
             with self.assertRaises(SystemExit):
-                sessions.cmd_run(args)
+                runcmd.cmd_run(args)
         self.assertIn('remove its folder from .gitignore', die.call_args.args[0])
         start.assert_not_called()
         self.assertFalse((self.repo.parent / 'workspaces').exists())  # no worktree was made
+
+    def test_an_orphan_of_a_stopped_new_worktree_run_is_an_error_not_a_traceback(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.repo)
+        args = argparse.Namespace(plan='docs/plans/20261119-user-service.md',
+                                  cli_args=[], force=False, max_restarts=1, flow='f',
+                                  new_worktree=True, worktree_path=None, branch=None)
+        state = {'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
+        orphan = runcmd.journal.OrphanRunning(
+            'worktree-add (pid 1) of a stopped new-worktree still runs: wait until it ends, '
+            'then run the same command again')
+        with unittest.mock.patch.dict(os.environ, state), \
+                unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(runcmd, 'move_to_worktree', side_effect=orphan), \
+                unittest.mock.patch.object(runcmd, 'die', side_effect=SystemExit) as die:
+            with self.assertRaises(SystemExit):
+                runcmd.cmd_run(args)
+        self.assertEqual(die.call_args.args[0], str(orphan))

@@ -18,7 +18,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, flows, flowwatch, publish, questions, steps, watch)
+    common, epicmerge, flows, flowwatch, publish, questions, watch)
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot_flows import FlowRepo, git  # noqa: E402
@@ -440,8 +440,8 @@ class LongCommands(FlowState):
         wait = argparse.Namespace(qid=qid, timeout=1.2, worker='story-1')
         self.assertEqual(self.busy(lambda: questions.cmd_question_wait(wait)), [])
         merge = argparse.Namespace(flow=self.flow, step='1', worker='story-1')
-        with unittest.mock.patch.object(steps, 'merge_step', self.slow()):
-            self.assertEqual(self.busy(lambda: steps.cmd_design_merge(merge)), [])
+        with unittest.mock.patch.object(epicmerge, 'merge_step', self.slow()):
+            self.assertEqual(self.busy(lambda: epicmerge.cmd_design_merge(merge)), [])
         sdir = self.make_session(self.flow, '20261201-100000-run-aaaa', step='1')
         pub = argparse.Namespace(session=str(sdir), worker='story-1')
         with unittest.mock.patch.object(publish, 'publish_run', self.slow()):

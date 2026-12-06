@@ -5,24 +5,24 @@ oldest open question is the head, and only the head has a running timer. The tim
 when the orchestrator runs `question shown` after it showed the question, so no question
 expires before the user saw it. Every queue call holds the queue lock and first checks the
 queue (sweep): a session question whose prompt is gone becomes stale, and a shown head past
-its deadline takes its recommendation (by auto).
+its deadline takes its recommendation (by auto). An answer goes through its journal
+(delivery.py), so a kill never loses it and never delivers it twice.
 """
-import argparse
 import os
 import re
 import sys
 import time
 from pathlib import Path
 
-from . import common, qshow
-from .common import OTHER, log_decision, now, read_json, write_json
+from . import common, delivery, qshow
+from .common import OTHER, now, read_json
 from .timing import fmt_duration, load_policy, parse_duration
-from .watch import answer_pending, one_line
-from .answers import build_answer, post_answer
+from .watch import one_line
+from .delivery import find_session, flow_log, open_prompt_of, save
 from .qshow import never_expires
 from .flows import (
-    FlowError, accept_design, blob_hash, design_rel, flow_questions, renew_lease,
-    require_flow, run_flow_command, story_label, with_lease)
+    FlowError, blob_hash, design_rel, flow_questions, renew_lease, require_flow,
+    run_flow_command, story_label, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
 YESNO = ['yes', 'no']
@@ -46,36 +46,6 @@ def parse_qid(qid):
 
 def queue_lock(flow):
     return common.file_lock(common.flow_dir(flow) / 'questions.lock')
-
-
-def save(q):
-    folder = common.flow_dir(q['flow']) / 'questions'
-    folder.mkdir(parents=True, exist_ok=True)
-    write_json(folder / f"q{q['seq']}.json", q)
-
-
-def find_session(ref):
-    """The folder of a runner session (id or path), or None."""
-    path = Path(ref)
-    if path.is_dir() and (path / 'session.json').is_file():
-        return path
-    path = common.state_root() / 'sessions' / str(ref)
-    return path if (path / 'session.json').is_file() else None
-
-
-def open_prompt_of(q):
-    """(session folder, open prompt) of a session question, or (None, why it is stale)."""
-    sdir = find_session(q['session'])
-    if sdir is None:
-        return None, 'the session is gone'
-    st = read_json(sdir / 'state.json', {}) or {}
-    w = st.get('waiting') or {}
-    if not w or w.get('id') != q['prompt_id']:
-        return None, (f"the session now waits on prompt {w['id']}" if w.get('id') is not None
-                      else 'the session prompt was answered, dropped or ended')
-    if answer_pending(sdir, st):
-        return None, 'the session prompt was answered outside the queue'
-    return sdir, w
 
 
 def prompt_shape(w):
@@ -158,15 +128,6 @@ def recommendation(q, number, text):
         raise QuestionError(f'bad recommendation: {exc}') from None
 
 
-def answer_args(q, a):
-    """The answer flags of build_answer for answer a to q."""
-    kind = q['kind']
-    return argparse.Namespace(
-        choice=a['choice'] if kind in ('choice', 'question') else None, text=a['text'],
-        text_file=None, action=a['action'],
-        yes=kind == 'yesno' and a['choice'] == 1, no=kind == 'yesno' and a['choice'] == 2)
-
-
 def start_timer(q, seconds, remind=True):
     """Set the deadline of a shown head: seconds from now; none without a recommendation.
 
@@ -182,43 +143,28 @@ def start_timer(q, seconds, remind=True):
     q['reminded'] = False
 
 
-def flow_log(q, **entry):
-    log_decision(common.flow_dir(q['flow']), qid=q['qid'], **entry)
-
-
 def mark_stale(q, why):
-    q.update(state='stale', stale_reason=why, ended=now())
-    save(q)
-    flow_log(q, kind='note', by='autopilot', text=f"question {q['qid']} is stale: nothing sent",
-             reason=why, question=q['question'])
+    delivery.mark_stale(q, why, now())
 
 
 def settle(q, a, by, reason=None, waited=None):
-    """Answer q with a: send it to the session prompt (a session question), log it, save it.
+    """Answer q with a through its answer journal (delivery.settle): send it to the session
+    prompt (a session question), log it, approve the epic (the design-review question), save it.
 
-    A session prompt that is not open any more makes the question stale; nothing is sent.
+    A session prompt that is not open any more makes the question stale; nothing is sent. An
+    answer that a kill stopped is delivered first, so the first answer wins.
     """
-    auto = {'waited_min': waited, 'recommended': True} if by == 'auto' else {}
-    if q.get('session'):
-        sdir, w = open_prompt_of(q)
-        if sdir is None:
-            mark_stale(q, w)
-            return
-        send, summary = build_answer(w, answer_args(q, a))
-        post_answer(sdir, w, send, summary, by, reason, qid=q['qid'], **auto)
-        q['delivered'] = {'session': sdir.name, 'prompt_id': w.get('id'), 'sent': summary[:200]}
-    else:  # a session question is logged by its supervisor when it sends the answer
-        flow_log(q, kind='answer', by=by, prompt=q['kind'], question=q['question'],
-                 options=q.get('options') or None, answer=a['summary'], reason=reason, **auto)
-    q.update(state='answered', answer=dict(a, by=by, reason=reason, t=now(), **auto),
-             ended=now())
-    review = q.get('design_review')
-    if review and a.get('choice') == 1:  # the design-review question: yes approves the epic
-        try:
-            q['accepted'] = accept_design(q['flow'], review, by, q['qid'])
-        except (FlowError, common.LockTimeout) as exc:
-            q['accept_error'] = str(exc)
-    save(q)
+    delivery.settle(q, a, by, reason, waited, t=now())
+
+
+def same_answer(q, by, choice=None, action=None, text=None):
+    """True when answered q holds this answer by the same sender: the command ran again."""
+    done = q.get('answer') or {}
+    try:
+        a = resolve(q, choice, action, text)
+    except QuestionError:
+        return False
+    return done.get('by') == by and all(done.get(k) == a[k] for k in a)
 
 
 def cancel(flow, why, sender=None):
@@ -241,17 +187,20 @@ def cancel(flow, why, sender=None):
 def sweep(flow):
     """The questions of the flow after the checks of every queue call (hold the queue lock).
 
-    An open session question whose prompt is gone becomes stale; a shown head past its
-    deadline takes its recommendation. A head that is not shown never expires.
+    First every answer that a kill stopped is delivered (its journal); then an open session
+    question whose prompt is gone becomes stale, and a shown head past its deadline takes its
+    recommendation. A head that is not shown never expires.
     """
     questions = flow_questions(flow)
+    stuck = delivery.resume_answers(flow, questions, now())  # answers that a kill stopped
     for q in questions:
-        if q['state'] == 'open' and q.get('session'):
+        if q['state'] == 'open' and q.get('session') and q['qid'] not in stuck:
             sdir, why = open_prompt_of(q)
             if sdir is None:
                 mark_stale(q, why)
     head = head_of(questions)
-    if head and head.get('deadline') and now() >= head['deadline']:
+    if head and head['qid'] not in stuck and head.get('deadline') \
+            and now() >= head['deadline']:
         waited = round((now() - (head.get('shown') or head['created'])) / 60, 1)
         settle(head, head['recommend'], 'auto',
                f'no reply in {round(waited)} min: took the recommended option. '
@@ -441,6 +390,8 @@ def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
                          'user', reason=why, question=q['question'])
             else:
                 warning = None
+        elif q['state'] == 'answered' and same_answer(q, by, choice, action, text):
+            pass  # the same command again (after a kill): the answer stands, sent once
         elif q['state'] != 'stale':
             done = q.get('answer') or {}
             raise QuestionError(f"question {qid} is {q['state']}" + (
@@ -460,8 +411,13 @@ def answer_reply(qid, reply, by='user', reason=None):
     with queue_lock(flow):
         questions = sweep(flow)
         q = pick(questions, qid)
-    if q['state'] != 'open':  # answer gives the error (or the view of a stale question)
-        return dict(answer(qid, text=reply, by=by), understood=True)
+    if q['state'] != 'open':  # answer gives the error, or the view (stale, or the same reply again)
+        try:
+            what, arg = qshow.parse_reply(q, reply)
+        except qshow.ReplyError:
+            what, arg = None, None
+        return dict(answer(qid, **(arg if what == 'answer' else {'text': reply}), by=by),
+                    understood=True)
     try:
         what, arg = qshow.parse_reply(q, reply)
         if what == 'answer':

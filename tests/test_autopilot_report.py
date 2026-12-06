@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN, FlowRepo  # noqa: E402
 from test_autopilot_steps import EPIC, EpicRepo  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, flows, questions, report, routerlog, steps, supervisor, timing)
+    common, epicmerge, flows, questions, report, routerlog, steps, supervisor, timing)
 
 NEW_FIELDS = ('design', 'steps', 'backlog', 'questions')
 
@@ -142,8 +142,8 @@ class ComplexFlowReport(EpicRepo):
         self.backlog_add(flow, wt1, 'cache-ttl')
         self.publish(s1, wt1)
         wt2, s2 = self.story(flow, '2', {'b.txt': 'b\n'})
-        steps.merge_step(flow, '1')
-        steps.merge_step(flow, '2')
+        epicmerge.merge_step(flow, '1')
+        epicmerge.merge_step(flow, '2')
         final = steps.publish_epic(flow)
         out = self.ap('report', '--flow', flow)
         epic_wt = str(self.epic_wt(flow))

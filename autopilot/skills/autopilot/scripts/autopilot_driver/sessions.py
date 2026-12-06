@@ -1,4 +1,5 @@
-"""Sessions: discovery (list), shims, tool checks and the plan, plan-review and run commands."""
+"""Sessions: discovery (list), shims, tool checks, the session launch and the plan and
+plan-review commands. The run command is in runcmd."""
 import contextlib
 import hashlib
 import os
@@ -16,14 +17,11 @@ from .ini import cli_config_paths, merged
 from .timing import load_policy
 from .capabilities import (
     codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review)
-from .worktree import dirty_snapshot, flow_baseline
-from .place import implementation_place, prepare_worktree
+from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
-from .plancheck import check_plan
 from .layout import context_block, detect_layout
 from .flows import (
-    FlowError, launch_problem, load_flow, queue_prompts, session_owner, set_step,
-    step_description, step_id)
+    FlowError, launch_problem, load_flow, queue_prompts, session_owner, step_description)
 from .gitlock import story_launch
 
 
@@ -53,17 +51,16 @@ def cmd_list(args):
 
 
 def write_shims(sdir):
-    bindir = sdir / 'bin'
-    bindir.mkdir(exist_ok=True)
+    bindir = common.make_dirs(sdir / 'bin')
     py, me = sys.executable, str(SCRIPT)
     for name in ('fzf', 'autopilot-editor'):
         if common.WINDOWS:
-            with (bindir / f'{name}.cmd').open('w', encoding='utf-8', newline='') as handle:
-                handle.write(f'@echo off\r\n@"{py}" -X utf8 "{me}" _shim {name} %*\r\n'
-                             'exit /b %ERRORLEVEL%\r\n')
+            common.write_text_atomic(bindir / f'{name}.cmd',
+                                     f'@echo off\r\n@"{py}" -X utf8 "{me}" _shim {name} %*\r\n'
+                                     'exit /b %ERRORLEVEL%\r\n')
         else:
             path = bindir / name
-            path.write_text(f'#!/bin/sh\nexec "{py}" "{me}" _shim {name} "$@"\n')
+            common.write_text_atomic(path, f'#!/bin/sh\nexec "{py}" "{me}" _shim {name} "$@"\n')
             path.chmod(0o755)
     return bindir
 
@@ -84,6 +81,13 @@ def require_tools():
 REGISTER_WAIT_S = 60
 # how long a launch with no flow waits for a supervisor that has a pid (popen, job-breakaway)
 PLAIN_WAIT_S = 5
+
+
+def register_lock(sdir):
+    """The lock of a supervisor registration (its pid in state.json). The supervisor registers
+    under it (SupervisorCore.register) and finish_launch reads and writes state.json under it,
+    so a rerun after a kill never starts a second runner beside the orphan supervisor."""
+    return common.file_lock(Path(sdir) / 'register.lock', wait=REGISTER_WAIT_S)
 
 
 def launch_lock(flow):
@@ -156,6 +160,7 @@ def launch_supervisor(sdir, repo, flow):
             die(problem + (f"; the files of this run are in {moved['path']}"
                            if moved.get('moved') else ''))
         job = start_job(sdir, repo)
+        common.crash_point('proc.supervisor.started')  # the supervisor runs on: an orphan
         for retry in (True, False):
             watched = guarded or job.method in jobs.MANAGER_METHODS
             exited, state = wait_for_registration(
@@ -184,18 +189,20 @@ def launch_supervisor(sdir, repo, flow):
 
 
 def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, prompt=None,
-                  report=True):
+                  report=True, sid=None):
     """Start a supervised runner session; prompt replaces target in the runner argv only.
 
     Returns the start result; report=False leaves the output to the caller. Every runner
     launch comes here, so a flow in triage or a stopped flow is refused here. A story run
-    waits for a running design merge of its flow, and a merged story is refused.
+    waits for a running design merge of its flow, and a merged story is refused. sid: the
+    session id that a journal reserved (launch_reserved).
     """
     refuse_launch(flow)
     step = (extra or {}).get('step') if kind == 'run' else None
     try:
         with story_launch(flow, step):
-            result = launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt)
+            result = launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt,
+                                    sid)
     except (FlowError, common.LockTimeout) as exc:
         die(str(exc))
     if report:
@@ -203,14 +210,81 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
     return result
 
 
-def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
-    """The checks, the session folder and the supervisor of start_session."""
+def new_session_id(kind):
+    return f"{time.strftime('%Y%m%d-%H%M%S')}-{kind}-{secrets.token_hex(2)}"
+
+
+def launch_reserved(sid, kind, target, cli_args, max_restarts, flow=None, extra=None,
+                    prompt=None):
+    """Start the session that a journal reserved as sid, once (no output).
+
+    A journal step stores sid before the launch, so a rerun after a kill starts no second
+    runner: launched(sid) finds a registered supervisor, and a session.json with no registered
+    supervisor (an incomplete launch) gets only its supervisor.
+    """
+    return start_session(kind, target, cli_args, max_restarts, flow, extra, prompt=prompt,
+                         report=False, sid=sid)
+
+
+def launched(sid):
+    """The start result of session sid when its supervisor registered (its pid in state.json),
+    else None. The check of a journal launch step: another session, also an older run of the
+    same plan, never counts."""
+    sdir = state_root() / 'sessions' / sid
+    meta = read_json(sdir / 'session.json')
+    st = read_json(sdir / 'state.json', {}) or {}
+    return session_result(sdir, meta, st) if meta and st.get('pid') else None
+
+
+def session_result(sdir, meta, st, method=None):
+    """The start result of a session, from its session.json and state.json."""
+    return {'session': Path(sdir).name, 'flow': meta['flow'], 'state_dir': str(sdir),
+            'supervisor_pid': st.get('pid'),
+            'launch_method': method or (meta.get('launch') or {}).get('method'),
+            'command': ' '.join(meta['argv']),
+            'executor': meta.get('executor'),
+            'executor_fallback_reason': meta.get('executor_fallback_reason'),
+            **({'plan_review': meta.get('plan_review')} if meta.get('kind') == 'plan' else {})}
+
+
+def finish_launch(sdir, meta, flow):
+    """A reserved session with session.json and no registered supervisor: a launch that a kill
+    stopped. Start only its supervisor; never make a second session.
+
+    The supervisor of the killed launch may still start (an orphan). Under register_lock it
+    either registered already (its result is reported) or it finds the one started here and
+    exits with no write; the result names the registered supervisor.
+    """
+    with register_lock(sdir):
+        st = read_json(sdir / 'state.json', {}) or {}
+        if not st.get('pid'):
+            st = {k: v for k, v in st.items() if k != 'last_error'}
+            st.update(status='starting', seq=st.get('seq') or 0, events=st.get('events') or [])
+            write_json(sdir / 'state.json', st)
+    if not st.get('pid'):
+        launch_supervisor(sdir, meta['repo'], flow)
+        st = read_json(sdir / 'state.json', {}) or {}
+        meta = read_json(sdir / 'session.json', meta)  # the supervisor wrote how it started
+    return session_result(sdir, meta, st)
+
+
+def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, sid=None):
+    """The checks, the session folder and the supervisor of start_session.
+
+    session.json is the last file of the folder, written before the supervisor starts: a
+    folder without it is a launch that a kill stopped early, and nothing reads it.
+    """
     cli = require_tools()
     repo = common.git_root()
     if not repo:
         die('not inside a git repository')
     if Path.cwd().resolve() != Path(repo):
         die(f'run from the repository root: {repo}')
+    if sid:
+        sdir = state_root() / 'sessions' / sid
+        meta = read_json(sdir / 'session.json')
+        if meta:
+            return finish_launch(sdir, meta, flow)
     for s in list_sessions(repo):
         if s['alive'] and s['kind'] == kind and s['target'] == target:
             die(f"session already active for this target: {s['session']}")
@@ -228,9 +302,11 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
         cli_args = codex_fallback_args(cli_args)
         executor, executor_note = 'codex', execution['reason']
     stamp = time.strftime('%Y%m%d-%H%M%S')
-    sid = f'{stamp}-{kind}-{secrets.token_hex(2)}'
+    reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
-    (sdir / 'inbox').mkdir(parents=True)
+    if reserved and sdir.exists():  # the half-made folder of a killed launch: no session.json
+        shutil.rmtree(sdir)
+    common.make_dirs(sdir / 'inbox')
     write_shims(sdir)
     review_only = (extra or {}).get('mode') == 'review'
     review_native = runner_has_plan_review(cli) if kind == 'plan' else None
@@ -266,17 +342,6 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
     record = account.current()
     # a worker session: its prompts wait for the flow's question queue, with no timer of their own
     queued = queue_prompts(flow)
-    write_json(sdir / 'session.json', {
-        'start_branch': start_branch or None,
-        'kind': kind, 'target': target, 'repo': repo, 'argv': argv, 'cli_args': list(cli_args),
-        'owner': owner or host_session_id(), 'tab': tab or own_tab(), 'account': record,
-        'max_restarts': max_restarts, 'created': now(),
-        'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}', 'executor': executor,
-        'policy': load_policy(),
-        'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
-        'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
-        **({'baseline': baseline} if baseline is not None else {}),
-        **({'queue_prompts': True} if queued else {}), **(extra or {})})
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
                                      **({'plan_file': target} if review_only else {})})
     log_decision(sdir, kind='note', by='autopilot', text=f'account: {account.label(record)}',
@@ -314,13 +379,21 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
         log_decision(sdir, kind='decision', by='autopilot',
                      text=f"copied but kept in the source checkout: {', '.join(wt['kept_here'][:8])}",
                      reason='these files had changes before the flow started; only a copy moved')
+    # the last file of the folder: from here a rerun of a journal only starts the supervisor
+    write_json(sdir / 'session.json', {
+        'start_branch': start_branch or None,
+        'kind': kind, 'target': target, 'repo': repo, 'argv': argv, 'cli_args': list(cli_args),
+        'owner': owner or host_session_id(), 'tab': tab or own_tab(), 'account': record,
+        'max_restarts': max_restarts, 'created': now(),
+        'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}', 'executor': executor,
+        'policy': load_policy(),
+        'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
+        **({'executor_fallback_reason': executor_note} if executor_note else {}),
+        **({'baseline': baseline} if baseline is not None else {}),
+        **({'queue_prompts': True} if queued else {}), **(extra or {})})
     job = launch_supervisor(sdir, repo, flow)
-    meta = read_json(sdir / 'session.json')
-    result = {'session': sid, 'flow': meta['flow'], 'state_dir': str(sdir),
-              'supervisor_pid': job.pid, 'launch_method': job.method, 'command': ' '.join(argv),
-              'executor': executor, 'executor_fallback_reason': executor_note,
-              **({'plan_review': review_native} if kind == 'plan' else {})}
-    return result
+    return session_result(sdir, read_json(sdir / 'session.json'), {'pid': job.pid}, job.method)
 
 
 def refuse_launch(flow):
@@ -367,82 +440,3 @@ def cmd_plan_review(args):
     start_session('plan', args.plan, args.cli_args, args.max_restarts, args.flow,
                   extra={'mode': 'review'})
 
-
-def cmd_run(args):
-    refuse_launch(args.flow)
-    require_tools()
-    plan = Path(args.plan)
-    if not plan.exists():
-        die(f'plan file not found: {plan}')
-    verdict = check_plan(plan)
-    if verdict['verdict'] == 'redesign' and not args.force:
-        die('the runner cannot use this plan: ' + '; '.join(verdict['problems']) +
-            '. Redesign it with the autopilot-plan skill (--redesign), or pass --force')
-    repo = common.git_root() or '.'
-    if common.run_quiet(['git', 'check-ignore', '-q', '--', str(plan.resolve())], cwd=repo)[0] == 0:
-        # a setup error in the repository: the run commits its plan, git refuses an ignored one
-        die(f'git ignores the plan {plan}: remove its folder from .gitignore. The run commits '
-            'the plan and archives it to completed/ at the end')
-    story = story_run(args, repo)
-    cli_args = list(args.cli_args)
-    if getattr(args, 'branch', None) and not any(a == '--branch' or a.startswith('--branch=') for a in cli_args):
-        cli_args += ['--branch', args.branch]  # the runner's flag: the run branch's name
-    new_worktree = args.new_worktree or bool(args.worktree_path)
-    if '--worktree' in cli_args:
-        # the runner's own worktree lands inside .ralphex/worktrees/; make it beside the folder
-        cli_args.remove('--worktree')
-        new_worktree = True
-    if new_worktree and story:
-        die(f"story {story['step']} runs in its own worktree ({story['worktree']}): drop "
-            '--new-worktree, --worktree-path and the runner flag --worktree')
-    place = implementation_place(repo, plan=plan)
-    wanted = 'worktree' if new_worktree else 'here'
-    choice = next(o for o in place['options'] if o['option'] == wanted)
-    if not choice['usable'] and not args.force:
-        die(f"cannot run in {choice['text']}: {choice['reason']}. "
-            + (f"Recommended: {place['recommended']} ({place['why']})" if place['recommended']
-               else 'Fix it first') + '; see the place command')
-    extra = None
-    if new_worktree:
-        wt = prepare_worktree(repo, plan, cli_args, args.worktree_path, flow_baseline(args.flow))
-        os.chdir(wt['path'])
-        plan = Path(wt['plan']).resolve().relative_to(Path(wt['path']).resolve())
-        extra = {'source_repo': repo, 'worktree': wt}
-    if not story:
-        start_session('run', plan.as_posix(), cli_args, args.max_restarts, args.flow, extra)
-        return
-    target = Path(os.path.relpath(plan.resolve(), repo)).as_posix() if plan.is_absolute() \
-        else plan.as_posix()
-    result = start_session('run', target, cli_args, args.max_restarts, args.flow,
-                           {'step': story['step'], 'design': story['design']}, report=False)
-    try:
-        set_step(args.flow, story['step'], 'running', plan=target, session=result['session'])
-    except (FlowError, common.LockTimeout) as exc:
-        die(f"the run {result['session']} started, but story {story['step']} is not marked "
-            f'running: {exc}')
-    emit(dict(result, step=story['step']))
-
-
-def story_run(args, repo):
-    """{step, design, worktree} of `run --step`, checked: its flow, its worktree, its state."""
-    if getattr(args, 'step', None) is None:
-        return None
-    if not args.flow:
-        die('--step needs --flow: the story belongs to the design of a flow')
-    sid = step_id(args.step)
-    info = load_flow(args.flow)
-    if info is None:
-        die(f'flow {args.flow} has no flow.json: start it with flow start')
-    step = (info.get('steps') or {}).get(sid)
-    if step is None:
-        die(f'flow {args.flow} has no story {sid}')
-    if not step.get('worktree'):
-        die(f'story {sid} has no worktree yet: run design worktree {sid} --flow {args.flow}')
-    if Path(step['worktree']).resolve() != Path(repo).resolve():
-        die(f"run story {sid} from its worktree: {step['worktree']}")
-    state = step.get('state') or 'queued'
-    if state not in ('planning', 'running'):
-        die(f'story {sid} is {state}: a run starts from planning (design worktree) or '
-            'continues a running story')
-    return {'step': sid, 'design': (info.get('design') or {}).get('path'),
-            'worktree': step['worktree']}

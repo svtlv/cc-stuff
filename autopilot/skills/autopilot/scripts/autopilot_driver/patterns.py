@@ -1,4 +1,4 @@
-"""Regular expressions and fixed texts that read the runner output."""
+"""Regular expressions and fixed texts that read the runner output, and the wrapper marker."""
 import re
 
 
@@ -82,3 +82,30 @@ REVIEW_LINE_RE = re.compile(
     r'applying selected findings to the plan|plan revised$|max plan review rounds|'
     r'warning: .*(plan review|plan revision|review round|read-only guard|valid findings selection)|'
     r'note: ralphex does not revert)')
+
+
+WRAPPER_MARKER = 'autopilot-wrapper'
+# The version of the generated Codex wrappers. The first marker line of a template reads
+# `autopilot-wrapper v<N>: ...`; a marker with no `v<N>` is version 1. v2 carries a Codex
+# session resume (`exec <options> resume <id> -`) through unchanged.
+WRAPPER_VERSION = 2
+# The marker counts only at the start of a comment line (`#`, `rem` or `::`): the name, an
+# optional ` v<N>`, then `:` or the end of the line. A script that names a path such as
+# tools/autopilot-wrapper, or a comment such as `# autopilot-wrapper is installed separately`,
+# holds no marker.
+WRAPPER_VERSION_RE = re.compile(
+    r'(?im)^[ \t]*(?:#|rem\b|::)[ \t]*' + re.escape(WRAPPER_MARKER)
+    + r'(?:[ \t]+v(\d+))?(?=:|[ \t]*$)')
+
+
+def is_generated_wrapper(text):
+    """True when the text holds the marker of a generated wrapper."""
+    return bool(WRAPPER_VERSION_RE.search(text or ''))
+
+
+def wrapper_version(text):
+    """The version a generated wrapper's marker names: 1 for a bare marker, None for no marker."""
+    found = WRAPPER_VERSION_RE.search(text or '')
+    if not found:
+        return None
+    return int(found.group(1)) if found.group(1) else 1

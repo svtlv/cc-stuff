@@ -223,6 +223,11 @@ teammates and CI may have no global config.
    setup's external review):
    `AP install-wrapper --docs <files> --doc-dirs <folders>` (adds the
    Windows pair on Windows), then set `codex_command` to the returned path.
+   When `doctor` reports an old generated wrapper (a line in
+   `setup_incomplete` with `AP upgrade-wrapper`), run `AP upgrade-wrapper`.
+   Setup, reconfigure and `set-docs` write an older generated wrapper
+   again with its doc lists kept. They never overwrite a hand-written
+   wrapper.
 4. Set the router keys from "Recipe: Repository Router Config" in
    `config-recipes.md`: the classifier provider, the Codex quota prefix,
    `[cli.<name>] enabled = false` for a missing or unwanted CLI and, for

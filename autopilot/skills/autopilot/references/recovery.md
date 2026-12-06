@@ -22,12 +22,33 @@ push notification, as the last part of the message, and end the turn
 ("Showing a Question" in `hosts.md`). Never use a blocking dialog. Nothing
 follows the question.
 
+## After a Kill
+
+A kill (a closed terminal, a reboot, a power loss) can stop a driver
+command in the middle of its work. Run the same command again, with the
+same arguments. It reads its journal and continues at the first open step.
+It does not repeat a push, a pull request, a merge or an answer that is
+already done (`resumed: true` in its output).
+
+Do not remove an `ops/` file by hand. The file records the steps that are
+done; without it, the next run cannot tell which steps to skip.
+
+A pending recovery is an open journal: a `.json` file in an `ops/` folder
+of the state folder (`state_dir` in `AP doctor --json`): `flows/<flow>/ops/`,
+`sessions/<id>/ops/` or `ops/`. The file name tells the operation (see
+"Kill Safety" in `driver.md`). When the driver has a `flow recover`
+command, use it to find and finish the pending operations of a flow.
+
 ## Known Problems
 
 | Signal in `last_error` / `recent_errors` | Fix | Safe without asking |
 |---|---|---|
 | `uncommitted changes` / `cannot create branch` | Start again with `--new-worktree` (the new folder ignores the uncommitted files here). Never stash or discard the user's changes. | yes |
-| `worktree already exists` | Check that no session runs it (`AP list`). Keep the worktree: when `git -C <worktree> status --porcelain` shows changes, commit them inside it (`git -C <path> add -A && git -C <path> commit -m "wip: autopilot recovery"`). Then start the same run again with `-- --worktree`. The driver sees the branch already holds the plan and continues inside that worktree without `--worktree`, so ticked tasks stay ticked. Never remove the worktree to let the runner recreate it: it would copy the unticked source plan over the branch's progress and redo finished tasks. | yes |
+| `worktree already exists` | Check that no session runs it (`AP list`). Then check for pending recovery (an open journal in an `ops/` folder, see "After a Kill"). When a journal is pending, run the same command again and make no change in the worktree: a change can break a pending step. Only when no journal is pending, keep the worktree: when `git -C <worktree> status --porcelain` shows changes, commit them inside it (`git -C <path> add -A && git -C <path> commit -m "wip: autopilot recovery"`). Then start the same run again with `-- --worktree`. The driver sees the branch already holds the plan and continues inside that worktree without `--worktree`, so ticked tasks stay ticked. Never remove the worktree to let the runner recreate it: it would copy the unticked source plan over the branch's progress and redo finished tasks. | yes |
+| `holds an unfinished run with other params` / `holds an unfinished run of this plan` | An earlier run of the same command stopped. Run that earlier command again with its old arguments (`params` in the named `ops/` file). Then start the new one. Do not remove the file. | yes |
+| `cannot be read: it is kept for a manual check` | Show the named `ops/` file to the user. Do not remove or edit it without asking. | no |
+| `of a stopped <kind> still runs` | A child (`git worktree add`, `gh pr create`) of a killed run still works. Wait until that pid ends, then run the same command again. | yes |
+| `cannot look up the open pull request` | Check the network and `gh auth status` or `glab auth status`. Then run the same command again: a publish continues after its push. | yes |
 | `restarting would lose the progress on the run branch` | `use_worktree = true` is set in a runner config, so the driver cannot resume the branch safely. Ask before changing config: set `use_worktree = false` in `.ralphex/config` (or remove it), then start again with `-- --worktree`. | no |
 | `unfinished git operation` (merge, rebase) | Show `git status`. Never abort another person's merge or rebase. | no |
 | `not a git repository` / `repository root` | `cd` to `git rev-parse --show-toplevel` and start again. | yes |

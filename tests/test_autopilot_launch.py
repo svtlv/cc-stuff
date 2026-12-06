@@ -913,6 +913,9 @@ class FakeSupervisor:
         self.events = []
         FakeSupervisor.made.append(self)
 
+    def register(self):
+        return True
+
     def run(self):
         self.calls.append('run')
         if self.fail:
@@ -1085,6 +1088,16 @@ class Supervise(unittest.TestCase):
             supervisor.cmd_supervise(self.args(launch_method='launchd', launch_label='l1'))
         self.assertEqual(order, ['run', 'linger', ('release', 'launchd', 'l1')])
 
+    def test_a_second_supervisor_releases_its_job_and_leaves_the_session_alone(self):
+        before = (self.sdir / 'session.json').read_bytes()
+        with unittest.mock.patch.object(FakeSupervisor, 'register', return_value=False), \
+                unittest.mock.patch.object(jobs, 'release_job') as release:
+            supervisor.cmd_supervise(self.args(launch_method='launchd', launch_label='l2'))
+        [sup] = FakeSupervisor.made
+        self.assertEqual((sup.calls, sup.events, FakeGuard.calls), ([], [], []))
+        self.assertEqual((self.sdir / 'session.json').read_bytes(), before)
+        release.assert_called_once_with('launchd', 'l2')
+
     def test_the_job_is_released_also_after_a_crash(self):
         def run(sup):
             raise RuntimeError('boom')
@@ -1251,6 +1264,8 @@ class RunnerSurvives(unittest.TestCase):
         'control.py': ['stop_session'],       # the stop request of the user or the flow
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
         'probe.py': ['end_process'],          # `probe --stop`: the dummy beats, never a runner
+        'proberesume.py': ['stop_run'],       # `probe codex-resume`: its own timed-out codex run
+        'procinfo.py': ['run_child'],         # a short Git or PR command that timed out, never a runner
         'quota.py': ['stop_tree'],            # the cheap call of `quota-probe` that timed out, never a runner
         'sleepguard.py': ['end_helper'],      # the sleep helper of the supervisor, never the runner
         'supervisor/core.py': [
@@ -1708,7 +1723,8 @@ class ProbeBase(unittest.TestCase):
         out, code = io.StringIO(), 0
         with contextlib.redirect_stdout(out):
             try:
-                probe.cmd_probe(argparse.Namespace(name=probe.PROBE, report=report, stop=stop))
+                probe.cmd_probe(argparse.Namespace(name=probe.PROBE, report=report, stop=stop,
+                                                    wrapper=None))
             except SystemExit as exc:
                 code = exc.code
         return code, json.loads(out.getvalue())

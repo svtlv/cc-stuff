@@ -61,11 +61,13 @@ V1_COMMANDS = {
 }
 
 # the commands and flags that the limit-recovery epic adds (Story 1): the launch options of the
-# supervisor and the host-lifetime probe with its hidden beat process
+# supervisor and the host-lifetime probe with its hidden beat process; (Story 14) the command that
+# writes an old generated Codex wrapper again
 NEW_COMMANDS = {
     '_supervise': ['sdir', '--env-file', '--launch-method', '--launch-label'],
-    'probe': ['name', '--report', '--stop'],
+    'probe': ['name', '--report', '--stop', '--wrapper'],
     '_probe_beat': ['dir', '--env-file', '--launch-method', '--launch-label'],
+    'upgrade-wrapper': [],
 }
 
 # `COLUMNS=100 python3 autopilot.py --help` of the 1.x driver (Python 3.9)

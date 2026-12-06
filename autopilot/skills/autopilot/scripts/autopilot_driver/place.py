@@ -7,7 +7,8 @@ from . import common
 from .common import die, emit
 from .ini import cli_config_paths, merged
 from .worktree import (
-    dirty_snapshot, flow_baseline, porcelain_paths, restore_paths, session_changes, worktree_of)
+    dirty_snapshot, file_state, flow_baseline, porcelain_paths, restore_paths, session_changes,
+    worktree_of)
 
 
 def plan_branch(meta):
@@ -263,8 +264,8 @@ def pr_title(plan, branch):
 REPO_CONFIGS = ('.ralphex/config', '.agrouter/config', '.autopilot/config')
 
 
-def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
-    """Make (or reuse) the run's worktree in workspaces/, with the plan and repo configs in it.
+def worktree_plan(repo, plan, branch, path=None, baseline=None):
+    """What run --new-worktree changes, computed once before anything changes (journal data).
 
     The runner's own --worktree puts it in .ralphex/worktrees/ inside the checkout; autopilot
     makes it in the workspaces layout instead (sibling_path) and runs the runner there on the
@@ -274,17 +275,16 @@ def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
     With the flow's baseline (the dirty files when the flow started), every file changed or
     created during the flow moves: it is copied (a deletion repeated) and committed in the new
     worktree, and this checkout gets it back as in HEAD. A file that had changes before the
-    flow is copied but kept here. Without a baseline the source files stay.
+    flow is copied but kept here. Without a baseline the source files stay. A worktree that
+    has the branch already is reused as it is.
     """
     repo = Path(repo)
-    branch = plan_branch({'argv': ['ralphex', *cli_args], 'target': str(plan)})
     _, base = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
-    rel = Path(plan).resolve().relative_to(repo.resolve())
+    rel = Path(plan).resolve().relative_to(repo.resolve()).as_posix()
     existing = worktree_of(repo, branch)
     if existing and Path(existing).resolve() != repo.resolve():
-        return {'path': existing, 'branch': branch, 'base': base, 'plan': str(Path(existing) / rel),
-                'reused': True, 'copied': [], 'removed': [], 'moved': [], 'kept_here': [],
-                'restore_problems': []}
+        return {'target': existing, 'base': base, 'plan_rel': rel, 'reused': True,
+                'has_branch': True, 'dirty': {}, 'move': [], 'keep': [], 'wanted': []}
     if existing:
         die(f'{branch} is checked out in this folder: run here instead of in a new worktree')
     title = {'summary': plan_heading(plan)}
@@ -295,54 +295,140 @@ def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
         n += 1
     if target.exists():
         die(f'{target} exists and is not a worktree of {branch}')
-    has_branch = common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
-                                  cwd=repo)[0] == 0
-    argv = ['git', 'worktree', 'add', str(target), branch] if has_branch else \
-        ['git', 'worktree', 'add', '-b', branch, str(target), base]
-    code, out = common.run_quiet(argv, cwd=repo, timeout=120)
-    if code != 0:
-        die(f'git worktree add failed: {out[-300:]}')
-    plan_rel = rel.as_posix()
+    has_branch = has_local_branch(repo, branch)
     move, keep = [], []
     if baseline is not None and not has_branch:
         changes = session_changes(repo, baseline)
         state, move, keep = changes['state'], changes['move'], changes['keep']
     else:
         state = dirty_snapshot(repo)
-    dirty = set(state)
-    wanted = [plan_rel] + ([] if has_branch else [
-        c for c in dirty if c in REPO_CONFIGS or c.startswith('.ralphex/scripts/')])
+    wanted = [rel] + ([] if has_branch else [
+        c for c in state if c in REPO_CONFIGS or c.startswith('.ralphex/scripts/')])
     wanted = list(dict.fromkeys(wanted + move + keep))
-    copied, removed = [], []
-    for name in wanted:
-        src, dst = repo / name, target / name
-        if name in dirty and state.get(name) is None and not src.exists():
-            # deleted during the flow: delete it on the new branch too
-            if common.run_quiet(['git', 'rm', '-q', '--ignore-unmatch', '--', name], cwd=target)[0] == 0:
-                removed.append(name)
-        elif (src.is_file() or src.is_symlink()) and (name in dirty or not dst.exists()):
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.is_symlink() or dst.exists():
-                dst.unlink()
-            shutil.copy2(src, dst, follow_symlinks=False)
-            copied.append(name)
-    if copied or removed:
-        if copied:
-            code, out = common.run_quiet(['git', 'add', '--', *copied], cwd=target)
-            if code != 0:
-                die(f'could not stage {", ".join(copied[:5])} in {target}: {out[-300:]}')
-        extra = [p for p in copied + removed if p != plan_rel and p not in REPO_CONFIGS
-                 and not p.startswith('.ralphex/scripts/')]
-        msg = f'add plan and flow changes: {branch}' if extra else f'add plan: {branch}'
-        code, out = common.run_quiet(['git', 'commit', '-m', msg], cwd=target, timeout=60)
+    return {'target': str(target), 'base': base, 'plan_rel': rel, 'reused': False,
+            'has_branch': has_branch, 'dirty': {p: state[p] for p in wanted if p in state},
+            'move': move, 'keep': keep, 'wanted': wanted}
+
+
+def has_local_branch(repo, branch):
+    return common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
+                            cwd=repo)[0] == 0
+
+
+WORKTREE_STEPS = ('worktree', 'copy', 'commit', 'restore')
+
+
+def move_to_worktree(step, repo, branch, data, guard):
+    """The Git steps of run --new-worktree (WORKTREE_STEPS) on a worktree_plan.
+
+    step(name, do, check) runs each step once: Journal.step, so a kill between two steps
+    continues at the first open one. guard() is the lock of each Git change.
+    Each step is safe to run again: the copy overwrites what differs, the commit check finds
+    the commit, the restore takes the stored list (this checkout no longer shows the moves).
+    """
+    repo, target, rel = Path(repo), Path(data['target']), data['plan_rel']
+
+    def at_target():
+        found = worktree_of(repo, branch)
+        if found and Path(found).resolve() == target.resolve():
+            return {'path': found}
+        if found:
+            die(f'{branch} is checked out in {found}, not in {target}')
+        return None
+
+    def add():
+        if target.exists():
+            die(f'{target} exists and is not a worktree of {branch}')
+        # the live check: a killed run may have made the branch already
+        argv = ['git', 'worktree', 'add', str(target), branch] \
+            if has_local_branch(repo, branch) else \
+            ['git', 'worktree', 'add', '-b', branch, str(target), data['base']]
+        with guard():  # a labelled child: a kill leaves it at work, and a rerun waits for it
+            code, out = common.run_quiet(argv, cwd=repo, timeout=120, label='worktree-add')
         if code != 0:
-            die(f'could not commit the plan in {target}: {out[-300:]}')
-    # only after the commit holds them: give this checkout its files back as in HEAD
-    moved = [p for p in move if p in copied or p in removed]
-    problems = restore_paths(repo, moved) if moved else []
-    return {'path': str(target), 'branch': branch, 'base': base, 'plan': str(target / rel),
-            'reused': False, 'copied': copied, 'removed': removed, 'moved': moved,
-            'kept_here': [p for p in keep if p in copied], 'restore_problems': problems}
+            die(f'git worktree add failed: {out[-300:]}')
+        return {'path': str(target)}
+
+    step('worktree', add, check=at_target)
+
+    def copy():
+        copied, removed = copy_into_worktree(repo, target, data)
+        return {'copied': copied, 'removed': removed, 'plan_rel': rel,
+                'moved': [p for p in data['move'] if p in copied or p in removed],
+                'kept_here': [p for p in data['keep'] if p in copied]}
+
+    files = step('copy', copy)
+    paths = files['copied'] + files['removed']
+    extra = [p for p in paths if p != rel and p not in REPO_CONFIGS
+             and not p.startswith('.ralphex/scripts/')]
+    msg = f'add plan and flow changes: {branch}' if extra else f'add plan: {branch}'
+
+    def commit():
+        if not paths:
+            return {'commit': None}
+        with guard():
+            if files['copied']:
+                code, out = common.run_quiet(['git', 'add', '--', *files['copied']], cwd=target)
+                if code != 0:
+                    die(f'could not stage {", ".join(files["copied"][:5])} in {target}: '
+                        f'{out[-300:]}')
+            code, out = common.run_quiet(['git', 'commit', '-m', msg], cwd=target, timeout=60)
+            if code != 0:
+                die(f'could not commit the plan in {target}: {out[-300:]}')
+        return {'commit': common.run_quiet(['git', 'rev-parse', 'HEAD'], cwd=target)[1]}
+
+    def committed():
+        """The commit is there: the copied paths are clean and the branch is ahead of its base."""
+        if not paths or set(porcelain_paths(target)) & set(paths):
+            return None
+        code, out = common.run_quiet(['git', 'rev-list', '--count', f"{data['base']}..HEAD"],
+                                     cwd=target)
+        if code != 0 or not out.isdigit():
+            die(f'cannot check the plan commit in {target}: {out[-300:]}')
+        if int(out) == 0:
+            return None
+        return {'commit': common.run_quiet(['git', 'rev-parse', 'HEAD'], cwd=target)[1]}
+
+    step('commit', commit, check=committed)
+
+    def restore():
+        # only after the commit holds them: give this checkout its files back as in HEAD
+        with guard():
+            return {'problems': restore_paths(repo, files['moved']) if files['moved'] else []}
+
+    restored = step('restore', restore)
+    return {'path': str(target), 'branch': branch, 'base': data['base'], 'plan': str(target / rel),
+            'reused': data['reused'], 'copied': files['copied'], 'removed': files['removed'],
+            'moved': files['moved'], 'kept_here': files['kept_here'],
+            'restore_problems': restored['problems']}
+
+
+def copy_into_worktree(repo, target, data):
+    """(copied, removed): the wanted files copied to the new worktree, the deletions repeated.
+
+    Safe to run again after a kill: a file is copied when it is dirty here or missing from
+    the worktree's HEAD (not when the worktree has it: an earlier copy may have made it), and
+    only a file that differs is written again.
+    """
+    dirty = data['dirty']
+    copied, removed = [], []
+    for name in data['wanted']:
+        src, dst = repo / name, target / name
+        if name in dirty and dirty[name] is None and not src.exists():
+            # deleted during the flow: delete it on the new branch too
+            if common.run_quiet(['git', 'rm', '-q', '--ignore-unmatch', '--', name],
+                                cwd=target)[0] == 0:
+                removed.append(name)
+        elif (src.is_file() or src.is_symlink()) and (
+                name in dirty or common.run_quiet(['git', 'cat-file', '-e', f'HEAD:{name}'],
+                                                  cwd=target)[0] != 0):
+            if file_state(dst) != file_state(src) or dst.is_symlink() != src.is_symlink():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if dst.is_symlink() or dst.exists():
+                    dst.unlink()
+                shutil.copy2(src, dst, follow_symlinks=False)
+            copied.append(name)
+    return copied, removed
 
 
 def cmd_place(args):

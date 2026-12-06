@@ -439,7 +439,7 @@ def cached_result(record, now):
 def store_result(record, entry):
     """Write the cache entry. A folder that cannot be written loses the cache, not the answer."""
     try:
-        cache_file(record).parent.mkdir(parents=True, exist_ok=True)
+        common.make_dirs(cache_file(record).parent)
         common.write_json(cache_file(record), entry)
     except OSError:
         pass
@@ -462,7 +462,7 @@ def run_call(claude, env, folder):
     argv = [claude, *CALL_FLAGS, '--', CALL_PROMPT]
     group = common.NO_WINDOW if common.WINDOWS else {'start_new_session': True}
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        common.make_dirs(folder)
         proc = subprocess.Popen(**common.command_kwargs(argv), cwd=folder, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding='utf-8',

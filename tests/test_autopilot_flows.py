@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, flows, place, worktree  # noqa: E402
+from autopilot_driver import common, flows, worktree  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
+from test_autopilot import prepare_worktree  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_v2 import Repo  # noqa: E402
 
@@ -519,7 +520,7 @@ class FlowBaseline(FlowRepo):
         out = self.ap('place', '--plan', str(plan), '--flow', flow)
         self.assertEqual(out['options'][0]['moves'],
                          ['README.md', 'docs/plans/20261201-add-cache.md', 'src/new.py'])
-        wt = place.prepare_worktree(str(self.repo), plan, [], baseline=worktree.flow_baseline(flow))
+        wt = prepare_worktree(str(self.repo), plan, [], baseline=worktree.flow_baseline(flow))
         self.assertEqual(wt['moved'], ['README.md', 'docs/plans/20261201-add-cache.md',
                                        'src/new.py'])
         self.assertEqual(wt['kept_here'], [])

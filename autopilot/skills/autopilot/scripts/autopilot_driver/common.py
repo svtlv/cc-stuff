@@ -13,7 +13,15 @@ import threading
 import time
 from pathlib import Path
 
-from .patterns import TS_RE
+from .patterns import (  # noqa: F401
+    TS_RE, is_generated_wrapper, wrapper_version, WRAPPER_MARKER, WRAPPER_VERSION)
+from .procinfo import (  # noqa: F401
+    detect_host, own_token, process_token, run_child)
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 
 
 WINDOWS = os.name == 'nt'
@@ -37,8 +45,6 @@ LINGER_S = float(os.environ.get('AUTOPILOT_LINGER_S', 6 * 3600))
 WAKE_CHECK_S = float(os.environ.get('AUTOPILOT_WAKE_CHECK_S', 15))
 WAKE_EVENTS = {'task-done', 'phase-start', 'all-tasks-done', 'restart', 'failed', 'done', 'stopped',
                'stalled', 'router-fallback', 'limit', 'limit-cleared', 'needs-input', 'auto-answered'}
-
-WRAPPER_MARKER = 'autopilot-wrapper'
 
 # a chat restarts its watch within this time; a worker renews its lease within it too
 WATCH_GAP_S = float(os.environ.get('AUTOPILOT_WATCH_GAP_S', 180))
@@ -83,19 +89,170 @@ def read_json(path, default=None):
     return default
 
 
-def write_json(path, data):
-    path = Path(path)
-    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
-    for attempt in range(10):
+def crash_point(name):
+    """Test-only: end the process like SIGKILL (no finally, no lock release) at this point.
+
+    The kill matrix sets AUTOPILOT_CRASH_AT to one point name; without it this does nothing.
+    """
+    if os.environ.get('AUTOPILOT_CRASH_AT') == name:
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(OSError, ValueError):
+                stream.flush()
+        os._exit(137)
+
+
+def fsync_file(fh):
+    """Flush fh to the disk: F_FULLFSYNC on macOS, where a plain fsync stops at the drive cache."""
+    fh.flush()
+    if getattr(fcntl, 'F_FULLFSYNC', None) is not None:
         try:
-            os.replace(tmp, path)
+            fcntl.fcntl(fh.fileno(), fcntl.F_FULLFSYNC)
             return
-        except PermissionError:
-            # Windows readers and virus scanners can briefly hold the previous state file.
-            if not WINDOWS or attempt == 9:
+        except OSError:
+            pass
+    os.fsync(fh.fileno())
+
+
+def fsync_dir(folder):
+    """Make a new entry or a rename in folder durable. Windows has no folder fsync: skipped
+    there, and also when the folder cannot be opened."""
+    if WINDOWS:
+        return
+    try:
+        fd = os.open(str(folder), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def make_dirs(path):
+    """Create path and every missing parent; fsync the parent of each new level, so a power loss
+    cannot remove a new folder whose files were synced."""
+    path = Path(path)
+    missing, level = [], path
+    while not level.is_dir() and level.parent != level:
+        missing.append(level)
+        level = level.parent
+    for level in reversed(missing):
+        try:
+            level.mkdir()
+        except FileExistsError:
+            if not level.is_dir():
                 raise
-            time.sleep(0.02)
+        fsync_dir(level.parent)
+    return path
+
+
+def atomic_write(path, data):
+    """Replace path with data (text or bytes): a kill or a power loss leaves the old or the new
+    content, never an empty or torn file. A synced hidden temp file, os.replace, a synced folder."""
+    path = Path(path)
+    make_dirs(path.parent)
+    raw = data.encode('utf-8') if isinstance(data, str) else data
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    try:
+        with open(tmp, 'wb') as fh:
+            fh.write(raw)
+            fsync_file(fh)
+        crash_point('state-write.tmp')
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # Windows readers and virus scanners can briefly hold the previous state file.
+                if not WINDOWS or attempt == 9:
+                    raise
+                time.sleep(0.02)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    crash_point('state-write.renamed')
+    fsync_dir(path.parent)
+
+
+def write_json(path, data):
+    atomic_write(path, json.dumps(data, ensure_ascii=False, indent=1))
+
+
+def write_text_atomic(path, text):
+    """A state text file, written like write_json: the old or the new text after a kill."""
+    atomic_write(path, text)
+
+
+def _repair_tail(path):
+    """End a log at a full line: a torn last line (a writer killed in it) is cut back to the last
+    newline; a complete record that only lost its newline gets it back."""
+    try:
+        fh = open(path, 'r+b')
+    except FileNotFoundError:
+        return
+    with fh:
+        end = fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, end - 1))
+        if not end or fh.read(1) == b'\n':
+            return
+        pos = end
+        while pos > 0:
+            start = max(0, pos - 65536)
+            fh.seek(start)
+            cut = fh.read(pos - start).rfind(b'\n')
+            if cut >= 0:
+                pos = start + cut + 1
+                break
+            pos = start
+        fh.seek(pos)
+        try:
+            whole = isinstance(json.loads(fh.read().decode('utf-8')), dict)
+        except ValueError:
+            whole = False
+        if whole:
+            fh.seek(0, os.SEEK_END)
+            fh.write(b'\n')
+        else:
+            fh.truncate(pos)
+        fsync_file(fh)
+
+
+def append_jsonl(path, obj):
+    """Append obj as one line of a JSON-lines log, durably, under the log's lock (<log>.lock):
+    a torn last line is repaired first, so the log never keeps a bad line in its middle."""
+    path = Path(path)
+    make_dirs(path.parent)
+    line = (json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8')
+    with file_lock(path.with_name(path.name + '.lock')):
+        _repair_tail(path)
+        with open(path, 'ab') as fh:
+            fh.write(line)
+            fsync_file(fh)
+
+
+def read_jsonl(path, tail=None):
+    """Every JSON object of a log, in order. A torn or bad line is skipped, also one cut inside a
+    UTF-8 character. tail: read only about the last tail bytes (the first part line is dropped)."""
+    try:
+        with open(path, 'rb') as fh:
+            start = max(0, fh.seek(0, os.SEEK_END) - tail) if tail else 0
+            fh.seek(start)
+            raw = fh.read()
+    except OSError:
+        return []
+    lines = raw.split(b'\n')
+    out = []
+    for line in lines[1:] if start else lines:
+        try:
+            obj = json.loads(line.decode('utf-8', 'replace'))
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
 
 
 # a detached supervisor has no console: without this flag every console program it starts
@@ -104,18 +261,23 @@ CREATE_NO_WINDOW = 0x08000000
 NO_WINDOW = {'creationflags': CREATE_NO_WINDOW} if WINDOWS else {}
 
 
-def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True):
-    """(exit code, output).
+def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True, label=None):
+    """(exit code, output); stderr=False leaves the diagnostics out of an output to parse,
+    stderr='on-failure' keeps them only when the command exits with a non-zero code.
 
-    stderr=False leaves the diagnostics out of an output to parse. stderr='on-failure' leaves
-    them out of a successful run and adds them when the command exits with a non-zero code.
+    label: a child that finishes its work when this process is killed (run_child). Each
+    CHILD_WATCH callable learns its pid at the start, then comes crash point proc.<label>.started.
     """
+    kwargs = dict(command_kwargs(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, **NO_WINDOW)
     try:
-        res = subprocess.run(**command_kwargs(argv), capture_output=True, text=True,
-                             encoding='utf-8', errors='replace', timeout=timeout,
-                             cwd=cwd, env=env, stdin=subprocess.DEVNULL, **NO_WINDOW)
-        keep = res.returncode != 0 if stderr == 'on-failure' else bool(stderr)
-        return res.returncode, (res.stdout + (res.stderr if keep else '')).strip()
+        if label:
+            code, out, err = run_child(kwargs, timeout, lambda pid: child_started(label, pid))
+        else:
+            res = subprocess.run(**kwargs, capture_output=True, text=True, encoding='utf-8',
+                                 errors='replace', timeout=timeout)
+            code, out, err = res.returncode, res.stdout, res.stderr
+        keep = code != 0 if stderr == 'on-failure' else stderr
+        return code, (out + (err if keep else '')).strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
 
@@ -134,6 +296,15 @@ def powershell_command(script):
     return ['powershell'] + flags, env
 
 
+CHILD_WATCH = []  # callables(label, pid): Journal.step puts one here while its do() runs
+
+
+def child_started(label, pid):
+    for note in list(CHILD_WATCH):
+        note(label, pid)
+    crash_point(f'proc.{label}.started')
+
+
 def command_kwargs(argv):
     """Resolve Windows batch CLIs and invoke our Python helpers without file associations."""
     argv = list(map(str, argv))
@@ -144,7 +315,7 @@ def command_kwargs(argv):
     if WINDOWS and path.suffix.lower() in ('.cmd', '.bat'):
         companion = path.with_suffix('.py')
         if path.name.lower() == 'codex-agrouter.cmd' and companion.is_file() \
-                and WRAPPER_MARKER in companion.read_text(encoding='utf-8'):
+                and is_generated_wrapper(companion.read_text(encoding='utf-8')):
             return {'args': [sys.executable, str(companion), *argv[1:]]}
         # npm installs codex/claude as batch launchers. Prompts stay on stdin.
         return {'args': [command, *argv[1:]], 'shell': True}
@@ -224,30 +395,8 @@ def flow_dir(flow, create=False):
         die(f'bad flow id: {flow!r}')
     path = state_root() / 'flows' / flow
     if create:
-        path.mkdir(parents=True, exist_ok=True)
+        make_dirs(path)
     return path
-
-
-def detect_host():
-    """Best-effort hint about the agent host running this script.
-
-    It reads the launcher environment, so it runs before `hostenv.clean_env()` removes the
-    session variables (the clean environment of the supervisor and the runner is in `hostenv`).
-    """
-    env = os.environ
-    if env.get('CLAUDECODE') or env.get('CLAUDE_CODE_SESSION_ID'):
-        name = 'claude-code'
-    elif env.get('CODEX_THREAD_ID') or env.get('CODEX_SANDBOX'):
-        name = 'codex'
-    elif env.get('GEMINI_CLI'):
-        name = 'gemini-cli'
-    elif env.get('OPENCODE'):
-        name = 'opencode'
-    else:
-        name = 'unknown'
-    sandboxed = bool(env.get('CODEX_SANDBOX') or env.get('CODEX_SANDBOX_NETWORK_DISABLED'))
-    return {'name': name, 'sandboxed': sandboxed,
-            'network_disabled': bool(env.get('CODEX_SANDBOX_NETWORK_DISABLED'))}
 
 
 def session_dir(ref):
@@ -340,17 +489,24 @@ def clean_line(line):
 
 
 def log_decision(sdir, **entry):
-    entry = {'t': time.strftime('%Y-%m-%d %H:%M:%S'), **entry}
-    with open(Path(sdir) / 'decisions.jsonl', 'a', encoding='utf-8') as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + '\n')
+    append_jsonl(Path(sdir) / 'decisions.jsonl',
+                 {'t': time.strftime('%Y-%m-%d %H:%M:%S'), **entry})
 
 
 class LockTimeout(TimeoutError):
     """file_lock waited longer than its wait time."""
 
 
+_held = threading.local()
+
+
+def held_locks():
+    """The lock files (file_lock) that this thread holds now, in the order it took them."""
+    return list(getattr(_held, 'paths', ()))
+
+
 def lock_owner(path):
-    """(raw text, pid, start time) of a lock file; None when it does not exist."""
+    """(raw text, pid, start time, process token) of a lock file; None when it does not exist."""
     path = Path(path)
     try:
         raw = path.read_text(encoding='utf-8')
@@ -364,7 +520,16 @@ def lock_owner(path):
     except ValueError:  # the owner made the file but did not write it yet
         data = {}
     data = data if isinstance(data, dict) else {}
-    return raw, data.get('pid'), data.get('started') or mtime
+    return raw, data.get('pid'), data.get('started') or mtime, data.get('proc')
+
+
+def owner_gone(pid, token):
+    """The owner of a lock has exited, or its live pid now belongs to another process (a pid
+    used again after a reboot). Without a token to compare, only the pid counts."""
+    if not pid_alive(pid):
+        return True
+    current = process_token(pid) if token else None
+    return bool(current) and current != token
 
 
 def _take_over(path, seen):
@@ -401,17 +566,21 @@ def _take_over(path, seen):
 def file_lock(path, wait=None, stale=None, poll=0.05):
     """Hold the lock file path for the with block; works across processes and threads.
 
-    The file is made with O_EXCL and holds the owner pid and start time. A lock older than
-    stale seconds is taken over only when its owner process has exited, so a slow owner (a
-    long push) keeps it. Raises LockTimeout after wait seconds. The lock is not reentrant.
+    The file is made with O_EXCL and holds the owner pid, its process start token and the start
+    time. A lock older than stale seconds is taken over only when its owner process has exited
+    (or its pid belongs to another process now), so a slow owner (a long push) keeps it. An
+    empty or torn lock file counts from its change time. Raises LockTimeout after wait seconds.
+    The lock is not reentrant. AUTOPILOT_LOCK_STALE (test-only) sets the stale time.
     """
     path = Path(path)
     wait = LOCK_WAIT_S if wait is None else wait
     stale = LOCK_STALE_S if stale is None else stale
-    path.parent.mkdir(parents=True, exist_ok=True)
-    token = json.dumps({'pid': os.getpid(), 'thread': threading.get_ident(),
+    if os.environ.get('AUTOPILOT_LOCK_STALE'):
+        stale = float(os.environ['AUTOPILOT_LOCK_STALE'])
+    make_dirs(path.parent)
+    token = json.dumps({'pid': os.getpid(), 'proc': own_token(), 'thread': threading.get_ident(),
                         'started': time.time(), 'id': secrets.token_hex(4)})
-    deadline = time.monotonic() + wait
+    deadline, next_check = time.monotonic() + wait, 0
     while True:
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -420,9 +589,11 @@ def file_lock(path, wait=None, stale=None, poll=0.05):
                 raise  # on Windows it means: the lock file is being removed right now
             owner = lock_owner(path)
             if owner:
-                raw, pid, started = owner
-                if time.time() - started > stale and not pid_alive(pid) and _take_over(path, raw):
-                    continue
+                raw, pid, started, proc = owner
+                if time.time() - started > stale and time.monotonic() >= next_check:
+                    next_check = time.monotonic() + 1  # owner_gone starts ps: not at each poll
+                    if owner_gone(pid, proc) and _take_over(path, raw):
+                        continue
             if time.monotonic() >= deadline:
                 held = f' by pid {owner[1]}' if owner and owner[1] else ''
                 raise LockTimeout(f'{path} is still locked{held} after {wait:g}s')
@@ -431,9 +602,11 @@ def file_lock(path, wait=None, stale=None, poll=0.05):
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
             fh.write(token)
         break
+    _held.paths = held_locks() + [path]
     try:
         yield path
     finally:
+        _held.paths = [p for p in held_locks() if p is not path]
         try:
             if path.read_text(encoding='utf-8') == token:
                 path.unlink()
