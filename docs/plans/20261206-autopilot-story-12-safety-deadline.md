@@ -156,6 +156,6 @@ queued prompt ──▶ safety deadline (3 x runtime)
 - Delete: `docs/backlog/20261202-autopilot-flow-prompt-safety-deadline.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] In question row 20 of the epic, add: "**Settled in the Story 12 plan:** as proposed. 3 times the `runtime` timeout, built-in, no config key; `runtime = never` gives no safety deadline." Do not change the story table
-- [ ] Delete the backlog item and only its two README lines. Do not renumber the other items (this prevents merge conflicts)
-- [ ] Run `python3 -m unittest discover -s tests`
+- [x] In question row 20 of the epic, add: "**Settled in the Story 12 plan:** as proposed. 3 times the `runtime` timeout, built-in, no config key; `runtime = never` gives no safety deadline." Do not change the story table
+- [x] Delete the backlog item and only its two README lines. Do not renumber the other items (this prevents merge conflicts)
+- [x] Run `python3 -m unittest discover -s tests`
