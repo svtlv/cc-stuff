@@ -873,7 +873,8 @@ class FinishOp(kill.KillCase):
         ctx = case.story_fixture(self.dir / 'run')
         self.addCleanup(case.cleanup, ctx)
         out = self.finish(ctx, case.run_step(ctx, 'run-step.launch.done'), 'run-step',
-                          stage='run', step='1', folder=str(ctx.wt))
+                          stage='run', step='1',
+                          folder=case.info(ctx)['steps']['1']['worktree'])
         self.assertTrue(out['resumed'])
         self.assertEqual(len(list((ctx.state / 'sessions').iterdir())), 1)
 

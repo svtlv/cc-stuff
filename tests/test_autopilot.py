@@ -116,8 +116,9 @@ FAKE = textwrap.dedent('''\
         import json, time
         from autopilot_driver import common
         log = Path(os.environ['FAKE_STARTS'])
-        before = [json.loads(s) for s in log.read_text().splitlines()] if log.exists() else []
-        with log.open('a') as fh:
+        before = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
+        before = [json.loads(s) for s in before]
+        with log.open('a', encoding='utf-8') as fh:
             fh.write(json.dumps({
                 'argv': sys.argv, 'cwd': os.getcwd(), 'pid': os.getpid(),
                 'token': common.own_token(), 'at': time.time(),
@@ -236,7 +237,7 @@ FAKE = textwrap.dedent('''\
         # a run that the test leads: each task and each review round ends when its gate, a file
         # in FAKE_GATES, is there. The wait prints nothing: the runner outlives its supervisor.
         import time
-        def gate(name):
+        def wait_gate(name):
             for _ in range(6000):
                 if Path(os.environ['FAKE_GATES'], name).exists():
                     return
@@ -246,19 +247,20 @@ FAKE = textwrap.dedent('''\
             out('--- ' + name + ' ---')
             out('agrouter: selection: {"cli":"claude","model":"claude-opus-5-5","effort":"high"}')
         plan, n = Path(args[0]), 0
-        while '- [ ] ' in plan.read_text():
+        while '- [ ] ' in plan.read_text(encoding='utf-8'):
             n += 1
             section('task iteration %d' % n)
-            box = plan.read_text().split('- [ ] ', 1)[1].splitlines()[0]
-            gate(box)
-            plan.write_text(plan.read_text().replace('- [ ] ' + box, '- [x] ' + box))
-            Path(box + '.txt').write_text(box)
+            box = plan.read_text(encoding='utf-8').split('- [ ] ', 1)[1].splitlines()[0]
+            wait_gate(box)
+            text = plan.read_text(encoding='utf-8')
+            plan.write_text(text.replace('- [ ] ' + box, '- [x] ' + box), encoding='utf-8')
+            Path(box + '.txt').write_text(box, encoding='utf-8')
             subprocess.run(['git', 'add', '-A'], check=True, capture_output=True)
             subprocess.run(['git', 'commit', '-q', '-m', 'work: ' + box], check=True,
                            capture_output=True)
         for name in ('claude review 1', 'claude review 2'):
             section(name)
-            gate(name)
+            wait_gate(name)
         sys.exit(0)
     if mode in ('review', 'review-later'):
         import signal, time

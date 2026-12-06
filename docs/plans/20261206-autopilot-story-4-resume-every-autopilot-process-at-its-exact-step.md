@@ -149,11 +149,11 @@ Restore applies only to a LOST session: its status is not an end status (`runnin
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] run full test suite: `python3 -m unittest discover -s tests`
-- [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] check the Python 3.9 parse test (`tests/test_autopilot_layout.py`) passes
-- [ ] check that no new test uses a POSIX-only call without a Windows branch or skip, a fixed short sleep, or a path outside its own temp folder
-- [ ] check the Done-when criteria: the kill tests restart the same argv with the restored state and no repeated step; `flow recover` returns the correct action and brief in every test flow
+- [x] run full test suite: `python3 -m unittest discover -s tests`
+- [x] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
+- [x] check the Python 3.9 parse test (`tests/test_autopilot_layout.py`) passes
+- [x] check that no new test uses a POSIX-only call without a Windows branch or skip, a fixed short sleep, or a path outside its own temp folder
+- [x] check the Done-when criteria: the kill tests restart the same argv with the restored state and no repeated step; `flow recover` returns the correct action and brief in every test flow
 
 ### Task 8: Update documentation
 

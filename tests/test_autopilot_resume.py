@@ -38,14 +38,14 @@ RUNNER = """import json, os, sys, time
 if '--version' in sys.argv:
     print('ralphex v1.7.0-windows.5')
     sys.exit(0)
-with open(os.environ['FAKE_STARTS'], 'a') as fh:
+with open(os.environ['FAKE_STARTS'], 'a', encoding='utf-8') as fh:
     fh.write(json.dumps(sys.argv[1:]) + '\\n')
 if os.environ.get('FAKE_ASK'):
     print(os.environ['FAKE_ASK'] + '\\n  1) SQLite\\n  2) Files')
     sys.stdout.write('Enter number (1-2): ')
     sys.stdout.flush()
     line = sys.stdin.readline()
-    with open(os.environ['FAKE_ANSWERS'], 'a') as fh:
+    with open(os.environ['FAKE_ANSWERS'], 'a', encoding='utf-8') as fh:
         fh.write(line.strip() + '\\n')
 time.sleep(600)
 """
@@ -101,6 +101,8 @@ class ResumeCase(kill.KillCase):
                'RALPHEX_CONFIG_DIR': none, 'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none,
                'AUTOPILOT_TIMEOUTS': '', 'PYTHONUTF8': '1', 'TMUX': None, 'KITTY_LISTEN_ON': None,
                'PATH': str(tools) + os.pathsep + os.environ['PATH']}
+        if os.name == 'nt':  # the model CLIs of the case are .py files
+            env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
         kill.git_out(folder, 'init', '-q', '-b', 'master', str(repo))
         (repo / PLAN).parent.mkdir(parents=True)
         (repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [ ] a\n', encoding='utf-8')
@@ -151,11 +153,13 @@ class ResumeCase(kill.KillCase):
 
     @staticmethod
     def cleanup(ctx):
-        """Stop the supervisors and runners of the new sessions (the case ends its own runner)."""
+        """Stop the supervisors and runners of the new sessions (the case ends its own runner),
+        never another program that has the pid of one now."""
         for folder in ResumeCase.new_sessions(ctx):
             st = common.read_json(folder / 'state.json', {}) or {}
-            for pid in (st.get('pid'), st.get('child_pid')):
-                if pid != os.getpid():
+            for pid, token in ((st.get('pid'), st.get('pid_token')),
+                               (st.get('child_pid'), st.get('child_token'))):
+                if pid != os.getpid() and not common.owner_gone(pid, token):
                     kill.stop_pid(pid)
 
     @staticmethod
