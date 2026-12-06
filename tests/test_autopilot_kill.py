@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,8 @@ SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
-from autopilot_driver import common, gitlock, journal  # noqa: E402
+from autopilot_driver import common, gitlock, journal, sessions  # noqa: E402
+from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 
 KILLED = 137
 STALE_S = 1  # AUTOPILOT_LOCK_STALE of a killed run, of its rerun and of the lock check
@@ -38,13 +40,14 @@ GIT_ID = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
 
 def child_env(state, crash=None, extra=None):
     """The environment of a child: its own state folder and the short stale time; the crash
-    point when one is given. No host session variable, so no chat is woken."""
+    point when one is given. No host session variable, so no chat is woken. A None value in
+    extra removes the variable."""
     env = {k: v for k, v in os.environ.items() if k not in TEST_ONLY + HOST_VARS}
     env.update(GIT_ID, AUTOPILOT_STATE_DIR=str(state), AUTOPILOT_LOCK_STALE=str(STALE_S),
                **(extra or {}))
     if crash:
         env['AUTOPILOT_CRASH_AT'] = crash
-    return env
+    return {k: v for k, v in env.items() if v is not None}
 
 
 def run_process(argv, state, crash=None, cwd=None, env=None, timeout=120):
@@ -788,6 +791,346 @@ class LockTable(KillCase):
             with journal.op_lock(journal.ops_dir(flow=self.FLOW), 'merge', self.SID):
                 pass
         self.assertEqual(common.held_locks(), [])
+
+
+def git_out(cwd, *args):
+    return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True,
+                          encoding='utf-8', env={**os.environ, **GIT_ID}).stdout.strip()
+
+
+def executable(path, source):
+    """A Python fixture that a child can start: a .py file on Windows, else a script."""
+    if os.name == 'nt':
+        path = path.with_suffix('.py')
+        path.write_text(source, encoding='utf-8')
+    else:
+        path.write_text(f'#!{sys.executable}\n' + source, encoding='utf-8')
+        path.chmod(0o755)
+    return path
+
+
+# the runner of a killed run's session: it stays alive until the case stops it
+RUNNER = """import sys, time
+if '--version' in sys.argv:
+    print('ralphex v1.7.0-windows.4')
+    sys.exit(0)
+print('--- task iteration 1 ---', flush=True)
+time.sleep(600)
+"""
+# the model CLIs that the launch checks: logged in, never the real ones
+MODEL_CLI = """import json, sys
+if '--version' in sys.argv:
+    print('cli 0.169.0')
+elif 'auth' in sys.argv:
+    print(json.dumps({'loggedIn': True}))
+else:
+    print('No findings.')
+"""
+PLAN_REL = 'docs/plans/20261201-add-cache.md'
+
+
+def stop_pid(pid):
+    """Kill a leaked supervisor or runner and its group (never the group of this test)."""
+    if not pid or not common.pid_alive(pid):
+        return
+    if os.name != 'nt':
+        with contextlib.suppress(OSError):
+            if os.getpgid(pid) == os.getpgid(0):
+                os.kill(pid, signal.SIGKILL)
+                return
+    common.kill_tree(pid, graceful=False)
+
+
+def stop_sessions(state):
+    """Stop the supervisors and runners that the sessions of a case left running."""
+    for path in sorted(Path(state).glob('sessions/*/state.json')):
+        st = common.read_json(path, {}) or {}
+        for pid in (st.get('pid'), st.get('child_pid')):
+            stop_pid(pid)
+
+
+class RunNewWorktree(KillCase):
+    """run --new-worktree killed at every crash point: the same command continues, also after
+    the restore step took the plan out of the source checkout, and starts one session."""
+
+    def fixture(self, folder, flow=True):
+        """A repository on master with a flow (its baseline: wip.txt), then the flow changes:
+        the plan, a new file, a changed file and a deleted file. The runner only waits."""
+        folder.mkdir(parents=True, exist_ok=True)
+        repo, tools = folder / 'repo', folder / 'bin'
+        repo.mkdir()
+        tools.mkdir()
+        for name in ('claude', 'codex'):
+            executable(tools / name, MODEL_CLI)
+        none = str(folder / 'none')
+        env = {'AUTOPILOT_CLI': str(executable(folder / 'runner', RUNNER)),
+               'AUTOPILOT_NO_ROUTER': '1', 'AUTOPILOT_CODEX_LOGIN_OK': '1',
+               'AUTOPILOT_BACKOFF': '0', 'AUTOPILOT_WAKE': 'off', 'RALPHEX_CONFIG_DIR': none,
+               'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none, 'PYTHONUTF8': '1',
+               'TMUX': None, 'KITTY_LISTEN_ON': None,
+               'PATH': str(tools) + os.pathsep + os.environ['PATH']}
+        git_out(folder, 'init', '-q', '-b', 'master', str(repo))
+        (repo / 'README.md').write_text('readme\n', encoding='utf-8')
+        (repo / 'gone.txt').write_text('gone\n', encoding='utf-8')
+        git_out(repo, 'add', '.')
+        git_out(repo, 'commit', '-qm', 'init')
+        (repo / 'wip.txt').write_text('before the flow\n', encoding='utf-8')
+        ctx = types.SimpleNamespace(folder=folder, repo=repo, state=folder / 'state', env=env,
+                                    flow=None)
+        if flow:
+            res = run_cli(['flow', 'start', '--kind', 'simple', '--task', 'add caching'],
+                          ctx.state, cwd=repo, env=env)
+            self.assertEqual(res.returncode, 0, explain(res))
+            ctx.flow = json.loads(res.stdout.strip().splitlines()[-1])['flow']
+        (repo / 'docs/plans').mkdir(parents=True)
+        (repo / PLAN_REL).write_text('# Plan: Add the cache\n\n### Task 1: a\n- [ ] a\n',
+                                     encoding='utf-8')
+        (repo / 'src').mkdir()
+        (repo / 'src/new.py').write_text('print(1)\n', encoding='utf-8')
+        (repo / 'README.md').write_text('changed in the flow\n', encoding='utf-8')
+        (repo / 'gone.txt').unlink()
+        return ctx
+
+    def command(self, ctx, crash, *more):
+        args = ['run', '--plan', PLAN_REL, '--new-worktree', *more] + \
+            (['--flow', ctx.flow] if ctx.flow else [])
+        return run_cli(args, ctx.state, crash, cwd=ctx.repo, env=ctx.env)
+
+    @staticmethod
+    def cleanup(ctx):
+        stop_sessions(ctx.state)
+
+    def snapshot(self, ctx):
+        """The end state: worktrees, the new commits, the source checkout, the sessions."""
+        repo, case = ctx.repo, str(ctx.folder)
+
+        def norm(value):
+            return value.replace(case, '<case>') if isinstance(value, str) else value
+
+        trees, path = [], None
+        for line in git_out(repo, 'worktree', 'list', '--porcelain').splitlines():
+            if line.startswith('worktree '):
+                path = line[len('worktree '):]
+            elif line.startswith('branch '):
+                trees.append((norm(path), line[len('branch refs/heads/'):]))
+        others = [branch for _, branch in trees if branch != 'master']
+        sessions_dir = ctx.state / 'sessions'
+        folders = sorted(sessions_dir.iterdir()) if sessions_dir.is_dir() else []
+        found = []
+        for d in folders:
+            meta = common.read_json(d / 'session.json', {}) or {}
+            st = common.read_json(d / 'state.json', {}) or {}
+            wt = meta.get('worktree') or {}
+            found.append({
+                'kind': meta.get('kind'), 'target': meta.get('target'),
+                'repo': norm(meta.get('repo')), 'source_repo': norm(meta.get('source_repo')),
+                'worktree': {k: norm(wt.get(k)) for k in (
+                    'path', 'branch', 'reused', 'copied', 'removed', 'moved', 'kept_here',
+                    'restore_problems')},
+                'registered': bool(st.get('pid')), 'alive': common.pid_alive(st.get('pid')),
+                'decisions': [norm(r.get('text')) for r in common.read_jsonl(d / 'decisions.jsonl')],
+            })
+        return {
+            'worktrees': trees,
+            'commits': {b: git_out(repo, 'log', '--format=%s', f'master..{b}').splitlines()
+                        for b in others},
+            'committed': {b: sorted(git_out(repo, 'show', '--name-status', '--format=', b)
+                                    .splitlines()) for b in others},
+            'source': {'dirty': sorted(porcelain_paths(repo)),
+                       'plan': (repo / PLAN_REL).exists(),
+                       'README.md': (repo / 'README.md').read_text(encoding='utf-8'),
+                       'gone.txt': (repo / 'gone.txt').exists(), 'src': (repo / 'src').exists()},
+            'sessions': found,
+        }
+
+    def matrix(self):
+        return Matrix(self, self.fixture, self.command, self.snapshot,
+                      {'new-worktree': sessions.NEW_WORKTREE_STEPS},
+                      extra=('state-write.tmp', 'state-write.renamed'), cleanup=self.cleanup)
+
+    def test_a_kill_at_every_point_ends_like_a_run_with_no_kill(self):
+        matrix = self.matrix()
+        self.assertIn('new-worktree.launch.done', matrix.points())
+        self.assertIn('new-worktree.restore.done', matrix.points())
+        matrix.run()
+        end = matrix.expected
+        self.assertEqual([b for _, b in end['worktrees']], ['master', 'add-cache'])
+        self.assertEqual(end['commits'], {'add-cache': ['add plan and flow changes: add-cache']})
+        self.assertEqual(end['committed']['add-cache'], [
+            'A\tdocs/plans/20261201-add-cache.md', 'A\tsrc/new.py', 'D\tgone.txt',
+            'M\tREADME.md'])
+        # the moved files went back to HEAD here; the file of the baseline stays
+        self.assertEqual(end['source'], {'dirty': ['wip.txt'], 'plan': False,
+                                         'README.md': 'readme\n', 'gone.txt': True,
+                                         'src': False})
+        [session] = end['sessions']
+        self.assertEqual((session['kind'], session['target'], session['registered'],
+                          session['alive']), ('run', PLAN_REL, True, True))
+        self.assertEqual(session['worktree']['moved'], [
+            'README.md', PLAN_REL, 'gone.txt', 'src/new.py'])
+        self.assertEqual(sum(t.startswith('moved 4 file(s)') for t in session['decisions']), 1)
+
+    def test_the_rerun_takes_the_plan_from_the_worktree_after_the_restore(self):
+        ctx = self.fixture(self.dir / 'case')
+        self.addCleanup(self.cleanup, ctx)
+        self.run_killed(['run', '--plan', PLAN_REL, '--new-worktree', '--flow', ctx.flow],
+                        'new-worktree.restore.done', state=ctx.state, cwd=ctx.repo,
+                        env=ctx.env)
+        self.assertFalse((ctx.repo / PLAN_REL).exists())  # the restore took it out
+        [record] = left_journals(ctx.state)
+        key = journal.digest(str(ctx.repo), PLAN_REL)
+        self.assertEqual(record['path'], str(ctx.state / 'flows' / ctx.flow / 'ops'
+                                             / f'new-worktree-{key}.json'))
+        self.assertEqual(record['data']['plan_rel'], PLAN_REL)
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertTrue(out['resumed'])
+        meta = common.read_json(ctx.state / 'sessions' / out['session'] / 'session.json')
+        self.assertEqual((meta['target'], meta['worktree']['moved']),
+                         (PLAN_REL, ['README.md', PLAN_REL, 'gone.txt', 'src/new.py']))
+        self.assertTrue((Path(meta['worktree']['path']) / PLAN_REL).is_file())
+        # the journal is gone: the same command reports the same session again
+        again = self.command(ctx, None)
+        self.assertEqual(again.returncode, 0, explain(again))
+        self.assertEqual(json.loads(again.stdout.strip().splitlines()[-1])['session'],
+                         out['session'])
+        self.assertEqual(len(list((ctx.state / 'sessions').iterdir())), 1)
+
+    def test_a_run_of_the_plan_with_other_names_waits_for_the_unfinished_one(self):
+        ctx = self.fixture(self.dir / 'case')
+        self.addCleanup(self.cleanup, ctx)
+        self.assertEqual(self.command(ctx, 'new-worktree.copy.done').returncode, KILLED)
+        [before] = left_journals(ctx.state)
+        res = self.command(ctx, None, '--branch', 'other')
+        self.assertEqual(res.returncode, 1, explain(res))
+        self.assertIn('holds an unfinished run of this plan (branch add-cache', res.stdout)
+        self.assertEqual(left_journals(ctx.state), [before])
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        self.assertEqual(left_journals(ctx.state), [])
+
+    def test_without_a_flow_the_journal_is_in_the_state_folder_and_an_ended_run_reuses_it(self):
+        ctx = self.fixture(self.dir / 'case', flow=False)
+        self.addCleanup(self.cleanup, ctx)
+        self.assertEqual(self.command(ctx, 'new-worktree.commit.done').returncode, KILLED)
+        self.assert_state_sound(ctx.state)
+        [record] = left_journals(ctx.state)
+        key = journal.digest(str(ctx.repo), PLAN_REL)
+        self.assertEqual(record['path'], str(ctx.state / 'ops' / f'new-worktree-{key}.json'))
+        self.assertEqual(sorted(record['done']), ['copy', 'worktree'])
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        first = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertTrue(first['resumed'])
+        self.assertTrue((ctx.repo / PLAN_REL).exists())  # no baseline: the plan stays here
+        self.assertEqual(git_out(ctx.repo, 'log', '--format=%s', 'master..add-cache'),
+                         'add plan: add-cache')
+        # while its session is active, the same command reports that session
+        live = self.command(ctx, None)
+        self.assertEqual(live.returncode, 0, explain(live))
+        self.assertEqual(json.loads(live.stdout.strip().splitlines()[-1])['session'],
+                         first['session'])
+        # after it ended, the same command reuses the worktree for a new session
+        stop_sessions(ctx.state)
+        again = self.command(ctx, None)
+        self.assertEqual(again.returncode, 0, explain(again))
+        second = json.loads(again.stdout.strip().splitlines()[-1])
+        self.assertNotEqual(second['session'], first['session'])
+        self.assertNotIn('resumed', second)
+        meta = common.read_json(ctx.state / 'sessions' / second['session'] / 'session.json')
+        self.assertTrue(meta['worktree']['reused'])
+        self.assertEqual(git_out(ctx.repo, 'log', '--format=%s', 'master..add-cache'),
+                         'add plan: add-cache')
+        self.assertEqual(left_journals(ctx.state), [])
+
+
+class ReservedLaunch(KillCase):
+    """sessions.launch_reserved starts the session of a reserved id once; launched() finds only
+    a registered supervisor of that id."""
+
+    SID = '20261206-120000-run-abcd'
+
+    def setUp(self):
+        super().setUp()
+        repo = self.dir / 'repo'
+        git_out(self.dir, 'init', '-q', '-b', 'master', str(repo))
+        git_out(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
+        cwd = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, cwd)
+        self.sdir = self.state / 'sessions' / self.SID
+        ok = {'usable': True, 'fallback': None, 'reason': None, 'tool': 'claude'}
+        self.supervisor = mock.Mock(return_value=types.SimpleNamespace(pid=4242))
+        for target, name, value in (
+                (sessions, 'require_tools', mock.Mock(return_value='/fake/ralphex')),
+                (sessions, 'review_capability',
+                 mock.Mock(return_value={'execution': ok, 'code_review': ok})),
+                (sessions, 'cli_config_paths', mock.Mock(return_value=[])),
+                (sessions, 'launch_supervisor', self.supervisor)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_CONFIG': str(self.dir / 'none')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def launch(self):
+        return sessions.launch_reserved(self.SID, 'run', 'p.md', [], 1)
+
+    def decisions(self):
+        return [r['text'] for r in common.read_jsonl(self.sdir / 'decisions.jsonl')]
+
+    def test_the_session_gets_the_reserved_id(self):
+        out = self.launch()
+        self.assertEqual((out['session'], out['supervisor_pid']), (self.SID, 4242))
+        self.assertEqual(common.read_json(self.sdir / 'session.json')['target'], 'p.md')
+        self.supervisor.assert_called_once()
+        self.assertEqual(self.supervisor.call_args.args[0], self.sdir)
+
+    def test_a_half_made_folder_of_the_reserved_id_is_made_again(self):
+        common.append_jsonl(self.sdir / 'decisions.jsonl', {'text': 'from the killed launch'})
+        self.launch()
+        self.assertNotIn('from the killed launch', self.decisions())
+        self.assertTrue((self.sdir / 'session.json').is_file())
+
+    def test_an_incomplete_launch_starts_only_the_supervisor(self):
+        self.launch()
+        decisions = self.decisions()
+        self.assertTrue(decisions)
+        common.write_json(self.sdir / 'state.json', {'status': 'failed', 'last_error': 'x',
+                                                     'seq': 0, 'events': []})
+        out = self.launch()
+        self.assertEqual((out['session'], out['supervisor_pid']), (self.SID, 4242))
+        self.assertEqual([c.args[0] for c in self.supervisor.call_args_list],
+                         [self.sdir, self.sdir])
+        self.assertEqual(self.decisions(), decisions)  # no second set of decisions
+        self.assertEqual(common.read_json(self.sdir / 'state.json'),
+                         {'status': 'starting', 'seq': 0, 'events': []})
+        self.assertEqual([d.name for d in (self.state / 'sessions').iterdir()], [self.SID])
+
+    def test_launched_needs_a_registered_supervisor_of_the_reserved_id(self):
+        self.assertIsNone(sessions.launched(self.SID))
+        self.launch()
+        self.assertIsNone(sessions.launched(self.SID))  # session.json, no registration
+        common.write_json(self.sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+        self.assertEqual(sessions.launched(self.SID)['supervisor_pid'], os.getpid())
+        self.assertIsNone(sessions.launched('20261206-120000-run-ffff'))
+        self.assertEqual(self.launch()['supervisor_pid'], os.getpid())
+        self.supervisor.assert_called_once()  # a registered supervisor is not started again
+
+    def test_op_session_finds_the_session_of_an_operation(self):
+        other = self.state / 'sessions' / '20261206-110000-run-0000'
+        for folder, op in ((self.sdir, 'OP'), (other, 'OTHER')):
+            common.write_json(folder / 'session.json', {
+                'kind': 'run', 'flow': 'f1', 'argv': ['ralphex', 'p.md'],
+                'worktree': {'op_id': op}})
+            common.write_json(folder / 'state.json', {'status': 'done', 'pid': 1})
+        self.assertEqual(sessions.op_session('OP', plan_here=False)['session'], self.SID)
+        self.assertIsNone(sessions.op_session('OP', plan_here=True))  # ended: a new run
+        common.write_json(self.sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+        self.assertEqual(sessions.op_session('OP', plan_here=True)['session'], self.SID)
+        self.assertIsNone(sessions.op_session('NONE', plan_here=False))
 
 
 if __name__ == '__main__':

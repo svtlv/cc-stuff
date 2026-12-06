@@ -465,7 +465,7 @@ ALLOWED_RAW_WRITES = {
     ('ini.py', 'cmd_config_set'): 'a config file',
     ('ini.py', 'cmd_config_unset'): 'a config file',
     ('layout.py', 'create_layout'): 'the docs folders of the repository',
-    ('place.py', 'prepare_worktree'): 'the moved files in a new worktree (Story 2 Task 4)',
+    ('place.py', 'copy_into_worktree'): 'the moved files in a new worktree (Git tracks them)',
     ('sessions.py', 'launch_supervisor'): 'supervisor.log: the output stream of the child',
     ('steps.py', 'copy_configs'): 'config files in the integration worktree',
     ('steps.py', 'write_text'): 'the helper for files that Git tracks in a worktree',

@@ -1965,10 +1965,12 @@ class ImplementationPlace(unittest.TestCase):
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.repo)
         env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
-               'GIT_COMMITTER_EMAIL': 't@t', 'RALPHEX_CONFIG_DIR': str(Path(self.tmp.name) / 'none')}
+               'GIT_COMMITTER_EMAIL': 't@t', 'RALPHEX_CONFIG_DIR': str(Path(self.tmp.name) / 'none'),
+               'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
         with unittest.mock.patch.dict(os.environ, env), \
                 unittest.mock.patch.object(sessions, 'require_tools'), \
-                unittest.mock.patch.object(sessions, 'start_session') as start:
+                unittest.mock.patch.object(sessions, 'start_session',
+                                           return_value={'session': 'S1'}) as start:
             args = argparse.Namespace(plan='docs/plans/20261116-add-cache.md',
                                       cli_args=['--worktree', '--wait=900s'], force=False,
                                       max_restarts=1, flow='f', new_worktree=False,
@@ -1994,7 +1996,8 @@ class ImplementationPlace(unittest.TestCase):
             res = subprocess.run([sys.executable, str(DRIVER), 'place', '--plan', 'p.md'],
                                  cwd=wt, capture_output=True, text=True)
         self.assertEqual(json.loads(res.stdout)['recommended'], 'here')
-        with unittest.mock.patch.object(sessions, 'require_tools'), \
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': env['AUTOPILOT_STATE_DIR']}), \
+                unittest.mock.patch.object(sessions, 'require_tools'), \
                 unittest.mock.patch.object(sessions, 'start_session') as start, \
                 unittest.mock.patch.object(common, 'git_root', return_value=str(wt)), \
                 unittest.mock.patch.object(place, 'cli_config_paths', return_value=[]), \
@@ -2978,7 +2981,9 @@ class RunNames(unittest.TestCase):
         args = argparse.Namespace(plan='docs/plans/20261119-user-service.md',
                                   cli_args=[], force=False, max_restarts=1, flow='f',
                                   new_worktree=True, worktree_path=None, branch=None)
-        with unittest.mock.patch.object(sessions, 'require_tools'), \
+        state = {'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
+        with unittest.mock.patch.dict(os.environ, state), \
+                unittest.mock.patch.object(sessions, 'require_tools'), \
                 unittest.mock.patch.object(sessions, 'start_session') as start, \
                 unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:
             with self.assertRaises(SystemExit):
