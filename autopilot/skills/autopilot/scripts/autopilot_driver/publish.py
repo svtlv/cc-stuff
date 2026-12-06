@@ -92,7 +92,8 @@ def create_pr(folder, host, url, branch, base, title, body, draft):
         argv = ['glab', 'mr', 'create', '--source-branch', branch, '--target-branch', base,
                 '--title', title, '--description', body, '--yes'] + (['--draft'] if draft else [])
     argv += repo_args(url, folder)
-    code, msg = common.run_quiet(argv, cwd=folder, timeout=120)
+    # a labelled child: a kill leaves it at work, and the rerun of a journal waits for it
+    code, msg = common.run_quiet(argv, cwd=folder, timeout=120, label='pr-create')
     link = re.findall(r'https?://\S+', msg or '')
     if code != 0 or not link:
         return None, 'pull request not created: ' + ((msg or '').splitlines() or ['?'])[-1][:300]

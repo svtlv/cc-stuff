@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 
 from .patterns import TS_RE
-from .procinfo import detect_host, HOST_SESSION_VARS, own_token, process_token  # noqa: F401
+from .procinfo import (  # noqa: F401
+    detect_host, HOST_SESSION_VARS, own_token, process_token, run_child)
 
 try:
     import fcntl
@@ -263,21 +264,29 @@ NO_WINDOW = {'creationflags': 0x08000000} if WINDOWS else {}  # CREATE_NO_WINDOW
 def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True, label=None):
     """(exit code, output); stderr=False leaves the diagnostics out of an output to parse.
 
-    label names the child for the kill matrix: with AUTOPILOT_CRASH_AT=proc.<label>.started the
-    process ends right after the child starts, and the child runs on like one of a killed CLI.
+    label: a child that finishes its work when this process is killed (run_child). Each
+    CHILD_WATCH callable learns its pid at the start, then comes crash point proc.<label>.started.
     """
-    if label and os.environ.get('AUTOPILOT_CRASH_AT') == f'proc.{label}.started':
-        with contextlib.suppress(OSError):
-            subprocess.Popen(**command_kwargs(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_WINDOW)
-        crash_point(f'proc.{label}.started')
+    kwargs = dict(command_kwargs(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, **NO_WINDOW)
     try:
-        res = subprocess.run(**command_kwargs(argv), capture_output=True, text=True,
-                             encoding='utf-8', errors='replace', timeout=timeout,
-                             cwd=cwd, env=env, stdin=subprocess.DEVNULL, **NO_WINDOW)
-        return res.returncode, (res.stdout + (res.stderr if stderr else '')).strip()
+        if label:
+            code, out, err = run_child(kwargs, timeout, lambda pid: child_started(label, pid))
+        else:
+            res = subprocess.run(**kwargs, capture_output=True, text=True, encoding='utf-8',
+                                 errors='replace', timeout=timeout)
+            code, out, err = res.returncode, res.stdout, res.stderr
+        return code, (out + (err if stderr else '')).strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
+
+
+CHILD_WATCH = []  # callables(label, pid): Journal.step puts one here while its do() runs
+
+
+def child_started(label, pid):
+    for note in list(CHILD_WATCH):
+        note(label, pid)
+    crash_point(f'proc.{label}.started')
 
 
 def command_kwargs(argv):

@@ -26,9 +26,9 @@ MAX_ENTRY_LINES = 40
 
 # every method of the Supervisor class (1.x and v2), by the mixin module that holds it now
 SUPERVISOR_METHODS = {
-    'core': ['__init__', 'save', 'replay_events', 'event', 'worktree_mode', 'run_branch', 'launch', 'spawn',
-             'break_external_review', 'kill_child', 'safe_point', 'attempt', 'classify', 'run',
-             'sleep_interruptible'],
+    'core': ['__init__', 'register', 'save', 'replay_events', 'event', 'worktree_mode',
+             'run_branch', 'launch', 'spawn', 'break_external_review', 'kill_child',
+             'safe_point', 'attempt', 'classify', 'run', 'sleep_interruptible'],
     'scan': ['reader', 'scan_line', 'scan_review', 'scan_model', 'codex_step', 'router_log',
              'router_log_mark', 'take_selection', 'use_logged_selection', 'selection_from_log',
              'use_selection', 'count_model', 'record_router_pids'],

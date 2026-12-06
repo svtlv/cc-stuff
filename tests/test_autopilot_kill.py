@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,6 +31,7 @@ sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
     backlog, common, delivery, epicmerge, flows, gitlock, journal, publish, questions, runcmd,
     sessions, steps)
+from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN  # noqa: E402
@@ -119,6 +121,28 @@ def left_journals(state_dir, kind=None):
             for record in journal.open_ops(ops, kind)]
 
 
+def orphan_pids(state_dir):
+    """The labelled children (common.run_quiet(label=...)) that the open journals hold: the
+    children of a killed run, which may still run."""
+    return [child['pid'] for record in left_journals(state_dir)
+            for child in record.get('children') or []]
+
+
+def wait_until(test, ready, timeout=60, what='the condition'):
+    """Poll ready() until it is true; fail the test after timeout seconds."""
+    deadline = time.monotonic() + timeout
+    while not ready():
+        if time.monotonic() >= deadline:
+            test.fail(f'{what}: not reached in {timeout}s')
+        time.sleep(0.1)
+
+
+def reap(pids):
+    """Stop the orphan children of a case that still run."""
+    for pid in pids:
+        stop_pid(pid)
+
+
 class KillCase(unittest.TestCase):
     """A test with its own temporary folder and state folder."""
 
@@ -172,7 +196,12 @@ class Matrix:
         return out + [p for p in self.extra if p not in out]
 
     def case(self, name):
-        folder = self.test.dir / 'matrix' / re.sub(r'[^A-Za-z0-9._-]', '_', name)
+        """A fresh case in its own folder (a second matrix of the same test gets new names)."""
+        base = self.test.dir / 'matrix' / re.sub(r'[^A-Za-z0-9._-]', '_', name)
+        folder, n = base, 1
+        while folder.exists():
+            n += 1
+            folder = base.with_name(f'{base.name}-{n}')
         folder.mkdir(parents=True)
         return self.fixture(folder)
 
@@ -194,10 +223,12 @@ class Matrix:
         """Kill at point, check, run again; raises AssertionError on any difference."""
         expected = self.twin()
         ctx = self.case(point)
+        orphans = []
         try:
             killed = self.command(ctx, point)
             self.test.assertEqual(killed.returncode, KILLED,
                                   f'crash point {point} not reached: ' + explain(killed))
+            orphans = orphan_pids(ctx.state)
             self.test.assert_state_sound(ctx.state)
             kind = point[:-len('.end')] if point.endswith('.end') else None
             if kind in self.operations:  # the declared steps are the steps a full run marks
@@ -212,6 +243,42 @@ class Matrix:
             self.test.assertEqual(left_journals(ctx.state), [])
             self.test.assertEqual(self.snapshot(ctx), expected, f'end state after {point}')
         finally:
+            reap(orphans)
+            if self.cleanup:
+                self.cleanup(ctx)
+
+    def run_orphan(self, point, at_once, prepare=None, orphans=None):
+        """Kill at proc.<label>.started: the child runs on, an orphan. Run the same command
+        again at once while the orphan still runs (at_once), or after it ended; the end state
+        is the twin's. prepare(ctx) changes a fresh case (a slow fake tool on PATH, so the
+        orphan runs long enough); orphans(ctx) gives the pids of the orphans (default: the
+        children that the open journals hold)."""
+        expected = self.twin()
+        ctx = self.case(f"{point}-{'at-once' if at_once else 'after'}")
+        found = []
+        try:
+            if prepare:
+                prepare(ctx)
+            killed = self.command(ctx, point)
+            self.test.assertEqual(killed.returncode, KILLED,
+                                  f'crash point {point} not reached: ' + explain(killed))
+            found = (orphans or (lambda c: orphan_pids(c.state)))(ctx)
+            self.test.assertTrue(found, f'no orphan child at {point}')
+            if at_once:
+                self.test.assertTrue(any(common.pid_alive(pid) for pid in found),
+                                     'the orphan ended before the rerun')
+            else:
+                wait_until(self.test, lambda: not any(common.pid_alive(p) for p in found),
+                           what='the orphan ends')
+                self.test.assert_state_sound(ctx.state)
+            again = self.command(ctx, None)
+            self.test.assertEqual(again.returncode, 0, f'rerun after {point}: ' + explain(again))
+            self.test.assert_state_sound(ctx.state)
+            self.test.assertEqual(left_journals(ctx.state), [])
+            self.test.assertEqual(self.snapshot(ctx), expected, f'end state after {point}')
+            return ctx, found, again
+        finally:
+            reap(found)
             if self.cleanup:
                 self.cleanup(ctx)
 
@@ -636,6 +703,67 @@ class JournalContract(KillCase):
         [listed] = journal.open_ops(self.folder, kind='other')
         self.assertEqual(listed['error'], 'unreadable journal')
 
+    def sleeper(self, seconds):
+        """A child of this test that sleeps; a thread reaps it, so its pid goes at its end."""
+        proc = subprocess.Popen([sys.executable, '-c', f'import time; time.sleep({seconds})'])
+        threading.Thread(target=proc.wait, daemon=True).start()
+        self.addCleanup(stop_pid, proc.pid)
+        return proc
+
+    def orphan(self, j, proc, token=None):
+        """Store proc as a child of step a that a killed run left (the journal on disk)."""
+        j.record['children'] = [{'step': 'a', 'label': 'slow', 'pid': proc.pid,
+                                 'token': token or common.process_token(proc.pid)}]
+        j.save()
+        return self.again({'n': 1})
+
+    def test_a_labelled_child_of_a_step_is_stored_until_the_marker(self):
+        j = self.begin({'n': 1})
+        stored = []
+
+        def do():
+            code, out = common.run_quiet([sys.executable, '-c', 'import os; print(os.getpid())'],
+                                         label='slow')
+            stored.extend(common.read_json(self.path)['children'])
+            return {'pid': int(out)}
+
+        pid = j.step('a', do)['pid']
+        [child] = stored
+        self.assertEqual((child['step'], child['label'], child['pid']), ('a', 'slow', pid))
+        self.assertIn('token', child)
+        self.assertNotIn('children', common.read_json(self.path))  # the marker drops it
+        self.assertEqual(common.CHILD_WATCH, [])
+        common.run_quiet([sys.executable, '-c', 'pass'], label='slow')  # outside a step
+        self.assertNotIn('children', common.read_json(self.path))
+
+    def test_a_resumed_step_waits_for_a_live_orphan_before_its_check(self):
+        proc = self.sleeper(1.5)
+        j = self.orphan(self.begin({'n': 1}), proc)
+        seen = []
+        data = j.step('a', lambda: seen.append('do'),
+                      check=lambda: seen.append(proc.poll()) or {'found': True})
+        self.assertEqual((data, seen), ({'found': True}, [0]))  # the check came after its end
+        self.assertNotIn('children', common.read_json(self.path))
+
+    def test_a_pid_that_belongs_to_another_process_now_is_not_waited_for(self):
+        proc = self.sleeper(30)
+        j = self.orphan(self.begin({'n': 1}), proc, token='another start')
+        started = time.monotonic()
+        self.assertEqual(j.step('a', lambda: {'ran': True}), {'ran': True})
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIsNone(proc.poll())
+
+    def test_an_orphan_that_runs_too_long_stops_the_step_before_its_check(self):
+        proc = self.sleeper(30)
+        j = self.orphan(self.begin({'n': 1}), proc)
+        seen = []
+        with mock.patch.object(journal, 'ORPHAN_WAIT_S', 0.3), \
+                self.assertRaises(journal.OrphanRunning) as caught:
+            j.step('a', lambda: seen.append('do'), check=lambda: seen.append('check'))
+        self.assertIn(f'slow (pid {proc.pid}) of a stopped toy still runs', str(caught.exception))
+        self.assertEqual(seen, [])
+        self.assertEqual(len(common.read_json(self.path)['children']), 1)  # kept for a rerun
+
     def test_open_ops_lists_the_unfinished_journals_of_a_kind(self):
         self.begin({'n': 1}).step('a', lambda: 1)
         with journal.op_lock(self.folder, 'merge', '2'):
@@ -856,6 +984,31 @@ else:
     print('No findings.')
 """
 PLAN_REL = 'docs/plans/20261201-add-cache.md'
+# git with a slow worktree add: the child that a killed run started is still at work when the
+# rerun comes. It logs its pid, so a second add shows as a second line.
+SLOW_GIT = """import os, subprocess, sys, time
+args = sys.argv[1:]
+if args[:2] == ['worktree', 'add']:
+    with open(os.environ['FAKE_CHILD_LOG'], 'a') as fh:
+        fh.write(f'{os.getpid()}\\n')
+    time.sleep(float(os.environ['FAKE_SLOW_S']))
+sys.exit(subprocess.call([os.environ['FAKE_REAL_GIT'], *args]))
+"""
+SLOW_S = '3'  # how long a slow fake child works: longer than the start of the rerun
+
+
+def logged_pids(folder):
+    """The pids that the slow fake children logged (FAKE_CHILD_LOG)."""
+    path = Path(folder) / 'children.log'
+    return [int(n) for n in path.read_text().split()] if path.exists() else []
+
+
+def supervisors(state):
+    """The pids of the supervisor processes of a state folder that run now (POSIX ps)."""
+    out = subprocess.run(['ps', '-ax', '-o', 'pid=,command='], capture_output=True, text=True,
+                         check=True).stdout
+    return [int(line.split(None, 1)[0]) for line in out.splitlines()
+            if '_supervise' in line and str(state) in line]
 
 
 def stop_pid(pid):
@@ -975,12 +1128,32 @@ class RunNewWorktree(KillCase):
     def matrix(self):
         return Matrix(self, self.fixture, self.command, self.snapshot,
                       {'new-worktree': runcmd.NEW_WORKTREE_STEPS},
-                      extra=('state-write.tmp', 'state-write.renamed'), cleanup=self.cleanup)
+                      extra=('state-write.tmp', 'state-write.renamed', 'proc.worktree-add.started',
+                             'proc.supervisor.started'), cleanup=self.cleanup)
+
+    @staticmethod
+    def slow_git(ctx):
+        """git on PATH with a slow worktree add (SLOW_S), which logs its pid."""
+        tools = ctx.folder / 'slow'
+        tools.mkdir()
+        executable(tools / 'git', SLOW_GIT)
+        ctx.env.update(PATH=str(tools) + os.pathsep + ctx.env['PATH'],
+                       FAKE_REAL_GIT=shutil.which('git'), FAKE_SLOW_S=SLOW_S,
+                       FAKE_CHILD_LOG=str(ctx.folder / 'children.log'))
+        if os.name == 'nt':
+            ctx.env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
+
+    @staticmethod
+    def attempts(ctx):
+        """The runner attempts that the supervisors of the case started (output.log headers)."""
+        return sum(log.read_text(encoding='utf-8').count('===== autopilot attempt')
+                   for log in ctx.state.glob('sessions/*/output.log'))
 
     def test_a_kill_at_every_point_ends_like_a_run_with_no_kill(self):
         matrix = self.matrix()
         self.assertIn('new-worktree.launch.done', matrix.points())
         self.assertIn('new-worktree.restore.done', matrix.points())
+        self.assertIn('proc.worktree-add.started', matrix.points())
         matrix.run()
         end = matrix.expected
         self.assertEqual([b for _, b in end['worktrees']], ['master', 'add-cache'])
@@ -998,6 +1171,66 @@ class RunNewWorktree(KillCase):
         self.assertEqual(session['worktree']['moved'], [
             'README.md', PLAN_REL, 'gone.txt', 'src/new.py'])
         self.assertEqual(sum(t.startswith('moved 4 file(s)') for t in session['decisions']), 1)
+
+    def test_an_orphan_git_worktree_add_ends_before_the_rerun_checks_the_worktree(self):
+        """The killed run's git worktree add runs on. The rerun waits for it (the journal holds
+        its pid), at once while it works and after it ended, and runs no second add."""
+        matrix = self.matrix()
+        for at_once in (True, False):
+            with self.subTest(at_once=at_once):
+                ctx, found, again = matrix.run_orphan('proc.worktree-add.started', at_once,
+                                                      prepare=self.slow_git)
+                self.assertEqual(logged_pids(ctx.folder), found)
+                self.assertTrue(json.loads(again.stdout.strip().splitlines()[-1])['resumed'])
+
+    @unittest.skipIf(os.name == 'nt', 'needs SIGSTOP and ps')
+    def test_an_orphan_supervisor_that_registers_late_exits_and_one_runner_runs(self):
+        """The killed launch's supervisor is held before it registers, the rerun starts its
+        own: the late one then finds a live registered supervisor and exits with no write."""
+        matrix = self.matrix()
+        expected = matrix.twin()
+        ctx = matrix.case('late-supervisor')
+        self.addCleanup(self.cleanup, ctx)
+        killed = self.command(ctx, 'proc.supervisor.started')
+        self.assertEqual(killed.returncode, KILLED, explain(killed))
+        [orphan] = supervisors(ctx.state)
+        self.addCleanup(stop_pid, orphan)
+        os.kill(orphan, signal.SIGSTOP)
+        try:
+            [sdir] = list((ctx.state / 'sessions').iterdir())
+            self.assertNotIn('pid', common.read_json(sdir / 'state.json'))  # not registered
+            again = self.command(ctx, None)
+        finally:
+            os.kill(orphan, signal.SIGCONT)
+        self.assertEqual(again.returncode, 0, explain(again))
+        out = json.loads(again.stdout.strip().splitlines()[-1])
+        st = common.read_json(sdir / 'state.json')
+        self.assertNotEqual(st['pid'], orphan)
+        self.assertEqual(out['supervisor_pid'], st['pid'])
+        wait_until(self, lambda: not common.pid_alive(orphan), what='the late supervisor exits')
+        self.assertEqual(common.read_json(sdir / 'state.json')['pid'], st['pid'])
+        self.assertEqual(self.attempts(ctx), 1)
+        self.assert_state_sound(ctx.state)
+        self.assertEqual(self.snapshot(ctx), expected)
+
+    def test_a_rerun_after_the_orphan_supervisor_registered_reports_it(self):
+        matrix = self.matrix()
+        expected = matrix.twin()
+        ctx = matrix.case('registered-supervisor')
+        self.addCleanup(self.cleanup, ctx)
+        killed = self.command(ctx, 'proc.supervisor.started')
+        self.assertEqual(killed.returncode, KILLED, explain(killed))
+        [sdir] = list((ctx.state / 'sessions').iterdir())
+        wait_until(self, lambda: (common.read_json(sdir / 'state.json', {}) or {}).get('pid'),
+                   what='the orphan supervisor registers')
+        orphan = common.read_json(sdir / 'state.json')['pid']
+        again = self.command(ctx, None)
+        self.assertEqual(again.returncode, 0, explain(again))
+        self.assertEqual(json.loads(again.stdout.strip().splitlines()[-1])['supervisor_pid'],
+                         orphan)
+        self.assertEqual(self.attempts(ctx), 1)
+        self.assert_state_sound(ctx.state)
+        self.assertEqual(self.snapshot(ctx), expected)
 
     def test_the_rerun_takes_the_plan_from_the_worktree_after_the_restore(self):
         ctx = self.fixture(self.dir / 'case')
@@ -1074,6 +1307,62 @@ class RunNewWorktree(KillCase):
         self.assertEqual(left_journals(ctx.state), [])
 
 
+class SupervisorRegistration(KillCase):
+    """One supervisor runs a session: a second one, started after a launch that a kill
+    stopped, registers only when no other live supervisor did, and writes nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.sdir = self.state / 'sessions' / '20261206-100000-run-0001'
+        common.write_json(self.sdir / 'session.json', {
+            'kind': 'run', 'target': PLAN_REL, 'repo': str(self.dir), 'argv': ['ralphex']})
+
+    def registered(self, st):
+        common.write_json(self.sdir / 'state.json', st)
+        sup = Supervisor(self.sdir)
+        self.addCleanup(sup.log.close)
+        return sup.register(), common.read_json(self.sdir / 'state.json')
+
+    def live(self):
+        proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc.pid
+
+    def test_a_live_registered_supervisor_keeps_the_session(self):
+        pid = self.live()
+        st = {'status': 'running', 'pid': pid, 'pid_token': common.process_token(pid)}
+        ok, after = self.registered(st)
+        self.assertFalse(ok)
+        self.assertEqual(after, st)  # nothing written
+        ok, after = self.registered({'status': 'running', 'pid': pid})  # an older session
+        self.assertFalse(ok)
+
+    def test_no_or_a_dead_registered_supervisor_lets_this_one_register(self):
+        dead = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'],
+                              capture_output=True, text=True).stdout.strip()
+        for st in ({'status': 'starting'}, {'status': 'running', 'pid': int(dead)}):
+            with self.subTest(st=st):
+                ok, after = self.registered(st)
+                self.assertTrue(ok)
+                self.assertEqual((after['pid'], after['pid_token']),
+                                 (os.getpid(), common.own_token()))
+
+    def test_a_live_pid_with_another_start_token_is_not_the_supervisor(self):
+        ok, after = self.registered({'status': 'running', 'pid': self.live(),
+                                     'pid_token': 'another start'})
+        self.assertTrue(ok)
+        self.assertEqual(after['pid'], os.getpid())
+
+    def test_the_registration_waits_for_the_register_lock(self):
+        lock = self.sdir / 'register.lock'
+        with common.file_lock(lock):
+            with mock.patch.object(sessions, 'REGISTER_WAIT_S', 0.3), \
+                    self.assertRaises(common.LockTimeout):
+                self.registered({'status': 'starting'})
+        self.assertNotIn('pid', common.read_json(self.sdir / 'state.json'))
+
+
 class ReservedLaunch(KillCase):
     """sessions.launch_reserved starts the session of a reserved id once; launched() finds only
     a registered supervisor of that id."""
@@ -1123,20 +1412,43 @@ class ReservedLaunch(KillCase):
         self.assertNotIn('from the killed launch', self.decisions())
         self.assertTrue((self.sdir / 'session.json').is_file())
 
+    def registers(self, pid):
+        """The mock supervisor registers pid (its own, or the one of an orphan supervisor that
+        won the registration); it records the state that the launch gave it."""
+        seen = []
+
+        def supervise(sdir, repo, flow):
+            st = common.read_json(Path(sdir) / 'state.json', {}) or {}
+            seen.append(st)
+            common.write_json(Path(sdir) / 'state.json', dict(st, status='running', pid=pid))
+            return types.SimpleNamespace(pid=4242)
+
+        self.supervisor.side_effect = supervise
+        return seen
+
     def test_an_incomplete_launch_starts_only_the_supervisor(self):
         self.launch()
         decisions = self.decisions()
         self.assertTrue(decisions)
         common.write_json(self.sdir / 'state.json', {'status': 'failed', 'last_error': 'x',
                                                      'seq': 0, 'events': []})
+        seen = self.registers(4242)
         out = self.launch()
         self.assertEqual((out['session'], out['supervisor_pid']), (self.SID, 4242))
         self.assertEqual([c.args[0] for c in self.supervisor.call_args_list],
                          [self.sdir, self.sdir])
         self.assertEqual(self.decisions(), decisions)  # no second set of decisions
-        self.assertEqual(common.read_json(self.sdir / 'state.json'),
-                         {'status': 'starting', 'seq': 0, 'events': []})
+        self.assertEqual(seen, [{'status': 'starting', 'seq': 0, 'events': []}])
         self.assertEqual([d.name for d in (self.state / 'sessions').iterdir()], [self.SID])
+
+    def test_the_result_names_the_supervisor_that_registered(self):
+        """An orphan supervisor of the killed launch registered first: the one started here
+        exits, and the result names the orphan."""
+        self.launch()
+        common.write_json(self.sdir / 'state.json', {'status': 'starting', 'seq': 0,
+                                                     'events': []})
+        self.registers(5151)
+        self.assertEqual(self.launch()['supervisor_pid'], 5151)
 
     def test_launched_needs_a_registered_supervisor_of_the_reserved_id(self):
         self.assertIsNone(sessions.launched(self.SID))
@@ -1355,7 +1667,13 @@ class Publish(KillCase):
     def matrix(self, kind, host):
         fixture = self.story_fixture if kind == 'story' else self.single_fixture
         return Matrix(self, lambda folder: fixture(folder, host), self.command, self.snapshot,
-                      {'publish': publish.PUBLISH_STEPS}, extra=STATE_WRITES)
+                      {'publish': publish.PUBLISH_STEPS},
+                      extra=STATE_WRITES + ('proc.pr-create.started',))
+
+    @staticmethod
+    def slow_create(ctx):
+        """gh pr create and glab mr create take SLOW_S seconds and log their pid."""
+        ctx.env.update(FAKE_PR_CREATE_DELAY=SLOW_S, FAKE_CHILD_LOG=str(ctx.folder / 'children.log'))
 
     def check_end(self, end, branch, base, url):
         self.assertEqual((end['pushes'], end['creates'], end['remote_is_tip'], end['dirty']),
@@ -1399,6 +1717,21 @@ class Publish(KillCase):
         matrix.run()
         self.check_end(matrix.expected, 'add-cache', 'master',
                        'https://gitlab.com/o/r/-/merge_requests/11')
+
+    def test_an_orphan_create_ends_before_the_rerun_looks_up_the_request(self):
+        """The killed publish's gh pr create (glab mr create) runs on. The rerun waits for it
+        (the journal holds its pid), at once while it works and after it ended: one request,
+        and the result of a run with no kill (created by this publish)."""
+        for kind, host in (('story', 'github'), ('single', 'gitlab')):
+            matrix = self.matrix(kind, host)
+            for at_once in (True, False):
+                with self.subTest(kind=kind, host=host, at_once=at_once):
+                    ctx, found, again = matrix.run_orphan('proc.pr-create.started', at_once,
+                                                          prepare=self.slow_create)
+                    self.assertEqual(logged_pids(ctx.folder), found)
+                    out = json.loads(again.stdout.strip().splitlines()[-1])
+                    self.assertTrue(out['resumed'])
+                    self.assertTrue(out['pr']['created'])
 
     def test_a_failed_lookup_creates_no_request(self):
         ctx = self.story_fixture(self.dir / 'case')
@@ -1653,8 +1986,8 @@ class StoryOperations(KillCase):
 
     def test_run_step(self):
         matrix = Matrix(self, self.story_fixture, self.run_step, self.run_snapshot,
-                        {'run-step': runcmd.RUN_STEP_STEPS}, extra=STATE_WRITES,
-                        cleanup=self.cleanup)
+                        {'run-step': runcmd.RUN_STEP_STEPS},
+                        extra=STATE_WRITES + ('proc.supervisor.started',), cleanup=self.cleanup)
         self.assertIn('run-step.mark-running.done', matrix.points())
         matrix.run()
         end = matrix.expected
@@ -2038,6 +2371,126 @@ class DesignPublish(MergeCase):
 
 
 # the open prompt of a worker session whose prompts go to the question queue
+# a runner that asks one yes/no question at its first start, logs the answer line it reads and
+# then waits; a later attempt (a restarted supervisor) asks nothing
+ASKING_RUNNER = """import os, sys, time
+if '--version' in sys.argv:
+    print('ralphex v1.7.0-windows.4')
+    sys.exit(0)
+print('--- task iteration 1 ---', flush=True)
+if not os.path.exists(os.environ['FAKE_ASKED']):
+    open(os.environ['FAKE_ASKED'], 'w').close()
+    sys.stdout.write('Use the cache? [y/N]: ')
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    with open(os.environ['FAKE_ANSWERS'], 'a') as fh:
+        fh.write(line.strip() + '\\n')
+time.sleep(600)
+"""
+
+
+class InboxDelivery(KillCase):
+    """A real supervisor killed inside process_inbox after it sent a queue answer to its runner
+    (inbox.sent), or after the receipt (inbox.receipt). The runner, its child, runs on with the
+    answer. A new supervisor of the session (Story 4 restarts it), started at once while the
+    orphan runner runs or after it ended, sends nothing twice: one delivered answer, one
+    receipt, no message left, the question answered."""
+
+    def fixture(self, folder):
+        ctx = RunNewWorktree.fixture(self, folder)
+        ctx.env.update(AUTOPILOT_CLI=str(executable(folder / 'asking', ASKING_RUNNER)),
+                       FAKE_ASKED=str(folder / 'asked'), FAKE_ANSWERS=str(folder / 'answers.log'))
+        self.addCleanup(stop_sessions, ctx.state)
+        return ctx
+
+    @staticmethod
+    def st(ctx):
+        return common.read_json(ctx.sdir / 'state.json', {}) or {}
+
+    def cli(self, ctx, *args, crash=None):
+        res = run_cli(list(args), ctx.state, crash, cwd=ctx.repo, env=ctx.env)
+        self.assertEqual(res.returncode, 0, explain(res))
+        return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def lines(self, ctx, kind):
+        return [d.get('answer') for d in common.read_jsonl(ctx.sdir / 'decisions.jsonl')
+                if d.get('kind') == kind and d.get('qid') == ctx.qid]
+
+    def answered(self, ctx):
+        """The session prompt is open, its queue question is answered with yes: the answer
+        message is in the inbox for the supervisor (whose environment holds crash)."""
+        out = self.cli(ctx, 'run', '--plan', PLAN_REL, '--new-worktree', '--flow', ctx.flow,
+                       crash=ctx.crash)
+        ctx.sdir = ctx.state / 'sessions' / out['session']
+        wait_until(self, lambda: (self.st(ctx).get('waiting') or {}).get('id'),
+                   what='the runner prompt')
+        prompt = self.st(ctx)['waiting']['id']
+        ctx.qid = self.cli(ctx, 'question', 'add', '--flow', ctx.flow, '--from', 'worker-1',
+                           '--question', 'Use the cache?', '--recommend', '1', '--reason',
+                           'faster', '--decision', 'runtime', '--session', ctx.sdir.name,
+                           '--prompt', str(prompt))['qid']
+        self.cli(ctx, 'question', 'answer', ctx.qid, '--choice', '1', '--by', 'user')
+
+    def delivered(self, ctx):
+        """Wait until the message is gone and its receipt is logged; the end state."""
+        wait_until(self, lambda: not list((ctx.sdir / 'inbox').glob('*.json'))
+                   and self.lines(ctx, 'answer'), what='the receipt')
+        answers = Path(ctx.env['FAKE_ANSWERS'])
+        wait_until(self, answers.exists, what='the runner reads the answer')
+        q = common.read_json(ctx.state / 'flows' / ctx.flow / 'questions' / 'q1.json')
+        return {'runner_got': answers.read_text().splitlines(),
+                'sending': self.lines(ctx, 'sending'), 'receipts': self.lines(ctx, 'answer'),
+                'question': (q['state'], q['answer']['summary'])}
+
+    def twin(self):
+        ctx = self.fixture(self.dir / 'twin')
+        ctx.crash = None
+        self.answered(ctx)
+        return self.delivered(ctx)
+
+    def restart(self, ctx):
+        """A new supervisor of the session, as Story 4 starts it (no crash point)."""
+        with open(ctx.sdir / 'supervisor.log', 'ab') as log:
+            proc = subprocess.Popen(
+                [sys.executable, str(CLI), '_supervise', str(ctx.sdir)],
+                cwd=common.read_json(ctx.sdir / 'session.json')['repo'],
+                env=child_env(ctx.state, None, ctx.env), stdin=subprocess.DEVNULL, stdout=log,
+                stderr=subprocess.STDOUT, **common.detach_kwargs())
+        self.addCleanup(stop_pid, proc.pid)
+        threading.Thread(target=proc.wait, daemon=True).start()  # no zombie of this test
+
+    def test_a_kill_after_the_send_delivers_the_answer_once(self):
+        expected = self.twin()
+        self.assertEqual(expected, {'runner_got': ['y'], 'sending': ['yes'],
+                                    'receipts': ['yes'], 'question': ('answered', 'yes')})
+        for point, at_once in (('inbox.sent', True), ('inbox.sent', False),
+                               ('inbox.receipt', True)):
+            with self.subTest(point=point, at_once=at_once):
+                ctx = self.fixture(self.dir / f"{point}-{'at-once' if at_once else 'after'}")
+                ctx.crash = point
+                self.answered(ctx)
+                first = self.st(ctx)['pid']
+                wait_until(self, lambda: not common.pid_alive(first),
+                           what=f'the supervisor ends at {point}')
+                runner = self.st(ctx)['child_pid']
+                self.addCleanup(stop_pid, runner)
+                self.assertTrue((ctx.sdir / 'inbox' / f'answer-{ctx.qid}.json').exists())
+                self.assertEqual(self.lines(ctx, 'sending'), ['yes'])
+                self.assertEqual(self.lines(ctx, 'answer'),
+                                 [] if point == 'inbox.sent' else ['yes'])
+                self.assert_state_sound(ctx.state)
+                if at_once:
+                    self.assertTrue(common.pid_alive(runner), 'the runner ended with it')
+                else:
+                    stop_pid(runner)
+                    wait_until(self, lambda: not common.pid_alive(runner),
+                               what='the orphan runner ends')
+                self.restart(ctx)
+                self.assertEqual(self.delivered(ctx), expected)
+                self.assertNotEqual(self.st(ctx)['pid'], first)
+                self.assert_state_sound(ctx.state)
+
+
 STORE_PROMPT = {'id': 3, 'kind': 'choice', 'question': 'Pick a store',
                 'options': ['SQLite', 'Files'], 'free_text': False, 'queue': True,
                 'deadline': None}

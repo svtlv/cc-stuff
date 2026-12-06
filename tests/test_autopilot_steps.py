@@ -59,7 +59,7 @@ Read the sources from the database.
 # stores one, pr list and pr view read them and pr ready changes one. FAKE_GH_LOOKUP_FAILS
 # makes pr list and pr view fail.
 FAKE_PRS = '''\
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 store = os.environ.get('FAKE_PR_STATE')
@@ -84,6 +84,11 @@ def created(calls, url_of, head, base):
     if os.environ.get('FAKE_GH_CREATE_FAILS'):
         print('create refused')
         sys.exit(1)
+    if os.environ.get('FAKE_PR_CREATE_DELAY'):  # a slow create: it runs on after a kill
+        with open(os.environ['FAKE_CHILD_LOG'], 'a') as f:
+            f.write(f'{os.getpid()}\\n')
+        time.sleep(float(os.environ['FAKE_PR_CREATE_DELAY']))
+        prs[:] = json.loads(Path(store).read_text()) if Path(store).exists() else []
     n = sum(1 for line in calls.read_text().splitlines() if '"create"' in line)
     url = url_of(10 + n)
     prs.append({'url': url, 'head': head, 'base': base, 'draft': '--draft' in args,

@@ -1,6 +1,8 @@
-"""Process facts: the agent host of this process, the start token of a pid."""
+"""Process facts: the agent host of this process, the start token of a pid, a child that
+outlives a killed parent."""
 import os
 import subprocess
+import tempfile
 
 
 # environment of the host agent's own session: never inherited by the runner's children,
@@ -78,3 +80,25 @@ def own_token():
     if pid not in _OWN_TOKEN:
         _OWN_TOKEN[pid] = process_token(pid)
     return _OWN_TOKEN[pid]
+
+
+def run_child(kwargs, timeout, started):
+    """subprocess.run of a child that must finish its work when its parent is killed: (exit
+    code, stdout, stderr). Its output goes to temp files, not pipes, because the pipe of a dead
+    parent ends the child with SIGPIPE at its next write. started(pid) runs right after the
+    start; when it raises, the child is stopped.
+    """
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(**kwargs, stdout=out, stderr=err)
+        try:
+            started(proc.pid)
+            proc.wait(timeout=timeout)
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+
+        def text(fh):
+            fh.seek(0)
+            return fh.read().decode('utf-8', 'replace').replace('\r\n', '\n')
+        return proc.returncode, text(out), text(err)

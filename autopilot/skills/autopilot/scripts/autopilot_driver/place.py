@@ -350,8 +350,8 @@ def move_to_worktree(step, repo, branch, data, guard=contextlib.nullcontext):
         argv = ['git', 'worktree', 'add', str(target), branch] \
             if has_local_branch(repo, branch) else \
             ['git', 'worktree', 'add', '-b', branch, str(target), data['base']]
-        with guard():
-            code, out = common.run_quiet(argv, cwd=repo, timeout=120)
+        with guard():  # a labelled child: a kill leaves it at work, and a rerun waits for it
+            code, out = common.run_quiet(argv, cwd=repo, timeout=120, label='worktree-add')
         if code != 0:
             die(f'git worktree add failed: {out[-300:]}')
         return {'path': str(target)}

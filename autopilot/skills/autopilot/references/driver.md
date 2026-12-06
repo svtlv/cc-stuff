@@ -380,6 +380,49 @@ supervisor starts, it settles each message that is left in the inbox:
 | A `sending` line, the prompt is still open | Send the answer again. |
 | No receipt, the prompt is closed by another answer | The answer is stale. Send nothing. |
 
+### Children That Outlive a Kill
+
+A kill stops the CLI, but not the children that it started. Three children
+must finish their work after a kill:
+
+| Child | Label | Its step |
+|---|---|---|
+| `git worktree add` of `run --new-worktree` | `worktree-add` | `worktree` |
+| `gh pr create`, `glab mr create` | `pr-create` | `pull-request` of `publish` |
+| the supervisor of a new session | `supervisor` | `launch` of `run --new-worktree` and `run --step` |
+
+**Note:** each row is one child that keeps running when the CLI dies. A
+rerun of the same command must find its side effect, not repeat it.
+
+`common.run_quiet(argv, label=...)` starts a labelled child. It writes the
+output of the child to temp files, not to pipes, so the dead parent cannot
+stop it with SIGPIPE. The journal stores the pid and the start token of
+the child before the child can work:
+
+```
+first run:  step ─► do() ─► run_quiet(label) ─► child starts ─► journal stores pid ─► child ends ─► marker
+rerun:      step ─► wait until the stored child ended ─► check ─► do() only when check finds nothing
+```
+**Note:** a rerun at once, while the orphan child still runs, waits for it
+first. Then the check finds the worktree or the pull request.
+
+The rerun waits up to 300 s (`journal.ORPHAN_WAIT_S`). After that the step
+stops with an error and the journal keeps the child for the next rerun. A
+stored pid that now belongs to another process (another start token) does
+not count. A kill after the start of the child and before the journal
+stores its pid leaves an orphan that the rerun does not know. Then the rerun
+stops with an error: GitHub and GitLab refuse a second request for the same
+branch, and `git worktree add` refuses a path that exists. The next rerun
+finds the side effect.
+
+The supervisor runs for the whole session, so a rerun does not wait for it
+to end. Instead, one supervisor runs each session. A supervisor registers
+(its pid and start token in `state.json`) under `sessions/<id>/register.lock`.
+When another live supervisor registered first, it exits and writes nothing.
+`sessions.finish_launch` reads and writes `state.json` under the same lock.
+So a rerun that comes before the orphan supervisor registered can start a
+second supervisor, but only one of the two starts a runner.
+
 ### Test-Only Hooks
 
 Two environment variables exist for the tests only. They are not user
@@ -388,12 +431,15 @@ them.
 
 | Variable | What the tests use it for |
 |---|---|
-| `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started` (the `run_quiet` child with that label keeps running). |
+| `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started` and `proc.supervisor.started` (the child keeps running). |
 | `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
 
 The kill matrix (`tests/test_autopilot_kill.py`) runs the real CLI with
 each crash point. It checks that the state is sound, runs the command
 again with no kill, and compares the end state with a run that had no kill.
+For a `proc.<label>.started` point it runs the command again in two ways:
+at once while the orphan child still runs (a slow fake `git` or `gh`), and
+after the child ended. It stops the orphan children at the end of each case.
 
 ### Add a Journaled Operation
 
@@ -410,7 +456,9 @@ carry and the wake-up arming. To add an operation:
    `params` can have marked steps.
 5. Run each step with `j.step(name, do=..., check=...)`. `check` returns
    data when the side effect is there, `None` when it is not, and raises
-   when it cannot tell.
+   when it cannot tell. Start a child that must finish its work after a kill
+   with `common.run_quiet(argv, label=...)` inside `do`: the journal stores
+   its pid, and a rerun waits for it before `check`.
 6. Put `j.op_id` into the visible result. The step that writes the result
    first looks for that `op_id`.
 7. Call `j.finish()` inside the lock.
@@ -452,9 +500,9 @@ called as `common.<name>`, so one test patch reaches every caller.
 
 | Module (in `scripts/autopilot_driver/`) | Concern |
 |---|---|
-| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`, `read_jsonl`) and the test-only crash hook (`crash_point`) |
-| `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`): see Kill Safety |
-| `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores |
+| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`, `read_jsonl`), the test-only crash hook (`crash_point`) and the labelled children of `run_quiet` (`CHILD_WATCH`) |
+| `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
+| `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, a child that outlives a killed parent (`run_child`) |
 | `patterns.py` | regular expressions and fixed texts that read the runner output |
 | `timing.py` | durations, the response-time policy, `policy`, `timer`, `ask-timer` |
 | `limits.py` | usage-limit reset times, the limit view of a session |
@@ -470,7 +518,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
 | `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
-| `sessions.py` | `list`, shims, tool checks, the session launch (`start_session`, `launch_reserved`), `plan` (with `--step`), `plan-review`; the owner of a flow session |
+| `sessions.py` | `list`, shims, tool checks, the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), `plan` (with `--step`), `plan-review`; the owner of a flow session |
 | `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices |
 | `events.py` | model setup and labels, step phrases, the text of each event |
@@ -492,7 +540,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `control.py` | `stop`, `resume` (keeps the story of the session), `_shim` |
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
-| `supervisor/core.py` | state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |
+| `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |
 | `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections |
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
 | `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (none for a `queue_prompts` session: `queue: true`), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |

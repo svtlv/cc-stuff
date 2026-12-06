@@ -219,13 +219,13 @@ Answers to the open questions of this story:
 
 ### Task 10: Verify acceptance criteria
 
-- [ ] label the child calls and add the tests of a kill during a subprocess. Git and PR children keep running after the CLI dies, so a kill at a step boundary is not enough. Pass `label=` to `run_quiet` at three call sites: `git worktree add` (`proc.worktree-add.started`), the supervisor launch (`proc.supervisor.started`) and `gh`/`glab` create (`proc.pr-create.started`). Add matrix cases that run the same command again in two ways: at once while the orphan child still runs (a slow fake `git` or `gh` on `PATH`), and after the child ended. Both must reach the end state of a run with no kill. Add a case for the inbox delivery: a kill inside `process_inbox` after the child supervisor sent the answer (Task 8). The harness reaps orphan children at the end of each case
-- [ ] run `python3 -m unittest discover -s tests`: all pass, and the kill matrix covers every crash point of the six operations
-- [ ] check the "Done when" of the story: the kill matrix passes for every crash point, and `assert_state_sound` finds no empty or half-written state file after any kill. One push, one pull request, one merge and one delivered answer in each end state
-- [ ] run `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `claude plugin validate .`
-- [ ] run the layout tests: every module has 600 lines or fewer, every module parses as Python 3.9, and the imports are the standard library or the package
-- [ ] check that the repository has no configured linter. The layout and parse tests are the static check. Check test coverage of the new modules (`common` durable helpers, `journal`, the six operations) is 80% or more by the matrix tests
-- [ ] check that no new config key and no new user-facing environment variable exists
+- [x] label the child calls and add the tests of a kill during a subprocess. Git and PR children keep running after the CLI dies, so a kill at a step boundary is not enough. Pass `label=` to `run_quiet` at three call sites: `git worktree add` (`proc.worktree-add.started`), the supervisor launch (`proc.supervisor.started`) and `gh`/`glab` create (`proc.pr-create.started`). Add matrix cases that run the same command again in two ways: at once while the orphan child still runs (a slow fake `git` or `gh` on `PATH`), and after the child ended. Both must reach the end state of a run with no kill. Add a case for the inbox delivery: a kill inside `process_inbox` after the child supervisor sent the answer (Task 8). The harness reaps orphan children at the end of each case
+- [x] run `python3 -m unittest discover -s tests`: all pass, and the kill matrix covers every crash point of the six operations (613 tests pass, 1 skipped; a matrix covers each of the seven journal kinds, plus the `proc.*`, `state-write.*` and `inbox.*` points)
+- [x] check the "Done when" of the story: the kill matrix passes for every crash point, and `assert_state_sound` finds no empty or half-written state file after any kill. One push, one pull request, one merge and one delivered answer in each end state
+- [x] run `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `claude plugin validate .`
+- [x] run the layout tests: every module has 600 lines or fewer, every module parses as Python 3.9, and the imports are the standard library or the package (the stdlib import test needs Python 3.10+ and is skipped on the local 3.9; an equal check with the 3.9 stdlib path found no other import, and CI runs it on 3.13)
+- [x] check that the repository has no configured linter. The layout and parse tests are the static check. Check test coverage of the new modules (`common` durable helpers, `journal`, the six operations) is 80% or more by the matrix tests (no linter is configured; coverage.py over the kill and durable tests, child processes included: journal 98%, epicmerge 90%, steps 88%, delivery 86%, place 84%, publish 82%, runcmd 81%, the common durable helpers 81%)
+- [x] check that no new config key and no new user-facing environment variable exists
 
 ## Post-Completion
 

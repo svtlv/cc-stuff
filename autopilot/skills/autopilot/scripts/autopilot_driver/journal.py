@@ -9,6 +9,8 @@ and repeats no finished side effect.
 
 A journal is <kind>[-<key>].json in an ops/ folder (ops_dir). Each step writes its marker after
 its side effect, so a kill between the two leaves an open step whose check finds the effect.
+A child that a step starts with common.run_quiet(label=...) can outlive a kill (an orphan git
+or gh still at work): the journal stores its pid, and a rerun waits for it before the check.
 The test-only crash points (AUTOPILOT_CRASH_AT) of an operation come from crash_points.
 """
 import contextlib
@@ -24,6 +26,7 @@ from . import common
 NAME_RE = re.compile(r'[a-z][a-z0-9-]*')        # an operation kind or a step name
 KEY_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')  # a story id, a question id, a hash
 OPS_LOG = 'ops.jsonl'  # the replaced journals of a folder: their facts outlive the file
+ORPHAN_WAIT_S = 300  # the longest wait for a child of a killed run (its own timeout is 120 s)
 
 
 class JournalError(Exception):
@@ -32,6 +35,10 @@ class JournalError(Exception):
 
 class LockOrderError(JournalError):
     """An operation lock asked for inside git_lock or a story publish lock."""
+
+
+class OrphanRunning(JournalError):
+    """A child of a killed run of the operation still runs after ORPHAN_WAIT_S."""
 
 
 class PendingOperation(JournalError):
@@ -247,17 +254,53 @@ class Journal:
         if mark is not None:
             return mark.get('data')
         common.crash_point(f'{self.kind}.{name}.before')
+        self.wait_orphans()
         found = check() if check else None
         if found is None or found is False:
-            data, how = do(), 'ran'
+            data, how = self._watched(name, do), 'ran'
         else:
             data, how = found, 'found'
         data = _plain(data)
         common.crash_point(f'{self.kind}.{name}.done')
         self.record.setdefault('done', {})[name] = {
             'data': data, 't': time.strftime('%Y-%m-%d %H:%M:%S'), 'how': how}
+        self.record.pop('children', None)
         self.save()
         return data
+
+    def _watched(self, name, do):
+        """do(), while each labelled child it starts is stored (pid and start token) before
+        the child can work: a rerun after a kill finds it with wait_orphans."""
+        def note(label, pid):
+            self.record.setdefault('children', []).append(
+                {'step': name, 'label': label, 'pid': pid, 'token': common.process_token(pid)})
+            self.save()
+
+        common.CHILD_WATCH.append(note)
+        try:
+            return do()
+        finally:
+            common.CHILD_WATCH.remove(note)
+
+    def wait_orphans(self, wait=None):
+        """Wait until every child that an older run started (stored by _watched) has ended,
+        then forget them: an orphan git or gh may still finish the side effect of its step, so
+        the check comes after it. A pid that now belongs to another process does not count.
+        Raises OrphanRunning after wait seconds (ORPHAN_WAIT_S)."""
+        children = self.record.get('children') or []
+        deadline = time.monotonic() + (ORPHAN_WAIT_S if wait is None else wait)
+        for child in children:
+            if common.owner_gone(child.get('pid'), child.get('token')):
+                continue
+            while common.pid_alive(child['pid']):
+                if time.monotonic() >= deadline:
+                    raise OrphanRunning(
+                        f"{child['label']} (pid {child['pid']}) of a stopped {self.kind} still "
+                        f"runs: wait until it ends, then run the same command again")
+                time.sleep(0.1)
+        if children:
+            self.record.pop('children')
+            self.save()
 
     def finish(self):
         """The operation ended: delete the journal durably. A visible result carries op_id, so a

@@ -82,6 +82,13 @@ def require_tools():
 REGISTER_WAIT_S = 60
 
 
+def register_lock(sdir):
+    """The lock of a supervisor registration (its pid in state.json). The supervisor registers
+    under it (SupervisorCore.register) and finish_launch reads and writes state.json under it,
+    so a rerun after a kill never starts a second runner beside the orphan supervisor."""
+    return common.file_lock(Path(sdir) / 'register.lock', wait=REGISTER_WAIT_S)
+
+
 def launch_lock(flow):
     """The flow lock of a flow with flow.json (else nothing), for the launch of one runner.
 
@@ -112,6 +119,7 @@ def launch_supervisor(sdir, repo, flow):
             proc = subprocess.Popen([sys.executable, str(SCRIPT), '_supervise', str(sdir)],
                                     cwd=repo, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, **detach_kwargs())
+        common.crash_point('proc.supervisor.started')  # the supervisor runs on: an orphan
         deadline = time.monotonic() + (REGISTER_WAIT_S if guarded else 5)
         while read_json(sdir / 'state.json', {}).get('status') == 'starting':
             if proc.poll() is not None or time.monotonic() >= deadline:
@@ -190,13 +198,21 @@ def session_result(sdir, meta, st):
 
 def finish_launch(sdir, meta, flow):
     """A reserved session with session.json and no registered supervisor: a launch that a kill
-    stopped. Start only its supervisor; never make a second session."""
-    st = read_json(sdir / 'state.json', {}) or {}
+    stopped. Start only its supervisor; never make a second session.
+
+    The supervisor of the killed launch may still start (an orphan). Under register_lock it
+    either registered already (its result is reported) or it finds the one started here and
+    exits with no write; the result names the registered supervisor.
+    """
+    with register_lock(sdir):
+        st = read_json(sdir / 'state.json', {}) or {}
+        if not st.get('pid'):
+            st = {k: v for k, v in st.items() if k != 'last_error'}
+            st.update(status='starting', seq=st.get('seq') or 0, events=st.get('events') or [])
+            write_json(sdir / 'state.json', st)
     if not st.get('pid'):
-        st = {k: v for k, v in st.items() if k != 'last_error'}
-        st.update(status='starting', seq=st.get('seq') or 0, events=st.get('events') or [])
-        write_json(sdir / 'state.json', st)
-        st = {'pid': launch_supervisor(sdir, meta['repo'], flow).pid}
+        launch_supervisor(sdir, meta['repo'], flow)
+        st = read_json(sdir / 'state.json', {}) or {}
     return session_result(sdir, meta, st)
 
 

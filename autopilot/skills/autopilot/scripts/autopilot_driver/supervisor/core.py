@@ -17,6 +17,7 @@ from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_c
 from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
+from ..sessions import register_lock
 from ..watch import current_run, WAIT_QUIET
 from .prompts import describe_prompt
 
@@ -67,6 +68,22 @@ class SupervisorCore:
                                      self.meta.get('executor'))
         except Exception:  # never let the model-source label stop a run
             self.setup = None
+
+    def register(self):
+        """Record this supervisor (its pid and start token) in state.json under register_lock.
+
+        False, with nothing written, when another live supervisor registered first: after a
+        launch that a kill stopped, its orphan supervisor and the one of the rerun may both
+        start, and only one of them runs the session.
+        """
+        with register_lock(self.sdir):
+            disk = read_json(self.sdir / 'state.json', {}) or {}
+            pid = disk.get('pid')
+            if pid and pid != os.getpid() and not common.owner_gone(pid, disk.get('pid_token')):
+                return False
+            self.state['pid_token'] = common.own_token()
+            self.save()
+        return True
 
     def save(self):
         with self.state_lock:

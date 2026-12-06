@@ -63,9 +63,13 @@ class CrashPoint(TempDir):
         self.assertFalse(marker.exists())     # no finally block runs
 
     def test_a_labelled_child_runs_on_after_the_kill(self):
+        """The child writes its output after the kill, then ends its work: its output goes to
+        a temp file, never to the pipe of a dead parent (SIGPIPE would end it there)."""
         done = self.dir / 'child-done.txt'
         child = [sys.executable, '-c',
-                 f'import time; time.sleep(0.5); open({str(done)!r}, "w").write("ok")']
+                 'import sys, time; time.sleep(0.5); print("x" * 200000); '
+                 'print("e" * 200000, file=sys.stderr); sys.stdout.flush(); '
+                 f'open({str(done)!r}, "w").write("ok")']
         res = run_python(f'''
             from autopilot_driver import common
             common.run_quiet({child!r}, label='slow')
@@ -83,6 +87,45 @@ class CrashPoint(TempDir):
     def test_a_label_without_the_crash_point_runs_the_child_as_before(self):
         code, out = common.run_quiet([sys.executable, '-c', 'print("hi")'], label='slow')
         self.assertEqual((code, out), (0, 'hi'))
+        both = [sys.executable, '-c',
+                'import sys; print("out\\r\\nmore"); print("err", file=sys.stderr); sys.exit(3)']
+        for label in (None, 'slow'):
+            with self.subTest(label=label):
+                self.assertEqual(common.run_quiet(both, label=label), (3, 'out\nmore\nerr'))
+                self.assertEqual(common.run_quiet(both, label=label, stderr=False),
+                                 (3, 'out\nmore'))
+
+    def test_the_child_watch_learns_the_pid_before_the_crash_point(self):
+        seen = []
+        note = lambda label, pid: seen.append((label, pid, os.getpid()))  # noqa: E731
+        common.CHILD_WATCH.append(note)
+        self.addCleanup(common.CHILD_WATCH.remove, note)
+        code, out = common.run_quiet([sys.executable, '-c', 'import os; print(os.getpid())'],
+                                     label='slow')
+        self.assertEqual((code, seen), (0, [('slow', int(out), os.getpid())]))
+        common.run_quiet([sys.executable, '-c', 'pass'])  # no label: no note
+        self.assertEqual(len(seen), 1)
+
+    def test_a_note_that_fails_stops_the_child(self):
+        done = self.dir / 'child-done.txt'
+        child = [sys.executable, '-c',
+                 f'import time; time.sleep(1); open({str(done)!r}, "w").write("ok")']
+
+        def note(label, pid):
+            raise RuntimeError('the journal cannot be written')
+
+        common.CHILD_WATCH.append(note)
+        self.addCleanup(common.CHILD_WATCH.remove, note)
+        with self.assertRaises(RuntimeError):
+            common.run_quiet(child, label='slow')
+        time.sleep(1.5)
+        self.assertFalse(done.exists())  # an unstored child never works on
+
+    def test_a_labelled_child_that_times_out_is_stopped(self):
+        code, out = common.run_quiet([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                     timeout=0.5, label='slow')
+        self.assertIsNone(code)
+        self.assertIn('timed out', out)
 
 
 class AtomicWrite(TempDir):

@@ -26,6 +26,8 @@ class Supervisor(SupervisorCore, ScanMixin, LimitMixin, PromptMixin, ProgressMix
 
 def cmd_supervise(args):
     sup = Supervisor(args.sdir)
+    if not sup.register():
+        return  # another supervisor runs this session: this one leaves its files alone
     try:
         sup.run()
         sup.linger()
