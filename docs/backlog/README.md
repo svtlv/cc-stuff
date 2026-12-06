@@ -61,6 +61,7 @@ The runner-lifetime, account-switch, and reset-wake items have different require
   Closes the gap between the driver check and the agrouter config read.
 - [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
   `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
+- [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).
 
 ## Later (`worth: later`)
 

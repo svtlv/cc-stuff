@@ -14,20 +14,20 @@
 | 1 | Start the supervisor outside the host | none | done | `docs/plans/20261206-story-1-start-the-supervisor-outside-the-host.md` | `feature/autopilot-limit-recovery-1-start-the-supervisor-outside-the-host` | [#5](https://github.com/svtlv/cc-stuff/pull/5) |
 | 2 | Make the driver state and operations kill-safe | none | done | `docs/plans/20261206-autopilot-story-2-kill-safe-driver.md` | `feature/autopilot-limit-recovery-2-make-the-driver-state-and-operations-kil` | [#10](https://github.com/svtlv/cc-stuff/pull/10) |
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
-| 4 | Resume every autopilot process at its exact step | 2 | queued | — | — | — |
+| 4 | Resume every autopilot process at its exact step | 2 | running | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | — |
 | 5 | Record the account and probe the quota | 1 | done | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | [#7](https://github.com/svtlv/cc-stuff/pull/7) |
 | 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
 | 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
 | 8 | Restart lost supervisors with a watchdog | 1, 4 | queued | — | — | — |
 | 9 | Wake the chat at the reset and continue the flow | 6, 8 | queued | — | — | — |
 | 10 | Count a task as done only with its commit | none | done | `docs/plans/20261206-autopilot-story-10-count-a-task-as-done-only-with-its-commit.md` | `feature/autopilot-limit-recovery-10-count-a-task-as-done-only-with-its-commi` | [#6](https://github.com/svtlv/cc-stuff/pull/6) |
-| 11 | Open a ready pull request when a stopped run finished | 2, 10 | queued | — | — | — |
+| 11 | Open a ready pull request when a stopped run finished | 2, 10 | running | `docs/plans/20261206-autopilot-story-11-ready-pr-after-stopped-run.md` | `feature/autopilot-limit-recovery-11-open-a-ready-pull-request-when-a-stopped` | — |
 | 12 | Give queued prompts a safety deadline | 2 | queued | — | — | — |
 | 13 | Start the epic clean and guard story branches | 2 | queued | — | — | — |
 | 14 | Carry Codex session resumes through the generated wrappers | none | done | `docs/plans/20261206-autopilot-story-14-carry-codex-session-resumes-through-the-generated-wrappers.md` | `feature/autopilot-limit-recovery-14-carry-codex-session-resumes-through-the` | [#8](https://github.com/svtlv/cc-stuff/pull/8) |
 | 15 | Keep the ralphex resume match in configs and restarts | 4, 14 | queued | — | — | — |
 | 16 | Route subagents through agrouter | none | done | `docs/plans/20261206-story-16-route-subagents-through-agrouter.md` | `feature/autopilot-limit-recovery-16-route-subagents-through-agrouter` | [#9](https://github.com/svtlv/cc-stuff/pull/9) |
-| 17 | Clean Windows process launches | 1 | running | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | — |
+| 17 | Clean Windows process launches | 1 | done | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | [#11](https://github.com/svtlv/cc-stuff/pull/11) |
 | 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17 | queued | — | — | — |
 | 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
 <!-- /autopilot:steps -->
