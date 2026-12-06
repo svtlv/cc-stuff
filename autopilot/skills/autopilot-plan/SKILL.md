@@ -166,11 +166,18 @@ Handle each `PROMPT` in this fixed order, one prompt at a time:
    codebase settles) gets the answer now: `AP answer <session> ... --by
    agent --reason "trivial: <why>"`. Post one `⏩` line and go to step 5.
 3. Show a critical prompt in plain text with numbered options, the
-   recommended one marked, "or answer in your own words", and the
-   auto-answer clock time from the `PROMPT` line.
+   recommended one marked, "or answer in your own words", the
+   auto-answer clock time from the `PROMPT` line and the worker that waits.
+   Send a push notification (`PushNotification` or `AP notify`). The text
+   is the last part of the last message ("Showing a Question" in
+   `../autopilot/references/hosts.md`). Nothing follows it, and the turn
+   ends. Start step 5 first, because no tool call can follow the text.
 4. On the user's reply, send `AP answer <session> ...`. Put feedback with
    quotes, `$` or backticks in a file and pass `--text-file <file>`.
-5. Start `AP next <session>` again in the background and end the turn.
+5. Keep one `AP next <session>` in flight in the background: start it
+   before the text of step 3, or after the answer of step 4. On a
+   `reminder` event, show the whole form again as the last part, run
+   `AP notify` and end the turn.
 
 **`question`** — Pick the option that best fits the task and the codebase;
 read the relevant code briefly when the choice depends on it. Answer with
@@ -220,7 +227,8 @@ in `../autopilot/references/reviews.md`:
   planning goes on.
 
 **`choice`, `yesno`, `text`** — Relay the prompt verbatim with a registered
-recommendation and answer with the matching flag.
+recommendation and answer with the matching flag. A `text` prompt has no
+safe default and no timer: it is untimed.
 
 **`⏱` auto-answered line** — Tell the user in one line what was chosen and
 why. When they reply later with a different wish, apply it at the next
@@ -246,7 +254,8 @@ once and fix nothing yourself: report a problem in Step 6.
 When this skill was invoked by the `autopilot` skill, return to it after
 this step: its decide step offers further revisions. Otherwise ask "Plan
 ready. Any changes?" with the `plan_review` response time (30 min; no reply
-means no changes). On a change request, run revision rounds per
+means no changes). Show it in plain text as the last part of the message,
+with a push notification. On a change request, run revision rounds per
 `plan-revision.md` until the user is done.
 
 ## Step 6 — Hand Over
@@ -265,6 +274,19 @@ Run it with <run-only command in the host's form> docs/plans/<name>.md
 ```
 
 Do not start implementation from this skill.
+
+## Showing Questions
+
+Show every question as "Showing a Question" in
+`../autopilot/references/hosts.md` says. A timed question is plain text,
+with a push notification, as the last part of the last message. Nothing
+follows a question. Never use a blocking dialog for a timed question.
+
+| Question | Kind |
+|---|---|
+| A critical `question`, `choice`, `yesno` or `draft` prompt of the runner (Step 4) | Timed: plain text, then the notification |
+| Resume or stop an active session (Step 2), "Plan ready. Any changes?" (Step 5) | Timed: plain text, then the notification |
+| The task description (Step 1), missing tools (Step 0), a `text` prompt, which plan to pick | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 
 ## Rules
 

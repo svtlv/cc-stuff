@@ -882,6 +882,9 @@ class AutopilotDriver(unittest.TestCase):
         # the open prompt does not wake wait again; the reminder does
         rep = self.wait(sid, rep['seq'])
         self.assertEqual([e['kind'] for e in rep['new_events']], ['reminder'])
+        form = rep['new_events'][0]['text']  # the whole form of the prompt, to show it again
+        self.assertTrue(form.startswith('Question prompt '))
+        self.assertIn('Reply your answer as text.', form)
         self.drive('extend', sid, '--never')
         time.sleep(6)  # past the old 10 s deadline
         rep = self.drive('wait', sid, '--timeout', '1', '--since', str(rep['seq']))
@@ -1230,6 +1233,14 @@ class ResponsePolicy(unittest.TestCase):
             policy = timing.load_policy()
         self.assertEqual((policy['question']['timeout'], policy['decide']['timeout']), (600, 3600))
 
+    def test_a_reminder_event_prints_the_marker_and_the_whole_form_in_next(self):
+        form = 'Question prompt 3: Pick\n  1. A\n  2. B\nReply a number from 1 to 2.'
+        line = events.event_line({'kind': 'reminder', 'question': 'choice: Pick', 'left_s': 600,
+                                  'text': form})
+        self.assertTrue(line.startswith('\u23f0 REMINDER: choice: Pick still waits for you (10 min left)'))
+        self.assertTrue(line.endswith(form))
+        self.assertIn('AP notify', line.split('\n')[0])
+
     def test_ask_timer_reminds_then_expires_and_cancels(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AUTOPILOT_STATE_DIR=tmp,
@@ -1238,8 +1249,12 @@ class ResponsePolicy(unittest.TestCase):
                 out = subprocess.run([sys.executable, str(DRIVER), 'ask-timer', *a], env=env,
                                      capture_output=True, text=True, check=True).stdout
                 return json.loads(out)
-            self.assertEqual(timer('start', '--id', 'impl', '--decision', 'decide')['state'], 'pending')
-            self.assertEqual(timer('wait', '--id', 'impl')['state'], 'reminder')
+            form = 'Question: Implement now?\n  1. yes\n  2. no\nReply 1 or 2.'
+            self.assertEqual(timer('start', '--id', 'impl', '--decision', 'decide',
+                                   '--text', form)['state'], 'pending')
+            reminder = timer('wait', '--id', 'impl')
+            self.assertEqual(reminder['state'], 'reminder')
+            self.assertEqual(reminder['text'], form)  # the chat shows the whole form again
             self.assertEqual(timer('wait', '--id', 'impl')['state'], 'expired')
             timer('start', '--id', 'impl2', '--decision', 'decide')
             timer('cancel', '--id', 'impl2')

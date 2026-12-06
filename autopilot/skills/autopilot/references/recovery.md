@@ -16,6 +16,12 @@ failed ─► classify ─► known fix? ──yes──► apply ─► log ─
 playbook starts where the driver gives up: fatal errors, the restart limit,
 or the same error three times.
 
+Every question of this playbook is timed (`recovery` or `limit`), unless
+the table says that only the user can fix it. Show it as plain text with a
+push notification, as the last part of the message, and end the turn
+("Showing a Question" in `hosts.md`). Never use a blocking dialog. Nothing
+follows the question.
+
 ## Known Problems
 
 | Signal in `last_error` / `recent_errors` | Fix | Safe without asking |
@@ -89,7 +95,7 @@ the workers themselves:
 | A worker subagent ends without its JSON summary | Read `AP flow status --flow <flow>`. Start a new worker with a new label and a resume brief ("Restart a Worker" in `orchestrator.md`). |
 | `flow next` reports `LOST session` | The supervisor exited. The new worker runs `AP resume <session>` for a run (the story stays on the session), or starts the plan again with the same `--flow` and `--step`. |
 | `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. Start a new worker with a new label; its claim marks the old one `lost`. |
-| 3 restarts of one stage and story (`restarts` in `flow status`) | Start no new worker. Ask a `recovery` question: retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
+| 3 restarts of one stage and story (`restarts` in `flow status`) | Start no new worker. Ask a `recovery` question through the queue ("Showing a Question" in `hosts.md`): retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
 | `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again. |
 | A conflict the worker cannot resolve safely | The worker asks a `recovery` question with the conflicting files in a details file. Never take one side of a conflict without a check. |
 | A failed story | Its dependents are `blocked`. A retry queues it again (`design step <id> --state queued`), which also frees them. |

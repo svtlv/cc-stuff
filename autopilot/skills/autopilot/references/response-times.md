@@ -13,7 +13,7 @@ with the recommendation, so the flow does not stop on each small choice.
 
 ```
 PROMPT ─► pick the recommendation ─► triage ─┬─ trivial  ─► answer now (--by agent) ─► post one ⏩ line
-                                             └─ critical ─► ask with the response time (table below)
+                                             └─ critical ─► show it in plain text with the response time (table below)
 ```
 **Note:** the triage happens after the recommendation is known. Only a
 critical prompt waits for the user.
@@ -84,7 +84,8 @@ question = never
 ```
 
 `AUTOPILOT_TIMEOUTS="decide=2h,question=15m"` overrides for one shell.
-Values: `90s`, `10m`, `1h`, `1h30m`, `never`. A session keeps the policy it
+Values: `90s`, `10m`, `1h`, `1h30m`, `never`. `<key>.remind = never` turns the
+reminder of that key off, also the built-in third-of-the-wait default. A session keeps the policy it
 started with.
 
 ## Three Kinds of Timers
@@ -92,7 +93,7 @@ started with.
 | Asked by | Timer | Commands |
 |---|---|---|
 | The runner (planner questions, draft, plan review, runtime prompts) | The driver's supervisor: fires even when the chat is idle | `recommend` (what to send), `extend`, `answer` |
-| The agent (`decide`, `run_start`, `limit`, `recovery`, `preflight`, `plan_pick`) | `ask-timer` | `start`, `wait`, `cancel`, `extend` |
+| The agent (`decide`, `run_start`, `limit`, `recovery`, `preflight`, `plan_pick`) | `ask-timer` | `start` (with `--text`: the form to show again), `wait`, `cancel`, `extend` |
 | A flow worker or the orchestrator (`triage`, `design`, `decide`, and every runner prompt of a worker session) | The queue head timer of the flow | `question add`, `shown`, `answer`, `extend` |
 
 ## The Queue Head Timer
@@ -117,17 +118,18 @@ orchestrator shows it. No question expires before the user saw it.
 - A session prompt in the queue has no timer of its own (`queue: true`):
   the head timer decides for it.
 - A head that is not shown never expires. A shown head that comes back to
-  a new chat (`REPLAY`) keeps its deadline.
+  a new chat (`REPLAY`) keeps its deadline. A shown head with no reply comes
+  back once as `REPOST` ("Reminders" below).
 - `question extend <qid> --by 30m` gives more time; `--never` turns the
   auto-answer off.
 
 Agent timer flow:
 
 ```
-ask in plain text ─► AP ask-timer start --id <flow>-decide --decision decide
+show the form ─► AP ask-timer start --id <flow>-decide --decision decide --text "<the form>"
         │
         ▼
-AP ask-timer wait --id <flow>-decide ─┬─ reminder ─► post reminder ─► wait again
+AP ask-timer wait --id <flow>-decide ─┬─ reminder ─► show the whole form again (last), AP notify, end the turn
    (≤ 25 min per call)                ├─ pending  ─► wait again (chunk ended)
                                       ├─ expired  ─► act on the recommendation, log it --by auto
                                       └─ never    ─► no timer: wait for the user
@@ -136,43 +138,70 @@ user replies ─► AP ask-timer cancel --id ... ─► act on the reply, log it
 **Note:** each `wait` call returns within 25 minutes (`--max 1500`), so
 background commands in hosts with a 30-minute limit never time out. In
 hosts without completion notices, use `--max 60` so a reply is noticed
-between calls.
+between calls, and add `--nudge` to `ask-timer start` so a timer process wakes the
+chat at the reminder time and at the deadline. A `reminder` result carries the whole stored form as `text`
+(`ask-timer start --text`): show it again as the last part, run `AP notify`,
+and end the turn ("Reminders of runner prompts" in `hosts.md`).
 
 ## Asking
 
-Always state the recommendation and the time:
+Show every timed question as plain text, as the last part of the last
+message, and end the turn ("Showing a Question" in `hosts.md`). Nothing
+follows the question. Never use a blocking dialog for it. Always state the worker that waits, the
+recommendation and the clock time of the default. For a queue question the
+driver builds this form (`text` of `question shown`), so the chat copies it:
 
 ```
-Plan explained above. Implement it now?
-  1. Implement in a new worktree (recommended: plan accepted, 6 tasks, tests
-     included; planned on master, so the run gets its own worktree)
+Question f1.q2: Implement the plan now?
+  1. Implement in a new worktree
   2. Implement here, on a new branch
   3. Revise the plan
   4. Stop here
-I'll start implementing at 16:40 (in 60 min) if you don't answer.
-Say "wait" for more time.
+Recommended: Implement in a new worktree (plan accepted, 6 tasks, tests included)
+Default: the recommended answer is taken at 16:40 (in 60 min).
+Reply a number from 1 to 4. Reply wait for 30 more minutes.
+The simple worker waits for this answer.
 ```
 
-Use the clock time and the duration. For runner prompts, read
+Use the clock time and the duration. A question with no auto-answer says
+that it waits for the user, with no clock time. For runner prompts, read
 `auto_answer_in_s` from the report; it is null when auto-answer is off.
+A timer that the agent keeps (`ask-timer`) stores the form with `--text`.
 
 ## Reminders
 
-Decisions with a reminder (`draft`, `decide`, `run_start`) get one message
-before the deadline: "⏰ 15 min left to review the plan; then I'll start
-implementing." Runner prompts raise a `reminder` event; agent timers return
-`reminder` from `wait`. When the host can notify outside the chat (for
-example a push notification tool), use it for reminders and for the first
-ask of `draft` and `decide`.
+Decisions with a reminder (`draft`, `decide`, `design`, `run_start`) get one
+message before the deadline. A queue question that has no reminder in the
+table gets one when a third of its wait is left (a built-in default, not a
+config key). A question with no timer gets none. A reminder shows the
+whole form again, never a short line:
+
+- A queue question comes back from `flow next` as `REPOST`. Show its text
+  again as the last part, send the push notification, and end the turn.
+- A runner prompt raises a `reminder` event, and an agent timer returns
+  `reminder` from `wait`. Both carry the whole stored form (`text`). Show it
+  again as the last part, run `AP notify --text "<question and time>"`, and
+  end the turn. The agent timers post the whole form again at their
+  `reminder`.
+
+When the host can notify outside the chat (for example a push notification
+tool), use it for every reminder and for the first ask of each question.
 
 ## More Time, or None
 
 | User says | Action |
 |---|---|
-| "wait", "give me more time", "I'm reading" | `AP extend <session> --by 30m` (runner prompt) or `AP ask-timer extend --id ... --by 30m`; confirm the new time |
-| "I'll answer later", "don't decide for me" | `--never`: no auto-answer for this question |
+| "wait", "more time", "give me more time", "I'm reading" | A queue question: `AP question answer <qid> --reply "wait"` (30 min more). A runner prompt: `AP extend <session> --by 30m`. An agent timer: `AP ask-timer extend --id ... --by 30m`. Confirm the new time. |
+| "never", "no auto-answer", "I'll answer later", "don't decide for me" | `--never`: no auto-answer for this question |
 | "don't wait for me", "decide yourself" | Answer now with the recommendation (`--by agent`), log it |
 | "for this run, wait an hour on everything" | Pass `AUTOPILOT_TIMEOUTS` on the next `plan`/`run`, and use `--seconds` on agent timers |
+
+The words of `--reply` for a queue question are: a number or an option text;
+a draft's `accept`, `revise: <text>`, `edited` and `reject`; `yes` and `no`;
+`recommended` or `default`; `wait` or `more time`; `never` or
+`no auto-answer`. Any other reply on a question that needs an option or an
+action comes back with `understood: false` and the form again. A free-text
+question takes any text.
 
 ## Late Replies
 

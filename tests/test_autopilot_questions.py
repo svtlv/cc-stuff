@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, flows, questions, supervisor, timing  # noqa: E402
+from autopilot_driver import common, flows, qshow, questions, supervisor, timing  # noqa: E402
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
@@ -127,6 +127,35 @@ class FifoAndTimers(Queue):
         out = questions.shown(qid)
         self.assertEqual(out['auto_answer_in_s'], 3600)
         self.assertEqual(out['remind_at'], self.clock + 3600 - 900)
+
+    def test_a_reminder_set_to_never_stays_off(self):
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_TIMEOUTS': 'choice.remind=never'}):
+            qid = self.add()['qid']  # choice: 10 min wait, its reminder turned off
+            out = questions.shown(qid)
+        self.assertEqual(out['auto_answer_in_s'], 600)
+        self.assertIsNone(out['remind_at'])
+
+    def test_a_key_without_a_reminder_reminds_when_a_third_of_the_wait_is_left(self):
+        qid = self.add()['qid']  # choice: 10 min and no reminder in the policy
+        self.assertIsNone(questions.load_policy()['choice']['remind_before'])
+        out = questions.shown(qid)
+        self.assertEqual((out['auto_answer_in_s'], out['remind_at']), (600, self.clock + 400))
+        questions.answer(qid, choice=1, by='user')
+        triage = self.add('One story or an epic?', options=['one story', 'epic'],
+                          decision='triage')['qid']
+        self.assertEqual(questions.shown(triage)['remind_at'], self.clock + 600)  # 15 min wait
+        questions.answer(triage, choice=1, by='user')
+        # more time given before the show: a fixed wait and no reminder, as before
+        later = self.add('Later?')['qid']
+        questions.extend(later, by='30m')
+        self.assertIsNone(questions.shown(later)['remind_at'])
+        questions.answer(later, choice=1, by='user')
+        # no timer or no auto-answer: nothing to remind of
+        pick = self.add('Which plan?', decision='plan_pick')['qid']
+        self.assertIsNone(questions.shown(pick)['remind_at'])
+        questions.answer(pick, choice=1, by='user')
+        free = self.add('Cache key?', options=None, recommend=None, decision='question')['qid']
+        self.assertIsNone(questions.shown(free)['remind_at'])
 
     def test_extend_by_and_never(self):
         qid = self.add()['qid']
@@ -346,6 +375,302 @@ class SessionQuestions(Queue):
                                **dict({'recommend': None}, **rec))['qid']
                 self.assertTrue(questions.answer(qid, by='user', **flags)['sent'])
                 self.assertEqual(self.inbox(sdir)[0]['send'], send)
+
+
+class PlainForm(Queue):
+    """The text the chat shows for a question, and the seconds to its default."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = unittest.mock.patch.object(timing, 'now', lambda: self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_form_has_every_part(self):
+        qid = self.add(details_file=str(self.write('details.md', '# Why\n')))['qid']
+        text = questions.shown(qid)['text']
+        for part in (f'Question {qid}: Which store?', '  1. SQLite', '  2. Files',
+                     'Recommended: SQLite (fewer services)',
+                     f"Default: the recommended answer is taken at {timing.clock(600)}.",
+                     'Details: ', 'Reply a number from 1 to 2.', 'Reply wait for 30 more minutes.',
+                     'Worker worker-1 waits.'):
+            self.assertIn(part, text)
+        self.assertEqual(text.splitlines()[-1], 'Worker worker-1 waits.')  # who waits is last
+
+    def test_how_to_answer_follows_the_kind(self):
+        cases = [({'kind': 'yesno', 'options': None, 'recommend': 1}, 'Reply yes or no.'),
+                 ({'kind': 'draft', 'options': None, 'recommend': 1},
+                  'Reply accept, revise: <your text>, edited or reject.'),
+                 ({'kind': 'question', 'options': None, 'recommend': None},
+                  'Reply your answer as text.'),
+                 ({'options': ['A', common.OTHER]}, 'Reply a number, or your own text.')]
+        for kw, how in cases:
+            with self.subTest(kind=kw.get('kind')):
+                qid = self.add(**kw)['qid']
+                self.assertIn(how, questions.shown(qid)['text'])
+                questions.cancel(self.flow, 'next case')
+
+    def test_the_labels_say_who_waits(self):
+        cases = [('design-1', 'The design worker waits for this answer'),
+                 ('simple-1', 'The simple worker waits for this answer'),
+                 ('story-3-r1', 'The story 3 worker waits for this answer'),
+                 ('story-6a', 'The story 6a worker waits for this answer'),
+                 ('orchestrator', 'The flow waits for this answer'),
+                 ('publisher', 'Worker publisher waits')]
+        for label, text in cases:
+            with self.subTest(label=label):
+                self.assertEqual(questions.qshow.waiting_label(label), text)
+        self.assertEqual(questions.qshow.waiting_label('story-3', 'Story 3: Users'),
+                         'The story 3 worker waits for this answer (Story 3: Users)')
+
+    def test_the_form_of_a_runner_prompt_for_a_standalone_reminder(self):
+        prompt = {'id': 4, 'kind': 'choice', 'question': 'Pick a store',
+                  'options': ['SQLite', 'Files']}
+        rec = {'prompt_id': 4, 'summary': 'Files', 'reason': 'no new service'}
+        form = questions.qshow.prompt_form(prompt, 'run', rec, 300)
+        self.assertEqual(form.splitlines()[:3], ['Question prompt 4: Pick a store', '  1. SQLite',
+                                                  '  2. Files'])
+        for part in ('Recommended: Files (no new service)', 'Default: the recommended answer is '
+                     'taken at', 'Reply a number from 1 to 2.', 'Worker run waits.'):
+            self.assertIn(part, form)
+        bare = questions.qshow.prompt_form(dict(prompt, kind='question', options=[]), 'plan')
+        self.assertIn('No default: the question waits for you.', bare)
+        self.assertIn('Reply your answer as text.', bare)
+
+    def test_a_form_with_no_recommendation_names_the_fallback_of_the_deadline(self):
+        prompt = {'id': 5, 'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B']}
+        form = questions.qshow.prompt_form(prompt, 'run', None, 300, ('A', 'the safe fallback'))
+        self.assertIn('Recommended: A (the safe fallback)', form)
+        self.assertIn('Default: the recommended answer is taken at', form)
+        self.assertIn('No default', questions.qshow.prompt_form(prompt, 'run', None, 300))
+
+    def test_a_reply_that_is_an_option_label_with_a_final_period_picks_it(self):
+        q = {'qid': 'q1', 'kind': 'choice', 'options': ['Keep the current settings.', 'Reset']}
+        self.assertEqual(questions.qshow.parse_reply(q, 'Keep the current settings.'),
+                         ('answer', {'choice': 1}))
+        self.assertEqual(questions.qshow.parse_reply(q, 'keep the current settings'),
+                         ('answer', {'choice': 1}))
+        self.assertEqual(questions.qshow.parse_reply(q, 'reset!'), ('answer', {'choice': 2}))
+
+    def test_the_seconds_to_the_default(self):
+        qid = self.add()['qid']
+        self.assertEqual(self.get(qid)['default_in_s'], 600)  # not shown: as if shown now
+        questions.shown(qid)
+        self.clock += 100
+        self.assertEqual(self.get(qid)['default_in_s'], 500)
+        questions.extend(qid, by='1h')
+        self.assertEqual(self.get(qid)['default_in_s'], 3600)
+        questions.extend(qid, never=True)
+        got = self.get(qid)
+        self.assertIsNone(got['default_in_s'])
+        self.assertIn('No default: the question waits for you.',
+                      questions.qshow.plain_form(got, got['default_in_s']))
+        early = self.add('Second?')['qid']  # extended before it is shown
+        questions.extend(early, by='2h')
+        self.assertEqual(self.get(early)['default_in_s'], 7200)
+        self.assertEqual(self.add('Third?', recommend=None, recommend_text='Files')['qid'],
+                         f'{self.flow}.q3')
+        self.assertEqual(self.get(f'{self.flow}.q3')['default_in_s'], 600)
+
+    def test_no_default_without_a_recommendation_or_a_timeout(self):
+        free = self.add('Which name?', kind='question', options=None, recommend=None)['qid']
+        self.assertIsNone(self.get(free)['default_in_s'])
+        picked = self.add('Which plan?', decision='plan_pick')['qid']  # no timeout in the policy
+        self.assertIsNone(self.get(picked)['default_in_s'])
+
+    def test_shown_returns_the_text_and_list_the_open_block(self):
+        self.assertIsNone(questions.list_questions(self.flow)['open_block'])
+        first, second = self.add('First?')['qid'], self.add('Second?')['qid']
+        listed = questions.list_questions(self.flow)
+        block = listed['open_block']  # the head, not shown yet: as if shown now
+        self.assertIn('Open question', block)
+        self.assertIn(f'{first} still waits for you: First?', block)
+        self.assertIn('  2. Files', block)
+        self.assertIn('Recommended: SQLite', block)
+        self.assertIn(f"{timing.clock(600)}", block)
+        self.assertNotIn('Second?', block)
+        out = questions.shown(first)
+        self.assertEqual(out['text'].splitlines()[0], f'Question {first}: First?')
+        self.assertIn(second, [q['qid'] for q in listed['questions']])
+        questions.answer(first, choice=1, by='user')
+        self.assertIn(f'{second} still waits', questions.list_questions(self.flow)['open_block'])
+
+
+class Replies(Queue):
+    """question answer --reply: a number, an option, a word or free text."""
+
+    def reply(self, qid, text, **kw):
+        return questions.answer_reply(qid, text, **kw)
+
+    def test_a_number_an_option_and_a_yes_or_no(self):
+        for text, choice in (('1', 1), ('Files', 2), ('files.', 2), (' 2 ', 2)):
+            with self.subTest(text=text):
+                qid = self.add()['qid']
+                got = self.reply(qid, text)
+                self.assertEqual((got['understood'], got['state'], got['answer']['choice'],
+                                  got['answer']['by']), (True, 'answered', choice, 'user'))
+        yesno = self.add('Push?', kind='yesno', options=None, recommend=2)['qid']
+        self.assertEqual(self.reply(yesno, 'Yes')['answer']['summary'], 'yes')
+        yesno = self.add('Push?', kind='yesno', options=None, recommend=2)['qid']
+        self.assertEqual(self.reply(yesno, 'n')['answer']['summary'], 'no')
+
+    def test_the_draft_words(self):
+        for text, summary in (('accept', 'accept'), ('Revise: tighten it', 'revise: tighten it'),
+                              ('revise tighten it', 'revise: tighten it'), ('reject', 'reject'),
+                              ('edited', 'edited'), ('1', 'accept'), ('4', 'reject')):
+            with self.subTest(text=text):
+                qid = self.add('Accept?', kind='draft', options=None, recommend=1)['qid']
+                self.assertEqual(self.reply(qid, text)['answer']['summary'], summary)
+
+    def test_the_words_recommended_wait_and_never(self):
+        qid = self.add(recommend=2)['qid']
+        questions.shown(qid)
+        got = self.reply(qid, 'wait')
+        self.assertEqual((got['understood'], got['state'], got['default_in_s']),
+                         (True, 'open', 1800))
+        self.assertIn('Default: the recommended answer is taken at', got['text'])
+        self.assertEqual(self.reply(qid, 'More time')['default_in_s'], 1800)
+        got = self.reply(qid, 'never')
+        self.assertEqual((got['never_expires'], got['default_in_s']), (True, None))
+        self.assertIn('No default', got['text'])
+        self.assertTrue(self.reply(qid, 'no auto-answer')['never_expires'])
+        self.assertEqual(self.reply(qid, 'recommended')['answer']['summary'], 'Files')
+        draft = self.add('Accept?', kind='draft', options=None, recommend=2,
+                         recommend_text='split it')['qid']
+        self.assertEqual(self.reply(draft, 'default')['answer']['summary'], 'revise: split it')
+
+    def test_an_option_comes_before_a_word(self):
+        qid = self.add(options=['Wait', 'Never'], recommend=1)['qid']
+        self.assertEqual(self.reply(qid, 'never')['answer']['summary'], 'Never')
+
+    def test_an_unclear_reply_is_refused_with_the_form_again(self):
+        choice = self.add()['qid']
+        draft = self.add('Accept?', kind='draft', options=None, recommend=1)['qid']
+        free = self.add('Which name?', kind='question', options=None, recommend=None)['qid']
+        cases = [(choice, 'maybe later', 'cannot read'), (choice, '9', 'no option 9'),
+                 (choice, '', 'empty'), (draft, 'looks good', 'cannot read'),
+                 (draft, 'revise', 'revise needs the new text'),
+                 (draft, '2', 'revise needs the new text')]
+        for qid, text, why in cases:
+            with self.subTest(text=text):
+                got = self.reply(qid, text)
+                self.assertFalse(got['understood'])
+                self.assertIn(why, got['reason'])
+                self.assertIn(f'Question {qid}:', got['text'])
+                self.assertEqual(self.get(qid)['state'], 'open')
+        self.assertFalse(self.reply(free, 'recommended')['understood'])  # no recommendation
+        self.assertEqual(self.reply(free, 'kv store')['answer']['summary'], 'kv store')
+
+    def test_a_free_text_question_and_the_other_option(self):
+        free = self.add('Which name?', kind='question', options=['cache', 'store'],
+                        recommend=1)['qid']
+        self.assertEqual(self.reply(free, 'kv')['answer']['summary'], 'kv')
+        other = self.add(options=['A', common.OTHER], recommend=1)['qid']
+        self.assertFalse(self.reply(other, '2')['understood'])  # the number of Other
+        self.assertEqual(self.reply(other, 'my own')['answer']['summary'], 'my own')
+
+    def test_a_session_text_question_takes_a_free_reply_and_sends_it(self):
+        sdir = self.session({'id': 8, 'kind': 'text', 'prompt': 'Enter revision feedback'})
+        qid = self.add('Enter revision feedback', options=None, recommend=None,
+                       session=sdir.name, prompt=8)['qid']
+        with unittest.mock.patch.object(questions, 'post_answer') as post:
+            got = self.reply(qid, 'shorter, please')
+        self.assertTrue(got['understood'])
+        self.assertEqual(post.call_args.args[2], 'shorter, please\n')
+        self.assertEqual(got['answer']['summary'], 'shorter, please')
+
+    def test_a_question_that_is_not_open_gives_the_error_of_answer(self):
+        qid = self.add()['qid']
+        self.reply(qid, '1')
+        with self.assertRaisesRegex(questions.QuestionError, 'is answered'):
+            self.reply(qid, '2')
+
+    def test_the_command_line_exit_codes_and_the_default_by(self):
+        qid = self.add()['qid']
+        code, out = self.ap('question', 'answer', qid, '--reply', 'banana', ok=False)
+        self.assertEqual((code, out['understood']), (2, False))
+        self.assertIn('cannot read', out['reason'])
+        self.assertIn(f'Question {qid}:', out['text'])
+        code, out = self.ap('question', 'answer', qid, '--reply', '1', '--choice', '2', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('--reply takes the whole answer', out['error'])
+        code, out = self.ap('question', 'answer', qid, '--choice', '2', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('give --by', out['error'])
+        out = self.ap('question', 'answer', qid, '--reply', '2')
+        self.assertEqual((out['understood'], out['state'], out['answer']['by'],
+                          out['answer']['summary']), (True, 'answered', 'user', 'Files'))
+
+
+class UnshownCriticalAnswers(Queue):
+    """An agent answer to a critical question that the user never saw: a warning and a log."""
+
+    def notes(self):
+        return [e for e in self.flow_log() if e['kind'] == 'note']
+
+    def test_an_agent_answer_to_an_unshown_critical_question_warns_and_logs(self):
+        for key in qshow.CRITICAL:
+            with self.subTest(key):
+                qid = self.add(f'Decide {key}?', decision=key)['qid']
+                out = questions.answer(qid, choice=1, by='agent', reason='the user said so')
+                self.assertEqual((out['state'], out['sent']), ('answered', True))
+                self.assertIn(f'question {qid} is critical and was never shown', out['warning'])
+                self.assertIn('--reason', out['warning'])
+                note = self.notes()[-1]
+                self.assertEqual((note['qid'], note['by'], note['reason']),
+                                 (qid, 'agent', 'the user said so'))
+                self.assertIn('without showing', note['text'])
+        self.assertEqual(len(self.notes()), len(qshow.CRITICAL))
+
+    def test_the_answer_goes_through_without_a_reason_and_the_log_has_none(self):
+        qid = self.add(decision='decide')['qid']
+        out = questions.answer(qid, choice=2, by='agent')
+        self.assertEqual((out['state'], out['answer']['summary']), ('answered', 'Files'))
+        self.assertIn('never shown', out['warning'])
+        self.assertIsNone(self.notes()[-1]['reason'])
+
+    def test_a_shown_critical_question_and_the_other_keys_do_not_warn(self):
+        shown = self.add('Shown?', decision='decide')['qid']
+        questions.shown(shown)
+        trivial = [self.add(f'Trivial {key}?', decision=key)['qid']
+                   for key in ('choice', 'question', 'plan_pick', 'runtime', 'text')]
+        for qid in [shown] + trivial:
+            with self.subTest(qid=qid):
+                out = questions.answer(qid, choice=1, by='agent', reason='fine')
+                self.assertNotIn('warning', out)
+        self.assertEqual(self.notes(), [])
+
+    def test_a_user_answer_never_warns(self):
+        qid = self.add(decision='triage')['qid']
+        self.assertNotIn('warning', questions.answer(qid, choice=1, by='user'))
+        qid = self.add(decision='limit')['qid']
+        self.assertNotIn('warning', questions.answer_reply(qid, '1'))
+        self.assertEqual(self.notes(), [])
+
+    def test_a_reply_by_an_agent_warns_too(self):
+        qid = self.add(decision='recovery')['qid']
+        out = questions.answer_reply(qid, 'recommended', by='agent', reason='the user said so')
+        self.assertTrue(out['understood'])
+        self.assertIn('never shown', out['warning'])
+        self.assertEqual(self.notes()[-1]['reason'], 'the user said so')
+
+    def test_a_question_that_became_stale_has_no_warning_and_no_note(self):
+        sdir = self.session(dict(CHOICE))
+        qid = self.add('Pick a store', options=None, decision='limit', session=sdir.name,
+                       prompt=3)['qid']
+        common.write_json(sdir / 'state.json', {'status': 'waiting',
+                                                'waiting': dict(CHOICE, id=4)})
+        out = questions.answer(qid, choice=1, by='agent', reason='x')
+        self.assertEqual(out['state'], 'stale')
+        self.assertNotIn('warning', out)
+        self.assertEqual([n['text'] for n in self.notes() if 'without showing' in n['text']], [])
+
+    def test_the_command_prints_the_warning(self):
+        qid = self.add(decision='design')['qid']
+        out = self.ap('question', 'answer', qid, '--choice', '1', '--by', 'agent',
+                      '--reason', 'the user said so')
+        self.assertIn('never shown', out['warning'])
+        self.assertEqual(out['state'], 'answered')
 
 
 class SupervisorQueuePrompts(unittest.TestCase):

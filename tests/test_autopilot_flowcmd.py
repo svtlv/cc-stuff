@@ -114,6 +114,111 @@ def git(cwd, *args):
                           text=True).stdout.strip()
 
 
+class DesignReviewDetails(EpicRepo):
+    """The design-review question warns when the epic has no usable explanation file."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(DESIGN, SMALL)
+        self.flow = flows.start_flow('complex', 'build the digest platform',
+                                     str(self.repo))['flow']
+
+    def ask(self, **kw):
+        return questions.add(self.flow, 'design-1', 'Start the stories of this epic?',
+                             'the design is ready', 'design', recommend=1,
+                             approve_design=str(self.repo / DESIGN), **kw)
+
+    def test_a_missing_not_found_or_empty_details_file_warns_and_the_question_is_added(self):
+        cases = [('missing', {}, 'it has no --details-file'),
+                 ('not found', {'details_file': str(self.repo / 'none.md')}, 'was not found'),
+                 ('a folder', {'details_file': str(self.repo)}, 'was not found'),
+                 ('empty', {'details_file': str(self.write('empty.md', ''))}, 'is empty'),
+                 ('blank', {'details_file': str(self.write('blank.md', ' \n\n'))}, 'is empty')]
+        for name, kw, why in cases:
+            with self.subTest(name):
+                out = self.ask(**kw)
+                self.assertIn('no explanation of the epic', out['warning'])
+                self.assertIn(why, out['warning'])
+                self.assertIn('explain-summarize', out['warning'])
+                self.assertIsNone(out['details_file'])  # no unusable file is attached
+                self.assertEqual((out['state'], out['kind']), ('open', 'yesno'))
+        self.assertEqual(questions.list_questions(self.flow)['open'], len(cases))
+
+    def test_a_file_with_text_does_not_warn(self):
+        details = self.write('epic-explain.md', '# The epic\n\nIt adds the digest.\n')
+        out = self.ask(details_file=str(details))
+        self.assertNotIn('warning', out)
+        self.assertEqual(out['details_file'], str(details.resolve()))
+
+    def test_a_question_that_is_no_design_review_keeps_its_old_rules(self):
+        out = questions.add(self.flow, 'design-1', 'Which store?', 'x', 'choice',
+                            options=['SQLite', 'Files'], recommend=1)
+        self.assertNotIn('warning', out)
+        with self.assertRaisesRegex(questions.QuestionError, 'details file not found'):
+            questions.add(self.flow, 'design-1', 'Which store?', 'x', 'choice',
+                          options=['SQLite', 'Files'], recommend=1,
+                          details_file=str(self.repo / 'none.md'))
+
+    def test_the_command_prints_the_warning(self):
+        args = ('question', 'add', '--flow', self.flow, '--from', 'design-1', '--question',
+                'Start the stories of this epic?', '--approve-design', DESIGN,
+                '--recommend', '1', '--reason', 'revised', '--decision', 'design')
+        self.assertIn('no explanation of the epic', self.ap(*args)['warning'])
+        details = self.write('epic-explain.md', 'The epic adds the digest.\n')
+        out = self.ap(*args, '--details-file', str(details))
+        self.assertNotIn('warning', out)
+        self.assertEqual(out['details_file'], str(details.resolve()))
+
+
+class DesignReviewFlow(EpicRepo):
+    """A test flow end to end: the explanation of the epic reaches the user as the details file."""
+
+    ASK = ('question', 'add', '--from', 'design-1', '--question',
+           'Start the stories of this epic?', '--approve-design', DESIGN,
+           '--recommend', '1', '--reason', 'revised', '--decision', 'design')
+
+    def setUp(self):
+        super().setUp()
+        self.write(DESIGN, SMALL)
+        self.flow = self.ap('flow', 'start', '--kind', 'complex', '--task',
+                            'build the digest platform')['flow']
+        # the flow folder holds the file that the "Explain the epic" step of the design worker writes
+        self.flow_dir = self.state / 'flows' / self.flow
+
+    def flow_next_text(self):
+        res = subprocess.run([sys.executable, str(DRIVER), 'flow', 'next', '--flow', self.flow,
+                              '--timeout', '1'], cwd=self.repo, env=self.env,
+                             capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        return res.stdout
+
+    def check_details(self, explain):
+        self.assertTrue(explain.is_file() and explain.read_text(encoding='utf-8').strip())
+        q = self.ap(*self.ASK, '--flow', self.flow, '--details-file', str(explain))
+        self.assertNotIn('warning', q)
+        listed = self.ap('question', 'list', '--flow', self.flow)['questions']
+        self.assertEqual([item['details_file'] for item in listed if item['qid'] == q['qid']],
+                         [str(explain.resolve())])
+        self.assertIn(f'Details: {explain.resolve()}', self.flow_next_text().splitlines())
+
+    def test_the_explanation_file_is_the_details_file_of_the_review_question(self):
+        explain = self.flow_dir / 'epic-explain.md'
+        explain.write_text('# The epic\n\nSummary first, then the details.\n', encoding='utf-8')
+        self.check_details(explain)
+
+    def test_the_fallback_report_is_the_details_file_too(self):
+        explain = self.flow_dir / 'epic-explain.md'
+        explain.write_text('Compact report\n\nGoal: the digest platform.\nStories: 1 and 2.\n',
+                           encoding='utf-8')
+        self.check_details(explain)
+
+    def test_a_review_question_without_the_file_warns(self):
+        q = self.ap(*self.ASK, '--flow', self.flow)
+        self.assertIn('no explanation of the epic', q['warning'])
+        self.assertIsNone(q['details_file'])
+        self.assertNotIn('Details:', self.flow_next_text())
+
+
 class StoppedFlow(FlowState):
 
     def test_a_stopped_flow_refuses_every_runner_launch(self):
