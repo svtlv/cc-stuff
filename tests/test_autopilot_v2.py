@@ -104,7 +104,8 @@ class Repo(unittest.TestCase):
                 'status') not in ('done', 'failed', 'stopped'):
             time.sleep(0.1)
         # Windows cannot remove the temp folder while the supervisor has its log open
-        while time.time() < deadline and common.pid_alive(start['supervisor_pid']):
+        while os.name == 'nt' and time.time() < deadline \
+                and common.pid_alive(start['supervisor_pid']):
             time.sleep(0.1)
         return meta, runner
 
