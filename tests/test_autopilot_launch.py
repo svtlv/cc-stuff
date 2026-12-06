@@ -4,6 +4,7 @@ import argparse
 import ast
 import contextlib
 import ctypes
+import io
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import unittest.mock
@@ -21,8 +23,8 @@ import unittest.mock
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
-from autopilot_driver import (cli, common, control, hostenv, jobs, sessions, sleepguard,  # noqa: E402
-                              supervisor, watch)
+from autopilot_driver import (cli, common, control, hostenv, jobs, probe, sessions,  # noqa: E402
+                              sleepguard, supervisor, watch)
 
 # the session variables that an Orca chat, Claude Code and Codex set
 SESSION_VARS = {
@@ -1609,6 +1611,760 @@ class Helpers(unittest.TestCase):
         self.assertEqual(jobs.supervise_argv(['a'], 'launchd', 'l', '/f'),
                          ['a', '--env-file', '/f', '--launch-method', 'launchd',
                           '--launch-label', 'l'])
+
+
+
+class ProbeBase(unittest.TestCase):
+    """The probe on a temporary state folder: no real dummy and no real signal."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name) / 'state'
+        patch = unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        # the chat that runs the tests can set session variables: the probe tests need none
+        for name in [n for n in os.environ if hostenv.is_host_var(n)]:
+            os.environ.pop(name, None)
+        os.environ.pop(jobs.LAUNCH_METHOD_ENV, None)
+
+    def write_dummy(self, name, pid=1234, method='popen', label='', beat_age=2.0,
+                    status='running', host_vars=(), record_pid=True):
+        """Make the folder of one dummy; returns its entry for the record."""
+        folder = probe.dummy_root() / name
+        folder.mkdir(parents=True, exist_ok=True)
+        common.write_json(folder / 'state.json', {'pid': pid, 'status': status,
+                                                  'host_vars': list(host_vars)})
+        if beat_age is not None:
+            common.write_json(folder / 'beat.json', {'pid': pid, 'time': common.now() - beat_age})
+        return {'dir': str(folder), 'pid': pid if record_pid else None, 'method': method,
+                'label': label, 'started': common.now(), 'attempts': []}
+
+    def write_record(self, dummies, chat=None):
+        probe.probes_root().mkdir(parents=True, exist_ok=True)
+        common.write_json(probe.record_path(), {'probe': probe.PROBE, 'started': common.now(),
+                                                'chat': chat, 'dummies': dummies})
+
+    def call(self, report=False, stop=False):
+        """Run `probe host-lifetime`; returns (exit code, the JSON it printed)."""
+        out, code = io.StringIO(), 0
+        with contextlib.redirect_stdout(out):
+            try:
+                probe.cmd_probe(argparse.Namespace(name=probe.PROBE, report=report, stop=stop))
+            except SystemExit as exc:
+                code = exc.code
+        return code, json.loads(out.getvalue())
+
+    def command_of(self, folder_for=None):
+        """A `process_command` for a pid that belongs to the probe (and to `folder_for`)."""
+        return lambda pid: f'python autopilot.py {probe.BEAT_COMMAND} {folder_for}'
+
+
+class RegisteringTools(FakeTools):
+    """A `FakeTools` whose `systemd-run` also lets the dummy register its pid, as a beat does."""
+
+    def __call__(self, argv, **kwargs):
+        result = super().__call__(argv, **kwargs)
+        argv = [str(a) for a in argv]
+        if argv[:2] == ['systemd-run', '--user'] and result[0] == 0:
+            folder = Path(argv[argv.index(probe.BEAT_COMMAND) + 1])
+            common.write_json(folder / 'state.json', {'pid': 777, 'status': 'running'})
+        return result
+
+
+class ProbeStart(ProbeBase):
+    def popen_pids(self):
+        pids = iter(range(101, 200))
+        return lambda *a, **k: types.SimpleNamespace(pid=next(pids), poll=lambda: None)
+
+    def start(self, environ, system=None, tools=None):
+        """Start the probe with `environ` as the whole environment; returns (code, out, Popen)."""
+        env = {'AUTOPILOT_STATE_DIR': str(self.state), **environ}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(subprocess, 'Popen') as popen, \
+                unittest.mock.patch.object(shutil, 'which', side_effect=real_which), \
+                unittest.mock.patch.object(common, 'run_quiet', tools or FakeTools()), \
+                unittest.mock.patch.object(jobs, 'user_domain', return_value='gui/501'), \
+                unittest.mock.patch.object(probe, 'REGISTER_WAIT_S', 0):
+            popen.side_effect = self.popen_pids()
+            if system:
+                with unittest.mock.patch.object(jobs, 'system', return_value=system):
+                    code, out = self.call()
+            else:
+                code, out = self.call()
+        return code, out, popen
+
+    def test_it_starts_three_dummies_with_the_expected_environments(self):
+        environ = {**SESSION_VARS, 'PATH': '/usr/bin:/bin', jobs.LAUNCH_METHOD_ENV: 'popen'}
+        code, out, popen = self.start(environ)
+        self.assertEqual(code, 0)
+        self.assertEqual(popen.call_count, 3)
+        inherited, clean, job = (c.kwargs['env'] for c in popen.call_args_list)
+        # only the dummy that inherits the environment sees the host variables
+        self.assertEqual(hostenv.host_vars_in(inherited), sorted(SESSION_VARS))
+        self.assertEqual(hostenv.host_vars_in(clean), [])
+        self.assertEqual(hostenv.host_vars_in(job), [])
+        for env in (inherited, clean, job):
+            self.assertEqual(env['PATH'], '/usr/bin:/bin')
+        for call, name in zip(popen.call_args_list, probe.NAMES):
+            folder = str(self.state / 'probes' / probe.PROBE / name)
+            self.assertEqual(call.args[0], [sys.executable, str(common.SCRIPT),
+                                            probe.BEAT_COMMAND, folder, '--launch-method',
+                                            'popen', '--launch-label', ''])
+            for key, value in common.detach_kwargs().items():
+                self.assertEqual(call.kwargs[key], value)
+            self.assertTrue((self.state / 'probes' / probe.PROBE / name).is_dir())
+
+    def test_it_prints_the_three_pids_and_the_next_step(self):
+        environ = {jobs.LAUNCH_METHOD_ENV: 'popen'}
+        code, out, _ = self.start(environ)
+        self.assertEqual({n: d['pid'] for n, d in out['dummies'].items()},
+                         {'inherited': 101, 'clean': 102, 'job': 103})
+        self.assertIn('--report', out['next'])
+        self.assertIn('switch the profile', out['next'])
+
+    def test_the_record_keeps_dir_pid_method_label_start_time_and_the_chat(self):
+        environ = {**SESSION_VARS, jobs.LAUNCH_METHOD_ENV: 'popen'}
+        self.start(environ)
+        record = probe.read_record()
+        self.assertEqual(record['chat'], 'sid')
+        self.assertEqual(list(record['dummies']), list(probe.NAMES))
+        for name, pid in zip(probe.NAMES, (101, 102, 103)):
+            entry = record['dummies'][name]
+            self.assertEqual(entry['dir'], str(self.state / 'probes' / probe.PROBE / name))
+            self.assertEqual((entry['pid'], entry['method'], entry['label']), (pid, 'popen', ''))
+            self.assertAlmostEqual(entry['started'], record['started'])
+        self.assertEqual(probe.record_path(), self.state / 'probes' / 'host-lifetime.json')
+
+    def test_the_job_dummy_goes_through_the_manager_with_an_env_file(self):
+        tools = RegisteringTools()
+        environ = {**SESSION_VARS, 'PATH': '/usr/bin:/bin'}
+        code, out, popen = self.start(environ, system='linux', tools=tools)
+        self.assertEqual(popen.call_count, 2)  # the two plain dummies only
+        run = tools.argvs('systemd-run', '--user')
+        self.assertEqual(len(run), 1)
+        folder = str(self.state / 'probes' / probe.PROBE / 'job')
+        tail = run[0][run[0].index(probe.BEAT_COMMAND):]
+        env_file = str(Path(folder) / jobs.ENV_FILE)
+        self.assertEqual(tail[:2], [probe.BEAT_COMMAND, folder])
+        self.assertEqual(tail[2], '--env-file')
+        self.assertEqual(tail[3], env_file)
+        self.assertEqual(tail[4], '--launch-method')
+        self.assertEqual(tail[5], 'systemd-run')
+        # the file holds the clean environment; no secret and no session variable is on argv
+        sent = json.loads(tools.env_files[env_file])
+        self.assertEqual(hostenv.host_vars_in(sent), [])
+        self.assertEqual(sent['PATH'], '/usr/bin:/bin')
+        for token in run[0]:
+            self.assertNotIn('secret', token)
+        if not common.WINDOWS:
+            self.assertEqual(Path(env_file).stat().st_mode & 0o777, 0o600)
+        entry = probe.read_record()['dummies']['job']
+        self.assertEqual((entry['method'], entry['pid']), ('systemd-run', 777))
+        self.assertTrue(entry['label'].startswith('autopilot-job-'))
+        self.assertEqual(out['dummies']['job']['pid'], 777)
+
+    def test_a_failed_manager_falls_back_and_the_start_says_so(self):
+        tools = FakeTools({'systemd-run --user': (1, 'no user bus')})
+        code, out, popen = self.start({}, system='linux', tools=tools)
+        self.assertEqual(code, 0)
+        self.assertEqual(popen.call_count, 3)
+        self.assertEqual(out['dummies']['job']['method'], 'popen')
+        self.assertEqual(len(out['dummies']['job']['fallback']), 1)
+        self.assertIn('no user bus', out['dummies']['job']['fallback'][0])
+        self.assertFalse((self.state / 'probes' / probe.PROBE / 'job' / jobs.ENV_FILE).exists())
+        self.assertEqual(out['dummies']['clean']['fallback'], [])
+
+    def test_a_job_that_has_not_registered_is_recorded_without_a_pid(self):
+        code, out, _ = self.start({}, system='linux')
+        self.assertIsNone(out['dummies']['job']['pid'])
+        self.assertEqual(out['dummies']['job']['method'], 'systemd-run')
+
+    def test_a_probe_that_still_runs_is_not_started_again(self):
+        entry = self.write_dummy('inherited')
+        self.write_record({'inherited': entry})
+        with unittest.mock.patch.object(common, 'pid_alive', return_value=True), \
+                unittest.mock.patch.object(probe, 'process_command',
+                                           self.command_of(entry['dir'])):
+            code, out, popen = self.start({jobs.LAUNCH_METHOD_ENV: 'popen'})
+        self.assertEqual(code, 1)
+        self.assertIn('a probe is running', out['error'])
+        self.assertIn('--report', out['error'])
+        popen.assert_not_called()
+
+    def test_a_probe_of_a_reused_pid_does_not_block_a_new_start(self):
+        entry = self.write_dummy('inherited')
+        self.write_record({'inherited': entry})
+        with unittest.mock.patch.object(common, 'pid_alive', return_value=True), \
+                unittest.mock.patch.object(probe, 'process_command',
+                                           return_value='/usr/bin/some-other-program'):
+            code, out, popen = self.start({jobs.LAUNCH_METHOD_ENV: 'popen'})
+        self.assertEqual(code, 0)
+        self.assertEqual(popen.call_count, 3)
+
+    def test_a_new_start_clears_the_folders_of_an_earlier_probe(self):
+        entry = self.write_dummy('inherited', pid=999999)
+        self.write_record({'inherited': entry})
+        stale = Path(entry['dir']) / 'beat.json'
+        self.assertTrue(stale.exists())
+        code, out, _ = self.start({jobs.LAUNCH_METHOD_ENV: 'popen'})
+        self.assertEqual(code, 0)
+        self.assertFalse(stale.exists())
+
+    def test_a_dummy_that_cannot_start_stops_the_others_and_leaves_no_record(self):
+        env = {'AUTOPILOT_STATE_DIR': str(self.state), jobs.LAUNCH_METHOD_ENV: 'popen'}
+        first = types.SimpleNamespace(pid=101, poll=lambda: None)
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(subprocess, 'Popen',
+                                           side_effect=[first, OSError('no fork')]), \
+                unittest.mock.patch.object(common, 'kill_tree') as kill:
+            code, out = self.call()
+        self.assertEqual(code, 1)
+        self.assertIn('clean dummy', out['error'])
+        self.assertIn('no fork', out['error'])
+        kill.assert_called_once_with(101, graceful=False)
+        self.assertFalse(probe.record_path().exists())
+
+    def test_report_and_stop_together_are_refused(self):
+        code, out = self.call(report=True, stop=True)
+        self.assertEqual(code, 1)
+        self.assertIn('not both', out['error'])
+
+
+class ProbeReport(ProbeBase):
+    def report(self, entries, chat=None, alive=True, command='probe', env_chat=None):
+        """`--report` for `entries`; `command` is the command line of every pid."""
+        self.write_record(entries, chat=chat)
+        folders = {e['dir'] for e in entries.values()}
+        if command == 'probe':
+            lookup = lambda pid: next(  # noqa: E731
+                f'python autopilot.py {probe.BEAT_COMMAND} {d}' for d in folders
+                if str(pid) in d)
+        else:
+            lookup = lambda pid: command  # noqa: E731
+        env = {'CLAUDE_CODE_SESSION_ID': env_chat} if env_chat else {}
+        with unittest.mock.patch.object(common, 'pid_alive', return_value=alive), \
+                unittest.mock.patch.object(probe, 'process_command', side_effect=lookup) as ps, \
+                unittest.mock.patch.dict(os.environ, env):
+            code, out = self.call(report=True)
+        self.assertEqual(code, 0)
+        return out, ps
+
+    def test_a_live_beating_process_has_survived(self):
+        entry = self.write_dummy('job-1234', pid=1234, method='launchd', label='autopilot-x',
+                                 beat_age=3.0, host_vars=[])
+        out, _ = self.report({'job': entry})
+        facts = out['dummies']['job']
+        self.assertTrue(facts['survived'])
+        self.assertEqual((facts['method'], facts['pid'], facts['alive'], facts['identity']),
+                         ('launchd', 1234, True, 'probe'))
+        self.assertAlmostEqual(facts['beat_age_s'], 3.0, delta=1.5)
+        self.assertEqual(facts['host_vars'], [])
+        self.assertEqual(out['survived'], ['job'])
+
+    def test_a_dead_pid_has_not_survived_and_is_never_looked_up(self):
+        entry = self.write_dummy('inherited-1111', pid=1111)
+        out, ps = self.report({'inherited': entry}, alive=False)
+        facts = out['dummies']['inherited']
+        self.assertFalse(facts['survived'])
+        self.assertFalse(facts['alive'])
+        self.assertIsNone(facts['identity'])
+        self.assertEqual(out['survived'], [])
+        ps.assert_not_called()
+
+    def test_a_stale_beat_has_not_survived(self):
+        entry = self.write_dummy('clean-2222', pid=2222, beat_age=probe.FRESH_S + 60)
+        out, _ = self.report({'clean': entry})
+        facts = out['dummies']['clean']
+        self.assertTrue(facts['alive'])
+        self.assertFalse(facts['survived'])
+        self.assertGreater(facts['beat_age_s'], probe.FRESH_S)
+
+    def test_a_dummy_that_never_beat_has_not_survived(self):
+        entry = self.write_dummy('clean-2222', pid=2222, beat_age=None)
+        out, _ = self.report({'clean': entry})
+        self.assertIsNone(out['dummies']['clean']['beat_age_s'])
+        self.assertFalse(out['dummies']['clean']['survived'])
+
+    def test_a_dummy_that_marked_itself_ended_has_not_survived(self):
+        entry = self.write_dummy('clean-2222', pid=2222, status='ended')
+        out, _ = self.report({'clean': entry})
+        self.assertEqual(out['dummies']['clean']['status'], 'ended')
+        self.assertFalse(out['dummies']['clean']['survived'])
+
+    def test_a_reused_pid_shows_as_pid_reused(self):
+        entry = self.write_dummy('inherited-3333', pid=3333)
+        out, _ = self.report({'inherited': entry}, command='/usr/sbin/cupsd -l')
+        facts = out['dummies']['inherited']
+        self.assertEqual(facts['identity'], 'pid reused')
+        self.assertFalse(facts['survived'])
+
+    def test_a_command_line_that_cannot_be_read_shows_as_identity_unknown(self):
+        entry = self.write_dummy('inherited-3333', pid=3333)
+        out, _ = self.report({'inherited': entry}, command=None)
+        facts = out['dummies']['inherited']
+        self.assertEqual(facts['identity'], 'identity unknown')
+        self.assertFalse(facts['survived'])
+
+    def test_a_job_without_a_recorded_pid_uses_the_pid_of_its_state_file(self):
+        entry = self.write_dummy('job-4444', pid=4444, record_pid=False, method='systemd-run')
+        out, _ = self.report({'job': entry})
+        self.assertEqual(out['dummies']['job']['pid'], 4444)
+        self.assertTrue(out['dummies']['job']['survived'])
+
+    def test_each_dummy_shows_the_host_variables_it_saw(self):
+        seen = self.write_dummy('inherited-5551', pid=5551, host_vars=['CLAUDECODE', 'ORCA_X'])
+        clean = self.write_dummy('clean-5552', pid=5552, host_vars=[])
+        out, _ = self.report({'inherited': seen, 'clean': clean})
+        self.assertEqual(out['dummies']['inherited']['host_vars'], ['CLAUDECODE', 'ORCA_X'])
+        self.assertEqual(out['dummies']['clean']['host_vars'], [])
+        self.assertEqual(out['survived'], ['inherited', 'clean'])
+
+    def test_the_report_says_when_the_chat_is_the_same(self):
+        entry = self.write_dummy('job-1234')
+        out, _ = self.report({'job': entry}, chat='chat-a', env_chat='chat-a')
+        self.assertTrue(out['same_chat'])
+        self.assertIn('has not ended', out['chat_note'])
+
+    def test_the_report_says_when_the_chat_is_another_one(self):
+        entry = self.write_dummy('job-1234')
+        out, _ = self.report({'job': entry}, chat='chat-a', env_chat='chat-b')
+        self.assertFalse(out['same_chat'])
+        self.assertIn('has ended', out['chat_note'])
+
+    def test_the_report_has_no_chat_to_compare_without_a_chat_id(self):
+        entry = self.write_dummy('job-1234')
+        out, _ = self.report({'job': entry}, chat=None, env_chat='chat-b')
+        self.assertIsNone(out['same_chat'])
+        out, _ = self.report({'job': entry}, chat='chat-a', env_chat=None)
+        self.assertFalse(out['same_chat'])
+        self.assertIn('no chat id', out['chat_note'])
+
+    def test_a_report_without_a_start_is_an_error(self):
+        code, out = self.call(report=True)
+        self.assertEqual(code, 1)
+        self.assertIn('no probe was started', out['error'])
+
+    def test_a_damaged_record_counts_as_no_record(self):
+        probe.probes_root().mkdir(parents=True)
+        probe.record_path().write_text('{"dummies": 5}')
+        code, out = self.call(report=True)
+        self.assertEqual(code, 1)
+
+
+class ProbeStop(ProbeBase):
+    def setUp(self):
+        super().setUp()
+        self.alive = {}
+        self.kills = []
+
+        def kill(pid, sig):
+            self.kills.append((pid, sig))
+            if sig == signal.SIGTERM and pid in self.alive and not self.stubborn:
+                self.alive[pid] = False
+            if sig == signal.SIGKILL:
+                self.alive[pid] = False
+
+        self.stubborn = False
+        self.release = unittest.mock.patch.object(jobs, 'release_job').start()
+        self.addCleanup(unittest.mock.patch.stopall)
+        if not common.WINDOWS:
+            unittest.mock.patch.object(os, 'kill', side_effect=kill).start()
+        unittest.mock.patch.object(common, 'pid_alive',
+                                   side_effect=lambda pid: self.alive.get(pid, False)).start()
+
+    def stop(self, command='probe'):
+        folders = {int(p): e['dir'] for p, e in self.entries.items()}
+        if command == 'probe':
+            lookup = lambda pid: f'python autopilot.py {probe.BEAT_COMMAND} {folders[pid]}'  # noqa: E731
+        else:
+            lookup = lambda pid: command  # noqa: E731
+        with unittest.mock.patch.object(probe, 'process_command', side_effect=lookup):
+            return self.call(stop=True)
+
+    def make(self, **dummies):
+        """`make(inherited=(pid, method, label), ...)`: dummies that are alive."""
+        self.entries = {}
+        record = {}
+        for name, (pid, method, label) in dummies.items():
+            entry = self.write_dummy(f'{name}-{pid}', pid=pid, method=method, label=label)
+            record[name] = entry
+            self.entries[str(pid)] = entry
+            self.alive[pid] = True
+        self.write_record(record)
+
+    @unittest.skipIf(common.WINDOWS, 'a POSIX signal')
+    def test_it_ends_the_dummies_with_sigterm(self):
+        self.make(inherited=(101, 'popen', ''), clean=(102, 'popen', ''),
+                  job=(103, 'launchd', 'autopilot-job-ab12cd'))
+        code, out = self.stop()
+        self.assertEqual(code, 0)
+        self.assertEqual(out['stopped'], ['inherited', 'clean', 'job'])
+        self.assertEqual(out['skipped'], {})
+        self.assertEqual(self.kills, [(101, signal.SIGTERM), (102, signal.SIGTERM),
+                                      (103, signal.SIGTERM)])
+
+    @unittest.skipIf(common.WINDOWS, 'a POSIX signal')
+    def test_a_dummy_that_ignores_sigterm_gets_sigkill(self):
+        self.make(clean=(102, 'popen', ''))
+        self.stubborn = True
+        with unittest.mock.patch.object(probe, 'STOP_WAIT_S', 0):
+            code, out = self.stop()
+        self.assertEqual(self.kills, [(102, signal.SIGTERM), (102, signal.SIGKILL)])
+        self.assertEqual(out['stopped'], ['clean'])
+
+    def test_on_windows_the_tree_is_killed(self):
+        self.make(clean=(102, 'popen', ''))
+        with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                unittest.mock.patch.object(common, 'kill_tree') as kill:
+            code, out = self.stop()
+        kill.assert_called_once_with(102)
+        self.assertEqual(out['stopped'], ['clean'])
+
+    def test_it_releases_the_job_of_a_manager_dummy_only(self):
+        self.make(inherited=(101, 'popen', ''), job=(103, 'launchctl-submit', 'autopilot-job-x'))
+        with unittest.mock.patch.object(probe, 'end_process'):
+            self.stop()
+        self.release.assert_called_once_with('launchctl-submit', 'autopilot-job-x')
+
+    def test_it_releases_the_job_of_a_dummy_that_is_already_gone(self):
+        self.make(job=(103, 'launchd', 'autopilot-job-x'))
+        self.alive[103] = False
+        code, out = self.stop()
+        self.assertEqual(out['skipped'], {'job': 'not running'})
+        self.assertEqual(out['stopped'], [])
+        self.release.assert_called_once_with('launchd', 'autopilot-job-x')
+
+    @unittest.skipIf(common.WINDOWS, 'a POSIX signal')
+    def test_a_reused_pid_is_not_signalled(self):
+        self.make(inherited=(101, 'popen', ''), clean=(102, 'popen', ''))
+        code, out = self.stop(command='/usr/sbin/cupsd -l')
+        self.assertEqual(out['stopped'], [])
+        self.assertEqual(out['skipped'], {'inherited': 'pid reused', 'clean': 'pid reused'})
+        self.assertEqual(self.kills, [])
+
+    @unittest.skipIf(common.WINDOWS, 'a POSIX signal')
+    def test_a_pid_with_an_unreadable_command_line_is_not_signalled(self):
+        self.make(inherited=(101, 'popen', ''))
+        code, out = self.stop(command=None)
+        self.assertEqual(out['skipped'], {'inherited': 'identity unknown'})
+        self.assertEqual(self.kills, [])
+
+    @unittest.skipIf(common.WINDOWS, 'a POSIX signal')
+    def test_only_the_dummy_that_still_belongs_to_the_probe_is_signalled(self):
+        self.make(inherited=(101, 'popen', ''), clean=(102, 'popen', ''))
+        folders = {101: self.entries['101']['dir'], 102: '/elsewhere/other'}
+        lookup = lambda pid: f'python autopilot.py {probe.BEAT_COMMAND} {folders[pid]}'  # noqa: E731
+        with unittest.mock.patch.object(probe, 'process_command', side_effect=lookup):
+            code, out = self.call(stop=True)
+        self.assertEqual(out['stopped'], ['inherited'])
+        self.assertEqual(out['skipped'], {'clean': 'pid reused'})
+        self.assertEqual(self.kills, [(101, signal.SIGTERM)])
+
+    def test_it_deletes_an_env_file_that_the_job_never_loaded(self):
+        self.make(job=(103, 'systemd-run', 'autopilot-job-x'))
+        env_file = Path(self.entries['103']['dir']) / jobs.ENV_FILE
+        env_file.write_text('{}')
+        with unittest.mock.patch.object(probe, 'end_process'):
+            self.stop()
+        self.assertFalse(env_file.exists())
+
+    def test_the_record_stays_and_shows_when_it_was_stopped(self):
+        self.make(clean=(102, 'popen', ''))
+        with unittest.mock.patch.object(probe, 'end_process'):
+            self.stop()
+        record = probe.read_record()
+        self.assertIn('stopped', record)
+        self.assertEqual(list(record['dummies']), ['clean'])
+
+    def test_a_stop_without_a_start_is_an_error(self):
+        code, out = self.call(stop=True)
+        self.assertEqual(code, 1)
+        self.assertIn('no probe was started', out['error'])
+
+
+class ProbeBeat(ProbeBase):
+    def setUp(self):
+        super().setUp()
+        self.folder = Path(self.tmp.name) / 'dummy'
+        self.release = unittest.mock.patch.object(jobs, 'release_job').start()
+        self.addCleanup(unittest.mock.patch.stopall)
+        for name, value in (('BEAT_S', 0.01), ('LIFETIME_S', 0.1), ('SLICE_S', 0.01)):
+            unittest.mock.patch.object(probe, name, value).start()
+        # the beat replaces os.environ: put it back when the test ends
+        patch = unittest.mock.patch.dict(os.environ, {})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def args(self, env_file=None, method='popen', label=''):
+        return argparse.Namespace(dir=str(self.folder), env_file=env_file,
+                                  launch_method=method, launch_label=label)
+
+    def test_the_beat_writes_its_pid_and_host_variables_to_state_json(self):
+        seen = []
+        real_sleep = time.sleep
+
+        def spy(seconds):
+            if not seen:  # the first pause of the loop: the run is under way
+                seen.append(common.read_json(self.folder / 'state.json'))
+                seen.append(common.read_json(self.folder / 'beat.json'))
+            real_sleep(0.005)
+
+        with unittest.mock.patch.dict(os.environ, {'ORCA_X': '1', 'CLAUDECODE': '1'}), \
+                unittest.mock.patch.object(probe.time, 'sleep', spy):
+            probe.cmd_probe_beat(self.args())
+        state, beat = seen
+        self.assertEqual(state['pid'], os.getpid())
+        self.assertEqual(state['status'], 'running')
+        self.assertEqual(state['host_vars'], ['CLAUDECODE', 'ORCA_X'])
+        self.assertEqual(beat['pid'], os.getpid())
+        self.assertAlmostEqual(beat['time'], common.now(), delta=5)
+
+    def test_the_job_handle_reads_the_pid_of_the_beat(self):
+        job = jobs.Job('systemd-run', 'autopilot-job-x', self.folder)
+        self.assertIsNone(job.pid)
+        seen = []
+        real_sleep = time.sleep
+
+        def spy(seconds):
+            seen.append(job.pid)
+            real_sleep(0.005)
+
+        with unittest.mock.patch.object(probe.time, 'sleep', spy):
+            probe.cmd_probe_beat(self.args(method='systemd-run', label='autopilot-job-x'))
+        self.assertEqual(seen[0], os.getpid())
+
+    def test_the_beat_keeps_beating_until_its_lifetime_ends(self):
+        probe.cmd_probe_beat(self.args())
+        beat = common.read_json(self.folder / 'beat.json')
+        state = common.read_json(self.folder / 'state.json')
+        self.assertEqual(beat['pid'], os.getpid())
+        self.assertEqual(state['status'], 'ended')
+        self.assertGreaterEqual(state['ended'], state['started'] + 0.1)
+
+    def test_the_beat_loads_the_env_file_deletes_it_and_replaces_the_environment(self):
+        self.folder.mkdir()
+        env_file = self.folder / jobs.ENV_FILE
+        jobs.write_private(env_file, json.dumps({'PATH': '/x', 'ORCA_FROM_FILE': '1'}).encode())
+        probe.cmd_probe_beat(self.args(env_file=str(env_file), method='launchd', label='lbl'))
+        self.assertFalse(env_file.exists())
+        self.assertEqual(os.environ.get('PATH'), '/x')
+        self.assertEqual(common.read_json(self.folder / 'state.json')['host_vars'],
+                         ['ORCA_FROM_FILE'])  # what the file held, not the old environment
+        self.assertNotIn('CLAUDECODE', os.environ)
+
+    def test_a_beat_without_an_env_file_keeps_the_environment_it_got(self):
+        with unittest.mock.patch.dict(os.environ, {'ORCA_Y': '1'}):
+            probe.cmd_probe_beat(self.args())
+            self.assertEqual(os.environ['ORCA_Y'], '1')
+        self.assertEqual(common.read_json(self.folder / 'state.json')['host_vars'], ['ORCA_Y'])
+
+    def test_the_beat_releases_its_job_when_it_ends(self):
+        probe.cmd_probe_beat(self.args(method='launchd', label='autopilot-job-x'))
+        self.release.assert_called_once_with('launchd', 'autopilot-job-x')
+
+    def test_the_state_says_ended_before_the_job_is_released(self):
+        seen = []
+        self.release.side_effect = lambda m, l: seen.append(
+            common.read_json(self.folder / 'state.json')['status'])
+        probe.cmd_probe_beat(self.args(method='launchd', label='x'))
+        self.assertEqual(seen, ['ended'])
+
+    def test_a_beat_that_a_signal_ends_marks_the_state_and_releases_the_job(self):
+        sigterm = signal.SIGTERM
+        before = signal.getsignal(sigterm)
+        real_sleep = time.sleep
+        fired = []
+
+        def spy(seconds):
+            if not fired:  # the signal arrives while the beat runs
+                fired.append(signal.getsignal(sigterm))
+                fired[0](sigterm, None)
+            real_sleep(0.005)
+
+        with unittest.mock.patch.object(probe, 'LIFETIME_S', 60), \
+                unittest.mock.patch.object(probe.time, 'sleep', spy):
+            probe.cmd_probe_beat(self.args(method='launchd', label='autopilot-job-x'))
+        self.assertIsNot(fired[0], before)  # the beat had its own handler
+        self.assertEqual(common.read_json(self.folder / 'state.json')['status'], 'ended')
+        self.release.assert_called_once_with('launchd', 'autopilot-job-x')
+        self.assertEqual(signal.getsignal(sigterm), before)  # the old handler is back
+
+    def test_a_beat_ends_when_its_folder_is_removed(self):
+        real_sleep = time.sleep
+
+        def spy(seconds):
+            shutil.rmtree(self.folder, ignore_errors=True)
+            real_sleep(0.005)
+
+        with unittest.mock.patch.object(probe, 'LIFETIME_S', 60), \
+                unittest.mock.patch.object(probe.time, 'sleep', spy):
+            probe.cmd_probe_beat(self.args(method='launchd', label='x'))
+        self.release.assert_called_once_with('launchd', 'x')
+
+    def test_a_start_without_its_env_file_releases_the_job_and_exits_with_zero(self):
+        missing = self.folder / jobs.ENV_FILE
+        with self.assertRaises(SystemExit) as caught:
+            probe.cmd_probe_beat(self.args(env_file=str(missing), method='launchctl-submit',
+                                           label='autopilot-job-x'))
+        self.assertEqual(caught.exception.code, 0)
+        self.release.assert_called_once_with('launchctl-submit', 'autopilot-job-x')
+        self.assertFalse((self.folder / 'state.json').exists())
+
+
+@unittest.skipIf(common.WINDOWS, 'SIGTERM ends a process hard on Windows')
+class ProbeRealProcess(ProbeBase):
+    """One real beat process: the start of the entry file, a beat, a signal and the end."""
+
+    def wait_for(self, path, seconds=15):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if path.exists():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_a_beat_process_beats_and_ends_on_sigterm(self):
+        folder = Path(self.tmp.name) / 'real'
+        env = dict(os.environ, AUTOPILOT_PROBE_BEAT_S='0.2', ORCA_REAL='1')
+        proc = subprocess.Popen([sys.executable, str(DRIVER), probe.BEAT_COMMAND, str(folder),
+                                 '--launch-method', 'popen', '--launch-label', ''], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.kill)
+        self.assertTrue(self.wait_for(folder / 'beat.json'))
+        state = common.read_json(folder / 'state.json')
+        self.assertEqual((state['pid'], state['status']), (proc.pid, 'running'))
+        self.assertEqual(state['host_vars'], ['ORCA_REAL'])
+        command = probe.process_command(proc.pid)
+        self.assertEqual(probe.identity(proc.pid, folder), 'probe', command)
+        self.assertEqual(probe.identity(proc.pid, folder / 'other'), 'pid reused')
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=15), 0)
+        self.assertEqual(common.read_json(folder / 'state.json')['status'], 'ended')
+
+    def test_the_whole_probe_start_report_and_stop_with_real_processes(self):
+        env = {'AUTOPILOT_STATE_DIR': str(self.state), jobs.LAUNCH_METHOD_ENV: 'popen',
+               'AUTOPILOT_PROBE_BEAT_S': '0.2', 'ORCA_REAL': '1', 'CLAUDE_CODE_SESSION_ID': 'a'}
+
+        def run(*flags, chat='a'):
+            res = subprocess.run([sys.executable, str(DRIVER), 'probe', probe.PROBE, *flags],
+                                 env={**os.environ, **env, 'CLAUDE_CODE_SESSION_ID': chat},
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            return json.loads(res.stdout)
+
+        started = run()
+        self.addCleanup(lambda: run('--stop'))
+        folder = self.state / 'probes' / probe.PROBE
+        self.assertTrue(self.wait_for(folder / 'job' / 'beat.json'))
+        for name in probe.NAMES:
+            self.assertTrue(self.wait_for(folder / name / 'beat.json'), name)
+        report = run('--report', chat='b')
+        self.assertEqual(report['survived'], list(probe.NAMES))
+        self.assertFalse(report['same_chat'])
+        self.assertEqual(report['dummies']['inherited']['host_vars'],
+                         ['CLAUDE_CODE_SESSION_ID', 'ORCA_REAL'])
+        self.assertEqual(report['dummies']['clean']['host_vars'], [])
+        self.assertEqual(report['dummies']['job']['host_vars'], [])
+        pids = [d['pid'] for d in started['dummies'].values()]
+        stopped = run('--stop')
+        self.assertEqual(stopped['stopped'], list(probe.NAMES))
+        end = time.monotonic() + 15
+        while time.monotonic() < end and any(common.pid_alive(p) for p in pids):
+            time.sleep(0.1)
+        ended = run('--report', chat='b')
+        self.assertEqual(ended['survived'], [])
+        for facts in ended['dummies'].values():
+            self.assertEqual(facts['status'], 'ended')
+
+
+class ProbeIdentity(unittest.TestCase):
+    def ps(self, code=0, out='python autopilot.py _probe_beat /state/job'):
+        return unittest.mock.patch.object(common, 'run_quiet', return_value=(code, out))
+
+    def test_the_posix_command_is_ps_for_the_pid(self):
+        with unittest.mock.patch.object(common, 'WINDOWS', False), self.ps() as run:
+            self.assertEqual(probe.process_command(4321),
+                             'python autopilot.py _probe_beat /state/job')
+        self.assertEqual(run.call_args.args[0], ['ps', '-p', '4321', '-ww', '-o', 'command='])
+        self.assertIs(run.call_args.kwargs['stderr'], False)
+
+    def test_the_windows_command_is_a_win32_process_query(self):
+        with unittest.mock.patch.object(common, 'WINDOWS', True), self.ps() as run:
+            probe.process_command(4321)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0], 'powershell')
+        self.assertIn('-NoProfile', argv)
+        self.assertIn('Win32_Process', argv[-1])
+        self.assertIn('ProcessId=4321', argv[-1])
+        self.assertIn('.CommandLine', argv[-1])
+
+    def test_an_unreadable_command_line_is_none(self):
+        for code, out in ((1, ''), (0, ''), (0, '  \n'), (None, 'no ps')):
+            with self.subTest(code=code, out=out), self.ps(code, out):
+                self.assertIsNone(probe.process_command(55))
+
+    def test_a_bad_pid_is_none_and_starts_nothing(self):
+        with self.ps() as run:
+            for pid in (None, 0, -3, 'x', ''):
+                with self.subTest(pid=pid):
+                    self.assertIsNone(probe.process_command(pid))
+        run.assert_not_called()
+
+    def test_identity_needs_the_beat_command_and_the_folder(self):
+        folder = '/state/probes/host-lifetime/job'
+        cases = (
+            (f'python autopilot.py _probe_beat {folder} --launch-method popen', 'probe'),
+            (f'python autopilot.py _probe_beat {folder}/', 'probe'),
+            (f'python autopilot.py _probe_beat {folder}-other', 'probe'),  # a longer name
+            ('python autopilot.py _probe_beat /state/probes/host-lifetime/clean', 'pid reused'),
+            (f'python other.py {folder}', 'pid reused'),
+            ('/usr/sbin/cupsd -l', 'pid reused'),
+        )
+        for command, expected in cases:
+            with self.subTest(command=command), self.ps(0, command):
+                self.assertEqual(probe.identity(77, folder), expected)
+
+    def test_identity_is_unknown_when_the_command_cannot_be_read(self):
+        with self.ps(1, ''):
+            self.assertEqual(probe.identity(77, '/state/x'), 'identity unknown')
+
+
+class ProbeCommandLine(unittest.TestCase):
+    def parse(self, *argv):
+        return cli.build_parser().parse_args(list(argv))
+
+    def test_the_probe_command_takes_its_name_and_two_flags(self):
+        args = self.parse('probe', 'host-lifetime')
+        self.assertEqual((args.name, args.report, args.stop), ('host-lifetime', False, False))
+        self.assertIs(args.fn, probe.cmd_probe)
+        args = self.parse('probe', 'host-lifetime', '--report')
+        self.assertTrue(args.report)
+        args = self.parse('probe', 'host-lifetime', '--stop')
+        self.assertTrue(args.stop)
+
+    def test_an_unknown_probe_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.parse('probe', 'something-else')
+
+    def test_the_hidden_beat_takes_the_launch_options(self):
+        args = self.parse('_probe_beat', '/d', '--env-file', '/f', '--launch-method', 'launchd',
+                          '--launch-label', 'lbl')
+        self.assertEqual((args.dir, args.env_file, args.launch_method, args.launch_label),
+                         ('/d', '/f', 'launchd', 'lbl'))
+        self.assertIs(args.fn, probe.cmd_probe_beat)
+        plain = self.parse('_probe_beat', '/d')
+        self.assertEqual((plain.env_file, plain.launch_method, plain.launch_label),
+                         (None, 'popen', ''))
+
+    def test_the_jobs_module_writes_the_options_the_beat_reads(self):
+        # `launch_job` adds exactly these three options to the argv of the beat
+        argv = jobs.supervise_argv(['py', 'ap.py', '_probe_beat', '/d'], 'systemd-run', 'lbl',
+                                   '/d/supervisor.env')
+        args = self.parse(*argv[2:])
+        self.assertEqual((args.env_file, args.launch_method, args.launch_label),
+                         ('/d/supervisor.env', 'systemd-run', 'lbl'))
 
 
 if __name__ == '__main__':

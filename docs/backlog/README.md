@@ -47,3 +47,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 [Autopilot 2.0.0](../plans/20261201-autopilot-2-orchestrator.md) reached the default branch in [PR #2](https://github.com/svtlv/cc-stuff/pull/2). Its post-completion checks still require real SIMPLE and COMPLEX flows, Codex with and without subagents, host plugin validation, and cross-platform CI evidence. The checked implementation tasks do not prove those manual checks.
 
 The runner-lifetime, account-switch, and reset-wake items have different required results. Persistent ralphex resume is a cross-repository dependency, not a duplicate or completed work on this branch. Keep their individual acceptance criteria and the owner's feature step IDs.
+
+## Actionable (`worth: yes`)
+
+- [A runner agent can delete the whole autopilot state root](20261206-autopilot-runner-deletes-state-root.md) (P1).
