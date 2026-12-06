@@ -164,7 +164,9 @@ outcome:
    started from: `master` for a worktree run planned on `master`, the
    source branch for a run on a feature branch, or the default branch when
    that branch is not on the remote. An open pull request for the branch
-   is reused. A run that did not finish opens a draft. The title is the
+   is reused. A run that did not finish its tasks or reviews opens a draft
+   with the reasons (`draft_reasons`); a stopped run that finished opens a
+   ready pull request. The title is the
    plan title (`Add the user service`). Pass `--title` only when the
    user names a title.
 3. Put the result in the summary (`pr`): the link, or `skipped` with
