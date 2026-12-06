@@ -92,19 +92,19 @@ Decisions for the open questions of the epic (`docs/designs/20261206-autopilot-l
 - Modify: `autopilot/skills/autopilot/scripts/autopilot_driver/docsconfig.py`, `doctor.py`
 - Modify: `tests/test_autopilot_wrapper.py`
 
-- [ ] add `forwards_args(text, suffix)` to `docsconfig.py`: true when the text passes all arguments. Accepted forms, by file type:
+- [x] add `forwards_args(text, suffix)` to `docsconfig.py`: true when the text passes all arguments. Accepted forms, by file type:
   - sh and bash: `"$@"`, `$@`, `"${@}"`, `${@}`, `"${@:N}"` with N of 1 or less (the whole list), and a named array that the script fills from `"$@"` (for example `args=("$@")` and then `"${args[@]}"` or `"${args[*]}"`). A `shift` of the leading `exec` is allowed: `"${@:2}"` and a `shift` before `"$@"` count as forwarding, because the wrapper drops only that word.
   - cmd: `%*`.
   - Python: `sys.argv[1:]` and `sys.argv[2:]` (the second form drops only the leading `exec`).
   - PowerShell: `@args` and `$args`.
   - Anything else gives `forwards: false`, and the warning text says it is a heuristic: "could not see that the wrapper forwards all arguments".
   - `parse_wrapper` returns `forwards`. For a cmd file, read the cmd text and its companion `.py` text.
-- [ ] in `cmd_doctor`, when the effective `codex_command` is a generated wrapper with an older version, add to `setup_incomplete` a line such as `the Codex wrapper .ralphex/scripts/codex-agrouter.sh is version 1 (current 2): run AP upgrade-wrapper`. Only an autopilot-style wrapper gets this line.
-- [ ] when `codex_command` is a hand-written wrapper that does not forward all arguments, add a warning: ralphex resumes through `codex_command` as `exec <options> resume <id> -`, so the wrapper must forward all arguments (see `config-recipes.md`).
-- [ ] show `version` and `forwards` in `config-summary` under `docs.wrapper` (it already returns the whole `parse_wrapper` result, so only check the output)
-- [ ] write tests: an old generated wrapper gives the upgrade line with the exact command; a current one gives no line; a hand-written wrapper with `-- "$@"` gives no warning; a hand-written wrapper that ends in `-- -c foo` or has no forward gives the warning; a repository with no wrapper gives neither line
-- [ ] write tests for the borderline forms of `forwards_args`: `"${@}"`, `"${@:1}"`, `"${@:2}"`, `args=("$@")` with `"${args[@]}"`, and `shift` then `"$@"` give no warning; `$1` alone, `"$1" "$2"`, and a script with no argument forward give the warning; `%*` in a cmd file and `sys.argv[1:]` in a Python file give no warning
-- [ ] run the project test suite - must pass before task 4
+- [x] in `cmd_doctor`, when the effective `codex_command` is a generated wrapper with an older version, add to `setup_incomplete` a line such as `the Codex wrapper .ralphex/scripts/codex-agrouter.sh is version 1 (current 2): run AP upgrade-wrapper`. Only an autopilot-style wrapper gets this line.
+- [x] when `codex_command` is a hand-written wrapper that does not forward all arguments, add a warning: ralphex resumes through `codex_command` as `exec <options> resume <id> -`, so the wrapper must forward all arguments (see `config-recipes.md`).
+- [x] show `version` and `forwards` in `config-summary` under `docs.wrapper` (it already returns the whole `parse_wrapper` result, so only check the output)
+- [x] write tests: an old generated wrapper gives the upgrade line with the exact command; a current one gives no line; a hand-written wrapper with `-- "$@"` gives no warning; a hand-written wrapper that ends in `-- -c foo` or has no forward gives the warning; a repository with no wrapper gives neither line
+- [x] write tests for the borderline forms of `forwards_args`: `"${@}"`, `"${@:1}"`, `"${@:2}"`, `args=("$@")` with `"${args[@]}"`, and `shift` then `"$@"` give no warning; `$1` alone, `"$1" "$2"`, and a script with no argument forward give the warning; `%*` in a cmd file and `sys.argv[1:]` in a Python file give no warning
+- [x] run the project test suite - must pass before task 4
 
 ### Task 4: The probe `AP probe codex-resume`
 

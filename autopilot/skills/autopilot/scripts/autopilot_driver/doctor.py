@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import common, jobs, sleepguard
 from .patterns import ROUTER_SOURCES_MIN
-from .common import detect_host, die, emit, find_cli, ROUTER, state_root
+from .common import detect_host, die, emit, find_cli, ROUTER, state_root, WRAPPER_VERSION
 from .ini import cli_config_paths, ini_active, merged, router_config_paths
 from .timing import autopilot_config_paths, load_policy, POLICY
 from .templates import CONFIG_DEST, config_state, OBSOLETE_SECTIONS
@@ -228,6 +228,24 @@ def missing_repo_configs(repo, cfg):
     return issues
 
 
+def wrapper_problems(repo, cfg):
+    """Lines about the Codex wrapper: an old generated one, or a hand-written one that drops arguments."""
+    wrapper = parse_wrapper(repo, cfg.get('codex_command'))
+    if not wrapper:
+        return []
+    if wrapper['style'] == 'autopilot':
+        if wrapper['version'] is not None and wrapper['version'] < WRAPPER_VERSION:
+            return [f"the Codex wrapper {wrapper['path']} is version {wrapper['version']} "
+                    f'(current {WRAPPER_VERSION}): run AP upgrade-wrapper']
+        return []
+    if wrapper['forwards']:
+        return []
+    return [f"the hand-written Codex wrapper {wrapper['path']} could not be seen to forward all "
+            'arguments (a heuristic check): ralphex resumes a Codex session through codex_command '
+            'as `exec <options> resume <id> -`, so the wrapper must pass every argument on '
+            '(see "Codex session resume" in config-recipes.md)']
+
+
 def cmd_doctor(args):
     repo = common.git_root()
     cli = find_cli()
@@ -324,6 +342,7 @@ def cmd_doctor(args):
     if repo:
         info['repo_configs'] = repo_config_states(repo, cfg)
         incomplete += missing_repo_configs(repo, cfg)
+        incomplete += wrapper_problems(repo, cfg)
     info['state_dir'] = str(state_root())
     if info['host']['network_disabled']:
         incomplete.append('the shell runs in a sandbox without network: run autopilot '

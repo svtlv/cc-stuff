@@ -31,6 +31,49 @@ def claude_docs(claude_args):
     return docs
 
 
+# one whole-argument-list word of a shell script: $@, ${@} or ${@:N}
+SH_WHOLE_LIST = re.compile(r'\$@|\$\{@\}|\$\{@:(\d+)\}')
+SH_ARRAY_FROM_ARGS = re.compile(r'\b(\w+)=\(([^)]*)\)')
+
+
+def _without_comments(text, marks):
+    """The text with its full-line comments removed (a comment never forwards anything)."""
+    return '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith(marks))
+
+
+def _sh_whole_list(text):
+    """True when the shell text holds a word that stands for every argument."""
+    for found in SH_WHOLE_LIST.finditer(text):
+        # ${@:N} with N of 2 or less drops at most the leading exec
+        if found.group(1) is None or int(found.group(1)) <= 2:
+            return True
+    return False
+
+
+def forwards_args(text, suffix):
+    """True when a wrapper's text passes all of its arguments on (a heuristic, not a proof).
+
+    The form depends on the file type: "$@" for sh, %* for cmd, sys.argv[1:] for Python,
+    @args for PowerShell. A form that drops only the leading exec (shift, "${@:2}",
+    sys.argv[2:]) counts. Anything else gives False.
+    """
+    suffix = (suffix or '').lower()
+    if suffix in ('.cmd', '.bat'):
+        return '%*' in text
+    if suffix == '.py':
+        return bool(re.search(r'sys\.argv\[[12]:\]', _without_comments(text, '#')))
+    if suffix == '.ps1':
+        return bool(re.search(r'@args\b|\$args\b', _without_comments(text, '#')))
+    text = _without_comments(text, '#')
+    if any(int(n) >= 2 for n in re.findall(r'\bshift\s+(\d+)', text)):
+        return False  # shift 2 or more drops more than the leading exec
+    names = {m.group(1) for m in SH_ARRAY_FROM_ARGS.finditer(text) if _sh_whole_list(m.group(2))}
+    rest = SH_ARRAY_FROM_ARGS.sub(lambda m: '' if m.group(1) in names else m.group(0), text)
+    if _sh_whole_list(rest):
+        return True
+    return any(re.search(r'\$\{' + re.escape(name) + r'\[[@*]\]\}', rest) for name in names)
+
+
 def parse_wrapper(repo, codex_command):
     """What the Codex wrapper feeds the router: docs, folders, and who wrote it."""
     wrapper = Path(repo) / codex_command if codex_command else None
@@ -38,10 +81,12 @@ def parse_wrapper(repo, codex_command):
         return None
     text = wrapper.read_text(encoding='utf-8', errors='replace')
     versions = [wrapper_version(text)]
+    forwards = forwards_args(text, wrapper.suffix)
     if wrapper.suffix.lower() == '.cmd':
         companion = wrapper.with_suffix('.py')
         if companion.is_file() and companion.name in text:
             python_text = companion.read_text(encoding='utf-8', errors='replace')
+            forwards = forwards and forwards_args(python_text, '.py')
             if WRAPPER_MARKER in python_text:
                 text = python_text
                 versions.append(wrapper_version(python_text))
@@ -74,7 +119,7 @@ def parse_wrapper(repo, codex_command):
     folders = [d for d in folders if is_path(d)] + literal['doc_dirs']
     # a cmd and Python pair counts as old when either file is old
     return {'path': codex_command, 'style': 'autopilot' if WRAPPER_MARKER in text else 'hand-written',
-            'version': min(versions) if versions else None,
+            'version': min(versions) if versions else None, 'forwards': forwards,
             'routes': ROUTER in text, 'docs': sorted(set(docs)), 'doc_dirs': sorted(set(folders))}
 
 
