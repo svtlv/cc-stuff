@@ -564,7 +564,7 @@ def file_lock(path, wait=None, stale=None, poll=0.05):
     make_dirs(path.parent)
     token = json.dumps({'pid': os.getpid(), 'proc': own_token(), 'thread': threading.get_ident(),
                         'started': time.time(), 'id': secrets.token_hex(4)})
-    deadline = time.monotonic() + wait
+    deadline, next_check = time.monotonic() + wait, 0
     while True:
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -574,9 +574,10 @@ def file_lock(path, wait=None, stale=None, poll=0.05):
             owner = lock_owner(path)
             if owner:
                 raw, pid, started, proc = owner
-                if time.time() - started > stale and owner_gone(pid, proc) \
-                        and _take_over(path, raw):
-                    continue
+                if time.time() - started > stale and time.monotonic() >= next_check:
+                    next_check = time.monotonic() + 1  # owner_gone starts ps: not at each poll
+                    if owner_gone(pid, proc) and _take_over(path, raw):
+                        continue
             if time.monotonic() >= deadline:
                 held = f' by pid {owner[1]}' if owner and owner[1] else ''
                 raise LockTimeout(f'{path} is still locked{held} after {wait:g}s')

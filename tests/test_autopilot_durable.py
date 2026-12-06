@@ -374,6 +374,16 @@ class FileLockTakeOver(TempDir):
             with common.file_lock(self.lock, wait=0.3, stale=0.1):
                 self.fail('took the lock of a live owner')
 
+    def test_a_waiter_reads_the_token_of_a_live_owner_rarely(self):
+        self.old_lock(json.dumps({'pid': os.getpid(), 'proc': 'Mon Jan  1 00:00:00 2001',
+                                  'started': time.time() - 3600}))
+        with mock.patch.object(common, 'process_token',
+                               return_value='Mon Jan  1 00:00:00 2001') as token:
+            with self.assertRaises(common.LockTimeout):
+                with common.file_lock(self.lock, wait=0.5, stale=0.1):
+                    self.fail('took the lock of a live owner')
+        self.assertEqual(token.call_count, 1)
+
     def test_without_a_readable_token_only_the_pid_counts(self):
         self.old_lock(json.dumps({'pid': os.getpid(), 'proc': 'Mon Jan  1 00:00:00 2001',
                                   'started': time.time() - 3600}))
