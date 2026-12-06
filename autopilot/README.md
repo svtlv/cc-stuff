@@ -178,6 +178,37 @@ in the foreground with commentary updates (see the table under Install).
 When the host supports subagents, the workers are subagents; without them
 the chat works inline, one story at a time, with the same commands.
 
+### How Questions Are Shown
+
+Each critical question has a response time, so you may be away when it
+comes. A blocking dialog would stop the chat and the timer, and you might
+not see it. So autopilot shows every timed question as plain text and ends
+the turn. The rule is in "Showing a Question" in
+[hosts.md](skills/autopilot/references/hosts.md).
+
+```
+chat ──► AP question shown <qid> --nudge ──► timer starts, driver prints the text
+chat ──► push notification (PushNotification, or AP notify)
+chat ──► the text, as the last part of the last message ──► the turn ends
+you  ──► reply in the chat ──► AP question answer <qid> --reply "2" ──► next question
+```
+**Note:** the driver starts the timer and gives the exact text. The chat sends
+the push notification, writes the text last and ends the turn. Nothing
+follows the question. A reply goes back through `--reply`: the driver reads
+a number, an option or a known word (`accept`, `yes`, `wait`, `never`). It
+refuses any other reply to a choice and prints the form again.
+
+| Situation | What you see |
+|---|---|
+| No reply by the reminder time | The whole question again (`REPOST`), with a new push notification. |
+| No reply by the deadline | The recommended answer is taken and the closed line shows it. |
+| The chat was idle | A typed wake line (or a desktop notice) wakes it at the reminder time and at the deadline. |
+| A worker waits for your answer | `waiting for you: <qid>` in the flow line and on its update lines. |
+| An agent answers a critical question you never saw | The driver warns and writes the reason in the decision log. |
+
+An update line or a flow event never replaces a question: while one is
+open, each reply of the chat ends with an "Open question" block.
+
 ### Hooks
 
 The plugin ships `UserPromptSubmit` and `Stop` hooks (`hooks/hooks.json`,
@@ -210,7 +241,8 @@ every flag.
 | `flow start`, `flow kind`, `flow status`, `flow list`, `flow stop` | Start a flow (in triage without `--kind`), record the triage result, show the state for a new chat, find the flows of a repository, stop a whole flow |
 | `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
 | `flow next` | The orchestrator's watch call for the whole flow |
-| `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown |
+| `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
+| `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
 | `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `backlog add`, `backlog list` | Write a backlog item, list the items |
@@ -228,6 +260,7 @@ every flag.
 | `plancheck`, `sessions`, `place`, `worktree`, `publish`, `control` | plans and runs: `check-plan`, session start, branch and worktree names, changed files, push and pull request, stop and resume |
 | `events`, `watch`, `answers`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, wake lines, hooks, the final report, agrouter log lines per session |
 | `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `questions`, `steps` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the question queue, stories in Git |
+| `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
 | `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention` |
 | `cli` | the argparse parser and `main` |
 
@@ -343,7 +376,9 @@ The skills adapt to what the host can do, not to its name:
 | notify when a background command ends (Claude Code) | monitoring runs in the background and you can chat during a run |
 | poll an async process (Codex) | monitoring polls inside the turn |
 | neither | monitoring loops in the foreground with short waits |
-| load skills by name, ask with a question tool, start subagents | used when present; otherwise files are read directly, questions go in plain text, work is done inline |
+| load skills by name, start subagents | used when present; otherwise files are read directly and work is done inline |
+| ask with a question tool | only for a question with no timer (a missing tool, an install, a key, a login), and only when you wrote in the last 5 minutes; every timed question is plain text, so it never blocks the chat (see "How questions are shown") |
+| send a push notification (Claude Code: `PushNotification`) | one push for each shown question and each re-post; otherwise `AP notify` shows a desktop notice on macOS and Linux |
 
 Sandboxed shells need full access (network and long-lived processes) for
 autopilot commands; session state falls back to `.git/autopilot` (the main

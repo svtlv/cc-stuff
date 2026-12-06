@@ -164,10 +164,10 @@ The design worker explains the epic with `explain-summarize` and passes the resu
 
 - Create: `docs/backlog/20261206-autopilot-windows-desktop-notification.md`
 - Modify: `docs/backlog/README.md`, `autopilot/README.md`
-- [ ] Add one backlog item (P3, format of the other items: front matter, Evidence, Acceptance criteria, Related work): `wake.notify` sends nothing on Windows, so a host without a notification tool gets no push for a question there. Link it to the epic story 17 (Windows). Add its line to `docs/backlog/README.md` in priority order.
-- [ ] `autopilot/README.md`: change the line about the question tool (line 346 area) to the new rule. Add a short part "How questions are shown" with a diagram and a Note (`question shown`, the notification, the text last, the turn ends, the reply goes through `--reply`). Do not write the "What is new in 2.1.0" part (Story 19).
-- [ ] Tests: `python3 -m unittest tests.test_autopilot_question_rules` still passes, and `python3 scripts/validate_plugins.py` passes with the new files.
-- [ ] run project test suite - must pass before the last tasks
+- [x] Add one backlog item (P3, format of the other items: front matter, Evidence, Acceptance criteria, Related work): `wake.notify` sends nothing on Windows, so a host without a notification tool gets no push for a question there. Link it to the epic story 17 (Windows). Add its line to `docs/backlog/README.md` in priority order.
+- [x] `autopilot/README.md`: change the line about the question tool (line 346 area) to the new rule. Add a short part "How questions are shown" with a diagram and a Note (`question shown`, the notification, the text last, the turn ends, the reply goes through `--reply`). Do not write the "What is new in 2.1.0" part (Story 19).
+- [x] Tests: `python3 -m unittest tests.test_autopilot_question_rules` still passes, and `python3 scripts/validate_plugins.py` passes with the new files.
+- [x] run project test suite - must pass before the last tasks
 
 ### Task 7: Verify acceptance criteria
 
