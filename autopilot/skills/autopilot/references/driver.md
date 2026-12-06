@@ -263,6 +263,32 @@ the checked-out branch and keeps the ticks. With `use_worktree = true` in a
 runner config this cannot be turned off per run, so the driver stops with
 `restarting would lose the progress on the run branch` (see `recovery.md`).
 
+## Kill Safety
+
+A kill can stop a command at any point. Each multi-step operation keeps a
+step journal (`journal.py`): `<kind>[-<key>].json` in an `ops/` folder. Run
+the same command again: it reads its journal and continues at the first
+open step. Each step checks its side effect first and does not do it again.
+
+Each operation holds its operation lock (`<kind>[-<key>].lock`, beside the
+journal) from the first journal lookup until the journal is deleted. Take
+the locks in this order: the operation lock, then `git_lock`, then the story
+publish lock. `journal.op_lock` refuses an operation lock inside the other
+two.
+
+| Operation | Operation lock | Also held |
+|---|---|---|
+| `run --new-worktree` | `new-worktree-<hash>.lock` in `flows/<flow>/ops/`, else in `<state>/ops/` | `git_lock` for each git step |
+| single-run `publish` | `sessions/<id>/ops/publish.lock` | `git_lock` for the push |
+| story `publish` | `flows/<flow>/ops/publish-<sid>.lock` | the story publish lock |
+| `design start`, `design worktree` | `flows/<flow>/ops/design-start.lock`, `design-worktree-<sid>.lock` | `git_lock` |
+| `run --step` | `flows/<flow>/ops/run-step-<sid>.lock`, until `mark-running` is marked | `git_lock` for the git steps |
+| `design merge` | `flows/<flow>/ops/merge-<sid>.lock` | `git_lock` and the story publish lock |
+| queue answer | `flows/<flow>/ops/answer-<qid>.lock` | none |
+
+**Note:** the table shows which lock each operation takes first. Every
+operation takes the other locks inside its operation lock, never before it.
+
 ## Code Layout
 
 `scripts/autopilot.py` is the entry file only: it puts its folder on

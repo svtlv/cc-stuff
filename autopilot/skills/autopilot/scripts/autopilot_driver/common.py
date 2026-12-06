@@ -472,6 +472,14 @@ class LockTimeout(TimeoutError):
     """file_lock waited longer than its wait time."""
 
 
+_held = threading.local()
+
+
+def held_locks():
+    """The lock files (file_lock) that this thread holds now, in the order it took them."""
+    return list(getattr(_held, 'paths', ()))
+
+
 def lock_owner(path):
     """(raw text, pid, start time, process token) of a lock file; None when it does not exist."""
     path = Path(path)
@@ -568,9 +576,11 @@ def file_lock(path, wait=None, stale=None, poll=0.05):
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
             fh.write(token)
         break
+    _held.paths = held_locks() + [path]
     try:
         yield path
     finally:
+        _held.paths = [p for p in held_locks() if p is not path]
         try:
             if path.read_text(encoding='utf-8') == token:
                 path.unlink()

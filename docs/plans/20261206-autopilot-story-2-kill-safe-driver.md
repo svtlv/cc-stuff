@@ -86,7 +86,7 @@ Answers to the open questions of this story:
 - Create: `tests/test_autopilot_kill.py` (the harness and its first tests)
 - Modify: `tests/test_autopilot_layout.py` only if it lists modules
 
-- [ ] write `journal.py` with this contract:
+- [x] write `journal.py` with this contract:
   - `ops_dir(flow=None, sdir=None)` gives the folder. A flow gives `flows/<flow>/ops/`, a session gives `sessions/<id>/ops/`, neither gives `<state>/ops/`. It is created with `common.make_dirs`
   - `begin(folder, kind, key=None, params=None, steps=(), reconcile=None)` opens or resumes `<kind>[-<key>].json`. It resumes on equal `params`. When an older journal has other `params` and no marked step, it replaces it and records `superseded`. When it has marked steps, it calls `reconcile(old)` first. `reconcile` must settle every recorded effect (roll the operation forward, or log the effect so no fact is lost). Without a `reconcile` the call raises `PendingOperation` and changes nothing. It calls `crash_point(f'{kind}.begin')`
   - `Journal.step(name, do, check=None)`: return the stored data when the step is marked. Otherwise call `crash_point('<kind>.<name>.before')`. When `check()` returns data, the side effect is already there: store that data and skip `do`. Else run `do()`. Then call `crash_point('<kind>.<name>.done')` and write the marker with its JSON data, time and `how` (`ran` or `found`) through `atomic_write`. A `check` that cannot decide (a lookup error) raises: the step never runs `do` after an unclear check
@@ -96,7 +96,7 @@ Answers to the open questions of this story:
   - `open_ops(folder)` lists unfinished journals (Story 4 `flow recover` uses it)
   - `crash_points(kind, steps)` gives every point name for the matrix
   - A step name outside `steps` raises
-- [ ] lock rules (one table in `driver.md`, one test per row): the operation lock is taken first, `git_lock` second, and the publish lock inside them. The operation lock protects the journal from lookup to completion:
+- [x] lock rules (one table in `driver.md`, one test per row): the operation lock is taken first, `git_lock` second, and the publish lock inside them. The operation lock protects the journal from lookup to completion:
 
   | Operation | Operation lock | Also held |
   |---|---|---|
@@ -107,9 +107,9 @@ Answers to the open questions of this story:
   | `run --step` | `run-step-<sid>.lock`, until `mark-running` is marked (the launch no longer lets go of `git_lock` early and then records `running` with no lock) | `git_lock` for the git steps |
   | `design merge` | `merge-<sid>.lock` | `git_lock` and the story publish lock |
   | queue answer | `answer-<qid>.lock` | none |
-- [ ] write the harness in `tests/test_autopilot_kill.py`: `run_killed(args, point)` runs the real CLI with `AUTOPILOT_CRASH_AT` and `AUTOPILOT_LOCK_STALE=1` and asserts the exit code 137. `assert_state_sound(state_dir)` checks that every non-hidden `.json` file in the state folder parses and is not empty, and that every `.jsonl` file parses with no bad line (Task 1 repairs a torn tail at the next append, so a bad line is allowed only as the last line before the next run). It also reacquires every lock that the killed run held (`file_lock` with a short timeout, after the short stale time) and fails when one stays held. A `Matrix` helper runs: kill at a point, check soundness, run again with no kill, compare the end state with a twin run that had no kill. The matrix also covers the `.closed` point of every operation
-- [ ] write unit tests of the journal with a small test operation: resume after a kill at each of its points (a counter proves that no `do` runs twice); `check` skips a step whose effect is visible; a `check` that raises runs no `do`; changed `params` with no marked step replace the journal; changed `params` with a marked step call `reconcile` first and raise `PendingOperation` without it; a finished operation leaves no journal; a kill at `.closed` logs no second visible result (the `op_id` check); a step name outside `steps` raises; the declared `steps` equal the steps a full run marks; `op_lock` blocks a second holder and a killed holder's lock is reacquired
-- [ ] run the project test suite - must pass before Task 3
+- [x] write the harness in `tests/test_autopilot_kill.py`: `run_killed(args, point)` runs the real CLI with `AUTOPILOT_CRASH_AT` and `AUTOPILOT_LOCK_STALE=1` and asserts the exit code 137. `assert_state_sound(state_dir)` checks that every non-hidden `.json` file in the state folder parses and is not empty, and that every `.jsonl` file parses with no bad line (Task 1 repairs a torn tail at the next append, so a bad line is allowed only as the last line before the next run). It also reacquires every lock that the killed run held (`file_lock` with a short timeout, after the short stale time) and fails when one stays held. A `Matrix` helper runs: kill at a point, check soundness, run again with no kill, compare the end state with a twin run that had no kill. The matrix also covers the `.closed` point of every operation
+- [x] write unit tests of the journal with a small test operation: resume after a kill at each of its points (a counter proves that no `do` runs twice); `check` skips a step whose effect is visible; a `check` that raises runs no `do`; changed `params` with no marked step replace the journal; changed `params` with a marked step call `reconcile` first and raise `PendingOperation` without it; a finished operation leaves no journal; a kill at `.closed` logs no second visible result (the `op_id` check); a step name outside `steps` raises; the declared `steps` equal the steps a full run marks; `op_lock` blocks a second holder and a killed holder's lock is reacquired
+- [x] run the project test suite - must pass before Task 3
 
 ### Task 3: Make room in `steps.py`: move `design merge` to `epicmerge.py`
 
