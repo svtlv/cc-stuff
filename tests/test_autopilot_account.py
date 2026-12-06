@@ -887,6 +887,24 @@ def codex_limits(primary, secondary, **extra):
                  'plan_type': 'plus', 'rate_limit_reached_type': None}, **extra)
 
 
+FAKE_CLAUDE = """import json, os, subprocess, sys, time
+record = {{'argv': sys.argv[1:], 'cwd': os.getcwd(),
+          'env': {{k: os.environ.get(k) for k in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CLAUDECODE')}}}}
+with open({log!r}, 'a') as handle:
+    handle.write(json.dumps(record) + '\\n')
+try:
+    behaviour = json.load(open({behaviour!r}))
+except OSError:
+    behaviour = {{}}
+if behaviour.get('child'):
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+    open(behaviour['child'], 'w').write(str(child.pid))
+time.sleep(behaviour.get('sleep', 0))
+print(behaviour.get('out', 'ok'))
+sys.exit(behaviour.get('exit', 0))
+"""
+
+
 class QuotaCase(TempHome):
     """A probe in its own state folder, with a fake `claude` that counts its starts."""
 
@@ -899,9 +917,9 @@ class QuotaCase(TempHome):
         self.fakebin = TMP_STATE / 'bin'
         self.fakebin.mkdir()
         self.start_log = TMP_STATE / 'claude-starts.log'
-        python_tool(self.fakebin / 'claude', 'import sys\n'
-                    f'open({str(self.start_log)!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
-                    'print("ok")\n')
+        self.behaviour = TMP_STATE / 'claude-behaviour.json'
+        python_tool(self.fakebin / 'claude', FAKE_CLAUDE.format(log=str(self.start_log),
+                                                                behaviour=str(self.behaviour)))
         patch = unittest.mock.patch.dict(os.environ, {
             'AUTOPILOT_STATE_DIR': str(self.state),
             'PATH': str(self.fakebin) + os.pathsep + os.environ.get('PATH', ''), **SECRETS})
@@ -912,9 +930,17 @@ class QuotaCase(TempHome):
 
     def starts(self):
         """How many times the fake `claude` started."""
+        return len(self.calls())
+
+    def calls(self):
+        """One dict for each start of the fake `claude`: its arguments, folder and environment."""
         if not self.start_log.exists():
-            return 0
-        return len(self.start_log.read_text(encoding='utf-8').splitlines())
+            return []
+        return [json.loads(line) for line in self.start_log.read_text(encoding='utf-8').splitlines()]
+
+    def behave(self, **behaviour):
+        """What the fake `claude` does next: `exit`, `out`, `sleep` (seconds), `child` (a process)."""
+        self.behaviour.write_text(json.dumps(behaviour), encoding='utf-8')
 
     def make_session(self, name, limit=None, status='running'):
         sdir = self.state / 'sessions' / name
@@ -951,8 +977,9 @@ class QuotaCase(TempHome):
                                 lines, mtime)
 
     def probe(self, cli='claude', **kwargs):
-        """The probe, with every process start (but the fake counter) forbidden."""
-        with unittest.mock.patch('subprocess.Popen', side_effect=AssertionError('process started')):
+        """Steps 1 and 2 only: step 3 is cut off, and every process start is forbidden."""
+        with unittest.mock.patch('subprocess.Popen', side_effect=AssertionError('process started')), \
+                unittest.mock.patch.object(quota, 'model_step', return_value=None):
             result = quota.probe(cli, **kwargs)
         # the output holds no raw reply, no token and no secret value
         text = json.dumps(result)
@@ -1165,8 +1192,8 @@ class QuotaClaudeDiskStep(QuotaCase):
         self.assertFalse(result['ok'])
         self.assertEqual(result['notes'], ['limit-episode: no open episode',
                                            'disk-record: no record'])
-        self.assertEqual(result['error'], 'no answer from the limit episode or the disk record '
-                                          'of the claude CLI')
+        self.assertEqual(result['error'], 'no answer from the limit episode, the disk record or '
+                                          'the model call')
 
     def test_the_newest_record_wins(self):
         now = time.time()
@@ -1403,7 +1430,7 @@ class QuotaCodexDiskStep(QuotaCase):
         result = self.probe('codex')
         self.assertFalse(result['ok'])
         self.assertEqual(result['error'], 'no answer from the limit episode or the disk record '
-                                          'of the codex CLI')
+                                          'of the codex CLI (it has no model call)')
         self.assertNoStart()
 
     def test_a_claude_record_does_not_answer_for_codex_and_the_reverse(self):
@@ -1450,7 +1477,7 @@ class QuotaProbeCommand(QuotaCase):
         self.make_session('s1', self.episode(int(time.time()) - 60))
         code, data = self.run_main('--cli', 'claude', '--session', 's1')
         self.assertEqual((code, data['status']), (0, 'free'))
-        code, data = self.run_main('--cli', 'claude', '--session', 'zz')
+        code, data = self.run_main('--cli', 'codex', '--session', 'zz')
         self.assertEqual(code, 1)
         self.assertIn('limit-episode: unknown session', data['notes'])
 
@@ -1492,6 +1519,336 @@ class QuotaProbeCommand(QuotaCase):
         for value in SECRETS.values():
             self.assertNotIn(value, res.stdout + res.stderr)
         self.assertNoStart()
+
+
+# ---- Story 5, Task 5: AP quota-probe, step 3 (one cheap call) and the cache ----
+
+def limit_text(resets_at):
+    """The limit message of the CLI, with an ISO reset time that `parse_reset` reads."""
+    stamp = datetime.fromtimestamp(resets_at, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return f"You've hit your limit - resets at {stamp} RAW-REPLY-TEXT", stamp
+
+
+class QuotaModelCall(QuotaCase):
+    """Step 3: one cheap `claude -p` call, and the cache that guards it."""
+
+    def call_probe(self, cli='claude', **kwargs):
+        """The probe with the fake `claude` allowed. Its output holds no raw reply and no secret."""
+        result = quota.probe(cli, **kwargs)
+        text = json.dumps(result)
+        self.assertNotIn('RAW-REPLY-TEXT', text)
+        for value in SECRETS.values():
+            self.assertNotIn(value, text)
+        return result
+
+    def end_episode(self, name):
+        common.write_json(self.state / 'sessions' / name / 'state.json',
+                          {'status': 'running', 'limit': None})
+
+    def cache_files(self):
+        folder = self.state / 'quota'
+        return sorted(folder.glob('*.json')) if folder.exists() else []
+
+    def write_cache(self, kind, age_s=0, resets_at=None, message=None, record=None):
+        folder = self.state / 'quota'
+        folder.mkdir(parents=True, exist_ok=True)
+        entry = {'checked_at': time.time() - age_s, 'kind': kind, 'resets_at': resets_at,
+                 'message': message}
+        common.write_json(folder / f'{account.key(record or account.current())}.json', entry)
+        return entry
+
+    # the three results of one call
+
+    def test_exit_0_gives_free_from_a_model_call(self):
+        result = self.call_probe()
+        self.assertTrue(result['ok'])
+        self.assertEqual((result['status'], result['source']), ('free', 'model-call'))
+        self.assertIs(result['model_call'], True)
+        self.assertIs(result['cached'], False)
+        self.assertAlmostEqual(result['checked_at'], time.time(), delta=60)
+        self.assertIsNone(result['resets_at'])
+        self.assertEqual(self.starts(), 1)
+        self.assertIn('limit-episode: no open episode', result['notes'])
+        self.assertIn('disk-record: no record', result['notes'])
+
+    def test_a_limit_message_gives_limited_with_the_reset_time(self):
+        future = int(time.time()) + 3600
+        text, stamp = limit_text(future)
+        self.behave(exit=1, out=text)
+        result = self.call_probe()
+        self.assertTrue(result['ok'])
+        self.assertEqual((result['status'], result['source']), ('limited', 'model-call'))
+        self.assertEqual(result['resets_at'], future)
+        self.assertEqual(result['resets'], stamp)
+        self.assertTrue(3590 <= result['resets_in_s'] <= 3600)
+        self.assertIs(result['model_call'], True)
+
+    def test_a_limit_message_with_only_a_reset_text_gives_limited_with_no_epoch(self):
+        self.behave(exit=1, out="You've hit your limit \u00b7 resets 3pm (Asia/Jerusalem)\nRAW-REPLY-TEXT")
+        result = self.call_probe()
+        self.assertEqual((result['status'], result['source']), ('limited', 'model-call'))
+        self.assertIsNone(result['resets_at'])
+        self.assertIsNone(result['resets_in_s'])
+        self.assertTrue(result['resets'].startswith('3pm'))
+
+    def test_another_failure_is_an_error_that_names_it_and_never_a_guess(self):
+        cases = (('something broke RAW-REPLY-TEXT', 'the claude call failed (exit code 1)'),
+                 ('Not logged in \u00b7 Please run /login RAW-REPLY-TEXT', 'claude is not logged in'),
+                 ('connect ECONNREFUSED 1.2.3.4:443 RAW-REPLY-TEXT', 'claude could not reach the network'))
+        for out, message in cases:
+            with self.subTest(message=message):
+                shutil.rmtree(self.state / 'quota', ignore_errors=True)
+                self.behave(exit=1, out=out)
+                result = self.call_probe()
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['error'], message)
+                self.assertEqual((result['source'], result['model_call'], result['status']),
+                                 ('model-call', True, None))
+                self.assertIs(result['cached'], False)
+
+    def test_a_timeout_is_an_error_and_the_process_tree_is_killed(self):
+        child = self.tmp_root / 'child.pid'
+        self.behave(sleep=30, child=str(child))
+        started = time.monotonic()
+        with unittest.mock.patch.object(quota, 'CALL_TIMEOUT_S', 2):
+            result = self.call_probe()
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['error'], 'the claude call timed out after 2 s')
+        self.assertEqual((result['source'], result['model_call']), ('model-call', True))
+        if os.name != 'nt':  # the child of the fake dies with it: it shares the process group
+            pid = int(child.read_text(encoding='utf-8'))
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(pid, 9)
+                self.fail('the child of the timed-out call is still alive')
+
+    def test_a_claude_that_is_not_installed_is_a_note_and_an_error_with_no_cache(self):
+        empty = self.tmp_root / 'empty-bin'
+        empty.mkdir()
+        with unittest.mock.patch.dict(os.environ, {'PATH': str(empty)}):
+            result = self.call_probe()
+        self.assertFalse(result['ok'])
+        self.assertIn('model-call: the claude CLI was not found', result['notes'])
+        self.assertIs(result['model_call'], False)
+        self.assertEqual(self.cache_files(), [])
+        self.assertEqual(self.starts(), 0)
+
+    # what the call is
+
+    def test_the_call_has_the_cheap_flags_and_runs_in_the_quota_folder(self):
+        result = self.call_probe()
+        self.assertTrue(result['ok'])
+        (call,) = self.calls()
+        argv = call['argv']
+        self.assertEqual(argv[0], '-p')
+        self.assertIn('--no-session-persistence', argv)
+        self.assertIn('--strict-mcp-config', argv)
+        self.assertEqual(argv[argv.index('--tools') + 1], '')  # no tools
+        self.assertEqual(argv[argv.index('--model') + 1], 'haiku')
+        self.assertEqual(argv[argv.index('--effort') + 1], 'low')
+        self.assertEqual(json.loads(argv[argv.index('--settings') + 1]), {'disableAllHooks': True})
+        self.assertEqual(argv[-2:], ['--', quota.CALL_PROMPT])  # a fixed prompt, after the options
+        self.assertEqual(Path(call['cwd']).resolve(), (self.state / 'quota').resolve())
+        for value in SECRETS.values():
+            self.assertNotIn(value, json.dumps(argv))
+
+    def test_the_call_runs_under_the_current_account_and_a_clean_environment(self):
+        profile = self.profile_dir('A')
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': profile, 'CLAUDECODE': '1',
+                                                   'CODEX_HOME': ''}):
+            self.call_probe()
+        with unittest.mock.patch.dict(os.environ, {'CLAUDECODE': '1'}):
+            os.environ.pop('CLAUDE_CONFIG_DIR', None)
+            self.call_probe()
+        first, second = self.calls()
+        self.assertEqual(first['env']['CLAUDE_CONFIG_DIR'], profile)
+        self.assertIsNone(first['env']['CLAUDECODE'])  # a session variable never reaches the call
+        self.assertIsNone(second['env']['CLAUDE_CONFIG_DIR'])  # the default account has no variable
+
+    def test_judge_reads_the_exit_code_and_the_limit_wording(self):
+        for code, out, kind in ((0, 'ok', 'free'), (0, '', 'free'), (1, '', 'error'),
+                                (1, "API Error: 429 RAW-REPLY-TEXT", 'limited'),
+                                (2, 'rate limit reached, resets 3pm', 'limited'),
+                                ('timeout', '', 'error'), ('start', '', 'error')):
+            with self.subTest(code=code, out=out):
+                self.assertEqual(quota.judge(code, out)[0], kind)
+
+    # the cache
+
+    def test_a_second_probe_within_10_minutes_makes_no_second_call(self):
+        future = int(time.time()) + 3600
+        cases = (('free', {}), ('limited', {'exit': 1, 'out': limit_text(future)[0]}),
+                 ('error', {'exit': 1, 'out': 'something broke RAW-REPLY-TEXT'}))
+        for kind, behaviour in cases:
+            with self.subTest(kind=kind):
+                shutil.rmtree(self.state / 'quota', ignore_errors=True)
+                self.start_log.unlink(missing_ok=True)
+                self.behave(**behaviour)
+                first = self.call_probe()
+                second = self.call_probe()
+                self.assertEqual(self.starts(), 1)
+                self.assertIs(first['cached'], False)
+                self.assertIs(second['cached'], True)
+                self.assertIs(second['model_call'], False)
+                self.assertEqual(second['checked_at'], first['checked_at'])
+                for name in ('ok', 'status', 'resets_at', 'resets', 'source', 'error'):
+                    self.assertEqual(second.get(name), first.get(name), name)
+
+    def test_the_cache_entry_has_four_fields_and_no_secret_and_no_raw_reply(self):
+        self.behave(exit=1, out='something broke RAW-REPLY-TEXT')
+        self.call_probe()
+        (path,) = self.cache_files()
+        self.assertEqual(path.name, account.key(account.current()) + '.json')
+        entry = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(sorted(entry), ['checked_at', 'kind', 'message', 'resets_at'])
+        self.assertEqual((entry['kind'], entry['message']), ('error', 'the claude call failed (exit code 1)'))
+        for value in SECRETS.values():
+            self.assertNotIn(value, path.read_text(encoding='utf-8'))
+        self.assertNotIn('RAW-REPLY-TEXT', path.read_text(encoding='utf-8'))
+        self.assertEqual(sorted(p.name for p in (self.state / 'quota').iterdir()), [path.name])
+
+    def test_an_old_cache_entry_makes_a_new_call(self):
+        for kind, age in (('free', 11 * 60), ('error', 11 * 60)):
+            with self.subTest(kind=kind):
+                self.start_log.unlink(missing_ok=True)
+                self.write_cache(kind, age, message='the claude call failed (exit code 1)')
+                self.assertEqual(self.call_probe()['source'], 'model-call')
+                self.assertEqual(self.starts(), 1)
+        for kind, age in (('free', 9 * 60), ('error', 9 * 60)):
+            with self.subTest(kind=kind, young=True):
+                self.start_log.unlink(missing_ok=True)
+                self.write_cache(kind, age, message='the claude call failed (exit code 1)')
+                self.assertTrue(self.call_probe()['cached'])
+                self.assertEqual(self.starts(), 0)
+
+    def test_a_cached_limited_is_kept_until_its_reset_time_and_then_asked_again(self):
+        now = time.time()
+        self.write_cache('limited', 3 * 3600, resets_at=int(now) + 600)  # older than 10 minutes
+        result = self.call_probe()
+        self.assertEqual((result['status'], result['cached'], result['model_call']),
+                         ('limited', True, False))
+        self.assertEqual(result['resets_at'], int(now) + 600)
+        self.assertEqual(self.starts(), 0)
+        self.write_cache('limited', 3 * 3600, resets_at=int(now) - 5)  # the reset is past
+        result = self.call_probe()
+        self.assertEqual((result['status'], result['cached'], result['model_call']),
+                         ('free', False, True))
+        self.assertEqual(self.starts(), 1)
+
+    def test_a_limited_cache_with_no_reset_time_holds_for_10_minutes_only(self):
+        self.write_cache('limited', 300, message='3pm (Asia/Jerusalem)')
+        result = self.call_probe()
+        self.assertEqual((result['status'], result['resets'], result['cached']),
+                         ('limited', '3pm (Asia/Jerusalem)', True))
+        self.assertEqual(self.starts(), 0)
+        self.write_cache('limited', 700, message='3pm (Asia/Jerusalem)')
+        self.assertEqual(self.call_probe()['source'], 'model-call')
+        self.assertEqual(self.starts(), 1)
+
+    def test_a_damaged_cache_is_no_cache(self):
+        folder = self.state / 'quota'
+        folder.mkdir(parents=True)
+        path = folder / f'{account.key(account.current())}.json'
+        bad = ('not json', '[]', '{"kind": "free"}', '{"kind": "maybe", "checked_at": 1}',
+               json.dumps({'kind': 'free', 'checked_at': time.time() + 3600}),
+               json.dumps({'kind': 'free', 'checked_at': 'now'}))
+        for text in bad:
+            with self.subTest(text=text[:30]):
+                self.start_log.unlink(missing_ok=True)
+                path.write_text(text, encoding='utf-8')
+                self.assertEqual(self.call_probe()['source'], 'model-call')
+                self.assertEqual(self.starts(), 1)
+
+    def test_a_cached_free_is_beaten_by_an_episode_or_a_disk_record(self):
+        self.call_probe()
+        self.assertEqual(self.starts(), 1)
+        future = int(time.time()) + 3600
+        self.make_session('s1', self.episode(future))
+        result = self.call_probe()
+        self.assertEqual((result['status'], result['source'], result['model_call']),
+                         ('limited', 'limit-episode', False))
+        self.assertNotIn('cached', result)
+        self.end_episode('s1')
+        self.transcript([claude_line('rejected', future)])
+        result = self.call_probe()
+        self.assertEqual((result['status'], result['source']), ('limited', 'disk-record'))
+        self.assertEqual(self.starts(), 1)  # no second call
+
+    def test_two_accounts_that_differ_in_one_field_use_two_cache_files(self):
+        self.call_probe()
+        with unittest.mock.patch.dict(os.environ, {'CODEX_HOME': str(self.tmp_home / 'codex-b')}):
+            other = self.call_probe()
+            self.assertIs(other['cached'], False)
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.profile_dir('A')}):
+            self.assertIs(self.call_probe()['cached'], False)
+        self.assertEqual(self.starts(), 3)
+        names = [path.name for path in self.cache_files()]
+        self.assertEqual(len(names), 3)
+        self.assertEqual(len(set(names)), 3)
+        self.assertIn(account.key(account.current()) + '.json', names)
+
+    def test_two_probes_at_the_same_time_make_one_call(self):
+        import threading
+        self.behave(sleep=1)
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(quota.probe('claude')))
+                   for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual(len(results), 3)
+        self.assertEqual(self.starts(), 1)
+        self.assertTrue(all(r['ok'] and r['status'] == 'free' for r in results))
+        self.assertEqual(sorted(r['model_call'] for r in results), [False, False, True])
+        self.assertEqual(sorted(r['cached'] for r in results), [False, True, True])
+
+    def test_a_cache_that_cannot_be_written_loses_the_cache_and_not_the_answer(self):
+        with unittest.mock.patch.object(common, 'write_json', side_effect=OSError('read-only')):
+            result = self.call_probe()
+        self.assertEqual((result['status'], result['model_call']), ('free', True))
+        self.assertEqual(self.cache_files(), [])
+
+    # no call unless nothing else answers
+
+    def test_an_answer_of_step_1_or_2_never_reaches_step_3(self):
+        future = int(time.time()) + 3600
+        self.make_session('s1', self.episode(future))
+        with unittest.mock.patch.object(quota, 'model_step', side_effect=AssertionError('step 3')):
+            self.assertEqual(quota.probe('claude')['source'], 'limit-episode')
+            self.end_episode('s1')
+            self.transcript([claude_line('rejected', future)])
+            self.assertEqual(quota.probe('claude')['source'], 'disk-record')
+        self.assertEqual(self.starts(), 0)
+        self.assertEqual(self.cache_files(), [])
+        self.assertFalse((self.state / 'quota').exists())
+
+    def test_codex_with_no_answer_is_an_error_with_no_call_and_no_cache(self):
+        result = self.call_probe('codex')
+        self.assertFalse(result['ok'])
+        self.assertIn('no answer', result['error'])
+        self.assertIn('codex', result['error'])
+        self.assertEqual((result['source'], result['model_call']), (None, False))
+        self.assertEqual(self.starts(), 0)
+        self.assertFalse((self.state / 'quota').exists())
+
+    def test_the_command_prints_a_failed_call_and_exits_with_1(self):
+        self.behave(exit=1, out='Not logged in')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+            cli.main(['quota-probe', '--cli', 'claude'])
+        self.assertEqual(caught.exception.code, 1)
+        data = json.loads(out.getvalue())
+        self.assertEqual((data['ok'], data['error'], data['source']),
+                         (False, 'claude is not logged in', 'model-call'))
+        self.assertIs(data['model_call'], True)
 
 
 class QuotaHelpers(unittest.TestCase):
