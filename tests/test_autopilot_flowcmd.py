@@ -277,6 +277,62 @@ def session_dir_of(argv):
     return Path(argv[argv.index('_supervise') + 1])
 
 
+class RecoverCommand(FlowState):
+    """The flow recover command (test_autopilot_recover has the choice of the action)."""
+
+    def recover(self, *args, code=0):
+        res = subprocess.run([sys.executable, str(DRIVER), 'flow', 'recover', *args],
+                             cwd=self.repo, env=self.env, capture_output=True, text=True,
+                             encoding='utf-8', timeout=60)
+        self.assertEqual(res.returncode, code, res.stdout + res.stderr)
+        return res.stdout
+
+    def test_the_short_text_and_the_full_result(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        lost = self.make_session(flow, '20261201-100000-plan-aaaa', kind='plan', pid=dead_pid(),
+                                 created=common.now() - 600).name
+        self.assertEqual(self.recover('--flow', flow).splitlines(), [
+            f'flow {flow} · simple · stage plan · 1 to recover',
+            f'1. RESUME (plan): session {lost} is lost (its supervisor is gone, status running)',
+            '   start worker simple-1 with this brief:',
+            '     worker: simple-1 (role: simple); follow references/worker.md',
+            f'     flow: {flow}: add caching',
+            f'     env: AUTOPILOT_STATE_DIR={self.state}',
+            f'     at: stage plan · session {lost}',
+            f'     why: session {lost} is lost (its supervisor is gone, status running)',
+            f'     first: AP flow claim --flow {flow} --worker simple-1 --stage plan',
+            f'     run: AP resume {lost}'])
+        out = json.loads(self.recover('--flow', flow, '--json'))
+        self.assertEqual((out['flow'], out['kind'], out['stage'], out['state'], out['notes'],
+                          out['why']), (flow, 'simple', 'plan', 'active', [], None))
+        [item] = out['items']
+        self.assertEqual((item['action'], item['session'], item['command']),
+                         ('resume', lost, f'AP resume {lost}'))
+        self.assertEqual((item['brief']['stage'], item['brief']['session'],
+                          item['brief']['worker']), ('plan', lost, 'simple-1'))
+
+    def test_it_changes_nothing(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.make_session(flow, '20261201-100000-run-aaaa', pid=dead_pid())
+
+        def files():
+            return {p: p.read_bytes() for p in self.state.rglob('*') if p.is_file()}
+        before = files()
+        self.recover('--flow', flow)
+        self.recover('--flow', flow, '--json')
+        self.assertEqual(files(), before)
+
+    def test_a_stopped_flow_and_an_unknown_one(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.edit_flow_json(flow, state='stopped')
+        self.assertEqual(self.recover('--flow', flow).strip(),
+                         f'flow {flow} · simple · stage plan · nothing to recover: it is stopped')
+        self.assertEqual(json.loads(self.recover('--flow', flow, '--json'))['items'], [])
+        err = json.loads(self.recover('--flow', 'flow-none', code=1))
+        self.assertTrue(err['error'].startswith('unknown flow flow-none'), err)
+        self.assertFalse((self.state / 'flows' / 'flow-none').exists())
+
+
 class StopDuringALaunch(FlowState):
     """flow stop while start_session prepares or registers its runner."""
 

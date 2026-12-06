@@ -14,6 +14,8 @@ from .gitlock import git_guard, publish_lock
 from .remotes import git_remote, remote_host, remote_sha, repo_args, safe_url
 
 TOOLS = {'github': 'gh', 'gitlab': 'glab'}
+# the result line that record() of push_run logs
+RESULT_RE = re.compile(r'(Opened|Updated) pull request|Pushed |Did not publish')
 PUBLISH_STEPS = ('backlog', 'prepare', 'push', 'record-push', 'pull-request', 'record')
 
 

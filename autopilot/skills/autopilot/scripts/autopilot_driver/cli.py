@@ -25,6 +25,7 @@ from .flowcmd import (
     cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_kind, cmd_flow_release,
     cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
+from .recover import cmd_flow_recover
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -379,6 +380,11 @@ def build_parser(description=None):
     s.add_argument('--timeout', type=int, default=6900)
     s.add_argument('--json', action='store_true', help='the full report instead of text')
     s.set_defaults(fn=cmd_flow_next)
+    s = flow.add_parser('recover', help='after a kill: one action and one brief for each lost '
+                                        'worker, session and unfinished operation (changes nothing)')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--json', action='store_true', help='the full result instead of text')
+    s.set_defaults(fn=cmd_flow_recover)
     s = flow.add_parser('list', help='the flows of this repository (any of its worktrees)')
     s.add_argument('--repo', help='a folder of the repository (default: the current folder)')
     s.add_argument('--active', action='store_true', help='only flows that still run')

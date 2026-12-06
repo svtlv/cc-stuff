@@ -110,15 +110,15 @@ Restore applies only to a LOST session: its status is not an end status (`runnin
 - Modify: `cli.py`, `flowcmd.py` (or `flowwatch.py`), `tests/test_autopilot_flowcmd.py`
 - Create: `tests/test_autopilot_recover.py`
 
-- [ ] `recover.plan(flow)` reads `flow.json`, the claims and leases (`flows.lapsed_workers`), the sessions (`flows.flow_sessions`), the queue and `journal.open_ops` of the flow and of each session
-- [ ] a stopped or finished flow gives no action: an empty list and a short line that says why
-- [ ] each item has exactly one action. One lost worker with a lost session gives one item, not two. An unfinished journal and the session it belongs to give one item
-- [ ] actions: `watch` (live session: `next <session> --worker <label>`), `resume` (`AP resume <session>`), `finish-op` (the stopped command again, built from the journal kind, key and params), `continue` (the worker lives and runs the given command), `new-worker` (a new label and a resume brief), or `blocked` (`uncommitted.resume_block` refuses a resume: the item carries the `exact resume lost: <reason>` text and the user step; autopilot makes no commit)
-- [ ] order of choice for one item: open journal of its stage, then a live session, then a lost or stopped session, then the next stage. The stage after a merged story, a published pull request or an accepted draft/design is the next stage in `flows.STAGES`, never the same one. Nothing is listed for a merged story with nothing left
-- [ ] brief (dict plus one text): stage, story, session, last draft round of a design (count and state of the draft questions), open question ids, and what is done (plan path, pull request, accepted design, merged steps)
-- [ ] add `flow recover --flow <flow>` in `cli.py` with `--json`; the output is short text by default; it reads state only and changes nothing
-- [ ] write tests for each case: lost design worker with draft rounds; lost planning session (one item with a lost session and a lost worker); lost run; half-done publish journal; a lost run with ticked work and no commit (action `blocked`); merged story (next stage); published pull request (next stage); accepted draft (next stage); live session with a quiet worker; stopped flow and finished flow (no action); no item has two actions
-- [ ] run project test suite - must pass before task 5
+- [x] `recover.plan(flow)` reads `flow.json`, the claims and leases (`flows.lapsed_workers`), the sessions (`flows.flow_sessions`), the queue and `journal.open_ops` of the flow and of each session
+- [x] a stopped or finished flow gives no action: an empty list and a short line that says why
+- [x] each item has exactly one action. One lost worker with a lost session gives one item, not two. An unfinished journal and the session it belongs to give one item
+- [x] actions: `watch` (live session: `next <session> --worker <label>`), `resume` (`AP resume <session>`), `finish-op` (the stopped command again, built from the journal kind, key and params), `continue` (the worker lives and runs the given command), `new-worker` (a new label and a resume brief), or `blocked` (`uncommitted.resume_block` refuses a resume: the item carries the `exact resume lost: <reason>` text and the user step; autopilot makes no commit)
+- [x] order of choice for one item: open journal of its stage, then a live session, then a lost or stopped session, then the next stage. The stage after a merged story, a published pull request or an accepted draft/design is the next stage in `flows.STAGES`, never the same one. Nothing is listed for a merged story with nothing left
+- [x] brief (dict plus one text): stage, story, session, last draft round of a design (count and state of the draft questions), open question ids, and what is done (plan path, pull request, accepted design, merged steps)
+- [x] add `flow recover --flow <flow>` in `cli.py` with `--json`; the output is short text by default; it reads state only and changes nothing
+- [x] write tests for each case: lost design worker with draft rounds; lost planning session (one item with a lost session and a lost worker); lost run; half-done publish journal; a lost run with ticked work and no commit (action `blocked`); merged story (next stage); published pull request (next stage); accepted draft (next stage); live session with a quiet worker; stopped flow and finished flow (no action); no item has two actions
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Fake-runner kill tests of the supervisor
 

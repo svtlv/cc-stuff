@@ -177,7 +177,7 @@ def run_in_new_worktree(args, cli_args):
                 place_check(args, repo, plan, 'worktree')
             try:
                 j = journal.begin(folder, 'new-worktree', key, params=params,
-                                  steps=NEW_WORKTREE_STEPS)
+                                  steps=NEW_WORKTREE_STEPS, data={'cli_args': cli_args})
             except journal.JournalError as exc:
                 die(str(exc))
             if 'target' not in j.data:
@@ -188,7 +188,8 @@ def run_in_new_worktree(args, cli_args):
             os.chdir(wt['path'])
             sid = j.step('reserve', lambda: {'session': sessions.new_session_id('run')})['session']
             result = j.step('launch', lambda: sessions.launch_reserved(
-                sid, 'run', j.data['plan_rel'], cli_args, args.max_restarts, args.flow,
+                sid, 'run', j.data['plan_rel'], j.data.get('cli_args', cli_args),
+                args.max_restarts, args.flow,
                 {'source_repo': repo, 'worktree': wt}), check=lambda: sessions.launched(sid))
             resumed = j.resumed
             j.finish()

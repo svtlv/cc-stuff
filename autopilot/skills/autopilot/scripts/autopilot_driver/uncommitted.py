@@ -54,9 +54,10 @@ def changed_files(cwd):
 
     Version 2 of the format starts every entry with a letter, so the strip in
     `common.run_quiet` cannot eat the blank of a ` M path` entry. A rename lists both paths.
+    It only reads: the index stays as it is, and a Git command of a live runner never waits.
     """
-    code, out = common.run_quiet(['git', 'status', '--porcelain=v2', '-z', '--untracked-files=all'],
-                                 cwd=cwd, stderr=False)
+    code, out = common.run_quiet(['git', '--no-optional-locks', 'status', '--porcelain=v2', '-z',
+                                  '--untracked-files=all'], cwd=cwd, stderr=False)
     if code != 0:
         return [], []
     files, untracked = [], []
