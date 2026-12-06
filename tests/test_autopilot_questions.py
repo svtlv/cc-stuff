@@ -348,6 +348,202 @@ class SessionQuestions(Queue):
                 self.assertEqual(self.inbox(sdir)[0]['send'], send)
 
 
+class PlainForm(Queue):
+    """The text the chat shows for a question, and the seconds to its default."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = unittest.mock.patch.object(timing, 'now', lambda: self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_form_has_every_part(self):
+        qid = self.add(details_file=str(self.write('details.md', '# Why\n')))['qid']
+        text = questions.shown(qid)['text']
+        for part in (f'Question {qid}: Which store?', '  1. SQLite', '  2. Files',
+                     'Recommended: SQLite (fewer services)',
+                     f"Default: the recommended answer is taken at {timing.clock(600)}.",
+                     'Details: ', 'Reply a number from 1 to 2.', 'Reply wait for 30 more minutes.',
+                     'Worker worker-1 waits.'):
+            self.assertIn(part, text)
+        self.assertEqual(text.splitlines()[-1], 'Worker worker-1 waits.')  # who waits is last
+
+    def test_how_to_answer_follows_the_kind(self):
+        cases = [({'kind': 'yesno', 'options': None, 'recommend': 1}, 'Reply yes or no.'),
+                 ({'kind': 'draft', 'options': None, 'recommend': 1},
+                  'Reply accept, revise: <your text>, edited or reject.'),
+                 ({'kind': 'question', 'options': None, 'recommend': None},
+                  'Reply your answer as text.'),
+                 ({'options': ['A', common.OTHER]}, 'Reply a number, or your own text.')]
+        for kw, how in cases:
+            with self.subTest(kind=kw.get('kind')):
+                qid = self.add(**kw)['qid']
+                self.assertIn(how, questions.shown(qid)['text'])
+                questions.cancel(self.flow, 'next case')
+
+    def test_the_labels_say_who_waits(self):
+        cases = [('design-1', 'The design worker waits for this answer'),
+                 ('simple-1', 'The simple worker waits for this answer'),
+                 ('story-3-r1', 'The story 3 worker waits for this answer'),
+                 ('story-6a', 'The story 6a worker waits for this answer'),
+                 ('orchestrator', 'The flow waits for this answer'),
+                 ('publisher', 'Worker publisher waits')]
+        for label, text in cases:
+            with self.subTest(label=label):
+                self.assertEqual(questions.qshow.waiting_label(label), text)
+        self.assertEqual(questions.qshow.waiting_label('story-3', 'Story 3: Users'),
+                         'The story 3 worker waits for this answer (Story 3: Users)')
+
+    def test_the_seconds_to_the_default(self):
+        qid = self.add()['qid']
+        self.assertEqual(self.get(qid)['default_in_s'], 600)  # not shown: as if shown now
+        questions.shown(qid)
+        self.clock += 100
+        self.assertEqual(self.get(qid)['default_in_s'], 500)
+        questions.extend(qid, by='1h')
+        self.assertEqual(self.get(qid)['default_in_s'], 3600)
+        questions.extend(qid, never=True)
+        got = self.get(qid)
+        self.assertIsNone(got['default_in_s'])
+        self.assertIn('No default: the question waits for you.',
+                      questions.qshow.plain_form(got, got['default_in_s']))
+        early = self.add('Second?')['qid']  # extended before it is shown
+        questions.extend(early, by='2h')
+        self.assertEqual(self.get(early)['default_in_s'], 7200)
+        self.assertEqual(self.add('Third?', recommend=None, recommend_text='Files')['qid'],
+                         f'{self.flow}.q3')
+        self.assertEqual(self.get(f'{self.flow}.q3')['default_in_s'], 600)
+
+    def test_no_default_without_a_recommendation_or_a_timeout(self):
+        free = self.add('Which name?', kind='question', options=None, recommend=None)['qid']
+        self.assertIsNone(self.get(free)['default_in_s'])
+        picked = self.add('Which plan?', decision='plan_pick')['qid']  # no timeout in the policy
+        self.assertIsNone(self.get(picked)['default_in_s'])
+
+    def test_shown_returns_the_text_and_list_the_open_block(self):
+        self.assertIsNone(questions.list_questions(self.flow)['open_block'])
+        first, second = self.add('First?')['qid'], self.add('Second?')['qid']
+        listed = questions.list_questions(self.flow)
+        block = listed['open_block']  # the head, not shown yet: as if shown now
+        self.assertIn('Open question', block)
+        self.assertIn(f'{first} still waits for you: First?', block)
+        self.assertIn('  2. Files', block)
+        self.assertIn('Recommended: SQLite', block)
+        self.assertIn(f"{timing.clock(600)}", block)
+        self.assertNotIn('Second?', block)
+        out = questions.shown(first)
+        self.assertEqual(out['text'].splitlines()[0], f'Question {first}: First?')
+        self.assertIn(second, [q['qid'] for q in listed['questions']])
+        questions.answer(first, choice=1, by='user')
+        self.assertIn(f'{second} still waits', questions.list_questions(self.flow)['open_block'])
+
+
+class Replies(Queue):
+    """question answer --reply: a number, an option, a word or free text."""
+
+    def reply(self, qid, text, **kw):
+        return questions.answer_reply(qid, text, **kw)
+
+    def test_a_number_an_option_and_a_yes_or_no(self):
+        for text, choice in (('1', 1), ('Files', 2), ('files.', 2), (' 2 ', 2)):
+            with self.subTest(text=text):
+                qid = self.add()['qid']
+                got = self.reply(qid, text)
+                self.assertEqual((got['understood'], got['state'], got['answer']['choice'],
+                                  got['answer']['by']), (True, 'answered', choice, 'user'))
+        yesno = self.add('Push?', kind='yesno', options=None, recommend=2)['qid']
+        self.assertEqual(self.reply(yesno, 'Yes')['answer']['summary'], 'yes')
+        yesno = self.add('Push?', kind='yesno', options=None, recommend=2)['qid']
+        self.assertEqual(self.reply(yesno, 'n')['answer']['summary'], 'no')
+
+    def test_the_draft_words(self):
+        for text, summary in (('accept', 'accept'), ('Revise: tighten it', 'revise: tighten it'),
+                              ('revise tighten it', 'revise: tighten it'), ('reject', 'reject'),
+                              ('edited', 'edited'), ('1', 'accept'), ('4', 'reject')):
+            with self.subTest(text=text):
+                qid = self.add('Accept?', kind='draft', options=None, recommend=1)['qid']
+                self.assertEqual(self.reply(qid, text)['answer']['summary'], summary)
+
+    def test_the_words_recommended_wait_and_never(self):
+        qid = self.add(recommend=2)['qid']
+        questions.shown(qid)
+        got = self.reply(qid, 'wait')
+        self.assertEqual((got['understood'], got['state'], got['default_in_s']),
+                         (True, 'open', 1800))
+        self.assertIn('Default: the recommended answer is taken at', got['text'])
+        self.assertEqual(self.reply(qid, 'More time')['default_in_s'], 1800)
+        got = self.reply(qid, 'never')
+        self.assertEqual((got['never_expires'], got['default_in_s']), (True, None))
+        self.assertIn('No default', got['text'])
+        self.assertTrue(self.reply(qid, 'no auto-answer')['never_expires'])
+        self.assertEqual(self.reply(qid, 'recommended')['answer']['summary'], 'Files')
+        draft = self.add('Accept?', kind='draft', options=None, recommend=2,
+                         recommend_text='split it')['qid']
+        self.assertEqual(self.reply(draft, 'default')['answer']['summary'], 'revise: split it')
+
+    def test_an_option_comes_before_a_word(self):
+        qid = self.add(options=['Wait', 'Never'], recommend=1)['qid']
+        self.assertEqual(self.reply(qid, 'never')['answer']['summary'], 'Never')
+
+    def test_an_unclear_reply_is_refused_with_the_form_again(self):
+        choice = self.add()['qid']
+        draft = self.add('Accept?', kind='draft', options=None, recommend=1)['qid']
+        free = self.add('Which name?', kind='question', options=None, recommend=None)['qid']
+        cases = [(choice, 'maybe later', 'cannot read'), (choice, '9', 'no option 9'),
+                 (choice, '', 'empty'), (draft, 'looks good', 'cannot read'),
+                 (draft, 'revise', 'revise needs the new text'),
+                 (draft, '2', 'revise needs the new text')]
+        for qid, text, why in cases:
+            with self.subTest(text=text):
+                got = self.reply(qid, text)
+                self.assertFalse(got['understood'])
+                self.assertIn(why, got['reason'])
+                self.assertIn(f'Question {qid}:', got['text'])
+                self.assertEqual(self.get(qid)['state'], 'open')
+        self.assertFalse(self.reply(free, 'recommended')['understood'])  # no recommendation
+        self.assertEqual(self.reply(free, 'kv store')['answer']['summary'], 'kv store')
+
+    def test_a_free_text_question_and_the_other_option(self):
+        free = self.add('Which name?', kind='question', options=['cache', 'store'],
+                        recommend=1)['qid']
+        self.assertEqual(self.reply(free, 'kv')['answer']['summary'], 'kv')
+        other = self.add(options=['A', common.OTHER], recommend=1)['qid']
+        self.assertFalse(self.reply(other, '2')['understood'])  # the number of Other
+        self.assertEqual(self.reply(other, 'my own')['answer']['summary'], 'my own')
+
+    def test_a_session_text_question_takes_a_free_reply_and_sends_it(self):
+        sdir = self.session({'id': 8, 'kind': 'text', 'prompt': 'Enter revision feedback'})
+        qid = self.add('Enter revision feedback', options=None, recommend=None,
+                       session=sdir.name, prompt=8)['qid']
+        with unittest.mock.patch.object(questions, 'post_answer') as post:
+            got = self.reply(qid, 'shorter, please')
+        self.assertTrue(got['understood'])
+        self.assertEqual(post.call_args.args[2], 'shorter, please\n')
+        self.assertEqual(got['answer']['summary'], 'shorter, please')
+
+    def test_a_question_that_is_not_open_gives_the_error_of_answer(self):
+        qid = self.add()['qid']
+        self.reply(qid, '1')
+        with self.assertRaisesRegex(questions.QuestionError, 'is answered'):
+            self.reply(qid, '2')
+
+    def test_the_command_line_exit_codes_and_the_default_by(self):
+        qid = self.add()['qid']
+        code, out = self.ap('question', 'answer', qid, '--reply', 'banana', ok=False)
+        self.assertEqual((code, out['understood']), (2, False))
+        self.assertIn('cannot read', out['reason'])
+        self.assertIn(f'Question {qid}:', out['text'])
+        code, out = self.ap('question', 'answer', qid, '--reply', '1', '--choice', '2', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('--reply takes the whole answer', out['error'])
+        code, out = self.ap('question', 'answer', qid, '--choice', '2', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('give --by', out['error'])
+        out = self.ap('question', 'answer', qid, '--reply', '2')
+        self.assertEqual((out['understood'], out['state'], out['answer']['by'],
+                          out['answer']['summary']), (True, 'answered', 'user', 'Files'))
+
+
 class SupervisorQueuePrompts(unittest.TestCase):
     """The supervisor side: a worker session's prompts have no timer of their own."""
 

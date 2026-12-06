@@ -10,14 +10,16 @@ its deadline takes its recommendation (by auto).
 import argparse
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
-from . import common
+from . import common, qshow
 from .common import OTHER, log_decision, now, read_json, write_json
 from .timing import fmt_duration, load_policy, parse_duration
 from .watch import answer_pending, one_line
 from .answers import build_answer, post_answer
+from .qshow import never_expires
 from .flows import (
     FlowError, accept_design, blob_hash, design_rel, flow_questions, renew_lease,
     require_flow, run_flow_command, story_label, with_lease)
@@ -165,11 +167,6 @@ def answer_args(q, a):
         yes=kind == 'yesno' and a['choice'] == 1, no=kind == 'yesno' and a['choice'] == 2)
 
 
-def never_expires(q):
-    timeout = q['extended_s'] if q.get('extended_s') is not None else q.get('timeout')
-    return not q.get('recommend') or q.get('never') or timeout is None
-
-
 def start_timer(q, seconds, remind=True):
     """Set the deadline of a shown head: seconds from now; none without a recommendation."""
     q['deadline'] = None if never_expires(q) or seconds is None else now() + seconds
@@ -279,6 +276,7 @@ def view(q, questions):
             'session': q.get('session'), 'prompt_id': q.get('prompt_id'),
             'position': position, 'head': position == 1, 'shown': bool(q.get('shown')),
             'auto_answer_in_s': max(0, left) if left is not None else None,
+            'default_in_s': qshow.default_in_s(q, now()),
             'never_expires': bool(never_expires(q)), 'remind_at': q.get('remind_at'),
             'answer': q.get('answer'), 'delivered': q.get('delivered'),
             'story': q.get('story'), 'design_review': q.get('design_review'),
@@ -410,7 +408,8 @@ def shown(qid):
             custom = q.get('extended_s') is not None
             start_timer(q, q['extended_s'] if custom else q['timeout'], remind=not custom)
             save(q)
-        return dict(view(q, questions), already_shown=again)
+        v = view(q, questions)
+        return dict(v, already_shown=again, text=qshow.plain_form(v, v['default_in_s']))
 
 
 def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
@@ -431,6 +430,32 @@ def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
                 f" (by {done.get('by')}: {done.get('summary')})" if done else ''))
         return dict(view(q, questions), sent=q['state'] == 'answered' and bool(
             q.get('delivered') or not q.get('session')))
+
+
+def answer_reply(qid, reply, by='user', reason=None):
+    """Answer from a plain-text reply (see qshow.parse_reply); an unclear reply is refused.
+
+    A refusal is {understood: false, reason, text}: the reason and the form again.
+    """
+    flow, _ = parse_qid(qid)
+    require_flow(flow)
+    with queue_lock(flow):
+        questions = sweep(flow)
+        q = pick(questions, qid)
+    if q['state'] != 'open':  # answer gives the error (or the view of a stale question)
+        return dict(answer(qid, text=reply, by=by), understood=True)
+    try:
+        what, arg = qshow.parse_reply(q, reply)
+        if what == 'answer':
+            resolve(q, **arg)  # the rules of the kind check the answer first
+    except (qshow.ReplyError, QuestionError) as exc:
+        v = view(q, questions)
+        return {'understood': False, 'reason': str(exc),
+                'text': qshow.plain_form(v, v['default_in_s'])}
+    if what == 'more':
+        out = extend(qid, by=f'{qshow.MORE_MINUTES}m', never=arg)
+        return dict(out, understood=True, text=qshow.plain_form(out, out['default_in_s']))
+    return dict(answer(qid, **arg, by=by, reason=reason), understood=True)
 
 
 def extend(qid, by='30m', never=False):
@@ -494,9 +519,10 @@ def list_questions(flow):
     with queue_lock(flow):
         questions = sweep(flow)
     head = head_of(questions)
+    views = [view(q, questions) for q in questions]
     return {'flow': flow, 'head': head['qid'] if head else None,
-            'open': sum(q['state'] == 'open' for q in questions),
-            'questions': [view(q, questions) for q in questions]}
+            'open': sum(q['state'] == 'open' for q in questions), 'questions': views,
+            'open_block': qshow.open_block(next(v for v in views if v['head'])) if head else None}
 
 
 def cmd_question_add(args):
@@ -514,8 +540,21 @@ def cmd_question_shown(args):
 def cmd_question_answer(args):
     if args.text_file:
         args.text = Path(args.text_file).read_text(encoding='utf-8')
-    run_flow_command(answer, args.qid, choice=args.choice, action=args.action, text=args.text,
-                     by=args.by, reason=args.reason)
+    if args.reply is None:
+        if not args.by:
+            common.die('give --by user|agent (or --reply TEXT: then --by is user)')
+        run_flow_command(answer, args.qid, choice=args.choice, action=args.action,
+                         text=args.text, by=args.by, reason=args.reason)
+        return
+    if args.choice is not None or args.action or args.text:
+        common.die('--reply takes the whole answer: drop --choice, --action and --text')
+    try:
+        out = answer_reply(args.qid, args.reply, args.by or 'user', args.reason)
+    except (FlowError, common.LockTimeout) as exc:
+        common.die(str(exc))
+    common.emit(out)
+    if not out['understood']:
+        sys.exit(2)  # the chat asks the user once more
 
 
 def cmd_question_extend(args):

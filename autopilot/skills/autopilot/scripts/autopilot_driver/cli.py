@@ -401,7 +401,12 @@ def build_parser(description=None):
     s.add_argument('--action', choices=['accept', 'revise', 'edited', 'reject'])
     s.add_argument('--text', help='the answer text (with --action revise: the revision text)')
     s.add_argument('--text-file', help='read --text from a file (no shell quoting)')
-    s.add_argument('--by', required=True, choices=['user', 'agent'])
+    s.add_argument('--reply', metavar='TEXT',
+                   help='the plain-text reply of the user: a number, an option, a word '
+                        '(accept, revise: TEXT, yes, no, recommended, wait, never) or free '
+                        'text. An unclear reply is refused (exit code 2) with the form again')
+    s.add_argument('--by', choices=['user', 'agent'],
+                   help='who answers; required, except with --reply (then user)')
     s.add_argument('--reason')
     s.set_defaults(fn=cmd_question_answer)
     s = question.add_parser('extend', help='more time for a question, or no auto-answer')

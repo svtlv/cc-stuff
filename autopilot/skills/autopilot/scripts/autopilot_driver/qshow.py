@@ -1,0 +1,180 @@
+"""The plain-text form of a question and the reader of a plain-text reply.
+
+The chat shows every timed question as plain text, as the last part of its last message. The
+driver builds that text (plain_form), so every host shows the same form. The user replies
+with a number or with words, and parse_reply reads the reply (question answer --reply).
+This module imports only common, timing and watch: questions.py imports it, not the reverse.
+"""
+import re
+
+from . import timing
+from .common import OTHER
+from .watch import one_line
+
+MORE_MINUTES = 30  # what the reply `wait` adds
+WORDS_MORE = ('wait', 'more time')
+WORDS_NEVER = ('never', 'no auto-answer')
+WORDS_DEFAULT = ('recommended', 'default')
+YES, NO = ('yes', 'y'), ('no', 'n')
+LABELS = (  # (pattern of the worker label, who waits)
+    (r'(design|simple)-\d+(?:-r\d+)?', 'The {0} worker waits for this answer'),
+    (r'story-([0-9a-z]+)(?:-r\d+)?', 'The story {0} worker waits for this answer'),
+    (r'orchestrator', 'The flow waits for this answer'),
+)
+
+
+class ReplyError(ValueError):
+    """A reply that cannot be read as an answer; the text says why."""
+
+
+def waiting_label(sender, story=None):
+    """Who waits for the answer: the worker of the label, as a short sentence.
+
+    A known story (`Story 3: UserService`) is added in parentheses.
+    """
+    sender = one_line(sender) or 'unknown'
+    for pattern, text in LABELS:
+        m = re.fullmatch(pattern, sender)
+        if m:
+            label = text.format(*m.groups())
+            break
+    else:
+        label = f'Worker {sender} waits'
+    return f'{label} ({story})' if story and sender != 'orchestrator' else label
+
+
+def never_expires(q):
+    """True when the question has no auto-answer: no recommendation, `never`, or no timeout."""
+    timeout = q['extended_s'] if q.get('extended_s') is not None else q.get('timeout')
+    return not q.get('recommend') or q.get('never') or timeout is None
+
+
+def default_in_s(q, t):
+    """Seconds from t until the recommended answer is taken; None when it never is.
+
+    A question that is not shown yet gives its whole wait, as if it were shown at t.
+    """
+    if never_expires(q):
+        return None
+    left = (q['deadline'] - t if q.get('shown') else
+            q['extended_s'] if q.get('extended_s') is not None else q['timeout'])
+    return max(0, int(left))
+
+
+def numbered(options):
+    return [f'  {i}. {one_line(o)}' for i, o in enumerate(options or [], 1)]
+
+
+def default_line(default_in_s):
+    """When the recommended answer is taken, as a clock time; or that no default exists."""
+    if default_in_s is None:
+        return 'No default: the question waits for you.'
+    return f'Default: the recommended answer is taken at {timing.clock(default_in_s)}.'
+
+
+def recommendation_line(view):
+    if view.get('recommended'):
+        return f"Recommended: {view['recommended']} ({one_line(view.get('reason'))})"
+    return f"Reason: {one_line(view.get('reason'))}"
+
+
+def how_to_answer(view, default_in_s):
+    """The line that tells the user how to reply."""
+    kind, opts = view['kind'], view.get('options') or []
+    if kind == 'yesno':
+        how = 'Reply yes or no.'
+    elif kind == 'draft':
+        how = 'Reply accept, revise: <your text>, edited or reject. A number from 1 to 4 also works.'
+    elif OTHER in opts:
+        how = 'Reply a number, or your own text.'
+    elif kind == 'choice':
+        how = f'Reply a number from 1 to {len(opts)}.'
+    else:
+        how = 'Reply your answer as text.' + (
+            f' A number from 1 to {len(opts)} picks an option.' if opts else '')
+    if default_in_s is not None:
+        how += f' Reply wait for {MORE_MINUTES} more minutes.'
+    return how
+
+
+def plain_form(view, default_in_s):
+    """The text the chat shows for a question: it is the last part of the last message."""
+    lines = [f"Question {view['qid']}: {one_line(view['question'])}"]
+    lines += numbered(view.get('options'))
+    lines += [recommendation_line(view), default_line(default_in_s)]
+    if view.get('details_file'):
+        lines.append(f"Details: {view['details_file']}")
+    lines += [how_to_answer(view, default_in_s), waiting_label(view['from'], view.get('story')) + '.']
+    return '\n'.join(lines)
+
+
+def open_block(view):
+    """The short "Open question" block: the chat adds it to every reply while a question waits."""
+    lines = [f"Open question {view['qid']} still waits for you: {one_line(view['question'])}"]
+    lines += numbered(view.get('options'))
+    if view.get('recommended'):
+        lines.append(f"Recommended: {view['recommended']}")
+    lines.append(default_line(view.get('default_in_s')))
+    return '\n'.join(lines)
+
+
+def number_reply(q, n):
+    """The answer of the option number n (a choice, a draft action or a yes/no)."""
+    opts = q['options']
+    if not 1 <= n <= len(opts):
+        raise ReplyError(f'there is no option {n}: reply a number from 1 to {len(opts)}')
+    if opts[n - 1] == OTHER:
+        raise ReplyError(f'option {n} is Other: reply your own answer as text')
+    if q['kind'] == 'draft':
+        return word_reply(q, opts[n - 1], opts[n - 1])
+    return 'answer', {'choice': n}
+
+
+def word_reply(q, word, reply):
+    """The answer of a kind word (yes, no, a draft action), or None when word is not one."""
+    kind = q['kind']
+    if kind == 'yesno' and word in YES + NO:
+        return 'answer', {'choice': 1 if word in YES else 2}
+    if kind == 'draft':
+        m = re.fullmatch(r'revise\b\s*:?\s*(.*)', reply, re.IGNORECASE | re.DOTALL)
+        if m:
+            if not m[1].strip():
+                raise ReplyError('revise needs the new text: reply revise: <your text>')
+            return 'answer', {'action': 'revise', 'text': m[1]}
+        if word in ('accept', 'edited', 'reject'):
+            return 'answer', {'action': word}
+    return None
+
+
+def parse_reply(q, text):
+    """What a plain-text reply to the stored question q says.
+
+    Returns ('answer', arguments of questions.resolve) or ('more', never): more time, or no
+    auto-answer. An option comes before a control word. A reply that is none of these is
+    refused (ReplyError), unless the question takes free text: a question, a session text
+    prompt, or a choice with the Other option.
+    """
+    reply = one_line(text)
+    if not reply:
+        raise ReplyError('the reply is empty')
+    word = reply.lower().rstrip('.!')
+    kind, opts = q['kind'], q.get('options') or []
+    if opts and re.fullmatch(r'\d+', word):
+        return number_reply(q, int(word))
+    names = [one_line(o).lower() for o in opts]
+    if kind in ('choice', 'question') and word in names and opts[names.index(word)] != OTHER:
+        return 'answer', {'choice': names.index(word) + 1}
+    found = word_reply(q, word, reply)
+    if found:
+        return found
+    if word in WORDS_MORE or word in WORDS_NEVER:
+        return 'more', word in WORDS_NEVER
+    if word in WORDS_DEFAULT:
+        rec = q.get('recommend')
+        if not rec:
+            raise ReplyError('this question has no recommendation: answer it')
+        return 'answer', {'choice': None if rec.get('action') else rec.get('choice'),
+                          'action': rec.get('action'), 'text': rec.get('text')}
+    if kind in ('question', 'text') or (kind == 'choice' and OTHER in opts):
+        return 'answer', {'text': reply}
+    raise ReplyError(f'cannot read {reply!r} as an answer to this question')
