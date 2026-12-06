@@ -219,12 +219,31 @@ def steps_summary(steps, limit=200, most=3):
     return '; '.join(out) + (f' (+{rest} more)' if rest > 0 else '')
 
 
+def uncommitted_stop_line(e, shown=6):
+    """The `stopped` line when ticked tasks have no commit: it names them and the files."""
+    files = e.get('files') or []
+    names = ', '.join(files[:shown]) + (f', +{len(files) - shown} more' if len(files) > shown else '')
+    head = f"■ Stopped after {e['after']}." if e.get('after') else '■ Run stopped.'
+    tasks = '; '.join(e.get('tasks') or []) or 'a task'
+    return (f"{head} Boxes are ticked but not committed: {tasks}"
+            + (f" (files: {names})" if names else '')
+            + '. Commit or discard these changes before "resume".')
+
+
+def task_label(e):
+    """The label of the task of an event: `Task n/m`, `Task n` or `An unknown task`; never `?`."""
+    if not e.get('task'):
+        return 'An unknown task'
+    return f"Task {e['task']}/{e['tasks']}" if e.get('tasks') else f"Task {e['task']}"
+
+
 def event_line(e):
     """The fixed one-line chat update for an event; None for events the chat skips."""
     k = e['kind']
-    task = f"Task {e.get('task') or '?'}/{e.get('tasks') or '?'}"
+    task = task_label(e)
     # "### Task 2: Seed migration" -> "Seed migration": the number is already in `task`
-    title = re.sub(r'^Task\s+\d+\s*[:.\-–]?\s*', '', e.get('title') or '') or e.get('title') or '?'
+    title = (re.sub(r'^Task\s+\d+\s*[:.\-–]?\s*', '', e.get('title') or '') or e.get('title')
+             or 'title unknown')
     steps = f"steps {e['steps_done']}/{e['steps_total']}" if e.get('steps_total') else None
     if k == 'task-start':
         how = f"continued (iteration {e['iteration']})" if e.get('continued') and e.get('iteration') \
@@ -233,14 +252,18 @@ def event_line(e):
                                       model_label(e.get('model'), e.get('how')),
                                       e.get('how'), steps) if x)
         return line + (f"\n   Plan: {e['about']}" if e.get('about') else '')
+    if k == 'all-tasks-done':
+        return '▶ All tasks done; checking the plan, then reviews'
     if k == 'task-done':
         took = f" in {e['minutes']} min" if e.get('minutes') is not None else ''
-        commit = f"{e['commit']} {e['subject']}" if e.get('commit') else 'no commit yet'
+        commit = f"{e['commit']} {e['subject']}" if e.get('commit') else None
         models = ', '.join(e.get('models') or []) or 'runner default model'
         line = ' · '.join(x for x in (f"✓ {task} done{took}: {title}",
                                       models, steps, commit) if x)
         done = ' · '.join(x for x in (e.get('did'), e.get('changes')) if x)
         return line + (f"\n   Done: {done}" if done else '')
+    if k == 'task-waiting':
+        return f"… {task}: {title}: boxes ticked, waiting for the commit"
     if k == 'phase-start':
         return ' · '.join(x for x in (
             f"▶ {e['phase'][:1].upper()}{e['phase'][1:]}: {e['section']}",
@@ -266,6 +289,8 @@ def event_line(e):
     if k == 'failed':
         return f"✗ Run failed ({e.get('category')}): {e.get('error')}"
     if k == 'stopped':
+        if e.get('uncommitted'):
+            return uncommitted_stop_line(e)
         if e.get('after'):
             return f"■ Stopped after {e['after']}. Say \"resume\" to continue from the next one."
         return '■ Run stopped.'
@@ -292,6 +317,11 @@ def event_line(e):
             model_label(e.get('model'), e.get('how')) + was, e.get('how')) if x)
     if k == 'auto-answered':
         return f"⏱ No reply: answered \"{e.get('summary')}\". {e.get('reason') or ''}".strip()
+    if k == 'reminder':  # the form follows: the chat shows all of it again, then `AP notify`
+        left = f" ({max(1, round(e['left_s'] / 60))} min left)" if e.get('left_s') is not None else ''
+        return (f"⏰ REMINDER: {e.get('question')} still waits for you{left}. Show this form "
+                'again as the last part of your message, and run AP notify.'
+                + (f"\n{e['text']}" if e.get('text') else ''))
     if k == 'review-skipped':
         return f"• External review skipped ({e.get('how')})."
     if k == 'plan-review':

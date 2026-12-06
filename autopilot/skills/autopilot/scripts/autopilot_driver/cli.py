@@ -3,8 +3,9 @@ import argparse
 import sys
 
 from . import common
+from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
-from .timing import cmd_ask_timer, cmd_policy, cmd_timer
+from .timing import cmd_policy, cmd_timer
 from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
 from .docsconfig import cmd_set_docs
 from .capabilities import cmd_catalog
@@ -12,8 +13,10 @@ from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list, cmd_plan, cmd_plan_review
 from .runcmd import cmd_run
+from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
+from .probe import NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .flows import KINDS, STAGES, STEP_STATES
 from .flowcmd import (
@@ -25,7 +28,9 @@ from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
 from .questions import (
     cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
-    cmd_question_shown, cmd_question_wait, KINDS as QUESTION_KINDS)
+    cmd_question_wait, KINDS as QUESTION_KINDS)
+from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
+from .wake import cmd_notify
 from .publish import cmd_publish
 from .steps import cmd_design_publish, cmd_design_start, cmd_design_worktree
 from .epicmerge import cmd_design_merge
@@ -153,10 +158,21 @@ def build_parser(description=None):
     s.add_argument('--id', required=True)
     s.add_argument('--decision', help='policy key, for start')
     s.add_argument('--seconds', help='override the policy timeout, for start (10m, 1h, never)')
+    s.add_argument('--text', help='the full form the chat showed, for start: a `reminder` '
+                                  'result gives it back as `text`')
+    s.add_argument('--nudge', action='store_true',
+                   help='for start, on a host with no completion notice: start the process '
+                        'that types a wake line into this tab at the reminder time and at the '
+                        'deadline (no model call)')
     s.add_argument('--max', type=int, default=1500, help='longest single wait call (s)')
     s.add_argument('--by', default='30m')
     s.add_argument('--never', action='store_true')
-    s.set_defaults(fn=cmd_ask_timer)
+    s.set_defaults(fn=cmd_timer_nudged)
+    s = sub.add_parser('notify', description='send a desktop notification; exit code 0 when '
+                                             'sent, 1 when not (the chat then uses its own tool)')
+    s.add_argument('--text', required=True)
+    s.add_argument('--title', default='autopilot')
+    s.set_defaults(fn=cmd_notify)
     s = sub.add_parser('policy')
     s.set_defaults(fn=cmd_policy)
     s = sub.add_parser('timer')
@@ -388,6 +404,12 @@ def build_parser(description=None):
     s = question.add_parser('shown', help='the orchestrator showed the head question: its '
                                           'timer starts')
     s.add_argument('qid')
+    s.add_argument('--notify', action='store_true',
+                   help='send one desktop notification (status in `notified`); also for a '
+                        'question shown before')
+    s.add_argument('--nudge', action='store_true',
+                   help='start the timer process that types a wake line into the chat tab at '
+                        'the reminder time and at the deadline (no model call)')
     s.set_defaults(fn=cmd_question_shown)
     s = question.add_parser('wait', help='wait for the answer of a question (worker)')
     s.add_argument('qid')
@@ -402,7 +424,12 @@ def build_parser(description=None):
     s.add_argument('--action', choices=['accept', 'revise', 'edited', 'reject'])
     s.add_argument('--text', help='the answer text (with --action revise: the revision text)')
     s.add_argument('--text-file', help='read --text from a file (no shell quoting)')
-    s.add_argument('--by', required=True, choices=['user', 'agent'])
+    s.add_argument('--reply', metavar='TEXT',
+                   help='the plain-text reply of the user: a number, an option, a word '
+                        '(accept, revise: TEXT, yes, no, recommended, wait, never) or free '
+                        'text. An unclear reply is refused (exit code 2) with the form again')
+    s.add_argument('--by', choices=['user', 'agent'],
+                   help='who answers; required, except with --reply (then user)')
     s.add_argument('--reason')
     s.set_defaults(fn=cmd_question_answer)
     s = question.add_parser('extend', help='more time for a question, or no auto-answer')
@@ -413,9 +440,49 @@ def build_parser(description=None):
     s = question.add_parser('list', help='the questions of a flow, the head first among the open')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_question_list)
+    s = sub.add_parser('account', description='print the account of this environment: the '
+                                              'Claude config folder, the Codex home and the Orca '
+                                              'profile (no token), and the profile label')
+    s.add_argument('--json', action='store_true', help='accepted; the output is always JSON')
+    s.set_defaults(fn=cmd_account)
+    s = sub.add_parser('quota-probe', description='is the account of this environment free, or '
+                                                  'limited until a reset time? Reads the limit '
+                                                  'episodes and the CLI\'s own record on disk '
+                                                  'first; makes one cheap model call only when '
+                                                  'nothing else answers')
+    s.add_argument('--cli', choices=QUOTA_CLIS,
+                   help='the CLI to ask about (default: the executor of the repository config, '
+                        'else claude)')
+    s.add_argument('--session', help='read the limit episode of this session only')
+    s.set_defaults(fn=cmd_quota_probe)
+    s = sub.add_parser('probe')
+    s.add_argument('name', choices=[PROBE], help='check what survives the end of a chat (a check '
+                   f'only): start three dummy processes ({", ".join(PROBE_NAMES)}) and compare '
+                   'them after the chat ends')
+    s.add_argument('--report', action='store_true',
+                   help='read the dummies: alive, beat, host variables, survived')
+    s.add_argument('--stop', action='store_true', help='end the dummies and release the job')
+    s.set_defaults(fn=cmd_probe)
+    s = sub.add_parser('_probe_beat')
+    s.add_argument('dir')
+    s.add_argument('--env-file', help='the clean environment of a service-manager start')
+    s.add_argument('--launch-method', default='popen', help='how the launcher started this process')
+    s.add_argument('--launch-label', default='', help='the job label in the service manager')
+    s.set_defaults(fn=cmd_probe_beat)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
+    s.add_argument('--env-file', help='the clean environment of a service-manager start: load, '
+                                      'delete and re-execute with it')
+    s.add_argument('--launch-method', default='popen', help='how the launcher started this process')
+    s.add_argument('--launch-label', default='', help='the job label in the service manager')
     s.set_defaults(fn=cmd_supervise)
+    s = sub.add_parser('_nudge')
+    s.add_argument('flow')
+    s.add_argument('qid')
+    s.set_defaults(fn=cmd_nudge)
+    s = sub.add_parser('_timer_nudge')
+    s.add_argument('id')
+    s.set_defaults(fn=cmd_timer_nudge)
     s = sub.add_parser('_shim')
     s.add_argument('name')
     s.add_argument('rest', nargs=argparse.REMAINDER)

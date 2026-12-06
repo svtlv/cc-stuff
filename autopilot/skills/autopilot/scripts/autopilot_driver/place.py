@@ -13,7 +13,7 @@ from .worktree import (
 
 def plan_branch(meta):
     """The branch the runner makes for a plan: --branch, or the plan file name without its date."""
-    argv = meta['argv']
+    argv = meta.get('argv') or []
     for i, arg in enumerate(argv):
         if arg == '--branch' and i + 1 < len(argv):
             return argv[i + 1]

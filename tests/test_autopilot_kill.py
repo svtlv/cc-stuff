@@ -52,6 +52,8 @@ def child_env(state, crash=None, extra=None):
     extra removes the variable."""
     env = {k: v for k, v in os.environ.items() if k not in TEST_ONLY + HOST_VARS}
     env.update(GIT_ID, AUTOPILOT_STATE_DIR=str(state), AUTOPILOT_LOCK_STALE=str(STALE_S),
+               AUTOPILOT_LAUNCH_METHOD='popen',  # no test calls a real launchctl
+               AUTOPILOT_SLEEP_GUARD='off',  # no test holds a real power assertion
                **(extra or {}))
     if crash:
         env['AUTOPILOT_CRASH_AT'] = crash
@@ -1379,7 +1381,7 @@ class ReservedLaunch(KillCase):
         self.addCleanup(os.chdir, cwd)
         self.sdir = self.state / 'sessions' / self.SID
         ok = {'usable': True, 'fallback': None, 'reason': None, 'tool': 'claude'}
-        self.supervisor = mock.Mock(return_value=types.SimpleNamespace(pid=4242))
+        self.supervisor = mock.Mock(return_value=types.SimpleNamespace(pid=4242, method='popen'))
         for target, name, value in (
                 (sessions, 'require_tools', mock.Mock(return_value='/fake/ralphex')),
                 (sessions, 'review_capability',
@@ -1421,7 +1423,7 @@ class ReservedLaunch(KillCase):
             st = common.read_json(Path(sdir) / 'state.json', {}) or {}
             seen.append(st)
             common.write_json(Path(sdir) / 'state.json', dict(st, status='running', pid=pid))
-            return types.SimpleNamespace(pid=4242)
+            return types.SimpleNamespace(pid=4242, method='popen')
 
         self.supervisor.side_effect = supervise
         return seen

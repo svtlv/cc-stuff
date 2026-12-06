@@ -1,5 +1,6 @@
 """Usage-limit reset times and the limit view of a session."""
 
+from . import account
 from .patterns import RESET_ISO_RE, RESET_TEXT_RE
 from .common import now
 
@@ -24,6 +25,8 @@ def limit_view(limit):
         return None
     view = {k: limit.get(k) for k in ('tool', 'pattern', 'resets', 'retries', 'handled_by',
                                       'wait_s', 'message')}
+    # the episode holds the account record; an old episode has none and reads `unknown`
+    view['account'] = account.label(limit.get('account'))
     view['waiting_min'] = round((now() - limit.get('since', now())) / 60)
     if limit.get('next_retry_at'):
         view['next_retry_in_s'] = max(0, int(limit['next_retry_at'] - now()))

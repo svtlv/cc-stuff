@@ -54,7 +54,9 @@ class ScanMixin:
             self.state.update({'section': label, 'phase': phase})
             self.event('section', section=label, phase=phase)
             self.sel_lines = None
-            self.flush_done(force=True)
+            with self.state_lock:  # the runner moved on: track_progress ends the wait for a commit
+                for pending in self.done_pending:
+                    pending['section_seen'] = True
             self.announce_step()  # a previous step that never reported its model
             if self.step and self.step['phase'] != 'implementing tasks':
                 self.safe_point(self.step['section'])  # a review round ended

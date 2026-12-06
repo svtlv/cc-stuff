@@ -9,11 +9,11 @@ import time
 
 from . import common
 from .common import die, log_decision, now
-from . import design, questions
+from . import design, questions, waiting
 from .control import stop_session
 from .flows import (
     edit_flow, FIRST_STAGE, flow_sessions, FlowError, KINDS, load_flow, PENDING, release,
-    run_flow_command, set_step, start_flow, status, step_id, with_lease, claim)
+    run_flow_command, set_step, start_flow, step_id, with_lease, claim)
 from .gitlock import idle_git_lock
 
 
@@ -146,7 +146,7 @@ def cmd_flow_kind(args):
 def cmd_flow_status(args):
     def current():
         settle_stop(args.flow)
-        return status(args.flow)
+        return waiting.status_view(args.flow)
     run_flow_command(current)
 
 

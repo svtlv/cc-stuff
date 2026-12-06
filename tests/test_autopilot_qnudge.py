@@ -1,0 +1,367 @@
+"""Autopilot 2: `question shown --notify --nudge`: the push notice and the nudge process."""
+import argparse
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import types
+import unittest
+import unittest.mock
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
+sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from autopilot_driver import common, flowwatch, qnudge, qshow, questions, timing  # noqa: E402
+from test_autopilot_flowwatch import TAB, Clocked, dead_pid  # noqa: E402
+from test_autopilot_flows import FlowRepo  # noqa: E402
+
+
+class Stop(Exception):
+    """Ends a nudge run in the middle, so a test can act between two wake lines."""
+
+
+class NudgeBase(Clocked):
+    """A flow with a chat tab that can be typed into, a clock the test moves and a fake typist."""
+
+    def setUp(self):
+        super().setUp()
+        for module, name, value in ((qnudge, 'now', lambda: self.clock),
+                                    (timing, 'now', lambda: self.clock),  # the clock times
+                                    (qnudge, 'time', types.SimpleNamespace(sleep=self.sleep)),
+                                    (qnudge, 'POLL_S', 60),
+                                    (qnudge, 'wake_mode', lambda: 'type')):
+            patcher = unittest.mock.patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.typed, self.stop_at, self.notices = [], None, []
+        self.real_run_quiet = common.run_quiet
+        for patcher in (
+                unittest.mock.patch.object(common, 'run_quiet', self.type_line),
+                unittest.mock.patch.object(qnudge, 'notify', self.notice)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.edit_flow_json(self.flow, tab=TAB)
+
+    def sleep(self, seconds):
+        self.clock += seconds
+        if self.stop_at is not None and len(self.typed) + len(self.notices) >= self.stop_at:
+            raise Stop
+
+    def type_line(self, argv, **kwargs):
+        if argv[0] != TAB['bin']:  # only the typist is fake
+            return self.real_run_quiet(argv, **kwargs)
+        self.typed.append((self.clock, argv))
+        return 0, ''
+
+    def notice(self, title, text):
+        self.notices.append((self.clock, title, text))
+        return 'sent'
+
+    def nudge(self, qid, stop_at=None):
+        """Run the nudge until the question is closed (or until stop_at wake lines were made)."""
+        self.stop_at = stop_at
+        try:
+            qnudge.run(self.flow, qid)
+        except Stop:
+            pass
+
+    def head(self, **kw):
+        return self.add('Accept the epic?', kind='draft', options=None, decision='design', **kw)
+
+
+class ShownNotification(NudgeBase):
+
+    def shown(self, qid, **flags):
+        args = argparse.Namespace(**dict(dict(qid=qid, notify=False, nudge=False), **flags))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            qnudge.cmd_question_shown(args)
+        return json.loads(out.getvalue())
+
+    def test_one_notice_for_a_shown_question_and_one_for_each_later_show(self):
+        qid = self.add()
+        out = self.shown(qid, notify=True)
+        self.assertEqual(out['notified'], 'sent')
+        self.assertEqual(len(self.notices), 1)
+        _, title, text = self.notices[0]
+        self.assertEqual(title, f'Autopilot question · {self.flow}')
+        at = time.strftime('%H:%M', time.localtime(self.clock + 600))
+        self.assertEqual(text, f'Which store? (default at {at})')  # the question and the clock
+        # shown before (a replay or a reminder): the notice goes out again
+        self.clock += 400
+        again = self.shown(qid, notify=True)
+        self.assertEqual((again['already_shown'], again['notified']), (True, 'sent'))
+        self.assertEqual(len(self.notices), 2)
+        self.assertIn(f"(default at {time.strftime('%H:%M', time.localtime(self.clock + 200))})",
+                      self.notices[1][2])
+
+    def test_no_notice_without_the_flag_and_the_status_comes_back(self):
+        qid = self.add()
+        out = self.shown(qid)
+        self.assertNotIn('notified', out)
+        self.assertNotIn('nudge', out)
+        self.assertEqual(self.notices, [])
+        with unittest.mock.patch.object(qnudge, 'notify', return_value='no-tool'):
+            self.assertEqual(self.shown(qid, notify=True)['notified'], 'no-tool')
+
+    def test_the_notice_text_is_short_and_has_no_default_for_a_question_that_waits(self):
+        long = 'Which store? ' + 'x' * 400
+        view = {'flow': 'f', 'story': 'Story 3: UserService', 'question': long,
+                'default_in_s': None}
+        title, text = qshow.notice(view)
+        self.assertEqual(title, 'Autopilot question · f · Story 3: UserService')
+        self.assertLessEqual(len(text), qshow.NOTICE_MAX)
+        self.assertTrue(text.endswith('…'))
+        self.assertNotIn('default', text)
+
+    def test_a_nudge_that_does_not_start_gives_failed_and_the_form_still_comes(self):
+        qid = self.add()
+        with unittest.mock.patch.object(qnudge.subprocess, 'Popen', side_effect=OSError('no')):
+            out = self.shown(qid, notify=True, nudge=True)
+        self.assertEqual((out['nudge'], out['notified']), ('failed', 'sent'))
+        self.assertIn('Question', out['text'])
+
+    def test_shown_with_the_nudge_flag_starts_the_nudge(self):
+        qid = self.add()
+        with unittest.mock.patch.object(qnudge, 'launch', return_value='started') as launch:
+            out = self.shown(qid, nudge=True)
+        launch.assert_called_once_with(self.flow, qid)
+        self.assertEqual(out['nudge'], 'started')
+
+
+class TimerNudge(NudgeBase):
+    """The nudge of `ask-timer start --nudge`: a wake line at the reminder and at the deadline."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = unittest.mock.patch.object(qnudge, 'own_tab', lambda: TAB)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.path = timing.timer_path('nudge-t1')
+        self.addCleanup(lambda: self.path.exists() and self.path.unlink())
+        common.write_json(self.path, {'decision': 'run_start', 'started': self.clock,
+                                      'state': 'pending', 'deadline': self.clock + 1800,
+                                      'remind_before': 600, 'reminded': False, 'text': 'form'})
+
+    def run_nudge(self):
+        try:
+            qnudge.run_timer('nudge-t1')
+        except Stop:
+            self.fail('the nudge did not end')
+
+    def test_one_line_at_the_reminder_and_one_at_the_deadline(self):
+        start = self.clock
+        self.run_nudge()
+        self.assertEqual(len(self.typed), 2)
+        self.assertEqual([t[0] - start for t in self.typed], [1200, 1800])
+        self.assertIn('timer nudge-t1 reminder', ' '.join(self.typed[0][1]))
+        self.assertIn('timer nudge-t1 expired', ' '.join(self.typed[1][1]))
+        self.assertIn('AP ask-timer wait --id nudge-t1', ' '.join(self.typed[1][1]))
+
+    def test_it_ends_at_once_when_the_timer_is_not_pending(self):
+        common.write_json(self.path, dict(common.read_json(self.path), state='cancelled'))
+        self.run_nudge()
+        self.assertEqual((self.typed, self.notices), ([], []))
+
+    def test_without_a_tab_it_sends_a_notice(self):
+        with unittest.mock.patch.object(qnudge, 'own_tab', lambda: None):
+            self.run_nudge()
+        self.assertEqual((len(self.typed), len(self.notices)), (0, 2))
+
+    def test_launch_gives_failed_when_the_process_does_not_start(self):
+        with unittest.mock.patch.object(qnudge.subprocess, 'Popen', side_effect=OSError('no')):
+            self.assertEqual(qnudge.launch_timer('nudge-t1'), 'failed')
+
+
+class Launch(NudgeBase):
+
+    class Proc:
+        pid = os.getpid()  # a process that lives
+
+    def test_one_nudge_for_each_question_and_timer(self):
+        qid = self.add()
+        self.assertEqual(qnudge.launch(self.flow, qid), 'none')  # not shown yet: no timer
+        questions.shown(qid)
+        with unittest.mock.patch.object(qnudge.subprocess, 'Popen',
+                                        return_value=self.Proc) as popen:
+            self.assertEqual(qnudge.launch(self.flow, qid), 'started')
+            self.assertEqual(qnudge.launch(self.flow, qid), 'running')
+            self.assertEqual(qnudge.launch(self.flow, qid), 'running')
+        popen.assert_called_once()
+        argv = popen.call_args[0][0]
+        self.assertEqual(argv[1:], [str(common.SCRIPT), '_nudge', self.flow, qid])
+        record = common.read_json(qnudge.nudge_file(self.flow, qid))
+        self.assertEqual((record['pid'], record['shown']), (os.getpid(), self.clock))
+        # the nudge process is gone (a reboot): the next show starts one again
+        common.write_json(qnudge.nudge_file(self.flow, qid), dict(record, pid=dead_pid()))
+        with unittest.mock.patch.object(qnudge.subprocess, 'Popen',
+                                        return_value=self.Proc) as popen:
+            self.assertEqual(qnudge.launch(self.flow, qid), 'started')
+        popen.assert_called_once()
+
+    def test_nothing_starts_for_a_closed_question(self):
+        qid = self.add()
+        questions.shown(qid)
+        questions.answer(qid, choice=1, by='user')
+        with unittest.mock.patch.object(qnudge.subprocess, 'Popen') as popen:
+            self.assertEqual(qnudge.launch(self.flow, qid), 'none')
+        popen.assert_not_called()
+
+
+class Silence(NudgeBase):
+    """The chat shows a question, ends its turn and nobody answers."""
+
+    def test_wake_at_the_reminder_then_repost_then_the_deadline_closes_it(self):
+        qid = self.head()
+        second = self.add('Which cache?')
+        self.next()  # the chat gets the head ...
+        questions.shown(qid)  # ... shows it and ends its turn
+        remind_at = self.clock + 3600 - 900
+        self.nudge(qid, stop_at=1)
+        # one wake line, typed into the tab of the chat at the reminder time
+        self.assertEqual(len(self.typed), 1)
+        at, argv = self.typed[0]
+        self.assertTrue(remind_at <= at < remind_at + 60)
+        self.assertEqual(argv[:2], ['/usr/bin/tmux', 'send-keys'])
+        self.assertIn(f'autopilot: question {qid} waits: run AP flow next --flow {self.flow}',
+                      argv)
+        # the woken chat runs flow next and gets the form again (REPOST)
+        out = self.next()
+        self.assertEqual((out['question']['qid'], out['question']['reminder']), (qid, True))
+        self.assertIn('REPOST', flowwatch.flow_text(out))
+        # it shows the form and ends its turn again; no reply: the nudge goes on to the deadline
+        self.nudge(qid)
+        self.assertEqual(len(self.typed), 2)  # no second line at the reminder time
+        deadline_wake = self.typed[1][0]
+        self.assertTrue(deadline_wake >= remind_at + 900)
+        got = questions.list_questions(self.flow)['questions'][0]
+        self.assertEqual((got['state'], got['answer']['by'], got['answer']['summary']),
+                         ('answered', 'auto', 'accept'))
+        # flow next now gives the closed line and the next head
+        out = self.next()
+        self.assertEqual([c['qid'] for c in out['closed']], [qid])
+        self.assertEqual(out['question']['qid'], second)
+        self.assertIn(f'⏱ {qid} no reply in 60 min: took "accept"', flowwatch.flow_text(out))
+        self.assertEqual(self.notices, [])  # a tab exists: no desktop notice
+
+    def test_the_nudge_sweeps_at_the_deadline_when_the_chat_is_idle(self):
+        qid = self.add()  # a choice: 10 min, a reminder when a third is left
+        questions.shown(qid)
+        self.nudge(qid)
+        self.assertEqual(len(self.typed), 2)  # the reminder (at 6m40s) and the deadline
+        self.assertEqual(self.get_state(qid), ('answered', 'auto'))
+
+    def get_state(self, qid):
+        q = next(x for x in questions.list_questions(self.flow)['questions'] if x['qid'] == qid)
+        return q['state'], (q['answer'] or {}).get('by')
+
+    def test_without_a_tab_it_sends_a_desktop_notice_instead(self):
+        self.edit_flow_json(self.flow, tab=None)
+        qid = self.add()
+        questions.shown(qid)
+        self.nudge(qid)
+        self.assertEqual(self.typed, [])
+        self.assertEqual(len(self.notices), 2)
+        self.assertIn(qid, self.notices[0][2])
+
+    def test_a_tab_that_cannot_be_typed_into_gives_a_notice_too(self):
+        qid = self.add()
+        questions.shown(qid)
+        with unittest.mock.patch.object(common, 'run_quiet', return_value=(1, 'no pane')):
+            self.nudge(qid, stop_at=1)  # the typist fails
+        self.assertEqual(len(self.notices), 1)
+
+    def test_it_ends_after_an_answer_and_wakes_nobody(self):
+        qid = self.add()
+        questions.shown(qid)
+        questions.answer(qid, choice=1, by='user')
+        self.nudge(qid)
+        self.assertEqual((self.typed, self.notices), ([], []))
+
+    def test_a_chat_that_waits_in_flow_next_needs_no_wake_line(self):
+        qid = self.add()
+        questions.shown(qid)
+        common.write_json(self.state / 'flows' / self.flow / 'watcher.json',
+                          {'pid': os.getpid(), 'owner': 'chat-1', 'started': self.clock})
+        self.nudge(qid)  # the watcher reports the reminder and the closed question itself
+        self.assertEqual((self.typed, self.notices), ([], []))
+        self.assertEqual(self.get_state(qid), ('answered', 'auto'))
+
+    def test_a_closed_question_that_the_chat_reported_needs_no_wake_line(self):
+        qid = self.add()
+        questions.shown(qid)
+        self.clock += 700
+        questions.list_questions(self.flow)  # another call closes it
+        out = self.next()  # the chat reports it
+        self.assertEqual([c['qid'] for c in out['closed']], [qid])
+        self.nudge(qid)
+        self.assertEqual((self.typed, self.notices), ([], []))
+
+    def test_more_time_moves_the_wake_lines(self):
+        qid = self.add()
+        questions.shown(qid)
+        questions.extend(qid, by='3h')
+        self.nudge(qid)
+        self.assertEqual(len(self.typed), 1)  # no reminder; only the deadline, 3 h later
+        self.assertGreaterEqual(self.typed[0][0], 1_000_000.0 + 3 * 3600)
+
+    def test_a_question_without_a_timer_never_wakes_the_chat(self):
+        qid = self.add(options=None, recommend=None, decision='question')
+        questions.shown(qid)
+        self.stop_at = None
+        calls = []
+
+        def sleep(seconds):
+            calls.append(seconds)
+            self.clock += seconds
+            if len(calls) > 50:
+                questions.answer(qid, text='ok', by='user')  # the user answers at last
+        with unittest.mock.patch.object(qnudge, 'time', types.SimpleNamespace(sleep=sleep)):
+            qnudge.run(self.flow, qid)
+        self.assertEqual((self.typed, self.notices), ([], []))
+        self.assertGreater(len(calls), 50)
+
+    def test_a_gone_flow_ends_the_command_with_an_error(self):
+        args = argparse.Namespace(flow='flow-none', qid='flow-none.q1')
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stdout(io.StringIO()):
+                qnudge.cmd_nudge(args)
+
+
+class RealProcess(FlowRepo):
+    """The detached nudge process of `question shown --nudge`, end to end."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(AUTOPILOT_NUDGE_POLL_S='0.2', AUTOPILOT_WAKE='off')
+        self.flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'cache')['flow']
+
+    def pid_gone(self, pid, seconds=15):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if not common.pid_alive(pid):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_the_process_lives_while_the_question_is_open_and_ends_after_the_answer(self):
+        q = self.ap('question', 'add', '--flow', self.flow, '--from', 'plan-1', '--question',
+                    'Which store?', '--option', 'SQLite', '--option', 'Files', '--recommend',
+                    '1', '--reason', 'fewer services', '--decision', 'choice')
+        first = self.ap('question', 'shown', q['qid'], '--nudge')
+        self.assertEqual(first['nudge'], 'started')
+        record = common.read_json(qnudge.nudge_file(self.flow, q['qid']))
+        self.addCleanup(common.kill_tree, record['pid'], False)
+        time.sleep(0.5)
+        self.assertTrue(common.pid_alive(record['pid']))
+        self.assertEqual(self.ap('question', 'shown', q['qid'], '--nudge')['nudge'], 'running')
+        self.ap('question', 'answer', q['qid'], '--reply', '2')
+        self.assertTrue(self.pid_gone(record['pid']), 'the nudge did not end')
+
+
+if __name__ == '__main__':
+    unittest.main()

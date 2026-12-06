@@ -24,6 +24,12 @@ from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot_flows import FlowRepo, git  # noqa: E402
 from test_autopilot_questions import default_policy  # noqa: E402
 
+
+def load_policy_remind(key):
+    """The remind_before of a policy key (the built-in value, no overrides)."""
+    return questions.load_policy()[key]['remind_before']
+
+
 TAB = {'kind': 'tmux', 'handle': '%1', 'bin': '/usr/bin/tmux', 'socket': None}
 
 
@@ -106,7 +112,13 @@ class FlowNext(Clocked):
         self.assertIn('  2. Files', text)
         self.assertIn(f'run AP question shown {qid}', text)
         self.assertIn(f'answer: AP question answer {qid} --choice N --by user', text)
-        # the same chat: the head is not reported again
+        self.assertFalse(q['not_shown'])
+        # the chat never marked it shown: the next call reports it again, as NOT SHOWN
+        again = self.next()
+        self.assertEqual((again['question']['qid'], again['question']['not_shown']), (qid, True))
+        self.assertIn('NOT SHOWN', flowwatch.flow_text(again))
+        questions.shown(qid)
+        # the same chat: a shown head is not reported again
         out = self.next()
         self.assertIsNone(out['question'])
         self.assertTrue(out['heartbeat'])
@@ -132,9 +144,19 @@ class FlowNext(Clocked):
         self.assertEqual((q['qid'], q['reminder'], q['replay'], q['auto_answer_in_s']),
                          (qid, True, False, 900))
         text = flowwatch.flow_text(out)
-        self.assertIn('· REMINDER · auto-answer at', text)
+        self.assertIn('· REPOST (no reply yet: show it again) · auto-answer at', text)
+        self.assertNotIn('REMINDER', text)
         self.assertIn('--action accept | --action revise --text "..."', text)
-        self.assertIn('shown before: keep its timer', text)
+        self.assertIn('shown before, so its timer runs on', text)
+        self.assertIn('notify: send a push notification (PushNotification', text)
+        self.assertIn(f'else run AP question shown {qid} --notify', text)
+        # the form is the last block of the text, after the next: line
+        lines = text.splitlines()
+        self.assertEqual(lines[-1], '----- end of text -----')
+        self.assertEqual(lines.index(f'next: run AP flow next --flow {self.flow} again') + 1,
+                         next(i for i, line in enumerate(lines)
+                              if line.startswith('----- text to show')))
+        self.assertIn(f'Question {qid}: Accept the epic?', text.split('----- text to show')[1])
         with unittest.mock.patch.object(flowwatch, 'POLL_S', 60):
             out = self.next(timeout=600)
         self.assertTrue(out['heartbeat'])
@@ -143,6 +165,43 @@ class FlowNext(Clocked):
             out = self.next(timeout=7200)
         self.assertEqual([c['qid'] for c in out['closed']], [qid])
         self.assertIn(f'⏱ {qid} no reply in 60 min: took "accept"', flowwatch.flow_text(out))
+
+    def test_a_triage_question_without_a_reminder_gets_its_repost_at_two_thirds(self):
+        qid = self.add('One story or an epic?', options=['one story', 'epic'],
+                       decision='triage')
+        self.assertIsNone(load_policy_remind('triage'))  # the policy has no reminder for it
+        self.next()
+        shown = questions.shown(qid)
+        self.assertEqual((shown['auto_answer_in_s'], shown['remind_at']),
+                         (900, self.clock + 600))  # a third of 15 min is left at the reminder
+        start = self.clock
+        with unittest.mock.patch.object(flowwatch, 'POLL_S', 30):
+            out = self.next(timeout=900)
+        self.assertEqual(self.clock, start + 600)
+        self.assertEqual((out['question']['qid'], out['question']['reminder']), (qid, True))
+        self.assertIn('REPOST', flowwatch.flow_text(out))
+        with unittest.mock.patch.object(flowwatch, 'POLL_S', 30):  # once: not twice
+            self.assertTrue(self.next(timeout=200)['heartbeat'])
+
+    def test_a_head_with_no_timer_has_no_repost(self):
+        qid = self.add('Which plan?', options=['a', 'b'], decision='plan_pick')
+        self.next()
+        shown = questions.shown(qid)
+        self.assertEqual((shown['auto_answer_in_s'], shown['remind_at']), (None, None))
+        with unittest.mock.patch.object(flowwatch, 'POLL_S', 600):
+            self.assertTrue(self.next(timeout=7200)['heartbeat'])
+
+    def test_the_text_of_a_new_head_has_the_notify_line_and_ends_with_the_form(self):
+        qid = self.add()
+        out = self.next()
+        text = flowwatch.flow_text(out)
+        self.assertEqual(out['question']['text'].splitlines()[0], f'Question {qid}: Which store?')
+        self.assertIn(f'show: show it, then run AP question shown {qid} --nudge', text)
+        self.assertIn('notify: send a push notification', text)
+        self.assertIn(f'reply: AP question answer {qid} --reply', text)
+        self.assertTrue(text.endswith('----- end of text -----'))
+        self.assertIn('a preview', text)  # the text of question shown has the final time
+        self.assertLess(text.index('next: run AP flow next'), text.index('----- text to show'))
 
     def test_update_lines_of_every_session_tagged_with_the_story(self):
         commit = {'seq': 1, 'kind': 'commit', 'commit': 'abc123', 'subject': 'add the cache'}
@@ -255,6 +314,7 @@ class Replay(Clocked):
         os.environ.pop('CLAUDE_CODE_SESSION_ID')
         qid = self.add()
         self.next()
+        questions.shown(qid)
         self.assertTrue(self.next()['heartbeat'])  # the same chat a moment later
         self.clock += common.WATCH_GAP_S + 1
         self.assertEqual((self.next()['question'] or {}).get('qid'), qid)

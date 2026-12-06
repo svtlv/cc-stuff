@@ -72,7 +72,7 @@ chat can continue.
 | A worker is lost | Every worker holds a lease. The chat starts a new worker with a resume brief; a live runner session continues and a stopped one resumes. After 3 restarts of one story, you choose: retry, skip the story or stop the flow. |
 | The chat is lost | A new chat finds the flow with `AP flow list --active` and continues with `AP flow next`. The open question comes back with its old deadline. |
 | No subagents in the host | Inline mode: the chat takes both roles with the same commands, one story at a time, and never blocks on its own question. |
-| "Stop" | `AP flow stop` cancels the open questions, stops every runner of the flow and refuses new launches. "Stop after the current task" lets each runner reach its task boundary first. |
+| "Stop" | `AP flow stop` cancels the open questions, stops every runner of the flow and refuses new launches. "Stop after the current task" lets each runner reach its task boundary first: the commit of the task. |
 
 ```
  base ──► epic/<slug> ──┬── feature/<slug>-2-<story> ── PR into epic/<slug> ──┐ driver merges
@@ -167,9 +167,10 @@ changes and lost workers.
 | Same error three times with no progress | The driver stops; the agent diagnoses and fixes. |
 | Driver gives up (fatal error, restart limit) | The agent recovers on its own: known fixes (worktree instead of a dirty tree, stale worktree cleanup, config fixes, router bypass when the key fails) or a diagnosed code/plan fix committed on the run's branch, then starts again. Up to 3 rounds; never destructive git commands. |
 | Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan draft (accept or revise), the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
-| You don't answer | Each critical question has a recommended answer, chosen with a reason, and a response time that fits it: 10 min for planner questions, 15 min for triage, 30 min for the plan draft, 60 min for the epic draft, the design review and the decision to implement (reminders before the long ones; say "wait" for more). Then the recommendation is taken and the work continues to the end. Response times are the only autopilot setting: set them in the repository's `.autopilot/config` (committed) or your `~/.config/autopilot/config`. Installing software and credentials always wait for you. |
-| You ask about or change the run mid-way | The chat that started it stays in charge: it answers from the log and the branch's commits while the run continues. Code, plan or model changes go through a safe point: "pause after this task", change, "resume". |
+| You don't answer | Each critical question has a recommended answer, chosen with a reason, and a response time that fits it: 10 min for planner questions, 15 min for triage, 30 min for the plan draft, 60 min for the epic draft, the design review and the decision to implement (each question is shown again once before it ends; say "wait" for more). Then the recommendation is taken and the work continues to the end. Response times are the only autopilot setting: set them in the repository's `.autopilot/config` (committed) or your `~/.config/autopilot/config`. Installing software and credentials always wait for you. |
+| You ask about or change the run mid-way | The chat that started it stays in charge: it answers from the log and the branch's commits while the run continues. Code, plan or model changes go through a safe point: "pause after this task", change, "resume". `resume` refuses while ticked work has no commit, and lists the files to commit or discard. |
 | The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (Orca tab, tmux, WezTerm, kitty or iTerm2), which works for Claude Code, Codex or any other agent CLI; otherwise it shows a desktop notification. The chat then posts the updates you missed. For a flow, the wake line is `autopilot: reattach to flow <flow>`, one per flow, and the chat continues with `AP flow next`. |
+| The host ends the chat | The supervisor does not belong to the chat. It starts as a user job with a clean environment: no `ORCA_*`, `CLAUDE_CODE_*` or other session variable, so the host has nothing to match when it ends the chat. The job is a LaunchAgent on macOS, `systemd-run --user` on Linux and a job breakaway on Windows, with a plain detached start as the last fallback. While a run is active, the supervisor also holds an idle-sleep assertion (`caffeinate` on macOS, `systemd-inhibit` on Linux, `SetThreadExecutionState` on Windows), so limit retries happen on time. A sleep that you start (lid close, sleep command) still stops the run until the machine wakes. `doctor --json` shows the launch method and the sleep guard of each active session, and `AP probe host-lifetime` checks what survives the end of a chat. |
 | Run finished | Autopilot pushes the run branch and opens a pull request into the branch the run started from (for example `master` for a worktree run planned on `master`), or into the default branch when that branch is not on the remote. An open pull request is reused, and a run that did not finish opens a draft. It needs `gh` or `glab`; without them it pushes only. No config changes this: tell the chat "push only", "keep it local" or "open a draft" during the flow. |
 | Flow ends (any outcome) | A short report in two main parts: first every decision made without you (with why and how to change it), then the goal and what was done. An epic adds the "Epic" line (file, integration branch, final pull request) and the "Stories" table with each story's tasks; every flow lists the backlog items added and who answered each relayed question. A flow that ends at triage or at the epic gets a report too. Open items follow only when you must act. Saved next to the session state. |
 
@@ -178,6 +179,38 @@ in the background, so you can keep chatting during a run; elsewhere it runs
 in the foreground with commentary updates (see the table under Install).
 When the host supports subagents, the workers are subagents; without them
 the chat works inline, one story at a time, with the same commands.
+
+### How Questions Are Shown
+
+Each critical question has a response time, so you may be away when it
+comes. A blocking dialog would stop the chat and the timer, and you might
+not see it. So autopilot shows every timed question as plain text and ends
+the turn. The rule is in "Showing a Question" in
+[hosts.md](skills/autopilot/references/hosts.md).
+
+```
+chat ──► AP question shown <qid> --nudge ──► timer starts, driver prints the text
+chat ──► push notification (PushNotification, or AP notify)
+chat ──► the text, as the last part of the last message ──► the turn ends
+you  ──► reply in the chat ──► AP question answer <qid> --reply "2" ──► next question
+```
+**Note:** the driver starts the timer and gives the exact text. The chat sends
+the push notification, writes the text last and ends the turn. Nothing
+follows the question. A reply goes back through `--reply`: the driver reads
+a number, an option or a known word (`accept`, `yes`, `wait`, `never`). It
+refuses any other reply to a choice and prints the form again.
+
+| Situation | What you see |
+|---|---|
+| No reply by the reminder time | The whole question again (`REPOST`), with a new push notification. |
+| No reply by the deadline | The recommended answer is taken and the closed line shows it. |
+| The chat was idle | A typed wake line (or a desktop notice) wakes it at the reminder time and at the deadline. |
+| The chat got a question but did not show it | `flow next` gives it again with the mark `NOT SHOWN`. The chat shows it, and the timer starts then. |
+| A worker waits for your answer | `waiting for you: <qid>` in the flow line and on its update lines. |
+| An agent answers a critical question you never saw | The driver warns and writes the reason in the decision log. |
+
+An update line or a flow event never replaces a question: while one is
+open, each reply of the chat ends with an "Open question" block.
 
 ### Hooks
 
@@ -192,7 +225,11 @@ chat history. For an active flow, both hooks direct the chat to `AP flow
 next --flow <flow>`, also before any runner session exists (in triage or
 at the epic), so a new chat can continue the flow. Codex runs them after
 you trust them in its hook review. Hosts without hooks still get the typed
-wake line. See [control.md](skills/autopilot/references/control.md).
+wake line. The hooks also keep `chat_account` in `flow.json` right for each
+flow that the chat owns: the account of the chat (a folder path or `default`,
+never a token). They write only when it changes. See
+[control.md](skills/autopilot/references/control.md) and "Which Account Is
+Limited" in [limits.md](skills/autopilot/references/limits.md).
 
 Session state lives in `~/.local/state/autopilot/` (`%LOCALAPPDATA%\autopilot`
 on Windows; `AUTOPILOT_STATE_DIR` overrides), outside the repository. Each
@@ -214,10 +251,18 @@ every flag.
 | `flow start`, `flow kind`, `flow status`, `flow list`, `flow stop` | Start a flow (in triage without `--kind`), record the triage result, show the state for a new chat, find the flows of a repository, stop a whole flow |
 | `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
 | `flow next` | The orchestrator's watch call for the whole flow |
-| `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown |
+| `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
+| `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
 | `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `backlog add`, `backlog list` | Write a backlog item, list the items |
+| `account`, `quota-probe` | Show the account of this environment (the Claude folder, the Codex home and the Orca profile, never a token). Ask if that account is free or limited until a reset time: the probe reads the limit episode and the CLI's own record on disk first, and makes one cheap `claude -p` call (at most once in 10 minutes) only when nothing else answers |
+
+A limit belongs to an account. Use a separate Claude account for the chat
+and for the runner, or Codex for the runner in long runs, so a limit of one
+does not stop the other. Setup shows this advice at its end and writes no
+config key for it. See "Which Account Is Limited" in
+[limits.md](skills/autopilot/references/limits.md).
 
 ### Code Layout
 
@@ -229,9 +274,12 @@ every flag.
 |---|---|
 | `common`, `procinfo`, `journal`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks, durable writes; process start tokens; step journals of multi-step operations (kill safety); runner output patterns; response times; usage limits; INI configs |
 | `templates`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, routing docs, tool versions, host capabilities, `doctor` |
-| `plancheck`, `sessions`, `runcmd`, `place`, `worktree`, `remotes`, `publish`, `control` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, stop and resume |
+| `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `control` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, stop and resume |
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
 | `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `questions`, `steps`, `epicmerge`, `gitlock` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the question queue, stories in Git, `design merge`, the Git locks of a flow |
+| `account`, `chataccount`, `quota` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
+| `hostenv`, `jobs`, `sleepguard`, `probe` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check |
+| `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
 | `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention` |
 | `cli` | the argparse parser and `main` |
 
@@ -347,7 +395,9 @@ The skills adapt to what the host can do, not to its name:
 | notify when a background command ends (Claude Code) | monitoring runs in the background and you can chat during a run |
 | poll an async process (Codex) | monitoring polls inside the turn |
 | neither | monitoring loops in the foreground with short waits |
-| load skills by name, ask with a question tool, start subagents | used when present; otherwise files are read directly, questions go in plain text, work is done inline |
+| load skills by name, start subagents | used when present; otherwise files are read directly and work is done inline |
+| ask with a question tool | only for a question with no timer (a missing tool, an install, a key, a login), and only when you wrote in the last 5 minutes; every timed question is plain text, so it never blocks the chat (see "How questions are shown") |
+| send a push notification (Claude Code: `PushNotification`) | one push for each shown question and each re-post; otherwise `AP notify` shows a desktop notice on macOS and Linux |
 
 Sandboxed shells need full access (network and long-lived processes) for
 autopilot commands; session state falls back to `.git/autopilot` (the main

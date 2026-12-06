@@ -20,7 +20,11 @@ between.
 The runner commits on the branch while it works, so the chat never edits
 repository files during a run. Changes go through a safe point: `AP stop
 <session> --after-task` lets the current task finish and commit (during a
-review, the current review round), then stops. `AP resume <session>` starts
+review, the current review round), then stops. Ticked boxes without the
+commit do not count: the update line says `waiting for the commit` and the
+stop waits. If the runner stops with uncommitted ticked work anyway, the
+`stopped` event names the task and the files, and `AP resume` refuses until
+the changes are committed or the listed files are discarded. `AP resume <session>` starts
 again with the same plan, flags and flow, from the first open task.
 
 | User asks | Action |
@@ -36,11 +40,19 @@ again with the same plan, flags and flow, from the first open task.
 | "Stop now" | `AP stop <session>`: immediate; the current task may be left half done (the next resume redoes it) |
 | "Skip the external review" | `AP skip-review <session>` |
 | A question the runner is waiting on | Answer it (`AP answer`), per "Unattended Defaults" in `monitoring.md` |
+| "Where is the question?", a new message while a question is open | Answer the message, then end the reply with the "Open question" block ("Showing a Question" in `hosts.md`) |
 
 Log every action the user asked for with `AP log <session> --kind decision
 --by user --text ... --reason ...` (the driver logs `stop --after-task` by
 itself). Each stop and resume shows up as a fixed line (`⏸ Will stop after
 ...`, `■ Stopped after ...`).
+
+Every question that this chat shows to the user is timed or untimed. Show a
+timed one as plain text with a push notification, as the last part of the
+last message, and end the turn ("Showing a Question" in `hosts.md`). Nothing
+follows the question, and no blocking dialog is used. Keep the one watcher
+below running in the background before the text, because no tool call can
+follow the text.
 
 ## One Watcher
 

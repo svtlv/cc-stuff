@@ -87,7 +87,7 @@ def load_policy():
             overrides[key.strip()] = value.strip()
     for key, value in overrides.items():
         if key.endswith('.remind') and key[:-7] in policy:
-            policy[key[:-7]]['remind_before'] = parse_duration(value)
+            policy[key[:-7]]['remind_before'] = parse_duration(value) or 0  # 0: reminder off
             continue
         if key in policy:
             policy[key]['timeout'] = parse_duration(value)
@@ -126,8 +126,12 @@ def timer_path(tid):
     return common.make_dirs(state_root() / 'timers') / f'{tid}.json'
 
 
-def cmd_ask_timer(args):
-    """Timer for agent-level questions: start, wait (in chunks), cancel, extend."""
+def cmd_ask_timer(args, nudge=None):
+    """Timer for agent-level questions: start, wait (in chunks), cancel, extend.
+
+    `start --nudge` also starts the process that wakes a chat with no completion notice;
+    nudge(id) starts it (qnudge.launch_timer) and its status goes into the result.
+    """
     path = timer_path(args.id)
     t = read_json(path, {}) or {}
     if args.action == 'start':
@@ -137,7 +141,8 @@ def cmd_ask_timer(args):
         timeout = parse_duration(args.seconds) if args.seconds else rule['timeout']
         t = {'decision': args.decision, 'started': now(), 'state': 'pending',
              'deadline': now() + timeout if timeout is not None else None,
-             'remind_before': rule['remind_before'], 'reminded': False}
+             'remind_before': rule['remind_before'], 'reminded': False,
+             'text': args.text}  # the form the chat showed: a reminder gives it back
     elif not t:
         die(f'no timer {args.id}')
     elif args.action == 'cancel':
@@ -158,7 +163,7 @@ def cmd_ask_timer(args):
                 t['reminded'] = True
                 write_json(path, t)
                 emit({'state': 'reminder', 'left_s': int(deadline - now()),
-                      'decision': t['decision']})
+                      'decision': t['decision'], 'text': t.get('text')})
                 return
             if now() >= deadline:
                 t['state'] = 'expired'
@@ -172,9 +177,12 @@ def cmd_ask_timer(args):
             t = read_json(path, t) or t
     write_json(path, t)
     left = int(t['deadline'] - now()) if t.get('deadline') else None
-    emit({'state': t.pop('state_now', None) or t['state'], 'decision': t['decision'],
-          'left_s': max(0, left) if left is not None else None,
-          'waited_min': round((now() - t['started']) / 60, 1)})
+    out = {'state': t.pop('state_now', None) or t['state'], 'decision': t['decision'],
+           'left_s': max(0, left) if left is not None else None,
+           'waited_min': round((now() - t['started']) / 60, 1)}
+    if args.action == 'start' and getattr(args, 'nudge', False) and nudge:
+        out['nudge'] = nudge(args.id)
+    emit(out)
 
 
 def cmd_timer(args):

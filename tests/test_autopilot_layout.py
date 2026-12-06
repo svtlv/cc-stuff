@@ -38,7 +38,7 @@ SUPERVISOR_METHODS = {
                 'deliver', 'set_deadline', 'check_deadline'],
     'progress': ['plan_progress', 'task_position', 'announce_step', 'agent_activity_age',
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
-                 'commit_changes', 'emit_done'],
+                 'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
     'attention': ['needs_chat', 'check_wake', 'superseded_in_flow', 'linger'],
 }
 

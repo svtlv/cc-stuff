@@ -120,6 +120,11 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - In `autopilot_driver/`, add each new module to the Code Layout diagram and table in `autopilot/skills/autopilot/references/driver.md` at its import level; a layout test checks them against the imports. Write state files only through `common.atomic_write`, `write_json`, `append_jsonl` and `make_dirs`; a test fails on a raw state write outside `common`.
 - Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
 
+## Autopilot Test Isolation
+
+- A test that starts a real supervisor sets `AUTOPILOT_LAUNCH_METHOD=popen`. This test-only hook forces the plain start, so no test calls a real `launchctl` or `systemd-run`.
+- A test uses its own temporary state folder. It never sets, changes or deletes the live `AUTOPILOT_STATE_DIR` or `~/.local/state/autopilot`.
+
 ## Testing a Plugin Locally
 
 ```bash

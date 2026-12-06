@@ -16,6 +16,12 @@ failed ─► classify ─► known fix? ──yes──► apply ─► log ─
 playbook starts where the driver gives up: fatal errors, the restart limit,
 or the same error three times.
 
+Every question of this playbook is timed (`recovery` or `limit`), unless
+the table says that only the user can fix it. Show it as plain text with a
+push notification, as the last part of the message, and end the turn
+("Showing a Question" in `hosts.md`). Never use a blocking dialog. Nothing
+follows the question.
+
 ## After a Kill
 
 A kill (a closed terminal, a reboot, a power loss) can stop a driver
@@ -80,6 +86,31 @@ command, use it to find and finish the pending operations of a flow.
 Make fixes only while no session runs. Then start the run again with the
 same `--flow`.
 
+## Checking What Survives the End of a Chat
+
+When a supervisor disappears while its chat ends (a `lost` session with no
+`stopped` or `failed` event), check what the host ends. The check starts
+three dummy processes, so it costs no run.
+
+1. Run `AP probe host-lifetime`. It starts the dummies `inherited` (host
+   variables kept), `clean` (clean environment) and `job` (the user job, as
+   the supervisor starts) and prints their pids.
+2. End the Orca chat through a profile switch.
+3. Run `AP probe host-lifetime --report`. Read which dummies `survived`.
+4. Run `AP probe host-lifetime --stop`, so no dummy stays.
+
+| Dummies that survived | Reading |
+|---|---|
+| `clean` and `job`, not `inherited` | The host ends processes by their session variables. The clean environment is enough. |
+| `job` only | The host ends the processes that the chat started. Only the user job survives. |
+| none | The host ends every process of the chat, also a user job. Look at the host settings. |
+| all | The host is not the cause. Look at machine sleep and at `lost` sessions with another cause. |
+
+The probe is a check and blocks no code: no command reads its result. Write
+the result in the backlog item `20261202-autopilot-supervisor-dies-with-chat.md`.
+A `pid reused` or `identity unknown` line means the probe could not confirm
+the process: it never signals such a pid.
+
 ## Guardrails
 
 - At most **3 recovery rounds** per flow. After that, stop and report.
@@ -110,7 +141,7 @@ the workers themselves:
 | A worker subagent ends without its JSON summary | Read `AP flow status --flow <flow>`. Start a new worker with a new label and a resume brief ("Restart a Worker" in `orchestrator.md`). |
 | `flow next` reports `LOST session` | The supervisor exited. The new worker runs `AP resume <session>` for a run (the story stays on the session), or starts the plan again with the same `--flow` and `--step`. |
 | `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. Start a new worker with a new label; its claim marks the old one `lost`. |
-| 3 restarts of one stage and story (`restarts` in `flow status`) | Start no new worker. Ask a `recovery` question: retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
+| 3 restarts of one stage and story (`restarts` in `flow status`) | Start no new worker. Ask a `recovery` question through the queue ("Showing a Question" in `hosts.md`): retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
 | `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again. |
 | A conflict the worker cannot resolve safely | The worker asks a `recovery` question with the conflicting files in a details file. Never take one side of a conflict without a check. |
 | A failed story | Its dependents are `blocked`. A retry queues it again (`design step <id> --state queued`), which also frees them. |

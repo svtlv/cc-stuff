@@ -10,14 +10,16 @@ its deadline takes its recommendation (by auto). An answer goes through its jour
 """
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
-from . import common, delivery
+from . import common, delivery, qshow
 from .common import OTHER, now, read_json
 from .timing import fmt_duration, load_policy, parse_duration
 from .watch import one_line
 from .delivery import find_session, flow_log, open_prompt_of, save
+from .qshow import never_expires
 from .flows import (
     FlowError, blob_hash, design_rel, flow_questions, renew_lease, require_flow,
     run_flow_command, story_label, with_lease)
@@ -126,16 +128,18 @@ def recommendation(q, number, text):
         raise QuestionError(f'bad recommendation: {exc}') from None
 
 
-def never_expires(q):
-    timeout = q['extended_s'] if q.get('extended_s') is not None else q.get('timeout')
-    return not q.get('recommend') or q.get('never') or timeout is None
-
-
 def start_timer(q, seconds, remind=True):
-    """Set the deadline of a shown head: seconds from now; none without a recommendation."""
+    """Set the deadline of a shown head: seconds from now; none without a recommendation.
+
+    The reminder comes `remind_before` seconds before the deadline; a policy key without one
+    reminds when a third of the wait is left (a built-in default, no config key). A
+    `remind_before` of 0 (`<key>.remind = never`) turns the reminder off.
+    """
     q['deadline'] = None if never_expires(q) or seconds is None else now() + seconds
-    q['remind_at'] = (q['deadline'] - q['remind_before']
-                      if q['deadline'] and remind and q.get('remind_before') else None)
+    before = q.get('remind_before')
+    if before is None:  # no reminder in the policy: a third of the wait is left
+        before = int(seconds / 3) if seconds else None
+    q['remind_at'] = q['deadline'] - before if q['deadline'] and remind and before else None
     q['reminded'] = False
 
 
@@ -228,6 +232,7 @@ def view(q, questions):
             'session': q.get('session'), 'prompt_id': q.get('prompt_id'),
             'position': position, 'head': position == 1, 'shown': bool(q.get('shown')),
             'auto_answer_in_s': max(0, left) if left is not None else None,
+            'default_in_s': qshow.default_in_s(q, now()),
             'never_expires': bool(never_expires(q)), 'remind_at': q.get('remind_at'),
             'answer': q.get('answer'), 'delivered': q.get('delivered'),
             'story': q.get('story'), 'design_review': q.get('design_review'),
@@ -308,8 +313,9 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
             raise QuestionError('a choice needs two or more --option values')
     if kind not in KINDS + ('text',):
         raise QuestionError(f"bad kind {kind!r}: use {', '.join(KINDS)}")
+    warning = qshow.details_warning(details_file) if review else None
     details = None
-    if details_file:
+    if details_file and not warning:  # a design-review question is added without a usable file
         details = Path(details_file)
         if not details.is_file():
             raise QuestionError(f'details file not found: {details_file}')
@@ -337,7 +343,8 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
              'design_review': review}
         save(q)
     renew_lease(flow, sender, 'question add')
-    return view(q, questions + [q])
+    out = view(q, questions + [q])
+    return dict(out, warning=warning) if warning else out
 
 
 def shown(qid):
@@ -359,7 +366,8 @@ def shown(qid):
             custom = q.get('extended_s') is not None
             start_timer(q, q['extended_s'] if custom else q['timeout'], remind=not custom)
             save(q)
-        return dict(view(q, questions), already_shown=again)
+        v = view(q, questions)
+        return dict(v, already_shown=again, text=qshow.plain_form(v, v['default_in_s']))
 
 
 def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
@@ -371,17 +379,57 @@ def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
     with queue_lock(flow):
         questions = sweep(flow)
         q = pick(questions, qid)
+        warning = None
         if q['state'] == 'open':
             a = resolve(q, choice, action, text)
-            settle(q, a, by, one_line(reason) or None if reason else None)
+            why = one_line(reason) or None if reason else None
+            warning = qshow.unshown_warning(q, by)  # before settle: the state is still open
+            settle(q, a, by, why)
+            if warning and q['state'] == 'answered':
+                flow_log(q, kind='note', by=by, text=f'answered without showing {qid} to the '
+                         'user', reason=why, question=q['question'])
+            else:
+                warning = None
         elif q['state'] == 'answered' and same_answer(q, by, choice, action, text):
             pass  # the same command again (after a kill): the answer stands, sent once
         elif q['state'] != 'stale':
             done = q.get('answer') or {}
             raise QuestionError(f"question {qid} is {q['state']}" + (
                 f" (by {done.get('by')}: {done.get('summary')})" if done else ''))
-        return dict(view(q, questions), sent=q['state'] == 'answered' and bool(
+        out = dict(view(q, questions), sent=q['state'] == 'answered' and bool(
             q.get('delivered') or not q.get('session')))
+        return dict(out, warning=warning) if warning else out
+
+
+def answer_reply(qid, reply, by='user', reason=None):
+    """Answer from a plain-text reply (see qshow.parse_reply); an unclear reply is refused.
+
+    A refusal is {understood: false, reason, text}: the reason and the form again.
+    """
+    flow, _ = parse_qid(qid)
+    require_flow(flow)
+    with queue_lock(flow):
+        questions = sweep(flow)
+        q = pick(questions, qid)
+    if q['state'] != 'open':  # answer gives the error, or the view (stale, or the same reply again)
+        try:
+            what, arg = qshow.parse_reply(q, reply)
+        except qshow.ReplyError:
+            what, arg = None, None
+        return dict(answer(qid, **(arg if what == 'answer' else {'text': reply}), by=by),
+                    understood=True)
+    try:
+        what, arg = qshow.parse_reply(q, reply)
+        if what == 'answer':
+            resolve(q, **arg)  # the rules of the kind check the answer first
+    except (qshow.ReplyError, QuestionError) as exc:
+        v = view(q, questions)
+        return {'understood': False, 'reason': str(exc),
+                'text': qshow.plain_form(v, v['default_in_s'])}
+    if what == 'more':
+        out = extend(qid, by=f'{qshow.MORE_MINUTES}m', never=arg)
+        return dict(out, understood=True, text=qshow.plain_form(out, out['default_in_s']))
+    return dict(answer(qid, **arg, by=by, reason=reason), understood=True)
 
 
 def extend(qid, by='30m', never=False):
@@ -445,9 +493,10 @@ def list_questions(flow):
     with queue_lock(flow):
         questions = sweep(flow)
     head = head_of(questions)
+    views = [view(q, questions) for q in questions]
     return {'flow': flow, 'head': head['qid'] if head else None,
-            'open': sum(q['state'] == 'open' for q in questions),
-            'questions': [view(q, questions) for q in questions]}
+            'open': sum(q['state'] == 'open' for q in questions), 'questions': views,
+            'open_block': qshow.open_block(next(v for v in views if v['head'])) if head else None}
 
 
 def cmd_question_add(args):
@@ -458,15 +507,24 @@ def cmd_question_add(args):
                      approve_design=getattr(args, 'approve_design', None))
 
 
-def cmd_question_shown(args):
-    run_flow_command(shown, args.qid)
-
-
 def cmd_question_answer(args):
     if args.text_file:
         args.text = Path(args.text_file).read_text(encoding='utf-8')
-    run_flow_command(answer, args.qid, choice=args.choice, action=args.action, text=args.text,
-                     by=args.by, reason=args.reason)
+    if args.reply is None:
+        if not args.by:
+            common.die('give --by user|agent (or --reply TEXT: then --by is user)')
+        run_flow_command(answer, args.qid, choice=args.choice, action=args.action,
+                         text=args.text, by=args.by, reason=args.reason)
+        return
+    if args.choice is not None or args.action or args.text:
+        common.die('--reply takes the whole answer: drop --choice, --action and --text')
+    try:
+        out = answer_reply(args.qid, args.reply, args.by or 'user', args.reason)
+    except (FlowError, common.LockTimeout) as exc:
+        common.die(str(exc))
+    common.emit(out)
+    if not out['understood']:
+        sys.exit(2)  # the chat asks the user once more
 
 
 def cmd_question_extend(args):

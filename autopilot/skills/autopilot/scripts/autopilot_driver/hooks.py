@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-from . import common
+from . import chataccount, common
 from .common import emit, now, read_json, SCRIPT, session_dir, state_root, write_json
 from .sessions import in_repo
 from .watch import short_text, TO_POST, watch_status
@@ -181,6 +181,19 @@ def describe_run(w, chat):
             f"{w['unseen_updates']} update(s) not posted yet. {who}.")
 
 
+def record_chat_account(data, chat):
+    """Keep `chat_account` of the flows of this chat right (chataccount.py has the rules).
+
+    Fail open: any error is ignored. A steady chat does no write, only one light scan.
+    """
+    try:
+        os.chdir(data.get('cwd') or os.getcwd())  # a relative state folder resolves from here
+        for flow in chataccount.flows_of_chat(chat):
+            chataccount.record_chat(flow, chat)
+    except Exception:  # noqa: BLE001 - a hook never blocks normal work
+        pass
+
+
 def cmd_hook(args):
     """Plugin hooks: tell a chat about runs nobody watches; keep the owner chat watching.
 
@@ -191,6 +204,8 @@ def cmd_hook(args):
     except ValueError:
         data = {}
     chat = data.get('session_id')
+    if args.event != 'stop':
+        record_chat_account(data, chat)
     if args.event == 'stop' and not data.get('stop_hook_active'):
         missing = unposted_updates(data, chat)
         if missing:

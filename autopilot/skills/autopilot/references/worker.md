@@ -11,7 +11,11 @@ front of every `AP` command, so every worktree uses the same flow state.
 
 ## Rules for Every Worker
 
-1. Never ask the user. The orchestrator owns the chat.
+1. Never ask the user, and never use a question tool or a dialog. The
+   orchestrator owns the chat and shows each question as plain text, as
+   the last part of its message ("Showing a Question" in `hosts.md`).
+   Nothing follows the question. Every queue question names the worker
+   that waits (`--from <label>`), so the user knows who waits.
 2. Claim the stage first: `AP flow claim --flow <flow> --worker <label>
    --stage <stage> [--step <id>]`.
 3. Pass `--worker <label>` to every command that takes it (`question
@@ -209,8 +213,16 @@ ones through the queue, trivial ones answered at once and logged with
 `--decision design`, revised until accepted. It writes the
 file only after the user accepts the draft.
 
-Then it asks the design-review question with `--approve-design <file>`
-("The Design-Review Question" in `orchestrator.md`). On a yes it runs
+Then it explains the epic, the same step as the SIMPLE worker (step 2
+above): it runs `explain-summarize` on the accepted epic ("Finding
+explain-summarize" in `hosts.md`, with the same fallback report) and writes
+the result to `<flow_dir>/epic-explain.md`. A large draft round gets the
+same explanation as a details file of its `draft` question.
+
+Then it asks the design-review question with `--approve-design <file>` and
+`--details-file <flow_dir>/epic-explain.md`, the design-review details file
+("The Design-Review Question" in `orchestrator.md`). The driver warns when
+that file is missing or empty: write it first. On a yes it runs
 `AP design start <file> --flow <flow> --worker <label>`, releases its
 claim and returns the summary with the `ready` stories.
 

@@ -2,8 +2,8 @@
 list` finds the flows of a repository.
 
 It holds the flow watcher lease (flows/<flow>/watcher.json) and blocks until the head of the
-question queue is new (or is replayed to a new chat), the reminder time of the head comes, a
-session of the flow has notable news, a story changes its state, a session is lost or no
+question queue is new (or is replayed to a new chat, or was reported but never shown), the
+reminder time of the head comes, a session of the flow has notable news, a story changes its state, a session is lost or no
 worker watches it, a claimed worker renews no lease for the watch gap, or the timeout ends.
 
 The flow cursor (flows/<flow>/seen.json) keeps what was reported: the head, the story states,
@@ -14,7 +14,7 @@ flows/<flow>/to-post.json for the Stop hook.
 import os
 import time
 
-from . import common
+from . import chataccount, common, qshow, waiting
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import clock
 from .events import event_line
@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .flows import (
     FlowError, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow, queue_summary,
-    require_flow, run_flow_command, session_entry, story_label, watcher_state)
+    require_flow, run_flow_command, session_entry, step_id, story_label, watcher_state)
 from .flowcmd import settle_stop
 from .questions import poll as poll_queue
 
@@ -55,11 +55,15 @@ def flow_session_dirs(flow, cache):
     return cache['dirs']
 
 
-def tag(meta, info=None):
-    """The tag of a session's update lines: its story ("Story 3: UserService") and kind."""
+def tag(meta, info=None, waiting_qid=None):
+    """The tag of a session's update lines: its story ("Story 3: UserService") and kind.
+
+    A story or session that waits for the user gets ` · waiting for you: <qid>`.
+    """
     kind = meta.get('kind') or 'session'
-    return (f"[{story_label(info, meta['step'])} · {kind}]" if meta.get('step') is not None
-            else f'[{kind}]')
+    more = f' · waiting for you: {waiting_qid}' if waiting_qid else ''
+    return (f"[{story_label(info, meta['step'])} · {kind}{more}]" if meta.get('step') is not None
+            else f'[{kind}{more}]')
 
 
 def worker_quiet(flow, d, st):
@@ -99,6 +103,7 @@ class FlowWatch:
         self.folder = common.flow_dir(flow)
         self.cursor = read_json(self.folder / CURSOR, {}) or {}
         self.cache = {}
+        self.first = True  # the first check of this call
 
     def check(self, replay):
         """What needs the chat now: a dict of findings (empty: nothing yet)."""
@@ -110,10 +115,14 @@ class FlowWatch:
             found['flow_state'] = {'from': cur.get('state') or 'active', 'to': state}
         questions, head, due = poll_queue(flow)
         if head:
-            if head['qid'] != cur.get('head'):
-                found['question'] = dict(head, replay=False, reminder=due)
-            elif replay or due:
-                found['question'] = dict(head, replay=bool(replay), reminder=due)
+            new = head['qid'] != cur.get('head')
+            # a head that an earlier call reported but the chat never marked shown comes again
+            unshown = self.first and not new and not head['shown']
+            if new or replay or due or unshown:
+                found['question'] = dict(
+                    head, replay=bool(replay) and not new, reminder=due, not_shown=unshown,
+                    text=qshow.plain_form(head, head['default_in_s']))
+        self.first = False
         closed = set(cur.get('closed') or [])
         news = [q for q in questions if q['state'] != 'open' and q['qid'] not in closed and (
             q['state'] == 'stale' or (q.get('answer') or {}).get('by') == 'auto')]
@@ -169,9 +178,14 @@ class FlowWatch:
     def report(self, found):
         """The report of found plus the update lines of every session; moves the cursors."""
         last, cur = self.last, self.cursor
+        workers, waiting_sessions = waiting.waiting_map(
+            self.flow, [q for q in last['questions'] if q['state'] == 'open'])
+        stories = waiting.waiting_stories(last['info'], workers)
         updates = []
         for d, meta, st, fresh in last['sessions']:
-            label = tag(meta, last['info'])
+            step = step_id(meta.get('step'))
+            label = tag(meta, last['info'],
+                        waiting_sessions.get(d.name) or (stories.get(step) if step else None))
             lines = [f'{label} {line}' for line in (event_line(e) for e in fresh) if line]
             updates += lines
             if fresh:
@@ -189,6 +203,7 @@ class FlowWatch:
                'stories': {'done': states.count('done'), 'total': len(states),
                            'active': active} if steps else None,
                'open_questions': sum(q['state'] == 'open' for q in questions),
+               'waiting_for_you': [{'worker': w, 'qid': qid} for w, qid in workers.items()],
                'updates': updates, 'question': found.get('question'),
                'closed': [{'qid': q['qid'], 'state': q['state'], 'question': q['question'],
                            'answer': q.get('answer'), 'stale_reason': q.get('stale_reason'),
@@ -233,6 +248,8 @@ def flow_next(flow, timeout):
         with edit_flow(flow) as fresh:  # the chat that watches now is in charge, in its tab
             fresh['owner'] = owner or fresh.get('owner')
             fresh['tab'] = tab or fresh.get('tab')
+    # outside the block above: a flow whose owner is already right still gets its record
+    chataccount.record_chat(flow, owner)
     if replay:  # a new chat hears about every open problem again
         watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={})
     end = now() + timeout
@@ -265,30 +282,36 @@ def answer_line(q):
 
 
 def question_lines(q):
-    ap = 'AP'
+    """The facts and the commands of a head question; the form comes last (form_lines)."""
+    ap, qid = 'AP', q['qid']
     left = q.get('auto_answer_in_s')
     when = ('no auto-answer: waits for the user' if q.get('never_expires')
             else f'auto-answer at {clock(left)}' if left is not None
             else 'not shown yet: its timer starts at question shown')
     mark = ' · REPLAY (shown to an earlier chat)' if q.get('replay') else ''
-    mark += ' · REMINDER' if q.get('reminder') else ''
+    mark += ' · REPOST (no reply yet: show it again)' if q.get('reminder') else ''
+    mark += ' · NOT SHOWN (reported before, never shown)' if q.get('not_shown') else ''
     about = f", {q['story']}" if q.get('story') else ''
-    lines = [f"QUESTION {q['qid']} (from {q['from']}{about}, {q['kind']}){mark} · {when}",
-             'question: ' + one_line(q['question'])]
-    lines += [f'  {i}. {one_line(opt)}' for i, opt in enumerate(q.get('options') or [], 1)]
-    if q.get('recommended'):
-        lines.append(f"recommended: {q['recommended']} ({one_line(q.get('reason'))})")
-    else:
-        lines.append(f"reason: {one_line(q.get('reason'))}")
-    if q.get('details_file'):
-        lines.append(f"details: {q['details_file']}")
+    lines = [f"QUESTION {qid} (from {q['from']}{about}, {q['kind']}){mark} · {when}"]
     if q.get('shown'):
-        lines.append(f"shown before: keep its timer; run {ap} question shown {q['qid']} again")
+        lines.append(f'show: shown before, so its timer runs on; run {ap} question shown {qid} '
+                     '--nudge, then show the text below again')
     else:
-        lines.append(f"show it to the user, then run {ap} question shown {q['qid']}")
+        lines.append(f'show: show it, then run {ap} question shown {qid} --nudge: it starts the '
+                     'timer and prints the final text to show')
+    lines.append(f'notify: send a push notification (PushNotification, or the equal tool of '
+                 f'your host); else run {ap} question shown {qid} --notify')
+    lines.append(f'reply: {ap} question answer {qid} --reply "<the reply of the user>"')
     lines.append(answer_line(q))
-    lines.append(f"more time: {ap} question extend {q['qid']} --by 30m | --never")
+    lines.append(f"more time: {ap} question extend {qid} --by 30m | --never")
     return lines
+
+
+def form_lines(q):
+    """The plain-text form between two marker lines: the last block of the flow next text."""
+    note = ('a preview: the text of question shown has the final time' if not q.get('shown')
+            else 'show it as the last part of your message and write nothing after it')
+    return [f'----- text to show ({note}) -----', q['text'], '----- end of text -----']
 
 
 def named(out):
@@ -309,8 +332,11 @@ def flow_text(out):
         active = ', '.join(f'{sid} {state}' for sid, state in stories['active'].items())
         head.append(f"stories {stories['done']}/{stories['total']} done"
                     + (f' ({active})' if active else ''))
-    if out.get('open_questions'):
-        head.append(f"{out['open_questions']} open question(s)")
+    waiting_now = out.get('waiting_for_you') or []
+    head += [f"waiting for you: {w['qid']} (worker {w['worker']})" for w in waiting_now]
+    others = (out.get('open_questions') or 0) - len(waiting_now)
+    if others > 0:
+        head.append(f"{others} {'more ' if waiting_now else ''}open question(s)")
     lines = [' · '.join(head)]
     if out.get('flow_state'):
         lines.append(f"FLOW {out['flow_state']['from']} → {out['flow_state']['to']}")
@@ -346,6 +372,8 @@ def flow_text(out):
         lines.append(f'NO NEWS · run {ap} flow next --flow {flow} again')
     else:
         lines.append(f'next: run {ap} flow next --flow {flow} again')
+    if out.get('question'):  # the form is the last block of the text
+        lines += form_lines(out['question'])
     return '\n'.join(lines)
 
 

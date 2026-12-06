@@ -9,6 +9,10 @@ The class is composed of mixins, one concern per module:
     progress   plan progress, task starts and ends, heartbeats, commits
     attention  waking the owner chat, lingering after the end
 """
+import os
+from pathlib import Path
+
+from .. import common, hostenv, jobs, sleepguard
 from .attention import AttentionMixin
 from .core import ResumeBlocked, SupervisorCore
 from .limits import LimitMixin
@@ -24,15 +28,93 @@ class Supervisor(SupervisorCore, ScanMixin, LimitMixin, PromptMixin, ProgressMix
     """Keeps one runner process alive, relays its prompts and records its progress."""
 
 
+def enter_clean_environment(args, method, label):
+    """Load the clean environment of a manager start and re-execute with it.
+
+    Returns True when this process must go on and run. A start with `--env-file` loads and
+    deletes the file, then replaces itself (POSIX; the pid stays). When the file is gone, a
+    manager started the job again after the first run: `load_launch_env` removes that job and
+    exits with 0. Windows passes `env=` to the process directly, so it never gets a file; it
+    has no `exec` that keeps the pid, so it applies the environment in place.
+    """
+    env_file = getattr(args, 'env_file', None)
+    if env_file is None:
+        return True
+    env = jobs.load_launch_env(env_file, method, label)
+    if common.WINDOWS:
+        os.environ.clear()
+        os.environ.update(env)
+        return True
+    jobs.reexec_supervisor(args.sdir, method, label, env)
+    return False  # exec does not return; only a patched exec gets here
+
+
+def enter_repo(sdir):
+    """Work in the repository of the session: a manager job starts in another folder."""
+    repo = (common.read_json(Path(sdir) / 'session.json', {}) or {}).get('repo')
+    if repo:
+        try:
+            os.chdir(repo)
+        except OSError:
+            pass  # the runner start reports a repository that is gone
+
+
+def record_launch(sup, method, label):
+    """Write how this supervisor started into session.json: the proof of a clean environment.
+
+    The supervisor makes the write, so the launcher and the supervisor never write the file at
+    the same time. An empty `host_vars` list means no session variable of the host remains.
+    """
+    sup.meta['launch'] = {'method': method, 'label': label,
+                          'host_vars': hostenv.host_vars_in(),
+                          'kept_account_vars': hostenv.kept_account_vars()}
+    common.write_json(sup.sdir / 'session.json', sup.meta)
+
+
+def hold_sleep_guard(sup):
+    """Ask the system not to sleep on its own while the run is active. Never raises.
+
+    A guard that cannot hold is not an error: the event log gets one note with the reason, and
+    `session.json` keeps `launch.sleep_guard` for `doctor`.
+    """
+    guard = sleepguard.SleepGuard()
+    guard.acquire()
+    if isinstance(sup.meta.get('launch'), dict):  # before the event: it saves state.json
+        sup.meta['launch']['sleep_guard'] = guard.describe()
+        common.write_json(sup.sdir / 'session.json', sup.meta)
+    problem = guard.problem()
+    if problem:
+        sup.event('sleep-guard', **problem)
+    return guard
+
+
 def cmd_supervise(args):
-    sup = Supervisor(args.sdir)
-    if not sup.register():
-        return  # another supervisor runs this session: this one leaves its files alone
+    method = getattr(args, 'launch_method', None) or 'popen'
+    label = getattr(args, 'launch_label', None) or ''
     try:
-        sup.run()
-        sup.linger()
-    except Exception as exc:  # report, never leave a silent dead session
-        sup.state['status'] = 'failed'
-        sup.event('failed', error=f'supervisor crashed: {exc!r}', category='internal',
-                  reason='autopilot helper error')
+        proceed = enter_clean_environment(args, method, label)
+    except Exception:  # an exec that failed: the job must not stay in the manager
+        jobs.release_job(method, label)
         raise
+    if not proceed:
+        return
+    try:
+        enter_repo(args.sdir)
+        sup = Supervisor(args.sdir)
+        if not sup.register():
+            return  # another supervisor runs this session: this one leaves its files alone
+        try:
+            record_launch(sup, method, label)
+            guard = hold_sleep_guard(sup)
+            try:
+                sup.run()
+            finally:
+                guard.release()  # before linger(): a finished run needs no assertion
+            sup.linger()
+        except Exception as exc:  # report, never leave a silent dead session
+            sup.state['status'] = 'failed'
+            sup.event('failed', error=f'supervisor crashed: {exc!r}', category='internal',
+                      reason='autopilot helper error')
+            raise
+    finally:
+        jobs.release_job(method, label)  # the last step, also after a crash

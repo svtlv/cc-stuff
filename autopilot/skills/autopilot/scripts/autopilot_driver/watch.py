@@ -151,7 +151,7 @@ def answer_pending(sdir, st):
 
 
 WAIT_QUIET = {'section', 'started', 'answered', 'auto-answer', 'waiting', 'limit-retry',
-              'transient', 'extended', 'wake'}
+              'transient', 'extended', 'wake', 'sleep-guard'}
 
 
 def seen_file(worker):

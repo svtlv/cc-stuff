@@ -87,15 +87,20 @@ are timed by the driver, so they fire even when the chat is idle:
    Then triage it ("Critical or Trivial" in `response-times.md`): answer a
    trivial prompt now with `--by agent --reason "trivial: ..."`, post one
    `⏩` line and skip steps 3–4.
-3. Ask a critical prompt in **plain text**, not a blocking question tool, so the monitor keeps
-   running: question, numbered options, the recommended one marked, and the
-   clock time of the auto-answer from the `PROMPT` line ("Asking" in
-   `response-times.md`).
-4. Keep `AP next` running: an open prompt wakes the agent only once, then
-   `next` blocks until a `reminder`, the reply's effect, or an
-   `auto-answered` event. A reply → `AP answer <session> ...` (add
-   `--reason` when the user explained); "more time" → `AP extend`. An
-   `auto-answered` event → tell the user what was chosen and why.
+3. Show a critical prompt as **plain text**, never in a blocking dialog, so the monitor keeps
+   running ("Showing a Question" in `hosts.md`): question, numbered options,
+   the recommended one marked, the clock time of the auto-answer from the
+   `PROMPT` line ("Asking" in `response-times.md`), and the worker that
+   waits. Send a push notification. The text is the last part of the last
+   message. Nothing follows it, and the turn ends. Start step 4 first,
+   because no tool call can follow the text.
+4. Keep `AP next` running in the background: an open prompt wakes the agent
+   only once, then `next` blocks until a `reminder`, the reply's effect, or
+   an `auto-answered` event. A `reminder` event carries the whole form
+   (`text`): show it again as the last part, send `AP notify`, and end the
+   turn. A reply → `AP answer <session> ...` (add `--reason` when the user
+   explained); "more time" → `AP extend`. An `auto-answered` event → tell the
+   user what was chosen and why.
 5. Late replies: see `response-times.md`.
 
 Without a registered recommendation the driver falls back to the first
@@ -103,9 +108,11 @@ option, accepting the draft, or "no", and logs that as the reason. Prompts
 whose policy is `never` (free text, plan choice) wait for the user.
 
 **Agent-level questions** (`decide`, `run_start`, `limit`, `recovery`,
-`preflight`) use `AP ask-timer` with the policy key: start it when asking,
-`wait` in chunks, `cancel` on a reply, act on `expired`, post a reminder on
-`reminder` ("Two Kinds of Timers" in `response-times.md`). Log the outcome
+`preflight`) use `AP ask-timer` with the policy key: start it when asking
+(`--text` stores the form that the chat showed), `wait` in chunks, `cancel`
+on a reply, act on `expired`, and on `reminder` show the whole form again,
+send `AP notify` and end the turn ("Three Kinds of Timers" in
+`response-times.md`; "Showing a Question" in `hosts.md`). Log the outcome
 with `AP log <session> --kind decision ...`.
 
 ## Logging Critical Decisions
@@ -176,12 +183,17 @@ start line also says what the task is going to do, and a done line with its time
 and what it did. The plan file is not counted in the changed files: the
 runner commits its ticked boxes with the code. When agrouter could not
 route a step, a fallback line comes first: why routing failed, and the CLI
-defaults it ran on instead. Reviews get one line
+defaults it ran on instead. A task counts as done only with its commit.
+When all its boxes are ticked and the commit is not there, the line is
+`… Task N/M: title: boxes ticked, waiting for the commit` (once). When a task
+section starts and no box is open, the line is `▶ All tasks done; checking the
+plan, then reviews`. Reviews get one line
 each, and commits outside tasks (review fixes) get their own line.
 
 | Event | Line starts with | Extra from the agent |
 |---|---|---|
-| `task-start`, `phase-start` | `▶` | None |
+| `task-start`, `phase-start`, `all-tasks-done` | `▶` | None |
+| `task-waiting` | `…` | None. All boxes are ticked and the commit is not there yet; the real `✓ done` line follows with the commit |
 | `task-done`, `commit` | `✓`, `•` | None |
 | `restart`, `error` | `⚠` | None; recovery follows only on `failed` |
 | `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run. For `request_too_long`, recommend the long-context keys and apply them between tasks (`limits.md`) |
