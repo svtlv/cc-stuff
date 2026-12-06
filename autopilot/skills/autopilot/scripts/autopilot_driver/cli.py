@@ -3,6 +3,7 @@ import argparse
 import sys
 
 from . import common
+from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
 from .timing import cmd_policy, cmd_timer
 from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
@@ -437,6 +438,11 @@ def build_parser(description=None):
     s = question.add_parser('list', help='the questions of a flow, the head first among the open')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_question_list)
+    s = sub.add_parser('account', description='print the account of this environment: the '
+                                              'Claude config folder, the Codex home and the Orca '
+                                              'profile (no token), and the profile label')
+    s.add_argument('--json', action='store_true', help='accepted; the output is always JSON')
+    s.set_defaults(fn=cmd_account)
     s = sub.add_parser('probe')
     s.add_argument('name', choices=[PROBE], help='check what survives the end of a chat (a check '
                    f'only): start three dummy processes ({", ".join(PROBE_NAMES)}) and compare '
