@@ -47,9 +47,7 @@ def queue_lock(flow):
 
 
 def save(q):
-    folder = common.flow_dir(q['flow']) / 'questions'
-    folder.mkdir(parents=True, exist_ok=True)
-    write_json(folder / f"q{q['seq']}.json", q)
+    write_json(common.flow_dir(q['flow']) / 'questions' / f"q{q['seq']}.json", q)
 
 
 def find_session(ref):

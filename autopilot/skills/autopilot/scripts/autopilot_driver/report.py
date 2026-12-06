@@ -25,17 +25,12 @@ def session_steps(sdir, meta):
 
     Events carry only the clock time: the date comes from the session start, plus a day each
     time the clock goes back."""
-    path = sdir / 'events.jsonl'
-    try:
-        lines = path.read_text(encoding='utf-8').splitlines()
-    except OSError:
-        return []
+    events = common.read_jsonl(sdir / 'events.jsonl')
     created = meta.get('created') or 0
     day = time.mktime(time.localtime(created)[:3] + (0, 0, 0, 0, 0, -1))
     steps, last = [], None
-    for line in lines:
+    for e in events:
         try:
-            e = json.loads(line)
             h, m, sec = (int(x) for x in e['t'].split(':'))
         except (ValueError, KeyError, AttributeError):
             continue
@@ -95,14 +90,7 @@ def router_selections(sdir, meta, st):
 
 
 def read_decisions(path, session):
-    out = []
-    if path.exists():
-        for line in path.read_text(encoding='utf-8').splitlines():
-            try:
-                out.append({'session': session, **json.loads(line)})
-            except ValueError:
-                pass
-    return out
+    return [{'session': session, **entry} for entry in common.read_jsonl(path)]
 
 
 def session_report(d):

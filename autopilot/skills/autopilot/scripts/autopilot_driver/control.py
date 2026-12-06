@@ -29,13 +29,12 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
     if after_task or cancel:
         if not session_active(st):
             raise FlowError('the session is not running')
-        (sdir / 'inbox' / f'{time.time_ns()}.json').write_text(json.dumps(
+        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps(
             {'stop_after_task': bool(after_task), 'by': by, 'reason': reason}))
         return {'ok': True, 'session': sdir.name,
                 'status': 'stop queued' if after_task else 'stop cancelled'}
     if common.pid_alive(st.get('pid')):
-        inbox = sdir / 'inbox'
-        (inbox / f'{time.time_ns()}.json').write_text(json.dumps({'stop': True}))
+        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps({'stop': True}))
         for _ in range(150):
             if not common.pid_alive(st.get('pid')):
                 break
@@ -97,8 +96,8 @@ def cmd_shim(args):
             i = rest.index('--prompt')
             prompt = rest[i + 1] if i + 1 < len(rest) else ''
         options = sys.stdin.read()
-        (sdir / 'fzf-options.txt').write_text(options, encoding='utf-8')
-        (sdir / 'fzf-question.txt').write_text(prompt, encoding='utf-8')
+        common.write_text_atomic(sdir / 'fzf-options.txt', options)
+        common.write_text_atomic(sdir / 'fzf-question.txt', prompt)
         sys.exit(1)  # "no match": the CLI then reads a typed answer from stdin
     if args.name == 'autopilot-editor':
         edited = sdir / 'draft-edited.md'

@@ -500,9 +500,7 @@ def lease_file(flow, worker):
 
 def _write_lease(flow, worker, command, holding):
     try:
-        path = lease_file(flow, worker)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, {'worker': worker, 'pid': os.getpid(), 't': now(), 'command': command,
+        write_json(lease_file(flow, worker), {'worker': worker, 'pid': os.getpid(), 't': now(), 'command': command,
                           'holding': holding})
     except OSError:
         pass  # a lease is a hint for the flow watcher: it never fails a command

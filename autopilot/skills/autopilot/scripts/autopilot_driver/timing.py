@@ -123,9 +123,7 @@ def clock(seconds_from_now):
 def timer_path(tid):
     if not re.fullmatch(r'[\w.-]+', tid):
         die('timer id: letters, digits, dot, dash, underscore')
-    path = state_root() / 'timers'
-    path.mkdir(parents=True, exist_ok=True)
-    return path / f'{tid}.json'
+    return common.make_dirs(state_root() / 'timers') / f'{tid}.json'
 
 
 def cmd_ask_timer(args):

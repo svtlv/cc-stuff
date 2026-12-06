@@ -287,6 +287,7 @@ autopilot.py
         timing · place · plancheck · docsconfig · layout · routerlog
         ini · limits · updates · wake · worktree
         common
+        procinfo
         patterns
 ```
 **Note:** each line imports only from the lines below it, so the package
@@ -296,7 +297,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 
 | Module (in `scripts/autopilot_driver/`) | Concern |
 |---|---|
-| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`) |
+| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`, `read_jsonl`) and the test-only crash hook (`crash_point`) |
+| `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores |
 | `patterns.py` | regular expressions and fixed texts that read the runner output |
 | `timing.py` | durations, the response-time policy, `policy`, `timer`, `ask-timer` |
 | `limits.py` | usage-limit reset times, the limit view of a session |

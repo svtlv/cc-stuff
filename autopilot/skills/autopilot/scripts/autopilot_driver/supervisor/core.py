@@ -1,5 +1,4 @@
 """The supervisor's state, the runner process and the restart loop."""
-import json
 import os
 import signal
 import subprocess
@@ -11,14 +10,14 @@ from pathlib import Path
 from .. import common
 from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
 from ..common import (
-    clean_line, command_kwargs, HOST_SESSION_VARS, log_decision, now, PROGRESS_S, read_json,
-    write_json)
+    append_jsonl, clean_line, command_kwargs, HOST_SESSION_VARS, log_decision, now, PROGRESS_S,
+    read_json, read_jsonl, write_json)
 from ..ini import cli_config_paths, merged
 from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
 from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
-from ..watch import WAIT_QUIET
+from ..watch import current_run, WAIT_QUIET
 from .prompts import describe_prompt
 
 
@@ -34,7 +33,10 @@ class SupervisorCore:
         self.meta = read_json(self.sdir / 'session.json')
         self.state = read_json(self.sdir / 'state.json', {}) or {}
         self.state.update({'status': 'running', 'pid': os.getpid(), 'attempt': 0,
-                           'restarts': [], 'seq': 0, 'events': [], 'started': now()})
+                           'restarts': [], 'started': now()})
+        self.state.setdefault('events', [])
+        self.state['seq'] = self.state.get('last_seq', self.state.get('seq')) or 0
+        self.replay_events()
         self.lock = threading.Lock()
         self.state_lock = threading.RLock()
         self.buf = ''           # output of the current attempt
@@ -70,20 +72,32 @@ class SupervisorCore:
             self.state['updated'] = now()
             write_json(self.sdir / 'state.json', self.state)
 
+    def replay_events(self):
+        """Put back the events that a kill left only in events.jsonl (logged, state not saved):
+        into the 40-entry buffer, with seq and last_seq at the newest of them."""
+        logged = current_run(read_jsonl(self.sdir / 'events.jsonl', tail=65536))
+        missing = [e for e in logged if isinstance(e.get('seq'), int)
+                   and e['seq'] > self.state['seq']]
+        if missing:
+            self.state['events'] = (self.state['events'] + missing)[-40:]
+            self.state['seq'] = missing[-1]['seq']
+        self.state['last_seq'] = self.state['seq']
+
     def event(self, kind, **data):
         if kind in ('done', 'failed', 'stopped'):
             self.state['ended'] = now()
         if kind not in WAIT_QUIET:
             self.last_news = now()
         with self.state_lock:
-            self.state['seq'] += 1
-            ev = {'seq': self.state['seq'], 't': time.strftime('%H:%M:%S'),
-                  'kind': kind, **data}
+            seq = self.state['seq'] + 1
+            ev = {'seq': seq, 't': time.strftime('%H:%M:%S'), 'kind': kind, **data}
+            # the full timeline first: a chat that reattaches after hours catches up from here,
+            # and a kill before the save below loses no event (replay_events puts it back)
+            append_jsonl(self.sdir / 'events.jsonl', ev)
+            common.crash_point('event.logged')
+            self.state['seq'] = self.state['last_seq'] = seq
             self.state['events'] = (self.state['events'] + [ev])[-40:]
             self.save()
-            # the full timeline: a chat that reattaches after hours catches up from here
-            with open(self.sdir / 'events.jsonl', 'a', encoding='utf-8') as fh:
-                fh.write(json.dumps(ev, ensure_ascii=False) + '\n')
 
     def worktree_mode(self):
         argv = self.meta['argv']

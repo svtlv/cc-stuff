@@ -54,17 +54,16 @@ def cmd_list(args):
 
 
 def write_shims(sdir):
-    bindir = sdir / 'bin'
-    bindir.mkdir(exist_ok=True)
+    bindir = common.make_dirs(sdir / 'bin')
     py, me = sys.executable, str(SCRIPT)
     for name in ('fzf', 'autopilot-editor'):
         if common.WINDOWS:
-            with (bindir / f'{name}.cmd').open('w', encoding='utf-8', newline='') as handle:
-                handle.write(f'@echo off\r\n@"{py}" -X utf8 "{me}" _shim {name} %*\r\n'
-                             'exit /b %ERRORLEVEL%\r\n')
+            common.write_text_atomic(bindir / f'{name}.cmd',
+                                     f'@echo off\r\n@"{py}" -X utf8 "{me}" _shim {name} %*\r\n'
+                                     'exit /b %ERRORLEVEL%\r\n')
         else:
             path = bindir / name
-            path.write_text(f'#!/bin/sh\nexec "{py}" "{me}" _shim {name} "$@"\n')
+            common.write_text_atomic(path, f'#!/bin/sh\nexec "{py}" "{me}" _shim {name} "$@"\n')
             path.chmod(0o755)
     return bindir
 
@@ -181,7 +180,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
     stamp = time.strftime('%Y%m%d-%H%M%S')
     sid = f'{stamp}-{kind}-{secrets.token_hex(2)}'
     sdir = state_root() / 'sessions' / sid
-    (sdir / 'inbox').mkdir(parents=True)
+    common.make_dirs(sdir / 'inbox')
     write_shims(sdir)
     review_only = (extra or {}).get('mode') == 'review'
     review_native = runner_has_plan_review(cli) if kind == 'plan' else None

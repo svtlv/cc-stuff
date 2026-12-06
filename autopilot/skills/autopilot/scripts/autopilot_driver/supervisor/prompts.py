@@ -5,7 +5,8 @@ from pathlib import Path
 
 from ..patterns import (
     REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE, REVIEW_PICK_Q, REVIEW_SAME)
-from ..common import clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json
+from ..common import (
+    clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, write_text_atomic)
 from ..ini import cli_config_paths, merged
 from ..timing import load_policy
 from ..capabilities import plan_review_pick
@@ -102,8 +103,8 @@ class PromptMixin:
         path = self.sdir / 'draft.md'
         if start != self.last_draft:
             # a newly printed draft: write both copies once; later polls keep the user's edits
-            path.write_text(draft, encoding='utf-8')
-            (self.sdir / 'draft-edited.md').write_text(draft, encoding='utf-8')
+            write_text_atomic(path, draft)
+            write_text_atomic(self.sdir / 'draft-edited.md', draft)
             self.last_draft = start
         return path
 
