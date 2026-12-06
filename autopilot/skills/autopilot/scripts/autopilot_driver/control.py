@@ -44,7 +44,9 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
     if common.pid_alive(st.get('child_pid')):
         common.kill_tree(st.get('child_pid'))
     # a supervisor that was killed could not remove its own job from the service manager
-    launch = (read_json(sdir / 'session.json', {}) or {}).get('launch') or {}
+    launch = (read_json(sdir / 'session.json', {}) or {}).get('launch')
+    if not isinstance(launch, dict):
+        launch = {}
     jobs.release_job(launch.get('method'), launch.get('label'))
     return {'ok': True, 'session': sdir.name, 'status': 'stopped'}
 

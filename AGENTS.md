@@ -119,6 +119,11 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Split the package by concern into small modules without import cycles. Keep the standard library only.
 - Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
 
+## Autopilot Test Isolation
+
+- A test that starts a real supervisor sets `AUTOPILOT_LAUNCH_METHOD=popen`. This test-only hook forces the plain start, so no test calls a real `launchctl` or `systemd-run`.
+- A test uses its own temporary state folder. It never sets, changes or deletes the live `AUTOPILOT_STATE_DIR` or `~/.local/state/autopilot`.
+
 ## Testing a Plugin Locally
 
 ```bash

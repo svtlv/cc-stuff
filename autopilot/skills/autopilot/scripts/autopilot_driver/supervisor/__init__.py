@@ -79,12 +79,12 @@ def hold_sleep_guard(sup):
     """
     guard = sleepguard.SleepGuard()
     guard.acquire()
+    if isinstance(sup.meta.get('launch'), dict):  # before the event: it saves state.json
+        sup.meta['launch']['sleep_guard'] = guard.describe()
+        common.write_json(sup.sdir / 'session.json', sup.meta)
     problem = guard.problem()
     if problem:
         sup.event('sleep-guard', **problem)
-    if isinstance(sup.meta.get('launch'), dict):
-        sup.meta['launch']['sleep_guard'] = guard.describe()
-        common.write_json(sup.sdir / 'session.json', sup.meta)
     return guard
 
 

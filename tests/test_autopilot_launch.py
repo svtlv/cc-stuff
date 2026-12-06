@@ -77,6 +77,15 @@ class CleanEnvironment(unittest.TestCase):
                 self.assertEqual(env[name], value)
         self.assertEqual(hostenv.host_vars_in(env), [])
 
+    def test_user_settings_of_claude_code_stay(self):
+        settings = {'CLAUDE_CODE_GIT_BASH_PATH': 'C:/Git/bash.exe', 'CLAUDE_CODE_SKIP_VERTEX_AUTH': '1',
+                    'CLAUDE_CODE_SUBAGENT_MODEL': 'm', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '9'}
+        env = hostenv.clean_env({**SESSION_VARS, **settings})
+        for name, value in settings.items():
+            with self.subTest(name=name):
+                self.assertEqual(env[name], value)
+        self.assertEqual(hostenv.host_vars_in(env), [])
+
     def test_a_token_login_leaves_no_session_variable_and_names_the_kept_value(self):
         env = hostenv.clean_env({**SESSION_VARS, 'CLAUDE_CODE_OAUTH_TOKEN': 'tok'})
         self.assertEqual(hostenv.host_vars_in(env), [])
@@ -1144,6 +1153,15 @@ class ResumeAndStop(unittest.TestCase):
             with unittest.mock.patch.object(jobs, 'release_job') as release:
                 self.assertEqual(control.stop_session(sdir)['status'], 'stopped')
         release.assert_called_once_with('launchctl-submit', 'autopilot-x-1')
+
+    def test_a_stop_ignores_a_launch_record_that_is_not_an_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp)
+            common.write_json(sdir / 'session.json', {'launch': 'bad'})
+            common.write_json(sdir / 'state.json', {'status': 'running'})
+            with unittest.mock.patch.object(jobs, 'release_job') as release:
+                self.assertEqual(control.stop_session(sdir)['status'], 'stopped')
+        release.assert_called_once_with(None, None)
 
     def test_a_stop_of_a_session_without_a_launch_record_runs_no_manager_command(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -13,9 +13,13 @@ Settled rules (Story 1, answer 2):
 - One refinement: keep `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
   `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`. They are account or provider settings,
   not session variables: without them a token or cloud-provider login would break.
+- A second refinement (code review): keep the user settings `CLAUDE_CODE_GIT_BASH_PATH`,
+  `CLAUDE_CODE_SKIP_BEDROCK_AUTH`, `CLAUDE_CODE_SKIP_VERTEX_AUTH`, `CLAUDE_CODE_SKIP_FOUNDRY_AUTH`,
+  `CLAUDE_CODE_SUBAGENT_MODEL` and `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The user sets them on purpose;
+  the runner needs them (Git Bash on Windows, a gateway login). They hold no session identity.
 
 So an empty `host_vars_in()` list proves that no session variable remains. `kept_account_vars()`
-lists the names (never the values) of the four kept values that are set, so a reader sees the
+lists the names (never the values) of the kept values that are set, so a reader sees the
 exception.
 
 This module reads `os.environ` only and imports nothing from the package.
@@ -27,9 +31,12 @@ import os
 HOST_PREFIXES = ('ORCA_', 'CLAUDE_CODE_', 'CODEX_SANDBOX')
 # a name that is one of these is a session variable of the host
 HOST_NAMES = frozenset({'CLAUDECODE', 'CODEX_THREAD_ID', 'GEMINI_CLI', 'OPENCODE'})
-# account and provider settings: they match a prefix above, but they are not session variables
+# account, provider and user settings: they match a prefix above, but they are not session variables
 ACCOUNT_VARS = ('CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
-                'CLAUDE_CODE_USE_FOUNDRY')
+                'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_GIT_BASH_PATH',
+                'CLAUDE_CODE_SKIP_BEDROCK_AUTH', 'CLAUDE_CODE_SKIP_VERTEX_AUTH',
+                'CLAUDE_CODE_SKIP_FOUNDRY_AUTH', 'CLAUDE_CODE_SUBAGENT_MODEL',
+                'CLAUDE_CODE_MAX_OUTPUT_TOKENS')
 # the config folders: no rule matches them, so they stay; the list names them for the reader
 KEPT_NAMES = frozenset(ACCOUNT_VARS) | {'CLAUDE_CONFIG_DIR', 'CODEX_HOME'}
 
