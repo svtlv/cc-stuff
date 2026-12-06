@@ -490,22 +490,22 @@ class AutopilotDriver(unittest.TestCase):
         env = dict(self.env, FAKE_MODE='plan-review',
                    AUTOPILOT_TIMEOUTS='question=1,draft=1,review_pick=1,review_apply=1')
         sid = self.drive('plan', '--desc', 'add caching', env=env)['session']
-        rep = self.until(sid, 'waiting')
+        rep = self.until(sid, 'done')
+        # each prompt is open for 1 s only, so a loaded machine can miss one between two
+        # `wait` calls: the timeline keeps them all
+        sdir = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
         seen = {}
-        deadline = time.time() + 40
-        while rep['status'] != 'done' and time.time() < deadline:
-            w = rep.get('waiting') or {}
-            review = w.get('review')
-            if review and w['id'] not in seen:
-                seen[w['id']] = review
-                if review['step'] == 'apply':
-                    sdir = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
-                    text = watch.next_text(rep, sdir)
-                    self.assertIn('plan review: which findings', text)
-                    self.assertIn('#3 MAJOR: Task 1 - wrong path src/a.py, the file is src/b.py', text)
-                    self.assertIn('default on no reply: 1,3', text)
-            rep = self.wait(sid, rep['seq'])
-        self.assertEqual(rep['status'], 'done', rep)
+        for e in common.read_jsonl(sdir / 'events.jsonl'):
+            w = e.get('prompt') if e['kind'] == 'waiting' else None
+            review = (w or {}).get('review')
+            if not review:
+                continue
+            seen[w['id']] = review
+            if review['step'] == 'apply':
+                text = watch.next_text(dict(rep, status='waiting', waiting=w), sdir)
+                self.assertIn('plan review: which findings', text)
+                self.assertIn('#3 MAJOR: Task 1 - wrong path src/a.py, the file is src/b.py', text)
+                self.assertIn('default on no reply: 1,3', text)
         steps = [(r['step'], r['round'], r['default']['answer']) for r in seen.values()]
         self.assertEqual(steps, [('pick', 1, 'External reviewer'), ('apply', 1, '1,3'),
                                  ('pick', 2, 'Skip review')])

@@ -31,7 +31,9 @@ critical prompt waits for the user.
 | Free text without a safe default, and the plan to run (`plan_pick`) | |
 
 When in doubt, the question is critical. A trivial answer must be easy to
-change later: the user still sees the full plan at the `decide` step.
+change later: the user still sees the full plan at the `decide` step. With
+`decide = 0` there is no such step: the user sees the result in the pull
+request and the report.
 
 To answer a trivial prompt:
 
@@ -113,7 +115,7 @@ started with.
 |---|---|---|
 | The runner (planner questions, draft, plan review, runtime prompts) | The driver's supervisor: fires even when the chat is idle | `recommend` (what to send), `extend`, `answer` |
 | The agent (`decide`, `run_start`, `limit`, `recovery`, `preflight`, `plan_pick`) | `ask-timer` | `start` (with `--text`: the form to show again), `wait`, `cancel`, `extend` |
-| A flow worker or the orchestrator (`triage`, `design`, `decide`, and every runner prompt of a worker session) | The queue head timer of the flow | `question add`, `shown`, `answer`, `extend` |
+| A flow worker or the orchestrator (`triage`, `design`, `decide`, and every runner prompt of a worker session) | The queue head timer of the flow; the safety deadline for a runner prompt that no question claims | `question add`, `shown`, `answer`, `extend` |
 
 ## The Queue Head Timer
 
@@ -128,7 +130,7 @@ question add ─► queued ─► head (the oldest open question) ─► questio
                      no reply ─► the recommendation (by auto) ◄───┘ at the deadline
 ```
 **Note:** only the head has a running timer, and it starts when the
-orchestrator shows it. No question expires before the user saw it.
+orchestrator shows it. No queued question expires before the user saw it.
 
 - The response time is the `--decision` key of `question add`: `triage`
   (15 min) for one story or an epic, `design` (60 min, reminder 15 min
@@ -136,7 +138,8 @@ orchestrator shows it. No question expires before the user saw it.
   the implement-or-stop question of a SIMPLE worker.
 - A runner prompt of a worker session (`queue: true`) has a safety
   deadline: 3 times the `runtime` timeout (30 minutes by default). It is
-  built in, not a config key. `runtime = never` gives no safety deadline.
+  built in, not a config key. `runtime = never` gives no safety deadline. A `never` on another key,
+  such as `question` or `draft`, does not stop it.
 - `question add --session` claims the prompt: the head timer decides for
   it, and the safety deadline waits. A cancelled question gives the
   deadline back; a deadline that passed meanwhile applies at once.

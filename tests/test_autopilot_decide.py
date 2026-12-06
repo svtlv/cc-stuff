@@ -114,6 +114,11 @@ class Queue(Decide):
         self.assertEqual(questions.poll(self.flow)[1]['qid'], out['qid'])
         self.assertEqual(self.log_lines(), [])
 
+    def test_a_zero_wait_of_another_decision_still_asks(self):
+        os.environ['AUTOPILOT_TIMEOUTS'] = 'choice=0'  # default_policy puts it back
+        out = self.add('Which store?', 'choice', kind=None, options=['SQLite', 'Files'])
+        self.assertEqual((out['state'], self.log_lines()), ('open', []))
+
     def test_a_question_without_a_recommendation_still_waits(self):
         self.set_decide('0')
         out = self.add('No place for the run?', kind='question', recommend=None)
@@ -169,6 +174,14 @@ class Watch(Decide):
         self.log_not_asked('Implement Story 2 → implement in /work/story-2')
         self.assertEqual(self.next()['updates'],
                          ['⏩ Implement Story 2 → implement in /work/story-2 (decide = 0)'])
+
+    def test_the_line_ends_the_wait_of_flow_next(self):
+        self.next()  # the cursor has the current state
+        self.log_not_asked()
+        with unittest.mock.patch.object(flowwatch.time, 'sleep',
+                                        side_effect=AssertionError('flow next waited')):
+            out = flowwatch.flow_next(self.flow, 60)
+        self.assertEqual(out['updates'], [f'⏩ {PLACE} (decide = 0)'])
 
     def test_another_auto_decision_is_not_posted(self):
         self.ap('log', '--flow', self.flow, '--kind', 'decision', '--by', 'auto', '--text',
@@ -317,7 +330,8 @@ class Documents(unittest.TestCase):
         self.has(stage, '| Ask before each implementation (default', '| Implement without asking |',
                  'AP config-set <file> decide --section timeouts --value 0',
                  'AP config-unset <file> decide --section timeouts', '(only when the file exists)',
-                 'read `AP policy`', 'timeout is still 0',
+                 'After the implement choice, read `AP policy`', 'timeout is still 0',
+                 'a `decide` timeout that is not 0', 'Name that source',
                  'AP config-set .autopilot/config decide --section timeouts --value 1h',
                  'read `AP policy` again', '`AUTOPILOT_TIMEOUTS` sets it')
         self.has(doc('autopilot-setup/references/reconfigure.md'),

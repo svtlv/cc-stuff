@@ -123,7 +123,9 @@ hours and spends model usage), so ask unless the user already asked to
 start right away, the `autopilot` skill obtained consent, or `decide` is
 0 (below).
 
-**No start question (`decide = 0`).** Run `AP policy`. A `timeout` of 0
+**No start question (`decide = 0`).** This part is not for worker mode: a
+worker logs the decision on the flow only ("No Implement Question" in
+`../autopilot/references/worker.md`). Run `AP policy`. A `timeout` of 0
 for `decide` means that `[timeouts] decide = 0` (`0s`, `now`) is set.
 Then skip the start question and start no `ask-timer`. Start the run
 (Step 3) in the recommended place. Log the decision on the run session:

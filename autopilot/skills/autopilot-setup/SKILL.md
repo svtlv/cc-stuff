@@ -292,7 +292,13 @@ For the implement choice, `<file>` is the chosen file of that table:
   `AP config-unset <file> decide --section timeouts` (only when the file
   exists). Keep a wait such as `2h`: it asks already.
 
-After "Ask before each implementation", read `AP policy`. When the
+After the implement choice, read `AP policy`. For "Implement without
+asking", a `decide` timeout that is not 0 means that the repository file
+or `AUTOPILOT_TIMEOUTS` wins over `<file>`. Name that source. Set 0 in
+the repository file when the user agrees, or tell the user to change the
+variable.
+
+For "Ask before each implementation", when the
 `decide` timeout is still 0 (the global config sets it), run
 `AP config-set .autopilot/config decide --section timeouts --value 1h`
 and read `AP policy` again. When it is still 0, `AUTOPILOT_TIMEOUTS`

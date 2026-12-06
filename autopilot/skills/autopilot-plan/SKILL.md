@@ -252,7 +252,7 @@ Ralphex reviewed the plan in Step 4. On `DONE`, run `AP check-plan <plan>`
 once and fix nothing yourself: report a problem in Step 6.
 
 When this skill was invoked by the `autopilot` skill, return to it after
-this step: its decide step offers further revisions. Otherwise ask "Plan
+this step: its decide step offers further revisions (none with `decide = 0`). Otherwise ask "Plan
 ready. Any changes?" with the `plan_review` response time (30 min; no reply
 means no changes). Show it in plain text as the last part of the message,
 with a push notification. On a change request, run revision rounds per
