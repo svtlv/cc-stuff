@@ -16,7 +16,8 @@ from pathlib import Path
 from .patterns import (  # noqa: F401
     TS_RE, is_generated_wrapper, wrapper_version, WRAPPER_MARKER, WRAPPER_VERSION)
 from .procinfo import (  # noqa: F401
-    detect_host, own_token, powershell_command, process_token, run_child, win_pid_alive)
+    alive_by_api as win_pid_alive, detect_host, own_token, powershell_command, process_token,
+    run_child)
 
 try:
     import fcntl

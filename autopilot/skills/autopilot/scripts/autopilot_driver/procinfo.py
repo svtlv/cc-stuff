@@ -28,7 +28,7 @@ def detect_host():
             'network_disabled': bool(env.get('CODEX_SANDBOX_NETWORK_DISABLED'))}
 
 
-def win_pid_alive(pid):
+def alive_by_api(pid):
     """True/False from the Windows API without starting a process; None when it cannot tell."""
     try:
         import ctypes
