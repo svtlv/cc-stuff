@@ -171,14 +171,14 @@ The design worker explains the epic with `explain-summarize` and passes the resu
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] Run `python3 -m unittest discover -s tests` (all pass).
-- [ ] Run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot` and `claude plugin validate .`.
-- [ ] Check the Done-when of the story:
+- [x] Run `python3 -m unittest discover -s tests` (all pass). (558 tests, 1 skipped, no failures.)
+- [x] Run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot` and `claude plugin validate .`. (All pass. The autopilot plugin has one old warning: no icon.)
+- [x] Check the Done-when of the story:
   - No skill or reference tells the chat to use a dialog for a timed question, or to put text after a question (the lint test).
   - The design-review question of a test flow has the explanation (or its fallback) as its details file. Run a test flow in a temporary state dir (a test in `tests/test_autopilot_flowcmd.py`): `flow start --kind complex`, an epic file, the explanation file that the worker step writes (`epic-explain.md`; a second case uses the fallback report text), then `question add --approve-design FILE --details-file <that file>`. Check that `question list` shows `details_file` equal to that path, that the file exists and is not empty, that `flow next` prints its `details:` line, and that no `warning` appears. A second case without the file warns. The doc rule of Task 4 and 5 covers the worker step.
   - The tests of Tasks 1 to 3 pass.
-- [ ] Check the AGENTS.md rules: every driver module has at most 600 lines (`wc -l`, `flows.py` unchanged), the entry file `autopilot.py` has no functions, `tests/test_autopilot_layout.py` parses the driver as Python 3.9, and no new config key exists.
-- [ ] No coverage tool is set up in this repository: check by hand that every new function has a test.
+- [x] Check the AGENTS.md rules: every driver module has at most 600 lines (`wc -l`, `flows.py` unchanged), the entry file `autopilot.py` has no functions, `tests/test_autopilot_layout.py` parses the driver as Python 3.9, and no new config key exists.
+- [x] No coverage tool is set up in this repository: check by hand that every new function has a test. (A stdlib trace run shows that the tests run all 30 functions of `qshow.py`, `qnudge.py` and `waiting.py`.)
 
 ### Task 8: Update documentation
 
