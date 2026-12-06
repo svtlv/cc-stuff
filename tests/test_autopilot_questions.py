@@ -15,7 +15,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, delivery, flows, qshow, questions, supervisor, timing)
+    common, delivery, flows, qshow, questions, supervisor, timing, watch)
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
@@ -886,7 +886,7 @@ class UnshownCriticalAnswers(Queue):
 
 
 class SupervisorQueuePrompts(unittest.TestCase):
-    """The supervisor side: a worker session's prompts have no timer of their own."""
+    """The supervisor side: a worker session's prompts have only a safety deadline."""
 
     def make(self, queue):
         tmp = tempfile.TemporaryDirectory()
@@ -901,20 +901,19 @@ class SupervisorQueuePrompts(unittest.TestCase):
         sup.proc = test_autopilot.FakeProc(rc=None)
         return sdir, sup
 
-    def test_a_queue_prompt_has_no_deadline_and_keeps_its_id_over_many_polls(self):
+    def test_a_queue_prompt_has_a_safety_deadline_and_keeps_its_id_over_many_polls(self):
         sdir, sup = self.make(queue=True)
         prompt = {'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'], 'free_text': False}
         sup.handle_prompt(dict(prompt))
         waiting = sup.state['waiting']
-        self.assertEqual((waiting['deadline'], waiting['remind_at'], waiting['queue']),
-                         (None, None, True))
+        self.assertAlmostEqual(waiting['deadline'] - waiting['asked_at'], 1800, delta=5)
+        self.assertEqual((waiting['remind_at'], waiting['queue']), (None, True))
         self.assertEqual(waiting['policy_key'], 'runtime')
         for _ in range(5):
             sup.handle_prompt(dict(prompt))
         self.assertIs(sup.state['waiting'], waiting)
         self.assertEqual(sum(e['kind'] == 'waiting' for e in sup.state['events']), 1)
-        with unittest.mock.patch.object(prompts, 'now', lambda: time.time() + 30 * 86400):
-            sup.check_deadline()
+        sup.check_deadline()
         self.assertIs(sup.state['waiting'], waiting)
         self.assertFalse((sdir / 'decisions.jsonl').exists())
         # without queue_prompts the prompt keeps the v1 policy deadline
@@ -938,6 +937,151 @@ class SupervisorQueuePrompts(unittest.TestCase):
                          {'by': 'auto', 'answer': 'B', 'qid': 'flow-x.q1', 'recommended': True,
                           'waited_min': 12.0})
         sup.proc.stdin.write.assert_called_with(b'2\n')
+
+
+class SafetyDeadline(Queue):
+    """A queued prompt that no question claims gets the v1 answer at 3 x the runtime wait."""
+
+    PROMPT = {'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'], 'free_text': False}
+
+    def setUp(self):
+        super().setUp()
+        for module in (prompts, watch):
+            patcher = unittest.mock.patch.object(module, 'now', lambda: self.clock)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def worker(self, prompt=None, policy=None):
+        """The supervisor of a worker session of the flow, with one open prompt."""
+        sdir = self.state / 'sessions' / '20261201-120000-run-safety'
+        (sdir / 'inbox').mkdir(parents=True)
+        common.write_json(sdir / 'session.json', {
+            'kind': 'run', 'target': 'docs/plans/x.md', 'repo': str(self.repo),
+            'argv': ['ralphex'], 'flow': self.flow, 'queue_prompts': True,
+            'policy': policy or timing.load_policy()})
+        sup = supervisor.Supervisor(sdir)
+        self.addCleanup(sup.log.close)
+        sup.proc = test_autopilot.FakeProc(rc=None)
+        sup.handle_prompt(dict(prompt or self.PROMPT))
+        return sdir, sup
+
+    def claim(self, sdir, sup):
+        return self.add('Pick', options=None, session=sdir.name,
+                        prompt=sup.state['waiting']['id'])['qid']
+
+    def check(self, sup, after):
+        """Move the clock, check the deadline; what the runner got so far."""
+        self.clock += after
+        sup.check_deadline()
+        return [c.args[0] for c in sup.proc.stdin.write.call_args_list]
+
+    @staticmethod
+    def answers(sdir):
+        return [d for d in common.read_jsonl(sdir / 'decisions.jsonl') if d['kind'] == 'answer']
+
+    @staticmethod
+    def report(sdir):
+        return watch.report(sdir, common.read_json(sdir / 'state.json'), 0)
+
+    def test_a_prompt_nobody_claims_gets_the_fallback_after_30_minutes(self):
+        sdir, sup = self.worker()
+        waiting = sup.state['waiting']
+        self.assertEqual((waiting['deadline'], waiting['remind_at']), (self.clock + 1800, None))
+        out = self.report(sdir)
+        self.assertEqual(out['auto_answer_in_s'], 1800)
+        self.assertRegex(watch.next_text(out, sdir), r'· safety answer at \d\d:\d\d '
+                         r'\(in 30 min\), question add replaces it')
+        self.assertEqual((self.check(sup, 1799), self.answers(sdir)), ([], []))
+        self.assertEqual(self.check(sup, 1), [b'1\n'])
+        self.assertEqual(self.check(sup, 60), [b'1\n'])
+        [entry] = self.answers(sdir)
+        self.assertEqual((entry['by'], entry['answer'], entry['recommended'], entry['waited_min']),
+                         ('auto', 'A', False, 30.0))
+        self.assertEqual(entry['reason'], 'safety deadline, no question add: no reply and no '
+                                          'recommendation: took the first option')
+
+    def test_the_safety_answer_takes_a_registered_recommendation(self):
+        sdir, sup = self.worker()
+        common.write_json(sdir / 'recommend.json', {
+            'prompt_id': sup.state['waiting']['id'], 'send': '2\n', 'summary': 'B',
+            'reason': 'simpler'})
+        self.assertEqual(self.check(sup, 1800), [b'2\n'])
+        [entry] = self.answers(sdir)
+        self.assertTrue(entry['recommended'])
+        self.assertEqual(entry['reason'], 'safety deadline, no question add: no reply in 30 min: '
+                                          'took the recommended option. simpler')
+
+    def test_a_queue_question_holds_the_safety_deadline(self):
+        sdir, sup = self.worker()
+        deadline = sup.state['waiting']['deadline']
+        qid = self.claim(sdir, sup)
+        out = self.report(sdir)
+        self.assertIsNone(out['auto_answer_in_s'])
+        self.assertIn('· in the question queue: its head timer decides', watch.next_text(out, sdir))
+        with unittest.mock.patch.object(prompts, 'claimed', wraps=prompts.claimed) as reads:
+            self.assertEqual(self.check(sup, 1799), [])
+            self.assertEqual(reads.call_count, 0)  # the queue is read only after the deadline
+            for after in (2, 0.5, 0.5):
+                self.assertEqual(self.check(sup, after), [])
+            self.assertEqual(reads.call_count, 1)  # and at most every 2 seconds
+        self.assertEqual(sup.state['waiting']['deadline'], deadline)
+        self.assertEqual(questions.shown(qid)['auto_answer_in_s'], 600)
+        self.clock += 600
+        self.assertEqual(self.get(qid)['state'], 'answered')  # the queue timer decided
+        self.assertEqual(self.check(sup, 0), [])  # its answer is on the way
+        sup.process_inbox()
+        self.assertEqual(self.check(sup, 0), [b'1\n'])
+        [entry] = self.answers(sdir)
+        self.assertEqual((entry['qid'], entry['by']), (qid, 'auto'))
+        self.assertNotIn('safety deadline', entry['reason'])
+
+    def test_a_question_cancelled_before_the_deadline_leaves_it_as_it_was(self):
+        sdir, sup = self.worker()
+        self.claim(sdir, sup)
+        questions.cancel(self.flow, 'the worker stopped')
+        self.assertEqual(self.report(sdir)['auto_answer_in_s'], 1800)
+        self.assertEqual(self.check(sup, 1799), [])
+        self.assertEqual(self.check(sup, 1), [b'1\n'])
+
+    def test_a_question_cancelled_after_the_deadline_gives_the_answer_at_the_next_check(self):
+        sdir, sup = self.worker()
+        self.claim(sdir, sup)
+        self.assertEqual(self.check(sup, 1801), [])
+        questions.cancel(self.flow, 'the worker stopped')
+        self.assertEqual(self.check(sup, prompts.CLAIM_CHECK_S), [b'1\n'])
+        [entry] = self.answers(sdir)
+        self.assertTrue(entry['reason'].startswith('safety deadline, no question add'))
+
+    def test_free_text_without_a_recommendation_still_needs_input(self):
+        text = {'kind': 'text', 'prompt': 'Enter your answer'}
+        sdir, sup = self.worker(text)
+        pid = sup.state['waiting']['id']
+        self.assertEqual(self.check(sup, 1800), [])
+        sup.handle_prompt(dict(text))  # the next poll of the runner output
+        self.assertEqual(self.check(sup, 60), [])
+        self.assertEqual((sup.state['waiting']['id'], self.answers(sdir)), (pid, []))
+        self.assertEqual([e['kind'] for e in sup.state['events']].count('needs-input'), 1)
+        out = self.report(sdir)
+        self.assertIsNone(out['auto_answer_in_s'])
+        shown = watch.next_text(out, sdir)
+        self.assertIn(f'PROMPT text (id {pid}) · still needs input: no safe answer at the '
+                      'deadline', shown)
+        self.assertNotRegex(shown, r'answer at \d')  # no clock time
+        # more time is a new deadline: the prompt shows it again
+        common.write_json(sdir / 'inbox' / '1.json', {'extend': 600, 'prompt_id': pid})
+        sup.process_inbox()
+        sup.save()
+        self.assertEqual(self.report(sdir)['auto_answer_in_s'], 600)
+
+    def test_runtime_never_gives_no_safety_deadline(self):
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_TIMEOUTS': 'runtime=never'}):
+            policy = timing.load_policy()
+        sdir, sup = self.worker(policy=policy)
+        waiting = sup.state['waiting']
+        self.assertEqual((waiting['deadline'], waiting['queue']), (None, True))
+        self.assertEqual(self.check(sup, 30 * 86400), [])
+        self.assertIn('· no timer of its own: relay it with question add',
+                      watch.next_text(self.report(sdir), sdir))
 
 
 class Policy(unittest.TestCase):
@@ -973,8 +1117,9 @@ class QueueWithRunner(unittest.TestCase):
         self.assertTrue(common.read_json(sdir / 'session.json')['queue_prompts'])
         rep = self.until(sid, 'waiting')
         w = rep['waiting']
-        self.assertEqual((w['kind'], w['queue'], w['deadline']), ('question', True, None))
-        self.assertIsNone(rep['auto_answer_in_s'])
+        self.assertEqual((w['kind'], w['queue']), ('question', True))
+        self.assertAlmostEqual(w['deadline'] - w['asked_at'], 1800, delta=5)
+        self.assertGreater(rep['auto_answer_in_s'], 1700)  # the safety deadline
         for _ in range(3):  # the prompt keeps its ID while the runner waits
             again = self.drive('wait', sid, '--timeout', '1', '--since', str(rep['seq']))
             self.assertEqual(again['waiting']['id'], w['id'])

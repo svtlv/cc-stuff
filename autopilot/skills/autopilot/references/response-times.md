@@ -115,8 +115,16 @@ orchestrator shows it. No question expires before the user saw it.
   (15 min) for one story or an epic, `design` (60 min, reminder 15 min
   before) for the epic draft and the design-review question, `decide` for
   the implement-or-stop question of a SIMPLE worker.
-- A session prompt in the queue has no timer of its own (`queue: true`):
-  the head timer decides for it.
+- A runner prompt of a worker session (`queue: true`) has a safety
+  deadline: 3 times the `runtime` timeout (30 minutes by default). It is
+  built in, not a config key. `runtime = never` gives no safety deadline.
+- `question add --session` claims the prompt: the head timer decides for
+  it, and the safety deadline waits. A cancelled question gives the
+  deadline back; a deadline that passed meanwhile applies at once.
+- When nobody claims the prompt, the supervisor sends the registered
+  recommendation, else the safe fallback, and logs it `by auto` with
+  `safety deadline, no question add`. Free text without a recommendation
+  gets no answer: the prompt stays open and still needs input.
 - A head that is not shown never expires. A shown head that comes back to
   a new chat (`REPLAY`) keeps its deadline. A shown head with no reply comes
   back once as `REPOST` ("Reminders" below).

@@ -12,7 +12,7 @@ from .limits import limit_view
 from .wake import host_session_id, own_tab
 from .sessions import in_repo
 from .events import event_line, model_label
-from .flows import load_flow, story_label, watcher_state, worker_lease
+from .flows import flow_questions, load_flow, story_label, watcher_state, worker_lease
 
 
 def report(sdir, st, since):
@@ -33,6 +33,10 @@ def report(sdir, st, since):
         status, waiting = 'running', None
     if status in ('running', 'waiting', 'restarting', 'starting') and not alive:
         status = 'lost'
+    # no time when nothing answers by itself: no safe answer was there at the deadline, or a
+    # queue question holds the safety deadline
+    timed = bool(waiting and waiting.get('deadline') and not waiting.get('needs_input')
+                 and not (waiting.get('queue') and claimed(sdir, meta, waiting)))
     return {
         'session': sdir.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
         'status': status, 'seq': max([st.get('seq', 0)] + [e.get('seq', 0) for e in fresh]),
@@ -40,8 +44,7 @@ def report(sdir, st, since):
         'updates': [event_line(e) for e in fresh if event_line(e)],
         'phase': st.get('phase'), 'section': st.get('section'), 'tasks': st.get('tasks'),
         'waiting': waiting, 'plan_file': st.get('plan_file'), 'flow': meta.get('flow'),
-        'auto_answer_in_s': max(0, int(waiting['deadline'] - now()))
-        if waiting and waiting.get('deadline') else None,
+        'auto_answer_in_s': max(0, int(waiting['deadline'] - now())) if timed else None,
         'auto_answer': (waiting or {}).get('policy_key'),
         'attempt': st.get('attempt'), 'restarts': len(st.get('restarts', [])),
         'last_error': st.get('last_error'), 'recent_errors': st.get('errors', [])[-3:],
@@ -148,6 +151,16 @@ def answer_pending(sdir, st):
     sent = read_json(sdir / 'answered.json', {}) or {}
     return st.get('status') == 'waiting' and bool(waiting) and \
         sent.get('prompt_id') == waiting.get('id')
+
+
+def claimed(sdir, meta, waiting):
+    """True while a question of the flow's queue claims this queued session prompt: it is open
+    (the queue head timer decides) or answered (its answer is on the way). A stale or cancelled
+    question claims nothing: the safety deadline of the prompt applies again."""
+    flow = meta.get('flow')
+    return bool(flow) and any(
+        q.get('session') == sdir.name and q.get('prompt_id') == waiting.get('id')
+        and q.get('state') in ('open', 'answered') for q in flow_questions(flow))
 
 
 WAIT_QUIET = {'section', 'started', 'answered', 'auto-answer', 'waiting', 'limit-retry',
@@ -274,9 +287,16 @@ def next_text(out, sdir, worker=None):
         rec = (read_json(sdir / 'recommend.json', {}) or {})
         rec = rec if rec.get('prompt_id') == w.get('id') else {}
         left = out.get('auto_answer_in_s')
-        when = (f"auto-answer at {clock(left)}" if left is not None
-                else 'no timer of its own: relay it with question add, or answer it'
-                if w.get('queue') else 'no auto-answer: waits for the user')
+        if w.get('needs_input'):
+            when = 'still needs input: no safe answer at the deadline'
+        elif not w.get('queue'):
+            when = (f'auto-answer at {clock(left)}' if left is not None
+                    else 'no auto-answer: waits for the user')
+        elif left is not None:
+            when = f'safety answer at {clock(left)}, question add replaces it'
+        else:  # a deadline with no time left to show: a queue question holds it
+            when = ('in the question queue: its head timer decides' if w.get('deadline')
+                    else 'no timer of its own: relay it with question add, or answer it')
         review = w.get('review') or {}
         step = {'pick': ' · plan review: which reviewer',
                 'apply': ' · plan review: which findings'}.get(review.get('step'), '')

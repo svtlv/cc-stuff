@@ -151,7 +151,9 @@ class SimpleFlow(EndToEnd):
         sid = self.launch('plan', '--desc', 'add caching', '--flow', flow)['session']
         # the planner asks: the worker sends the prompt to the queue, which owns its timer
         rep = self.until(sid, 'waiting', worker='simple-1')
-        self.assertEqual((rep['waiting']['kind'], rep['waiting']['deadline']), ('question', None))
+        self.assertEqual(rep['waiting']['kind'], 'question')
+        self.assertAlmostEqual(rep['waiting']['deadline'] - rep['waiting']['asked_at'], 1800,
+                               delta=5)  # only the safety deadline
         q = self.ask(flow, 'simple-1', sid, rep['waiting'], 'Which cache backend?', 2,
                      'question', 'no new service')
         shown, got = self.relay(flow, q['qid'], '--choice', '2')

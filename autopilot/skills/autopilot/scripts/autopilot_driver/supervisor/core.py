@@ -46,6 +46,7 @@ class SupervisorCore:
         self.stop_requested = False
         self.restart_now = False
         self.failed_sends = set()  # (prompt id, qid) of answers whose write failed, logged once
+        self.claim_read = None  # (prompt id, time, claimed): the last queue read of a prompt
         self.proc = None
         self.last_draft = None  # output offset of the draft whose copies were last written
         self.log = open(self.sdir / 'output.log', 'a', encoding='utf-8')

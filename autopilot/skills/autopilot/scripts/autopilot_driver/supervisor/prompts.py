@@ -20,9 +20,12 @@ from ..common import (
 from ..ini import cli_config_paths, merged
 from ..timing import load_policy
 from ..capabilities import plan_review_pick
-from ..watch import answer_pending
+from ..watch import answer_pending, claimed
 from ..answers import build_answer
 from ..qshow import prompt_form
+
+SAFETY_FACTOR = 3  # a queued prompt nobody claims is answered after 3 x the runtime wait
+CLAIM_CHECK_S = 2  # past that deadline, the queue is read at most this often
 
 
 def describe_prompt(w):
@@ -135,7 +138,7 @@ class PromptMixin:
             return
         current = dict(self.state.get('waiting') or {})
         for field in ('id', 'asked_at', 'deadline', 'remind_at', 'reminded', 'policy_key',
-                      'review', 'queue'):
+                      'review', 'queue', 'needs_input'):
             current.pop(field, None)
         if current != prompt:
             prompt['id'] = self.state['seq'] + 1
@@ -146,13 +149,16 @@ class PromptMixin:
             if review:
                 prompt['review'] = review
                 key = 'review_pick' if review['step'] == 'pick' else 'review_apply'
-            rule = (self.meta.get('policy') or load_policy()).get(key) or {}
+            policy = self.meta.get('policy') or load_policy()
+            rule = policy.get(key) or {}
             prompt['policy_key'] = key
             if self.meta.get('queue_prompts'):
                 # a flow worker sends the prompt to the question queue, whose head timer
-                # decides: the prompt has no deadline and no reminder of its own
+                # decides: the prompt has only a safety deadline, for when no question add
+                # comes, and no reminder
                 prompt['queue'] = True
-                self.set_deadline(prompt, None)
+                wait = (policy.get('runtime') or {}).get('timeout')
+                self.set_deadline(prompt, None if wait is None else SAFETY_FACTOR * wait)
             else:
                 self.set_deadline(prompt, rule.get('timeout'), rule.get('remind_before'))
             self.state['waiting'] = prompt
@@ -344,6 +350,16 @@ class PromptMixin:
         prompt['remind_at'] = (prompt['deadline'] - remind_before
                                if prompt['deadline'] and remind_before else None)
         prompt['reminded'] = False
+        prompt.pop('needs_input', None)  # a new deadline starts clean
+
+    def held_by_queue(self, waiting):
+        """True while a question of the flow's queue claims the prompt (watch.claimed). The
+        queue is read at most every CLAIM_CHECK_S seconds."""
+        last = self.claim_read
+        if not last or last[0] != waiting['id'] or now() - last[1] >= CLAIM_CHECK_S:
+            last = self.claim_read = (waiting['id'], now(),
+                                      claimed(self.sdir, self.meta, waiting))
+        return last[2]
 
     def check_deadline(self):
         waiting = self.state.get('waiting')
@@ -364,6 +380,8 @@ class PromptMixin:
             return
         if answer_pending(self.sdir, self.state):
             return
+        if waiting.get('queue') and self.held_by_queue(waiting):
+            return  # the deadline stays: it applies again when the question is cancelled
         rec = read_json(self.sdir / 'recommend.json', {}) or {}
         if rec.get('prompt_id') == waiting['id']:
             minutes = round((now() - waiting['asked_at']) / 60)
@@ -379,5 +397,7 @@ class PromptMixin:
                 waiting['needs_input'] = True
                 self.event('needs-input', question=describe_prompt(waiting))
             return
-        self.deliver(waiting, choice[0], choice[1], 'auto', choice[2].strip(),
-                     recommended=recommended)
+        reason = choice[2].strip()
+        if waiting.get('queue'):
+            reason = f'safety deadline, no question add: {reason}'
+        self.deliver(waiting, choice[0], choice[1], 'auto', reason, recommended=recommended)
