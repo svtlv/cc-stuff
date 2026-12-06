@@ -54,6 +54,8 @@ More decisions:
 - Mock the system tools and the platform. No test starts a real LaunchAgent, a systemd unit or a Windows job.
 - **CRITICAL: every task MUST include new/updated tests**
 - **CRITICAL: all tests must pass before starting next task**
+- **HARD RULE (user): tests and smoke tests never change, write or delete the files the flow works from.** Never run `rm` on `$AUTOPILOT_STATE_DIR` or on any variable the runner set. A test or smoke test uses its own fresh `mktemp -d` path in a variable with a NEW name (for example `TMP_STATE`) inside ONE shell call, and passes it as `AUTOPILOT_STATE_DIR` only to the command under test. Never touch `/Users/svtlv/.local/state/autopilot`, the worktrees' plan files or other stories' worktrees from a test. The probe tests use a temporary state root, never the real one.
+- Task 5 resumes from the commit `wip: probe host-lifetime (task 5, before rebuild)`: `probe.py`, the `cli.py` parser entries and the tests exist in part. Finish them; one test failed in that state.
 
 ## Implementation Steps
 
