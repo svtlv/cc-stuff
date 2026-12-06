@@ -213,6 +213,109 @@ class DocsMatchTheDriver(unittest.TestCase):
         for name in ('orchestrator.md', 'worker.md', 'backlog.md', 'docs-layout.md'):
             self.assertIn(f'`references/{name}`', text)
 
+    def test_each_line_of_the_code_layout_imports_only_from_the_lines_below(self):
+        level = layout_levels()
+        imports = package_imports()
+        self.assertEqual(sorted(level), sorted(imports), 'the diagram lists every module once')
+        for module, deps in sorted(imports.items()):
+            for dep in sorted(deps - {module}):
+                with self.subTest(module=module, imports=dep):
+                    self.assertLess(level[module], level[dep],
+                                    f'{module} imports {dep} from its own line or above')
+
+    def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
+        from autopilot_driver import delivery, epicmerge, publish, runcmd, steps
+        code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, steps.DESIGN_START_STEPS,
+                steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
+                delivery.ANSWER_STEPS}
+        text = DRIVER_DOC.read_text(encoding='utf-8')
+        table = text.split('### The Journaled Operations', 1)[1].split('\n#', 1)[0]
+        rows = [line for line in table.splitlines() if line.startswith('|')][2:]
+        documented = {tuple(re.findall(r'`([a-z-]+)`', row.split('|')[3])) for row in rows}
+        self.assertEqual(len(rows), len(code))
+        self.assertEqual(documented, code)
+
+
+TEST_ONLY_HOOKS = re.compile(r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE)\b')
+
+
+class TestOnlyHooksStayHidden(unittest.TestCase):
+    """AUTOPILOT_CRASH_AT and AUTOPILOT_LOCK_STALE are for the tests: driver.md documents them
+    as test-only hooks, and no skill, --help text or config template offers them to a user."""
+
+    def test_no_skill_names_a_test_only_hook(self):
+        skills = sorted(SKILLS.glob('*/SKILL.md'))
+        self.assertGreaterEqual(len(skills), 4)
+        for path in skills:
+            with self.subTest(skill=path.parent.name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(path.read_text(encoding='utf-8')))
+
+    def test_no_config_template_names_a_test_only_hook(self):
+        from autopilot_driver import templates
+        texts = {'autopilot config template': templates.autopilot_template()}
+        for path in sorted((SKILLS / 'autopilot-setup/assets').rglob('*')):
+            if path.is_file():
+                texts[path.name] = path.read_text(encoding='utf-8')
+        for name, text in texts.items():
+            with self.subTest(template=name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(text))
+
+    def test_no_help_text_names_a_test_only_hook(self):
+        helps = list(help_texts(build_parser(), 'autopilot.py'))
+        self.assertGreater(len(helps), 50)
+        for name, text in helps:
+            with self.subTest(command=name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(text))
+
+    def test_driver_md_documents_both_hooks_as_test_only(self):
+        text = DRIVER_DOC.read_text(encoding='utf-8')
+        hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE'):
+            self.assertIn(f'`{name}=', hooks)
+
+
+def help_texts(parser, name):
+    """(command, --help text) of parser and of every subcommand under it."""
+    yield name, parser.format_help()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub, child in action.choices.items():
+                yield from help_texts(child, f'{name} {sub}')
+
+
+def layout_levels():
+    """{module: line number} of the Code Layout diagram in driver.md (`supervisor/` is the
+    supervisor package); a smaller number is a line higher up."""
+    block = DRIVER_DOC.read_text(encoding='utf-8').split('## Code Layout', 1)[1]
+    block = block.split('```', 2)[1]
+    rows = block.split('└─► cli', 1)[1].splitlines()
+    level = {'cli': 0}
+    for n, row in enumerate((r for r in rows if r.strip()), start=1):
+        for name in re.split(r'\s*·\s*', row.strip()):
+            level[name.rstrip('/')] = n
+    return level
+
+
+def package_imports():
+    """{module: package modules it imports}; the supervisor package counts as one module."""
+    out = {}
+    for path in package_modules():
+        parts = path.relative_to(PACKAGE).with_suffix('').parts
+        if parts == ('__init__',):
+            continue
+        module, inside = parts[0], parts[0] == 'supervisor'
+        deps = out.setdefault(module, set())
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if not isinstance(node, ast.ImportFrom) or not node.level:
+                continue
+            if inside and node.level == 1:
+                continue  # a supervisor module imports another one of its package
+            if node.module:
+                deps.add(node.module.split('.')[0])
+            else:
+                deps.update(alias.name for alias in node.names)
+    return out
+
 
 if __name__ == '__main__':
     unittest.main()

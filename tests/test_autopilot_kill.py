@@ -716,12 +716,14 @@ with journal.op_lock(journal.ops_dir(flow='f1'), 'merge', '2'):
 
 
 def lock_table():
-    """{operation: (operation lock, also held)} of the Kill Safety table in driver.md."""
+    """{operation: (operation lock, also held)} of the lock table in the Kill Safety section of
+    driver.md: the table under the header `| Operation | Operation lock | Also held |`."""
     text = DRIVER_DOC.read_text(encoding='utf-8').split('## Kill Safety', 1)[1].split('\n## ')[0]
+    table = text.split('| Operation | Operation lock | Also held |\n', 1)[1].split('\n\n', 1)[0]
     rows = {}
-    for line in text.splitlines():
+    for line in table.splitlines()[1:]:  # after the |---| line
         cells = [c.strip() for c in line.strip().strip('|').split('|')]
-        if len(cells) == 3 and cells[0] not in ('Operation', '---'):
+        if len(cells) == 3:
             rows[cells[0]] = (cells[1], cells[2])
     return rows
 

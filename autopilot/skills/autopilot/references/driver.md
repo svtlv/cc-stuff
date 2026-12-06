@@ -265,10 +265,65 @@ runner config this cannot be turned off per run, so the driver stops with
 
 ## Kill Safety
 
-A kill can stop a command at any point. Each multi-step operation keeps a
-step journal (`journal.py`): `<kind>[-<key>].json` in an `ops/` folder. Run
-the same command again: it reads its journal and continues at the first
-open step. Each step checks its side effect first and does not do it again.
+A kill (SIGKILL, a reboot, a power loss) can stop a command at any point.
+It must leave no half state. Run the same command again: it continues at
+the step where the kill came and repeats no finished side effect.
+
+### Durable Writes and Logs
+
+The driver writes every state file through `common.atomic_write`
+(`write_json`, `write_text_atomic`). It writes a hidden temp file in the
+same folder, syncs it (`F_FULLFSYNC` on macOS), replaces the old file with
+`os.replace` and syncs the folder. After a kill the file holds the old or
+the new content, never an empty or torn one. `common.make_dirs` syncs the
+parent of each new folder, so a power loss cannot remove a new folder whose
+files are synced. Windows has no folder sync: the driver skips it there,
+and also when a folder cannot be opened.
+
+The JSON-lines logs (`decisions.jsonl`, `events.jsonl`, `ops.jsonl`) use
+`common.append_jsonl`. It takes the log lock (`<log>.lock`), cuts a torn
+last line back to the last newline, then writes the new line and syncs
+it. `common.read_jsonl` skips a torn or bad line, also one that ends inside
+a UTF-8 character. So a log never keeps a bad line in its middle.
+
+`file_lock` stores the owner pid and its process start token. After the
+stale time (60 s) it takes over the lock of an exited owner, a lock whose
+pid now belongs to another process, and an empty or torn lock file. It
+never takes over the lock of a live owner. The supervisor appends each event to `events.jsonl`
+before it saves `state.json`. At start it replays the events that a kill
+kept out of `state.json`.
+
+### Journals and Step Markers
+
+Each multi-step operation keeps a step journal (`journal.py`): the file
+`<kind>[-<key>].json` in an `ops/` folder.
+
+| Folder | Operations |
+|---|---|
+| `flows/<flow>/ops/` | the operations of a flow |
+| `sessions/<id>/ops/` | the publish of a single run |
+| `<state>/ops/` | a `run --new-worktree` without a flow (its session folder does not exist yet) |
+
+The rule: check the side effect, never repeat it. Each step first looks
+for its side effect (a pushed branch, an open pull request, a merge
+commit, an answer that reached the runner). When the side effect is there,
+the step stores what it found (`how: found`) and does not do it again.
+Else it does the work (`how: ran`). Then it writes its marker. A check
+that cannot decide (a lookup error) stops the step: the work never runs
+after an unclear check.
+
+A journal stores its `params`. A rerun with the same `params` continues
+the journal (`resumed: true` in the output). A journal with other
+`params` and no marked step is replaced, and `ops.jsonl` records it as
+`superseded`. A journal with marked steps is never dropped. The
+operation first settles each recorded side effect, then starts again.
+When it cannot settle them, it stops with an error and changes nothing.
+
+The operation deletes its journal when it ends. A visible result (a
+decision line, a flow record, `session.json`) carries the operation id
+`op_id`: a hash of the kind, the key and the `params`. The step that
+writes the result looks for its `op_id` first. So a rerun after the delete
+logs no second result.
 
 Each operation holds its operation lock (`<kind>[-<key>].lock`, beside the
 journal) from the first journal lookup until the journal is deleted. Take
@@ -288,6 +343,78 @@ two.
 
 **Note:** the table shows which lock each operation takes first. Every
 operation takes the other locks inside its operation lock, never before it.
+
+### The Journaled Operations
+
+| Operation | Journal | `STEPS` |
+|---|---|---|
+| `run --new-worktree` | `new-worktree-<hash of repo and plan>.json` | `worktree`, `copy`, `commit`, `restore`, `reserve`, `launch` |
+| `publish` | `publish-<sid>.json` (story), `publish.json` (single run) | `backlog`, `prepare`, `push`, `record-push`, `pull-request`, `record` |
+| `design start` | `design-start.json` | `branch`, `files`, `commit`, `push`, `record` |
+| `design worktree` | `design-worktree-<sid>.json` | `reserve`, `worktree`, `record` |
+| `run --step` | `run-step-<sid>.json` | `reserve`, `launch`, `mark-running` |
+| `design merge` | `merge-<sid>.json` | `begin`, `merge`, `table`, `push`, `done` |
+| queue answer | `answer-<qid>.json` | `post`, `log`, `accept`, `save` |
+
+**Note:** each row is one operation. A rerun of the same command skips the
+marked steps and continues at the first open step. `design publish` has no
+journal: its push and its pull request check the remote state.
+
+### The Runner Receipt
+
+The supervisor delivers an inbox answer in this order:
+
+```
+inbox/answer-<qid>.json ─► `sending` line ─► send to the runner ─► `answer` line (receipt) ─► unlink the message
+```
+**Note:** the inbox message stays until the receipt is logged. A failed
+send keeps the message and logs the error.
+
+The `answer` line in the session `decisions.jsonl` is the receipt. When the
+supervisor starts, it settles each message that is left in the inbox:
+
+| State after a kill | Action |
+|---|---|
+| The `qid` has a receipt | Unlink the message. Send nothing. |
+| A `sending` line, the prompt is closed by this `qid` | The runner got the answer. Log the receipt with `how: found`. |
+| A `sending` line, the prompt is still open | Send the answer again. |
+| No receipt, the prompt is closed by another answer | The answer is stale. Send nothing. |
+
+### Test-Only Hooks
+
+Two environment variables exist for the tests only. They are not user
+settings: no `SKILL.md`, no `--help` text and no config template names
+them.
+
+| Variable | What the tests use it for |
+|---|---|
+| `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started` (the `run_quiet` child with that label keeps running). |
+| `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
+
+The kill matrix (`tests/test_autopilot_kill.py`) runs the real CLI with
+each crash point. It checks that the state is sound, runs the command
+again with no kill, and compares the end state with a run that had no kill.
+
+### Add a Journaled Operation
+
+Stories 6, 7 and 9 use the journal for the account switch, the session
+carry and the wake-up arming. To add an operation:
+
+1. Declare its `STEPS` tuple. Give each step one side effect.
+2. Get the folder with `journal.ops_dir(flow=...)` or `journal.ops_dir(sdir=...)`.
+3. Take `journal.op_lock(folder, kind, key)` before the first journal lookup.
+   Take `git_lock` only inside it.
+4. Call `journal.begin(folder, kind, key, params=..., steps=STEPS)`. Put in
+   `params` only the values that name the operation. Store other values with
+   `j.store(...)`. Give a `reconcile` function when an older run with other
+   `params` can have marked steps.
+5. Run each step with `j.step(name, do=..., check=...)`. `check` returns
+   data when the side effect is there, `None` when it is not, and raises
+   when it cannot tell.
+6. Put `j.op_id` into the visible result. The step that writes the result
+   first looks for that `op_id`.
+7. Call `j.finish()` inside the lock.
+8. Add the operation to the kill matrix with `journal.crash_points(kind, STEPS)`.
 
 ## Code Layout
 

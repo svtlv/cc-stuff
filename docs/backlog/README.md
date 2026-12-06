@@ -36,6 +36,8 @@ The linked records contain the requirements, status, and owner decisions. This o
 15. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
 16. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
+17. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+    The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
 
 ## Value decision open (`worth: later`)
 
