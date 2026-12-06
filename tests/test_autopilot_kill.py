@@ -28,7 +28,8 @@ CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
-    backlog, common, epicmerge, flows, gitlock, journal, publish, runcmd, sessions, steps)
+    backlog, common, delivery, epicmerge, flows, gitlock, journal, publish, questions, runcmd,
+    sessions, steps)
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN  # noqa: E402
@@ -806,6 +807,10 @@ class LockTable(KillCase):
         qid = f'{self.FLOW}.q4'
         self.check_row(ops, 'answer', qid, ops / f'answer-{qid}.lock')
         self.assertEqual(lock_table()['queue answer'][1], 'none')
+        self.assertIn('inside the queue lock', lock_table()['queue answer'][0])
+        with questions.queue_lock(self.FLOW), journal.op_lock(ops, 'answer', qid, wait=1):
+            self.assertEqual([p.name for p in common.held_locks()],
+                             ['questions.lock', f'answer-{qid}.lock'])
 
     def test_an_operation_lock_inside_git_lock_names_both(self):
         with self.git(), self.assertRaisesRegex(journal.LockOrderError,
@@ -2028,6 +2033,180 @@ class DesignPublish(MergeCase):
                 prs = json.loads((ctx.folder / 'prs.json').read_text())
                 self.assertEqual([(p['head'], p['base'], p['draft']) for p in prs
                                   if p['head'] == EPIC], [(EPIC, 'master', True)])
+
+
+# the open prompt of a worker session whose prompts go to the question queue
+STORE_PROMPT = {'id': 3, 'kind': 'choice', 'question': 'Pick a store',
+                'options': ['SQLite', 'Files'], 'free_text': False, 'queue': True,
+                'deadline': None}
+
+
+class QueueAnswer(KillCase):
+    """question answer killed at every crash point of its answer journal: the next queue call
+    delivers the stored answer and ends like a run with no kill. One inbox message, one logged
+    answer, one approval, and the question ends answered. The first answer wins."""
+
+    @staticmethod
+    @contextlib.contextmanager
+    def in_case(ctx):
+        with mock.patch.dict(os.environ, {**ctx.env, 'AUTOPILOT_STATE_DIR': str(ctx.state)}):
+            yield
+
+    def base_fixture(self, folder, kind):
+        folder.mkdir(parents=True, exist_ok=True)
+        repo = folder / 'repo'
+        git_out(folder, 'init', '-q', '-b', 'master', str(repo))
+        (repo / 'README.md').write_text('readme\n', encoding='utf-8')
+        git_out(repo, 'add', '.')
+        git_out(repo, 'commit', '-qm', 'init')
+        ctx = types.SimpleNamespace(folder=folder, state=folder / 'state', repo=repo, sdir=None,
+                                    env={'AUTOPILOT_CONFIG': str(folder / 'none'),
+                                         'AUTOPILOT_TIMEOUTS': ''})
+        with self.in_case(ctx):
+            ctx.flow = flows.start_flow(kind, 'add caching', str(repo))['flow']
+        return ctx
+
+    def session_fixture(self, folder):
+        """A worker session that waits on STORE_PROMPT (no supervisor) and its queue question."""
+        ctx = self.base_fixture(folder, 'simple')
+        ctx.sdir = ctx.state / 'sessions' / '20261201-120000-run-0001'
+        common.make_dirs(ctx.sdir / 'inbox')
+        common.write_json(ctx.sdir / 'session.json', {'kind': 'run', 'flow': ctx.flow,
+                                                      'queue_prompts': True})
+        common.write_json(ctx.sdir / 'state.json', {'status': 'waiting',
+                                                    'waiting': dict(STORE_PROMPT), 'seq': 5})
+        with self.in_case(ctx):
+            ctx.qid = questions.add(ctx.flow, 'worker-1', 'Pick a store', 'fewer services',
+                                    'choice', recommend=2, session=ctx.sdir.name,
+                                    prompt=3)['qid']
+        return ctx
+
+    def review_fixture(self, folder):
+        """A complex flow and its design-review question (yes approves the epic file)."""
+        ctx = self.base_fixture(folder, 'complex')
+        (ctx.repo / DESIGN).parent.mkdir(parents=True)
+        (ctx.repo / DESIGN).write_text(SMALL, encoding='utf-8')
+        with self.in_case(ctx):
+            ctx.qid = questions.add(ctx.flow, 'design-1', 'Start the stories of this epic?',
+                                    'the design is ready', 'design', recommend=1,
+                                    approve_design=str(ctx.repo / DESIGN))['qid']
+        return ctx
+
+    @staticmethod
+    def answer(ctx, crash, choice=2):
+        return run_cli(['question', 'answer', ctx.qid, '--choice', str(choice), '--by', 'user'],
+                       ctx.state, crash, cwd=ctx.repo, env=ctx.env)
+
+    @staticmethod
+    def snapshot(ctx):
+        fdir = ctx.state / 'flows' / ctx.flow
+        q = common.read_json(fdir / 'questions' / 'q1.json')
+        info = common.read_json(fdir / 'flow.json')
+        untimed = lambda d: {k: v for k, v in (d or {}).items() if k not in ('t', 't_iso')}  # noqa: E731
+        out = {
+            'question': {'state': q['state'], 'answer': untimed(q.get('answer')),
+                         'delivered': q.get('delivered'), 'accepted': untimed(q.get('accepted')),
+                         'accept_error': q.get('accept_error')},
+            'flow_log': [(d.get('kind'), d.get('by'), d.get('qid'), d.get('answer'))
+                         for d in common.read_jsonl(fdir / 'decisions.jsonl')],
+            'accepted_design': untimed(info.get('accepted_design')),
+        }
+        if ctx.sdir:
+            out.update(
+                inbox={p.name: json.loads(p.read_text(encoding='utf-8'))
+                       for p in sorted((ctx.sdir / 'inbox').glob('*.json'))},
+                answered=common.read_json(ctx.sdir / 'answered.json'),
+                session_log=common.read_jsonl(ctx.sdir / 'decisions.jsonl'))
+        return json.loads(json.dumps(out).replace(ctx.flow, '<flow>'))  # each case has its own
+
+    def matrix(self, fixture, command=None):
+        return Matrix(self, fixture, command or self.answer, self.snapshot,
+                      {'answer': delivery.ANSWER_STEPS}, extra=STATE_WRITES)
+
+    def test_a_session_question(self):
+        matrix = self.matrix(self.session_fixture)
+        self.assertEqual(matrix.points()[:3],
+                         ['answer.begin', 'answer.post.before', 'answer.post.done'])
+        matrix.run()
+        end = matrix.expected
+        self.assertEqual(end['inbox'], {'answer-<flow>.q1.json': {
+            'send': '2\n', 'summary': 'Files', 'by': 'user', 'reason': None, 'prompt_id': 3,
+            'qid': '<flow>.q1'}})
+        self.assertEqual(end['answered'], {'prompt_id': 3})
+        self.assertEqual(end['question']['state'], 'answered')
+        self.assertEqual(end['question']['delivered'],
+                         {'session': '20261201-120000-run-0001', 'prompt_id': 3, 'sent': 'Files'})
+        self.assertEqual((end['question']['answer']['summary'], end['question']['answer']['by']),
+                         ('Files', 'user'))
+        self.assertEqual((end['flow_log'], end['session_log']), ([], []))
+
+    def test_a_design_review_question_with_its_approval(self):
+        matrix = self.matrix(self.review_fixture, lambda ctx, crash: self.answer(ctx, crash, 1))
+        matrix.run()
+        end = matrix.expected
+        qid = '<flow>.q1'
+        self.assertEqual(end['flow_log'], [['answer', 'user', qid, 'yes']])
+        self.assertEqual(end['question']['state'], 'answered')
+        self.assertEqual(end['accepted_design']['qid'], qid)
+        self.assertEqual(end['accepted_design']['path'], DESIGN)
+        self.assertEqual(end['question']['accepted'], end['accepted_design'])
+        self.assertIsNone(end['question']['accept_error'])
+
+    def test_a_different_second_answer_does_not_replace_the_first(self):
+        for fixture, first, second, point in (
+                (self.session_fixture, 2, 1, 'answer.post.before'),
+                (self.session_fixture, 2, 1, 'answer.save.before'),
+                (self.review_fixture, 1, 2, 'answer.accept.before'),
+                (self.review_fixture, 1, 2, 'answer.begin')):
+            with self.subTest(fixture=fixture.__name__, point=point):
+                ctx = fixture(self.dir / f'{fixture.__name__}-{point}')
+                self.assertEqual(self.answer(ctx, point, first).returncode, KILLED)
+                self.assert_state_sound(ctx.state)
+                res = self.answer(ctx, None, second)
+                self.assertEqual(res.returncode, 1, explain(res))
+                self.assertIn('is answered (by user: ', res.stdout)
+                end = self.snapshot(ctx)
+                self.assertEqual(left_journals(ctx.state), [])
+                if ctx.sdir:
+                    [msg] = end['inbox'].values()
+                    self.assertEqual((msg['send'], msg['summary']), ('2\n', 'Files'))
+                    self.assertEqual(end['question']['answer']['summary'], 'Files')
+                else:
+                    self.assertEqual([line[3] for line in end['flow_log']], ['yes'])
+                    self.assertEqual(end['question']['answer']['summary'], 'yes')
+                    self.assertEqual(end['accepted_design']['qid'], '<flow>.q1')
+                # the same first answer again reports it, once more nothing is sent
+                again = self.answer(ctx, None, first)
+                self.assertEqual(again.returncode, 0, explain(again))
+                self.assertTrue(json.loads(again.stdout)['sent'])
+                self.assertEqual(self.snapshot(ctx), end)
+
+    def test_any_queue_call_continues_a_stopped_answer(self):
+        ctx = self.session_fixture(self.dir / 'case')
+        self.assertEqual(self.answer(ctx, 'answer.post.done').returncode, KILLED)
+        # the message and answered.json are written: the prompt looks answered outside the
+        # queue, but the pending journal goes first, so the question is never stale
+        listed = run_cli(['question', 'list', '--flow', ctx.flow], ctx.state, cwd=ctx.repo,
+                         env=ctx.env)
+        self.assertEqual(listed.returncode, 0, explain(listed))
+        [q] = json.loads(listed.stdout)['questions']
+        self.assertEqual((q['state'], q['answer']['summary']), ('answered', 'Files'))
+        self.assertEqual(left_journals(ctx.state), [])
+        self.assertEqual(len(list((ctx.sdir / 'inbox').glob('*.json'))), 1)
+
+    def test_an_unreadable_journal_stops_only_its_question(self):
+        ctx = self.session_fixture(self.dir / 'case')
+        ops = ctx.state / 'flows' / ctx.flow / 'ops'
+        common.make_dirs(ops)
+        (ops / f'answer-{ctx.qid}.json').write_text('{torn', encoding='utf-8')
+        res = self.answer(ctx, None)
+        self.assertEqual(res.returncode, 1, explain(res))
+        self.assertIn('cannot be read', res.stdout)
+        listed = run_cli(['question', 'list', '--flow', ctx.flow], ctx.state, cwd=ctx.repo,
+                         env=ctx.env)
+        self.assertEqual(listed.returncode, 0, explain(listed))
+        self.assertEqual(json.loads(listed.stdout)['questions'][0]['state'], 'open')
+        self.assertEqual(list((ctx.sdir / 'inbox').glob('*.json')), [])
 
 
 if __name__ == '__main__':

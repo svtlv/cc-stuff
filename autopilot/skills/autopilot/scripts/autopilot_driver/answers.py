@@ -77,8 +77,11 @@ def post_answer(sdir, w, send, summary, by, reason=None, **extra):
     """Put the answer to prompt w in the session inbox; the supervisor sends it to the runner.
 
     extra goes into the inbox message (the question queue adds qid, recommended, waited_min).
+    The answer of a queue question has the fixed name answer-<qid>.json: a second write of it
+    replaces the first, so the inbox never holds it twice.
     """
-    common.atomic_write(Path(sdir) / 'inbox' / f'{time.time_ns()}.json',
+    name = f"answer-{extra['qid']}" if extra.get('qid') else str(time.time_ns())
+    common.atomic_write(Path(sdir) / 'inbox' / f'{name}.json',
                         json.dumps({'send': send, 'summary': summary[:200], 'by': by,
                                     'reason': reason, 'prompt_id': w.get('id'), **extra}))
     write_json(Path(sdir) / 'answered.json', {'prompt_id': w.get('id')})

@@ -46,7 +46,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `flow release --flow ID --worker LABEL` | End the claim of a worker (`released`). |
 | `question add --flow ID --from LABEL --question T [--option O...] [--kind question\|choice\|yesno\|draft] [--recommend N\|--recommend-text T] --reason T --decision KEY [--details-file F] [--session SID --prompt PID] [--approve-design FILE]` | A worker sends a critical question to the flow's queue (`<state>/flows/<flow>/questions/q<N>.json`); the orchestrator shows it to the user. Prints the question with `qid` (`<flow>.q<N>`), `position`, `head`, `recommended` and `never_expires`. With `--session` and `--prompt` the question is bound to that open prompt of a session of the flow: it takes the prompt's kind and options (yes/no: `yes`, `no`; draft: `accept`, `revise`, `edited`, `reject`). Without them the kind is `--kind`, else `choice` with options, else `question` (free text). `choice`, `yesno` and `draft` need a recommendation; a `question` without one never expires. A draft recommends `--recommend 2 --recommend-text "revision text"` for revise; `edited` is never a recommendation. A recommendation the answer flags cannot send is an `error`. `--decision` is a policy key (its response time and reminder). The question records its `story` (`Story 3: UserService`): the story of its session, else of the sender's claim. `--approve-design FILE` makes the design-review question of a complex flow: a yes/no question that records the file's path and Git blob hash (`design_review`); a yes (by the user, the agent or `auto`) stores them as the flow's `accepted_design`, and the answer shows `accepted`. |
 | `question shown QID` | The orchestrator showed the head question to the user: its timer starts now (the `--decision` timeout and reminder; `remind_at` is stored). Only the head (the oldest open question) can be shown, one question at a time; a head that is not shown never expires. A second `shown` keeps the deadline (`already_shown`). |
-| `question answer QID (--choice N \| --action accept\|revise\|edited\|reject \| --text T) [--text T] [--text-file F] --by user\|agent [--reason T]` | Answer an open question (any position). `--action revise` takes the revision text in `--text`. A session question goes to its prompt through the same rules as `answer` (`sent: true`); when the session waits on another prompt or none, the question becomes `stale` and nothing is sent. Answers of questions without a session are logged in the flow's `decisions.jsonl`; the supervisor logs the others when it sends them (with `qid`). |
+| `question answer QID (--choice N \| --action accept\|revise\|edited\|reject \| --text T) [--text T] [--text-file F] --by user\|agent [--reason T]` | Answer an open question (any position). `--action revise` takes the revision text in `--text`. A session question goes to its prompt through the same rules as `answer` (`sent: true`); when the session waits on another prompt or none, the question becomes `stale` and nothing is sent. Answers of questions without a session are logged in the flow's `decisions.jsonl`; the supervisor logs the others when it sends them (with `qid`). The answer goes through its journal `flows/<flow>/ops/answer-<qid>.json`: after a kill, the next queue call (`question answer`, `list`, `poll`, the deadline sweep) delivers the stored answer, and the first answer wins. The same command again reports the answer and sends nothing; another answer to an answered question is an error. |
 | `question wait QID [--timeout S] [--worker LABEL]` | The worker waits for the answer: returns at `answered`, `stale` or `cancelled` (`flow stop`), or `open` after `S` seconds (default 240). |
 | `--worker LABEL` (worker lease) | `question wait`, `design check` (with `--flow ID`), `design start`, `design step`, `design worktree`, `design merge`, `design publish`, `publish` and `backlog add` take the label of the flow worker that runs them. The command renews that worker's lease (`flows/<flow>/leases/<label>.json`: `pid`, `t`, `command`, `holding`) when it starts, every 30 s while it runs (a long wait, push or merge) and when it ends, so `flow next` never reports an active worker as `lapsed`. `flow claim` and `question add --from LABEL` renew the lease too. A label without a flow is an `error`. |
 | `question extend QID (--by 30m \| --never)` | More time from now (a question that is not shown yet gets this time when it is shown), or no auto-answer. |
@@ -284,7 +284,7 @@ two.
 | `design start`, `design worktree` | `flows/<flow>/ops/design-start.lock`, `design-worktree-<sid>.lock` | `git_lock` |
 | `run --step` | `flows/<flow>/ops/run-step-<sid>.lock`, until `mark-running` is marked | `git_lock` for the git steps |
 | `design merge` | `flows/<flow>/ops/merge-<sid>.lock` | `git_lock` and the story publish lock |
-| queue answer | `flows/<flow>/ops/answer-<qid>.lock` | none |
+| queue answer | `flows/<flow>/ops/answer-<qid>.lock`, inside the queue lock `questions.lock` | none |
 
 **Note:** the table shows which lock each operation takes first. Every
 operation takes the other locks inside its operation lock, never before it.
@@ -303,6 +303,7 @@ autopilot.py
         flowwatch
         flowcmd
         questions
+        delivery
         answers
         watch · doctor · control
         runcmd · epicmerge
@@ -349,6 +350,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `watch.py` | reports, events, watch status (the flow lease for a flow session), `wait`, `next` (with `--worker`), `watch-status` |
 | `answers.py` | `answer`, `recommend`, `extend`, `skip-review`, `log`; `post_answer` (the inbox message of an answer) |
 | `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions |
+| `delivery.py` | the delivery of a queue answer through its journal `answer-<qid>.json` (steps `post`, `log`, `accept`, `save`): the stored answer, the checks of each step, `resume_answers` for the sweep |
 | `flowwatch.py` | the flow watcher: `flow next` (its lease, cursor, replay, reminders, update lines, story changes, lost sessions and quiet workers), `flow list` (the flows of a repository) |
 | `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat), `mark-reported` |
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
@@ -366,7 +368,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/core.py` | state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |
 | `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections |
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
-| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (none for a `queue_prompts` session: `queue: true`), `describe_prompt`, `fallback_answer` |
+| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (none for a `queue_prompts` session: `queue: true`), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |
 | `supervisor/progress.py` | plan progress, task starts and ends, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed, waking it (the flow's chat and one wake line per flow for a flow session), lingering after the end, a later session of the same flow and step |
 

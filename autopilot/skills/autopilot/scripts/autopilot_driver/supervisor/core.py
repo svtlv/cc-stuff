@@ -44,6 +44,7 @@ class SupervisorCore:
         self.last_output = now()
         self.stop_requested = False
         self.restart_now = False
+        self.failed_sends = set()  # (prompt id, qid) of answers whose write failed, logged once
         self.proc = None
         self.last_draft = None  # output offset of the draft whose copies were last written
         self.log = open(self.sdir / 'output.log', 'a', encoding='utf-8')

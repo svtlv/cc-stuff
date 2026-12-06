@@ -90,7 +90,10 @@ def router_selections(sdir, meta, st):
 
 
 def read_decisions(path, session):
-    return [{'session': session, **entry} for entry in common.read_jsonl(path)]
+    """The decision lines of a log; a `sending` line only marks an answer on its way to the
+    runner (its `answer` line is the record), so it is left out."""
+    return [{'session': session, **entry} for entry in common.read_jsonl(path)
+            if entry.get('kind') != 'sending']
 
 
 def session_report(d):

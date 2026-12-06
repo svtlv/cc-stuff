@@ -1,12 +1,22 @@
-"""Prompts of the runner: detect them, take answers from the inbox, deliver, run deadlines."""
+"""Prompts of the runner: detect them, take answers from the inbox, deliver, run deadlines.
+
+An answer of the inbox is delivered in this order: a `sending` line (a queue answer, with its
+qid), the write to the runner, the closed prompt saved (with `sent_answer`, the qid that closed
+it), the `answer` line (the receipt), and only then the inbox message is removed. A kill in any
+gap delivers the answer once: a message whose qid has a receipt is removed with no send; one
+with no receipt is settled by the prompt state (closed by this qid: the runner got it, log the
+receipt; still open: send it; closed by anything else: the answer is stale).
+"""
 import argparse
 import re
 from pathlib import Path
 
+from .. import common
 from ..patterns import (
     REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE, REVIEW_PICK_Q, REVIEW_SAME)
 from ..common import (
-    clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, write_text_atomic)
+    clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, read_jsonl,
+    write_text_atomic)
 from ..ini import cli_config_paths, merged
 from ..timing import load_policy
 from ..capabilities import plan_review_pick
@@ -41,11 +51,13 @@ class PromptMixin:
     """The open prompt: detect it, set its deadline, take answers and deliver them."""
 
     def send(self, text):
+        """Write text to the runner's input. A write that fails raises OSError: the caller
+        keeps the answer and logs the error, never takes it as sent."""
         try:
             self.proc.stdin.write(text.encode('utf-8'))
             self.proc.stdin.flush()
-        except (OSError, ValueError):
-            pass
+        except (AttributeError, ValueError) as exc:  # no runner, or its input is closed
+            raise OSError(f'the runner input is closed ({exc})') from exc
         with self.lock:
             self.consumed = len(self.buf)
 
@@ -111,7 +123,10 @@ class PromptMixin:
     def handle_prompt(self, prompt):
         if (prompt['kind'] == 'yesno' and self.meta['kind'] == 'plan'
                 and 'Continue with plan implementation' in prompt['question']):
-            self.send('n\n')
+            try:
+                self.send('n\n')
+            except OSError:
+                return  # the runner is gone: its prompt goes with it
             log_decision(self.sdir, kind='answer', by='autopilot', prompt='yesno',
                          question=prompt['question'], answer='no',
                          reason='planning never starts implementation by itself')
@@ -202,6 +217,12 @@ class PromptMixin:
     def process_inbox(self):
         for path in sorted((self.sdir / 'inbox').glob('*.json')):
             msg = read_json(path, {})
+            msg = msg if isinstance(msg, dict) else {}
+            if 'send' in msg:  # an answer: its message stays until the receipt is logged
+                if self.take_answer(msg):
+                    common.crash_point('inbox.receipt')
+                    path.unlink(missing_ok=True)
+                continue
             path.unlink(missing_ok=True)
             if msg.get('stop'):
                 self.stop_requested = True
@@ -241,21 +262,45 @@ class PromptMixin:
                                      else 'no auto-answer'), reason=describe_prompt(waiting))
                     self.event('extended', seconds=msg['extend'])
                 continue
-            if 'send' not in msg:
-                continue
-            waiting = self.state.get('waiting') or {}
-            if msg.get('prompt_id') != waiting.get('id'):
-                self.event('stale-answer', summary=msg.get('summary', ''))
-                continue
-            if waiting:
-                self.deliver(waiting, msg['send'], msg.get('summary', ''),
-                             msg.get('by', 'user'), msg.get('reason'),
-                             recommended=msg.get('recommended'), waited=msg.get('waited_min'),
-                             qid=msg.get('qid'))
+
+    def take_answer(self, msg):
+        """Deliver an answer of the inbox. True when its message can go: delivered now or
+        before a kill, or its prompt is gone; False keeps it (the write failed)."""
+        qid, waiting = msg.get('qid'), self.state.get('waiting') or {}
+        line = self.queue_answer_line(qid) if qid else None
+        if line and line['kind'] == 'answer':
+            return True  # the receipt is logged: delivered before a kill, never sent twice
+        if qid and (self.state.get('sent_answer') or {}).get('qid') == qid:
+            # a kill came after the send and before the receipt: the runner got the answer
+            found = {k: v for k, v in (line or {}).items() if k not in ('t', 'kind')} or {
+                'by': msg.get('by', 'user'), 'answer': msg.get('summary'),
+                'reason': msg.get('reason'), 'qid': qid}
+            log_decision(self.sdir, kind='answer', how='found', **found)
+            return True
+        if not waiting or msg.get('prompt_id') != waiting.get('id'):
+            self.event('stale-answer', summary=msg.get('summary', ''))
+            return True
+        return self.deliver(waiting, msg['send'], msg.get('summary', ''),
+                            msg.get('by', 'user'), msg.get('reason'),
+                            recommended=msg.get('recommended'), waited=msg.get('waited_min'),
+                            qid=qid, logged=bool(line))
+
+    def queue_answer_line(self, qid):
+        """The receipt (`answer` line) of the queue answer qid, else its `sending` line, else
+        None."""
+        found = None
+        for d in read_jsonl(self.sdir / 'decisions.jsonl'):
+            if d.get('qid') == qid and d.get('kind') in ('answer', 'sending'):
+                if d['kind'] == 'answer':
+                    return d
+                found = d
+        return found
 
     def deliver(self, waiting, send, summary, by, reason=None, recommended=None, waited=None,
-                qid=None):
-        self.send(send)
+                qid=None, logged=False):
+        """Send the answer to the runner and log its receipt; False when the write failed (the
+        prompt stays open, the error is logged once). logged: the `sending` line of the queue
+        answer qid is there already (an earlier try)."""
         extra = {'qid': qid} if qid else {}
         if by == 'auto':
             # timeouts get their own report section: how long nobody answered, and whether
@@ -264,16 +309,33 @@ class PromptMixin:
             extra.update(waited_min=waited if waited is not None else
                          round((now() - waiting.get('asked_at', now())) / 60, 1),
                          recommended=bool(recommended))
+        entry = dict(by=by, prompt=waiting['kind'], question=describe_prompt(waiting),
+                     options=waiting.get('options'), answer=summary, reason=reason, **extra)
+        if qid and not logged:
+            log_decision(self.sdir, kind='sending', **entry)
+            common.crash_point('inbox.sending')
+        try:
+            self.send(send)
+        except OSError as exc:
+            failed = (waiting.get('id'), qid)
+            if failed not in self.failed_sends:
+                self.failed_sends.add(failed)
+                self.event('error', line=f'could not send the answer "{summary}" to the '
+                                         f'runner: {exc}. The answer stays in the inbox.')
+            return False
         self.state['answered_at'] = now()
         self.state['waiting'] = None
         self.state['status'] = 'running'
+        if qid:
+            self.state['sent_answer'] = {'qid': qid, 'prompt_id': waiting.get('id')}
         if (waiting.get('review') or {}).get('step') == 'pick':
             self.state['review_reviewer'] = summary
-        log_decision(self.sdir, kind='answer', by=by, prompt=waiting['kind'],
-                     question=describe_prompt(waiting), options=waiting.get('options'),
-                     answer=summary, reason=reason, **extra)
+        self.save()  # the prompt is closed by qid before the receipt: a kill sends no second
+        common.crash_point('inbox.sent')
+        log_decision(self.sdir, kind='answer', **entry)  # the receipt
         self.event('auto-answered' if by == 'auto' else 'answered',
                    summary=summary, by=by, reason=reason)
+        return True
 
     @staticmethod
     def set_deadline(prompt, timeout, remind_before=None):
