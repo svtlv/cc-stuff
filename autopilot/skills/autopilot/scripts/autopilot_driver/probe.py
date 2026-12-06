@@ -37,8 +37,10 @@ Settled rules (Story 1):
 `AUTOPILOT_PROBE_BEAT_S` and `AUTOPILOT_PROBE_LIFETIME_S` change the timing. They are test
 hooks, not user settings.
 
-This module starts and reads processes. It imports `common`, `hostenv`, `jobs` and `wake` from
-the package.
+The other probe, `codex-resume`, lives in `proberesume.py`; `cmd_probe` hands it over.
+
+This module starts and reads processes. It imports `common`, `hostenv`, `jobs`, `proberesume`
+and `wake` from the package.
 """
 import os
 import re
@@ -49,6 +51,7 @@ import time
 from pathlib import Path
 
 from . import common, hostenv, jobs
+from .proberesume import PROBE as RESUME_PROBE, cmd_probe_codex_resume
 from .wake import host_session_id
 
 PROBE = 'host-lifetime'
@@ -362,7 +365,12 @@ def stop_probe():
 
 
 def cmd_probe(args):
-    """`probe host-lifetime [--report] [--stop]`."""
+    """`probe host-lifetime [--report] [--stop]` and `probe codex-resume [--wrapper <path>]`."""
+    if args.name == RESUME_PROBE:
+        cmd_probe_codex_resume(args)
+        return
+    if getattr(args, 'wrapper', None):
+        common.die(f'--wrapper belongs to `probe {RESUME_PROBE}`', 2)
     if args.report and args.stop:
         common.die('use --report or --stop, not both')
     if args.report:

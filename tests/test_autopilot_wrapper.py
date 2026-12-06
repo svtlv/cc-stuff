@@ -285,3 +285,139 @@ class DoctorWrapper(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+FAKE_AGROUTER_RUNS_CODEX = textwrap.dedent('''\
+    import subprocess, sys
+    rest = sys.argv[sys.argv.index('--') + 1:]  # agrouter emits codex's own `exec`
+    sys.exit(subprocess.run(['codex', 'exec', *rest]).returncode)
+    ''')
+
+FAKE_CODEX = textwrap.dedent('''\
+    import os, sys
+    argv = sys.argv[1:]
+    sys.stdin.read()
+    with open(os.environ['FAKE_CODEX_LOG'], 'a', encoding='utf-8') as log:
+        log.write(' '.join(argv) + '\\n')
+    session = os.environ.get('FAKE_CODEX_ID', '019e0000-0000-7000-8000-000000000001')
+    if 'resume' in argv:
+        session = os.environ.get('FAKE_CODEX_RESUME_ID') or argv[argv.index('resume') + 1]
+        if argv[-1] != '-':
+            sys.exit(2)
+    if os.environ.get('FAKE_CODEX_NO_BANNER') != '1':
+        sys.stderr.write('OpenAI Codex v0\\nmodel: gpt-fake\\nreasoning effort: high\\n'
+                         f'session id: {session}\\n')
+    sys.exit(int(os.environ.get('FAKE_CODEX_EXIT', '0')))
+    ''')
+
+
+@unittest.skipIf(os.name == 'nt', 'the fake CLIs are POSIX scripts')
+class ProbeCodexResume(unittest.TestCase):
+    """`probe codex-resume` with a fake agrouter and a fake codex: no network, no real CLI."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.bin = base / 'bin'
+        self.bin.mkdir()
+        self.log = base / 'codex.log'
+        for name, body in (('agrouter', FAKE_AGROUTER_RUNS_CODEX), ('codex', FAKE_CODEX)):
+            tool = self.bin / name
+            tool.write_text(f'#!{sys.executable}\n' + body, encoding='utf-8')
+            tool.chmod(0o755)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        (self.repo / 'AGENTS.md').write_text('x', encoding='utf-8')
+        self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
+                        RALPHEX_CONFIG_DIR=str(base / 'global'),
+                        AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none',
+                        FAKE_CODEX_LOG=str(self.log))
+        self.env.pop('AUTOPILOT_PYTHON', None)
+
+    def ap(self, *args, env=None):
+        res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo,
+                             env=dict(self.env, **(env or {})), capture_output=True,
+                             text=True, encoding='utf-8')
+        return res.returncode, json.loads(res.stdout)
+
+    def install(self):
+        code, out = self.ap('install-wrapper', '--docs', 'AGENTS.md')
+        self.assertEqual(code, 0, out)
+        (self.repo / '.ralphex').mkdir(exist_ok=True)
+        (self.repo / '.ralphex/config').write_text(
+            f"codex_command = {out['codex_command']}\n", encoding='utf-8')
+
+    def test_the_same_id_is_the_same_session(self):
+        self.install()
+        code, out = self.ap('probe', 'codex-resume')
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out['ok'], out)
+        self.assertTrue(out['same_session'])
+        self.assertEqual(out['first']['session_id'], out['resume']['session_id'])
+        self.assertEqual((out['first']['exit_code'], out['resume']['exit_code']), (0, 0))
+        self.assertEqual((out['first']['model'], out['first']['effort']), ('gpt-fake', 'high'))
+        first, resume = self.log.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(first, 'exec --skip-git-repo-check --sandbox read-only')
+        self.assertEqual(resume, 'exec --skip-git-repo-check --sandbox read-only resume '
+                                 f"{out['first']['session_id']} -")
+
+    def test_another_id_is_not_the_same_session(self):
+        self.install()
+        code, out = self.ap('probe', 'codex-resume',
+                            env={'FAKE_CODEX_RESUME_ID': '019e0000-0000-7000-8000-000000000002'})
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out['ok'])
+        self.assertFalse(out['same_session'])
+
+    def test_a_missing_banner_gives_ok_false(self):
+        self.install()
+        _code, out = self.ap('probe', 'codex-resume', env={'FAKE_CODEX_NO_BANNER': '1'})
+        self.assertFalse(out['ok'])
+        self.assertFalse(out['same_session'])
+        self.assertIsNone(out['resume'])
+        self.assertIn('no session id', out['first']['error'])
+
+    def test_an_exit_code_other_than_zero_gives_ok_false_with_the_stderr_tail(self):
+        self.install()
+        _code, out = self.ap('probe', 'codex-resume', env={'FAKE_CODEX_EXIT': '3'})
+        self.assertFalse(out['ok'])
+        self.assertEqual(out['first']['exit_code'], 3)
+        self.assertIn('session id', out['first']['stderr_tail'])
+
+    def test_a_missing_cli_stops_with_one_clear_line(self):
+        self.install()
+        (self.bin / 'codex').unlink()
+        # keep the real PATH away from a real codex
+        env = {'PATH': str(self.bin) + os.pathsep + '/usr/bin' + os.pathsep + '/bin'}
+        code, out = self.ap('probe', 'codex-resume', env=env)
+        self.assertEqual(code, 1)
+        self.assertIn('codex', out['error'])
+        self.assertIn('not found on PATH', out['error'])
+
+    def test_no_wrapper_stops_with_one_clear_line(self):
+        code, out = self.ap('probe', 'codex-resume')
+        self.assertEqual(code, 1)
+        self.assertIn('no Codex wrapper is configured', out['error'])
+
+    def test_the_wrapper_flag_names_a_wrapper(self):
+        self.install()
+        wrapper = next((self.repo / '.ralphex/scripts').glob('codex-agrouter.sh'))
+        (self.repo / '.ralphex/config').unlink()
+        code, out = self.ap('probe', 'codex-resume', '--wrapper', str(wrapper))
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out['same_session'])
+
+    def test_report_and_stop_are_rejected_with_exit_code_2(self):
+        for flag in ('--report', '--stop'):
+            with self.subTest(flag=flag):
+                code, out = self.ap('probe', 'codex-resume', flag)
+                self.assertEqual(code, 2)
+                self.assertIn('host-lifetime', out['error'])
+
+    def test_the_wrapper_flag_is_rejected_for_host_lifetime(self):
+        code, out = self.ap('probe', 'host-lifetime', '--wrapper', 'x')
+        self.assertEqual(code, 2)
+        self.assertIn('codex-resume', out['error'])
+        self.assertFalse((Path(self.env['AUTOPILOT_STATE_DIR']) / 'probes').exists())

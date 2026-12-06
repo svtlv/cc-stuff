@@ -65,7 +65,7 @@ V1_COMMANDS = {
 # writes an old generated Codex wrapper again
 NEW_COMMANDS = {
     '_supervise': ['sdir', '--env-file', '--launch-method', '--launch-label'],
-    'probe': ['name', '--report', '--stop'],
+    'probe': ['name', '--report', '--stop', '--wrapper'],
     '_probe_beat': ['dir', '--env-file', '--launch-method', '--launch-label'],
     'upgrade-wrapper': [],
 }
