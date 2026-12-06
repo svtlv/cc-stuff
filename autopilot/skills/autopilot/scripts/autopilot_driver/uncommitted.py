@@ -3,21 +3,29 @@ import re
 import shlex
 from pathlib import Path
 
-from . import common
+from . import common, layout
 from .place import plan_branch
 
 TASK_RE = re.compile(r'^###\s+(.*)')
 BOX_RE = re.compile(r'^\s*- \[([ xX])\]\s*(.*)')
 
 
-def locate_plan(meta, target):
+def locate_plan(meta, target, archived=False):
     """The absolute path of the plan that the run ticks, or None.
 
     A worktree run ticks the copy inside its worktree, not the source checkout's plan,
     so that copy comes first.
+
+    archived=True also looks in `<plans dir>/completed/`, where the runner moves the plan
+    after all its phases, and returns (path, archived). The order is: the plan in the run
+    worktree, its `completed/` copy, the plan in the repo, its `completed/` copy. So an
+    unticked repo copy never hides the ticked archived copy. `archived` is true only for a
+    `completed/` copy in the run folder: the run worktree, or the repo itself when no
+    worktree exists (an in-place run and a story run). A `completed/` copy in the repo of a
+    run that has a worktree can be from an older run, so it gives the text, not the signal.
     """
     if not target:
-        return None
+        return (None, False) if archived else None
     repo = Path(meta['repo'])
     rel = Path(target)
     if rel.is_absolute():
@@ -25,10 +33,23 @@ def locate_plan(meta, target):
             rel = rel.resolve().relative_to(repo.resolve())
         except ValueError:
             rel = None
-    candidates = [repo / target]
-    if rel is not None and meta['kind'] == 'run':
-        candidates = [repo / '.ralphex' / 'worktrees' / plan_branch(meta) / rel] + candidates
-    return next((c for c in candidates if c.exists()), None)
+    wt = None
+    if meta['kind'] == 'run':
+        wt = repo / '.ralphex' / 'worktrees' / plan_branch(meta)
+    if not archived:
+        candidates = [repo / target]
+        if rel is not None and wt is not None:
+            candidates = [wt / rel] + candidates
+        return next((c for c in candidates if c.exists()), None)
+    done = Path(layout.plans_dir(repo)[0]) / 'completed' / Path(target).name
+    has_wt = wt is not None and wt.is_dir()
+    candidates = []
+    if has_wt:
+        if rel is not None:
+            candidates.append((wt / rel, False))
+        candidates.append((wt / done, True))
+    candidates += [(repo / target, False), (repo / done, not has_wt)]
+    return next(((c, flag) for c, flag in candidates if c.exists()), (None, False))
 
 
 def finished_tasks(text):
@@ -46,6 +67,20 @@ def finished_tasks(text):
             if box.group(1) != ' ':
                 count[0] += 1
     return [title for title, (ticked, total) in counts.items() if total and ticked == total]
+
+
+def open_boxes(text):
+    """Titles of the task sections that still have an open box, in plan order."""
+    open_tasks = []
+    task = None
+    for line in text.splitlines():
+        heading = TASK_RE.match(line)
+        if heading:
+            task = heading.group(1).strip()
+        box = BOX_RE.match(line)
+        if box and task is not None and box.group(1) == ' ' and task not in open_tasks:
+            open_tasks.append(task)
+    return open_tasks
 
 
 def changed_files(cwd):

@@ -2318,6 +2318,159 @@ class Publish(unittest.TestCase):
     def gh(self):
         return [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
 
+    # --- the facts that decide ready or draft (Story 11) ---
+    PLAN_REL = 'docs/plans/20261116-add-cache.md'
+    PLAN_OPEN = '# Plan\n\n### Task 1: First\n\n- [x] code\n\n### Task 2: Second\n\n- [ ] more\n'
+    PLAN_DONE = '# Plan\n\n### Task 1: First\n\n- [x] code\n\n### Task 2: Second\n\n- [x] more\n'
+    # a line copied from a real output.log, after the header of the last review round
+    FINAL_LOG = ('--- claude review 1: critical/major ---\n'
+                 '[26-12-06 12:36:01] review done\n'
+                 '[26-12-06 12:36:02] all phases completed successfully\n')
+
+    def run_of(self, status='stopped', plan_text=PLAN_DONE, commit=True, log=FINAL_LOG, argv=None,
+               events=()):
+        """A stopped run in a worktree with its plan at its place: (sid, folder, sdir)."""
+        folder = self.work('add-cache')
+        plan = folder / self.PLAN_REL
+        plan.parent.mkdir(parents=True, exist_ok=True)
+        plan.write_text(plan_text, encoding='utf-8')
+        if commit:
+            git(folder, 'add', '.')
+            git(folder, 'commit', '-qm', 'plan')
+        sid = self.session('master', status=status)
+        sdir = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
+        if argv:
+            meta = json.loads((sdir / 'session.json').read_text())
+            (sdir / 'session.json').write_text(json.dumps(dict(meta, argv=argv)))
+        if log is not None:
+            (sdir / 'output.log').write_text(log, encoding='utf-8')
+        if events:
+            (sdir / 'events.jsonl').write_text(
+                ''.join(json.dumps(dict(e, seq=i)) + '\n' for i, e in enumerate(events, 1)),
+                encoding='utf-8')
+        return sid, folder, sdir
+
+    def reasons(self, sid, folder, draft=False):
+        from autopilot_driver import publish as publish_mod
+        sdir = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
+        meta = json.loads((sdir / 'session.json').read_text())
+        st = json.loads((sdir / 'state.json').read_text())
+        return publish_mod.draft_reasons(argparse.Namespace(draft=draft), meta, st, sdir, folder)
+
+    def section(self, phase):
+        return {'kind': 'section', 'section': 'x', 'phase': phase}
+
+    def test_a_stopped_run_with_all_work_and_the_final_line_is_ready(self):
+        sid, folder, _ = self.run_of()
+        self.assertEqual(self.reasons(sid, folder), [])
+
+    def test_a_done_run_is_ready_also_without_a_plan(self):
+        folder = self.work('add-cache')
+        sid = self.session('master', status='done')
+        self.assertEqual(self.reasons(sid, folder), [])
+
+    def test_a_failed_run_is_a_draft_with_its_status(self):
+        sid, folder, _ = self.run_of(status='failed')
+        self.assertEqual(self.reasons(sid, folder), ['the run is failed'])
+
+    def test_draft_flag_adds_its_reason_also_for_a_finished_run(self):
+        sid, folder, _ = self.run_of()
+        self.assertEqual(self.reasons(sid, folder, draft=True), ['--draft was set'])
+
+    def test_no_plan_is_a_reason(self):
+        folder = self.work('add-cache')
+        sid = self.session('master', status='stopped')
+        self.assertIn('plan not found (also not in completed/)', self.reasons(sid, folder))
+
+    def test_an_open_box_names_the_task(self):
+        sid, folder, _ = self.run_of(plan_text=self.PLAN_OPEN)
+        self.assertEqual(self.reasons(sid, folder), ['1 open boxes (Task 2: Second)'])
+
+    def test_ticked_work_without_its_commit_names_task_and_files(self):
+        sid, folder, _ = self.run_of(plan_text=self.PLAN_OPEN)
+        (folder / self.PLAN_REL).write_text(self.PLAN_DONE, encoding='utf-8')
+        got = self.reasons(sid, folder)
+        self.assertEqual(len(got), 1, got)
+        self.assertTrue(got[0].startswith('uncommitted work: Task 2: Second ('), got)
+        self.assertIn(self.PLAN_REL, got[0])
+
+    def test_a_changed_tracked_file_is_a_reason_and_an_untracked_file_is_not(self):
+        sid, folder, _ = self.run_of()
+        (folder / 'new-file.txt').write_text('x', encoding='utf-8')
+        self.assertEqual(self.reasons(sid, folder), [])
+        (folder / 'add-cache.txt').write_text('changed', encoding='utf-8')
+        self.assertEqual(self.reasons(sid, folder), ['uncommitted changes: add-cache.txt'])
+
+    def test_a_long_list_of_changed_files_is_cut(self):
+        sid, folder, _ = self.run_of()
+        for n in range(8):
+            (folder / f'f{n}.txt').write_text('x', encoding='utf-8')
+        git(folder, 'add', '.')
+        git(folder, 'commit', '-qm', 'more')
+        for n in range(8):
+            (folder / f'f{n}.txt').write_text('y', encoding='utf-8')
+        self.assertEqual(self.reasons(sid, folder),
+                         ['uncommitted changes: f0.txt, f1.txt, f2.txt, f3.txt, f4.txt (+3 more)'])
+
+    def test_the_reviews_that_did_not_finish_name_the_phase(self):
+        for phase in ('implementing tasks', 'code review', 'external review'):
+            sid, folder, _ = self.run_of(log='', events=[self.section(phase)])
+            self.assertEqual(self.reasons(sid, folder),
+                             [f'the reviews did not finish (stopped in {phase})'])
+            git(self.repo, 'worktree', 'remove', '--force', str(folder))
+            git(self.repo, 'branch', '-D', 'add-cache')
+
+    def test_a_finalizing_section_finishes_the_reviews(self):
+        sid, folder, _ = self.run_of(log='', events=[self.section('code review'),
+                                                      self.section('finalizing')])
+        self.assertEqual(self.reasons(sid, folder), [])
+
+    def test_the_archived_plan_finishes_the_reviews(self):
+        sid, folder, _ = self.run_of(log='')
+        (folder / 'docs/plans/completed').mkdir()
+        git(folder, 'mv', self.PLAN_REL, 'docs/plans/completed/20261116-add-cache.md')
+        git(folder, 'commit', '-qm', 'archive')
+        self.assertEqual(self.reasons(sid, folder), [])
+
+    def test_an_archived_plan_only_in_the_repo_is_no_signal_for_a_run_with_a_worktree(self):
+        sid, folder, _ = self.run_of(log='')
+        (self.repo / 'docs/plans/completed').mkdir(parents=True)
+        (self.repo / 'docs/plans/completed/20261116-add-cache.md').write_text(
+            self.PLAN_DONE, encoding='utf-8')
+        self.assertEqual(self.reasons(sid, folder),
+                         ['the reviews did not finish (no phase was seen)'])
+
+    def test_a_line_that_only_contains_the_final_text_is_not_enough(self):
+        sid, folder, _ = self.run_of(log='--- claude review 1 ---\n[26-12-06 12:36:02] note: '
+                                          'all phases completed successfully, almost\n')
+        self.assertEqual(self.reasons(sid, folder),
+                         ['the reviews did not finish (no phase was seen)'])
+
+    def test_a_final_line_before_the_last_section_header_does_not_count(self):
+        sid, folder, _ = self.run_of(log=self.FINAL_LOG + '--- task iteration 1 ---\n')
+        self.assertEqual(len(self.reasons(sid, folder)), 1)
+
+    def test_tasks_only_skips_the_reviews(self):
+        for flag in ('--tasks-only', '-t'):
+            sid, folder, _ = self.run_of(log='', argv=['ralphex', flag, self.PLAN_REL])
+            self.assertEqual(self.reasons(sid, folder), [])
+            git(self.repo, 'worktree', 'remove', '--force', str(folder))
+            git(self.repo, 'branch', '-D', 'add-cache')
+
+    def test_a_review_skipped_event_and_a_stop_in_the_claude_review_is_a_draft(self):
+        sid, folder, _ = self.run_of(log='', events=[
+            {'kind': 'review-skipped'}, self.section('code review')])
+        self.assertEqual(self.reasons(sid, folder),
+                         ['the reviews did not finish (stopped in code review)'])
+
+    def test_all_reasons_are_listed_together(self):
+        sid, folder, _ = self.run_of(plan_text=self.PLAN_OPEN, log='',
+                                     events=[self.section('implementing tasks')])
+        (folder / 'add-cache.txt').write_text('changed', encoding='utf-8')
+        self.assertEqual(self.reasons(sid, folder), [
+            '1 open boxes (Task 2: Second)', 'uncommitted changes: add-cache.txt',
+            'the reviews did not finish (stopped in implementing tasks)'])
+
     def test_worktree_run_from_master_opens_a_pr_into_master(self):
         folder = self.work('add-cache')
         # an old [publish] section is ignored: only the chat changes the mode (--mode, --draft)

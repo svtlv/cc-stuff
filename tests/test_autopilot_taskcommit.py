@@ -83,6 +83,17 @@ class FinishedTasks(unittest.TestCase):
         self.assertEqual(uncommitted.finished_tasks(text), ['B', 'A'])
 
 
+class OpenBoxes(unittest.TestCase):
+    def test_titles_of_the_sections_with_an_open_box_in_plan_order(self):
+        self.assertEqual(uncommitted.open_boxes(OPEN), ['Task 1: First', 'Task 2: Second'])
+        self.assertEqual(uncommitted.open_boxes(TASK1_PARTLY), ['Task 1: First', 'Task 2: Second'])
+        self.assertEqual(uncommitted.open_boxes(TASK1_TICKED), ['Task 2: Second'])
+        self.assertEqual(uncommitted.open_boxes(TASK1_TICKED.replace('- [ ]', '- [x]')), [])
+
+    def test_boxes_before_any_section_and_sections_without_boxes_are_left_out(self):
+        self.assertEqual(uncommitted.open_boxes('- [ ] stray\n\n### Task 1: Notes\n\nwords\n'), [])
+
+
 class LocatePlan(GitCase):
     def meta(self, kind='run', target=PLAN_REL, argv=None):
         return {'repo': str(self.repo), 'kind': kind, 'target': target,
@@ -124,6 +135,61 @@ class LocatePlan(GitCase):
         outside.write_text(OPEN, encoding='utf-8')
         self.repo.mkdir()
         self.assertEqual(uncommitted.locate_plan(self.meta(), str(outside)), outside)
+
+
+class LocateArchivedPlan(GitCase):
+    """locate_plan(archived=True): the plan that the runner moved to completed/."""
+    DONE_REL = 'docs/plans/completed/20261206-sample-plan.md'
+
+    def meta(self, kind='run', target=PLAN_REL):
+        return {'repo': str(self.repo), 'kind': kind, 'target': target,
+                'argv': ['ralphex', target]}
+
+    def put(self, rel, text=OPEN, worktree=False):
+        base = self.repo / '.ralphex/worktrees/sample-plan' if worktree else self.repo
+        path = base / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+        return path
+
+    def find(self, **kw):
+        return uncommitted.locate_plan(self.meta(**kw), PLAN_REL, archived=True)
+
+    def test_the_candidates_come_in_the_order_worktree_plan_worktree_done_repo_plan_repo_done(self):
+        paths = [self.put(PLAN_REL, worktree=True), self.put(self.DONE_REL, worktree=True),
+                 self.put(PLAN_REL), self.put(self.DONE_REL)]
+        for index, path in enumerate(paths):
+            self.assertEqual(self.find(), (path, index == 1))
+            path.unlink()
+        self.assertEqual(self.find(), (None, False))
+
+    def test_an_unticked_repo_copy_does_not_hide_the_archived_worktree_copy(self):
+        self.put(PLAN_REL)
+        done = self.put(self.DONE_REL, TASK1_TICKED, worktree=True)
+        self.assertEqual(self.find(), (done, True))
+
+    def test_with_a_run_worktree_a_repo_done_copy_gives_the_text_not_the_signal(self):
+        (self.repo / '.ralphex/worktrees/sample-plan').mkdir(parents=True)
+        done = self.put(self.DONE_REL)
+        self.assertEqual(self.find(), (done, False))
+
+    def test_an_in_place_run_has_the_signal_from_the_repo_done_copy(self):
+        done = self.put(self.DONE_REL)
+        self.assertEqual(self.find(), (done, True))
+        self.assertEqual(self.find(kind='design'), (done, True))
+
+    def test_the_default_call_does_not_look_in_completed(self):
+        self.put(self.DONE_REL, worktree=True)
+        self.put(self.DONE_REL)
+        self.assertIsNone(uncommitted.locate_plan(self.meta(), PLAN_REL))
+
+    def test_no_target_gives_nothing(self):
+        self.assertEqual(uncommitted.locate_plan(self.meta(), None, archived=True), (None, False))
+
+    def test_a_custom_plans_dir_moves_the_completed_folder(self):
+        done = self.put('plans/completed/20261206-sample-plan.md')
+        with mock.patch.object(uncommitted.layout, 'plans_dir', return_value=('plans', 'config')):
+            self.assertEqual(self.find(), (done, True))
 
 
 class UncommittedWork(GitCase):

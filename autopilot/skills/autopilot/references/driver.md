@@ -525,8 +525,8 @@ autopilot.py
         runcmd · epicmerge
         sessions · steps
         proberesume · routing
-        capabilities · events · publish · templates
-        backlog · chataccount · gitlock
+        capabilities · publish · templates
+        backlog · chataccount · gitlock · events
         flows
         design
         uncommitted
@@ -578,7 +578,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `sessions.py` | `list`, shims, tool checks, the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), `plan` (with `--step`), `plan-review`; the owner of a flow session |
 | `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices (`notify` returns `sent`, `no-tool` or `failed`) |
-| `events.py` | model setup and labels, step phrases, the text of each event |
+| `events.py` | model setup and labels, step phrases, the text of each event, `current_run` (the events of the current supervisor run) |
 | `watch.py` | reports, events, watch status (the flow lease for a flow session), `wait`, `next` (with `--worker`), `watch-status` |
 | `answers.py` | `answer`, `recommend`, `extend`, `skip-review`, `log`; `post_answer` (the inbox message of an answer) |
 | `qshow.py` | the plain-text form of a question (`plain_form`), the waiting label, the "Open question" block, the reply reader (`parse_reply`), the notification text; imports only `common`, `timing` and `watch` |

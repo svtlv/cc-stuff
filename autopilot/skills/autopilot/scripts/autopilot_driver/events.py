@@ -11,6 +11,14 @@ SPEC_FLAGS = {'plan_model': '--plan-model', 'task_model': '--task-model',
               'review_model': '--review-model'}
 
 
+def current_run(events):
+    """The events after the last place where seq goes back: an older supervisor started seq
+    again at each restart, and only the current run of numbers counts."""
+    seqs = [e.get('seq', 0) for e in events]
+    cut = max((i for i in range(1, len(seqs)) if seqs[i] < seqs[i - 1]), default=0)
+    return events[cut:]
+
+
 def model_setup(repo, cli_args=(), executor='claude'):
     """How the runner picks models in repo: each phase spec with where it is set, and routing.
 

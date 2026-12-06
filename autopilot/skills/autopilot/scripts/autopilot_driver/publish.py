@@ -5,7 +5,10 @@ import shutil
 from pathlib import Path
 
 from . import common, journal
-from .common import die, emit, log_decision, read_json, session_dir
+from .common import clean_line, die, emit, log_decision, read_json, read_jsonl, session_dir
+from .events import current_run
+from .patterns import SECTION_RE
+from .uncommitted import changed_files, locate_plan, open_boxes, uncommitted_work
 from .worktree import branch_owner, porcelain_paths
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
@@ -124,6 +127,85 @@ def mark_ready(folder, host, url):
     if code == 0:
         return None
     return 'the pull request stays a draft: ' + ((msg or '').splitlines() or ['?'])[-1][:300]
+
+
+def names(items, limit=5):
+    """At most limit names, then "(+N more)"."""
+    items = list(items)
+    return ', '.join(items[:limit]) + (f' (+{len(items) - limit} more)' if len(items) > limit else '')
+
+
+def reviews_state(sdir, meta, st, archived):
+    """(finished, detail): whether the review phase of the run finished or was skipped.
+
+    Skipped: `--tasks-only` or `-t` in the runner argv. Finished: ONE of (a) a `finalizing`
+    section in the current run of events, (b) the runner archived the plan in the run folder
+    (`archived`), (c) the whole line `all phases completed successfully` after the last
+    section header of output.log. A `review-skipped` event alone is no finish: the Claude
+    review after it must end too. detail names the last phase when the reviews did not finish.
+    """
+    if {'--tasks-only', '-t'} & set(meta.get('argv') or []):
+        return True, 'the reviews were skipped (--tasks-only)'
+    sections = [e for e in current_run(read_jsonl(sdir / 'events.jsonl')) if e.get('kind') == 'section']
+    if st.get('phase') == 'finalizing' or any(e.get('phase') == 'finalizing' for e in sections):
+        return True, 'the run reached the finalize step'
+    if archived:
+        return True, 'the runner archived the plan'
+    try:
+        lines = (sdir / 'output.log').read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        lines = []
+    tail = []
+    for line in lines:
+        line = clean_line(line)
+        if SECTION_RE.match(line):
+            tail = []
+        else:
+            tail.append(line)
+    if 'all phases completed successfully' in tail:
+        return True, 'the runner printed that all phases completed'
+    phase = st.get('phase') or next((e.get('phase') for e in reversed(sections) if e.get('phase')), None)
+    return False, f'the reviews did not finish (stopped in {phase})' if phase \
+        else 'the reviews did not finish (no phase was seen)'
+
+
+def draft_reasons(args, meta, st, sdir, folder):
+    """The reasons why the pull request is a draft: a list, empty when it is ready.
+
+    A `done` run is ready. A `stopped` run is ready when its plan has no open box, every task
+    has its commit, no tracked file of the run folder is changed and the reviews finished or
+    were skipped. Another status is a draft. `--draft` always adds its own reason.
+    """
+    reasons = ['--draft was set'] if getattr(args, 'draft', False) else []
+    status = st.get('status') or 'unknown'
+    if status == 'done':
+        return reasons
+    if status != 'stopped':
+        return reasons + [f'the run is {status}']
+    plan, archived = locate_plan(meta, meta.get('target'), archived=True)
+    found = None
+    if plan is None:
+        reasons.append('plan not found (also not in completed/)')
+    else:
+        try:
+            text = plan.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            text = ''
+        todo = open_boxes(text)
+        if todo:
+            reasons.append(f'{len(todo)} open boxes ({names(todo)})')
+        found = uncommitted_work(plan)
+        if found:
+            reasons.append(f"uncommitted work: {names(found['tasks'])} ({names(found['files'])})")
+    if not found:
+        files, untracked = changed_files(folder)
+        tracked = [f for f in files if f not in set(untracked)]
+        if tracked:
+            reasons.append(f'uncommitted changes: {names(tracked)}')
+    finished, detail = reviews_state(sdir, meta, st, archived)
+    if not finished:
+        reasons.append(detail)
+    return reasons
 
 
 def story_target(meta, args):
