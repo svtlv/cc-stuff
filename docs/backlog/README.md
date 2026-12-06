@@ -5,7 +5,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 ## First: supervisor survival (`worth: yes`)
 
 1. [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md) (P1).
-   Record the Orca host-lifetime probe result. Still open: the watchdog restart, the account-switch restart, lost-supervisor reporting, the account-sharing advice and the watchdog tests.
+   Record the Orca host-lifetime probe result. Still open: the watchdog restart, the account-switch restart, lost-supervisor reporting and the watchdog tests. The account-sharing advice is done (Story 5: `limits.md` and setup).
 
 ## Next: remaining fixes and features (`worth: yes`)
 
@@ -45,6 +45,8 @@ The linked records contain the requirements, status, and owner decisions. This o
 
 - [Refuse a story branch left by another epic](20261202-autopilot-stale-story-branch-reuse.md) (P3).
   Keep this separate from agreed fixes. A future guard must still permit recovery of this flow's interrupted worktree creation.
+- [Tell apart accounts that log in with a token or an API key](20261206-autopilot-account-record-token-logins.md) (P3).
+  The account record holds no token, so these logins all read as `default`. A non-secret hash label is a possible fix.
 
 ## Existing plans
 
@@ -57,3 +59,5 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Share limits, quota checks and a run cap per account across projects](20261206-autopilot-multi-project-account-limits.md) (P2).
 - [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
+- [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
+  `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.

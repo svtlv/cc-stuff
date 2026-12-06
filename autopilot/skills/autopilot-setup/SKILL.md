@@ -287,6 +287,11 @@ The repository file wins over the user's file. Values: `90s`, `10m`, `1h`,
    to the next step in the host's form (see "Naming the Commands" in
    `../autopilot/references/hosts.md`): the full run to plan and build, or
    plan only.
+4. Add one short note about accounts. Advise a separate Claude account for
+   the chat and for the runner, or Codex for the runner in long runs, so a
+   limit of one does not stop the other ("Which Account Is Limited" in
+   `../autopilot/references/limits.md`). The user can follow the advice or
+   ignore it. Setup writes no config key for it.
 
 ## Parallel Work
 
