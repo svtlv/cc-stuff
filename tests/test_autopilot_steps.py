@@ -19,7 +19,7 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, control, epicmerge, flowcmd, flows, publish, remotes, sessions, steps)
+    common, control, epicmerge, flowcmd, flows, publish, remotes, runcmd, sessions, steps)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -440,8 +440,8 @@ class DesignStart(EpicRepo):
                                         side_effect=steps.FlowError('git push failed')):
             with self.assertRaisesRegex(flows.FlowError, 'git push failed'):
                 steps.start_epic(flow, self.repo / DESIGN)
-        out = steps.start_epic(flow, self.repo / DESIGN)
-        self.assertEqual((out['reused'], out['pushed']), (True, True))
+        out = steps.start_epic(flow, self.repo / DESIGN)  # it continues the stopped start
+        self.assertEqual((out['reused'], out['pushed'], out['resumed']), (False, True, True))
 
     def test_a_failed_ownership_write_or_worktree_leaves_a_start_that_can_retry(self):
         self.write(DESIGN, SMALL)
@@ -612,29 +612,28 @@ class RunAndResume(EpicRepo):
         (wt / 'docs/plans').mkdir(parents=True)
         (wt / 'docs/plans/20261201-catalog.md').write_text(PLAN, encoding='utf-8')
         self.in_folder(wt)
-        started = {'session': 'S1', 'flow': flow, 'state_dir': 'x'}
         with unittest.mock.patch.object(sessions, 'require_tools'), \
-                unittest.mock.patch.object(sessions, 'start_session',
-                                           return_value=started) as start, \
+                unittest.mock.patch.object(sessions, 'start_session', side_effect=lambda *a, **kw: {
+                    'session': kw['sid'], 'flow': flow, 'state_dir': 'x'}) as start, \
                 redirect_stdout(io.StringIO()) as out:
-            sessions.cmd_run(self.run_args(flow))
+            runcmd.cmd_run(self.run_args(flow))
         args, kwargs = start.call_args
         self.assertEqual(args[:2], ('run', 'docs/plans/20261201-catalog.md'))
-        self.assertEqual(args[5], {'step': '1', 'design': DESIGN})
+        self.assertEqual(args[5], {'step': '1', 'design': DESIGN, 'op_id': unittest.mock.ANY})
         self.assertFalse(kwargs['report'])
         self.assertEqual(json.loads(out.getvalue())['step'], '1')
         step = self.flow_json(flow)['steps']['1']
         self.assertEqual((step['state'], step['session'], step['plan']),
-                         ('running', 'S1', 'docs/plans/20261201-catalog.md'))
+                         ('running', kwargs['sid'], 'docs/plans/20261201-catalog.md'))
         with unittest.mock.patch.object(sessions, 'require_tools'), \
                 redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
-            sessions.cmd_run(self.run_args(flow, new_worktree=True))
+            runcmd.cmd_run(self.run_args(flow, new_worktree=True))
         self.assertIn('runs in its own worktree', out.getvalue())
         os.chdir(self.repo)
         self.write('docs/plans/20261201-catalog.md', PLAN)
         with unittest.mock.patch.object(sessions, 'require_tools'), \
                 redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
-            sessions.cmd_run(self.run_args(flow))
+            runcmd.cmd_run(self.run_args(flow))
         self.assertIn('run story 1 from its worktree', out.getvalue())
 
     def test_a_resumed_story_session_keeps_its_step(self):

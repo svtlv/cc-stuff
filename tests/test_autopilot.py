@@ -22,7 +22,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
     capabilities, common, docsconfig, events, hooks, ini, patterns, place, plancheck, report,
-    sessions, supervisor, templates, timing, updates, wake, watch, worktree)
+    runcmd, sessions, supervisor, templates, timing, updates, wake, watch, worktree)
 
 
 def python_tool(path, source):
@@ -1975,7 +1975,7 @@ class ImplementationPlace(unittest.TestCase):
                                       cli_args=['--worktree', '--wait=900s'], force=False,
                                       max_restarts=1, flow='f', new_worktree=False,
                                       worktree_path=None)
-            sessions.cmd_run(args)
+            runcmd.cmd_run(args)
             started_in = Path(os.getcwd()).resolve()
         kind, target, cli_args, _, flow, extra = start.call_args.args
         self.assertEqual(started_in, (self.repo.parent / 'workspaces/repo/Add-cache').resolve())
@@ -2007,11 +2007,11 @@ class ImplementationPlace(unittest.TestCase):
                                       new_worktree=False, worktree_path=None)
             with self.assertRaises(SystemExit), \
                     unittest.mock.patch('sys.stdout', new_callable=__import__('io').StringIO) as out:
-                sessions.cmd_run(args)
+                runcmd.cmd_run(args)
             self.assertIn('Recommended: here', out.getvalue())
             start.assert_not_called()
             args.cli_args = []
-            sessions.cmd_run(args)
+            runcmd.cmd_run(args)
             start.assert_called_once()
 
 
@@ -2984,9 +2984,9 @@ class RunNames(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, state), \
                 unittest.mock.patch.object(sessions, 'require_tools'), \
                 unittest.mock.patch.object(sessions, 'start_session') as start, \
-                unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:
+                unittest.mock.patch.object(runcmd, 'die', side_effect=SystemExit) as die:
             with self.assertRaises(SystemExit):
-                sessions.cmd_run(args)
+                runcmd.cmd_run(args)
         self.assertIn('remove its folder from .gitignore', die.call_args.args[0])
         start.assert_not_called()
         self.assertFalse((self.repo.parent / 'workspaces').exists())  # no worktree was made

@@ -469,7 +469,7 @@ ALLOWED_RAW_WRITES = {
     ('sessions.py', 'launch_supervisor'): 'supervisor.log: the output stream of the child',
     ('steps.py', 'copy_configs'): 'config files in the integration worktree',
     ('steps.py', 'write_text'): 'the helper for files that Git tracks in a worktree',
-    ('steps.py', 'start_epic'): 'the design file in the integration worktree',
+    ('steps.py', 'write_files'): 'the design file in the integration worktree',
     ('supervisor/core.py', '__init__'): 'output.log: the output stream of the runner',
     ('templates.py', 'router_template'): 'a temporary folder',
     ('templates.py', 'cmd_config_init'): 'config files and their backups',

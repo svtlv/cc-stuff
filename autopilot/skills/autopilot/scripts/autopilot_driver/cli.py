@@ -10,7 +10,8 @@ from .docsconfig import cmd_set_docs
 from .capabilities import cmd_catalog
 from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
-from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
+from .sessions import cmd_list, cmd_plan, cmd_plan_review
+from .runcmd import cmd_run
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .backlog import cmd_backlog_add, cmd_backlog_list

@@ -1,4 +1,5 @@
-"""Sessions: discovery (list), shims, tool checks and the plan, plan-review and run commands."""
+"""Sessions: discovery (list), shims, tool checks, the session launch and the plan and
+plan-review commands. The run command is in runcmd."""
 import contextlib
 import hashlib
 import os
@@ -9,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import common, journal
+from . import common
 from .common import (
     detach_kwargs, die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
@@ -17,16 +18,12 @@ from .ini import cli_config_paths, merged
 from .timing import load_policy
 from .capabilities import (
     codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review)
-from .worktree import dirty_snapshot, flow_baseline
-from .place import (
-    WORKTREE_STEPS, implementation_place, move_to_worktree, plan_branch, worktree_plan)
+from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
-from .plancheck import check_plan
 from .layout import context_block, detect_layout
 from .flows import (
-    FlowError, launch_problem, load_flow, queue_prompts, session_owner, set_step,
-    step_description, step_id)
-from .gitlock import git_lock, story_launch
+    FlowError, launch_problem, load_flow, queue_prompts, session_owner, step_description)
+from .gitlock import story_launch
 
 
 def in_repo(meta, repo):
@@ -371,177 +368,3 @@ def cmd_plan_review(args):
     start_session('plan', args.plan, args.cli_args, args.max_restarts, args.flow,
                   extra={'mode': 'review'})
 
-
-def cmd_run(args):
-    refuse_launch(args.flow)
-    require_tools()
-    cli_args = list(args.cli_args)
-    if getattr(args, 'branch', None) and not any(a == '--branch' or a.startswith('--branch=') for a in cli_args):
-        cli_args += ['--branch', args.branch]  # the runner's flag: the run branch's name
-    new_worktree = args.new_worktree or bool(args.worktree_path)
-    if '--worktree' in cli_args:
-        # the runner's own worktree lands inside .ralphex/worktrees/; make it beside the folder
-        cli_args.remove('--worktree')
-        new_worktree = True
-    if new_worktree:
-        run_in_new_worktree(args, cli_args)
-        return
-    plan = Path(args.plan)
-    if not plan.exists():
-        die(f'plan file not found: {plan}')
-    repo = common.git_root() or '.'
-    plan_checks(args, repo, plan)
-    story = story_run(args, repo)
-    place_check(args, repo, plan, 'here')
-    if not story:
-        start_session('run', plan.as_posix(), cli_args, args.max_restarts, args.flow)
-        return
-    target = Path(os.path.relpath(plan.resolve(), repo)).as_posix() if plan.is_absolute() \
-        else plan.as_posix()
-    result = start_session('run', target, cli_args, args.max_restarts, args.flow,
-                           {'step': story['step'], 'design': story['design']}, report=False)
-    try:
-        set_step(args.flow, story['step'], 'running', plan=target, session=result['session'])
-    except (FlowError, common.LockTimeout) as exc:
-        die(f"the run {result['session']} started, but story {story['step']} is not marked "
-            f'running: {exc}')
-    emit(dict(result, step=story['step']))
-
-
-def plan_checks(args, repo, plan):
-    """Stop before any change when the runner cannot use the plan or Git ignores it."""
-    verdict = check_plan(plan)
-    if verdict['verdict'] == 'redesign' and not args.force:
-        die('the runner cannot use this plan: ' + '; '.join(verdict['problems']) +
-            '. Redesign it with the autopilot-plan skill (--redesign), or pass --force')
-    if common.run_quiet(['git', 'check-ignore', '-q', '--', str(plan.resolve())], cwd=repo)[0] == 0:
-        # a setup error in the repository: the run commits its plan, git refuses an ignored one
-        die(f'git ignores the plan {plan}: remove its folder from .gitignore. The run commits '
-            'the plan and archives it to completed/ at the end')
-
-
-def place_check(args, repo, plan, wanted):
-    """Stop when the run cannot work in the wanted place (worktree or here)."""
-    place = implementation_place(repo, plan=plan)
-    choice = next(o for o in place['options'] if o['option'] == wanted)
-    if not choice['usable'] and not args.force:
-        die(f"cannot run in {choice['text']}: {choice['reason']}. "
-            + (f"Recommended: {place['recommended']} ({place['why']})" if place['recommended']
-               else 'Fix it first') + '; see the place command')
-
-
-NEW_WORKTREE_STEPS = (*WORKTREE_STEPS, 'reserve', 'launch')
-
-
-def run_in_new_worktree(args, cli_args):
-    """run --new-worktree as one journaled operation (journal kind new-worktree).
-
-    The journal is new-worktree-<hash of repo and plan>.json in the flow's ops/ folder, else
-    in <state>/ops/; its lock is held from the first lookup to the end. A kill at any point
-    leaves it, and the same command continues at the first open step, also when the restore
-    step has taken the plan out of this checkout: the plan then comes from the worktree. A
-    rerun after the journal is gone finds the session by the op_id in its worktree record.
-    """
-    repo = common.git_root()
-    if not repo:
-        die('not inside a git repository')
-    if getattr(args, 'step', None) is not None:
-        story = story_run(args, repo)
-        die(f"story {story['step']} runs in its own worktree ({story['worktree']}): drop "
-            '--new-worktree, --worktree-path and the runner flag --worktree')
-    plan = Path(args.plan)
-    try:
-        plan_rel = plan.resolve().relative_to(Path(repo).resolve()).as_posix()
-    except ValueError:
-        die(f'the plan {plan} is not inside the repository {repo}')
-    branch = plan_branch({'argv': ['ralphex', *cli_args], 'target': str(plan)})
-    params = {'repo': repo, 'plan': plan_rel, 'branch': branch,
-              'path': os.path.abspath(args.worktree_path) if args.worktree_path else None}
-    key = journal.digest(repo, plan_rel)
-    folder = journal.ops_dir(flow=args.flow)
-    try:
-        with journal.op_lock(folder, 'new-worktree', key):
-            path = folder / f'new-worktree-{key}.json'
-            old = read_json(path)
-            if not (isinstance(old, dict) and old.get('params') == params):
-                if isinstance(old, dict) and old.get('done'):
-                    was = old.get('params') or {}
-                    die(f"{path} holds an unfinished run of this plan (branch {was.get('branch')}"
-                        f", worktree path {was.get('path') or 'default'}): run that command "
-                        'again to finish it first')
-                started = op_session(journal.op_id('new-worktree', key, params), plan.exists())
-                if started:
-                    emit(dict(started, resumed=True))
-                    return
-                if not plan.exists():
-                    die(f'plan file not found: {plan}')
-                plan_checks(args, repo, plan)
-                place_check(args, repo, plan, 'worktree')
-            try:
-                j = journal.begin(folder, 'new-worktree', key, params=params,
-                                  steps=NEW_WORKTREE_STEPS)
-            except journal.JournalError as exc:
-                die(str(exc))
-            if 'target' not in j.data:
-                j.store(**worktree_plan(repo, plan, branch, params['path'],
-                                        flow_baseline(args.flow)))
-            wt = dict(move_to_worktree(j.step, repo, branch, j.data, git_guard(args.flow)),
-                      op_id=j.op_id)
-            os.chdir(wt['path'])
-            sid = j.step('reserve', lambda: {'session': new_session_id('run')})['session']
-            result = j.step('launch', lambda: launch_reserved(
-                sid, 'run', j.data['plan_rel'], cli_args, args.max_restarts, args.flow,
-                {'source_repo': repo, 'worktree': wt}), check=lambda: launched(sid))
-            resumed = j.resumed
-            j.finish()
-    except common.LockTimeout as exc:
-        die(str(exc))
-    emit(dict(result, resumed=True) if resumed else result)
-
-
-def git_guard(flow):
-    """The lock of each Git step of run --new-worktree: git_lock of a flow with flow.json."""
-    if flow and load_flow(flow) is not None:
-        return lambda: git_lock(flow)
-    return contextlib.nullcontext
-
-
-def op_session(op_id, plan_here):
-    """The start result of the session that run --new-worktree op_id started, for a rerun
-    after its journal is gone: always when the plan has left this checkout (the run moved it),
-    else only while that session is active (a new run of an ended one starts a session)."""
-    root = state_root() / 'sessions'
-    for d in sorted(root.iterdir(), reverse=True) if root.is_dir() else ():
-        meta = read_json(d / 'session.json')
-        if not isinstance(meta, dict) or (meta.get('worktree') or {}).get('op_id') != op_id:
-            continue
-        st = read_json(d / 'state.json', {}) or {}
-        if plan_here and not session_active(st):
-            return None
-        return session_result(d, meta, st)
-    return None
-
-
-def story_run(args, repo):
-    """{step, design, worktree} of `run --step`, checked: its flow, its worktree, its state."""
-    if getattr(args, 'step', None) is None:
-        return None
-    if not args.flow:
-        die('--step needs --flow: the story belongs to the design of a flow')
-    sid = step_id(args.step)
-    info = load_flow(args.flow)
-    if info is None:
-        die(f'flow {args.flow} has no flow.json: start it with flow start')
-    step = (info.get('steps') or {}).get(sid)
-    if step is None:
-        die(f'flow {args.flow} has no story {sid}')
-    if not step.get('worktree'):
-        die(f'story {sid} has no worktree yet: run design worktree {sid} --flow {args.flow}')
-    if Path(step['worktree']).resolve() != Path(repo).resolve():
-        die(f"run story {sid} from its worktree: {step['worktree']}")
-    state = step.get('state') or 'queued'
-    if state not in ('planning', 'running'):
-        die(f'story {sid} is {state}: a run starts from planning (design worktree) or '
-            'continues a running story')
-    return {'step': sid, 'design': (info.get('design') or {}).get('path'),
-            'worktree': step['worktree']}

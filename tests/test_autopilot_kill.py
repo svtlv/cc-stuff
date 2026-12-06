@@ -28,11 +28,11 @@ CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
-    common, flows, gitlock, journal, publish, sessions, steps)
+    common, flows, gitlock, journal, publish, runcmd, sessions, steps)
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN  # noqa: E402
-from test_autopilot_steps import EPIC, GH, GLAB, SMALL  # noqa: E402
+from test_autopilot_steps import EPIC, GH, GLAB, PLAN, SMALL  # noqa: E402
 
 KILLED = 137
 STALE_S = 1  # AUTOPILOT_LOCK_STALE of a killed run, of its rerun and of the lock check
@@ -967,7 +967,7 @@ class RunNewWorktree(KillCase):
 
     def matrix(self):
         return Matrix(self, self.fixture, self.command, self.snapshot,
-                      {'new-worktree': sessions.NEW_WORKTREE_STEPS},
+                      {'new-worktree': runcmd.NEW_WORKTREE_STEPS},
                       extra=('state-write.tmp', 'state-write.renamed'), cleanup=self.cleanup)
 
     def test_a_kill_at_every_point_ends_like_a_run_with_no_kill(self):
@@ -1148,11 +1148,15 @@ class ReservedLaunch(KillCase):
                 'kind': 'run', 'flow': 'f1', 'argv': ['ralphex', 'p.md'],
                 'worktree': {'op_id': op}})
             common.write_json(folder / 'state.json', {'status': 'done', 'pid': 1})
-        self.assertEqual(sessions.op_session('OP', plan_here=False)['session'], self.SID)
-        self.assertIsNone(sessions.op_session('OP', plan_here=True))  # ended: a new run
+        self.assertEqual(runcmd.op_session('OP', active_only=False)['session'], self.SID)
+        self.assertIsNone(runcmd.op_session('OP', active_only=True))  # ended: a new run
         common.write_json(self.sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
-        self.assertEqual(sessions.op_session('OP', plan_here=True)['session'], self.SID)
-        self.assertIsNone(sessions.op_session('NONE', plan_here=False))
+        self.assertEqual(runcmd.op_session('OP', active_only=True)['session'], self.SID)
+        self.assertIsNone(runcmd.op_session('NONE', active_only=False))
+        common.write_json(other / 'session.json', {  # run --step keeps op_id in session.json
+            'kind': 'run', 'flow': 'f1', 'argv': ['ralphex', 'p.md'], 'op_id': 'STEP'})
+        self.assertEqual(runcmd.op_session('STEP', active_only=False)['session'], other.name)
+        self.assertIsNone(runcmd.op_session('STEP', active_only=True))
 
 
 # ssh for every remote URL: it serves the bare repository FAKE_REMOTE and logs each push
@@ -1180,48 +1184,70 @@ def git_env(cwd, env, *args):
                           encoding='utf-8', env={**os.environ, **env}).stdout.strip()
 
 
+def remote_tools(folder):
+    """The bare remote, ssh (it logs each push), gh and glab with persistent requests: (the
+    environment of a child, the remote folder)."""
+    fakebin, remote = folder / 'bin', folder / 'remote.git'
+    fakebin.mkdir(parents=True)
+    git_out(folder, 'init', '-q', '--bare', str(remote))
+    ssh = executable(fakebin / 'ssh', SSH)
+    for name, source in (('gh', GH), ('glab', GLAB)):
+        executable(fakebin / name, source)
+    env = {'FAKE_REMOTE': str(remote), 'FAKE_PUSH_LOG': str(folder / 'pushes.log'),
+           'FAKE_GH_CALLS': str(folder / 'gh.jsonl'),
+           'FAKE_GLAB_CALLS': str(folder / 'glab.jsonl'),
+           'FAKE_PR_STATE': str(folder / 'prs.json'), 'AUTOPILOT_CONFIG': str(folder / 'none'),
+           'GIT_SSH_COMMAND': shlex.join([Path(sys.executable).as_posix(), ssh.as_posix()]),
+           'GIT_SSH_VARIANT': 'ssh', 'PATH': str(fakebin) + os.pathsep + os.environ['PATH'],
+           **GIT_ID}
+    if os.name == 'nt':
+        env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
+    return env, remote
+
+
+def remote_repo(folder, env, host):
+    """A repository on master with one commit, pushed to the remote of remote_tools."""
+    repo = folder / 'repo'
+    git_out(folder, 'init', '-q', '-b', 'master', str(repo))
+    (repo / 'README.md').write_text('readme\n', encoding='utf-8')
+    git_out(repo, 'add', '.')
+    git_out(repo, 'commit', '-qm', 'init')
+    git_out(repo, 'remote', 'add', 'origin', HOSTS[host])
+    git_env(repo, env, 'push', '-q', 'origin', 'master')
+    return repo
+
+
+def clear_logs(folder):
+    """The push and request logs start empty after the setup of a case."""
+    for name in ('pushes.log', 'gh.jsonl', 'glab.jsonl'):
+        with contextlib.suppress(FileNotFoundError):
+            (folder / name).unlink()
+
+
+def push_count(folder):
+    pushes = folder / 'pushes.log'
+    return len(pushes.read_text().splitlines()) if pushes.exists() else 0
+
+
 class Publish(KillCase):
     """publish killed at every crash point, for a story and a single run, on GitHub and on
     GitLab: the same command continues, with one push, one request, the same flow record and
     the same decision lines as a run with no kill."""
 
-    def tools(self, folder):
-        """The bare remote, ssh (it logs each push), gh and glab with persistent requests."""
-        fakebin, remote = folder / 'bin', folder / 'remote.git'
-        fakebin.mkdir(parents=True)
-        git_out(folder, 'init', '-q', '--bare', str(remote))
-        ssh = executable(fakebin / 'ssh', SSH)
-        for name, source in (('gh', GH), ('glab', GLAB)):
-            executable(fakebin / name, source)
-        env = {'FAKE_REMOTE': str(remote), 'FAKE_PUSH_LOG': str(folder / 'pushes.log'),
-               'FAKE_GH_CALLS': str(folder / 'gh.jsonl'),
-               'FAKE_GLAB_CALLS': str(folder / 'glab.jsonl'),
-               'FAKE_PR_STATE': str(folder / 'prs.json'), 'AUTOPILOT_CONFIG': str(folder / 'none'),
-               'GIT_SSH_COMMAND': shlex.join([Path(sys.executable).as_posix(), ssh.as_posix()]),
-               'GIT_SSH_VARIANT': 'ssh', 'PATH': str(fakebin) + os.pathsep + os.environ['PATH'],
-               **GIT_ID}
-        if os.name == 'nt':
-            env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
-        return env, remote
+    @staticmethod
+    def tools(folder):
+        return remote_tools(folder)
 
-    def repo(self, folder, env, host):
-        repo = folder / 'repo'
-        git_out(folder, 'init', '-q', '-b', 'master', str(repo))
-        (repo / 'README.md').write_text('readme\n', encoding='utf-8')
-        git_out(repo, 'add', '.')
-        git_out(repo, 'commit', '-qm', 'init')
-        git_out(repo, 'remote', 'add', 'origin', HOSTS[host])
-        git_env(repo, env, 'push', '-q', 'origin', 'master')
-        return repo
+    @staticmethod
+    def repo(folder, env, host):
+        return remote_repo(folder, env, host)
 
     @staticmethod
     def ready(ctx):
         """A backlog item for the publish commit; the logs start empty after the setup."""
         (ctx.wt / ITEM).parent.mkdir(parents=True, exist_ok=True)
         (ctx.wt / ITEM).write_text('# Item\n', encoding='utf-8')
-        for name in ('pushes.log', 'gh.jsonl', 'glab.jsonl'):
-            with contextlib.suppress(FileNotFoundError):
-                (ctx.folder / name).unlink()
+        clear_logs(ctx.folder)
         return ctx
 
     def story_fixture(self, folder, host='github'):
@@ -1429,6 +1455,286 @@ class Publish(KillCase):
         self.assertTrue(texts[2].startswith('Opened pull request'))
         [line] = common.read_jsonl(ctx.state / 'flows' / ctx.flow / 'ops' / journal.OPS_LOG)
         self.assertEqual((line['event'], line['reconciled']), ('superseded', True))
+
+
+
+STORY_PLAN = 'docs/plans/20261201-catalog.md'
+
+
+def worktree_list(repo, case):
+    """(path, branch) of every worktree of repo; the case folder becomes <case>."""
+    trees, path = [], None
+    for line in git_out(repo, 'worktree', 'list', '--porcelain').splitlines():
+        if line.startswith('worktree '):
+            path = line[len('worktree '):].replace(str(case), '<case>')
+        elif line.startswith('branch '):
+            trees.append((path, line[len('branch refs/heads/'):]))
+    return trees
+
+
+def history(story):
+    return [(h.get('from'), h.get('to')) for h in story.get('history') or []]
+
+
+class StoryOperations(KillCase):
+    """design start, design worktree and run --step killed at every crash point: the same
+    command continues and ends like a run with no kill. One epic branch, one design commit,
+    one push, one worktree, one session and the right story state."""
+
+    @staticmethod
+    @contextlib.contextmanager
+    def in_case(ctx):
+        """The environment of the case for a step of its setup in this process."""
+        env = {k: v for k, v in ctx.env.items() if v is not None}
+        with mock.patch.dict(os.environ, {**env, 'AUTOPILOT_STATE_DIR': str(ctx.state)}):
+            yield
+
+    def accept(self, ctx):
+        """Accept the design file as it is now (the design-review answer)."""
+        with self.in_case(ctx):
+            flows.accept_design(ctx.flow, {'path': DESIGN, 'blob': flows.blob_hash(
+                (ctx.repo / DESIGN).read_bytes())}, 'user')
+
+    def flow_fixture(self, folder):
+        """A repository with a remote, an untracked runner config and a complex flow whose
+        design revision is accepted; the push and request logs start empty."""
+        folder.mkdir(parents=True, exist_ok=True)
+        env, remote = remote_tools(folder)
+        repo = remote_repo(folder, env, 'github')
+        (repo / '.ralphex').mkdir()
+        (repo / '.ralphex/config').write_text('executor = claude\n', encoding='utf-8')
+        (repo / DESIGN).parent.mkdir(parents=True)
+        (repo / DESIGN).write_text(SMALL, encoding='utf-8')
+        ctx = types.SimpleNamespace(folder=folder, state=folder / 'state', env=env,
+                                    remote=remote, repo=repo, wt=None)
+        with self.in_case(ctx):
+            ctx.flow = flows.start_flow('complex', 'build the digest platform',
+                                        str(repo))['flow']
+        self.accept(ctx)
+        clear_logs(folder)
+        return ctx
+
+    def started_fixture(self, folder):
+        """flow_fixture after design start."""
+        ctx = self.flow_fixture(folder)
+        with self.in_case(ctx):
+            steps.start_epic(ctx.flow, ctx.repo / DESIGN)
+        clear_logs(folder)
+        return ctx
+
+    def story_fixture(self, folder):
+        """started_fixture after design worktree 1, with the plan of story 1 in its worktree.
+        The runner only waits; the model CLIs are logged in."""
+        ctx = self.started_fixture(folder)
+        with self.in_case(ctx):
+            ctx.wt = Path(steps.open_step(ctx.flow, '1')['worktree'])
+        (ctx.wt / STORY_PLAN).parent.mkdir(parents=True, exist_ok=True)
+        (ctx.wt / STORY_PLAN).write_text(PLAN, encoding='utf-8')
+        for name in ('claude', 'codex'):
+            executable(folder / 'bin' / name, MODEL_CLI)
+        none = str(folder / 'none')
+        ctx.env.update({
+            'AUTOPILOT_CLI': str(executable(folder / 'runner', RUNNER)),
+            'AUTOPILOT_NO_ROUTER': '1', 'AUTOPILOT_CODEX_LOGIN_OK': '1', 'AUTOPILOT_BACKOFF': '0',
+            'AUTOPILOT_WAKE': 'off', 'RALPHEX_CONFIG_DIR': none, 'AGROUTER_CONFIG_DIR': none,
+            'PYTHONUTF8': '1', 'TMUX': None, 'KITTY_LISTEN_ON': None})
+        return ctx
+
+    @staticmethod
+    def start(ctx, crash):
+        return run_cli(['design', 'start', DESIGN, '--flow', ctx.flow], ctx.state, crash,
+                       cwd=ctx.repo, env=ctx.env)
+
+    @staticmethod
+    def open(ctx, crash):
+        return run_cli(['design', 'worktree', '1', '--flow', ctx.flow], ctx.state, crash,
+                       cwd=ctx.repo, env=ctx.env)
+
+    @staticmethod
+    def run_step(ctx, crash):
+        return run_cli(['run', '--plan', STORY_PLAN, '--flow', ctx.flow, '--step', '1'],
+                       ctx.state, crash, cwd=ctx.wt, env=ctx.env)
+
+    @staticmethod
+    def cleanup(ctx):
+        stop_sessions(ctx.state)
+
+    @staticmethod
+    def info(ctx):
+        return common.read_json(ctx.state / 'flows' / ctx.flow / 'flow.json')
+
+    def epic_snapshot(self, ctx):
+        """The end state of design start: the epic branch here and on the remote, the
+        worktrees, the flow record and the flow log."""
+        case, info = str(ctx.folder), self.info(ctx)
+        epic = info.get('epic') or {}
+        tip = git_out(ctx.repo, 'rev-parse', EPIC)
+        there = git_out(ctx.repo, 'ls-remote', str(ctx.remote), f'refs/heads/{EPIC}').split()
+        return {
+            'pushes': push_count(ctx.folder), 'remote_is_tip': there[:1] == [tip],
+            'commits': git_out(ctx.repo, 'log', '--format=%s', f'master..{EPIC}').splitlines(),
+            'committed': git_out(ctx.repo, 'show', '--name-only', '--format=', EPIC).split(),
+            'dirty': sorted(porcelain_paths(epic['worktree'])),
+            'worktrees': worktree_list(ctx.repo, case),
+            'owner': steps.branch_owner(str(ctx.repo), EPIC) == ctx.flow,
+            'epic': {k: str(epic.get(k)).replace(case, '<case>') for k in (
+                'branch', 'slug', 'worktree', 'base', 'path', 'remote', 'host', 'title')},
+            'stage': info.get('stage'), 'design': (info.get('design') or {}).get('path'),
+            'stories': {k: s.get('state') for k, s in info['steps'].items()},
+            'decisions': [d.get('text') for d in common.read_jsonl(
+                ctx.state / 'flows' / ctx.flow / 'decisions.jsonl')],
+        }
+
+    def worktree_snapshot(self, ctx):
+        """The end state of design worktree: the worktrees, the branches, the story record."""
+        case, info = str(ctx.folder), self.info(ctx)
+        story = info['steps']['1']
+        return {
+            'worktrees': worktree_list(ctx.repo, case),
+            'branches': git_out(ctx.repo, 'branch', '--format=%(refname:short)').splitlines(),
+            'story': {k: str(story.get(k)).replace(case, '<case>') for k in (
+                'state', 'branch', 'worktree', 'base')},
+            'forked_from_epic': story.get('forked_from') == git_out(ctx.repo, 'rev-parse', EPIC),
+            'history': history(story),
+            'stories': {k: s.get('state') for k, s in info['steps'].items()},
+            'config': (Path(story['worktree']) / '.ralphex/config').is_file(),
+        }
+
+    def run_snapshot(self, ctx):
+        """The end state of run --step: the sessions and the story record."""
+        story = self.info(ctx)['steps']['1']
+        folder, found = ctx.state / 'sessions', []
+        for d in sorted(folder.iterdir()) if folder.is_dir() else ():
+            meta = common.read_json(d / 'session.json', {}) or {}
+            st = common.read_json(d / 'state.json', {}) or {}
+            found.append({'kind': meta.get('kind'), 'target': meta.get('target'),
+                          'step': meta.get('step'), 'op_id': bool(meta.get('op_id')),
+                          'registered': bool(st.get('pid')), 'alive': common.pid_alive(st.get('pid')),
+                          'the_story_session': story.get('session') == d.name})
+        return {'sessions': found, 'state': story.get('state'), 'plan': story.get('plan'),
+                'history': history(story)}
+
+    def test_design_start(self):
+        matrix = Matrix(self, self.flow_fixture, self.start, self.epic_snapshot,
+                        {'design-start': steps.DESIGN_START_STEPS}, extra=STATE_WRITES)
+        self.assertIn('design-start.push.done', matrix.points())
+        matrix.run()
+        end = matrix.expected
+        self.assertEqual((end['pushes'], end['remote_is_tip'], end['owner']), (1, True, True))
+        [commit] = end['commits']
+        self.assertTrue(commit.startswith('docs(design): add the epic '), commit)
+        self.assertEqual((end['committed'], end['dirty']), ([DESIGN], ['.ralphex/config']))
+        self.assertEqual([b for _, b in end['worktrees']], ['master', EPIC])
+        self.assertEqual((end['stage'], end['design'], end['epic']['branch']),
+                         ('steps', DESIGN, EPIC))
+        self.assertEqual(end['stories'], {'1': 'queued', '2': 'queued', '3': 'queued'})
+        self.assertEqual(end['decisions'], [])
+
+    def test_design_worktree(self):
+        matrix = Matrix(self, self.started_fixture, self.open, self.worktree_snapshot,
+                        {'design-worktree': steps.DESIGN_WORKTREE_STEPS}, extra=STATE_WRITES)
+        matrix.run()
+        end = matrix.expected
+        self.assertEqual([b for _, b in end['worktrees']], ['master', EPIC, STORY_BRANCH])
+        self.assertEqual(end['branches'], [EPIC, STORY_BRANCH, 'master'])
+        self.assertEqual((end['story']['state'], end['story']['branch'], end['story']['base']),
+                         ('planning', STORY_BRANCH, EPIC))
+        self.assertTrue(end['forked_from_epic'])
+        self.assertTrue(end['config'])
+        self.assertEqual(end['history'], [('queued', 'planning')])
+        self.assertEqual(end['stories'], {'1': 'planning', '2': 'queued', '3': 'queued'})
+
+    def test_run_step(self):
+        matrix = Matrix(self, self.story_fixture, self.run_step, self.run_snapshot,
+                        {'run-step': runcmd.RUN_STEP_STEPS}, extra=STATE_WRITES,
+                        cleanup=self.cleanup)
+        self.assertIn('run-step.mark-running.done', matrix.points())
+        matrix.run()
+        end = matrix.expected
+        self.assertEqual(end['sessions'], [{
+            'kind': 'run', 'target': STORY_PLAN, 'step': '1', 'op_id': True, 'registered': True,
+            'alive': True, 'the_story_session': True}])
+        self.assertEqual((end['state'], end['plan']), ('running', STORY_PLAN))
+        self.assertEqual(end['history'], [('queued', 'planning'), ('planning', 'running')])
+
+    def test_a_kill_after_set_step_adds_no_second_running_line(self):
+        """mark-running checks the flow record: the story is running with the reserved
+        session, so set_step is not called again; after the journal is gone the same command
+        reports the same session."""
+        ctx = self.story_fixture(self.dir / 'case')
+        self.addCleanup(self.cleanup, ctx)
+        self.run_killed(['run', '--plan', STORY_PLAN, '--flow', ctx.flow, '--step', '1'],
+                        'run-step.mark-running.done', state=ctx.state, cwd=ctx.wt, env=ctx.env)
+        story = self.info(ctx)['steps']['1']
+        self.assertEqual(history(story)[-1], ('planning', 'running'))
+        [record] = left_journals(ctx.state, 'run-step')
+        self.assertEqual(record['data']['cli_args'], [])
+        self.assertEqual(story['session'], record['done']['reserve']['data']['session'])
+        res = self.run_step(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertEqual((out['session'], out['step'], out['resumed']),
+                         (story['session'], '1', True))
+        self.assertEqual(history(self.info(ctx)['steps']['1']), history(story))
+        again = self.run_step(ctx, None)  # the journal is gone: the session of the operation
+        self.assertEqual(again.returncode, 0, explain(again))
+        self.assertEqual(json.loads(again.stdout.strip().splitlines()[-1])['session'],
+                         story['session'])
+        self.assertEqual(len(list((ctx.state / 'sessions').iterdir())), 1)
+        self.assertEqual(history(self.info(ctx)['steps']['1']), history(story))
+
+    def test_a_new_revision_after_a_stopped_design_start_logs_the_stopped_one(self):
+        ctx = self.flow_fixture(self.dir / 'case')
+        self.run_killed(['design', 'start', DESIGN, '--flow', ctx.flow], 'design-start.push.before',
+                        state=ctx.state, cwd=ctx.repo, env=ctx.env)
+        first = git_out(ctx.repo, 'rev-parse', EPIC)
+        (ctx.repo / DESIGN).write_text(SMALL.replace('Digest setups', 'Digest presets'),
+                                       encoding='utf-8')
+        self.accept(ctx)
+        res = self.start(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        self.assertNotIn('resumed', json.loads(res.stdout.strip().splitlines()[-1]))
+        end = self.epic_snapshot(ctx)
+        self.assertEqual(len(end['commits']), 2)
+        self.assertEqual(git_out(ctx.repo, 'rev-parse', f'{EPIC}~1'), first)
+        self.assertEqual((end['pushes'], end['remote_is_tip']), (1, True))
+        self.assertIn('Digest presets', git_out(ctx.repo, 'show', f'{EPIC}:{DESIGN}'))
+        self.assertEqual(end['decisions'], [
+            f'A stopped design start of {DESIGN} is replaced (done: branch, files, commit); '
+            f'it committed {first[:12]}'])
+        [line] = common.read_jsonl(ctx.state / 'flows' / ctx.flow / 'ops' / journal.OPS_LOG)
+        self.assertEqual((line['event'], line['journal'], line['reconciled']),
+                         ('superseded', 'design-start', True))
+        self.assertEqual(left_journals(ctx.state), [])
+
+    def test_a_failed_create_ends_the_journal_and_queues_the_story(self):
+        ctx = self.started_fixture(self.dir / 'case')
+        with self.in_case(ctx), mock.patch.object(
+                steps, 'add_worktree', side_effect=flows.FlowError('git worktree add failed')):
+            with self.assertRaisesRegex(flows.FlowError, 'git worktree add failed'):
+                steps.open_step(ctx.flow, '1')
+        self.assertEqual(left_journals(ctx.state), [])
+        story = self.info(ctx)['steps']['1']
+        self.assertEqual((story['state'], history(story)),
+                         ('queued', [('queued', 'planning'), ('planning', 'queued')]))
+        res = self.open(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        self.assertEqual(self.info(ctx)['steps']['1']['state'], 'planning')
+
+    def test_an_open_journal_of_a_story_that_failed_meanwhile_ends_with_the_error(self):
+        ctx = self.started_fixture(self.dir / 'case')
+        self.run_killed(['design', 'worktree', '1', '--flow', ctx.flow],
+                        'design-worktree.reserve.before', state=ctx.state, cwd=ctx.repo,
+                        env=ctx.env)
+        self.assertEqual(len(left_journals(ctx.state, 'design-worktree')), 1)
+        with self.in_case(ctx):
+            flows.set_step(ctx.flow, '1', 'failed', reason='given up')
+        res = self.open(ctx, None)
+        self.assertEqual(res.returncode, 1, explain(res))
+        self.assertIn('cannot go from failed to planning', res.stdout)
+        self.assertEqual(left_journals(ctx.state), [])
+        self.assertEqual(self.info(ctx)['steps']['1']['state'], 'failed')
+        self.assertEqual(worktree_list(ctx.repo, ctx.folder)[-1][1], EPIC)  # no story worktree
 
 
 if __name__ == '__main__':

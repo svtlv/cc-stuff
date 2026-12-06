@@ -15,8 +15,8 @@ from .sessions import refuse_launch, start_session
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
                 'max_restarts', 'created', 'flow', 'executor', 'policy', 'created_iso',
                 'repo_hash', 'plan_review', 'baseline')
-# v1 extras that belong to the first start of a run only
-FIRST_START_KEYS = ('source_repo', 'worktree', 'mode')
+# extras that belong to the first start of a run only (op_id: the run --step that started it)
+FIRST_START_KEYS = ('source_repo', 'worktree', 'mode', 'op_id')
 
 
 def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
@@ -82,7 +82,8 @@ def resume_extra(meta):
     """The session metadata that start_session takes as extra: step, design, context ...
 
     The keys start_session writes itself are made again; the v1 extras of the first start
-    (the new worktree it made, its source checkout, a review mode) do not repeat.
+    (the new worktree it made, its source checkout, a review mode, the op_id of the run
+    --step that started it) do not repeat.
     """
     return {k: v for k, v in meta.items() if k not in SESSION_KEYS + FIRST_START_KEYS}
 
