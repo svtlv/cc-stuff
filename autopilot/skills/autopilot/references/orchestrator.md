@@ -76,9 +76,10 @@ the flow watcher lease and returns when the flow needs the chat:
 | Line | Action |
 |---|---|
 | `[Story 3: UserService · run] ...` or `[plan] ...` | Post the update line as it is. Post nothing else for it. |
-| `QUESTION <qid> ...` | Relay it (below). |
+| `QUESTION <qid> ...` | Relay it (below). The marks `REPLAY`, `REPOST` and `NOT SHOWN` also need the full text again. |
 | `Story 3: UserService: planning → running` | Post it as one line. A new `ready` story can start: see "Parallel Stories". |
 | `⏱ <qid> no reply ...` | Post it. The queue took the recommendation. |
+| `waiting for you: <qid> (worker <label>)` in the flow line, or ` · waiting for you: <qid>` in an update tag | A worker or a session waits for the answer of the user. Say so when the user asks what the flow does. |
 | `LOST`, `NO WORKER`, `QUIET WORKER` | Restart the worker ("Restart a Worker"). |
 | `FLOW stopping → stopped` | The flow stopped: stop the finished worker subagents, then report. |
 | `NO NEWS` | Post nothing. Run `flow next` again. |
@@ -94,23 +95,41 @@ the flow: run `AP flow stop --flow <flow>`, then report.
 ## Relay a Question
 
 The queue serves one question at a time. Only the head (the oldest open
-question) has a running timer, and it starts at `question shown`.
+question) has a running timer, and it starts at `question shown`. Every
+queue question is timed, so follow "Showing a Question" in `hosts.md`: plain
+text, a push notification, the text as the last part, and the turn ends.
 
-1. Show the question to the user in plain text: the story it is about,
-   the options, the recommendation and the time ("Asking" in
-   `response-times.md`). When the question has a `details:` file, read it
-   and show its content in short form (an explanation, a draft or a
-   diff summary).
-2. Run `AP question shown <qid>`. The timer starts now.
-3. On the reply, run the `answer:` command from the `flow next` text with
-   `--by user`. For a trivial reply ("you choose"), use `--by agent`.
-4. "wait" or "more time" gives `AP question extend <qid> --by 30m`;
-   "don't decide for me" gives `--never`.
+1. Read the details first. When the question has a `details:` file, read it
+   and show its content in short form (an explanation, a draft or a diff
+   summary) before the question. Keep the file path in that short form.
+2. Run `AP question shown <qid> --nudge`, with `--notify` when the host has
+   no push tool. The timer starts now, and the driver prints the final
+   `text`: the question, the numbered options, the recommendation with its
+   reason, the clock time of the default, how to answer, and the worker that
+   waits ("Asking" in `response-times.md`).
+3. Send the push notification (`PushNotification` or the host's equal).
+4. Claude Code: start `AP flow next --flow <flow>` in the background.
+5. Write the `text` as the last part of the last message. Nothing follows
+   it. End the turn.
+6. On the reply, run `AP question answer <qid> --reply "<reply>"`. The
+   driver reads a number, an option text or a known word. `--by` is `user`.
+   For a trivial reply ("you choose"), use `--by agent` with `--reason`.
+   A reply that the driver cannot read returns `understood: false` and the
+   form again: show it and ask once more.
+7. "wait" or "more time" gives `AP question extend <qid> --by 30m` (the
+   `--reply` form does it too); "don't decide for me" gives `--never`.
 
-A `REPLAY` question was shown to an earlier chat: show it again and run
-`question shown` again; the deadline stays. A `REMINDER` asks for one
-reminder line. Do not show a second question before the head is
-answered.
+`REPLAY` (the question was shown to an earlier chat), `REPOST` (no reply
+yet at the reminder time) and `NOT SHOWN` (an earlier `flow next` gave it,
+but the chat never ran `question shown`) each give the full text again.
+Show the text again, run `question shown` again (the deadline stays), send
+the push notification, and end the turn. Do not show a second question
+before the head is answered.
+
+While a head question is open, end every reply with the "Open question"
+block. `AP question list --flow <flow>` gives it as `open_block`: the
+question, the numbered options, the recommendation and the clock time of the
+default. This includes the answer to an unrelated message of the user.
 
 ## Restart a Worker
 
@@ -156,8 +175,16 @@ it asks the design-review question:
 ```
 AP question add --flow <flow> --from design-1 --approve-design docs/designs/<file>.md \
   --question "Start the stories of this epic?" --recommend 1 \
-  --reason "<why>" --decision design --details-file <summary.md>
+  --reason "<why>" --decision design --details-file <flow_dir>/epic-explain.md
 ```
+
+The explanation comes before the question. The design worker runs
+`explain-summarize` on the accepted epic ("Finding explain-summarize" in
+`hosts.md`; the fallback is the compact built-in report) and writes the
+result to `<flow_dir>/epic-explain.md`. That file is the `--details-file`
+of the question: the design-review details file. The driver warns when the
+file is missing, not found or empty. The orchestrator reads the file and
+shows it in short form, with the file path, before the question.
 
 A yes records the Git blob hash of the file as the accepted revision.
 `design start` takes only that revision. A file changed after the yes
@@ -176,14 +203,20 @@ worker step ─► needs the user? ─ no ─► next worker step
         AP question add ... ─► AP flow next --flow <flow> --timeout 60
                                    │ QUESTION <qid>
                                    ▼
-        show it ─► AP question shown <qid> ─► reply ─► AP question answer <qid> ... --by user
+        AP question shown <qid> --nudge ─► notify ─► text, last ─► end turn ─► reply ─► AP question answer <qid> --reply
                                    │
                                    ▼
                    continue the worker step (next <session> --worker <label>)
 ```
 **Note:** the chat sends its own question to the queue, takes it back
-with `flow next`, shows it, answers it and then continues the worker
-step. A session question reaches the runner prompt at `question answer`.
+with `flow next`, shows it, ends the turn, answers it and then continues
+the worker step. A session question reaches the runner prompt at
+`question answer`.
+
+The chat shows a question in the same order as in "Relay a Question": the
+text is the last part and the turn ends. The `--timeout 60` calls of
+`flow next` go on in the next turn, which the reply (or the nudge wake
+line) starts.
 
 Run `flow next` in short chunks (`--timeout 60`) while a session works.
 Post the update lines between the chunks.

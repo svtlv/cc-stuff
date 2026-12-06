@@ -75,6 +75,23 @@ The flow keeps going when the user steps away:
 Only installing software, entering credentials and logging in wait for
 the user without a time limit.
 
+## Showing Questions
+
+Show every question as "Showing a Question" in `references/hosts.md`
+says: plain text, a push notification, and the text as the last part of
+the last message. Nothing follows a question. The turn ends at once.
+Never use a blocking dialog for a timed question.
+
+| Question | Kind |
+|---|---|
+| Triage (`triage`), the epic draft and the design review (`design`), the decision to implement (`decide`), every critical worker question | Timed: plain text, then the notification |
+| An update, an incomplete setup or doc drift in the setup gate (`preflight`) | Timed: plain text, then the notification |
+| The task description (Step 1), missing tools (Step 0), the offer to continue an active flow, a plan to pick (`plan_pick`), free text without a default | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
+
+**Note:** a timed question has a response time. The recommended answer is
+taken when the time ends, so the user may be away. An untimed question
+waits for the user.
+
 ## Step 0 — Setup Gate
 
 Before anything else, even before asking for a task, follow
@@ -106,8 +123,8 @@ before a new one starts.
 Run `AP flow start --task "<task in one line>"`: the flow starts in
 triage. Ask the critical question "One story or an epic?" through the
 queue with `--decision triage` and a recommendation ("Start the Flow" in
-`references/orchestrator.md`). On the answer, run `AP flow kind --flow
-<flow> --kind simple|complex`. Then watch the flow with `AP flow next
+`references/orchestrator.md`) and show it as "Showing Questions" says.
+On the answer, run `AP flow kind --flow <flow> --kind simple|complex`. Then watch the flow with `AP flow next
 --flow <flow>` in the background for the rest of the flow.
 
 ## Step 3 — SIMPLE Path
@@ -136,8 +153,8 @@ consent to run and to open the pull request.
 ## Step 5 — Watch and Relay
 
 On each return of `AP flow next`: post the tagged update lines as they
-are, relay the head question, restart lost workers and start the next
-ready stories (`references/orchestrator.md`). The user can ask about the
+are, relay the head question as "Showing Questions" says, restart lost
+workers and start the next ready stories (`references/orchestrator.md`). The user can ask about the
 flow or have it changed at any time: "stop" gives `AP flow stop`, a
 request about one story goes to its session (`references/control.md`).
 
@@ -160,7 +177,9 @@ and delete the watchdog cron job, when one exists.
 ## Rules
 
 - Each sibling skill's rules apply in its worker.
-- Only the orchestrator talks to the user. Show one question at a time.
+- Only the orchestrator talks to the user. Show one question at a time,
+  as the last part of the message ("Showing a Question" in
+  `references/hosts.md`). Put nothing after it.
 - Ask before starting implementation: the `decide` question of a SIMPLE
   flow, or the design-review question of an epic. Without a reply in
   time, the recommendation is taken.

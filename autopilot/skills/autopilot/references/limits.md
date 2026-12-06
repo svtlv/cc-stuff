@@ -108,7 +108,9 @@ The assertion has limits:
 When the reset is far (category `limit` failure, or `resets_in_s` above
 6 hours while the runner waits in place), choose and recommend one option,
 ask with the `limit` response time (30 min, `response-times.md`),
-and log the choice:
+and log the choice. Show the question as plain text with a push notification,
+as the last part of the message ("Showing a Question" in `hosts.md`). Never
+use a blocking dialog. Nothing follows the question:
 
 | Situation | Options (recommended first) |
 |---|---|

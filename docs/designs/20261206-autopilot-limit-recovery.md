@@ -11,9 +11,9 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Start the supervisor outside the host | none | queued | — | — | — |
-| 2 | Make the driver state and operations kill-safe | none | queued | — | — | — |
-| 3 | Show every question so the user sees it, without a blocking dialog | none | queued | — | — | — |
+| 1 | Start the supervisor outside the host | none | running | `docs/plans/20261206-story-1-start-the-supervisor-outside-the-host.md` | `feature/autopilot-limit-recovery-1-start-the-supervisor-outside-the-host` | — |
+| 2 | Make the driver state and operations kill-safe | none | running | `docs/plans/20261206-autopilot-story-2-kill-safe-driver.md` | `feature/autopilot-limit-recovery-2-make-the-driver-state-and-operations-kil` | — |
+| 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
 | 4 | Resume every autopilot process at its exact step | 2 | queued | — | — | — |
 | 5 | Record the account and probe the quota | 1 | queued | — | — | — |
 | 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
@@ -361,8 +361,15 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - Backlog items written during the design stage get their README lines in that commit, and the flow backlog record marks them `merged`, so `design publish` does not write them again.
 - The `design start` output and the decision log list what moved and what stayed. A second `design start` still finds the accepted revision after the source file is gone.
 - `design worktree` refuses a story branch of another epic, but reuses its own branch after an interrupted `design worktree`.
-- Delete `20261202-autopilot-design-source-file-cleanup.md` and `20261202-autopilot-stale-story-branch-reuse.md` and their README lines.
-- **Done when:** tests show a clean source checkout after `design start`, a kept file with changes from before the flow, a clean `git pull` after the final merge, a refused story branch of another epic and a reused own branch.
+- The base checkout stays clean for the whole flow, not only at `design start`. `AP backlog add` and every other file that the flow writes go to the epic worktree (complex flow) or the run worktree (simple flow). Before that worktree exists, they go to the flow folder and move with the `design start` or `run --new-worktree` commit. `backlog add --flow` refuses the base checkout once a flow worktree exists, and its error names the worktree to use. `orchestrator.md`, `worker.md` and `backlog.md` say the same.
+- Tests never change the live state. The orchestrator brief, every worker brief and every runner task prompt carry the rule: a test or smoke test uses its own `mktemp -d` folder in a variable with a new name, in one shell call, and never deletes or writes the live state folder, a flow file or another story's worktree.
+- The runner and its task agents do not get the real `AUTOPILOT_STATE_DIR`. The driver passes the state path to the runner only in the form its own hooks need, so a clean-up command in a task agent cannot delete the live state folder.
+- A supervisor survives a lost session folder or a lost state folder. It reports the loss as an update line and keeps its runner alive while it restores the state (next point). It stops the runner cleanly only when no restore is possible. It does not exit without a word.
+- A deleted working folder does not lose the flow. The driver keeps a mirror of each flow folder (`flow.json`, questions, decisions, backlog record, leases excluded) and of each session record (`session.json`, `state.json`, `decisions.jsonl`) in the common Git folder of the repository (`<git common dir>/autopilot-mirror/`), outside the state root. It updates the mirror after each atomic write. When `flow next`, `flow status`, a worker command or a supervisor finds a flow or session folder missing, it restores the folder from the mirror, logs a `recovery` decision and posts one update line. The flow then continues at the step where it was.
+- `AP flow rebuild --flow ID` rebuilds a flow when the mirror is lost too: it starts the flow with the same ID, records the earlier approval of the same epic blob from the epic branch, takes over the `epic/<slug>` branch owner, reuses the epic and story worktrees and marks each story by its branch and plan checkboxes. `recovery.md` documents both the automatic restore and the rebuild.
+- A task agent never deletes the folder it works from or another flow folder. The runner task prompt forbids `rm` of the worktree, the state root and the mirror. A supervisor that finds its worktree gone reports it at once and does not start the next task.
+- Delete `20261202-autopilot-design-source-file-cleanup.md`, `20261202-autopilot-stale-story-branch-reuse.md` and `20261206-autopilot-runner-deletes-state-root.md` and their README lines.
+- **Done when:** tests show a clean source checkout after `design start`, a kept file with changes from before the flow, a clean `git pull` after the final merge, a refused story branch of another epic and a reused own branch. Tests also show a refused `backlog add --flow` in the base checkout, a runner environment without the real state root, a supervisor that reports a removed state folder, and the test rule in the worker brief and runner prompt texts. A kill test deletes the whole state root during a live run (in a temp state root and a temp repository): the flow and its sessions come back from the mirror, and the run continues at the same task. Another test deletes the mirror too and shows that `flow rebuild` restores the flow from its branches.
 
 ### Story 14 — Carry Codex session resumes through the generated wrappers
 **Depends on:** none
@@ -439,8 +446,8 @@ The plan of each story settles the questions of its rows and records the answer.
 | 3 | 1 | How does the Linux sleep inhibitor follow the supervisor? | `systemd-inhibit ... tail --pid=<supervisor pid> -f /dev/null`. |
 | 4 | 2 | Where do the operation journals live? | `flows/<flow>/ops/<op>.json` for flow operations, `sessions/<id>/ops/` for session operations. Built-in default, not a config key. |
 | 5 | 2 | Folder `fsync` on Windows | Skip it: Windows has no folder `fsync`; the file `fsync` and `os.replace` stay. |
-| 6 | 3 | How does `--reply` read a free reply that is not an option, a number or a known word? | It refuses it and returns the plain-text form again; the chat asks once more. |
-| 7 | 3 | When is a shown question with no reply posted again? | Once, at its reminder time from `response-times.md`. Built-in default, not a config key. |
+| 6 | 3 | How does `--reply` read a free reply that is not an option, a number or a known word? | It refuses it and returns the plain-text form again; the chat asks once more. **Settled in the Story 3 plan:** as proposed. `--reply` prints `understood: false`, the reason and the form, and exits with code 2. A free-text question (kind `question` or `text`, or a choice with the `Other` option) takes any text. |
+| 7 | 3 | When is a shown question with no reply posted again? | Once, at its reminder time from `response-times.md`. Built-in default, not a config key. **Settled in the Story 3 plan:** as proposed, with one built-in fallback. A question whose policy key has no reminder (for example the triage question) gets its re-post when a third of its wait is left. A question with no timer has no re-post. |
 | 8 | 4 | Does a restored limit wait keep the old retry time after a long downtime? | Yes, when it is still in the future; else restart at once and let ralphex wait in place. |
 | 9 | 5 | Which quota probe? | The token-budget order: the reset time of the limit episode, then agrouter's quota data for `--cli claude`, then the CLI's own rate-limit status; one `claude -p` call with the smallest model and one turn only when nothing else answers. Built-in default, not a config key. |
 | 10 | 5 | How to read the Orca profile id? | From `CLAUDE_CONFIG_DIR` (`.../claude-profiles/<id>/home`); else `default`. |
