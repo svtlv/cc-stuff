@@ -1,5 +1,4 @@
 """Where a run works: branch names, the default branch, worktree paths and setup."""
-import contextlib
 import re
 import shutil
 from pathlib import Path
@@ -319,17 +318,11 @@ def has_local_branch(repo, branch):
 WORKTREE_STEPS = ('worktree', 'copy', 'commit', 'restore')
 
 
-def run_once(name, do, check=None):
-    """The step runner of a move with no journal: do, unless check finds the effect."""
-    found = check() if check else None
-    return do() if found is None or found is False else found
-
-
-def move_to_worktree(step, repo, branch, data, guard=contextlib.nullcontext):
+def move_to_worktree(step, repo, branch, data, guard):
     """The Git steps of run --new-worktree (WORKTREE_STEPS) on a worktree_plan.
 
     step(name, do, check) runs each step once: Journal.step, so a kill between two steps
-    continues at the first open one, or run_once. guard() is the lock of each Git change.
+    continues at the first open one. guard() is the lock of each Git change.
     Each step is safe to run again: the copy overwrites what differs, the commit check finds
     the commit, the restore takes the stored list (this checkout no longer shows the moves).
     """
@@ -436,13 +429,6 @@ def copy_into_worktree(repo, target, data):
                 shutil.copy2(src, dst, follow_symlinks=False)
             copied.append(name)
     return copied, removed
-
-
-def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
-    """Make (or reuse) the run's worktree with no journal: worktree_plan, then its Git steps."""
-    branch = plan_branch({'argv': ['ralphex', *cli_args], 'target': str(plan)})
-    return move_to_worktree(run_once, repo, branch,
-                            worktree_plan(repo, plan, branch, path, baseline))
 
 
 def cmd_place(args):

@@ -71,15 +71,15 @@ def process_token(pid):
     return out if res.returncode == 0 and out else None
 
 
-_OWN_TOKEN = {}
+_OWN_TOKEN = None
 
 
 def own_token():
     """process_token of this process, read once."""
-    pid = os.getpid()
-    if pid not in _OWN_TOKEN:
-        _OWN_TOKEN[pid] = process_token(pid)
-    return _OWN_TOKEN[pid]
+    global _OWN_TOKEN
+    if _OWN_TOKEN is None:
+        _OWN_TOKEN = process_token(os.getpid())
+    return _OWN_TOKEN
 
 
 def run_child(kwargs, timeout, started):

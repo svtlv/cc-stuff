@@ -125,6 +125,9 @@ next` reports `LOST`, `NO WORKER` or `QUIET WORKER`. Then:
 3. A live session continues: the new worker watches it with `next
    <session> --worker <label>`. A stopped or failed run continues with
    `resume <session>` (the story stays on the session).
+   When the lost worker left an open journal of its stage (a `.json`
+   file in an `ops/` folder, "After a Kill" in `recovery.md`), the new
+   worker first runs the stopped command again with the same arguments.
 
 After 3 restarts of one stage and story, start no new worker. Ask a
 `recovery` question instead: retry, skip the story (`design step <id>

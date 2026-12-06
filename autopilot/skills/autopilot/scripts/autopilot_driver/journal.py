@@ -282,13 +282,13 @@ class Journal:
         finally:
             common.CHILD_WATCH.remove(note)
 
-    def wait_orphans(self, wait=None):
+    def wait_orphans(self):
         """Wait until every child that an older run started (stored by _watched) has ended,
         then forget them: an orphan git or gh may still finish the side effect of its step, so
         the check comes after it. A pid that now belongs to another process does not count.
-        Raises OrphanRunning after wait seconds (ORPHAN_WAIT_S)."""
+        Raises OrphanRunning after ORPHAN_WAIT_S seconds."""
         children = self.record.get('children') or []
-        deadline = time.monotonic() + (ORPHAN_WAIT_S if wait is None else wait)
+        deadline = time.monotonic() + ORPHAN_WAIT_S
         for child in children:
             if common.owner_gone(child.get('pid'), child.get('token')):
                 continue

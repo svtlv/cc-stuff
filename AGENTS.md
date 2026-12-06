@@ -117,6 +117,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Keep the entry file at its old path: hooks, wrappers, briefings and detached processes start it. It only imports the package's `cli.main` and calls it; it defines no functions.
 - Give the package a name that differs from the entry file. A package named `autopilot` would hide `autopilot.py` on `import autopilot`.
 - Split the package by concern into small modules without import cycles. Keep the standard library only.
+- In `autopilot_driver/`, add each new module to the Code Layout diagram and table in `autopilot/skills/autopilot/references/driver.md` at its import level; a layout test checks them against the imports. Write state files only through `common.atomic_write`, `write_json`, `append_jsonl` and `make_dirs`; a test fails on a raw state write outside `common`.
 - Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
 
 ## Testing a Plugin Locally

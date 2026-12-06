@@ -2636,6 +2636,32 @@ class QueueAnswer(KillCase):
                 self.assertTrue(json.loads(again.stdout)['sent'])
                 self.assertEqual(self.snapshot(ctx), end)
 
+    def test_a_failed_approval_is_stored_and_not_tried_again_by_a_rerun(self):
+        ctx = self.review_fixture(self.dir / 'case')
+
+        class Stop(Exception):
+            pass
+
+        with self.in_case(ctx):
+            # the approval fails, then a kill comes after its marker (before the save step)
+            with mock.patch.object(delivery, 'accept_design',
+                                   side_effect=flows.FlowError('the epic has changed')), \
+                    mock.patch.object(delivery, 'save_answer', side_effect=Stop), \
+                    self.assertRaises(Stop):
+                questions.answer(ctx.qid, choice=1, by='user')
+            self.assertEqual(len(left_journals(ctx.state)), 1)
+            # the rerun takes the stored error: it does not approve now that it could
+            with mock.patch.object(delivery, 'accept_design',
+                                   wraps=delivery.accept_design) as accept:
+                out = questions.answer(ctx.qid, choice=1, by='user')
+            accept.assert_not_called()
+        self.assertEqual((out['state'], out['accept_error']), ('answered', 'the epic has changed'))
+        end = self.snapshot(ctx)
+        self.assertEqual(end['question']['accept_error'], 'the epic has changed')
+        self.assertEqual((end['question']['accepted'], end['accepted_design']), ({}, {}))
+        self.assertEqual([line[0] for line in end['flow_log']], ['answer'])
+        self.assertEqual(left_journals(ctx.state), [])
+
     def test_any_queue_call_continues_a_stopped_answer(self):
         ctx = self.session_fixture(self.dir / 'case')
         self.assertEqual(self.answer(ctx, 'answer.post.done').returncode, KILLED)

@@ -741,6 +741,79 @@ class PublishStory(EpicRepo):
         with self.assertRaises(flows.FlowError):
             epicmerge.merge_step(flow, '1')
 
+    def test_a_rejected_push_ends_the_publish_and_a_rerun_pushes_once(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        branch = 'feature/digest-1-crawler-catalog'
+        hook = self.remote / 'hooks' / 'pre-receive'
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(b'#!/bin/sh\necho rejected by policy >&2\nexit 1\n')
+        hook.chmod(0o755)
+        ops = self.state / 'flows' / flow / 'ops'
+        out = self.publish(name, wt)
+        self.assertTrue(out['skipped'].startswith('git push failed (never forced): '), out)
+        self.assertFalse(out.get('pushed'))
+        self.assertIsNone(self.remote_sha(branch))
+        self.assertIsNone(self.flow_json(flow)['steps']['1'].get('pr'))
+        self.assertFalse((ops / 'publish-1.json').exists())  # the journal ended with the result
+        hook.unlink()
+        again = self.publish(name, wt)
+        self.assertTrue(again['pushed'])
+        self.assertEqual(self.remote_sha(branch), git(wt, 'rev-parse', 'HEAD'))
+        self.assertEqual(self.flow_json(flow)['steps']['1']['pr'], again['pr']['url'])
+        self.assertFalse((ops / 'publish-1.json').exists())
+
+    def test_a_remote_that_cannot_be_read_stops_the_publish_before_any_push(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        branch = 'feature/digest-1-crawler-catalog'
+        args = argparse.Namespace(session=name, step=None, base=None, mode=None, title=None,
+                                  body_file=None, draft=False)
+        real = publish.remote_sha
+
+        def branch_unknown(folder, remote, ref):  # the base is there, the branch is unclear
+            return None if ref == branch else real(folder, remote, ref)
+
+        out = io.StringIO()
+        with unittest.mock.patch.object(publish, 'remote_sha', side_effect=branch_unknown), \
+                self.assertRaises(SystemExit), redirect_stdout(out):
+            publish.publish_run(args)
+        self.assertIn('cannot read the branches of origin',
+                      json.loads(out.getvalue().strip().splitlines()[-1])['error'])
+        self.assertIsNone(self.remote_sha(branch))  # never pushed blindly
+        self.assertTrue((self.state / 'flows' / flow / 'ops' / 'publish-1.json').exists())
+        again = self.publish(name, wt)  # the same command, with the remote readable again
+        self.assertTrue(again['pushed'])
+        self.assertEqual(self.remote_sha(branch), git(wt, 'rev-parse', 'HEAD'))
+
+    def test_an_orphan_of_a_stopped_publish_is_an_error_not_a_traceback(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        args = argparse.Namespace(session=name, step=None, base=None, mode=None, title=None,
+                                  body_file=None, draft=False)
+        orphan = publish.journal.OrphanRunning(
+            'pr-create (pid 1) of a stopped publish still runs: wait until it ends, then run '
+            'the same command again')
+        out = io.StringIO()
+        with unittest.mock.patch.object(publish, 'push_run', side_effect=orphan), \
+                self.assertRaises(SystemExit) as caught, redirect_stdout(out):
+            publish.publish_run(args)
+        self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(json.loads(out.getvalue().strip().splitlines()[-1]),
+                         {'error': str(orphan)})
+
+    def test_a_failed_backlog_commit_is_logged_once_by_a_rerun(self):
+        sdir = Path(self.tmp.name) / 'session'
+        done = {'files': ['docs/backlog/a.md'], 'commit': None, 'message': 'm',
+                'error': 'nothing added'}
+        for _ in range(2):  # the rerun after a kill finds the line of its op_id
+            publish.log_backlog(sdir, 'op-1', done, 'feature/x')
+        publish.log_backlog(sdir, 'op-2', done, 'feature/x')  # another publish logs its own
+        lines = common.read_jsonl(sdir / 'decisions.jsonl')
+        self.assertEqual([(d['op_id'], d['backlog'], d['text']) for d in lines], [
+            ('op-1', None, 'did not commit 1 backlog file(s): nothing added'),
+            ('op-2', None, 'did not commit 1 backlog file(s): nothing added')])
+
     def test_publish_pushes_the_recorded_commit_when_the_branch_advances(self):
         flow, _ = self.start()
         wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
@@ -1115,6 +1188,15 @@ class Merge(EpicRepo):
         out = epicmerge.merge_step(flow, '1')
         self.assertEqual((out['state'], out['retry']), ('done', False))
         self.assertTrue((self.epic_wt(flow) / 'b.txt').is_file())
+        # the flow log keeps what the stopped merge did; the new commit is merged once
+        log = common.read_jsonl(self.state / 'flows' / flow / 'decisions.jsonl')
+        [replaced] = [d for d in log if d.get('superseded')]
+        self.assertEqual(replaced['superseded'], ['begin', 'merge'])
+        self.assertIn('A stopped design merge of story 1', replaced['text'])
+        self.assertIn('it made the merge commit', replaced['text'])
+        story = self.flow_json(flow)['steps']['1']
+        self.assertEqual([h['to'] for h in story['history']].count('done'), 1)
+        self.assertEqual(self.remote_sha(EPIC), git(self.epic_wt(flow), 'rev-parse', EPIC))
 
     def test_a_run_that_starts_during_a_merge_retry_waits_and_is_refused(self):
         flow, _ = self.start()

@@ -4,14 +4,13 @@ worktree (--new-worktree, journal new-worktree).
 The session launch comes from sessions, called through the module (sessions.start_session),
 so one test patch reaches every caller.
 """
-import contextlib
 import os
 from pathlib import Path
 
 from . import common, journal, sessions
 from .common import die, emit, read_json, session_active, state_root
 from .flows import FlowError, load_flow, set_step, step_id
-from .gitlock import git_lock
+from .gitlock import git_guard
 from .place import (
     WORKTREE_STEPS, implementation_place, move_to_worktree, plan_branch, worktree_plan)
 from .plancheck import check_plan
@@ -193,16 +192,9 @@ def run_in_new_worktree(args, cli_args):
                 {'source_repo': repo, 'worktree': wt}), check=lambda: sessions.launched(sid))
             resumed = j.resumed
             j.finish()
-    except common.LockTimeout as exc:
+    except (common.LockTimeout, journal.JournalError) as exc:  # OrphanRunning of a step
         die(str(exc))
     emit(dict(result, resumed=True) if resumed else result)
-
-
-def git_guard(flow):
-    """The lock of each Git step of run --new-worktree: git_lock of a flow with flow.json."""
-    if flow and load_flow(flow) is not None:
-        return lambda: git_lock(flow)
-    return contextlib.nullcontext
 
 
 def op_session(op_id, active_only):

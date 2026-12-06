@@ -64,6 +64,7 @@ Answers to the open questions of this story:
 - Modify: `autopilot_driver/supervisor/core.py`, `autopilot_driver/watch.py`, `autopilot_driver/report.py`
 - Modify: the modules that hold `extract_draft` and `_shim`
 - Create: `tests/test_autopilot_durable.py`
+- Create (as built): `autopilot_driver/procinfo.py` (process start tokens and the child runner, split from `common.py` for its size)
 
 - [x] add `common.crash_point(name)`. When `AUTOPILOT_CRASH_AT` equals `name`, flush stdout and end the process with `os._exit(137)`: no `finally`, no lock release, like SIGKILL
 - [x] add `common.atomic_write(path, data)`: write a hidden temp file in the same folder, flush, `fsync`, `os.replace`, then `fsync` the folder. Use `F_FULLFSYNC` on macOS when it is available. Skip the folder fsync on Windows, and when the folder cannot be opened. Keep the Windows `PermissionError` retry of today's `write_json`. Put `crash_point('state-write.tmp')` after the durable temp file and `crash_point('state-write.renamed')` after the rename
@@ -128,6 +129,7 @@ Answers to the open questions of this story:
 
 **Files:**
 - Modify: `autopilot_driver/place.py` (`prepare_worktree`), `autopilot_driver/sessions.py` (`cmd_run`, `launch_session`)
+- Create (as built): `autopilot_driver/runcmd.py` (`cmd_run` moved out of `sessions.py`); `place.prepare_worktree` became `move_to_worktree` with the journal steps
 - Modify: `tests/test_autopilot_kill.py`
 
 - [x] declare `STEPS = ('worktree', 'copy', 'commit', 'restore', 'reserve', 'launch')`. Open the journal before the first change: in the flow folder when a flow is given, else in `<state>/ops/`. Hold its operation lock from the first lookup (see the lock table). `params` are the repo, the plan, the branch and the worktree path
@@ -146,6 +148,7 @@ Answers to the open questions of this story:
 
 **Files:**
 - Modify: `autopilot_driver/publish.py` (`push_run`, `open_pr`, `open_pr_of`, `publish_backlog`), `autopilot_driver/gitlock.py` only if needed
+- Create (as built): `autopilot_driver/remotes.py` (remote URL, host and branch lookups, split from `publish.py` for its size)
 - Modify: `tests/test_autopilot_kill.py`, `tests/test_autopilot_steps.py` (the fake `gh`)
 
 - [x] declare `STEPS = ('backlog', 'prepare', 'push', 'record-push', 'pull-request', 'record')`. A story publish keeps its journal in `flows/<flow>/ops/publish-<sid>.json`. A publish of a single run keeps it in `sessions/<id>/ops/publish.json`. Open the journal before `publish_backlog`, so a kill after the backlog commit keeps its decision entry and result. `params` are the branch, the mode and the base. The tip of the branch is data, not a param: the journal stores the tip before the backlog step and the tip after it, and a rerun continues when the branch tip is one of the two. Any other tip goes to `reconcile` (Task 2). Hold the operation lock from the first lookup (see the lock table)
@@ -162,7 +165,7 @@ Answers to the open questions of this story:
 ### Task 6: Journal `design start` and the story state changes
 
 **Files:**
-- Modify: `autopilot_driver/steps.py` (`start_epic`, `open_step`), `autopilot_driver/sessions.py` (`cmd_run` with `--step`)
+- Modify: `autopilot_driver/steps.py` (`start_epic`, `open_step`), `autopilot_driver/runcmd.py` (`cmd_run` with `--step`; it was in `sessions.py`)
 - Modify: `tests/test_autopilot_kill.py`
 
 - [x] `design start`: declare `STEPS = ('branch', 'files', 'commit', 'push', 'record')`, journal in `flows/<flow>/ops/design-start.json`, `params` the design revision. `branch`: owner config plus worktree. `files`: write the design and copy the configs. `commit`: `commit_paths`; `check` finds the commit already made. `push`: `check` is the remote sha. `record`: `set_design` and the `epic` record in `flow.json`, the marker that the epic started
@@ -193,6 +196,7 @@ Answers to the open questions of this story:
 
 **Files:**
 - Modify: `autopilot_driver/questions.py` (`settle`, `sweep`), `autopilot_driver/answers.py` (`post_answer`)
+- Create (as built): `autopilot_driver/delivery.py` (the answer journal, split from `questions.py` for its size)
 - Modify: the supervisor modules that hold `process_inbox`, `deliver` and `send`
 - Modify: `tests/test_autopilot_kill.py`, `tests/test_autopilot_questions.py`
 

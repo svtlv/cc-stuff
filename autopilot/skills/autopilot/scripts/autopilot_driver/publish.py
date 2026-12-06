@@ -1,5 +1,4 @@
 """Push the run branch and open its pull or merge request (publish); the pull request helpers."""
-import contextlib
 import json
 import re
 import shutil
@@ -11,7 +10,7 @@ from .worktree import branch_owner, porcelain_paths
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
 from .flows import FlowError, load_flow, record_step, step_id, with_lease
-from .gitlock import git_lock, publish_lock
+from .gitlock import git_guard, publish_lock
 from .remotes import git_remote, remote_host, remote_sha, repo_args, safe_url
 
 TOOLS = {'github': 'gh', 'gitlab': 'glab'}
@@ -191,7 +190,7 @@ def publish_run(args):
             with publish_lock(story[0], story[1]):  # read all again: a merge can end meanwhile
                 st = read_json(sdir / 'state.json', {}) or {}
                 push_run(args, sdir, meta, st, story_target(meta, args), ops)
-    except common.LockTimeout as exc:
+    except (common.LockTimeout, journal.JournalError) as exc:  # OrphanRunning of a step
         die(str(exc))
 
 
@@ -248,10 +247,11 @@ def settle_older(sdir, old):
 
 
 def log_backlog(sdir, op_id, done, branch):
-    """Log the backlog commit of a publish once (a rerun finds the line by its commit)."""
+    """Log the backlog commit of a publish once: a rerun finds the line by its op_id and its
+    commit (None when the commit failed)."""
     commit = done.get('commit')
-    if commit and any(d.get('op_id') == op_id and d.get('backlog') == commit
-                      for d in common.read_jsonl(sdir / 'decisions.jsonl')):
+    if any(d.get('op_id') == op_id and 'backlog' in d and d['backlog'] == commit
+           for d in common.read_jsonl(sdir / 'decisions.jsonl')):
         return
     log_decision(sdir, kind='decision', by='autopilot', op_id=op_id, backlog=commit,
                  text=(f"committed {len(done['files'])} backlog file(s) on {branch}: "
@@ -468,10 +468,3 @@ def push_run(args, sdir, meta, st, story, ops):
     except (BaseMismatch, PrLookupError) as exc:
         die(str(exc))
     return finish(made['skipped'], pr=made['pr'])
-
-
-def git_guard(flow):
-    """The lock of the push of a single run: git_lock of a flow that has a flow.json."""
-    if flow and load_flow(flow) is not None:
-        return lambda: git_lock(flow)
-    return contextlib.nullcontext

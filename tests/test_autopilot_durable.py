@@ -65,10 +65,12 @@ class CrashPoint(TempDir):
     def test_a_labelled_child_runs_on_after_the_kill(self):
         """The child writes its output after the kill, then ends its work: its output goes to
         a temp file, never to the pipe of a dead parent (SIGPIPE would end it there)."""
-        done = self.dir / 'child-done.txt'
+        done, gate = self.dir / 'child-done.txt', self.dir / 'gate'
         child = [sys.executable, '-c',
-                 'import sys, time; time.sleep(0.5); print("x" * 200000); '
-                 'print("e" * 200000, file=sys.stderr); sys.stdout.flush(); '
+                 'import os, sys, time\n'
+                 f'end = time.time() + 30\nwhile not os.path.exists({str(gate)!r}) and '
+                 'time.time() < end: time.sleep(0.05)\n'
+                 'print("x" * 200000); print("e" * 200000, file=sys.stderr); sys.stdout.flush()\n'
                  f'open({str(done)!r}, "w").write("ok")']
         res = run_python(f'''
             from autopilot_driver import common
@@ -77,7 +79,8 @@ class CrashPoint(TempDir):
             ''', env={'AUTOPILOT_CRASH_AT': 'proc.slow.started'})
         self.assertEqual(res.returncode, KILLED)
         self.assertNotIn('not reached', res.stdout)
-        self.assertFalse(done.exists())  # the CLI did not wait for its child
+        self.assertFalse(done.exists())  # the CLI did not wait for its child: it waits for gate
+        gate.write_text('go')
         for _ in range(100):
             if done.exists():
                 break
@@ -107,18 +110,24 @@ class CrashPoint(TempDir):
         self.assertEqual(len(seen), 1)
 
     def test_a_note_that_fails_stops_the_child(self):
-        done = self.dir / 'child-done.txt'
+        done, gate, pids = self.dir / 'child-done.txt', self.dir / 'gate', []
         child = [sys.executable, '-c',
-                 f'import time; time.sleep(1); open({str(done)!r}, "w").write("ok")']
+                 'import os, time\n'
+                 f'end = time.time() + 30\nwhile not os.path.exists({str(gate)!r}) and '
+                 'time.time() < end: time.sleep(0.05)\n'
+                 f'open({str(done)!r}, "w").write("ok")']
 
         def note(label, pid):
+            pids.append(pid)
             raise RuntimeError('the journal cannot be written')
 
         common.CHILD_WATCH.append(note)
         self.addCleanup(common.CHILD_WATCH.remove, note)
         with self.assertRaises(RuntimeError):
             common.run_quiet(child, label='slow')
-        time.sleep(1.5)
+        [pid] = pids
+        self.assertFalse(common.pid_alive(pid))  # stopped and reaped before the error
+        gate.write_text('go')
         self.assertFalse(done.exists())  # an unstored child never works on
 
     def test_a_labelled_child_that_times_out_is_stopped(self):

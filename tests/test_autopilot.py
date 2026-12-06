@@ -1,5 +1,6 @@
 """Exercise the autopilot driver against a fake plan runner CLI."""
 import argparse
+import contextlib
 import importlib
 import json
 import re
@@ -23,6 +24,19 @@ sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
     capabilities, common, docsconfig, events, hooks, ini, patterns, place, plancheck, report,
     runcmd, sessions, supervisor, templates, timing, updates, wake, watch, worktree)
+
+
+def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
+    """The Git steps of run --new-worktree with no journal and no lock (each step runs do,
+    unless its check finds the effect): the worktree move without a session."""
+    def step(name, do, check=None):
+        found = check() if check else None
+        return do() if found is None or found is False else found
+
+    branch = place.plan_branch({'argv': ['ralphex', *cli_args], 'target': str(plan)})
+    return place.move_to_worktree(step, repo, branch,
+                                  place.worktree_plan(repo, plan, branch, path, baseline),
+                                  contextlib.nullcontext)
 
 
 def python_tool(path, source):
@@ -1862,7 +1876,7 @@ class ImplementationPlace(unittest.TestCase):
         env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
                'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
         with unittest.mock.patch.dict(os.environ, env):
-            wt = place.prepare_worktree(str(self.repo), plan, [])
+            wt = prepare_worktree(str(self.repo), plan, [])
         path = Path(wt['path'])
         self.assertEqual(path.resolve(), (self.repo.parent / 'workspaces/repo/Add-cache').resolve())
         self.assertEqual((wt['branch'], wt['base'], wt['reused']), ('add-cache', 'master', False))
@@ -1875,7 +1889,7 @@ class ImplementationPlace(unittest.TestCase):
         self.assertEqual(subprocess.check_output(['git', 'branch', '--show-current'],
                                                  cwd=self.repo, text=True).strip(), 'master')
         self.assertTrue((self.repo / 'notes.txt').exists())
-        again = place.prepare_worktree(str(self.repo), plan, [])
+        again = prepare_worktree(str(self.repo), plan, [])
         self.assertEqual((again['reused'], Path(again['path']).resolve()), (True, path.resolve()))
         where = self.place(path)
         self.assertEqual((where['checkout'], where['recommended']), ('worktree', 'here'))
@@ -1906,7 +1920,7 @@ class ImplementationPlace(unittest.TestCase):
         env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
                'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
         with unittest.mock.patch.dict(os.environ, env):
-            wt = place.prepare_worktree(str(self.repo), plan, [], baseline=baseline)
+            wt = prepare_worktree(str(self.repo), plan, [], baseline=baseline)
         path = Path(wt['path'])
         self.assertEqual(wt['moved'], ['README.md', 'docs/plans/20261116-add-cache.md',
                                        'gone.txt', 'src/new.py'])
@@ -2668,6 +2682,15 @@ class SupervisorUnits(unittest.TestCase):
                 self.assertIs(got['resumes'], want)
                 self.assertEqual(got['reason'] is None, want is True)
 
+    def test_a_plan_mode_no_that_cannot_be_sent_is_not_logged(self):
+        self.sup.proc = FakeProc(rc=None)
+        self.sup.proc.stdin.write.side_effect = BrokenPipeError('the runner is gone')
+        self.sup.handle_prompt({'kind': 'yesno', 'free_text': False,
+                                'question': 'Continue with plan implementation?'})
+        self.assertEqual(common.read_jsonl(self.sdir / 'decisions.jsonl'), [])
+        self.assertNotIn('auto-answer', [e['kind'] for e in self.sup.state.get('events', [])])
+        self.assertIsNone(self.sup.state.get('waiting'))
+
     def test_a_restart_drops_the_open_prompt_and_its_recommendation(self):
         choice = {'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'], 'free_text': False}
         self.sup.handle_prompt(dict(choice))
@@ -2990,3 +3013,22 @@ class RunNames(unittest.TestCase):
         self.assertIn('remove its folder from .gitignore', die.call_args.args[0])
         start.assert_not_called()
         self.assertFalse((self.repo.parent / 'workspaces').exists())  # no worktree was made
+
+    def test_an_orphan_of_a_stopped_new_worktree_run_is_an_error_not_a_traceback(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.repo)
+        args = argparse.Namespace(plan='docs/plans/20261119-user-service.md',
+                                  cli_args=[], force=False, max_restarts=1, flow='f',
+                                  new_worktree=True, worktree_path=None, branch=None)
+        state = {'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
+        orphan = runcmd.journal.OrphanRunning(
+            'worktree-add (pid 1) of a stopped new-worktree still runs: wait until it ends, '
+            'then run the same command again')
+        with unittest.mock.patch.dict(os.environ, state), \
+                unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(runcmd, 'move_to_worktree', side_effect=orphan), \
+                unittest.mock.patch.object(runcmd, 'die', side_effect=SystemExit) as die:
+            with self.assertRaises(SystemExit):
+                runcmd.cmd_run(args)
+        self.assertEqual(die.call_args.args[0], str(orphan))
