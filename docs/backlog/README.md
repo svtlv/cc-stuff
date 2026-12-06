@@ -55,5 +55,6 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 ## Actionable (`worth: yes`)
 
 - [Share limits, quota checks and a run cap per account across projects](20261206-autopilot-multi-project-account-limits.md) (P2).
+- [End a finished flow and its watcher](20261206-autopilot-finished-flow-stays-active.md) (P2).
 - [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
