@@ -127,15 +127,15 @@ Decisions for the open questions of the epic (`docs/designs/20261206-autopilot-l
 - Modify (only if needed): the wrapper templates and `tests/test_autopilot_wrapper.py`
 - Create (only if only agrouter can fix it): `autopilot/skills/autopilot-setup/references/agrouter-resume-note.md`
 
-- [ ] first check that the real CLIs are usable in this run: `codex` and `agrouter` are on `PATH`, the network works, the agrouter classifier key is set and Codex has quota. Run `codex --version`, `agrouter --version` and one short `AP probe codex-resume`. The check needs all of them.
-- [ ] case D, the CLIs are not usable in this run (a missing CLI, no network, no classifier key, no quota, or a limit error): do not invent a result and do not block the run. Record in `config-recipes.md`, in the new section "Codex session resume", that the real check is not verified yet and is a manual step with the exact command `AP probe codex-resume`. Add a line to the plan's Post-Completion section with the same text. Leave the "Done when" item "`AP probe codex-resume` reports the same session id" open: do not tick it in Task 7, and say in the final report that it is open. Skip cases A, B and C, write no `agrouter-resume-note.md`, and make no wrapper change from a guess. The unit tests of Tasks 2 and 4 still stand.
-- [ ] when the CLIs are usable, run `AP probe codex-resume` with the real `codex` and `agrouter` in a temporary folder, and also run `agrouter exec codex --verbose -- ...` style checks if needed to see the final `codex` argv (the `-c` flags that agrouter adds, and any prompt argument that agrouter adds)
-- [ ] settle three facts from the real run: (1) `codex exec` accepts `<agrouter -c flags> <options> resume <id> -`; (2) agrouter's model and effort apply to the resumed session; (3) the second banner shows the same `session id`
-- [ ] case A, all three hold: record in `config-recipes.md`, under a new heading "Codex session resume", the CLI versions checked (codex and agrouter) and that no fix is needed
-- [ ] case B, `codex exec` refuses agrouter's flags before `resume`, or agrouter adds a stray prompt argument, and the wrapper can fix it (for example by moving a flag, or by sending the prompt in a form that agrouter accepts): fix it in the wrapper templates, add a test for the fixed argv in all three wrappers, and record in `config-recipes.md` that the fix is in the wrapper
-- [ ] case C, only agrouter can fix it: write the note `agrouter-resume-note.md` for the agrouter repository (the argv, the error text, the wanted argv, the versions) and record in `config-recipes.md` that the fix is in agrouter, with the note's path. Keep the wrapper tests as they are.
-- [ ] write or update tests for the chosen case (cases A and D need none beyond Tasks 2 and 4)
-- [ ] run the project test suite - must pass before task 6
+- [x] first check that the real CLIs are usable in this run: `codex` and `agrouter` are on `PATH`, the network works, the agrouter classifier key is set and Codex has quota. Run `codex --version`, `agrouter --version` and one short `AP probe codex-resume`. The check needs all of them.
+- [x] case D, the CLIs are not usable in this run (a missing CLI, no network, no classifier key, no quota, or a limit error): do not invent a result and do not block the run. Record in `config-recipes.md`, in the new section "Codex session resume", that the real check is not verified yet and is a manual step with the exact command `AP probe codex-resume`. Add a line to the plan's Post-Completion section with the same text. Leave the "Done when" item "`AP probe codex-resume` reports the same session id" open: do not tick it in Task 7, and say in the final report that it is open. Skip cases A, B and C, write no `agrouter-resume-note.md`, and make no wrapper change from a guess. The unit tests of Tasks 2 and 4 still stand.
+- [x] (skipped - case D: codex quota exhausted) when the CLIs are usable, run `AP probe codex-resume` with the real `codex` and `agrouter` in a temporary folder, and also run `agrouter exec codex --verbose -- ...` style checks if needed to see the final `codex` argv (the `-c` flags that agrouter adds, and any prompt argument that agrouter adds)
+- [x] (skipped - case D) settle three facts from the real run: (1) `codex exec` accepts `<agrouter -c flags> <options> resume <id> -`; (2) agrouter's model and effort apply to the resumed session; (3) the second banner shows the same `session id`
+- [x] (skipped - case D) case A, all three hold: record in `config-recipes.md`, under a new heading "Codex session resume", the CLI versions checked (codex and agrouter) and that no fix is needed
+- [x] (skipped - case D) case B, `codex exec` refuses agrouter's flags before `resume`, or agrouter adds a stray prompt argument, and the wrapper can fix it (for example by moving a flag, or by sending the prompt in a form that agrouter accepts): fix it in the wrapper templates, add a test for the fixed argv in all three wrappers, and record in `config-recipes.md` that the fix is in the wrapper
+- [x] (skipped - case D) case C, only agrouter can fix it: write the note `agrouter-resume-note.md` for the agrouter repository (the argv, the error text, the wanted argv, the versions) and record in `config-recipes.md` that the fix is in agrouter, with the note's path. Keep the wrapper tests as they are.
+- [x] write or update tests (case D needs none beyond Tasks 2 and 4) for the chosen case (cases A and D need none beyond Tasks 2 and 4)
+- [x] run the project test suite - must pass before task 6
 
 ### Task 6: Documentation and backlog
 
@@ -163,6 +163,7 @@ Decisions for the open questions of the epic (`docs/designs/20261206-autopilot-l
 
 ## Post-Completion
 
+- Real-CLI check not verified: Codex quota was exhausted on 2026-12-06. When Codex has quota, run `AP probe codex-resume` and check that `same_session` is true. The "Done when" item stays open.
 - Manual check on a machine with the real CLIs and a ralphex that has session resume: run an autopilot flow with the Codex executor, stop it in the middle of a step, and restart it. The run must continue the same Codex session. (Story 15 adds the resume-safety checks for this.)
 - Plugin version: the epic's release story (Story 19) sets the version. Do not change it here.
 - Side findings from this work that are outside the scope go to `docs/backlog/` as one file per item.

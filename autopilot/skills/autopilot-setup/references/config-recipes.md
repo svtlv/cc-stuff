@@ -294,6 +294,20 @@ The router prints nothing while routing (up to its `timeout`). A runner
 `idle_timeout` must exceed that plus the model's time to first output;
 leave it unset or at several minutes, especially with a 120 s timeout.
 
+## Codex session resume
+
+ralphex resumes a Codex session through `codex_command` as
+`exec <options> resume <id> -`. The generated wrappers pass this form
+to `agrouter exec codex` unchanged. Unit tests with a fake `agrouter`
+cover the argv for bash, Python and cmd.
+
+Real-CLI check: not verified yet. The Task 5 run on 2026-12-06 used
+codex 0.174.0 and agrouter v1.0.2. The Codex subscription quota was
+exhausted, so the probe stopped before the first session started
+(`agrouter: routing skipped: codex subscription quota exhausted`). This
+is a manual step. When Codex has quota, run `AP probe codex-resume` and
+check that `same_session` is true.
+
 ## Committing
 
 On the default branch the runner refuses to start when files other than
