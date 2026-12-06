@@ -1252,6 +1252,7 @@ class RunnerSurvives(unittest.TestCase):
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
         'probe.py': ['end_process'],          # `probe --stop`: the dummy beats, never a runner
         'proberesume.py': ['stop_run'],       # `probe codex-resume`: its own timed-out codex run
+        'quota.py': ['stop_tree'],            # the cheap call of `quota-probe` that timed out, never a runner
         'sleepguard.py': ['end_helper'],      # the sleep helper of the supervisor, never the runner
         'supervisor/core.py': [
             'SupervisorCore.break_external_review',  # restart path: skip the external review

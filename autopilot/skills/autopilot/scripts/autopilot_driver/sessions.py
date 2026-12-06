@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import common, hostenv, jobs
+from . import account, common, hostenv, jobs
 from .common import (
     die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
@@ -119,7 +119,10 @@ def wait_for_registration(job, sdir, wait_s):
 def start_job(sdir, repo, force=None):
     """Start `_supervise` as a user job (see jobs.py); the handle knows how it started."""
     argv = [sys.executable, str(SCRIPT), '_supervise', str(sdir)]
-    env = hostenv.clean_env()
+    # the supervisor and its runner run under the account that session.json records: it is passed
+    # on purpose and not left to inheritance (a session with no record keeps the environment)
+    record = (read_json(sdir / 'session.json', {}) or {}).get('account')
+    env = account.env_for(record, hostenv.clean_env())
     # the launcher may use the fallback root below .git when the home folder is read-only for
     # it; the supervisor (no sandbox) must then look at the same folder for flows and questions
     env['AUTOPILOT_STATE_DIR'] = str(common.state_root())
@@ -259,12 +262,14 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
     # a session of a flow with flow.json belongs to the flow's owner chat and tab (the
     # orchestrator), not to the worker that starts it
     owner, tab = session_owner(flow)
+    # the account of this environment, read once: a resume records the account that resumes it
+    record = account.current()
     # a worker session: its prompts wait for the flow's question queue, with no timer of their own
     queued = queue_prompts(flow)
     write_json(sdir / 'session.json', {
         'start_branch': start_branch or None,
         'kind': kind, 'target': target, 'repo': repo, 'argv': argv, 'cli_args': list(cli_args),
-        'owner': owner or host_session_id(), 'tab': tab or own_tab(),
+        'owner': owner or host_session_id(), 'tab': tab or own_tab(), 'account': record,
         'max_restarts': max_restarts, 'created': now(),
         'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}', 'executor': executor,
         'policy': load_policy(),
@@ -274,6 +279,8 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt):
         **({'queue_prompts': True} if queued else {}), **(extra or {})})
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
                                      **({'plan_file': target} if review_only else {})})
+    log_decision(sdir, kind='note', by='autopilot', text=f'account: {account.label(record)}',
+                 reason='the supervisor and the runner run under this account')
     if kind == 'plan' and review_native is False:
         log_decision(sdir, kind='note', by='autopilot',
                      text='the runner has no plan review: the plan gets no review by another model',

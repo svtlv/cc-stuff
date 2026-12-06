@@ -3,6 +3,7 @@ import argparse
 import sys
 
 from . import common
+from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
 from .timing import cmd_policy, cmd_timer
 from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
@@ -11,6 +12,7 @@ from .capabilities import cmd_catalog
 from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
+from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .proberesume import PROBE as RESUME_PROBE
@@ -442,6 +444,21 @@ def build_parser(description=None):
     s = question.add_parser('list', help='the questions of a flow, the head first among the open')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_question_list)
+    s = sub.add_parser('account', description='print the account of this environment: the '
+                                              'Claude config folder, the Codex home and the Orca '
+                                              'profile (no token), and the profile label')
+    s.add_argument('--json', action='store_true', help='accepted; the output is always JSON')
+    s.set_defaults(fn=cmd_account)
+    s = sub.add_parser('quota-probe', description='is the account of this environment free, or '
+                                                  'limited until a reset time? Reads the limit '
+                                                  'episodes and the CLI\'s own record on disk '
+                                                  'first; makes one cheap model call only when '
+                                                  'nothing else answers')
+    s.add_argument('--cli', choices=QUOTA_CLIS,
+                   help='the CLI to ask about (default: the executor of the repository config, '
+                        'else claude)')
+    s.add_argument('--session', help='read the limit episode of this session only')
+    s.set_defaults(fn=cmd_quota_probe)
     s = sub.add_parser('probe')
     s.add_argument('name', choices=[PROBE, RESUME_PROBE],
                    help=f'{PROBE}: check what survives the end of a chat (a check only): start '
