@@ -119,8 +119,11 @@ def wait_for_registration(job, sdir, wait_s):
 def start_job(sdir, repo, force=None):
     """Start `_supervise` as a user job (see jobs.py); the handle knows how it started."""
     argv = [sys.executable, str(SCRIPT), '_supervise', str(sdir)]
-    return jobs.launch_job(argv, repo, sdir / 'supervisor.log', sdir, hostenv.clean_env(),
-                           force=force)
+    env = hostenv.clean_env()
+    # the launcher may use the fallback root below .git when the home folder is read-only for
+    # it; the supervisor (no sandbox) must then look at the same folder for flows and questions
+    env['AUTOPILOT_STATE_DIR'] = str(common.state_root())
+    return jobs.launch_job(argv, repo, sdir / 'supervisor.log', sdir, env, force=force)
 
 
 def note_launch_attempts(sdir, job):

@@ -353,6 +353,17 @@ class MacLaunch(LaunchBase):
         popen.assert_not_called()
         self.assertFalse(self.plist_path.exists())
 
+    def test_a_timed_out_bootstrap_boots_the_job_out_before_the_fallback(self):
+        # launchd may have accepted the job: the fallback must not start a second supervisor
+        self.tools.results['launchctl bootstrap'] = (None, 'timed out after 15 seconds')
+        job, _ = self.launch('darwin')
+        self.assertEqual(job.method, 'launchctl-submit')
+        label = self.tools.plist['Label']
+        bootout = ['launchctl', 'bootout', f'gui/501/{label}']
+        self.assertIn(bootout, self.tools.calls)
+        self.assertLess(self.tools.calls.index(bootout),
+                        self.tools.calls.index(self.tools.argvs('launchctl', 'submit')[0]))
+
     def test_the_env_file_is_rewritten_for_submit(self):
         self.tools.results['launchctl bootstrap'] = (5, 'no')
         self.launch('darwin')
@@ -410,6 +421,16 @@ class LinuxLaunch(LaunchBase):
             '--env-file', str(self.env_path), *self.tail('systemd-run', job.label)])
         popen.assert_not_called()
         self.assertEqual(json.loads(self.env_path.read_text()), CLEAN_ENV)
+
+    def test_systemd_run_keeps_a_dollar_and_a_percent_literal(self):
+        self.argv = [*SUPERVISE, '/state/${HOME}/s%h/session-1']
+        self.log = Path('/state/${HOME}/s%h/supervisor.log')
+        self.launch('linux')
+        call = self.tools.calls[0]
+        self.assertIn('/state/$${HOME}/s%%h/session-1', call)
+        self.assertIn('--property=StandardOutput=append:/state/${HOME}/s%h/supervisor.log'
+                      .replace('$', '$$').replace('%', '%%'), call)
+        self.assertNotIn('/state/${HOME}/s%h/session-1', call)
 
     def test_no_secret_value_reaches_an_argv(self):
         self.launch('linux')
@@ -729,6 +750,18 @@ class LaunchSupervisor(unittest.TestCase):
                          (self.tmp.name, self.sdir / 'supervisor.log', None))
         self.assertEqual(hostenv.host_vars_in(start['env']), [])
         self.assertEqual(start['env']['PATH'], '/usr/bin')
+
+    def test_the_supervisor_gets_the_state_root_of_the_launcher(self):
+        # the launcher can use the fallback root below .git: the supervisor must use the same
+        root = Path(self.tmp.name) / 'fallback-root'
+        env = {k: v for k, v in os.environ.items() if k != 'AUTOPILOT_STATE_DIR'}
+        captured = {}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(common, 'state_root', return_value=root), \
+                unittest.mock.patch.object(jobs, 'launch_job',
+                                           side_effect=lambda *a, **k: captured.update(env=a[4])):
+            sessions.start_job(self.sdir, self.tmp.name)
+        self.assertEqual(captured['env']['AUTOPILOT_STATE_DIR'], str(root))
 
     def test_it_waits_until_starting_ends(self):
         job = FakeJob(self.sdir, registers_after=4)
@@ -2085,6 +2118,34 @@ class ProbeStop(ProbeBase):
         self.assertEqual(out['skipped'], {'clean': 'pid reused'})
         self.assertEqual(self.kills, [(101, signal.SIGTERM)])
 
+    def test_it_stops_the_systemd_unit_of_a_job_that_has_not_recorded_its_pid(self):
+        self.make(job=(103, 'systemd-run', 'autopilot-job-x'))
+        self.alive[103] = False
+        with unittest.mock.patch.object(common, 'run_quiet', return_value=(0, '')) as run:
+            code, out = self.stop()
+        self.assertEqual(out['skipped'], {'job': 'not running'})
+        self.assertIn(unittest.mock.call(['systemctl', '--user', 'stop', 'autopilot-job-x']),
+                      run.call_args_list)
+
+    @unittest.skipIf(common.WINDOWS, 'a POSIX signal')
+    def test_sigkill_checks_the_identity_again(self):
+        self.make(clean=(102, 'popen', ''))
+        self.stubborn = True
+        folder = self.entries['102']['dir']
+        answers = iter([f'python a.py {probe.BEAT_COMMAND} {folder}', '/usr/sbin/cupsd'])
+        with unittest.mock.patch.object(probe, 'STOP_WAIT_S', 0), \
+                unittest.mock.patch.object(probe, 'process_command',
+                                           side_effect=lambda pid: next(answers)):
+            code, out = self.call(stop=True)
+        self.assertEqual(self.kills, [(102, signal.SIGTERM)])  # the pid changed owner
+
+    def test_a_second_start_or_stop_waits_for_the_lock(self):
+        with common.file_lock(probe.probes_root() / f'{probe.PROBE}.lock'):
+            with unittest.mock.patch.object(common, 'LOCK_WAIT_S', 0.2):
+                code, out = self.call(stop=True)
+        self.assertEqual(code, 1)
+        self.assertIn('still locked', out['error'])
+
     def test_it_deletes_an_env_file_that_the_job_never_loaded(self):
         self.make(job=(103, 'systemd-run', 'autopilot-job-x'))
         env_file = Path(self.entries['103']['dir']) / jobs.ENV_FILE
@@ -2339,8 +2400,12 @@ class ProbeIdentity(unittest.TestCase):
         folder = '/state/probes/host-lifetime/job'
         cases = (
             (f'python autopilot.py _probe_beat {folder} --launch-method popen', 'probe'),
-            (f'python autopilot.py _probe_beat {folder}/', 'probe'),
-            (f'python autopilot.py _probe_beat {folder}-other', 'probe'),  # a longer name
+            (f'python autopilot.py _probe_beat {folder}', 'probe'),
+            ('python "C:/p/autopilot.py" _probe_beat "' + folder + '"', 'probe'),  # Windows
+            (f'python autopilot.py _probe_beat {folder}/', 'pid reused'),
+            (f'python autopilot.py _probe_beat {folder}-other', 'pid reused'),  # a longer name
+            (f'tail -f {folder}/_probe_beat.log', 'pid reused'),  # names the file only
+            (f'tail -f _probe_beat {folder}', 'pid reused'),  # no script before the word
             ('python autopilot.py _probe_beat /state/probes/host-lifetime/clean', 'pid reused'),
             (f'python other.py {folder}', 'pid reused'),
             ('/usr/sbin/cupsd -l', 'pid reused'),

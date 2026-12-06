@@ -41,6 +41,7 @@ This module starts and reads processes. It imports `common`, `hostenv`, `jobs` a
 the package.
 """
 import os
+import re
 import shutil
 import signal
 import sys
@@ -169,7 +170,11 @@ def identity(pid, folder):
     command = process_command(pid)
     if command is None:
         return IDENTITY_UNKNOWN
-    if BEAT_COMMAND in command and str(folder) in command:
+    # the argv of the dummy is `python <script>.py _probe_beat <folder> ...`: match these
+    # words in a row, so a command that only names a file of the folder does not count
+    pattern = (r'\S\.py\s+' + re.escape(BEAT_COMMAND) + r'\s+' + re.escape(str(folder))
+               + r'(?=\s|$)')
+    if re.search(pattern, command.replace('"', '')):  # Windows quotes a path with spaces
         return IDENTITY_PROBE
     return IDENTITY_REUSED
 
@@ -303,12 +308,19 @@ def report_probe():
                  'survived': [n for n, d in dummies.items() if d['survived']]})
 
 
-def end_process(pid):
-    """End the dummy `pid`: SIGTERM and a short wait, then SIGKILL (Windows: taskkill)."""
+def end_process(pid, folder=None):
+    """End the dummy `pid`: SIGTERM and a short wait, then SIGKILL (Windows: taskkill).
+
+    With `folder`, the identity is checked again before SIGKILL: the pid can be reused while
+    the wait runs.
+    """
     if common.WINDOWS:
         common.kill_tree(pid)
         return
     for sig in (signal.SIGTERM, signal.SIGKILL):
+        if sig == signal.SIGKILL and folder is not None \
+                and identity(pid, folder) != IDENTITY_PROBE:
+            return
         try:
             os.kill(pid, sig)
         except ProcessLookupError:
@@ -335,12 +347,14 @@ def stop_probe():
         else:
             who = identity(pid, folder)
             if who == IDENTITY_PROBE:
-                end_process(pid)
+                end_process(pid, folder)
                 stopped.append(name)
             else:
                 skipped[name] = who  # `pid reused` or `identity unknown`: never signalled
         if entry.get('method') in jobs.MANAGER_METHODS:
             jobs.release_job(entry['method'], entry.get('label', ''))
+            if entry['method'] == 'systemd-run':  # a job that has not recorded its pid yet
+                jobs.stop_systemd_unit(entry.get('label', ''))
         jobs.remove_file(folder / jobs.ENV_FILE)
     record['stopped'] = common.now()
     common.write_json(record_path(), record)
@@ -353,7 +367,10 @@ def cmd_probe(args):
         common.die('use --report or --stop, not both')
     if args.report:
         report_probe()
-    elif args.stop:
-        stop_probe()
-    else:
-        start_probe()
+        return
+    # one start or stop at a time: two starts would leave processes that no record names
+    try:
+        with common.file_lock(probes_root() / f'{PROBE}.lock'):
+            stop_probe() if args.stop else start_probe()
+    except common.LockTimeout as exc:
+        common.die(str(exc))

@@ -195,8 +195,7 @@ class Job:
             elif self.method == 'launchctl-submit':
                 common.run_quiet(['launchctl', 'remove', self.label])
             elif self.method == 'systemd-run':
-                common.run_quiet(['systemctl', '--user', 'stop', self.label])
-                common.run_quiet(['systemctl', '--user', 'reset-failed', self.label])
+                stop_systemd_unit(self.label)
         except Exception:  # a stop that fails must not hide the reason for the stop
             pass
         if self.env_file is not None:
@@ -267,6 +266,9 @@ def launch_launchd(argv, cwd, log, sdir, env):
     remove_file(plist)  # it holds no secret, and launchd has read it
     if code == 0:
         return Job('launchd', label, sdir, env_file=env_file), None
+    # a timeout can follow an accepted job: remove it, so the fallback cannot start a second
+    # supervisor for the same session
+    common.run_quiet(['launchctl', 'bootout', f'{user_domain()}/{label}'])
     if env_file is not None:
         remove_file(env_file)
     return None, f'launchctl bootstrap failed: {out}'
@@ -291,6 +293,16 @@ def launch_submit(argv, cwd, log, sdir, env):
     return None, f'launchctl submit failed: {out}'
 
 
+def systemd_escape(text):
+    """`systemd-run` expands `$` and `%` in its arguments: double them to keep them literal."""
+    return str(text).replace('%', '%%').replace('$', '$$')
+
+
+def stop_systemd_unit(label):
+    common.run_quiet(['systemctl', '--user', 'stop', label])
+    common.run_quiet(['systemctl', '--user', 'reset-failed', label])
+
+
 def launch_systemd(argv, cwd, log, sdir, env):
     """Linux: a transient user service. `Type=exec` makes `systemd-run` wait for the exec."""
     if not shutil.which('systemd-run'):
@@ -302,14 +314,14 @@ def launch_systemd(argv, cwd, log, sdir, env):
         command = supervise_argv(argv, 'systemd-run', label, env_file)
         code, out = common.run_quiet(
             ['systemd-run', '--user', '--collect', f'--unit={label}', '--property=Type=exec',
-             '--property=KillMode=process', f'--property=StandardOutput=append:{log}',
-             '--', *command])
+             '--property=KillMode=process',
+             f'--property=StandardOutput=append:{systemd_escape(log)}',
+             '--', *map(systemd_escape, command)])
     except OSError as exc:
         code, out = None, str(exc)
     if code == 0:
         return Job('systemd-run', label, sdir, env_file=env_file), None
-    common.run_quiet(['systemctl', '--user', 'stop', label])  # a failed unit must not stay
-    common.run_quiet(['systemctl', '--user', 'reset-failed', label])
+    stop_systemd_unit(label)  # a failed unit must not stay
     if env_file is not None:
         remove_file(env_file)
     return None, f'systemd-run failed: {out}'
