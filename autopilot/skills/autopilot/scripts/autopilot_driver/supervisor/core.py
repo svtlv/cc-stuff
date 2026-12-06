@@ -20,21 +20,27 @@ from ..flows import launch_problem
 from ..sessions import register_lock
 from ..watch import current_run, WAIT_QUIET
 from .prompts import describe_prompt
+from .restore import RestoreMixin
 
 
 class ResumeBlocked(Exception):
     """Restarting this worktree run would lose its progress."""
 
 
-class SupervisorCore:
+class SupervisorCore(RestoreMixin):
     """State and events, the launch of each attempt, the runner process and the run loop."""
 
     def __init__(self, sdir):
         self.sdir = Path(sdir)
         self.meta = read_json(self.sdir / 'session.json')
         self.state = read_json(self.sdir / 'state.json', {}) or {}
+        self.restored = None    # the lost session whose state this supervisor took over
+        prior = self.prior_state()
+        self.drop_ended_state()
         self.state.update({'status': 'running', 'pid': os.getpid(), 'attempt': 0,
                            'restarts': [], 'started': now()})
+        if prior:
+            self.restore_state(*prior)  # keeps the counters
         self.state.setdefault('events', [])
         self.state['seq'] = self.state.get('last_seq', self.state.get('seq')) or 0
         self.replay_events()
@@ -335,6 +341,9 @@ class SupervisorCore:
             log_decision(self.sdir, kind='decision', by='autopilot',
                          text='did not start the runner', reason=problem)
             self.event('stopped', reason=problem)
+            return
+        self.report_restored()
+        if not self.wait_restored_limit():
             return
         max_restarts = int(self.meta.get('max_restarts', 5))
         streak, last_sig = 0, None

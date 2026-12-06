@@ -158,6 +158,7 @@ class PromptMixin:
             self.state['waiting'] = prompt
             self.state['status'] = 'waiting'
             self.event('waiting', prompt=prompt)
+            self.match_restored(prompt)
 
     def review_prompt(self, prompt):
         """Context for one of the runner's plan review questions, or None for other prompts.

@@ -288,6 +288,10 @@ def event_line(e):
                 f"Restarting{delay} (restart {e.get('restart')}{of}); finished tasks are kept.")
     if k == 'failed':
         return f"✗ Run failed ({e.get('category')}): {e.get('error')}"
+    if k == 'restored':
+        kept = ', '.join(e.get('kept') or [])
+        return (f"↻ The supervisor of {e.get('session')} was lost. A new one continues the work"
+                + (f'; kept: {kept}.' if kept else '.'))
     if k == 'stopped':
         if e.get('uncommitted'):
             return uncommitted_stop_line(e)

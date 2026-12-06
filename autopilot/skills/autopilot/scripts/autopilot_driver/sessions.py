@@ -30,6 +30,16 @@ def in_repo(meta, repo):
     return repo in (meta.get('repo'), meta.get('source_repo'))
 
 
+ENDED = ('done', 'failed', 'stopped')  # the statuses of a session that ended
+
+
+def session_lost(st):
+    """The supervisor of this state.json died before the session ended (its pid is gone, or
+    belongs to another process now). A session that no supervisor registered is not lost."""
+    return bool(st.get('pid')) and st.get('status') not in ENDED \
+        and common.owner_gone(st['pid'], st.get('pid_token'))
+
+
 def list_sessions(repo=None, all_repos=False):
     root = state_root() / 'sessions'
     out = []

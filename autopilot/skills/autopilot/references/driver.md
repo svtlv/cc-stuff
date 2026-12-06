@@ -607,6 +607,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (none for a `queue_prompts` session: `queue: true`), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |
 | `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed, waking it (the flow's chat and one wake line per flow for a flow session), lingering after the end, a later session of the same flow and step |
+| `supervisor/restore.py` | the state that a new supervisor takes over from a lost one (restart counters, queued stop, limit wait, open prompt); a session that ended gives nothing |
 
 `tests/test_autopilot_layout.py` keeps this layout: every package module has
 600 lines or fewer, `autopilot.py` has 40 lines or fewer, every module parses

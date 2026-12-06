@@ -126,6 +126,27 @@ class LimitMixin:
         if entry is not None and model_label(model) not in entry['models']:
             entry['models'].append(model_label(model))
 
+    def restored_wait(self):
+        """Seconds left of the limit wait that a lost supervisor had begun; 0 for none.
+
+        Only a wait of autopilot counts: the runner keeps its own wait on a limit it handles."""
+        limit = self.state.get('limit') or {}
+        if not self.restored or limit.get('handled_by') != 'autopilot':
+            return 0
+        return max(0, (limit.get('next_retry_at') or 0) - now())
+
+    def wait_restored_limit(self):
+        """Before the first start: wait the rest of a restored limit wait, to the same retry time.
+
+        A retry time in the past starts the runner at once. False when a stop arrived."""
+        rest = self.restored_wait()
+        if not rest:
+            return True
+        self.state['status'] = 'restarting'
+        self.state['next_attempt_at'] = self.state['limit']['next_retry_at']
+        self.save()
+        return self.sleep_interruptible(rest)
+
     def wait_out_limit(self, err):
         """The CLI exited on a limit: wait for the reset and restart, or hand over."""
         limit = self.state.get('limit') or {'since': now(), 'retries': 0,

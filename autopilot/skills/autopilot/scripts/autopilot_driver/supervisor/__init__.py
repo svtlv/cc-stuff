@@ -8,6 +8,7 @@ The class is composed of mixins, one concern per module:
     prompts    prompts, the inbox, answers and deadlines
     progress   plan progress, task starts and ends, heartbeats, commits
     attention  waking the owner chat, lingering after the end
+    restore    the state that a new supervisor takes over from a lost one (a base of core)
 """
 import os
 from pathlib import Path

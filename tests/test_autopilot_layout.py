@@ -32,7 +32,8 @@ SUPERVISOR_METHODS = {
     'scan': ['reader', 'scan_line', 'scan_review', 'scan_model', 'codex_step', 'router_log',
              'router_log_mark', 'take_selection', 'use_logged_selection', 'selection_from_log',
              'use_selection', 'count_model', 'record_router_pids'],
-    'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit'],
+    'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit',
+               'restored_wait', 'wait_restored_limit'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
                 'review_plan_file', 'process_inbox', 'take_answer', 'queue_answer_line',
                 'deliver', 'set_deadline', 'check_deadline'],
@@ -40,6 +41,8 @@ SUPERVISOR_METHODS = {
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
                  'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
     'attention': ['needs_chat', 'check_wake', 'superseded_in_flow', 'linger'],
+    'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restored',
+                'match_restored'],
 }
 
 
