@@ -4,7 +4,7 @@ import re
 import time
 from pathlib import Path
 
-from .. import common
+from .. import common, uncommitted
 from ..common import HEARTBEAT_S, now, STALL_S
 from ..events import model_how, model_label, steps_summary
 
@@ -17,18 +17,7 @@ class ProgressMixin:
             self.meta['target'] if self.meta['kind'] == 'run' else None)
         if not target:
             return None
-        repo = Path(self.meta['repo'])
-        rel = Path(target)
-        if rel.is_absolute():
-            try:
-                rel = rel.resolve().relative_to(repo.resolve())
-            except ValueError:
-                rel = None
-        # a worktree run ticks the copy inside its worktree, not the source checkout's plan
-        candidates = [repo / target]
-        if rel is not None and self.meta['kind'] == 'run':
-            candidates = [repo / '.ralphex' / 'worktrees' / self.run_branch() / rel] + candidates
-        path = next((c for c in candidates if c.exists()), None)
+        path = uncommitted.locate_plan(self.meta, target)
         if not path:
             return None
         self.plan_path = path
@@ -38,10 +27,10 @@ class ProgressMixin:
         counts = {}  # title -> [done, total], in plan order
         items = {}   # title -> [(ticked, text)]
         for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
-            hm = re.match(r'^###\s+(.*)', line)
+            hm = uncommitted.TASK_RE.match(line)
             if hm:
                 task = hm.group(1).strip()
-            cm = re.match(r'^\s*- \[([ xX])\]\s*(.*)', line)
+            cm = uncommitted.BOX_RE.match(line)
             if cm:
                 total += 1
                 items.setdefault(task, []).append((cm.group(1) != ' ', cm.group(2).strip()))
