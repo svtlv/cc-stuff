@@ -64,7 +64,8 @@ def cmd_stop(args):
 
 
 def cmd_resume(args):
-    """Start a stopped, failed or lost session again: the same runner command, folder and flow."""
+    """Start a stopped, failed or lost session (a run or a plan) again: the same runner command,
+    folder, flow and story."""
     sdir = session_dir(args.session)
     meta = read_json(sdir / 'session.json', {}) or {}
     if session_active(read_json(sdir / 'state.json', {}) or {}):
@@ -114,7 +115,8 @@ def resume_session(sdir, meta):
 
 
 def check_resume(meta):
-    """End the command when the session cannot start again now."""
+    """End the command when the session cannot start again now. Only the runner of a run skips
+    ticked work; autopilot commits nothing for it."""
     blocked = uncommitted.resume_block(meta) if meta['kind'] == 'run' else None
     if blocked:
         die(blocked)

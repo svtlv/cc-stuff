@@ -8,6 +8,7 @@ from .place import plan_branch
 
 TASK_RE = re.compile(r'^###\s+(.*)')
 BOX_RE = re.compile(r'^\s*- \[([ xX])\]\s*(.*)')
+RESUME_LOST = 'exact resume lost: '  # then why; the user must do a step before a resume
 
 
 def locate_plan(meta, target):
@@ -122,6 +123,7 @@ def resume_block(meta):
     `resume` starts the runner again, and the runner skips a task whose boxes are ticked.
     So ticked work without a commit would be lost for good. The text names the task, the
     files and the folder, and gives both ways out. It never advises a discard of the whole folder.
+    The user does this step: a recovery never changes the run folder.
     """
     plan = locate_plan(meta, meta.get('target'))
     found = uncommitted_work(plan) if plan else None
@@ -138,9 +140,9 @@ def resume_block(meta):
     if lost:
         discard.append(f"git -C {where} clean -f -- " + ' '.join(shlex.quote(f) for f in lost))
     return '\n'.join([
-        'resume refused: ' + ', '.join(found['tasks']) + ' has all its boxes ticked but no commit. '
+        RESUME_LOST + ', '.join(found['tasks']) + ' has all its boxes ticked but no commit. '
         'The runner skips a task whose boxes are ticked, so this work would be lost.',
         'Changed files in ' + found['dir'] + ': ' + ', '.join(found['files']),
-        'Commit it: ' + f"git -C {where} add -A && git -C {where} commit",
+        'Commit the ticked work: ' + f"git -C {where} add -A && git -C {where} commit",
         'Or discard only these files: ' + ' ; '.join(discard),
-        'Then run resume again.'])
+        'Then run AP resume again.'])

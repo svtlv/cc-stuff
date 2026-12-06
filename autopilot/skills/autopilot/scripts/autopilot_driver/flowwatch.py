@@ -24,7 +24,8 @@ from pathlib import Path
 
 from .flows import (
     FlowError, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow, queue_summary,
-    require_flow, run_flow_command, session_entry, step_id, story_label, watcher_state)
+    require_flow, run_flow_command, session_entry, step_id, story_label, unanswered,
+    watcher_state)
 from .flowcmd import settle_stop
 from .questions import poll as poll_queue
 
@@ -179,7 +180,7 @@ class FlowWatch:
         """The report of found plus the update lines of every session; moves the cursors."""
         last, cur = self.last, self.cursor
         workers, waiting_sessions = waiting.waiting_map(
-            self.flow, [q for q in last['questions'] if q['state'] == 'open'])
+            self.flow, [q for q in last['questions'] if unanswered(q)])
         stories = waiting.waiting_stories(last['info'], workers)
         updates = []
         for d, meta, st, fresh in last['sessions']:
@@ -202,7 +203,7 @@ class FlowWatch:
                'epic': (info.get('design') or {}).get('title'),
                'stories': {'done': states.count('done'), 'total': len(states),
                            'active': active} if steps else None,
-               'open_questions': sum(q['state'] == 'open' for q in questions),
+               'open_questions': sum(unanswered(q) for q in questions),
                'waiting_for_you': [{'worker': w, 'qid': qid} for w, qid in workers.items()],
                'updates': updates, 'question': found.get('question'),
                'closed': [{'qid': q['qid'], 'state': q['state'], 'question': q['question'],

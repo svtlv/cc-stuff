@@ -18,6 +18,7 @@ from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
 from ..sessions import register_lock
+from ..uncommitted import RESUME_LOST
 from ..watch import current_run, WAIT_QUIET
 from .prompts import describe_prompt
 from .restore import RestoreMixin
@@ -357,7 +358,8 @@ class SupervisorCore(RestoreMixin):
                 self.state['status'] = 'failed'
                 self.state['last_error'] = str(rc)
                 log_decision(self.sdir, kind='recovery', by='autopilot',
-                             text='did not restart: it would redo finished tasks', reason=str(rc))
+                             text=f'{RESUME_LOST}{rc}',
+                             reason='a restart would redo finished tasks')
                 self.event('failed', error=str(rc), category='fatal',
                            reason='restarting would lose the progress on the run branch')
                 return

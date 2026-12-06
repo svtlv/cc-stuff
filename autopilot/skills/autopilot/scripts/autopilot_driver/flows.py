@@ -424,9 +424,13 @@ def flow_questions(flow):
                   key=lambda q: q['seq'])
 
 
+def unanswered(q):  # an open question that waits for the user: no answer is kept for it
+    return q.get('state') == 'open' and not q.get('kept_answer')
+
+
 def queue_summary(flow):
-    """The open questions of the flow and its head (the oldest open question)."""
-    open_ = [q for q in flow_questions(flow) if q.get('state') == 'open']
+    """The unanswered questions of the flow and its head (the oldest of them)."""
+    open_ = [q for q in flow_questions(flow) if unanswered(q)]
     head = open_[0] if open_ else None
     return {'open': len(open_), 'head': head['qid'] if head else None,
             'head_shown': bool(head and head.get('shown'))}
@@ -444,13 +448,11 @@ def status(flow):
             'claims': [{k: w.get(k) for k in ('worker', 'stage', 'step', 'state', 'restarts',
                                               'claimed_iso')} for w in workers.values()],
             'active_claims': sorted(k for k, w in workers.items() if w.get('state') == 'active'),
-            'restarts': info.get('restarts') or {},
-            'epic': info.get('epic'),
+            'restarts': info.get('restarts') or {}, 'epic': info.get('epic'),
             'steps': {sid: {k: s.get(k) for k in STATUS_STEP_KEYS if s.get(k) not in (None, [])}
                       for sid, s in (info.get('steps') or {}).items()},
             'ready': ready_steps(info) if info.get('steps') else [],
-            'baseline_files': len(info.get('baseline') or {}),
-            'questions': queue_summary(flow),
+            'baseline_files': len(info.get('baseline') or {}), 'questions': queue_summary(flow),
             'sessions': flow_sessions(flow)}
 
 

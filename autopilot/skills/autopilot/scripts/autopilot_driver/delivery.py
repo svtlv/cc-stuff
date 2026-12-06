@@ -13,17 +13,23 @@ never with a new one. The first answer wins. Its steps, each checked before it r
 
 The supervisor logs a session answer when it sends it: the answer line with the qid is the
 receipt (supervisor/prompts.py).
+
+A prompt of a lost session is pending until the session that resumes it asks the same prompt
+again (open_prompt_of). An answer in this gap is not sent: the question record keeps it
+(kept_answer), and the sweep sends it through the journal when the prompt is open again.
 """
 import argparse
 from pathlib import Path
 
 from . import common, journal
 from .common import log_decision, now, read_json, read_jsonl, write_json
-from .answers import build_answer, post_answer
-from .flows import accept_design, FlowError, load_flow
+from .answers import build_answer, post_answer, prompt_key
+from .flows import accept_design, FlowError, load_flow, STOP_STATES
+from .sessions import ENDED, session_lost
 from .watch import answer_pending
 
 ANSWER_STEPS = ('post', 'log', 'accept', 'save')
+OPEN, PENDING, STALE = 'open', 'pending', 'stale'  # how the prompt of a session question stands
 
 
 def save(q):
@@ -44,18 +50,93 @@ def find_session(ref):
 
 
 def open_prompt_of(q):
-    """(session folder, open prompt) of a session question, or (None, why it is stale)."""
+    """How the prompt of a session question stands: (state, session folder, detail).
+
+    OPEN: the session waits on it (detail: the prompt). PENDING: it can come back, so an answer
+    is kept: its session is lost (detail: the prompt), or the session that resumes it has asked
+    nothing yet (detail: None). STALE: it is gone (folder: None, detail: why). A resumed session
+    that asks the same prompt gives q the new prompt id; hold the queue lock for such a q. The
+    end of a session closes its question, but flow stop cancels the questions itself.
+    """
     sdir = find_session(q['session'])
     if sdir is None:
-        return None, 'the session is gone'
+        return STALE, None, 'the session is gone'
     st = read_json(sdir / 'state.json', {}) or {}
     w = st.get('waiting') or {}
+    if st.get('status') in ENDED:
+        if (load_flow(q.get('flow')) or {}).get('state') in STOP_STATES:
+            return PENDING, sdir, None  # flow stop cancels it
+        return STALE, None, f"the session ended ({st['status']})"
+    if q.get('rebound_from_prompt') is not None:
+        if not w:
+            return PENDING, sdir, None
+        if prompt_key(w) != q.get('rebound_prompt'):
+            return STALE, None, 'the resumed session asked another question'
+        if not bind(q, w):
+            return STALE, None, 'the edited draft of its answer is gone'
     if not w or w.get('id') != q['prompt_id']:
-        return None, (f"the session now waits on prompt {w['id']}" if w.get('id') is not None
-                      else 'the session prompt was answered, dropped or ended')
+        return STALE, None, (f"the session now waits on prompt {w['id']}"
+                             if w.get('id') is not None
+                             else 'the session prompt was answered, dropped or ended')
+    if st.get('pid') and not common.pid_alive(st['pid']):  # lost: a resume asks it again
+        return PENDING, sdir, w
     if answer_pending(sdir, st):
-        return None, 'the session prompt was answered outside the queue'
-    return sdir, w
+        return STALE, None, 'the session prompt was answered outside the queue'
+    return OPEN, sdir, w
+
+
+def edited_draft(q):
+    """The draft of q as the user edited it, or None: it has no draft, or no edit."""
+    try:
+        text = Path(q['edited_file']).read_text(encoding='utf-8')
+        return text if text != Path(q['draft_file']).read_text(encoding='utf-8') else None
+    except (KeyError, TypeError, OSError, ValueError):  # no draft, or a file that is gone
+        return None
+
+
+def bind(q, w):
+    """Give q the prompt w of the resumed session, which is the prompt it had before. The edit
+    of a draft goes along; False when q has the answer `edited` and its edit is gone."""
+    text = edited_draft(q)
+    if text is None and (q.get('kept_answer') or {}).get('action') == 'edited':
+        return False
+    if text is not None and w.get('edited_file'):
+        common.write_text_atomic(Path(w['edited_file']), text)
+    q.update(prompt_id=w['id'], draft_file=w.get('draft_file'), edited_file=w.get('edited_file'))
+    for field in ('rebound_from_prompt', 'rebound_prompt'):
+        q.pop(field, None)
+    save(q)
+    return True
+
+
+def unsent(q):
+    """True when the lost session of the answered question q never sent the answer: its saved
+    state still waits on the prompt."""
+    sent = q.get('delivered') or {}
+    sdir = find_session(sent['session']) if sent.get('session') else None
+    st = (read_json(sdir / 'state.json', {}) or {}) if sdir else {}
+    w = st.get('waiting')
+    return bool(w) and w.get('id') == sent.get('prompt_id') and session_lost(st)
+
+
+def move(q, new):
+    """Move question q of a lost session to session new, which resumes it (hold the queue lock).
+
+    The id, the timer and the shown state stay. q has no prompt until the new runner asks the
+    same one. An answer that the lost supervisor did not send any more is kept for it.
+    """
+    if q['state'] == 'answered' and unsent(q):
+        q.update(state='open', kept_answer=q['answer'], answer=None, ended=None, remind_at=None)
+        q.pop('delivered')
+    if q['state'] != 'open':
+        return
+    state, _, w = open_prompt_of(q)
+    if state == STALE:
+        return  # the sweep marks it
+    if w:
+        q.update(rebound_from_prompt=w['id'], rebound_prompt=prompt_key(w))
+    q.update(session=new, prompt_id=None)
+    save(q)
 
 
 def answer_args(q, a):
@@ -79,17 +160,43 @@ def mark_stale(q, why, t=None):
 
 
 def new_answer(q, a, by, reason, waited, t):
-    """(the answer the journal stores, None), or (None, why) when the session prompt is gone."""
+    """The answer that the journal stores; None when the answer ends here: the session prompt is
+    gone (q is stale now), or it is pending (q keeps the answer)."""
     auto = {'waited_min': waited, 'recommended': True} if by == 'auto' else {}
     stored = {'qid': q['qid'], 'choice': a['choice'], 'action': a['action'], 'text': a['text'],
               'summary': a['summary'], 'by': by, 'reason': reason, 'auto': auto, 't': t}
     if q.get('session'):
-        sdir, w = open_prompt_of(q)
-        if sdir is None:
-            return None, w
+        state, _, w = open_prompt_of(q)
+        if state == STALE:
+            mark_stale(q, w, t)
+            return None
+        if state == PENDING:
+            if a['action'] == 'edited' and edited_draft(q) is None:
+                raise FlowError(f"edit {q.get('edited_file')} first: it still matches the draft")
+            keep(q, stored)
+            kept_note(q, stored)
+            return None
         stored['send'], sent = build_answer(w, answer_args(q, a))
         stored['sent'] = sent[:200]
-    return stored, None
+    return stored
+
+
+def answer_record(stored):
+    """The answer of a question record."""
+    return {**{k: stored[k] for k in ('choice', 'action', 'text', 'summary', 'by', 'reason')},
+            't': stored['t'], **stored['auto']}
+
+
+def keep(q, stored):
+    """Keep the answer of a pending question: it waits for the runner, not for the user."""
+    q.update(kept_answer=answer_record(stored), remind_at=None)
+    save(q)
+
+
+def kept_note(q, stored):
+    flow_log(q, kind='note', by='autopilot', question=q['question'],
+             text=f"kept the answer of {q['qid']}: {stored['summary']}",
+             reason='its session was lost: the answer goes out when the runner asks again')
 
 
 def settle(q, a=None, by=None, reason=None, waited=None, t=None):
@@ -97,7 +204,8 @@ def settle(q, a=None, by=None, reason=None, waited=None, t=None):
 
     An open journal of q wins: its stored answer is delivered, not a. Without a, only an open
     journal is continued. A session prompt that is not open any more makes a new answer stale:
-    nothing is sent. A journal that cannot be read raises FlowError and changes nothing.
+    nothing is sent. A pending prompt: q keeps the answer. A journal that cannot be read raises
+    FlowError and changes nothing.
     """
     t = now() if t is None else t
     ops = journal.ops_dir(flow=q['flow'])
@@ -107,9 +215,8 @@ def settle(q, a=None, by=None, reason=None, waited=None, t=None):
             if not (ops / f"answer-{q['qid']}.json").exists():
                 if a is None:
                     return
-                stored, why = new_answer(q, a, by, reason, waited, t)
+                stored = new_answer(q, a, by, reason, waited, t)
                 if stored is None:
-                    mark_stale(q, why, t)
                     return
             j = journal.begin(ops, 'answer', q['qid'], params={'qid': q['qid']},
                               steps=ANSWER_STEPS, data={'answer': stored} if stored else None)
@@ -149,10 +256,13 @@ def deliver(q, j, t):
         posted = j.step('post', lambda: post(q, stored), check=lambda: posted_before(q, stored))
     else:
         posted = j.step('post', lambda: {'session': None})
-    stale = posted.get('stale')
+    stale, kept = posted.get('stale'), posted.get('kept')
     if stale:
         j.step('log', lambda: stale_note(q, stale) or {'stale': True},
                check=lambda: logged(q, 'note', 'is stale'))
+    elif kept:  # the session was lost before the answer reached it
+        j.step('log', lambda: kept_note(q, stored) or {'kept': True},
+               check=lambda: logged(q, 'note', 'kept the answer'))
     elif q.get('session'):  # the supervisor logs a session answer when it sends it
         j.step('log', lambda: {'by': 'supervisor'})
     else:
@@ -168,9 +278,10 @@ def deliver(q, j, t):
 
 def post(q, stored):
     """Put the stored answer in the session inbox once, under the name answer-<qid>.json."""
-    sdir, w = open_prompt_of(q)
-    if sdir is None:  # the supervisor took the message meanwhile, or the prompt is gone
-        return posted_before(q, stored, inbox=False) or {'stale': w}
+    state, sdir, w = open_prompt_of(q)
+    if state != OPEN:  # the supervisor took the message meanwhile, or the prompt is not there
+        return posted_before(q, stored, inbox=False) or (
+            {'kept': True} if state == PENDING else {'stale': w})
     post_answer(sdir, w, stored['send'], stored['sent'], stored['by'], stored['reason'],
                 qid=q['qid'], **stored['auto'])
     return {'session': sdir.name, 'prompt_id': w.get('id'), 'sent': stored['sent']}
@@ -226,14 +337,16 @@ def approved(q, review):
 
 
 def save_answer(q, stored, posted, accepted, t):
+    if posted.get('kept'):
+        keep(q, stored)
+        return {'state': q['state']}
     if posted.get('stale'):
         q.update(state='stale', stale_reason=posted['stale'], ended=t)
     else:
         if q.get('session'):
             q['delivered'] = {k: posted.get(k) for k in ('session', 'prompt_id', 'sent')}
-        q.update(state='answered', ended=stored['t'], answer={
-            **{k: stored[k] for k in ('choice', 'action', 'text', 'summary', 'by', 'reason')},
-            't': stored['t'], **stored['auto']})
+        q.update(state='answered', ended=stored['t'], answer=answer_record(stored))
+        q.pop('kept_answer', None)
         if 'accepted' in accepted:
             q['accepted'] = accepted['accepted']
         elif 'error' in accepted:

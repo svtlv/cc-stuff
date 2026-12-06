@@ -46,9 +46,10 @@ def waiting_label(sender, story=None):
 
 
 def never_expires(q):
-    """True when the question has no auto-answer: no recommendation, `never`, or no timeout."""
+    """True when the question has no auto-answer: no recommendation, `never`, no timeout, or an
+    answer that is kept for it."""
     timeout = q['extended_s'] if q.get('extended_s') is not None else q.get('timeout')
-    return not q.get('recommend') or q.get('never') or timeout is None
+    return not q.get('recommend') or q.get('never') or timeout is None or q.get('kept_answer')
 
 
 def default_in_s(q, t):

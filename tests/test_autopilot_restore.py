@@ -352,7 +352,8 @@ class RestoredPrompt(RestoreCase):
         common.write_json(folder / 'flow.json', {'flow': FLOW, 'state': 'active'})
         for n, session, prompt in ((1, OLD, 2), (2, 'another', 3), (3, OLD, 3), (4, OLD, 9)):
             common.write_json(folder / 'questions' / f'q{n}.json', {
-                'qid': f'{FLOW}.q{n}', 'seq': n, 'session': session, 'prompt_id': prompt})
+                'qid': f'{FLOW}.q{n}', 'seq': n, 'session': session, 'prompt_id': prompt,
+                'state': 'answered'})
         sup = self.lost_at(CHOICE, flow=FLOW)
         self.assertEqual(sup.state['restored_prompt']['qid'], f'{FLOW}.q3')
         sup.handle_prompt(dict(CHOICE))
@@ -447,6 +448,31 @@ class RestoredPrompt(RestoreCase):
     def kept(self, sup):
         sup.report_restored()
         return sup.state['events'][-1]['kept']
+
+
+    def test_a_broken_queue_does_not_stop_the_run(self):
+        common.write_json(self.dir / 'flows' / FLOW / 'flow.json', {'flow': FLOW})
+        sup = self.lost_at(CHOICE, flow=FLOW)
+        for error in (KeyError('state'), common.LockTimeout('busy'), OSError('full')):
+            with mock.patch.object(restore.questions, 'sweep', side_effect=error) as sweep:
+                sup.settle_question()
+            sweep.assert_called_once_with(FLOW)
+        with mock.patch.object(restore.questions, 'sweep') as sweep:
+            sup.handle_prompt(dict(CHOICE))  # the first prompt of the new runner
+            sup.handle_prompt(dict(CHOICE, question='Pick a cache'))
+        sweep.assert_called_once_with(FLOW)
+
+
+class ExactResumeLost(RestoreCase):
+
+    @both_ways
+    def test_a_run_that_cannot_continue_at_its_step_says_why(self, start):
+        sup = start(self.lost())
+        why = 'cannot check out work in /repo/.ralphex/worktrees/work: in use'
+        with mock.patch.object(sup, 'attempt', return_value=supervisor.ResumeBlocked(why)):
+            sup.run()
+        self.assertEqual((sup.state['status'], sup.state['last_error']), ('failed', why))
+        self.assertEqual(self.decisions(sup)[-1]['text'], f'exact resume lost: {why}')
 
 
 class NothingToRestore(RestoreCase):

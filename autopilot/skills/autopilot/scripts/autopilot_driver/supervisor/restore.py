@@ -5,38 +5,20 @@ again for it continues with the restart counters, the queued stop, an open limit
 open prompt. A session that ended (done, failed, stopped) gives nothing: its queued stop would
 stop the new run at once, and its spent restart counter would fail it at once.
 """
-import hashlib
 from pathlib import Path
 
+from .. import questions
+from ..answers import prompt_key
 from ..common import log_decision, read_json
 from ..flows import flow_questions, load_flow
 from ..sessions import ENDED, session_lost
-from .prompts import describe_prompt
 
 # the keys of state.json that a new supervisor takes over
 RESTORED_KEYS = ('restarts', 'attempt', 'skip_external', 'stop_after', 'review_rounds',
                  'review_revised', 'review_reviewer', 'task_log', 'steps', 'limit')
 # what a new start in the folder of an ended session must not keep
 ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt')
-
-
-def prompt_key(prompt):
-    """What makes two prompts the same one: the kind, the text and the options.
-
-    The text of a draft is the draft, and the text of the findings question of a plan review
-    includes its findings: an answer to the old ones must not reach new ones.
-    """
-    key = {'kind': prompt.get('kind'), 'question': describe_prompt(prompt),
-           'options': list(prompt.get('options') or prompt.get('actions') or [])}
-    if prompt.get('draft_file'):
-        try:
-            key['draft'] = hashlib.sha1(Path(prompt['draft_file']).read_bytes()).hexdigest()
-        except OSError:
-            key['draft'] = None
-    findings = (prompt.get('review') or {}).get('findings')
-    if findings:
-        key['findings'] = [[f.get('severity'), f.get('text')] for f in findings]
-    return key
+QUEUE_WAIT_S = 10  # how long the runner may wait for the queue lock
 
 
 def bound_question(flow, session, prompt_id):
@@ -124,3 +106,17 @@ class RestoreMixin:
         else:
             self.event('prompt-dropped', prompt_id=old.get('prompt_id'),
                        reason='the new runner asked another question', **about)
+        self.settle_question()
+
+    def settle_question(self):
+        """The queue check after the first prompt of the new runner (its state is saved): the
+        question of the lost session takes the new prompt id and its kept answer goes out, or it
+        is stale. No chat and no worker has to look at the queue for this."""
+        flow = self.meta.get('flow')
+        if load_flow(flow) is None:
+            return
+        try:
+            with questions.queue_lock(flow, wait=QUEUE_WAIT_S):
+                questions.sweep(flow)
+        except Exception:  # the queue never stops a run: its next call does the check
+            pass

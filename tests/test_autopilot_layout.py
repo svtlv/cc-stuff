@@ -42,7 +42,7 @@ SUPERVISOR_METHODS = {
                  'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
     'attention': ['needs_chat', 'check_wake', 'superseded_in_flow', 'linger'],
     'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restored',
-                'match_restored'],
+                'match_restored', 'settle_question'],
 }
 
 

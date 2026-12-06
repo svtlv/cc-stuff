@@ -21,12 +21,8 @@ from ..ini import cli_config_paths, merged
 from ..timing import load_policy
 from ..capabilities import plan_review_pick
 from ..watch import answer_pending
-from ..answers import build_answer
+from ..answers import build_answer, describe_prompt
 from ..qshow import prompt_form
-
-
-def describe_prompt(w):
-    return w.get('question') or w.get('prompt') or w.get('kind')
 
 
 def fallback_answer(w):

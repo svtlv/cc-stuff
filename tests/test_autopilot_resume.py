@@ -1,5 +1,6 @@
 """resume as one journaled operation: it stops the runner that a lost supervisor left behind,
-starts the same runner command once and moves the open question to the new session."""
+starts the same runner command once and moves the open question to the new session. The question
+stays open in the gap between the kill and the same prompt of the new runner."""
 import argparse
 import contextlib
 import io
@@ -16,8 +17,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, control, flows, procinfo, questions, sessions  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, control, delivery, flowcmd, flows, procinfo, questions, sessions, uncommitted, waiting)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
+import test_autopilot_questions as queue  # noqa: E402
 
 OLD = '20261206-100000-run-0001'
 PLAN = 'docs/plans/20261206-catalog.md'
@@ -25,16 +28,25 @@ PLAN = 'docs/plans/20261206-catalog.md'
 DESC = 'Add a "catalog" of crawlers\nwith one page – каталог'
 GONE = 99_999_999  # no system gives a process this pid
 PROMPT = dict(kill.STORE_PROMPT, id=7)
+PROMPT_KEY = {'kind': 'choice', 'question': 'Pick a store', 'options': ['SQLite', 'Files']}
 POLICY = {'choice': {'timeout': 77, 'remind_before': None}}
 
 # the runner: it logs its arguments and works until it is stopped. It prints nothing, so the
-# closed pipe of a killed supervisor does not end it.
+# closed pipe of a killed supervisor does not end it. With FAKE_ASK it asks this choice question
+# first and logs what it reads.
 RUNNER = """import json, os, sys, time
 if '--version' in sys.argv:
     print('ralphex v1.7.0-windows.5')
     sys.exit(0)
 with open(os.environ['FAKE_STARTS'], 'a') as fh:
     fh.write(json.dumps(sys.argv[1:]) + '\\n')
+if os.environ.get('FAKE_ASK'):
+    print(os.environ['FAKE_ASK'] + '\\n  1) SQLite\\n  2) Files')
+    sys.stdout.write('Enter number (1-2): ')
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    with open(os.environ['FAKE_ANSWERS'], 'a') as fh:
+        fh.write(line.strip() + '\\n')
 time.sleep(600)
 """
 SLEEPER = [sys.executable, '-c', 'import time; time.sleep(600)']
@@ -42,6 +54,8 @@ SLEEPER = [sys.executable, '-c', 'import time; time.sleep(600)']
 
 class ResumeCase(kill.KillCase):
     """A lost session with a live runner and an open question, in a temporary state folder."""
+
+    NEW = '20261206-110000-run-0002'  # the session that new_session makes
 
     def start(self, argv, cwd, env=None):
         """Start a process in its own group; a thread reaps it, so its pid is gone at its end."""
@@ -82,6 +96,7 @@ class ResumeCase(kill.KillCase):
         none = str(folder / 'none')
         env = {'AUTOPILOT_CLI': str(kill.executable(folder / 'runner', RUNNER)),
                'FAKE_STARTS': str(folder / 'starts.jsonl'), 'AUTOPILOT_NO_ROUTER': '1',
+               'FAKE_ANSWERS': str(folder / 'answers.txt'), 'FAKE_ASK': None,
                'AUTOPILOT_CODEX_LOGIN_OK': '1', 'AUTOPILOT_BACKOFF': '0', 'AUTOPILOT_WAKE': 'off',
                'RALPHEX_CONFIG_DIR': none, 'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none,
                'AUTOPILOT_TIMEOUTS': '', 'PYTHONUTF8': '1', 'TMUX': None, 'KITTY_LISTEN_ON': None,
@@ -119,11 +134,12 @@ class ResumeCase(kill.KillCase):
         common.write_json(ctx.old / 'state.json', {
             'status': 'waiting', 'pid': GONE, 'pid_token': 'its start', 'seq': 9, 'last_seq': 9,
             'events': [], 'attempt': 2, 'waiting': PROMPT,
-            'restarts': [{'t': '10:00:00', 'error': 'x', 'category': 'transient'}], **state})
+            'restarts': [{'t': '10:00:00', 'error': 'x', 'category': 'transient'}]})
         with self.in_case(ctx):
             ctx.qid = questions.add(ctx.flow, 'worker-1', 'Pick a store', 'fewer services',
                                     'choice', recommend=2, session=OLD, prompt=7)['qid']
             questions.shown(ctx.qid)
+        self.edit_state(ctx.old, **state)  # an ended session takes no question
         ctx.asked = self.question(ctx)
         return ctx
 
@@ -163,6 +179,13 @@ class ResumeCase(kill.KillCase):
         return common.read_json(ctx.state / 'flows' / ctx.flow / 'flow.json')['steps']['1']
 
     @staticmethod
+    def repo_state(ctx):
+        """The commit, the branch, the changes and the plan of the repository."""
+        return [kill.git_out(ctx.repo, *args) for args in (
+            ('rev-parse', 'HEAD'), ('branch', '--show-current'), ('status', '--porcelain'),
+            ('worktree', 'list'))] + [(ctx.repo / PLAN).read_bytes()]
+
+    @staticmethod
     def edit_state(folder, **fields):
         st = common.read_json(folder / 'state.json')
         common.write_json(folder / 'state.json', {**st, **fields})
@@ -170,6 +193,19 @@ class ResumeCase(kill.KillCase):
     @staticmethod
     def resume(ctx, crash=None, session=OLD):
         return kill.run_cli(['resume', session], ctx.state, crash, cwd=ctx.folder, env=ctx.env)
+
+    def new_session(self, ctx, **state):
+        """The folder of the session NEW of the flow; this test process stands for its supervisor."""
+        folder = common.make_dirs(ctx.state / 'sessions' / self.NEW / 'inbox').parent
+        common.write_json(folder / 'session.json', {'kind': ctx.kind, 'flow': ctx.flow,
+                                                    'step': '1', 'restore_from': OLD})
+        common.write_json(folder / 'state.json', {'status': 'running', 'pid': os.getpid(),
+                                                  'seq': 1, 'events': [], **state})
+        return folder
+
+    def rebind(self, ctx, old=OLD, new=NEW):
+        with self.in_case(ctx):
+            return questions.rebind(ctx.flow, old, new)
 
     def resumed(self, ctx, session=OLD):
         """The output of a resume that works."""
@@ -336,13 +372,15 @@ class ResumeRun(ResumeCase):
             'stopped': sum(d['text'].startswith('stopped the runner')
                            for d in common.read_jsonl(ctx.old / 'decisions.jsonl')),
             'question': {k: v for k, v in q.items() if q[k] != ctx.asked.get(k)} == {
-                'session': new.name, 'prompt_id': None, 'rebound_from_prompt': 7},
+                'session': new.name, 'prompt_id': None, 'rebound_from_prompt': 7,
+                'rebound_prompt': PROMPT_KEY},
             'story': self.story(ctx)['session'] == new.name,
             'reported': common.read_json(ctx.old / 'reported.json', {}).get('by'),
         }
 
-    def test_a_kill_at_every_point_gives_one_runner_and_one_rebind(self):
-        matrix = kill.Matrix(self, self.fixture, self.resume, self.snapshot,
+    def check_kills(self, kind):
+        matrix = kill.Matrix(self, lambda folder: self.fixture(folder, kind=kind), self.resume,
+                             self.snapshot,
                              {'resume': control.RESUME_STEPS},
                              extra=('proc.supervisor.started',), cleanup=self.cleanup)
         self.assertIn('resume.stop-orphan.done', matrix.points())
@@ -352,6 +390,12 @@ class ResumeRun(ResumeCase):
             'restore_from': OLD, 'alive': True, 'orphan': False, 'restarts': 1,
             'restored qid': True, 'restored': [f'restored state of {OLD}'], 'stopped': 1,
             'question': True, 'story': True, 'reported': 'resume'})
+
+    def test_a_kill_at_every_point_gives_one_runner_and_one_rebind(self):
+        self.check_kills('run')
+
+    def test_a_kill_at_every_point_of_a_plan_session(self):
+        self.check_kills('plan')
 
     def test_the_new_session_has_the_command_of_the_old_one(self):
         ctx = self.case(orphan=False)
@@ -382,11 +426,18 @@ class ResumeRun(ResumeCase):
         self.assertIn(f'started the runner {ctx.runner}',
                       [d['text'] for d in common.read_jsonl(new / 'decisions.jsonl')])
 
-    def test_a_plan_session_keeps_its_prompt_and_its_question(self):
+    def test_a_plan_session_keeps_its_command_its_story_and_its_question(self):
         ctx = self.case(kind='plan')
+        (ctx.repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
+                                     encoding='utf-8')  # a ticked plan is no reason to refuse it
+        before = self.repo_state(ctx)
         out = self.resumed(ctx)
+        self.assertEqual(self.repo_state(ctx), before)  # no commit, no rebase, no plan edit
         meta = common.read_json(Path(out['state_dir']) / 'session.json')
         self.assertEqual((meta['kind'], meta['target'], meta['argv']), ('plan', DESC, ctx.argv))
+        self.assertEqual((meta['flow'], meta['step'], meta['repo'], meta['restore_from']),
+                         (ctx.flow, '1', str(ctx.repo), OLD))
+        self.assertEqual((out['step'], self.story(ctx)['session']), ('1', out['session']))
         self.assertFalse(common.pid_alive(ctx.orphan.pid))
         kill.wait_until(self, lambda: len(self.starts(ctx)) > 1, what='the new runner starts')
         self.assertEqual(self.starts(ctx), [ctx.argv[1:]] * 2)
@@ -406,9 +457,9 @@ class ResumeRun(ResumeCase):
         second = self.resumed(ctx, first)
         meta = common.read_json(Path(second['state_dir']) / 'session.json')
         self.assertEqual((meta['restore_from'], meta['argv']), (first, ctx.argv))
-        q = self.question(ctx)  # the runner of the first session never asked the prompt
-        self.assertEqual((q['session'], q['prompt_id'], q['rebound_from_prompt']),
-                         (second['session'], None, 7))
+        q = self.question(ctx)  # the first session ended before its runner asked the prompt
+        self.assertEqual((q['session'], q['state'], q['stale_reason']),
+                         (first, 'stale', 'the session ended (stopped)'))
 
     def test_a_second_resume_reports_the_active_session(self):
         ctx = self.case(orphan=False)
@@ -446,6 +497,9 @@ class ResumeRefused(ResumeCase):
                 out = self.resumed(ctx)
                 st = common.read_json(Path(out['state_dir']) / 'state.json')
                 self.assertEqual(st['restarts'], [])  # only a lost session gives its state
+                self.assertNotIn('rebound', out)
+                self.assertEqual(self.question(ctx)['stale_reason'],
+                                 f'the session ended ({status})')
 
     def test_an_orphan_that_stays_alive_starts_no_runner(self):
         ctx = self.case()
@@ -466,6 +520,24 @@ class ResumeRefused(ResumeCase):
         self.assertIn('not readable', error)
         self.assertIn(f'process {ctx.orphan.pid}', error)
         self.assertTrue(common.pid_alive(ctx.orphan.pid))
+
+    def test_ticked_work_with_no_commit_is_left_to_the_user(self):
+        ctx = self.case(orphan=False)
+        (ctx.repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
+                                     encoding='utf-8')
+        (ctx.repo / 'catalog.py').write_text('x = 1\n', encoding='utf-8')
+        before = self.repo_state(ctx)
+        lines = self.assert_refused(ctx, self.resume_here(ctx)).split('\n')
+        self.assertTrue(lines[0].startswith(
+            'exact resume lost: Task 1: a has all its boxes ticked but no commit.'), lines[0])
+        self.assertEqual(uncommitted.RESUME_LOST, 'exact resume lost: ')
+        self.assertTrue(lines[2].startswith('Commit the ticked work: git -C '), lines[2])
+        self.assertEqual(lines[-1], 'Then run AP resume again.')
+        self.assertEqual(self.repo_state(ctx), before)
+        self.assertEqual((ctx.repo / 'catalog.py').read_text(encoding='utf-8'), 'x = 1\n')
+        kill.git_out(ctx.repo, 'add', '-A')
+        kill.git_out(ctx.repo, 'commit', '-qm', 'task 1')
+        self.resumed(ctx)
 
     def test_a_stopped_flow_starts_no_runner(self):
         ctx = self.case(orphan=False)
@@ -506,29 +578,39 @@ class KilledAfterSpawn(ResumeCase):
 class Rebind(ResumeCase):
     """questions.rebind moves the open questions of one session, once."""
 
-    NEW = '20261206-110000-run-0002'
-
-    def rebind(self, ctx, old=OLD, new=NEW):
-        with self.in_case(ctx):
-            return questions.rebind(ctx.flow, old, new)
-
     def test_only_the_prompt_binding_changes(self):
         ctx = self.case(orphan=False)
         self.assertTrue(ctx.asked['shown'] and ctx.asked['deadline'])
         self.assertEqual(self.rebind(ctx), [ctx.qid])
         moved = self.question(ctx)
         self.assertEqual(moved, {**ctx.asked, 'session': self.NEW, 'prompt_id': None,
-                                 'rebound_from_prompt': 7})
+                                 'rebound_from_prompt': 7, 'rebound_prompt': PROMPT_KEY})
+        self.new_session(ctx)
         self.assertEqual(self.rebind(ctx), [ctx.qid])  # a rerun after a kill
         self.assertEqual(self.question(ctx), moved)
 
     def test_a_second_loss_keeps_the_prompt_of_the_first(self):
         ctx = self.case(orphan=False)
+        self.new_session(ctx, pid=GONE)
         self.rebind(ctx)
         self.assertEqual(self.rebind(ctx, self.NEW, 'third'), [ctx.qid])
         q = self.question(ctx)
-        self.assertEqual((q['session'], q['prompt_id'], q['rebound_from_prompt']),
-                         ('third', None, 7))
+        self.assertEqual((q['session'], q['prompt_id'], q['rebound_from_prompt'],
+                          q['rebound_prompt']), ('third', None, 7, PROMPT_KEY))
+
+    def test_a_loss_after_the_prompt_came_again_moves_the_new_prompt(self):
+        ctx = self.case(orphan=False)
+        self.new_session(ctx, pid=GONE, status='waiting', waiting=dict(PROMPT, id=12))
+        self.rebind(ctx)
+        self.assertEqual(self.rebind(ctx, self.NEW, 'third'), [ctx.qid])
+        q = self.question(ctx)
+        self.assertEqual((q['session'], q['prompt_id'], q['rebound_from_prompt'],
+                          q['rebound_prompt']), ('third', None, 12, PROMPT_KEY))
+
+    def test_a_question_of_an_ended_session_does_not_move(self):
+        ctx = self.case(orphan=False, status='failed')
+        self.assertEqual(self.rebind(ctx), [])
+        self.assertEqual(self.question(ctx)['state'], 'stale')
 
     def test_other_questions_stay(self):
         ctx = self.case(orphan=False)
@@ -548,6 +630,514 @@ class Rebind(ResumeCase):
             self.assertEqual(questions.rebind('flow-x', OLD, self.NEW), [])
             self.assertEqual(questions.rebind(None, OLD, self.NEW), [])
         self.assertFalse((self.state / 'flows').exists())
+
+
+class GapCase(ResumeCase):
+    """The question of a lost plan session, in this process, with a clock that the test moves."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = common.now()
+        patcher = mock.patch.object(questions, 'now', lambda: self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def gap(self, name='case', **kw):
+        return self.case(name, kind='plan', orphan=False, **kw)
+
+    def resumed_gap(self, name='case', answer=None, **state):
+        """(case, folder of the session that resumes it): the question has moved. answer: the
+        option that the user took before."""
+        ctx = self.gap(name)
+        if answer:
+            self.answer(ctx, choice=answer)
+        folder = self.new_session(ctx, **state)
+        self.assertEqual(self.rebind(ctx), [ctx.qid])
+        return ctx, folder
+
+    def look(self, ctx, qid=None):
+        """The view of a question (the first one) after a queue call."""
+        with self.in_case(ctx):
+            return next(q for q in questions.list_questions(ctx.flow)['questions']
+                        if q['qid'] == (qid or ctx.qid))
+
+    def answer(self, ctx, by='user', **flags):
+        with self.in_case(ctx):
+            return questions.answer(ctx.qid, by=by, **flags)
+
+    def add(self, ctx, question='Pick a store', **kw):
+        with self.in_case(ctx):
+            return questions.add(ctx.flow, 'worker-2', question, 'fewer services', 'choice',
+                                 recommend=1, **kw)
+
+    def ask(self, folder, like=PROMPT, **fields):
+        """The runner of the session asks a prompt: the old one again, with another id."""
+        self.edit_state(folder, status='waiting', waiting={**like, 'id': 12, **fields})
+
+    @staticmethod
+    def inbox(folder):
+        return {p.name: json.loads(p.read_text(encoding='utf-8'))
+                for p in sorted((folder / 'inbox').glob('*.json'))}
+
+    @staticmethod
+    def notes(ctx):
+        return [d['text'] for d in common.read_jsonl(
+            ctx.state / 'flows' / ctx.flow / 'decisions.jsonl') if d['kind'] == 'note']
+
+
+class GapBeforeTheResume(GapCase):
+
+    def test_how_the_prompt_stands(self):
+        ctx = self.gap()
+
+        def stands():
+            with self.in_case(ctx):
+                return delivery.open_prompt_of(self.question(ctx))
+        self.assertEqual(stands(), (delivery.PENDING, ctx.old, PROMPT))
+        self.edit_state(ctx.old, pid=os.getpid())
+        self.assertEqual(stands(), (delivery.OPEN, ctx.old, PROMPT))
+        self.edit_state(ctx.old, pid=GONE)
+        folder = self.new_session(ctx)
+        self.rebind(ctx)
+        self.assertEqual(stands(), (delivery.PENDING, folder, None))
+        self.ask(folder, question='Pick a cache')
+        self.assertEqual(stands()[0], delivery.STALE)
+        self.assertEqual(self.question(ctx)['state'], 'open')  # the sweep marks it, not the check
+        self.ask(folder)
+        self.assertEqual(stands(), (delivery.OPEN, folder, dict(PROMPT, id=12)))
+        self.assertEqual(self.question(ctx)['prompt_id'], 12)
+
+    def test_the_question_of_a_lost_session_stays_open(self):
+        ctx = self.gap()
+        with self.in_case(ctx):
+            questions.extend(ctx.qid, never=True)
+        for hours in (0, 0.1, 30):
+            self.clock += hours * 3600
+            q = self.look(ctx)
+            self.assertEqual((q['state'], q['session'], q['prompt_id'], q['head']),
+                             ('open', OLD, 7, True))
+            self.assertNotIn('kept_answer', q)
+
+    def test_a_lost_session_that_had_no_prompt_open_has_a_stale_question(self):
+        ctx = self.gap(waiting=None, status='running')
+        self.assertEqual(self.look(ctx)['state'], 'stale')
+
+    def test_an_answer_is_kept_and_not_sent(self):
+        ctx = self.gap()
+        later = self.add(ctx, 'Which cache?', options=['Redis', 'Memory'])['qid']
+        out = self.answer(ctx, choice=1, reason='simple')
+        self.assertEqual((out['state'], out['sent'], out['answer']), ('open', False, None))
+        kept = out['kept_answer']
+        self.assertEqual((kept['choice'], kept['summary'], kept['by'], kept['reason']),
+                         (1, 'SQLite', 'user', 'simple'))
+        for _ in range(2):  # the queue calls that follow change nothing
+            q = self.look(ctx)
+            self.assertEqual((q['state'], q['kept_answer'], q['session']), ('open', kept, OLD))
+        self.assertEqual(self.inbox(ctx.old), {})
+        self.assertEqual(self.notes(ctx), [f'kept the answer of {ctx.qid}: SQLite'])
+        self.assertEqual(kill.left_journals(ctx.state), [])
+        # it does not wait for the user: the next question is the head
+        with self.in_case(ctx):
+            listed = questions.list_questions(ctx.flow)
+            self.assertEqual((listed['head'], listed['open']), (later, 1))
+            self.assertEqual(flows.queue_summary(ctx.flow)['head'], later)
+            self.assertEqual([q['qid'] for q in waiting.open_questions(ctx.flow)], [later])
+            questions.shown(later)
+        self.assertIsNone(q['position'])
+        self.assertIsNone(q['auto_answer_in_s'])
+        self.assertIsNone(q['default_in_s'])
+
+    def test_the_first_answer_wins(self):
+        ctx = self.gap()
+        first = self.answer(ctx, choice=1)
+        self.assertEqual(self.answer(ctx, choice=1), first)  # the same command again
+        self.assertEqual(len(self.notes(ctx)), 1)
+        with self.in_case(ctx):
+            again = questions.answer_reply(ctx.qid, 'SQLite')
+            self.assertEqual((again['understood'], again['kept_answer']['choice']), (True, 1))
+            for command in (lambda: questions.answer(ctx.qid, choice=2),
+                            lambda: questions.answer(ctx.qid, choice=1, by='agent'),
+                            lambda: questions.answer_reply(ctx.qid, 'Files'),
+                            lambda: questions.shown(ctx.qid),
+                            lambda: questions.extend(ctx.qid)):
+                with self.assertRaisesRegex(questions.QuestionError,
+                                            r'is answered \(by user: SQLite\)'):
+                    command()
+        self.assertEqual(self.look(ctx)['kept_answer']['choice'], 1)
+
+    def test_a_deadline_in_the_gap_keeps_the_recommendation(self):
+        ctx = self.gap()
+        self.clock += 3600
+        q = self.look(ctx)
+        self.assertEqual((q['state'], q['kept_answer']['by'], q['kept_answer']['summary']),
+                         ('open', 'auto', 'Files'))
+        self.clock += 3600
+        folder = self.new_session(ctx)
+        self.rebind(ctx)
+        self.ask(folder)
+        self.assertEqual(self.look(ctx)['state'], 'answered')
+        [msg] = self.inbox(folder).values()
+        self.assertEqual((msg['send'], msg['by'], msg['recommended']), ('2\n', 'auto', True))
+        self.assertAlmostEqual(msg['waited_min'], 60, delta=2)  # until it was taken, not sent
+
+    def test_an_answer_that_a_kill_stopped_before_the_loss_is_kept(self):
+        ctx = self.gap(pid=os.getpid())  # the supervisor still lives
+        with queue.killed_at('answer.post.before'), self.assertRaises(queue.Killed):
+            self.answer(ctx, choice=1)
+        self.edit_state(ctx.old, pid=GONE)
+        for point in ('answer.log.before', 'answer.save.before', 'answer.end'):
+            with queue.killed_at(point), self.assertRaises(queue.Killed):
+                self.look(ctx)
+        q = self.look(ctx)
+        self.assertEqual((q['state'], q['kept_answer']['summary']), ('open', 'SQLite'))
+        self.assertEqual(self.inbox(ctx.old), {})
+        self.assertEqual(self.notes(ctx), [f'kept the answer of {ctx.qid}: SQLite'])
+        self.assertEqual(kill.left_journals(ctx.state), [])
+
+    def test_a_prompt_has_one_question(self):
+        ctx = self.gap()
+        again = self.add(ctx, 'Which store?', session=OLD, prompt=7)
+        self.assertEqual((again['qid'], again['question'], again['from']),
+                         (ctx.qid, 'Pick a store', 'worker-2'))  # the worker that waits now
+        self.assertTrue(again['shown'])
+
+
+class GapAfterTheResume(GapCase):
+
+    def test_a_runner_that_stays_quiet_keeps_the_question_open(self):
+        ctx, folder = self.resumed_gap()
+        with self.in_case(ctx):
+            questions.extend(ctx.qid, never=True)
+        for state in ({'status': 'starting', 'pid': None}, {'status': 'running'},
+                      {'status': 'restarting'}, {'status': 'running', 'pid': GONE}):
+            self.edit_state(folder, pid=os.getpid())
+            self.edit_state(folder, **state)
+            for hours in (0, 0.1, 30):
+                self.clock += hours * 3600
+                with self.subTest(state=state, hours=hours):
+                    q = self.look(ctx)
+                    self.assertEqual((q['qid'], q['state'], q['session'], q['prompt_id']),
+                                     (ctx.qid, 'open', self.NEW, None))
+        self.assertEqual(self.notes(ctx), ['more time to answer: no auto-answer'])
+
+    def test_the_same_prompt_gives_the_question_its_new_id(self):
+        ctx, folder = self.resumed_gap()
+        self.ask(folder)
+        q = self.look(ctx)
+        self.assertEqual((q['qid'], q['state'], q['session'], q['prompt_id'], q['shown']),
+                         (ctx.qid, 'open', self.NEW, 12, True))
+        record = self.question(ctx)
+        self.assertEqual({k for k in record if k.startswith('rebound')}, set())
+        self.assertEqual((record['shown'], record['deadline']),
+                         (ctx.asked['shown'], ctx.asked['deadline']))
+        # the worker of the new session relays the prompt: no second question
+        self.assertEqual(self.add(ctx, session=self.NEW, prompt=12)['qid'], ctx.qid)
+        out = self.answer(ctx, choice=2)
+        self.assertEqual((out['state'], out['sent']), ('answered', True))
+        [msg] = self.inbox(folder).values()
+        self.assertEqual((msg['send'], msg['prompt_id'], msg['qid']), ('2\n', 12, ctx.qid))
+
+    def test_a_kept_answer_is_sent_once_when_the_same_prompt_appears(self):
+        ctx, folder = self.resumed_gap(answer=1)
+        for _ in range(2):
+            self.assertEqual(self.look(ctx)['kept_answer']['summary'], 'SQLite')
+        self.assertEqual(self.inbox(folder), {})
+        self.ask(folder)
+        for _ in range(3):
+            q = self.look(ctx)
+            self.assertEqual((q['state'], q['answer']['summary'], q['answer']['by']),
+                             ('answered', 'SQLite', 'user'))
+            self.assertEqual(q['delivered'], {'session': self.NEW, 'prompt_id': 12,
+                                              'sent': 'SQLite'})
+            self.assertNotIn('kept_answer', q)
+            self.assertEqual({name: msg['send'] for name, msg in self.inbox(folder).items()},
+                             {f'answer-{ctx.qid}.json': '1\n'})
+        self.assertEqual(self.inbox(ctx.old), {})
+
+    def test_an_answer_after_the_move_is_kept_too(self):
+        ctx, folder = self.resumed_gap()
+        out = self.answer(ctx, choice=1)
+        self.assertEqual((out['state'], out['sent'], out['kept_answer']['choice']),
+                         ('open', False, 1))
+        self.ask(folder)
+        self.assertEqual(self.look(ctx)['state'], 'answered')
+        self.assertEqual([m['send'] for m in self.inbox(folder).values()], ['1\n'])
+
+    def test_a_kill_while_a_kept_answer_goes_out_sends_it_once(self):
+        for point in ('answer.begin', 'answer.post.before', 'answer.post.done',
+                      'answer.save.before', 'answer.end'):
+            with self.subTest(point=point):
+                ctx, folder = self.resumed_gap(point, answer=1)
+                self.ask(folder)
+                with queue.killed_at(point), self.assertRaises(queue.Killed):
+                    self.look(ctx)
+                q = self.look(ctx)
+                self.assertEqual((q['state'], q['answer']['summary']), ('answered', 'SQLite'))
+                self.assertEqual([m['send'] for m in self.inbox(folder).values()], ['1\n'])
+                self.assertEqual(kill.left_journals(ctx.state), [])
+
+    def test_another_prompt_ends_the_question_and_never_gets_its_answer(self):
+        for n, other in enumerate(({'question': 'Pick a cache'}, {'options': ['Files', 'SQLite']},
+                                   {'kind': 'question'},
+                                   {'kind': 'text', 'question': None, 'prompt': 'Enter a name'})):
+            for answer in (None, 1):
+                with self.subTest(other=other, answer=answer):
+                    ctx, folder = self.resumed_gap(f'case-{n}-{answer}', answer=answer)
+                    self.ask(folder, **other)
+                    q = self.look(ctx)
+                    self.assertEqual((q['state'], q['stale_reason']),
+                                     ('stale', 'the resumed session asked another question'))
+                    self.assertIsNone(q['answer'])
+                    self.ask(folder)  # also when the old prompt comes later
+                    self.assertEqual(self.look(ctx)['state'], 'stale')
+                    self.assertEqual(self.inbox(folder), {})
+                    self.assertIn(f'question {ctx.qid} is stale: nothing sent', self.notes(ctx))
+                    # the new prompt gets its own question
+                    self.assertEqual(self.add(ctx, session=self.NEW, prompt=12)['qid'],
+                                     f'{ctx.flow}.q2')
+
+    def test_an_answer_to_another_prompt_is_not_sent(self):
+        ctx, folder = self.resumed_gap()
+        self.ask(folder, question='Pick a cache')
+        out = self.answer(ctx, choice=1)
+        self.assertEqual((out['state'], out['sent']), ('stale', False))
+        self.assertEqual(self.inbox(folder), {})
+
+    def test_the_end_of_the_session_closes_the_question(self):
+        for status in ('done', 'failed', 'stopped'):
+            for answer in (None, 1):
+                with self.subTest(status=status, answer=answer):
+                    ctx, folder = self.resumed_gap(f'{status}-{answer}', answer=answer)
+                    # a runner that fails at its prompt leaves the prompt in the state
+                    self.edit_state(folder, status=status,
+                                    waiting=dict(PROMPT, id=12) if status == 'failed' else None)
+                    q = self.look(ctx)
+                    self.assertEqual((q['state'], q['stale_reason']),
+                                     ('stale', f'the session ended ({status})'))
+                    self.assertEqual(self.inbox(folder), {})
+
+    def test_flow_stop_closes_the_question(self):
+        for where in ('before', 'after'):
+            for answer in (None, 1):
+                with self.subTest(where=where, answer=answer):
+                    name = f'{where}-{answer}'
+                    # a session with no live supervisor: flow stop has no process to stop
+                    ctx = self.resumed_gap(name, answer, pid=GONE)[0] if where == 'after' \
+                        else self.gap(name)
+                    if answer and where == 'before':
+                        self.answer(ctx, choice=answer)
+                    with self.in_case(ctx):
+                        out = flowcmd.stop_flow(ctx.flow)
+                    self.assertEqual((out['state'], out['cancelled']), ('stopped', [ctx.qid]))
+                    q = self.look(ctx)
+                    self.assertEqual((q['state'], q['stale_reason']),
+                                     ('cancelled', 'flow stop: the flow stopped at once'))
+
+    def test_the_end_of_a_session_in_a_flow_that_stops_leaves_the_question_to_flow_stop(self):
+        ctx, folder = self.resumed_gap()
+        with self.in_case(ctx), flows.edit_flow(ctx.flow) as info:
+            info['state'] = 'stopping'
+        self.edit_state(folder, status='stopped')
+        self.assertEqual(self.look(ctx)['state'], 'open')
+        with self.in_case(ctx):
+            self.assertEqual(flowcmd.settle_stop(ctx.flow)['cancelled'], [ctx.qid])
+        self.assertEqual(self.look(ctx)['state'], 'cancelled')
+
+    def test_between_the_launch_and_the_move_the_question_stays_with_the_old_session(self):
+        ctx = self.gap()
+        res = self.resume(ctx, 'resume.rebind.before')
+        self.assertEqual(res.returncode, kill.KILLED, kill.explain(res))
+        [new] = self.new_sessions(ctx)
+        self.assertTrue(common.session_active(common.read_json(new / 'state.json')))
+        q = self.look(ctx)
+        self.assertEqual((q['state'], q['session'], q['prompt_id']), ('open', OLD, 7))
+        self.assertEqual(self.answer(ctx, choice=1)['kept_answer']['choice'], 1)
+        out = self.resumed(ctx)
+        self.assertEqual((out['session'], out['rebound']), (new.name, [ctx.qid]))
+        q = self.look(ctx)
+        self.assertEqual((q['state'], q['session'], q['kept_answer']['choice']),
+                         ('open', new.name, 1))
+
+
+class GapOfASentAnswer(GapCase):
+    """The answer is in the inbox of the supervisor when it dies."""
+
+    def answered(self):
+        ctx = self.gap(pid=os.getpid())
+        out = self.answer(ctx, choice=1)
+        self.assertEqual((out['state'], out['sent']), ('answered', True))
+        self.edit_state(ctx.old, pid=GONE)
+        return ctx
+
+    def test_an_answer_that_the_supervisor_never_sent_is_kept(self):
+        ctx = self.answered()
+        self.assertEqual(self.look(ctx)['state'], 'answered')
+        folder = self.new_session(ctx)
+        self.assertEqual(self.rebind(ctx), [ctx.qid])
+        self.assertEqual(self.rebind(ctx), [ctx.qid])
+        q = self.look(ctx)
+        self.assertEqual((q['state'], q['kept_answer']['summary'], q['delivered']),
+                         ('open', 'SQLite', None))
+        self.ask(folder)
+        q = self.look(ctx)
+        self.assertEqual((q['state'], q['answer']['summary'], q['delivered']['session']),
+                         ('answered', 'SQLite', self.NEW))
+        self.assertEqual([m['send'] for m in self.inbox(folder).values()], ['1\n'])
+
+    def test_an_answer_that_the_runner_got_stays_answered(self):
+        ctx = self.answered()
+        self.edit_state(ctx.old, status='running', waiting=None,
+                        sent_answer={'qid': ctx.qid, 'prompt_id': 7})
+        self.new_session(ctx)
+        before = self.question(ctx)
+        self.assertEqual(self.rebind(ctx), [])
+        self.assertEqual(self.question(ctx), before)
+
+
+class GapOfADraft(GapCase):
+    """A draft question: its text is the draft, and its edit belongs to the session folder."""
+
+    TEXT = '# Plan: Catalog\n\n- one page\n'
+    EDIT = TEXT + '- каталог\n'
+
+    def draft(self, folder, text=TEXT):
+        for name in ('draft.md', 'draft-edited.md'):
+            common.write_text_atomic(folder / name, text)
+        return {'kind': 'draft', 'question': 'What would you like to do?',
+                'actions': list(questions.DRAFT_ACTIONS),
+                'draft_file': str(folder / 'draft.md'),
+                'edited_file': str(folder / 'draft-edited.md'), 'queue': True}
+
+    def draft_gap(self, name='case'):
+        """A lost session whose prompt is a draft; its question replaces the fixture's one."""
+        ctx = self.gap(name)
+        self.edit_state(ctx.old, waiting={**self.draft(ctx.old), 'id': 8})
+        ctx.qid = self.add(ctx, 'Accept the plan draft?', session=OLD, prompt=8)['qid']
+        return ctx
+
+    def resume_at(self, ctx, text=TEXT):
+        folder = self.new_session(ctx)
+        self.assertEqual(self.rebind(ctx), [ctx.qid])
+        self.ask(folder, self.draft(folder, text))
+        return folder
+
+    def test_the_same_draft_is_the_same_prompt(self):
+        ctx = self.draft_gap()
+        self.answer(ctx, action='revise', text='split task 2')
+        folder = self.resume_at(ctx)
+        self.assertEqual(self.look(ctx)['state'], 'answered')
+        self.assertEqual([m['send'] for m in self.inbox(folder).values()], ['2\nsplit task 2\n'])
+
+    def test_another_draft_is_another_prompt(self):
+        ctx = self.draft_gap()
+        self.answer(ctx, action='accept')
+        folder = self.resume_at(ctx, '# Plan: Catalog\n\n- two pages\n')
+        self.assertEqual(self.look(ctx)['state'], 'stale')
+        self.assertEqual(self.inbox(folder), {})
+
+    def test_an_edit_goes_to_the_new_session(self):
+        ctx = self.draft_gap()
+        with self.assertRaisesRegex(flows.FlowError, 'still matches the draft'):
+            self.answer(ctx, action='edited')
+        self.assertNotIn('kept_answer', self.look(ctx))
+        common.write_text_atomic(ctx.old / 'draft-edited.md', self.EDIT)
+        self.assertEqual(self.answer(ctx, action='edited')['kept_answer']['action'], 'edited')
+        folder = self.resume_at(ctx)
+        self.assertEqual(self.look(ctx)['state'], 'answered')
+        self.assertEqual([m['send'] for m in self.inbox(folder).values()], ['3\n'])
+        self.assertEqual((folder / 'draft-edited.md').read_text(encoding='utf-8'), self.EDIT)
+        self.assertEqual((folder / 'draft.md').read_text(encoding='utf-8'), self.TEXT)
+
+    def test_an_edit_with_no_answer_yet_goes_along(self):
+        ctx = self.draft_gap()
+        common.write_text_atomic(ctx.old / 'draft-edited.md', self.EDIT)
+        folder = self.resume_at(ctx)
+        self.assertEqual(self.look(ctx)['state'], 'open')
+        self.assertEqual((folder / 'draft-edited.md').read_text(encoding='utf-8'), self.EDIT)
+        record = common.read_json(ctx.state / 'flows' / ctx.flow / 'questions' / 'q2.json')
+        self.assertEqual((record['draft_file'], record['edited_file']),
+                         (str(folder / 'draft.md'), str(folder / 'draft-edited.md')))
+
+    def test_an_edit_that_is_gone_is_not_sent(self):
+        ctx = self.draft_gap()
+        common.write_text_atomic(ctx.old / 'draft-edited.md', self.EDIT)
+        self.answer(ctx, action='edited')
+        (ctx.old / 'draft-edited.md').unlink()
+        folder = self.resume_at(ctx)
+        q = self.look(ctx)
+        self.assertEqual((q['state'], q['stale_reason']),
+                         ('stale', 'the edited draft of its answer is gone'))
+        self.assertEqual(self.inbox(folder), {})
+
+
+class GapWithARunner(ResumeCase):
+    """A real supervisor and a runner that asks: no queue call is needed for the new prompt."""
+
+    def wait(self, ctx, ready, what):
+        kill.wait_until(self, lambda: ready(self.question(ctx)), what=what)
+        return self.question(ctx)
+
+    @staticmethod
+    def read(ctx):
+        """What the runner read from its input."""
+        path = Path(ctx.env['FAKE_ANSWERS'])
+        return path.read_text(encoding='utf-8').split('\n')[:-1] if path.exists() else []
+
+    def answer(self, ctx, choice):
+        res = kill.run_cli(['question', 'answer', ctx.qid, '--choice', str(choice), '--by', 'user'],
+                           ctx.state, cwd=ctx.repo, env=ctx.env)
+        self.assertEqual(res.returncode, 0, kill.explain(res))
+        return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def resume_and_ask(self, ctx, question):
+        ctx.env['FAKE_ASK'] = question
+        return ctx.state / 'sessions' / self.resumed(ctx)['session']
+
+    @staticmethod
+    def kinds(folder, *wanted):
+        return [e['kind'] for e in common.read_jsonl(folder / 'events.jsonl')
+                if e['kind'] in wanted]
+
+    def receipts(self, ctx, folder):
+        return [d['answer'] for d in common.read_jsonl(folder / 'decisions.jsonl')
+                if d['kind'] == 'answer' and d.get('qid') == ctx.qid]
+
+    def test_the_supervisor_binds_the_prompt_and_the_answer_reaches_the_runner(self):
+        ctx = self.case(kind='plan', orphan=False)
+        folder = self.resume_and_ask(ctx, 'Pick a store')
+        q = self.wait(ctx, lambda q: q['prompt_id'] is not None, 'the question has its prompt')
+        self.assertEqual((q['qid'], q['state'], q['session']), (ctx.qid, 'open', folder.name))
+        self.assertEqual(common.read_json(folder / 'state.json')['waiting']['id'], q['prompt_id'])
+        self.assertEqual(self.kinds(folder, 'prompt-restored', 'prompt-dropped'),
+                         ['prompt-restored'])
+        self.assertTrue(self.answer(ctx, 2)['sent'])
+        kill.wait_until(self, lambda: self.read(ctx), what='the runner reads the answer')
+        self.assertEqual(self.read(ctx), ['2'])
+
+    def test_an_answer_of_the_gap_reaches_the_runner_once(self):
+        ctx = self.case(kind='plan', orphan=False)
+        self.assertEqual(self.answer(ctx, 1)['kept_answer']['summary'], 'SQLite')
+        folder = self.resume_and_ask(ctx, 'Pick a store')
+        kill.wait_until(self, lambda: self.read(ctx), what='the runner reads the answer')
+        kill.wait_until(self, lambda: self.receipts(ctx, folder), what='the receipt')
+        q = self.question(ctx)
+        self.assertEqual((q['state'], q['answer']['summary'], q['session']),
+                         ('answered', 'SQLite', folder.name))
+        self.assertEqual((self.read(ctx), self.receipts(ctx, folder)), (['1'], ['SQLite']))
+        self.assertEqual(len(list((ctx.state / 'flows' / ctx.flow / 'questions').glob('*.json'))), 1)
+
+    def test_another_prompt_never_gets_the_answer_of_the_gap(self):
+        ctx = self.case(kind='plan', orphan=False)
+        self.answer(ctx, 1)
+        folder = self.resume_and_ask(ctx, 'Pick a cache')
+        q = self.wait(ctx, lambda q: q['state'] != 'open', 'the question ends')
+        self.assertEqual((q['state'], q['stale_reason']),
+                         ('stale', 'the resumed session asked another question'))
+        st = common.read_json(folder / 'state.json')
+        self.assertEqual((st['status'], st['waiting']['question']), ('waiting', 'Pick a cache'))
+        self.assertEqual(self.kinds(folder, 'prompt-restored', 'prompt-dropped'),
+                         ['prompt-dropped'])
+        self.assertEqual((self.read(ctx), list((folder / 'inbox').iterdir())), ([], []))
 
 
 class ResumedCommand(kill.KillCase):

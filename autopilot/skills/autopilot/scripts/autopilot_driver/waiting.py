@@ -11,7 +11,7 @@ flows.py does not import it: there is no import cycle.
 """
 from . import common
 from .common import read_json
-from .flows import flow_questions, lease_file, status, step_id
+from .flows import flow_questions, lease_file, status, step_id, unanswered
 
 WAIT_COMMAND = 'question wait'
 
@@ -34,8 +34,8 @@ def session_waits(q):
 
 
 def open_questions(flow):
-    """The open question records of the flow, the head first."""
-    return [q for q in flow_questions(flow) if q.get('state') == 'open']
+    """The unanswered question records of the flow, the head first."""
+    return [q for q in flow_questions(flow) if unanswered(q)]
 
 
 def waiting_map(flow, open_=None):
