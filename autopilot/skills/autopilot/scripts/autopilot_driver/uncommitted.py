@@ -3,11 +3,12 @@ import re
 import shlex
 from pathlib import Path
 
-from . import common, layout
+from . import common
 from .place import plan_branch
+from .plancheck import CHECKBOX_RE, FENCE_RE, TASK_HEADER_RE
 
-TASK_RE = re.compile(r'^###\s+(.*)')
-BOX_RE = re.compile(r'^\s*- \[([ xX])\]\s*(.*)')
+# a heading of level 1 or 2 ends a task section (sectionHeaderPattern of pkg/plan/parse.go)
+SECTION_END_RE = re.compile(r'^#{1,2}(?:[ \t]|$)')
 
 
 def locate_plan(meta, target, archived=False):
@@ -16,7 +17,7 @@ def locate_plan(meta, target, archived=False):
     A worktree run ticks the copy inside its worktree, not the source checkout's plan,
     so that copy comes first.
 
-    archived=True also looks in `<plans dir>/completed/`, where the runner moves the plan
+    archived=True also looks in `completed/` next to the plan, where the runner moves it
     after all its phases, and returns (path, archived). The order is: the plan in the run
     worktree, its `completed/` copy, the plan in the repo, its `completed/` copy. So an
     unticked repo copy never hides the ticked archived copy. `archived` is true only for a
@@ -41,50 +42,68 @@ def locate_plan(meta, target, archived=False):
         if rel is not None and wt is not None:
             candidates = [wt / rel] + candidates
         return next((c for c in candidates if c.exists()), None)
-    done = Path(layout.plans_dir(repo)[0]) / 'completed' / Path(target).name
+    plan = rel if rel is not None else Path(target)
+    done = plan.parent / 'completed' / plan.name
     has_wt = wt is not None and wt.is_dir()
     candidates = []
-    if has_wt:
-        if rel is not None:
-            candidates.append((wt / rel, False))
-        candidates.append((wt / done, True))
+    if has_wt and rel is not None:
+        candidates += [(wt / rel, False), (wt / done, True)]
     candidates += [(repo / target, False), (repo / done, not has_wt)]
     return next(((c, flag) for c, flag in candidates if c.exists()), (None, False))
 
 
+def plan_boxes(text):
+    """(task, ticked, text) of every box of the plan, read as the runner reads it.
+
+    A box in a fenced code block is not a box. task is the heading of its task section, or
+    None before the first task and after a level 1 or 2 heading. Another `###` heading is a
+    part of its task.
+    """
+    task, titled, fence = None, False, None
+    for line in text.splitlines():
+        mark = FENCE_RE.match(line)
+        if fence:
+            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
+                fence = None
+        elif mark:
+            fence = mark.group(1)
+        elif not titled and re.match(r'#\s+', line):
+            titled = True
+        elif TASK_HEADER_RE.match(line):
+            task = line[3:].strip()
+        elif SECTION_END_RE.match(line) and (titled or line.startswith('##')):
+            task = None
+        else:
+            box = CHECKBOX_RE.match(line)
+            if box:
+                yield task, box.group(1) != ' ', box.group(2).strip()
+
+
+def task_boxes(text):
+    """{task heading: [ticked, total]} of the tasks that have boxes, in plan order."""
+    counts = {}
+    for task, ticked, _ in plan_boxes(text):
+        if task is not None:
+            count = counts.setdefault(task, [0, 0])
+            count[0] += ticked
+            count[1] += 1
+    return counts
+
+
 def finished_tasks(text):
     """Titles of the task sections whose boxes are all ticked, in plan order."""
-    counts = {}  # title -> [ticked, total]
-    task = None
-    for line in text.splitlines():
-        heading = TASK_RE.match(line)
-        if heading:
-            task = heading.group(1).strip()
-        box = BOX_RE.match(line)
-        if box and task is not None:
-            count = counts.setdefault(task, [0, 0])
-            count[1] += 1
-            if box.group(1) != ' ':
-                count[0] += 1
-    return [title for title, (ticked, total) in counts.items() if total and ticked == total]
+    return [title for title, (ticked, total) in task_boxes(text).items() if ticked == total]
 
 
 def open_boxes(text):
     """Titles of the task sections that still have an open box, in plan order."""
-    open_tasks = []
-    task = None
-    for line in text.splitlines():
-        heading = TASK_RE.match(line)
-        if heading:
-            task = heading.group(1).strip()
-        box = BOX_RE.match(line)
-        if box and task is not None and box.group(1) == ' ' and task not in open_tasks:
-            open_tasks.append(task)
-    return open_tasks
+    return [title for title, (ticked, total) in task_boxes(text).items() if ticked < total]
 
 
 def changed_files(cwd):
     """(files, untracked) of the work tree around cwd, from `git status --porcelain`.
+
+    (None, None) when git cannot read the work tree.
 
     Version 2 of the format starts every entry with a letter, so the strip in
     `common.run_quiet` cannot eat the blank of a ` M path` entry. A rename lists both paths.
@@ -92,7 +111,7 @@ def changed_files(cwd):
     code, out = common.run_quiet(['git', 'status', '--porcelain=v2', '-z', '--untracked-files=all'],
                                  cwd=cwd, stderr=False)
     if code != 0:
-        return [], []
+        return None, None
     files, untracked = [], []
     parts = out.split('\0')
     i = 0

@@ -82,7 +82,7 @@ which task stopped and why, at the top.
 
 **Result:** done | partly done | failed | stopped · <branch> · <N> commits · <duration>
 **Epic:** <title> · `<design path>` · `epic/<slug>`, only for a COMPLEX flow
-**Pull request:** <link> into <base> (draft, with its reasons, when the tasks or reviews did not finish; ready when a stopped run finished) | pushed only: <reason> | not published: <reason>
+**Pull request:** <link> into <base> (a draft with its reasons, or ready) | pushed only: <reason> | not published: <reason>
 **Worktree:** <path> (kept for review; after the merge: `git worktree remove <path>`), only for a run in a new worktree
 **Decided without you:** <N> decisions. Review them below.
 

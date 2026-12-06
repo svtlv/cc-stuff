@@ -2,7 +2,6 @@
 import json
 import re
 import shutil
-import types
 from pathlib import Path
 
 from . import common, journal
@@ -130,10 +129,9 @@ def mark_ready(folder, host, url):
     return 'the pull request stays a draft: ' + ((msg or '').splitlines() or ['?'])[-1][:300]
 
 
-def names(items, limit=5):
-    """At most limit names, then "(+N more)"."""
-    items = list(items)
-    return ', '.join(items[:limit]) + (f' (+{len(items) - limit} more)' if len(items) > limit else '')
+def names(items):
+    """At most 5 names, then "(+N more)"."""
+    return ', '.join(items[:5]) + (f' (+{len(items) - 5} more)' if len(items) > 5 else '')
 
 
 def reviews_state(sdir, meta, st, archived):
@@ -170,39 +168,47 @@ def reviews_state(sdir, meta, st, archived):
         else 'the reviews did not finish (no phase was seen)'
 
 
-def draft_reasons(args, meta, st, sdir, folder):
-    """The reasons why the pull request is a draft: a list, empty when it is ready.
+def draft_reasons(meta, st, sdir, folder, branch):
+    """The reasons of the run why the pull request is a draft: a list, empty when it is ready.
 
     A `done` run is ready. A `stopped` run is ready when its plan has no open box, every task
     has its commit, no tracked file of the run folder is changed and the reviews finished or
-    were skipped. Another status is a draft. `--draft` always adds its own reason.
+    were skipped. A check that cannot read its facts is a reason too. Another status is a
+    draft. `--draft` is the option of one call, so the caller adds it.
     """
-    reasons = ['--draft was set'] if getattr(args, 'draft', False) else []
     status = st.get('status') or 'unknown'
     if status == 'done':
-        return reasons
+        return []
     if status != 'stopped':
-        return reasons + [f'the run is {status}']
+        return [f'the run is {status}']
+    # the runner removes a worktree of its own (use_worktree = true) when it exits
+    if common.run_quiet(['git', 'branch', '--show-current'], cwd=folder, stderr=False)[1] != branch:
+        return [f'cannot check the run: its folder does not have {branch} checked out']
+    reasons = []
     plan, archived = locate_plan(meta, meta.get('target'), archived=True)
     found = None
     if plan is None:
         reasons.append('plan not found (also not in completed/)')
     else:
         try:
-            text = plan.read_text(encoding='utf-8', errors='replace')
+            todo = open_boxes(plan.read_text(encoding='utf-8', errors='replace'))
         except OSError:
-            text = ''
-        todo = open_boxes(text)
-        if todo:
-            reasons.append(f'{len(todo)} open boxes ({names(todo)})')
-        found = uncommitted_work(plan)
-        if found:
-            reasons.append(f"uncommitted work: {names(found['tasks'])} ({names(found['files'])})")
+            reasons.append('cannot read the plan')
+        else:
+            if todo:
+                reasons.append(f'{len(todo)} open boxes ({names(todo)})')
+            found = uncommitted_work(plan)
+            if found:
+                reasons.append(f"uncommitted work: {names(found['tasks'])} "
+                               f"({names(found['files'])})")
     if not found:
         files, untracked = changed_files(folder)
-        tracked = [f for f in files if f not in set(untracked)]
-        if tracked:
-            reasons.append(f'uncommitted changes: {names(tracked)}')
+        if files is None:
+            reasons.append('cannot read the changed files of the run folder')
+        else:
+            tracked = [f for f in files if f not in set(untracked)]
+            if tracked:
+                reasons.append(f'uncommitted changes: {names(tracked)}')
     finished, detail = reviews_state(sdir, meta, st, archived)
     if not finished:
         reasons.append(detail)
@@ -379,11 +385,13 @@ def push_run(args, sdir, meta, st, story, ops):
                             published=common.now())
             except (FlowError, common.LockTimeout) as exc:
                 die(f'published, but could not record it in flow.json: {exc}')
-        text = (f"Opened {'draft ' if reasons else ''}pull request {out['pr']['url']} "
-                f"({branch} into {base})" + (f" as a draft because: {'; '.join(reasons)}" if reasons else '')
+        draft = bool((out['pr'] or {}).get('draft'))  # the state of the request, not the decision
+        because = '; '.join(reasons) if draft else ''
+        text = (f"Opened {'draft ' if draft else ''}pull request {out['pr']['url']} "
+                f"({branch} into {base})" + (f' as a draft because: {because}' if because else '')
                 if out['pr'] and out['pr'].get('created')
                 else f"Updated pull request {out['pr']['url']}"
-                + (f" (a draft because: {'; '.join(reasons)})" if reasons and out['pr'].get('draft') else '')
+                + (f' (a draft because: {because})' if because else '')
                 if out['pr']
                 else f'Pushed {branch} to {out.get("remote")}' if out['pushed']
                 else f'Did not publish {branch}')
@@ -452,10 +460,12 @@ def push_run(args, sdir, meta, st, story, ops):
     if mode == 'pr':
         # Decided once per journal run, after the backlog commit: a rerun reads the stored list,
         # so a commit of the user between two runs changes neither the draft nor result_id.
+        # The journal of a story can meet another run of the same tip: that run decides again.
         # --draft is the option of this call, so it is added live, not stored.
-        if 'reasons' not in j.data:
-            j.store(reasons=draft_reasons(types.SimpleNamespace(draft=False), meta, st, sdir, folder))
-        reasons = (['--draft was set'] if args.draft else []) + list(j.data['reasons'])
+        decided = [sdir.name, st.get('status'), st.get('ended')]
+        if j.data.get('decided') != decided:
+            j.store(reasons=draft_reasons(meta, st, sdir, folder, branch), decided=decided)
+        reasons = (['--draft was set'] if args.draft else []) + j.data['reasons']
         out['draft_reasons'] = reasons
     # a story goes to the remote of its epic, also when another remote was added later
     recorded_remote = (load_flow(story[0])['epic'].get('remote')) if story else None

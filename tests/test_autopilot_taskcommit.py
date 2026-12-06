@@ -79,8 +79,8 @@ class FinishedTasks(unittest.TestCase):
         self.assertEqual(uncommitted.finished_tasks(text), ['Task 2: Real'])
 
     def test_plan_order_is_kept(self):
-        text = '### B\n\n- [x] b\n\n### A\n\n- [x] a\n'
-        self.assertEqual(uncommitted.finished_tasks(text), ['B', 'A'])
+        text = '### Task 2: B\n\n- [x] b\n\n### Task 1: A\n\n- [x] a\n'
+        self.assertEqual(uncommitted.finished_tasks(text), ['Task 2: B', 'Task 1: A'])
 
 
 class OpenBoxes(unittest.TestCase):
@@ -92,6 +92,20 @@ class OpenBoxes(unittest.TestCase):
 
     def test_boxes_before_any_section_and_sections_without_boxes_are_left_out(self):
         self.assertEqual(uncommitted.open_boxes('- [ ] stray\n\n### Task 1: Notes\n\nwords\n'), [])
+
+    def test_boxes_that_the_runner_ignores_belong_to_no_task(self):
+        for tail in ('```\n- [ ] example\n```\n', '~~~~md\n~~~\n- [ ] example\n~~~~\n',
+                     '## Post-Completion\n\n- [ ] by hand\n', '# Notes\n\n- [ ] later\n',
+                     '### Notes\n\nwords\n'):
+            with self.subTest(tail=tail):
+                text = '# Plan\n\n### Task 1: First\n\n- [x] code\n\n' + tail
+                self.assertEqual(uncommitted.open_boxes(text), [])
+                self.assertEqual(uncommitted.finished_tasks(text), ['Task 1: First'])
+
+    def test_a_sub_heading_stays_a_part_of_its_task(self):
+        text = '### Task 1: First\n\n- [x] code\n\n### Tests\n\n- [ ] more\n'
+        self.assertEqual(uncommitted.open_boxes(text), ['Task 1: First'])
+        self.assertEqual(uncommitted.finished_tasks(text), [])
 
 
 class LocatePlan(GitCase):
@@ -186,10 +200,11 @@ class LocateArchivedPlan(GitCase):
     def test_no_target_gives_nothing(self):
         self.assertEqual(uncommitted.locate_plan(self.meta(), None, archived=True), (None, False))
 
-    def test_a_custom_plans_dir_moves_the_completed_folder(self):
-        done = self.put('plans/completed/20261206-sample-plan.md')
-        with mock.patch.object(uncommitted.layout, 'plans_dir', return_value=('plans', 'config')):
-            self.assertEqual(self.find(), (done, True))
+    def test_the_completed_folder_is_next_to_the_plan(self):
+        done = self.put('plans/team/completed/20261206-sample-plan.md')
+        target = 'plans/team/20261206-sample-plan.md'
+        self.assertEqual(uncommitted.locate_plan(self.meta(target=target), target, archived=True),
+                         (done, True))
 
 
 class UncommittedWork(GitCase):
@@ -237,10 +252,10 @@ class UncommittedWork(GitCase):
         self.assertEqual(found['tasks'], ['Task 1: First'])
         self.assertIn(PLAN_REL, found['untracked'])
 
-    def test_a_git_status_failure_lists_no_files(self):
+    def test_a_git_status_failure_gives_no_list(self):
         make_repo(self.repo)
         with mock.patch.object(uncommitted.common, 'run_quiet', return_value=(1, '')):
-            self.assertEqual(uncommitted.changed_files(self.repo), ([], []))
+            self.assertEqual(uncommitted.changed_files(self.repo), (None, None))
 
     def test_a_plan_outside_git_gives_none(self):
         folder = self.tmp / 'plain'

@@ -2350,12 +2350,12 @@ class Publish(unittest.TestCase):
                 encoding='utf-8')
         return sid, folder, sdir
 
-    def reasons(self, sid, folder, draft=False):
+    def reasons(self, sid, folder, branch='add-cache'):
         from autopilot_driver import publish as publish_mod
         sdir = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
         meta = json.loads((sdir / 'session.json').read_text())
         st = json.loads((sdir / 'state.json').read_text())
-        return publish_mod.draft_reasons(argparse.Namespace(draft=draft), meta, st, sdir, folder)
+        return publish_mod.draft_reasons(meta, st, sdir, folder, branch)
 
     def section(self, phase):
         return {'kind': 'section', 'section': 'x', 'phase': phase}
@@ -2373,9 +2373,44 @@ class Publish(unittest.TestCase):
         sid, folder, _ = self.run_of(status='failed')
         self.assertEqual(self.reasons(sid, folder), ['the run is failed'])
 
-    def test_draft_flag_adds_its_reason_also_for_a_finished_run(self):
+    def test_a_folder_without_the_run_branch_cannot_be_checked(self):
+        sid, _, _ = self.run_of()
+        self.assertEqual(self.reasons(sid, self.repo),
+                         ['cannot check the run: its folder does not have add-cache checked out'])
+
+    def test_a_plan_or_a_work_tree_that_cannot_be_read_is_a_reason(self):
+        from autopilot_driver import publish as publish_mod
         sid, folder, _ = self.run_of()
-        self.assertEqual(self.reasons(sid, folder, draft=True), ['--draft was set'])
+        with unittest.mock.patch.object(publish_mod, 'changed_files', return_value=(None, None)):
+            self.assertEqual(self.reasons(sid, folder),
+                             ['cannot read the changed files of the run folder'])
+        with unittest.mock.patch.object(Path, 'read_text', autospec=True,
+                                        side_effect=self.unreadable_plan(Path.read_text)):
+            self.assertEqual(self.reasons(sid, folder), ['cannot read the plan'])
+
+    def unreadable_plan(self, real):
+        def read(path, *args, **kwargs):
+            if path.name == Path(self.PLAN_REL).name:
+                raise PermissionError(path)
+            return real(path, *args, **kwargs)
+        return read
+
+    def test_the_finalizing_signal_of_an_older_run_of_events_does_not_count(self):
+        sid, folder, sdir = self.run_of(log='')
+        (sdir / 'events.jsonl').write_text(''.join(
+            json.dumps(dict(self.section(phase), seq=seq)) + '\n'
+            for seq, phase in ((1, 'code review'), (2, 'finalizing'), (1, 'code review'))),
+            encoding='utf-8')
+        self.assertEqual(self.reasons(sid, folder),
+                         ['the reviews did not finish (stopped in code review)'])
+
+    def test_the_phase_of_the_state_counts_without_events(self):
+        sid, folder, sdir = self.run_of(log='')
+        for phase, want in (('external review',
+                             ['the reviews did not finish (stopped in external review)']),
+                            ('finalizing', [])):
+            (sdir / 'state.json').write_text(json.dumps({'status': 'stopped', 'phase': phase}))
+            self.assertEqual(self.reasons(sid, folder), want)
 
     def test_no_plan_is_a_reason(self):
         folder = self.work('add-cache')
@@ -2448,7 +2483,8 @@ class Publish(unittest.TestCase):
 
     def test_a_final_line_before_the_last_section_header_does_not_count(self):
         sid, folder, _ = self.run_of(log=self.FINAL_LOG + '--- task iteration 1 ---\n')
-        self.assertEqual(len(self.reasons(sid, folder)), 1)
+        self.assertEqual(self.reasons(sid, folder),
+                         ['the reviews did not finish (no phase was seen)'])
 
     def test_tasks_only_skips_the_reviews(self):
         for flag in ('--tasks-only', '-t'):
@@ -2599,14 +2635,57 @@ class Publish(unittest.TestCase):
         self.assert_draft(out, '--draft was set')
         self.assertEqual(out['draft_reasons'], ['--draft was set'])
 
-    def test_a_done_run_is_still_ready_and_a_failed_run_names_its_status(self):
+    def published(self, sid):
+        """The result lines of publish in the decision log of the session."""
+        log = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid / 'decisions.jsonl'
+        return [d['text'] for d in map(json.loads, log.read_text(encoding='utf-8').splitlines())
+                if 'result' in d]
+
+    def test_a_draft_is_logged_with_its_reason_and_reaches_the_report(self):
+        sid, _, _ = self.run_of(log='')
+        self.publish(sid)
+        text = self.published(sid)[-1]
+        self.assertTrue(text.startswith('Opened draft pull request '), text)
+        self.assertIn('as a draft because: the reviews did not finish', text)
+        report = subprocess.run([sys.executable, str(DRIVER), 'report', '--flow', 'f1'],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(json.loads(report.stdout)['git']['published'], text)
+
+    def test_a_body_file_also_gets_the_draft_reasons(self):
+        sid, _, _ = self.run_of(log='')
+        body = Path(self.tmp.name) / 'body.md'
+        body.write_text('My own text.\n', encoding='utf-8')
+        self.assert_draft(self.publish(sid, '--body-file', str(body)),
+                          'the reviews did not finish')
+        self.assertTrue(self.body_of(self.create_call()).startswith('My own text.\n\nDraft because:'))
+
+    def test_the_backlog_commit_comes_before_the_check_of_the_changed_files(self):
+        sid, folder, _ = self.run_of()
+        index = folder / 'docs/backlog/README.md'
+        index.parent.mkdir(parents=True)
+        index.write_text('# Backlog\n', encoding='utf-8')
+        git(folder, 'add', '.')
+        git(folder, 'commit', '-qm', 'backlog index')
+        index.write_text('# Backlog\n\nchanged\n', encoding='utf-8')
+        out = self.publish(sid)
+        self.assertTrue(out['backlog']['commit'], out)
+        self.assertEqual(out['draft_reasons'], [])
+
+    def test_draft_flag_is_the_option_of_each_call_and_is_not_stored(self):
+        sid, folder, _ = self.run_of()
+        self.crash_publish(sid, 'publish.record-push.done')
+        out = self.publish(sid, '--draft')
+        self.assertTrue(out['resumed'], out)
+        self.assert_draft(out, '--draft was set')
+
+    def test_a_done_run_is_still_ready(self):
         self.work('add-cache')
         out = self.publish(self.session('master', status='done'))
         self.assertEqual((out['draft_reasons'], out['pr']['draft']), ([], False))
         self.assertNotIn('--draft', self.create_call())
 
-    def crash_publish(self, sid, point):
-        res = subprocess.run([sys.executable, str(DRIVER), 'publish', sid], cwd=self.repo,
+    def crash_publish(self, sid, point, *args):
+        res = subprocess.run([sys.executable, str(DRIVER), 'publish', sid, *args], cwd=self.repo,
                              env=dict(self.env, AUTOPILOT_CRASH_AT=point), capture_output=True,
                              text=True)
         self.assertEqual(res.returncode, 137, res.stdout + res.stderr)
@@ -2629,6 +2708,13 @@ class Publish(unittest.TestCase):
         out = self.publish(sid)
         self.assertNotIn('resumed', out)
         self.assertEqual(out['draft_reasons'], [])
+
+    def test_a_rerun_after_another_end_of_the_run_decides_again(self):
+        sid, _, sdir = self.run_of(log='')
+        self.crash_publish(sid, 'publish.record-push.done')
+        (sdir / 'state.json').write_text(json.dumps({'status': 'done'}))
+        out = self.publish(sid)
+        self.assertEqual((out['draft_reasons'], out['pr']['draft']), ([], False))
 
 
 class ClaudeAvailability(unittest.TestCase):

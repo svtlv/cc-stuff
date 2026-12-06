@@ -15,10 +15,10 @@ from ..common import (
 from ..ini import cli_config_paths, merged
 from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
 from ..place import plan_branch
-from ..events import model_setup
+from ..events import current_run, model_setup
 from ..flows import launch_problem
 from ..sessions import register_lock
-from ..watch import current_run, WAIT_QUIET
+from ..watch import WAIT_QUIET
 from .prompts import describe_prompt
 
 
