@@ -122,8 +122,8 @@ Note: each failed check adds one reason. No reason gives a ready pull request. A
 - Create: `docs/backlog/<date>-autopilot-design-merge-stopped-story.md` (only if the check below is true)
 - Modify: `docs/backlog/README.md`
 
-- [ ] check `epicmerge.py` (`check_run`, line 55): it rejects a last run whose status is not `done`, and it needs `published_status == 'done'` (read at planning time: both hold). Write one backlog item in the format of the other items: `design merge` refuses a stopped story that has a ready pull request, because the last run status is `stopped` and `publish` records `published_status` `stopped`. State in the item whether a `resume` that ends `done` clears the block: it clears the run status check, but the story needs a new `publish` too, because `published_status` must be `done` and the recorded session must be the finished run. Add its README line at the end of the list in the right section. Do not fix it here
-- [ ] run `python3 -m unittest discover -s tests`
-- [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] check the done-when line of Story 11: a test for a ready pull request for a stopped run with all tasks and reviews done, and a test for a draft with its reason for a run that stopped during the reviews
-- [ ] record any other real issue found as a backlog item in `docs/backlog/` (one file per item, README line); do not fix it here
+- [x] check `epicmerge.py` (`check_run`, line 55): it rejects a last run whose status is not `done`, and it needs `published_status == 'done'` (read at planning time: both hold). Write one backlog item in the format of the other items: `design merge` refuses a stopped story that has a ready pull request, because the last run status is `stopped` and `publish` records `published_status` `stopped`. State in the item whether a `resume` that ends `done` clears the block: it clears the run status check, but the story needs a new `publish` too, because `published_status` must be `done` and the recorded session must be the finished run. Add its README line at the end of the list in the right section. Do not fix it here
+- [x] run `python3 -m unittest discover -s tests`
+- [x] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
+- [x] check the done-when line of Story 11: a test for a ready pull request for a stopped run with all tasks and reviews done, and a test for a draft with its reason for a run that stopped during the reviews
+- [x] record any other real issue found as a backlog item in `docs/backlog/` (one file per item, README line); do not fix it here
