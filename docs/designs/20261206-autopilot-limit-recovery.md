@@ -350,8 +350,14 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - A queued flow prompt that no `question add` claimed gets a long safety deadline (2 to 3 times the `runtime` timeout).
 - At that deadline the supervisor sends the v1 fallback answer and logs it.
 - `question add --session` replaces the safety deadline with the queue head timer.
+- Implement without asking. `[timeouts] decide = 0` (also `0s`, `now`) means "do not ask the implement question". This is a timeout value, not a new config key. The default stays 60 min.
+  - With `decide = 0`, a worker (complex or simple flow) and the standalone skill start the run right after the plan review. They add no `decide` question to the queue and start no `ask-timer`.
+  - They log the decision `--by auto` with the reason `decide = 0`, and post one line: `⏩ Implement <story or plan> → implement in <place> (decide = 0)`.
+  - The place is the one `AP place` recommends (the story worktree in an epic). The run, the publish and the merge continue as before.
+  - The orchestrator brief and every worker brief read `AP policy` and carry the rule. A `decide` question that still arrives while `decide = 0` is answered at once with the recommended option, `--by auto`.
+  - `response-times.md`, `worker.md`, `orchestrator.md`, the setup skill and the README document `decide = 0`. Setup offers it as a choice ("Ask before each implementation" (default) or "Implement without asking").
 - Delete `20261202-autopilot-flow-prompt-safety-deadline.md` and its README line.
-- **Done when:** a test with a worker that never adds the question shows the fallback answer at the safety deadline, and a test with `question add` shows the queue timer instead.
+- **Done when:** a test with a worker that never adds the question shows the fallback answer at the safety deadline, and a test with `question add` shows the queue timer instead. Tests also show that `decide = 0` parses as "do not ask", that a flow worker with `decide = 0` adds no `decide` question and logs the `auto` decision, that the standalone skill starts no `ask-timer`, and that the default 60 min still asks.
 
 ### Story 13 — Start the epic clean and guard story branches
 **Depends on:** 2
