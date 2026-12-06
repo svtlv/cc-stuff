@@ -38,7 +38,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 16. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
 17. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
-17. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+18. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
     `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
 
 ## Value decision open (`worth: later`)

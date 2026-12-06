@@ -42,6 +42,8 @@ def record_chat(flow, chat):
     True when the file was changed. A flow that does not exist, or a file that cannot be written,
     changes nothing and raises nothing: the record is advice, never a reason to stop a command.
     """
+    if not chat:
+        return False  # an unknown chat owns nothing: an ownerless record would match any other
     try:
         info = load_flow(flow)
         if info is None:

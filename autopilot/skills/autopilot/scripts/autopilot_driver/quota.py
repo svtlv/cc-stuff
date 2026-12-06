@@ -385,13 +385,13 @@ def codex_windows(rate_limits):
 
 
 def codex_pick(obj):
-    """The `rate_limits` of a `token_count` event that has a valid window, else None."""
+    """The windows of a `token_count` event that has a valid or an unreadable exhausted window, else None."""
     payload = obj.get('payload')
     if obj.get('type') != 'event_msg' or not isinstance(payload, dict) \
             or payload.get('type') != 'token_count':
         return None
     valid, unreadable = codex_windows(payload.get('rate_limits'))
-    return (valid, unreadable) if valid else None
+    return (valid, unreadable) if valid or unreadable else None
 
 
 def codex_disk_answer(root, now, notes):

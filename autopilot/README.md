@@ -224,7 +224,11 @@ chat history. For an active flow, both hooks direct the chat to `AP flow
 next --flow <flow>`, also before any runner session exists (in triage or
 at the epic), so a new chat can continue the flow. Codex runs them after
 you trust them in its hook review. Hosts without hooks still get the typed
-wake line. See [control.md](skills/autopilot/references/control.md).
+wake line. The hooks also keep `chat_account` in `flow.json` right for each
+flow that the chat owns: the account of the chat (a folder path or `default`,
+never a token). They write only when it changes. See
+[control.md](skills/autopilot/references/control.md) and "Which Account Is
+Limited" in [limits.md](skills/autopilot/references/limits.md).
 
 Session state lives in `~/.local/state/autopilot/` (`%LOCALAPPDATA%\autopilot`
 on Windows; `AUTOPILOT_STATE_DIR` overrides), outside the repository. Each

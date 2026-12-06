@@ -686,10 +686,11 @@ class ChatAccountFlow(FlowRepo):
     def test_a_switch_of_the_account_inside_the_same_chat_replaces_the_record(self):
         flow = self.start()
         self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
-        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('B'), CODEX_HOME='/x/codex')
+        codex = str(self.home / 'codex')
+        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('B'), CODEX_HOME=codex)
         record, owner, _at = self.record(flow)
         self.assertEqual((record['orca_profile'], record['codex_home'], owner),
-                         ('B', '/x/codex', 'chat-1'))
+                         ('B', codex, 'chat-1'))
 
     def test_the_same_account_does_not_write_the_file_again(self):
         flow = self.start()
@@ -739,6 +740,12 @@ class ChatAccountFlow(FlowRepo):
         self.hook('session-start', 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
         self.assertEqual(self.flow_json(flow), before)
         self.assertEqual(self.record(flow), (None, None, None))
+
+    def test_an_unknown_chat_records_nothing(self):
+        flow = self.start()
+        self.assertFalse(chataccount.record_chat(flow, None))
+        self.assertFalse(chataccount.record_chat(flow, ''))
+        self.assertNotIn('chat_account_owner', self.flow_json(flow))
 
     def test_a_new_chat_records_nothing_until_it_runs_flow_next(self):
         flow = self.start('chat-1')
@@ -978,9 +985,11 @@ class QuotaCase(TempHome):
 
     def probe(self, cli='claude', **kwargs):
         """Steps 1 and 2 only: step 3 is cut off, and every process start is forbidden."""
-        with unittest.mock.patch('subprocess.Popen', side_effect=AssertionError('process started')), \
+        with unittest.mock.patch('subprocess.Popen') as popen, \
                 unittest.mock.patch.object(quota, 'model_step', return_value=None):
             result = quota.probe(cli, **kwargs)
+        # a raise would be turned into a note by the probe, so count the starts instead
+        self.assertEqual(popen.call_count, 0, 'a process was started')
         # the output holds no raw reply, no token and no secret value
         text = json.dumps(result)
         self.assertNotIn('RAW-REPLY-TEXT', text)
@@ -1366,6 +1375,15 @@ class QuotaCodexDiskStep(QuotaCase):
             self.assertEqual(result['status'], want, name)
             self.assertEqual(result['ok'], want is not None, name)
         self.assertNoStart()
+
+    def test_a_newer_unreadable_exhausted_event_blocks_an_older_free_one(self):
+        now = int(time.time())
+        older = codex_line(codex_limits(window(10.0, now + 600), None), stamp=now - 120)
+        newer = codex_line(codex_limits({'used_percent': 100.0, 'window_minutes': 300}, None),
+                           stamp=now - 60)
+        result = self.answer(older, newer)
+        self.assertFalse(result['ok'])
+        self.assertIsNone(result['status'])
 
     def test_an_exhausted_window_that_cannot_be_read_never_gives_free(self):
         now = int(time.time())
@@ -1821,11 +1839,12 @@ class QuotaModelCall(QuotaCase):
     def test_an_answer_of_step_1_or_2_never_reaches_step_3(self):
         future = int(time.time()) + 3600
         self.make_session('s1', self.episode(future))
-        with unittest.mock.patch.object(quota, 'model_step', side_effect=AssertionError('step 3')):
+        with unittest.mock.patch.object(quota, 'model_step') as step3:
             self.assertEqual(quota.probe('claude')['source'], 'limit-episode')
             self.end_episode('s1')
             self.transcript([claude_line('rejected', future)])
             self.assertEqual(quota.probe('claude')['source'], 'disk-record')
+        self.assertEqual(step3.call_count, 0)
         self.assertEqual(self.starts(), 0)
         self.assertEqual(self.cache_files(), [])
         self.assertFalse((self.state / 'quota').exists())
