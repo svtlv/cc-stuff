@@ -292,6 +292,11 @@ def event_line(e):
             model_label(e.get('model'), e.get('how')) + was, e.get('how')) if x)
     if k == 'auto-answered':
         return f"⏱ No reply: answered \"{e.get('summary')}\". {e.get('reason') or ''}".strip()
+    if k == 'reminder':  # the form follows: the chat shows all of it again, then `AP notify`
+        left = f" ({max(1, round(e['left_s'] / 60))} min left)" if e.get('left_s') is not None else ''
+        return (f"⏰ REMINDER: {e.get('question')} still waits for you{left}. Show this form "
+                'again as the last part of your message, and run AP notify.'
+                + (f"\n{e['text']}" if e.get('text') else ''))
     if k == 'review-skipped':
         return f"• External review skipped ({e.get('how')})."
     if k == 'plan-review':

@@ -84,7 +84,7 @@ def notify(title, text):
     if sys.platform == 'darwin' and shutil.which('osascript'):
         argv = ['osascript', '-e', 'on run argv',
                 '-e', 'display notification (item 1 of argv) with title (item 2 of argv)',
-                '-e', 'end run', text, title]
+                '-e', 'end run', '--', text, title]  # `--`: a text with a leading dash is no option
     elif not common.WINDOWS and shutil.which('notify-send'):
         argv = ['notify-send', '--', title, text]
     else:

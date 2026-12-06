@@ -437,6 +437,21 @@ class PlainForm(Queue):
         self.assertIn('No default: the question waits for you.', bare)
         self.assertIn('Reply your answer as text.', bare)
 
+    def test_a_form_with_no_recommendation_names_the_fallback_of_the_deadline(self):
+        prompt = {'id': 5, 'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B']}
+        form = questions.qshow.prompt_form(prompt, 'run', None, 300, ('A', 'the safe fallback'))
+        self.assertIn('Recommended: A (the safe fallback)', form)
+        self.assertIn('Default: the recommended answer is taken at', form)
+        self.assertIn('No default', questions.qshow.prompt_form(prompt, 'run', None, 300))
+
+    def test_a_reply_that_is_an_option_label_with_a_final_period_picks_it(self):
+        q = {'qid': 'q1', 'kind': 'choice', 'options': ['Keep the current settings.', 'Reset']}
+        self.assertEqual(questions.qshow.parse_reply(q, 'Keep the current settings.'),
+                         ('answer', {'choice': 1}))
+        self.assertEqual(questions.qshow.parse_reply(q, 'keep the current settings'),
+                         ('answer', {'choice': 1}))
+        self.assertEqual(questions.qshow.parse_reply(q, 'reset!'), ('answer', {'choice': 2}))
+
     def test_the_seconds_to_the_default(self):
         qid = self.add()['qid']
         self.assertEqual(self.get(qid)['default_in_s'], 600)  # not shown: as if shown now

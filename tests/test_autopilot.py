@@ -1233,6 +1233,14 @@ class ResponsePolicy(unittest.TestCase):
             policy = timing.load_policy()
         self.assertEqual((policy['question']['timeout'], policy['decide']['timeout']), (600, 3600))
 
+    def test_a_reminder_event_prints_the_marker_and_the_whole_form_in_next(self):
+        form = 'Question prompt 3: Pick\n  1. A\n  2. B\nReply a number from 1 to 2.'
+        line = events.event_line({'kind': 'reminder', 'question': 'choice: Pick', 'left_s': 600,
+                                  'text': form})
+        self.assertTrue(line.startswith('\u23f0 REMINDER: choice: Pick still waits for you (10 min left)'))
+        self.assertTrue(line.endswith(form))
+        self.assertIn('AP notify', line.split('\n')[0])
+
     def test_ask_timer_reminds_then_expires_and_cancels(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AUTOPILOT_STATE_DIR=tmp,

@@ -126,8 +126,11 @@ Ask in plain text with the start time ("starting at 16:10 unless you say
 stop"). The start question is timed ("Showing a Question" in
 `../autopilot/references/hosts.md`). Run `ask-timer start` with
 `--decision run_start` (30 min, reminder 10 min before) and `--text`
-(the form to show) per `response-times.md`, then start `ask-timer wait`
-in the background. Send a push notification (`AP notify`). Write the
+(the form to show) per `response-times.md`. Where a completion notice
+wakes the chat (Claude Code), start `ask-timer wait` in the background.
+Elsewhere (Codex) add `--nudge` to `ask-timer start` instead (the
+timer process wakes the chat; "Waking the chat after a question" in
+`../autopilot/references/hosts.md`). Send a push notification (`AP notify`). Write the
 question as the last part of the last message. Nothing follows it, and
 the turn ends. Start the run when the timer expires. Log the
 start decision on the run session once it exists (`--by auto --question

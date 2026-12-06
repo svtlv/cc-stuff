@@ -120,11 +120,14 @@ def open_block(view):
     return '\n'.join(lines)
 
 
-def prompt_form(prompt, sender, recommend=None, left_s=None):
+def prompt_form(prompt, sender, recommend=None, left_s=None, fallback=None):
     """The plain-text form of a runner prompt that has no queue question (a standalone run).
 
-    `next` gives it with the `reminder` event, so the chat shows the whole form again.
+    `next` gives it with the `reminder` event, so the chat shows the whole form again. With no
+    recommendation the runner takes `fallback` (summary, reason) at the deadline, when it has one.
     """
+    if not recommend and fallback:
+        recommend = {'summary': fallback[0], 'reason': fallback[1]}
     view = {'qid': f"prompt {prompt.get('id')}", 'from': sender, 'story': None,
             'kind': prompt.get('kind') or 'question', 'options': prompt.get('options') or [],
             'question': prompt.get('question') or prompt.get('prompt') or prompt.get('kind'),
@@ -195,9 +198,12 @@ def parse_reply(q, text):
     kind, opts = q['kind'], q.get('options') or []
     if opts and re.fullmatch(r'\d+', word):
         return number_reply(q, int(word))
-    names = [one_line(o).lower() for o in opts]
-    if kind in ('choice', 'question') and word in names and opts[names.index(word)] != OTHER:
-        return 'answer', {'choice': names.index(word) + 1}
+    if kind in ('choice', 'question'):
+        for strip in (False, True):  # the exact label first: a label may end with a period
+            key = word if strip else reply.lower()
+            names = [one_line(o).lower().rstrip('.!' if strip else '') for o in opts]
+            if key in names and opts[names.index(key)] != OTHER:
+                return 'answer', {'choice': names.index(key) + 1}
     found = word_reply(q, word, reply)
     if found:
         return found

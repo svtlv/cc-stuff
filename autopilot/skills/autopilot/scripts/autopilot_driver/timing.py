@@ -128,8 +128,12 @@ def timer_path(tid):
     return path / f'{tid}.json'
 
 
-def cmd_ask_timer(args):
-    """Timer for agent-level questions: start, wait (in chunks), cancel, extend."""
+def cmd_ask_timer(args, nudge=None):
+    """Timer for agent-level questions: start, wait (in chunks), cancel, extend.
+
+    `start --nudge` also starts the process that wakes a chat with no completion notice;
+    nudge(id) starts it (qnudge.launch_timer) and its status goes into the result.
+    """
     path = timer_path(args.id)
     t = read_json(path, {}) or {}
     if args.action == 'start':
@@ -175,9 +179,12 @@ def cmd_ask_timer(args):
             t = read_json(path, t) or t
     write_json(path, t)
     left = int(t['deadline'] - now()) if t.get('deadline') else None
-    emit({'state': t.pop('state_now', None) or t['state'], 'decision': t['decision'],
-          'left_s': max(0, left) if left is not None else None,
-          'waited_min': round((now() - t['started']) / 60, 1)})
+    out = {'state': t.pop('state_now', None) or t['state'], 'decision': t['decision'],
+           'left_s': max(0, left) if left is not None else None,
+           'waited_min': round((now() - t['started']) / 60, 1)}
+    if args.action == 'start' and getattr(args, 'nudge', False) and nudge:
+        out['nudge'] = nudge(args.id)
+    emit(out)
 
 
 def cmd_timer(args):

@@ -138,7 +138,8 @@ user replies ─► AP ask-timer cancel --id ... ─► act on the reply, log it
 **Note:** each `wait` call returns within 25 minutes (`--max 1500`), so
 background commands in hosts with a 30-minute limit never time out. In
 hosts without completion notices, use `--max 60` so a reply is noticed
-between calls. A `reminder` result carries the whole stored form as `text`
+between calls, and add `--nudge` to `ask-timer start` so a timer process wakes the
+chat at the reminder time and at the deadline. A `reminder` result carries the whole stored form as `text`
 (`ask-timer start --text`): show it again as the last part, run `AP notify`,
 and end the turn ("Reminders of runner prompts" in `hosts.md`).
 

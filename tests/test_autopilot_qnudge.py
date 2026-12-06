@@ -118,12 +118,63 @@ class ShownNotification(NudgeBase):
         self.assertTrue(text.endswith('…'))
         self.assertNotIn('default', text)
 
+    def test_a_nudge_that_does_not_start_gives_failed_and_the_form_still_comes(self):
+        qid = self.add()
+        with unittest.mock.patch.object(qnudge.subprocess, 'Popen', side_effect=OSError('no')):
+            out = self.shown(qid, notify=True, nudge=True)
+        self.assertEqual((out['nudge'], out['notified']), ('failed', 'sent'))
+        self.assertIn('Question', out['text'])
+
     def test_shown_with_the_nudge_flag_starts_the_nudge(self):
         qid = self.add()
         with unittest.mock.patch.object(qnudge, 'launch', return_value='started') as launch:
             out = self.shown(qid, nudge=True)
         launch.assert_called_once_with(self.flow, qid)
         self.assertEqual(out['nudge'], 'started')
+
+
+class TimerNudge(NudgeBase):
+    """The nudge of `ask-timer start --nudge`: a wake line at the reminder and at the deadline."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = unittest.mock.patch.object(qnudge, 'own_tab', lambda: TAB)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.path = timing.timer_path('nudge-t1')
+        self.addCleanup(lambda: self.path.exists() and self.path.unlink())
+        common.write_json(self.path, {'decision': 'run_start', 'started': self.clock,
+                                      'state': 'pending', 'deadline': self.clock + 1800,
+                                      'remind_before': 600, 'reminded': False, 'text': 'form'})
+
+    def run_nudge(self):
+        try:
+            qnudge.run_timer('nudge-t1')
+        except Stop:
+            self.fail('the nudge did not end')
+
+    def test_one_line_at_the_reminder_and_one_at_the_deadline(self):
+        start = self.clock
+        self.run_nudge()
+        self.assertEqual(len(self.typed), 2)
+        self.assertEqual([t[0] - start for t in self.typed], [1200, 1800])
+        self.assertIn('timer nudge-t1 reminder', ' '.join(self.typed[0][1]))
+        self.assertIn('timer nudge-t1 expired', ' '.join(self.typed[1][1]))
+        self.assertIn('AP ask-timer wait --id nudge-t1', ' '.join(self.typed[1][1]))
+
+    def test_it_ends_at_once_when_the_timer_is_not_pending(self):
+        common.write_json(self.path, dict(common.read_json(self.path), state='cancelled'))
+        self.run_nudge()
+        self.assertEqual((self.typed, self.notices), ([], []))
+
+    def test_without_a_tab_it_sends_a_notice(self):
+        with unittest.mock.patch.object(qnudge, 'own_tab', lambda: None):
+            self.run_nudge()
+        self.assertEqual((len(self.typed), len(self.notices)), (0, 2))
+
+    def test_launch_gives_failed_when_the_process_does_not_start(self):
+        with unittest.mock.patch.object(qnudge.subprocess, 'Popen', side_effect=OSError('no')):
+            self.assertEqual(qnudge.launch_timer('nudge-t1'), 'failed')
 
 
 class Launch(NudgeBase):

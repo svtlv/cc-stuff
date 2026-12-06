@@ -113,7 +113,12 @@ at the reminder time and at the deadline.
 | No tab that can be typed into | A desktop notification. The reply of the user wakes the chat. |
 
 A Codex poll (`write_stdin`) needs an active turn, but the turn must end
-after the text. So do not wait for a poll in that turn. The woken chat runs
+after the text. So do not wait for a poll in that turn. For an agent timer
+(`ask-timer`) on such a host, add `--nudge` to `ask-timer start`. It starts
+the same kind of timer process, which types
+`autopilot: timer <id> reminder` (or `expired`) into the tab. The woken chat
+runs `AP ask-timer wait --id <id>`. Do not start `ask-timer wait` in the
+background there. The woken chat runs
 `AP flow next --flow <flow>`. It gets `REPOST`, or the closed line and the
 next head.
 

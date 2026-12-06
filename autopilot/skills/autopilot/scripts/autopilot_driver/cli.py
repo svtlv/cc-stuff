@@ -4,7 +4,7 @@ import sys
 
 from . import common
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
-from .timing import cmd_ask_timer, cmd_policy, cmd_timer
+from .timing import cmd_policy, cmd_timer
 from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
 from .docsconfig import cmd_set_docs
 from .capabilities import cmd_catalog
@@ -25,7 +25,7 @@ from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_re
 from .questions import (
     cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
     cmd_question_wait, KINDS as QUESTION_KINDS)
-from .qnudge import cmd_nudge, cmd_question_shown
+from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
 from .wake import cmd_notify
 from .publish import cmd_publish
 from .steps import (
@@ -156,10 +156,14 @@ def build_parser(description=None):
     s.add_argument('--seconds', help='override the policy timeout, for start (10m, 1h, never)')
     s.add_argument('--text', help='the full form the chat showed, for start: a `reminder` '
                                   'result gives it back as `text`')
+    s.add_argument('--nudge', action='store_true',
+                   help='for start, on a host with no completion notice: start the process '
+                        'that types a wake line into this tab at the reminder time and at the '
+                        'deadline (no model call)')
     s.add_argument('--max', type=int, default=1500, help='longest single wait call (s)')
     s.add_argument('--by', default='30m')
     s.add_argument('--never', action='store_true')
-    s.set_defaults(fn=cmd_ask_timer)
+    s.set_defaults(fn=cmd_timer_nudged)
     s = sub.add_parser('notify', description='send a desktop notification; exit code 0 when '
                                              'sent, 1 when not (the chat then uses its own tool)')
     s.add_argument('--text', required=True)
@@ -439,6 +443,9 @@ def build_parser(description=None):
     s.add_argument('flow')
     s.add_argument('qid')
     s.set_defaults(fn=cmd_nudge)
+    s = sub.add_parser('_timer_nudge')
+    s.add_argument('id')
+    s.set_defaults(fn=cmd_timer_nudge)
     s = sub.add_parser('_shim')
     s.add_argument('name')
     s.add_argument('rest', nargs=argparse.REMAINDER)

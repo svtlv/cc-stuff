@@ -290,11 +290,13 @@ class PromptMixin:
                 and now() >= waiting['remind_at'] and not answer_pending(self.sdir, self.state):
             waiting['reminded'] = True
             rec = read_json(self.sdir / 'recommend.json', {}) or {}
+            rec = rec if rec.get('prompt_id') == waiting['id'] else None
             left = int(waiting['deadline'] - now())
+            fb = None if rec else fallback_answer(waiting)  # what the deadline takes without one
             self.event('reminder', question=describe_prompt(waiting), left_s=left,
-                       text=prompt_form(waiting, self.meta.get('kind') or 'run',
-                                        rec if rec.get('prompt_id') == waiting['id'] else None,
-                                        left))
+                       text=prompt_form(waiting, self.meta.get('kind') or 'run', rec, left,
+                                        (fb[1], 'no recommendation was registered: the safe '
+                                                'fallback') if fb else None))
         if waiting.get('deadline') is None or now() < waiting['deadline']:
             return
         if answer_pending(self.sdir, self.state):

@@ -175,6 +175,7 @@ class Notify(unittest.TestCase):
         for part in (title, text, 'quoted'):
             self.assertNotIn(part, script)  # nothing of the title or the text is script source
         self.assertEqual(argv[-2:], [text, title])  # argv items, unchanged
+        self.assertEqual(argv[-3], '--')  # a text with a leading dash is no osascript option
         self.assertIn('on run argv', argv)
 
     def test_linux_uses_notify_send_with_argv_items(self):
