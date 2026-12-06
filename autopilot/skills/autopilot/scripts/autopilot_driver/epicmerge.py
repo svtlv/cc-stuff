@@ -1,20 +1,28 @@
 """`design merge`: merge the published commit of a story into the integration branch.
 
-The shared Git and file helpers come from steps; steps does not import this module.
+One journaled operation per story (kind merge, key the story id, in the flow's ops/ folder;
+MERGE_STEPS): a kill at any point leaves a journal, and the same command continues at its
+first open step with one merge commit, one table commit, one push and one history line. The
+shared Git and file helpers come from steps; steps does not import this module.
 """
+import subprocess
 from pathlib import Path
 
-from . import common
+from . import common, journal
 from .common import now, read_json
-from .backlog import land_items
+from .backlog import items_merged, mark_merged, readme_template, readme_text, story_items
 from .design import parse_steps, render_steps
 from .flows import (
     FlowError, add_history, edit_flow, free_dependents, ready_steps, require_flow,
     run_flow_command, set_step, step_id, with_lease)
 from .gitlock import git_lock, publish_lock
+from .remotes import remote_sha
 from .steps import (
-    NAV, commit_paths, git, is_ancestor, push_branch, read_text, require_checkout, require_epic,
-    require_step, tail, write_text)
+    NAV, begin_op, commit_paths, git, git_ok, is_ancestor, push_branch, read_text,
+    require_checkout, require_epic, require_step, tail)
+
+MERGE_STEPS = ('begin', 'merge', 'table', 'push', 'done')
+TRAILER = 'autopilot-merge'  # the trailer of a table commit: autopilot-merge: <story id>
 
 
 def last_run(flow, sid):
@@ -99,25 +107,86 @@ def merge_commit(wt, sha, message):
     return conflicts
 
 
-def update_epic_files(flow, sid, wt):
-    """Render the story table with sid done and add the README links of its backlog items.
+def committed(wt, rel):
+    """The text of rel in HEAD of wt, or None when HEAD has no such file.
 
-    Returns the paths to commit (only the changed ones are committed).
+    The verified baseline of a rewrite: a killed write can leave the working file torn. The
+    bytes come as Git stores them (run_quiet would strip the last newline).
     """
+    if git(wt, 'cat-file', '-e', f'HEAD:{rel}')[0] != 0:
+        return None
+    try:
+        res = subprocess.run(['git', 'cat-file', 'blob', f'HEAD:{rel}'], cwd=str(wt),
+                             capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
+                             **common.NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise FlowError(f'cannot read {rel} of HEAD in {wt}: {exc}')
+    if res.returncode != 0:
+        raise FlowError(f'cannot read {rel} of HEAD in {wt}: '
+                        f"{tail(res.stderr.decode('utf-8', errors='replace'))}")
+    return res.stdout.decode('utf-8', errors='replace')
+
+
+def epic_texts(flow, sid, wt, items):
+    """{path: text} of the table commit, built from HEAD, never from the working files: the
+    design with the story done, and (with items) the README with the link of each item."""
     info = require_flow(flow)
     rel = info['design']['path']
-    path = Path(wt) / rel
-    raw = read_text(path)
+    raw = committed(wt, rel)
+    if raw is None:
+        raise FlowError(f'{rel} is not committed in {wt}: run design start again')
     states = {k: dict(v) for k, v in info['steps'].items()}
     states[sid]['state'] = 'done'
-    text = render_steps(raw, parse_steps(raw)[0], states)
-    if text != raw:
-        write_text(path, text)
-    landed = land_items(flow, wt, step=sid)
-    return [rel, NAV] + [i['file'] for i in landed]
+    texts = {rel: render_steps(raw, parse_steps(raw)[0], states)}
+    if items:
+        text = committed(wt, NAV)
+        text = readme_template() if text is None else text
+        for item in items:
+            text = readme_text(text, item['worth'], item['title'], Path(item['file']).name,
+                               item['priority']) or text
+        texts[NAV] = text
+    return texts
 
 
-def finish_merge(flow, sid, wt, result):
+def update_epic_files(flow, sid, wt, items):
+    """Render the story table with sid done and add the README links of its backlog items.
+
+    Each file is replaced atomically with a text built from HEAD (epic_texts), so a retry
+    after a kill writes the same text. Returns the paths to commit (only the changed ones are
+    committed).
+    """
+    texts = epic_texts(flow, sid, wt, items)
+    for rel, text in texts.items():
+        path = Path(wt) / rel
+        if not path.is_file() or read_text(path) != text:
+            common.write_text_atomic(path, text)
+    return list(texts) + [i['file'] for i in items]
+
+
+def table_message(sid):
+    return f'docs(epic): story {sid} done\n\n{TRAILER}: {sid}'
+
+
+def trailer_commit(wt, since, sid):
+    """The table commit of sid after the commit since on the first-parent line, or None."""
+    out = git_ok(wt, 'log', '--first-parent', '--format=%H%x1f%B%x1e', f'{since}..HEAD',
+                 what='git log')
+    for part in out.split('\x1e'):
+        sha, _, body = part.strip().partition('\x1f')
+        if f'{TRAILER}: {sid}' in body.splitlines():
+            return sha
+    return None
+
+
+def merge_point(wt, sha, branch):
+    """The merge commit of sha on the first-parent line of branch, or None (it came in another
+    way)."""
+    out = git_ok(wt, 'log', '--first-parent', '--format=%H %P', f'{sha}..refs/heads/{branch}',
+                 what='git log')
+    return next((line.split()[0] for line in out.splitlines() if sha in line.split()[2:]), None)
+
+
+def finish_merge(flow, sid, wt):
     """Set the story done (after the push) and queue the stories its conflict blocked."""
     head = git(wt, 'rev-parse', 'HEAD')[1]
     with edit_flow(flow) as info:
@@ -127,61 +196,194 @@ def finish_merge(flow, sid, wt, result):
         for key in ('merging_sha', 'manual_block', 'conflicts', 'conflict_sha'):
             step.pop(key, None)
         add_history(step, old, 'done', 'design merge')
-        freed = free_dependents(info['steps'], sid)
-        return dict(result, state='done', merged_sha=head, unblocked=freed,
-                    ready=ready_steps(info))
+        return {'merged_sha': head, 'unblocked': free_dependents(info['steps'], sid)}
 
 
 def merge_step(flow, sid):
     """`design merge`: merge the published commit of a story into epic/<slug>; one at a time.
 
-    The order is: check the run, store `merging`, merge (--no-ff, the published commit, not
-    the local step head), render the table and the README, commit, push, set `done`. A retry
-    after an interruption checks the run again (it can be resumed meanwhile) and skips each
-    part that is already done, so it never makes a second merge commit. A conflict aborts the
-    merge and blocks the story with the conflicting files. A publish of the story that is in
-    progress ends first.
+    The order is: check the run, store `merging` (begin), merge (--no-ff, the published
+    commit, not the local step head), render the table and the README and commit them
+    (table), push, set `done` (done). Each step is journaled (merge-<sid>.json, params the
+    story and the published commit), so a rerun after a kill continues at the first open step
+    and makes no second merge commit, table commit, push or history line. A retry checks the
+    run again (it can be resumed meanwhile). A conflict aborts the merge and blocks the story
+    with the conflicting files. Locks: the operation lock, git_lock, the story publish lock (a
+    publish of the story in progress ends first). Before it, every other story's unfinished
+    merge is rolled forward (settle_pending).
     """
     sid = step_id(sid)
-    with git_lock(flow):
-        require_step(require_flow(flow), sid)  # only a known story names a lock file
+    require_step(require_flow(flow), sid)  # only a known story names a lock file
+    ops = journal.ops_dir(flow=flow)
+    with journal.op_lock(ops, 'merge', sid), git_lock(flow) as held:
+        require_step(require_flow(flow), sid)
+        settled = settle_pending(flow, sid, ops, held)
         with publish_lock(flow, sid):
-            return merge_locked(flow, sid)
+            out = merge_locked(flow, sid, ops)
+    return dict(out, settled=settled) if settled else out
 
 
-def merge_locked(flow, sid):
-    """merge_step while it holds the Git lock and the publish lock of the story."""
+def settle_pending(flow, sid, ops, guard):
+    """Roll the unfinished merge of every other story forward first, as its own design merge
+    would, so the table of this merge never shows a story as merging that a kill stopped.
+
+    git_lock (guard) is held for every lookup and change of a merge journal, so the journal
+    of another story is adopted without its operation lock. A merge that cannot finish now
+    is logged in the flow log and stays for its own design merge.
+    """
+    settled = []
+    for record in journal.open_ops(ops, 'merge'):
+        other = record.get('key')
+        if record.get('error') or other is None or str(other) == sid:
+            continue
+        other = str(other)
+        try:
+            with journal.adopted(ops, 'merge', other, guard), publish_lock(flow, other):
+                out = merge_locked(flow, other, ops)
+        except FlowError as exc:
+            common.log_decision(
+                common.flow_dir(flow), kind='decision', by='autopilot', op_id=record.get('op_id'),
+                text=f'The unfinished design merge of story {other} cannot finish before the '
+                     f'merge of story {sid}: {exc}',
+                reason='a kill stopped it; design merge of that story continues it')
+            settled.append({'step': other, 'error': str(exc)})
+            continue
+        settled.append({'step': other, 'state': out['state']})
+    return settled
+
+
+def settle_older(flow, sid, old):
+    """reconcile of design merge: a new published commit replaces a stopped merge. The new
+    run merges the new commit; the flow log keeps what the stopped one did."""
+    made = ((old.mark('merge') or {}).get('data') or {}).get('merge_commit')
+    common.log_decision(
+        common.flow_dir(flow), kind='decision', by='autopilot', op_id=old.op_id,
+        superseded=old.marked,
+        text=(f"A stopped design merge of story {sid} ({str((old.params or {}).get('sha'))[:12]}) "
+              f"is replaced (done: {', '.join(old.marked)})" +
+              (f'; it made the merge commit {made[:12]}' if made else '')),
+        reason='the story was published again after it stopped')
+
+
+def merge_locked(flow, sid, ops):
+    """merge_step while it holds the operation lock of the story (or adopts its journal under
+    git_lock), git_lock and the publish lock of the story."""
     info = require_flow(flow)
     epic = require_epic(info)
     step = require_step(info, sid)
     state = step.get('state') or 'queued'
     wt, branch = epic['worktree'], epic['branch']
+    sha = step.get('published_sha')
+    params = {'step': sid, 'sha': sha}
     result = {'flow': flow, 'step': sid, 'epic': branch, 'merged': True}
-    if state == 'done':
+    pending = read_json(ops / f'merge-{sid}.json')
+    # a journal of this commit whose story reached its end state (done, or blocked by its
+    # conflict) is completed without the run checks: a kill came before its last marker
+    resume = isinstance(pending, dict) and \
+        pending.get('op_id') == journal.op_id('merge', sid, params)
+    ended = state == 'done' or (state == 'blocked' and bool(sha) and
+                                step.get('conflict_sha') == sha)
+    if state == 'done' and not resume:
         return dict(result, state='done', already=True, merged_sha=step.get('merged_sha'),
                     ready=ready_steps(info))
-    sha = step.get('published_sha')
     require_checkout(wt, branch)  # before the abort: another branch has its own merge
     abort_leftover(wt)
     retry = state == 'merging' and bool(sha) and step.get('merging_sha') == sha
-    check_run(flow, sid, step, state, wt, branch, retry)
-    if not retry:
-        begin_merge(flow, sid, state, sha)
-    result.update(published_sha=sha, retry=retry, merge_commit=None)
-    if not is_ancestor(wt, sha, branch):
+    if not (ended and resume):
+        check_run(flow, sid, step, state, wt, branch, retry)
+    j = begin_op(ops, 'merge', sid, params=params, steps=MERGE_STEPS,
+                 reconcile=lambda old: settle_older(flow, sid, old))
+    result.update(published_sha=sha, retry=retry)
+
+    def story():
+        return require_step(require_flow(flow), sid)
+
+    def merging():
+        now_step = story()
+        return {} if now_step.get('state') == 'merging' and \
+            now_step.get('merging_sha') == sha else None
+
+    j.step('begin', lambda: begin_merge(flow, sid, state, sha) or {}, check=merging)
+
+    def merge():
         pr = f" ({step['pr']})" if step.get('pr') else ''
         conflicts = merge_commit(wt, sha, f"Merge story {sid}: {step.get('title')}{pr}")
         if conflicts is not None:
             out = set_step(flow, sid, 'blocked', reason='merge conflict in '
                            f"{branch}: {', '.join(conflicts[:5])}",
                            extra={'conflicts': conflicts, 'conflict_sha': sha})
-            return dict(result, merged=False, state='blocked', conflicts=conflicts,
-                        blocked=out['blocked'], ready=out['ready'])
-        result['merge_commit'] = git(wt, 'rev-parse', 'HEAD')[1]
-    paths = update_epic_files(flow, sid, wt)
-    result['table_commit'] = commit_paths(wt, paths, f'docs(epic): story {sid} done')
-    result['pushed'] = push_branch(wt, epic['remote'], branch)
-    return finish_merge(flow, sid, wt, result)
+            return {'conflicts': conflicts, 'blocked': out['blocked']}
+        head = git(wt, 'rev-parse', 'HEAD')[1]
+        return {'merge_commit': head, 'head': head}
+
+    def merged_already():
+        if is_ancestor(wt, sha, branch):
+            commit = merge_point(wt, sha, branch)
+            return {'merge_commit': commit, 'head': commit or git(wt, 'rev-parse', 'HEAD')[1]}
+        now_step = story()
+        if now_step.get('state') == 'blocked' and now_step.get('conflict_sha') == sha:
+            steps = require_flow(flow)['steps']
+            return {'conflicts': now_step.get('conflicts') or [],
+                    'blocked': [k for k, s in steps.items() if sid in (s.get('blocked_by') or [])]}
+        return None
+
+    merged = j.step('merge', merge, check=merged_already)
+    if 'conflicts' in merged:
+        resumed = j.resumed
+        j.finish()
+        return dict(result, merged=False, state='blocked', merge_commit=None,
+                    conflicts=merged['conflicts'], blocked=merged['blocked'],
+                    ready=ready_steps(require_flow(flow)),
+                    **({'resumed': True} if resumed else {}))
+
+    def table():
+        if 'items' not in j.data:  # once: a retry finds the items merged in the record
+            j.store(items=story_items(flow, wt, sid))
+        items = j.data['items']
+        paths = update_epic_files(flow, sid, wt, items)
+        mark_merged(flow, [i['finding_key'] for i in items])
+        return {'commit': commit_paths(wt, paths, table_message(sid))}
+
+    def table_done():
+        commit = trailer_commit(wt, merged['head'], sid)
+        if commit:
+            return {'commit': commit}
+        items = j.data.get('items')
+        if items is None:
+            return None
+        texts = epic_texts(flow, sid, wt, items)
+        same = all(committed(wt, rel) == text for rel, text in texts.items())
+        return {'commit': None} if same and \
+            items_merged(flow, [i['finding_key'] for i in items]) else None
+
+    made = j.step('table', table, check=table_done)
+
+    def push():
+        j.store(pushing=True)  # a rerun that finds the branch there knows it pushed it
+        return {'pushed': push_branch(wt, epic['remote'], branch)}
+
+    def on_remote():
+        there = remote_sha(wt, epic['remote'], branch)
+        if there is None:  # unclear: never push again blindly
+            raise FlowError(f"cannot read the branches of {epic['remote']}: check the network "
+                            'and the login, then merge again')
+        local = git_ok(wt, 'rev-parse', f'refs/heads/{branch}')
+        return {'pushed': bool(j.data.get('pushing'))} if there == local else None
+
+    pushed = j.step('push', push, check=on_remote)['pushed']
+
+    def done_already():
+        now_step = story()
+        return {'merged_sha': now_step.get('merged_sha')} if now_step.get('state') == 'done' \
+            and now_step.get('published_sha') == sha else None
+
+    done = j.step('done', lambda: finish_merge(flow, sid, wt), check=done_already)
+    resumed = j.resumed
+    j.finish()
+    return dict(result, merge_commit=merged.get('merge_commit'), table_commit=made['commit'],
+                pushed=pushed, state='done', merged_sha=done['merged_sha'],
+                unblocked=done.get('unblocked', []), ready=ready_steps(require_flow(flow)),
+                **({'resumed': True} if resumed else {}))
 
 
 def cmd_design_merge(args):

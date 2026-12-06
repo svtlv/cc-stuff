@@ -119,6 +119,24 @@ def op_lock(folder, kind, key=None, wait=None):
             mine.remove(path)
 
 
+@contextlib.contextmanager
+def adopted(folder, kind, key, guard):
+    """Use the journal <kind>[-<key>] of another run without its operation lock, while this
+    thread holds guard: a lock that every run of the operation holds for each lookup and change
+    of its journal (git_lock for design merge). A live holder of the operation lock waits for
+    guard, then finds the journal settled. A kill leaves no lock of its own here.
+    """
+    path = Path(folder) / f'{_name(kind, key)}.lock'
+    if Path(guard) not in common.held_locks():
+        raise JournalError(f'hold {guard} to use {path.stem}.json without its operation lock')
+    mine = _ops_held()
+    mine.append(path)
+    try:
+        yield path
+    finally:
+        mine.remove(path)
+
+
 def begin(folder, kind, key=None, params=None, steps=(), reconcile=None, data=None,
           resume=None):
     """Open the journal <kind>[-<key>].json, or resume it when its params are equal.

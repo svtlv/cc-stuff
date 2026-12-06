@@ -456,12 +456,10 @@ class InboxMessages(TempDir):
 
 # the raw writes that stay: not state files, or files that Git tracks in a worktree
 ALLOWED_RAW_WRITES = {
-    ('backlog.py', 'readme_add'): 'the backlog README in a worktree (Git tracks it)',
     ('backlog.py', 'add_item'): 'a backlog item file in a worktree (Git tracks it)',
     ('backlog.py', 'land_items'): 'backlog item files in a worktree (Git tracks them)',
     ('control.py', 'cmd_shim'): "the runner's own editor file, not a state file",
     ('docsconfig.py', 'cmd_set_docs'): 'a config file of the repository',
-    ('epicmerge.py', 'update_epic_files'): 'the story table in the integration worktree (Task 7)',
     ('ini.py', 'cmd_config_set'): 'a config file',
     ('ini.py', 'cmd_config_unset'): 'a config file',
     ('layout.py', 'create_layout'): 'the docs folders of the repository',

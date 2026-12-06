@@ -28,7 +28,7 @@ CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
-    common, flows, gitlock, journal, publish, runcmd, sessions, steps)
+    backlog, common, epicmerge, flows, gitlock, journal, publish, runcmd, sessions, steps)
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN  # noqa: E402
@@ -1735,6 +1735,299 @@ class StoryOperations(KillCase):
         self.assertEqual(left_journals(ctx.state), [])
         self.assertEqual(self.info(ctx)['steps']['1']['state'], 'failed')
         self.assertEqual(worktree_list(ctx.repo, ctx.folder)[-1][1], EPIC)  # no story worktree
+
+
+# a design merge killed inside a write of the integration worktree: the patched write leaves
+# the first half of the new text in the file (TORN_FILE names it), like a writer that is
+# not atomic, then ends the process like SIGKILL. argv: the CLI arguments.
+TORN = r"""import os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ['TORN_SCRIPTS'])
+from autopilot_driver import cli, common
+real = common.write_text_atomic
+
+
+def torn(path, text):
+    if Path(path).name == os.environ['TORN_FILE']:
+        raw = text.encode('utf-8')
+        with open(path, 'wb') as fh:
+            fh.write(raw[:len(raw) // 2])
+        os._exit(137)
+    real(path, text)
+
+
+common.write_text_atomic = torn
+sys.exit(cli.main())
+"""
+NAV = 'docs/backlog/README.md'
+MERGE_SESSIONS = {'1': '20261206-100000-run-0001', '2': '20261206-100000-run-0003'}
+
+
+def item_fields(sid):
+    """The checked fields of backlog add for the item of a story (a fixed date)."""
+    return {'title': f'Cache item {sid}', 'slug': f'cache-item-{sid}', 'worth': 'yes',
+            'priority': 'P2', 'finding_key': f'cache-{sid}', 'where': '',
+            'evidence': 'Evidence.', 'criteria': ['Done'], 'related': [], 'added': '2026-12-06',
+            'name': f'20261206-cache-item-{sid}.md'}
+
+
+class MergeCase(KillCase):
+    """The fixture of design merge and design publish: an epic with published stories."""
+
+    in_case = staticmethod(StoryOperations.in_case)
+
+    def fixture(self, folder, item=False, stories=('1',), files=None):
+        """A started epic; each story worked on in its worktree (files {sid: {name: text}}),
+        its run session done and published (with item: a backlog item of the story)."""
+        folder.mkdir(parents=True, exist_ok=True)
+        env, remote = remote_tools(folder)
+        repo = remote_repo(folder, env, 'github')
+        (repo / DESIGN).parent.mkdir(parents=True)
+        (repo / DESIGN).write_text(SMALL, encoding='utf-8')
+        ctx = types.SimpleNamespace(folder=folder, state=folder / 'state', env=env,
+                                    remote=remote, repo=repo, wts={})
+        with self.in_case(ctx):
+            ctx.flow = flows.start_flow('complex', 'build the digest platform',
+                                        str(repo))['flow']
+            flows.accept_design(ctx.flow, {'path': DESIGN, 'blob': flows.blob_hash(
+                (repo / DESIGN).read_bytes())}, 'user')
+            ctx.epic = Path(steps.start_epic(ctx.flow, repo / DESIGN)['worktree'])
+            for sid in stories:
+                wt = ctx.wts[sid] = Path(steps.open_step(ctx.flow, sid)['worktree'])
+                for name, text in ((files or {}).get(sid) or {f'{sid}.txt': f'{sid}\n'}).items():
+                    (wt / name).write_text(text, encoding='utf-8')
+                git_out(wt, 'add', '.')
+                git_out(wt, 'commit', '-qm', f'story {sid}')
+                if item:
+                    backlog.add_item(wt, item_fields(sid), flow=ctx.flow, step=sid)
+                name = MERGE_SESSIONS[sid]
+                sdir = ctx.state / 'sessions' / name
+                common.write_json(sdir / 'session.json', {
+                    'kind': 'run', 'target': 'docs/plans/20261201-story.md', 'repo': str(wt),
+                    'argv': ['ralphex', 'docs/plans/20261201-story.md'], 'cli_args': [],
+                    'start_branch': git_out(wt, 'branch', '--show-current'), 'flow': ctx.flow,
+                    'step': sid, 'design': DESIGN, 'created': time.time()})
+                common.write_json(sdir / 'state.json', {'status': 'done', 'events': []})
+                flows.set_step(ctx.flow, sid, 'running', session=name)
+        for sid in stories:
+            res = run_cli(['publish', MERGE_SESSIONS[sid]], ctx.state, cwd=ctx.wts[sid],
+                          env=env)
+            self.assertEqual(res.returncode, 0, explain(res))
+        clear_logs(folder)
+        return ctx
+
+    @staticmethod
+    def merge(ctx, crash, sid='1'):
+        """design merge of a story; crash torn:<file name> kills inside the write of that
+        file of the integration worktree (TORN)."""
+        if crash and crash.startswith('torn:'):
+            program = executable(ctx.folder / 'torn', TORN)
+            return run_cli(['design', 'merge', sid, '--flow', ctx.flow], ctx.state, cwd=ctx.repo,
+                           env={**ctx.env, 'TORN_FILE': crash[len('torn:'):],
+                                'TORN_SCRIPTS': str(SCRIPTS)}, program=program)
+        return run_cli(['design', 'merge', sid, '--flow', ctx.flow], ctx.state, crash,
+                       cwd=ctx.repo, env=ctx.env)
+
+    @staticmethod
+    def info(ctx):
+        return common.read_json(ctx.state / 'flows' / ctx.flow / 'flow.json')
+
+    def snapshot(self, ctx):
+        """The end state: the pushes, the commits of the epic, the committed table and
+        README, the worktree, the story record and the backlog record."""
+        tip = git_out(ctx.repo, 'rev-parse', EPIC)
+        there = git_out(ctx.repo, 'ls-remote', str(ctx.remote), f'refs/heads/{EPIC}').split()
+        git_dir = Path(git_out(ctx.epic, 'rev-parse', '--absolute-git-dir'))
+        has_nav = subprocess.run(['git', 'cat-file', '-e', f'{EPIC}:{NAV}'], cwd=ctx.repo,
+                                 capture_output=True).returncode == 0
+        stories = self.info(ctx)['steps']
+        record = common.read_json(ctx.state / 'flows' / ctx.flow / 'backlog.json', {}) or {}
+        return {
+            'pushes': push_count(ctx.folder), 'remote_is_tip': there[:1] == [tip],
+            'commits': git_out(ctx.repo, 'log', '--first-parent', '--format=%s',
+                               f'master..{EPIC}').splitlines(),
+            'trailers': git_out(ctx.repo, 'log', '--first-parent', '--format=%(trailers)',
+                                f'master..{EPIC}').split(),
+            'merge_head': (git_dir / 'MERGE_HEAD').exists(),
+            'dirty': sorted(porcelain_paths(str(ctx.epic))),
+            'design': git_out(ctx.repo, 'show', f'{EPIC}:{DESIGN}'),
+            'readme': git_out(ctx.repo, 'show', f'{EPIC}:{NAV}') if has_nav else None,
+            'stories': {k: (s.get('state'), history(s), s.get('merged_sha') == tip
+                            if s.get('state') == 'done' else None)
+                        for k, s in stories.items()},
+            'items': {k: e.get('state') for k, e in (record.get('items') or {}).items()},
+            'decisions': [d.get('text') for d in common.read_jsonl(
+                ctx.state / 'flows' / ctx.flow / 'decisions.jsonl')],
+        }
+
+    def matrix(self, item):
+        return Matrix(self, lambda folder: self.fixture(folder, item=item), self.merge,
+                      self.snapshot, {'merge': epicmerge.MERGE_STEPS}, extra=STATE_WRITES)
+
+    def check_end(self, end):
+        self.assertEqual((end['pushes'], end['remote_is_tip'], end['merge_head'], end['dirty']),
+                         (1, True, False, []))
+        self.assertEqual(end['commits'][:2], ['docs(epic): story 1 done',
+                                              'Merge story 1: Crawler catalog '
+                                              '(https://github.com/o/r/pull/11)'])
+        self.assertEqual(end['trailers'], ['autopilot-merge:', '1'])
+        self.assertEqual(end['stories']['1'], ('done', [
+            ('queued', 'planning'), ('planning', 'running'), ('running', 'merging'),
+            ('merging', 'done')], True))
+        self.assertIn('| 1 | Crawler catalog | none | done |', end['design'])
+        self.assertEqual(end['decisions'], [])
+
+
+class DesignMerge(MergeCase):
+    """design merge killed at every crash point, with and without a backlog item: the same
+    command continues with one merge commit, one table commit, one push, the story done, and
+    no MERGE_HEAD left. A merge of another story first completes an unfinished one."""
+
+    def test_design_merge(self):
+        matrix = self.matrix(item=False)
+        self.assertEqual(matrix.points()[:3], ['merge.begin', 'merge.begin.before',
+                                               'merge.begin.done'])
+        matrix.run()
+        end = matrix.expected
+        self.check_end(end)
+        self.assertEqual((end['readme'], end['items']), (None, {}))
+
+    def test_design_merge_with_a_backlog_item(self):
+        matrix = self.matrix(item=True)
+        matrix.run()
+        end = matrix.expected
+        self.check_end(end)
+        self.assertEqual(end['readme'].count('](20261206-cache-item-1.md) (P2).'), 1)
+        self.assertEqual(end['items'], {'cache-1': 'merged'})
+
+    def test_a_torn_write_inside_update_epic_files_is_built_again_from_head(self):
+        """A kill in the middle of the write of the table or the README leaves a torn file;
+        the retry builds both from HEAD and ends with the files of a run with no kill."""
+        matrix = self.matrix(item=True)
+        expected = matrix.twin()
+        for rel in (DESIGN, NAV):
+            with self.subTest(torn=rel):
+                ctx = matrix.case(f'torn-{Path(rel).name}')
+                killed = self.merge(ctx, f'torn:{Path(rel).name}')
+                self.assertEqual(killed.returncode, KILLED, explain(killed))
+                torn = (ctx.epic / rel).read_text(encoding='utf-8')
+                self.assert_state_sound(ctx.state)
+                again = self.merge(ctx, None)
+                self.assertEqual(again.returncode, 0, explain(again))
+                self.assertTrue(json.loads(again.stdout.strip().splitlines()[-1])['resumed'])
+                self.assertEqual(left_journals(ctx.state), [])
+                self.assertEqual(self.snapshot(ctx), expected)
+                done = (ctx.epic / rel).read_text(encoding='utf-8')
+                self.assertTrue(done.startswith(torn) and len(torn) < len(done))
+
+    def test_a_merge_finishes_the_merge_that_a_kill_stopped_first(self):
+        """Story 1 killed after its push: the merge of story 2 completes it first, so no
+        table commit shows story 1 merging, and each story has one push and one done line."""
+        ctx = self.fixture(self.dir / 'case', stories=('1', '2'))
+        self.run_killed(['design', 'merge', '1', '--flow', ctx.flow], 'merge.push.done',
+                        state=ctx.state, cwd=ctx.repo, env=ctx.env)
+        self.assertEqual(self.info(ctx)['steps']['1']['state'], 'merging')
+        self.assert_state_sound(ctx.state)
+        res = self.merge(ctx, None, sid='2')
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertEqual((out['state'], out['settled']), ('done', [{'step': '1', 'state': 'done'}]))
+        end = self.snapshot(ctx)
+        self.assertEqual((end['pushes'], end['remote_is_tip'], end['dirty']), (2, True, []))
+        self.assertEqual([s for s in end['commits'] if s.startswith('docs(epic)')],
+                         ['docs(epic): story 2 done', 'docs(epic): story 1 done'])
+        for sid in ('1', '2'):
+            self.assertEqual(end['stories'][sid][1][-2:], [('running', 'merging'),
+                                                            ('merging', 'done')])
+        tables = git_out(ctx.repo, 'log', '--format=%H', '--grep=^docs(epic)', EPIC).split()
+        for commit in tables:
+            self.assertNotIn('| merging |', git_out(ctx.repo, 'show', f'{commit}:{DESIGN}'))
+        self.assertEqual(left_journals(ctx.state), [])
+        again = self.merge(ctx, None, sid='1')
+        self.assertEqual(again.returncode, 0, explain(again))
+        self.assertTrue(json.loads(again.stdout.strip().splitlines()[-1])['already'])
+
+    def test_a_pending_merge_that_cannot_finish_is_logged_and_kept(self):
+        ctx = self.fixture(self.dir / 'case', stories=('1', '2'))
+        self.run_killed(['design', 'merge', '1', '--flow', ctx.flow], 'merge.begin.done',
+                        state=ctx.state, cwd=ctx.repo, env=ctx.env)
+        common.write_json(ctx.state / 'sessions' / MERGE_SESSIONS['1'] / 'state.json',
+                          {'status': 'running', 'events': []})  # its run was resumed
+        res = self.merge(ctx, None, sid='2')
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertEqual(out['state'], 'done')
+        self.assertEqual(out['settled'][0]['step'], '1')
+        self.assertIn('is running, not done', out['settled'][0]['error'])
+        [line] = self.snapshot(ctx)['decisions']
+        self.assertTrue(line.startswith('The unfinished design merge of story 1 cannot finish '
+                                        'before the merge of story 2'), line)
+        self.assertEqual([r['key'] for r in left_journals(ctx.state, 'merge')], ['1'])
+
+    def test_a_kill_after_a_conflict_blocks_the_story_once(self):
+        both = {'1': {'shared.txt': 'one\n'}, '2': {'shared.txt': 'two\n'}}
+        ctx = self.fixture(self.dir / 'case', stories=('1', '2'), files=both)
+        self.assertEqual(self.merge(ctx, None).returncode, 0)
+        tip = git_out(ctx.repo, 'rev-parse', EPIC)
+        self.run_killed(['design', 'merge', '2', '--flow', ctx.flow], 'merge.merge.done',
+                        state=ctx.state, cwd=ctx.repo, env=ctx.env)
+        res = self.merge(ctx, None, sid='2')
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertEqual((out['state'], out['conflicts'], out['blocked'], out['resumed']),
+                         ('blocked', ['shared.txt'], ['3'], True))
+        story = self.info(ctx)['steps']['2']
+        self.assertEqual(history(story)[-2:], [('running', 'merging'), ('merging', 'blocked')])
+        self.assertEqual((git_out(ctx.repo, 'rev-parse', EPIC), left_journals(ctx.state)),
+                         (tip, []))
+        again = self.merge(ctx, None, sid='2')
+        self.assertEqual(again.returncode, 1, explain(again))
+        self.assertIn('still has the commit that conflicted', again.stdout)
+
+    def test_adopted_needs_the_guard_lock(self):
+        ops = journal.ops_dir(flow='f1')
+        with self.assertRaisesRegex(journal.JournalError, 'without its operation lock'):
+            with journal.adopted(ops, 'merge', '1', ops / 'git.lock'):
+                pass
+        with gitlock.git_lock('f1') as held, journal.adopted(ops, 'merge', '1', held):
+            j = journal.begin(ops, 'merge', '1', params={'sha': 'a'}, steps=('a',))
+            j.finish()
+        self.assertEqual(common.held_locks(), [])
+
+
+class DesignPublish(MergeCase):
+    """design publish killed between its push and its pull request, and before its flow
+    record: a rerun pushes once and opens one pull request (no journal)."""
+
+    @staticmethod
+    def publish(ctx, crash):
+        return run_cli(['design', 'publish', '--flow', ctx.flow], ctx.state, crash,
+                       cwd=ctx.repo, env=ctx.env)
+
+    def test_a_kill_between_the_push_and_the_pull_request(self):
+        for point in steps.DESIGN_PUBLISH_POINTS:
+            with self.subTest(point=point):
+                ctx = self.fixture(self.dir / point)
+                self.assertEqual(self.merge(ctx, None).returncode, 0)
+                (ctx.epic / 'notes.txt').write_text('notes\n', encoding='utf-8')
+                git_out(ctx.epic, 'add', '.')
+                git_out(ctx.epic, 'commit', '-qm', 'notes')
+                clear_logs(ctx.folder)
+                self.run_killed(['design', 'publish', '--flow', ctx.flow], point,
+                                state=ctx.state, cwd=ctx.repo, env=ctx.env)
+                self.assert_state_sound(ctx.state)
+                res = self.publish(ctx, None)
+                self.assertEqual(res.returncode, 0, explain(res))
+                out = json.loads(res.stdout.strip().splitlines()[-1])
+                calls = [json.loads(line) for line in
+                         (ctx.folder / 'gh.jsonl').read_text().splitlines()]
+                self.assertEqual((push_count(ctx.folder),
+                                  sum(c[:2] == ['pr', 'create'] for c in calls)), (1, 1))
+                url = out['pr']['url']
+                self.assertEqual(self.info(ctx)['epic']['pr'], url)
+                prs = json.loads((ctx.folder / 'prs.json').read_text())
+                self.assertEqual([(p['head'], p['base'], p['draft']) for p in prs
+                                  if p['head'] == EPIC], [(EPIC, 'master', True)])
 
 
 if __name__ == '__main__':

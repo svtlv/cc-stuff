@@ -1033,11 +1033,14 @@ class Merge(EpicRepo):
                                  ('merging', step['published_sha']))
                 self.assertFalse((self.state / 'flows' / flow / 'git.lock').exists())
                 out = epicmerge.merge_step(flow, sid)
-                self.assertEqual((out['state'], out['retry'], out['merge_commit']),
-                                 ('done', True, None))
-                self.assertEqual(out['table_commit'] is None, point != 'update_epic_files')
-                self.assertEqual(out['pushed'], point != 'finish_merge')
+                # the journal of the stopped run continues: its result is the one operation's
+                self.assertEqual((out['state'], out['retry'], out['resumed']), ('done', True, True))
+                merge, table = git(epic, 'log', '--format=%H', '-2', EPIC).split()[::-1]
+                self.assertEqual((out['merge_commit'], out['table_commit'], out['pushed']),
+                                 (merge, table, True))
                 self.assertEqual(len(self.merges(flow)), int(sid))
+                self.assertEqual(git(epic, 'log', '-1', '--format=%s', EPIC),
+                                 f'docs(epic): story {sid} done')
                 self.assertEqual(self.remote_sha(EPIC), git(epic, 'rev-parse', EPIC))
                 self.assertEqual(git(epic, 'status', '--porcelain'), '')
         self.assertEqual(self.states(flow), {'1': 'done', '2': 'done', '3': 'done'})
@@ -1092,7 +1095,8 @@ class Merge(EpicRepo):
         # it added nothing, so there is nothing to publish
         self.set_status(name, 'done')
         out = epicmerge.merge_step(flow, '1')
-        self.assertEqual((out['state'], out['retry'], out['merge_commit']), ('done', True, None))
+        self.assertEqual((out['state'], out['retry'], out['resumed']), ('done', True, True))
+        self.assertEqual(out['merge_commit'], git(self.epic_wt(flow), 'rev-parse', f'{EPIC}~1'))
 
     def test_new_work_after_the_merge_commit_needs_a_publish(self):
         flow, _ = self.start()

@@ -74,19 +74,20 @@ def render_item(f):
     return '\n'.join(head + body) + '\n'
 
 
-def readme_add(repo, worth, title, name, priority):
-    """Add the link line of an item under the heading of its worth in docs/backlog/README.md.
+def readme_template():
+    """The text of a new docs/backlog/README.md."""
+    return BACKLOG_README.format(dir=BACKLOG_DIR, headings='\n\n'.join(BACKLOG_HEADINGS.values()))
+
+
+def readme_text(raw, worth, title, name, priority):
+    """raw with the link line of an item under the heading of its worth; None when a line
+    links the file already.
 
     The heading is made when it is missing (before the headings of the next worth values,
-    else at the end). All other text stays as it is. 'exists' when a line links the file.
+    else at the end). All other text stays as it is.
     """
-    path = Path(repo) / BACKLOG_DIR / README
-    if path.is_file():
-        raw = path.read_bytes().decode('utf-8')
-    else:
-        raw = BACKLOG_README.format(dir=BACKLOG_DIR, headings='\n\n'.join(BACKLOG_HEADINGS.values()))
     if f']({name})' in raw:
-        return 'exists'
+        return None
     nl = '\r\n' if '\r\n' in raw else '\n'
     lines = raw.split(nl)
     if lines and lines[-1] == '':  # the text after the last newline
@@ -115,9 +116,21 @@ def readme_add(repo, worth, title, name, priority):
             lines += ['', heading, '', link]
         else:
             lines[at:at] = [heading, '', link, '']
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, 'w', encoding='utf-8', newline='') as fh:
-        fh.write(nl.join(lines) + nl)
+    return nl.join(lines) + nl
+
+
+def readme_add(repo, worth, title, name, priority):
+    """Add the link line of an item to docs/backlog/README.md of repo (readme_text).
+
+    'exists' when a line links the file already, else 'added'. The file is replaced
+    atomically, so a kill leaves the old or the new text.
+    """
+    path = Path(repo) / BACKLOG_DIR / README
+    raw = path.read_bytes().decode('utf-8') if path.is_file() else readme_template()
+    text = readme_text(raw, worth, title, name, priority)
+    if text is None:
+        return 'exists'
+    common.write_text_atomic(path, text)
     return 'added'
 
 
@@ -236,14 +249,14 @@ def add_item(repo, fields, flow=None, step=None):
                     readme=readme)
 
 
-def land_items(flow, folder, step=None, steps=None):
-    """Bring backlog items of the flow into the integration worktree folder and its README.
+def land_items(flow, folder, steps=None):
+    """Bring the backlog items of the flow that no story merge brings into the integration
+    worktree folder and its README (design publish).
 
-    With step (design merge): the items of that step whose files the merge brought. Without
-    a step (design publish): every item that is not merged yet and that no step brings any
-    more (an item without a step, or of a step that is done, failed, blocked or queued); the
-    stored text is written when its file is missing. Each landed item becomes `merged` in
-    the flow record. Returns the landed items: finding_key, file, written, readme.
+    That is every item that is not merged yet: an item without a step, or of a step that is
+    done, failed, blocked or queued; the stored text is written when its file is missing.
+    Each landed item becomes `merged` in the flow record. Returns the landed items:
+    finding_key, file, written, readme.
     """
     folder = Path(folder)
     landed = []
@@ -254,10 +267,7 @@ def land_items(flow, folder, step=None, steps=None):
                 continue
             path, owner = folder / entry['file'], entry.get('step')
             written = False
-            if step is not None:
-                if owner is None or str(owner) != str(step) or not path.is_file():
-                    continue
-            elif not path.is_file():
+            if not path.is_file():
                 state = (steps or {}).get(str(owner), {}).get('state')
                 if owner is not None and state not in ('done',) + LOST_STEP_STATES:
                     continue  # an active step: its merge brings the item
@@ -274,6 +284,38 @@ def land_items(flow, folder, step=None, steps=None):
         if landed:
             write_json(record_path(flow), record)
     return landed
+
+
+def story_items(flow, folder, step):
+    """The items of a story that its merge brought into folder and that are not merged yet:
+    finding_key, file, title, worth, priority (design merge stores them in its journal)."""
+    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
+        record = load_record(flow)
+    return [{'finding_key': key, **{k: entry.get(k) for k in (
+                'file', 'title', 'worth', 'priority')}}
+            for key, entry in record['items'].items()
+            if entry.get('state') != 'merged' and entry.get('file')
+            and entry.get('step') is not None and str(entry['step']) == str(step)
+            and (Path(folder) / entry['file']).is_file()]
+
+
+def items_merged(flow, keys):
+    """True when the flow record has every item of keys merged (or no longer has it)."""
+    items = load_record(flow)['items']
+    return all((items.get(key) or {}).get('state', 'merged') == 'merged' for key in keys)
+
+
+def mark_merged(flow, keys):
+    """Set the items of keys `merged` in the flow record; an item merged already stays."""
+    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
+        record = load_record(flow)
+        changed = [key for key in keys if key in record['items']
+                   and record['items'][key].get('state') != 'merged']
+        for key in changed:
+            record['items'][key].update(state='merged',
+                                        merged=time.strftime('%Y-%m-%d %H:%M:%S'))
+        if changed:
+            write_json(record_path(flow), record)
 
 
 def check_fields(args):
