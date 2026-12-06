@@ -244,10 +244,6 @@ class RouteAgentDocs(unittest.TestCase):
         self.assertIn('gpt-6-luna', driver)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class InstallDocWindowsRows(unittest.TestCase):
     """The Windows install rows tell the chat to run PowerShell with `pwsh` first."""
 
@@ -313,3 +309,7 @@ class BacklogLinks(unittest.TestCase):
         for token in ('worth: yes', 'priority: P3', 'Get-FileHash', 'certutil'):
             self.assertIn(token, note)
         self.assertNotIn('\nwhere:', note)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -2418,6 +2418,19 @@ class ProbeIdentity(unittest.TestCase):
         self.assertIn('ProcessId=4321', argv[-1])
         self.assertIn('.CommandLine', argv[-1])
 
+    def test_the_windows_command_uses_pwsh_and_keeps_the_environment_when_it_exists(self):
+        with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                unittest.mock.patch.object(common.shutil, 'which', return_value='pwsh.exe'), \
+                self.ps() as run:
+            probe.process_command(4321)
+        self.assertEqual(run.call_args.args[0][0], 'pwsh')
+        self.assertIsNone(run.call_args.kwargs['env'])
+
+    def test_the_posix_command_keeps_the_environment(self):
+        with unittest.mock.patch.object(common, 'WINDOWS', False), self.ps() as run:
+            probe.process_command(4321)
+        self.assertIsNone(run.call_args.kwargs['env'])
+
     def test_an_unreadable_command_line_is_none(self):
         for code, out in ((1, ''), (0, ''), (0, '  \n'), (None, 'no ps')):
             with self.subTest(code=code, out=out), self.ps(code, out):
