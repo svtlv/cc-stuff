@@ -56,6 +56,7 @@ class EndToEnd(EpicRepo):
         self.env.update(
             AUTOPILOT_CLI=str(fake), AUTOPILOT_BACKOFF='0', AUTOPILOT_NO_ROUTER='1',
             AUTOPILOT_LAUNCH_METHOD='popen',  # no test calls a real launchctl
+            AUTOPILOT_SLEEP_GUARD='off',  # no test holds a real power assertion
             AUTOPILOT_LIMIT_MIN='1', AUTOPILOT_CODEX_LOGIN_OK='1', AUTOPILOT_TIMEOUTS='',
             AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), FAKE_COUNTER=str(base / 'counter'),
             FAKE_MODE='commit', PATH=f"{clis}{os.pathsep}{self.env['PATH']}")

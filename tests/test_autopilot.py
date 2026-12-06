@@ -355,6 +355,7 @@ class AutopilotDriver(unittest.TestCase):
                         AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_BACKOFF='0',
                         AUTOPILOT_NO_ROUTER='1', AUTOPILOT_LIMIT_MIN='1', AUTOPILOT_CODEX_LOGIN_OK='1',
                         AUTOPILOT_LAUNCH_METHOD='popen',  # no test calls a real launchctl
+                        AUTOPILOT_SLEEP_GUARD='off',  # no test holds a real power assertion
                         RALPHEX_CONFIG_DIR=str(base / 'no-runner-config'),
                         AGROUTER_CONFIG_DIR=str(base / 'no-router-config'),
                         AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
@@ -875,8 +876,12 @@ class AutopilotDriver(unittest.TestCase):
     def test_session_json_records_the_launch_and_no_session_variable_reaches_the_runner(self):
         start, meta, log = self.run_from_a_chat()
         self.assertEqual(start['launch_method'], 'popen')  # the test hook forces the plain start
-        self.assertEqual(meta['launch'], {'method': 'popen', 'label': '', 'host_vars': [],
-                                          'kept_account_vars': []})
+        launch = dict(meta['launch'])
+        guard = launch.pop('sleep_guard')  # the test hook holds no real power assertion
+        self.assertEqual((guard['active'], guard['tool']), (False, None))
+        self.assertIn('AUTOPILOT_SLEEP_GUARD', guard['reason'])
+        self.assertEqual(launch, {'method': 'popen', 'label': '', 'host_vars': [],
+                                  'kept_account_vars': []})
         self.assertIn('HOSTVARS=\n', log)
         self.assertIn('KEPT=\n', log)
         self.assertIn('LEAKED=\n', log)

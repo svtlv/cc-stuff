@@ -12,7 +12,7 @@ The class is composed of mixins, one concern per module:
 import os
 from pathlib import Path
 
-from .. import common, hostenv, jobs
+from .. import common, hostenv, jobs, sleepguard
 from .attention import AttentionMixin
 from .core import ResumeBlocked, SupervisorCore
 from .limits import LimitMixin
@@ -71,6 +71,23 @@ def record_launch(sup, method, label):
     common.write_json(sup.sdir / 'session.json', sup.meta)
 
 
+def hold_sleep_guard(sup):
+    """Ask the system not to sleep on its own while the run is active. Never raises.
+
+    A guard that cannot hold is not an error: the event log gets one note with the reason, and
+    `session.json` keeps `launch.sleep_guard` for `doctor`.
+    """
+    guard = sleepguard.SleepGuard()
+    guard.acquire()
+    problem = guard.problem()
+    if problem:
+        sup.event('sleep-guard', **problem)
+    if isinstance(sup.meta.get('launch'), dict):
+        sup.meta['launch']['sleep_guard'] = guard.describe()
+        common.write_json(sup.sdir / 'session.json', sup.meta)
+    return guard
+
+
 def cmd_supervise(args):
     method = getattr(args, 'launch_method', None) or 'popen'
     label = getattr(args, 'launch_label', None) or ''
@@ -86,7 +103,11 @@ def cmd_supervise(args):
         sup = Supervisor(args.sdir)
         try:
             record_launch(sup, method, label)
-            sup.run()
+            guard = hold_sleep_guard(sup)
+            try:
+                sup.run()
+            finally:
+                guard.release()  # before linger(): a finished run needs no assertion
             sup.linger()
         except Exception as exc:  # report, never leave a silent dead session
             sup.state['status'] = 'failed'

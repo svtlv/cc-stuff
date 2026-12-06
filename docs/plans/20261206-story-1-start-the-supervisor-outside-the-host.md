@@ -114,13 +114,13 @@ More decisions:
 - Create: `autopilot/skills/autopilot/scripts/autopilot_driver/sleepguard.py`
 - Modify: `autopilot/skills/autopilot/scripts/autopilot_driver/supervisor/__init__.py`, `tests/test_autopilot_launch.py`
 
-- [ ] add `SleepGuard` with `acquire()`, `release()` and `describe()` (`{tool, active}`). Choose by platform
-- [ ] macOS: `caffeinate -i -w <supervisor pid>`. Windows: `ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` on the calling thread, and `SetThreadExecutionState(ES_CONTINUOUS)` on release. Linux: `systemd-inhibit --what=idle --mode=block` with `tail --pid` as in answer 3 (`idle` only, so a user `systemctl suspend` stays possible). Start these helpers with their own session so a stop of the runner does not reach them
-- [ ] verify the guard after the start. `Popen` can succeed while `systemd-inhibit` exits at once (for example logind denies the lock), and `caffeinate` can fail the same way: wait a short grace time (0.5 s), then check `poll()`; a helper that has exited is inactive. On Windows, a zero return value from `SetThreadExecutionState` means failure and is inactive. `describe()` reports `{tool, active, reason}`, and `doctor` and the event log show the reason
-- [ ] no guard, with no error, when the tool is missing or the start fails. The event log gets one note with the reason
-- [ ] in `cmd_supervise`: acquire before `sup.run()`; release in a `finally` right after `run()` and before `linger()`
-- [ ] write tests per system with a patched platform, `shutil.which` and `Popen` (and a fake `kernel32` for Windows): the exact argv or flag values (Linux has `--what=idle`, not `idle:sleep`); release terminates the helper or clears the flag; a missing tool gives no guard; a helper that exits after `Popen` succeeded (logind denial) gives `active` false with a reason; a zero return from `SetThreadExecutionState` gives `active` false; the guard is released when `run()` raises
-- [ ] run project test suite - must pass before task 5
+- [x] add `SleepGuard` with `acquire()`, `release()` and `describe()` (`{tool, active}`). Choose by platform
+- [x] macOS: `caffeinate -i -w <supervisor pid>`. Windows: `ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` on the calling thread, and `SetThreadExecutionState(ES_CONTINUOUS)` on release. Linux: `systemd-inhibit --what=idle --mode=block` with `tail --pid` as in answer 3 (`idle` only, so a user `systemctl suspend` stays possible). Start these helpers with their own session so a stop of the runner does not reach them
+- [x] verify the guard after the start. `Popen` can succeed while `systemd-inhibit` exits at once (for example logind denies the lock), and `caffeinate` can fail the same way: wait a short grace time (0.5 s), then check `poll()`; a helper that has exited is inactive. On Windows, a zero return value from `SetThreadExecutionState` means failure and is inactive. `describe()` reports `{tool, active, reason}`, and `doctor` and the event log show the reason
+- [x] no guard, with no error, when the tool is missing or the start fails. The event log gets one note with the reason
+- [x] in `cmd_supervise`: acquire before `sup.run()`; release in a `finally` right after `run()` and before `linger()`
+- [x] write tests per system with a patched platform, `shutil.which` and `Popen` (and a fake `kernel32` for Windows): the exact argv or flag values (Linux has `--what=idle`, not `idle:sleep`); release terminates the helper or clears the flag; a missing tool gives no guard; a helper that exits after `Popen` succeeded (logind denial) gives `active` false with a reason; a zero return from `SetThreadExecutionState` gives `active` false; the guard is released when `run()` raises
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Add the probe `AP probe host-lifetime`
 

@@ -3,11 +3,13 @@ and the host-lifetime probe (Story 1 of the limit-recovery epic)."""
 import argparse
 import ast
 import contextlib
+import ctypes
 import json
 import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,7 +21,8 @@ import unittest.mock
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
-from autopilot_driver import cli, common, control, hostenv, jobs, sessions, supervisor  # noqa: E402
+from autopilot_driver import (cli, common, control, hostenv, jobs, sessions, sleepguard,  # noqa: E402
+                              supervisor, watch)
 
 # the session variables that an Orca chat, Claude Code and Codex set
 SESSION_VARS = {
@@ -878,6 +881,26 @@ class FakeSupervisor:
         self.events.append((kind, data))
 
 
+class FakeGuard:
+    """A `SleepGuard` that holds nothing and records its calls in `FakeGuard.calls`."""
+    calls = []
+    held = {'tool': 'fake', 'active': True, 'reason': None}
+
+    def acquire(self):
+        FakeGuard.calls.append('acquire')
+        return self.describe()
+
+    def release(self):
+        FakeGuard.calls.append('release')
+
+    def describe(self):
+        return dict(FakeGuard.held)
+
+    def problem(self):
+        held = FakeGuard.held
+        return None if held['active'] else dict(held)
+
+
 class Supervise(unittest.TestCase):
     """`_supervise` with and without `--env-file`, and the record of how it started."""
 
@@ -891,9 +914,12 @@ class Supervise(unittest.TestCase):
         common.write_json(self.sdir / 'session.json', {'kind': 'run', 'repo': str(self.repo)})
         self.env_file = self.sdir / jobs.ENV_FILE
         FakeSupervisor.made = []
+        FakeGuard.calls = []
+        FakeGuard.held = {'tool': 'fake', 'active': True, 'reason': None}
         self.tools = FakeTools()
         self.chdir = unittest.mock.Mock()
         for patch in (unittest.mock.patch.object(supervisor, 'Supervisor', FakeSupervisor),
+                      unittest.mock.patch.object(sleepguard, 'SleepGuard', FakeGuard),
                       unittest.mock.patch.object(common, 'run_quiet', self.tools),
                       unittest.mock.patch.object(jobs, 'user_domain', return_value='gui/501'),
                       unittest.mock.patch.object(os, 'chdir', self.chdir),
@@ -980,8 +1006,10 @@ class Supervise(unittest.TestCase):
     def test_a_clean_process_records_an_empty_host_vars_list(self):
         with unittest.mock.patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True):
             supervisor.cmd_supervise(self.args())
-        self.assertEqual(common.read_json(self.sdir / 'session.json')['launch'],
-                         {'method': 'popen', 'label': '', 'host_vars': [], 'kept_account_vars': []})
+        launch = common.read_json(self.sdir / 'session.json')['launch']
+        launch.pop('sleep_guard')  # the guard has its own tests below
+        self.assertEqual(launch, {'method': 'popen', 'label': '', 'host_vars': [],
+                                  'kept_account_vars': []})
 
     def test_the_record_is_written_before_the_run_and_survives_later_writes_of_the_meta(self):
         seen = {}
@@ -1035,6 +1063,53 @@ class Supervise(unittest.TestCase):
     def test_a_plain_method_runs_no_manager_command(self):
         supervisor.cmd_supervise(self.args())
         self.assertEqual(self.tools.calls, [])
+
+    def test_the_guard_is_held_for_the_run_and_released_before_linger(self):
+        order = []
+        with unittest.mock.patch.object(FakeSupervisor, 'run', lambda sup: order.append('run')), \
+                unittest.mock.patch.object(FakeSupervisor, 'linger',
+                                           lambda sup: order.append('linger')), \
+                unittest.mock.patch.object(FakeGuard, 'acquire',
+                                           lambda guard: order.append('acquire')), \
+                unittest.mock.patch.object(FakeGuard, 'release',
+                                           lambda guard: order.append('release')):
+            supervisor.cmd_supervise(self.args())
+        self.assertEqual(order, ['acquire', 'run', 'release', 'linger'])
+
+    def test_the_guard_is_released_when_the_run_raises(self):
+        def run(sup):
+            raise RuntimeError('boom')
+
+        with unittest.mock.patch.object(FakeSupervisor, 'run', run):
+            with self.assertRaises(RuntimeError):
+                supervisor.cmd_supervise(self.args())
+        self.assertEqual(FakeGuard.calls, ['acquire', 'release'])
+
+    def test_a_held_guard_is_recorded_without_an_event(self):
+        supervisor.cmd_supervise(self.args())
+        self.assertEqual(common.read_json(self.sdir / 'session.json')['launch']['sleep_guard'],
+                         {'tool': 'fake', 'active': True, 'reason': None})
+        self.assertEqual(FakeSupervisor.made[0].events, [])
+
+    def test_a_guard_that_cannot_hold_gives_one_note_and_a_reason_for_doctor(self):
+        FakeGuard.held = {'tool': 'caffeinate', 'active': False, 'reason': 'caffeinate is not installed'}
+        supervisor.cmd_supervise(self.args())
+        self.assertEqual(FakeSupervisor.made[0].events,
+                         [('sleep-guard', {'tool': 'caffeinate', 'active': False,
+                                           'reason': 'caffeinate is not installed'})])
+        launch = common.read_json(self.sdir / 'session.json')['launch']
+        self.assertEqual(launch['sleep_guard']['reason'], 'caffeinate is not installed')
+        self.assertEqual(FakeSupervisor.made[0].calls, ['run', 'linger'])  # the run goes on
+
+    def test_the_note_of_a_missing_guard_does_not_wake_the_chat(self):
+        self.assertIn('sleep-guard', watch.WAIT_QUIET)
+
+    def test_a_meta_without_a_launch_record_gets_no_guard_record(self):
+        sup = FakeSupervisor(self.sdir)
+        sup.meta = {'kind': 'run'}
+        guard = supervisor.hold_sleep_guard(sup)
+        self.assertIsInstance(guard, FakeGuard)
+        self.assertNotIn('launch', common.read_json(self.sdir / 'session.json'))
 
 
 class SupervisorCommandLine(unittest.TestCase):
@@ -1122,6 +1197,7 @@ class RunnerSurvives(unittest.TestCase):
                       'pid_alive'],           # signal 0 only: it asks, it never stops
         'control.py': ['stop_session'],       # the stop request of the user or the flow
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
+        'sleepguard.py': ['end_helper'],      # the sleep helper of the supervisor, never the runner
         'supervisor/core.py': [
             'SupervisorCore.break_external_review',  # restart path: skip the external review
             'SupervisorCore.kill_child',             # the stop itself (os.killpg)
@@ -1233,6 +1309,267 @@ class RunnerSurvives(unittest.TestCase):
 
     def test_the_audit_of_the_call_sites_that_can_end_a_process(self):
         self.assertEqual(kill_sites(), self.SITES)
+
+
+def real_which(name):
+    return f'/usr/bin/{name}'
+
+
+class GuardBase(unittest.TestCase):
+    """A `SleepGuard` on a patched system, with no real helper process and no real signal."""
+
+    def setUp(self):
+        self.popen = unittest.mock.patch.object(subprocess, 'Popen').start()
+        self.proc = self.popen.return_value
+        self.proc.pid = 7001
+        self.proc.poll.return_value = None
+        self.killpg = unittest.mock.patch.object(os, 'killpg', create=True).start()
+        self.which = unittest.mock.patch.object(shutil, 'which', side_effect=real_which).start()
+        self.system = unittest.mock.patch.object(jobs, 'system', return_value='linux').start()
+        for patch in (unittest.mock.patch.object(sleepguard, 'GRACE_S', 0),
+                      unittest.mock.patch.object(common, 'WINDOWS', False),
+                      unittest.mock.patch.dict(os.environ, {})):
+            patch.start()
+        os.environ.pop(sleepguard.GUARD_ENV, None)
+        self.addCleanup(unittest.mock.patch.stopall)
+
+    def acquire(self, system, pid=4242):
+        self.system.return_value = system
+        guard = sleepguard.SleepGuard(pid)
+        guard.acquire()
+        self.addCleanup(guard.release)  # closes the file of the helper messages
+        return guard
+
+
+class SleepGuardCommands(GuardBase):
+    def test_macos_holds_an_idle_assertion_for_the_supervisor_pid(self):
+        guard = self.acquire('darwin')
+        self.assertEqual(self.popen.call_args[0][0], ['caffeinate', '-i', '-w', '4242'])
+        self.assertEqual(guard.describe(), {'tool': 'caffeinate', 'active': True, 'reason': None})
+
+    def test_linux_takes_the_idle_lock_only_and_follows_the_supervisor_pid(self):
+        guard = self.acquire('linux')
+        argv = self.popen.call_args[0][0]
+        self.assertEqual(argv, ['systemd-inhibit', '--what=idle', '--mode=block', '--who=autopilot',
+                                '--why=Autopilot run in progress', 'tail', '--pid=4242', '-f',
+                                '/dev/null'])
+        self.assertIn('--what=idle', argv)
+        self.assertNotIn('idle:sleep', ' '.join(argv))  # a `sleep` lock would block a user suspend
+        self.assertEqual(guard.describe()['tool'], 'systemd-inhibit')
+        self.assertTrue(guard.active)
+
+    def test_the_helper_gets_its_own_session_and_no_pipe_to_the_supervisor(self):
+        for system in ('darwin', 'linux'):
+            with self.subTest(system=system):
+                self.popen.reset_mock()
+                self.acquire(system)
+                kwargs = self.popen.call_args[1]
+                self.assertTrue(kwargs['start_new_session'])  # a stop of the runner never reaches it
+                self.assertEqual((kwargs['stdin'], kwargs['stdout']),
+                                 (subprocess.DEVNULL, subprocess.DEVNULL))
+
+    def test_the_default_pid_is_the_pid_of_the_supervisor(self):
+        self.system.return_value = 'darwin'
+        guard = sleepguard.SleepGuard()
+        guard.acquire()
+        self.addCleanup(guard.release)
+        self.assertEqual(self.popen.call_args[0][0][-1], str(os.getpid()))
+
+    def test_a_second_acquire_starts_no_second_helper(self):
+        guard = self.acquire('darwin')
+        guard.acquire()
+        self.assertEqual(self.popen.call_count, 1)
+
+
+class SleepGuardWindows(GuardBase):
+    def setUp(self):
+        super().setUp()
+        self.state = unittest.mock.Mock(return_value=0x80000000)
+        self.windll = types.SimpleNamespace(
+            kernel32=types.SimpleNamespace(SetThreadExecutionState=self.state))
+        unittest.mock.patch.object(ctypes, 'windll', self.windll, create=True).start()
+
+    def flags(self):
+        return [call[0][0] for call in self.state.call_args_list]
+
+    def test_the_flags_are_set_on_acquire_and_cleared_on_release(self):
+        guard = self.acquire('windows')
+        self.assertEqual(self.flags(), [0x80000001])  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        self.assertEqual(guard.describe(),
+                         {'tool': 'SetThreadExecutionState', 'active': True, 'reason': None})
+        guard.release()
+        self.assertEqual(self.flags(), [0x80000001, 0x80000000])  # ES_CONTINUOUS alone
+        self.assertFalse(guard.active)
+        self.popen.assert_not_called()  # no helper process on Windows
+
+    def test_the_call_takes_and_returns_a_dword(self):
+        self.acquire('windows')
+        self.assertEqual(self.state.argtypes, [ctypes.c_uint32])
+        self.assertEqual(self.state.restype, ctypes.c_uint32)
+
+    def test_a_zero_return_value_means_failure(self):
+        self.state.return_value = 0
+        guard = self.acquire('windows')
+        self.assertFalse(guard.active)
+        self.assertEqual(guard.reason, 'SetThreadExecutionState returned 0')
+        guard.release()
+        self.assertEqual(self.flags(), [0x80000001])  # nothing was set, so nothing is cleared
+
+    def test_a_call_that_raises_gives_no_guard_and_no_error(self):
+        self.state.side_effect = OSError('no kernel32')
+        guard = self.acquire('windows')
+        self.assertFalse(guard.active)
+        self.assertIn('no kernel32', guard.reason)
+
+    def test_release_twice_clears_the_flag_once(self):
+        guard = self.acquire('windows')
+        guard.release()
+        guard.release()
+        self.assertEqual(self.flags().count(0x80000000), 1)
+
+
+class SleepGuardFailures(GuardBase):
+    def test_a_missing_tool_gives_no_guard_and_a_reason(self):
+        cases = (('darwin', {'caffeinate'}, 'caffeinate is not installed'),
+                 ('linux', {'systemd-inhibit'}, 'systemd-inhibit is not installed'),
+                 ('linux', {'tail'}, 'tail is not installed'))
+        for system, missing, reason in cases:
+            with self.subTest(system=system, missing=missing):
+                self.popen.reset_mock()
+                self.which.side_effect = lambda name, missing=missing: None if name in missing \
+                    else real_which(name)
+                guard = self.acquire(system)
+                self.assertFalse(guard.active)
+                self.assertEqual(guard.reason, reason)
+                self.popen.assert_not_called()
+
+    def test_a_system_without_a_guard_says_so(self):
+        guard = self.acquire('other')
+        self.assertEqual(guard.describe(), {'tool': None, 'active': False,
+                                            'reason': 'no sleep guard for this system'})
+        self.popen.assert_not_called()
+
+    def test_a_start_that_raises_gives_no_guard_and_no_error(self):
+        self.popen.side_effect = OSError('no fork')
+        guard = self.acquire('darwin')
+        self.assertFalse(guard.active)
+        self.assertEqual(guard.reason, 'caffeinate did not start: no fork')
+        self.assertIsNone(guard.errors)  # the message file is closed again
+
+    def test_a_helper_that_exits_at_once_is_not_an_active_guard(self):
+        def popen(argv, **kwargs):  # logind denies the lock
+            kwargs['stderr'].write(b'Failed to inhibit: Access denied\n')
+            kwargs['stderr'].flush()
+            self.proc.poll.return_value = 1
+            return self.proc
+
+        self.popen.side_effect = popen
+        guard = self.acquire('linux')
+        self.assertFalse(guard.active)
+        self.assertEqual(guard.reason,
+                         'systemd-inhibit exited with code 1: Failed to inhibit: Access denied')
+        self.assertEqual(guard.problem(), {'tool': 'systemd-inhibit', 'active': False,
+                                           'reason': guard.reason})
+        self.killpg.assert_not_called()  # an exited helper needs no signal
+
+    def test_the_grace_time_passes_before_the_helper_is_asked(self):
+        order = []
+        self.proc.poll.side_effect = lambda: order.append('poll')
+        with unittest.mock.patch.object(sleepguard.time, 'sleep',
+                                        side_effect=lambda s: order.append(('sleep', s))), \
+                unittest.mock.patch.object(sleepguard, 'GRACE_S', 0.5):
+            self.acquire('darwin')
+        self.assertEqual(order[:2], [('sleep', 0.5), 'poll'])
+
+    def test_a_choice_that_raises_never_stops_the_run(self):
+        with unittest.mock.patch.object(sleepguard, 'choose', side_effect=RuntimeError('odd')):
+            guard = self.acquire('darwin')
+        self.assertFalse(guard.active)
+        self.assertEqual(guard.reason, 'sleep guard failed: odd')
+
+    def test_the_test_hook_starts_nothing_and_makes_no_note(self):
+        with unittest.mock.patch.dict(os.environ, {sleepguard.GUARD_ENV: 'off'}):
+            guard = self.acquire('darwin')
+        self.popen.assert_not_called()
+        self.assertFalse(guard.active)
+        self.assertIsNone(guard.problem())
+
+
+class SleepGuardRelease(GuardBase):
+    def test_release_ends_the_group_of_the_helper(self):
+        guard = self.acquire('linux')
+        guard.release()
+        self.killpg.assert_called_once_with(7001, signal.SIGTERM)
+        self.assertFalse(guard.active)
+        self.assertIsNone(guard.proc)
+        self.assertIsNone(guard.errors)
+
+    def test_release_twice_signals_once(self):
+        guard = self.acquire('darwin')
+        guard.release()
+        guard.release()
+        self.assertEqual(self.killpg.call_count, 1)
+
+    def test_release_of_a_guard_that_never_held_does_nothing(self):
+        sleepguard.SleepGuard(4242).release()
+        self.killpg.assert_not_called()
+
+    def test_a_helper_that_will_not_end_gets_a_kill(self):
+        self.proc.wait.side_effect = [subprocess.TimeoutExpired('caffeinate', 2), None]
+        self.acquire('darwin').release()
+        self.assertEqual(self.killpg.call_args_list,
+                         [unittest.mock.call(7001, signal.SIGTERM),
+                          unittest.mock.call(7001, getattr(signal, 'SIGKILL', None))])
+
+    def test_a_group_signal_that_fails_falls_back_to_the_process(self):
+        self.killpg.side_effect = OSError('no group')
+        self.acquire('darwin').release()
+        self.proc.terminate.assert_called_once_with()
+
+    def test_an_exited_helper_is_not_signalled(self):
+        guard = self.acquire('darwin')
+        self.proc.poll.return_value = 0
+        guard.release()
+        self.killpg.assert_not_called()
+
+    def test_a_release_that_fails_never_raises(self):
+        guard = self.acquire('darwin')
+        self.proc.wait.side_effect = RuntimeError('odd')
+        guard.release()
+        self.assertFalse(guard.active)
+
+
+class SleepGuardChoice(GuardBase):
+    def test_the_tool_per_system_is_found_without_starting_anything(self):
+        for system, tool in (('darwin', 'caffeinate'), ('linux', 'systemd-inhibit'),
+                             ('windows', 'SetThreadExecutionState')):
+            with self.subTest(system=system):
+                self.system.return_value = system
+                self.assertEqual(sleepguard.availability(),
+                                 {'tool': tool, 'available': True, 'reason': None})
+        self.popen.assert_not_called()
+
+    def test_a_missing_tool_is_not_available(self):
+        self.system.return_value = 'linux'
+        self.which.side_effect = lambda name: None
+        self.assertEqual(sleepguard.availability(),
+                         {'tool': 'systemd-inhibit', 'available': False,
+                          'reason': 'systemd-inhibit is not installed'})
+
+    def test_an_unknown_system_has_no_tool(self):
+        self.system.return_value = 'other'
+        self.assertEqual(sleepguard.availability(),
+                         {'tool': None, 'available': False,
+                          'reason': 'no sleep guard for this system'})
+
+    def test_a_problem_is_reported_only_for_a_guard_that_failed(self):
+        guard = sleepguard.SleepGuard(1)
+        self.assertIsNone(guard.problem())  # nothing was tried
+        guard.tool, guard.reason = 'caffeinate', 'caffeinate is not installed'
+        self.assertEqual(guard.problem(), {'tool': 'caffeinate', 'active': False,
+                                           'reason': 'caffeinate is not installed'})
+        guard.active = True
+        self.assertIsNone(guard.problem())
 
 
 class Helpers(unittest.TestCase):
