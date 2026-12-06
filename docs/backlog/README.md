@@ -58,3 +58,5 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
 - [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
+- [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
+  Closes the gap between the driver check and the agrouter config read.

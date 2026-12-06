@@ -11,7 +11,8 @@ from .common import die, emit, ROUTER, SCRIPT, WRAPPER_MARKER
 from .ini import cli_config_paths, ini_set, merged
 
 
-DOC_ARG_RE = re.compile(r'--doc=("(?:[^"\\]|\\.)*"|\S+)')
+# agrouter reads both `--doc=PATH` and `--doc PATH`
+DOC_ARG_RE = re.compile(r'(?<!\S)--doc(?:=|\s+)("(?:[^"\\]|\\.)*"|\S+)')
 
 
 def runner_arg(value):

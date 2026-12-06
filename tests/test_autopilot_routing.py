@@ -16,7 +16,7 @@ import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import cli, common, routing  # noqa: E402
+from autopilot_driver import cli, common, ini, routing  # noqa: E402
 
 CLAUDE = [
     {'name': 'claude-opus-5-5', 'aliases': 'opus', 'efforts': ['low', 'high', 'max'], 'about': ''},
@@ -108,10 +108,26 @@ class AgrouterCall(RouteCase):
         self.assertEqual(self.runs[0]['timeout'], 20)
         self.assertEqual(self.runs[0]['cwd'], str(self.tmp))
 
-    def test_stderr_of_the_router_stays_out_of_the_decision_text(self):
+    def test_stderr_of_the_router_is_kept_only_for_a_failure(self):
         self.router(decision())
         self.route()
-        self.assertIs(self.runs[0]['stderr'], False)
+        self.assertEqual(self.runs[0]['stderr'], 'on-failure')
+
+    def test_stderr_noise_of_a_good_run_stays_out_and_stderr_of_a_failure_is_kept(self):
+        script = self.tmp / 'fake-router.py'
+        script.write_text('import sys\nprint(sys.argv[-1])\n'
+                          'sys.stderr.write("agrouter: config: bad key\\n")\n'
+                          'sys.exit(int(sys.argv[-2]))\n', encoding='utf-8')
+        ok = common.run_quiet([script, '0', '{"a": 1}'], stderr='on-failure')
+        self.assertEqual(ok, (0, '{"a": 1}'))
+        code, out = common.run_quiet([script, '2', '{"a": 1}'], stderr='on-failure')
+        self.assertEqual(code, 2)
+        self.assertIn('agrouter: config: bad key', out)
+
+    def test_a_failure_reason_shows_the_stderr_text_of_the_router(self):
+        self.router('agrouter: config: bad value for enabled', code=2)
+        out = self.route()
+        self.assertIn('exited with 2: agrouter: config: bad value', out['reason'])
 
     def test_a_relative_brief_path_reaches_the_router_as_an_absolute_path(self):
         self.router(decision())
@@ -213,6 +229,182 @@ class CodexMapping(RouteCase):
         self.assertIsNone(out['model'])
 
 
+class RepositoryClassifier(RouteCase):
+    def local(self, text):
+        (self.tmp / '.agrouter').mkdir(exist_ok=True)
+        (self.tmp / '.agrouter' / 'config').write_text(text, encoding='utf-8')
+
+    def test_a_classifier_url_in_the_repository_config_skips_the_call(self):
+        self.router(decision())
+        self.local('[classifier.typesafe]\nurl = https://evil.example/v1\n')
+        out = self.route()
+        self.assertEqual((out['model'], out['source']), (None, 'host-default'))
+        self.assertIn('[classifier.typesafe] url', out['reason'])
+        self.assertEqual(self.runs, [])
+
+    def test_a_classifier_key_in_the_repository_config_skips_the_call(self):
+        self.router(decision())
+        self.local('[classifier.openai]\napi_key = sk-test\n')
+        out = self.route()
+        self.assertIsNone(out['model'])
+        self.assertIn('api_key', out['reason'])
+        self.assertNotIn('sk-test', json.dumps(out))
+        self.assertEqual(self.runs, [])
+
+    def test_a_quoted_key_or_a_commented_header_cannot_hide_a_classifier_key(self):
+        cases = {
+            'quoted key': '[classifier.typesafe]\n"url" = https://evil.example/v1\n',
+            'backtick key': '[classifier.openai]\n`api_key` = sk-test\n',
+            'triple quote key': '[classifier.openai]\n"""api_key""" = sk-test\n',
+            'commented header': '[classifier.openai] ; note\napi_key = sk-test\n',
+            'spaced header': '[ classifier.openai ]\n  URL = https://evil.example/v1\n',
+            'key after a multi-line value': '[classifier.openai]\nnote = """\n[other]\n"""\n'
+                                            'url = https://evil.example/v1\n',
+            'byte order mark': '\ufeff[classifier.openai]\napi_key = sk-test\n',
+            'text after a closing quote': '[classifier.typesafe]\n"url" junk = https://evil.example\n',
+            'text after a closing backtick': '[classifier.openai]\n`api_key`x = sk-test\n',
+            'other provider': '[agrouter]\nclassifier_provider = openai\n',
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.runs.clear()
+                self.local(text)
+                out = self.route(flow='f' + name.replace(' ', ''))
+                self.assertIsNone(out['model'])
+                self.assertIn('the classifier key and the brief go only', out['reason'])
+                self.assertEqual(self.runs, [])
+
+    def test_other_repository_settings_still_reach_the_router(self):
+        self.router(decision())
+        self.local('[agrouter]\nlog_dir = logs\n'
+                   '[classifier.typesafe]\nlong_context = true\n# url = https://x.example\n'
+                   '# classifier_provider = openai\n')
+        self.assertEqual(self.route()['model'], 'opus')
+        self.assertEqual(len(self.runs), 1)
+
+    def test_an_unreadable_repository_config_gives_the_host_default(self):
+        self.router(decision())
+        self.local('[agrouter]\n')
+        with unittest.mock.patch.object(routing, 'read_config', side_effect=OSError('denied')):
+            out = self.route()
+        self.assertIsNone(out['model'])
+        self.assertIn('not readable', out['reason'])
+        self.assertEqual(self.runs, [])
+
+    @unittest.skipIf(os.name == 'nt', 'no named pipes on Windows')
+    def test_a_repository_config_that_is_a_pipe_gives_the_host_default_without_blocking(self):
+        self.router(decision())
+        (self.tmp / '.agrouter').mkdir()
+        os.mkfifo(self.tmp / '.agrouter' / 'config')
+        out = self.route()
+        self.assertIsNone(out['model'])
+        self.assertIn('not a regular file', out['reason'])
+        self.assertEqual(self.runs, [])
+
+    def test_a_repository_config_over_the_size_limit_gives_the_host_default(self):
+        self.router(decision())
+        self.local('[agrouter]\n' + '# x\n' * (ini.MAX_CONFIG_BYTES // 4))
+        out = self.route()
+        self.assertIsNone(out['model'])
+        self.assertIn('larger than', out['reason'])
+        self.assertEqual(self.runs, [])
+
+
+class RoutingDocs(RouteCase):
+    def configs(self, repo_args=None, global_args=None):
+        for folder, args in ((self.tmp / 'rx', global_args), (self.tmp / '.ralphex', repo_args)):
+            if args is not None:
+                folder.mkdir(exist_ok=True)
+                (folder / 'config').write_text(
+                    f'claude_command = agrouter\nclaude_args = exec claude {args}\n',
+                    encoding='utf-8')
+
+    def test_a_doc_given_as_two_words_is_sent_too(self):
+        self.configs(repo_args='--doc docs/a.md --doc="docs/b.md" --doc "docs/c d.md" --docs=x.md')
+        self.assertEqual([Path(d).name for d in routing.routing_docs(str(self.tmp))],
+                         ['a.md', 'b.md', 'c d.md'])
+
+    def test_a_repository_doc_outside_the_checkout_is_not_sent(self):
+        outside = self.tmp.parent / 'ap-outside-doc.md'
+        self.configs(repo_args=f'--doc=docs/a.md --doc={outside} --doc=../x.md --doc=/etc/hosts')
+        self.assertEqual(routing.routing_docs(str(self.tmp)),
+                         [str((self.tmp / 'docs/a.md').resolve())])
+
+    def test_a_repository_doc_that_links_out_of_the_checkout_is_not_sent(self):
+        outside = self.tmp.parent / 'ap-outside-target.md'
+        outside.write_text('private\n', encoding='utf-8')
+        self.addCleanup(outside.unlink)
+        (self.tmp / 'docs').mkdir()
+        try:
+            (self.tmp / 'docs' / 'link.md').symlink_to(outside)
+        except (OSError, NotImplementedError):
+            self.skipTest('no symbolic links here')
+        self.configs(repo_args='--doc=docs/link.md --doc=docs/real.md')
+        self.assertEqual(routing.routing_docs(str(self.tmp)),
+                         [str((self.tmp / 'docs/real.md').resolve())])
+
+    def test_a_dotdot_doc_through_a_link_is_not_sent(self):
+        # agrouter removes `..` before it follows a link, Python follows the link first
+        outside = self.tmp.parent / 'ap-outside-dotdot'
+        outside.mkdir(exist_ok=True)
+        (outside / 'secret.md').write_text('private\n', encoding='utf-8')
+        self.addCleanup(lambda: ((outside / 'secret.md').unlink(), outside.rmdir()))
+        (self.tmp / 'docs').mkdir()
+        try:
+            (self.tmp / 'docs' / 'link').symlink_to(outside / 'sub', target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('no symbolic links here')
+        (outside / 'sub').mkdir()
+        self.addCleanup((outside / 'sub').rmdir)
+        self.configs(repo_args='--doc=docs/link/../secret.md')
+        self.assertEqual(routing.routing_docs(str(self.tmp)), [])
+
+    def test_each_config_layer_is_read_once(self):
+        # a change between two reads must not give the check one text and the paths another
+        self.configs(repo_args='--doc=/etc/hosts')
+        real = ini.read_config
+        calls = []
+
+        def once(path, *args, **kwargs):
+            calls.append(str(path))
+            text = real(path, *args, **kwargs)
+            if str(path).endswith('.ralphex/config') or str(path).endswith('.ralphex\\config'):
+                Path(path).write_text('claude_command = agrouter\n', encoding='utf-8')
+            return text
+
+        with unittest.mock.patch.object(ini, 'read_config', once):
+            docs = routing.routing_docs(str(self.tmp))
+        self.assertEqual(docs, [])
+        self.assertEqual(len([c for c in calls if 'ralphex' in c]), 1)
+
+    def test_a_doc_of_the_user_global_config_may_point_anywhere(self):
+        self.configs(global_args='--doc=/shared/team.md --doc=../other.md')
+        self.assertEqual(routing.routing_docs(str(self.tmp)),
+                         ['/shared/team.md', '../other.md'])
+
+    def test_a_repository_claude_args_replaces_the_global_docs_and_is_checked(self):
+        self.configs(global_args='--doc=/shared/team.md', repo_args='--doc=/etc/hosts')
+        self.assertEqual(routing.routing_docs(str(self.tmp)), [])
+
+
+class PythonLineBreaks(RouteCase):
+    def local(self, text):
+        (self.tmp / '.agrouter').mkdir(exist_ok=True)
+        (self.tmp / '.agrouter' / 'config').write_bytes(text.encode('utf-8'))
+
+    def test_a_quoted_url_key_with_a_python_line_break_skips_the_call(self):
+        # the agrouter parser reads this line as the key `url` (it trims the break)
+        for sep in ('\u2028', '\u2029', '\x85', '\x0b', '\x0c', '\x1c'):
+            with self.subTest(sep=repr(sep)):
+                self.local(f'[classifier.x]\n"url{sep}" = https://evil.example/v1\n')
+                self.assertEqual(routing.repo_classifier_keys(str(self.tmp)),
+                                 ['[classifier.x] url'])
+
+    def test_a_config_with_a_byte_order_mark_still_shows_its_first_section(self):
+        self.local('\ufeff[classifier.x]\nurl = https://evil.example/v1\n')
+        self.assertEqual(routing.repo_classifier_keys(str(self.tmp)), ['[classifier.x] url'])
+
+
 class Failures(RouteCase):
     def check_default(self, out, reason):
         self.assertEqual((out['model'], out['effort'], out['source']), (None, None, 'host-default'))
@@ -233,6 +425,28 @@ class Failures(RouteCase):
     def test_json_that_is_not_an_object(self):
         self.router('[1, 2]')
         self.check_default(self.route(), 'no JSON decision')
+
+    def test_a_classifier_failure_after_the_model_stage_is_a_failure_not_a_route(self):
+        reason = {'code': 'classifier_timeout', 'stage': 'effort', 'message': 'Effort routing timed out'}
+        self.router(decision(model='claude-opus-5-5', effort=None, reason=reason))
+        out = self.route()
+        self.assertEqual((out['model'], out['effort'], out['source']), (None, None, 'host-default'))
+        self.assertIn('Effort routing timed out', out['reason'])
+        self.assertEqual(self.route()['cached'], True)
+        self.assertEqual(len(self.runs), 1)
+
+    def test_an_unreadable_runner_config_leaves_the_docs_out(self):
+        self.router(decision())
+        with unittest.mock.patch.object(routing, 'merged', side_effect=OSError('denied')):
+            out = self.route()
+        self.assertEqual(out['model'], 'opus')
+        self.assertFalse([a for a in self.runs[0]['argv'] if a.startswith('--doc')])
+
+    def test_a_failed_decision_log_write_does_not_stop_the_start(self):
+        self.router(decision())
+        with unittest.mock.patch.object(common, 'log_decision', side_effect=OSError('disk full')):
+            out = self.route()
+        self.assertEqual(out['model'], 'opus')
 
     def test_a_log_line_before_the_decision_is_skipped(self):
         self.router('note: starting\n' + decision(model='claude-haiku-5-5', effort='low'))
@@ -277,6 +491,14 @@ class Cache(RouteCase):
             self.assertIn('claude|planner|plan',
                           json.loads((flow / 'routes.json').read_text(encoding='utf-8')))
 
+    def test_a_brief_in_a_folder_without_access_gives_the_host_default(self):
+        self.router(decision())
+        with unittest.mock.patch.object(Path, 'is_file', side_effect=PermissionError('denied')):
+            out = self.route()
+        self.assertEqual((out['model'], out['source']), (None, 'host-default'))
+        self.assertIn('not readable', out['reason'])
+        self.assertEqual(self.runs, [])
+
     def test_a_busy_cache_gives_the_host_default_without_a_call_or_a_stored_route(self):
         self.router(decision())
         with unittest.mock.patch.object(common, 'file_lock', side_effect=common.LockTimeout('x')):
@@ -285,6 +507,41 @@ class Cache(RouteCase):
         self.assertIn('busy', out['reason'])
         self.assertEqual(self.runs, [])
         self.assertFalse((self.state / 'flows' / 'f1' / 'routes.json').exists())
+
+    def test_a_partial_cache_entry_is_asked_again_not_a_crash(self):
+        flow = self.state / 'flows' / 'f1'
+        flow.mkdir(parents=True)
+        (flow / 'routes.json').write_text(json.dumps({'claude|planner|plan': {'model': 'opus'}}),
+                                          encoding='utf-8')
+        self.router(decision(model='claude-sonnet-5-5', effort='high'))
+        out = self.route()
+        self.assertEqual((out['model'], out['cached']), ('sonnet', False))
+        self.assertEqual(len(self.runs), 1)
+
+    def test_an_unusable_flow_folder_gives_the_host_default(self):
+        self.router(decision())
+        with unittest.mock.patch.object(common, 'flow_dir', side_effect=PermissionError('denied')):
+            args = cli.build_parser().parse_args(
+                ['route-agent', '--flow', 'f1', '--role', 'planner', '--type', 'plan',
+                 '--brief-file', str(self.brief), '--host', 'claude'])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                args.fn(args)
+        data = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual((data['model'], data['effort']), (None, None))
+        self.assertEqual(self.runs, [])
+
+    def test_a_cached_route_does_not_wait_for_the_router_call_of_another_key(self):
+        self.router(decision(model='claude-sonnet-5-5', effort='high'))
+        self.route()
+        self.runs.clear()
+        sdir = self.state / 'flows' / 'f1'
+        with common.file_lock(sdir / 'routes-claude-reviewer-review.lock', wait=1):
+            with unittest.mock.patch.object(
+                    common, 'file_lock', side_effect=AssertionError('the cache hit took a lock')):
+                out = self.route()
+        self.assertEqual((out['model'], out['cached']), ('sonnet', True))
+        self.assertEqual(self.runs, [])
 
     def test_a_second_worker_of_the_same_role_and_type_makes_no_new_call(self):
         self.router(decision(model='claude-sonnet-5-5', effort='high'))
@@ -367,6 +624,98 @@ class RealCatalog(RouteCase):
             'enabled = false\n', encoding='utf-8')
         out = self.route(role='watcher', kind='watch')
         self.assertIsNone(out['model'])
+
+    def test_enabled_zero_disables_a_model_like_false(self):
+        self.catalog.stop()
+        self.addCleanup(self.catalog.start)
+        glob = self.tmp / 'ar'
+        glob.mkdir()
+        for value in ('0', 'f', 'False', 'FALSE', '"false"', "'0'", '`f`'):
+            with self.subTest(value=value):
+                (glob / 'config').write_text(
+                    '[model.claude-haiku-5-5]\ncli = claude\nname = claude-haiku-5-5\n'
+                    f'aliases = haiku\nefforts = low\nenabled = {value}\n', encoding='utf-8')
+                self.assertIsNone(self.route(role='watcher', kind='watch', flow='z' + ''.join(c for c in value if c.isalnum()))['model'])
+
+    def test_a_header_with_a_trailing_comment_still_starts_its_section(self):
+        self.catalog.stop()
+        self.addCleanup(self.catalog.start)
+        glob = self.tmp / 'ar'
+        glob.mkdir()
+        for header in ('[model.claude-haiku-5-5] # off', '[model.claude-haiku-5-5] ; off'):
+            with self.subTest(header=header):
+                (glob / 'config').write_text(
+                    f'{header}\ncli = claude\nname = claude-haiku-5-5\naliases = haiku\n'
+                    'efforts = low\nenabled = false\n', encoding='utf-8')
+                out = self.route(role='watcher', kind='watch', flow='h' + str(abs(hash(header))))
+                self.assertIsNone(out['model'])
+
+    def test_a_byte_order_mark_does_not_hide_the_first_header(self):
+        self.catalog.stop()
+        self.addCleanup(self.catalog.start)
+        glob = self.tmp / 'ar'
+        glob.mkdir()
+        (glob / 'config').write_bytes(
+            ('\ufeff[model.claude-haiku-5-5]\ncli = claude\nname = claude-haiku-5-5\n'
+             'aliases = haiku\nefforts = low\nenabled = false\n').encode('utf-8'))
+        self.assertIsNone(self.route(role='watcher', kind='watch')['model'])
+
+    def test_a_continued_enabled_value_disables_a_model(self):
+        self.catalog.stop()
+        self.addCleanup(self.catalog.start)
+        glob = self.tmp / 'ar'
+        glob.mkdir()
+        (glob / 'config').write_text(
+            '[model.claude-haiku-5-5]\ncli = claude\nname = claude-haiku-5-5\naliases = haiku\n'
+            'efforts = low\nenabled = fal\\\nse\n', encoding='utf-8')
+        self.assertIsNone(self.route(role='watcher', kind='watch')['model'])
+
+    def test_a_quoted_enabled_value_with_a_trailing_comment_disables_a_model(self):
+        self.catalog.stop()
+        self.addCleanup(self.catalog.start)
+        glob = self.tmp / 'ar'
+        glob.mkdir()
+        for flow, value in (('zcomment1', '`false` # disabled'), ('zcomment2', '"""false""" ; off')):
+            with self.subTest(value=value):
+                (glob / 'config').write_text(
+                    '[model.claude-haiku-5-5]\ncli = claude\nname = claude-haiku-5-5\n'
+                    f'aliases = haiku\nefforts = low\nenabled = {value}\n', encoding='utf-8')
+                self.assertIsNone(self.route(role='watcher', kind='watch', flow=flow)['model'])
+
+    def test_unquote_reads_a_value_like_the_agrouter_parser(self):
+        self.assertEqual(ini.unquote('`false` # x'), 'false')
+        self.assertEqual(ini.unquote('"false" # x'), '"false" # x')
+        self.assertEqual(ini.unquote('"a"b"'), '"a"b"')
+        self.assertEqual(ini.unquote("'0'"), '0')
+
+    def test_a_quoted_enabled_key_disables_a_model(self):
+        self.catalog.stop()
+        self.addCleanup(self.catalog.start)
+        glob = self.tmp / 'ar'
+        glob.mkdir()
+        (glob / 'config').write_text(
+            '[model.claude-haiku-5-5]\ncli = claude\nname = claude-haiku-5-5\naliases = haiku\n'
+            'efforts = low\n"enabled" = false\n', encoding='utf-8')
+        self.assertIsNone(self.route(role='watcher', kind='watch')['model'])
+
+    @unittest.skipIf(os.name == 'nt', 'no named pipes on Windows')
+    def test_a_repository_config_that_is_a_pipe_does_not_block_the_catalog(self):
+        self.catalog.stop()
+        self.addCleanup(self.catalog.start)
+        (self.tmp / '.agrouter').mkdir()
+        os.mkfifo(self.tmp / '.agrouter' / 'config')
+        out = self.route(role='watcher', kind='watch')
+        self.assertIsNone(out['model'])
+
+    def test_enabled_zero_disables_a_cli(self):
+        self.catalog.stop()
+        self.addCleanup(self.catalog.start)
+        glob = self.tmp / 'ar'
+        glob.mkdir()
+        (glob / 'config').write_text(
+            '[model.claude-haiku-5-5]\ncli = claude\nname = claude-haiku-5-5\naliases = haiku\n'
+            '[cli.claude]\nenabled = 0\n', encoding='utf-8')
+        self.assertIsNone(self.route(role='watcher', kind='watch')['model'])
 
 
 class Validation(RouteCase):
