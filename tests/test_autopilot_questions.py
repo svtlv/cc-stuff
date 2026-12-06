@@ -15,7 +15,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, delivery, flows, qshow, questions, supervisor, timing, watch)
+    common, delivery, flows, flowwatch, qshow, questions, supervisor, timing, watch)
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
@@ -938,6 +938,16 @@ class SupervisorQueuePrompts(unittest.TestCase):
                           'waited_min': 12.0})
         sup.proc.stdin.write.assert_called_with(b'2\n')
 
+    def test_next_shows_the_timer_of_a_prompt_outside_the_queue(self):
+        sdir, sup = self.make(queue=False)
+        sup.handle_prompt({'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'],
+                           'free_text': False})
+        out = watch.report(sdir, common.read_json(sdir / 'state.json'), 0)
+        self.assertRegex(watch.next_text(out, sdir),
+                         r'· auto-answer at \d\d:\d\d \(in \d+ min\)')
+        self.assertIn('· no auto-answer: waits for the user',
+                      watch.next_text(dict(out, auto_answer_in_s=None), sdir))
+
 
 class SafetyDeadline(Queue):
     """A queued prompt that no question claims gets the v1 answer at 3 x the runtime wait."""
@@ -1051,6 +1061,42 @@ class SafetyDeadline(Queue):
         self.assertEqual(self.check(sup, prompts.CLAIM_CHECK_S), [b'1\n'])
         [entry] = self.answers(sdir)
         self.assertTrue(entry['reason'].startswith('safety deadline, no question add'))
+
+    def test_only_an_open_or_answered_question_of_the_prompt_claims_it(self):
+        sdir, sup = self.worker()
+        self.claim(sdir, sup)
+        waiting = sup.state['waiting']
+        path = self.state / 'flows' / self.flow / 'questions' / 'q1.json'
+        record = common.read_json(path)
+        for state, held in (('open', True), ('answered', True), ('stale', False),
+                            ('cancelled', False)):
+            with self.subTest(state=state):
+                common.write_json(path, dict(record, state=state))
+                self.assertIs(watch.claimed(sdir, sup.meta, waiting), held)
+        common.write_json(path, record)
+        for name, folder, meta, prompt in (
+                ('another session', sdir.with_name('other'), sup.meta, waiting),
+                ('another prompt', sdir, sup.meta, dict(waiting, id=waiting['id'] + 1)),
+                ('no flow', sdir, dict(sup.meta, flow=None), waiting)):
+            with self.subTest(name):
+                self.assertFalse(watch.claimed(folder, meta, prompt))
+
+    def test_a_new_prompt_does_not_take_the_queue_read_of_the_old_one(self):
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_TIMEOUTS': 'runtime=0s'}):
+            policy = timing.load_policy()
+        sdir, sup = self.worker(policy=policy)
+        self.claim(sdir, sup)
+        self.assertEqual(self.check(sup, 0), [])  # held: this read is kept for 2 seconds
+        sup.handle_prompt(dict(self.PROMPT, question='Pick again'))
+        self.assertEqual(self.check(sup, 0), [b'1\n'])
+
+    def test_flow_next_shows_the_question_of_a_replaced_prompt_as_stale(self):
+        sdir, sup = self.worker()
+        qid = self.claim(sdir, sup)
+        sup.handle_prompt(dict(self.PROMPT, question='Pick again'))
+        text = flowwatch.flow_text(flowwatch.flow_next(self.flow, 0))  # one check, no wait
+        self.assertIn(f'• {qid} is stale, nothing sent: the session now waits on prompt '
+                      f"{sup.state['waiting']['id']}", text.splitlines())
 
     def test_free_text_without_a_recommendation_still_needs_input(self):
         text = {'kind': 'text', 'prompt': 'Enter your answer'}

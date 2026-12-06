@@ -144,10 +144,10 @@ queued prompt ──▶ safety deadline (3 x runtime)
 
 ### Task 4: Verify acceptance criteria
 
-- [ ] Check each "Done when" line of Story 12 against a test
-- [ ] Run `python3 -m unittest discover -s tests`
-- [ ] Run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] Check that each new code branch has a test and that no new test waits more than 2 seconds
+- [x] Check each "Done when" line of Story 12 against a test
+- [x] Run `python3 -m unittest discover -s tests`
+- [x] Run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
+- [x] Check that each new code branch has a test and that no new test waits more than 2 seconds
 
 ### Task 5: Close the story
 
