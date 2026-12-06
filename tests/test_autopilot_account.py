@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import unittest.mock
 
@@ -23,8 +24,10 @@ PACKAGE = DRIVER.parent / 'autopilot_driver'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    account, cli, common, control, jobs, limits, sessions, supervisor, timing)
+    account, chataccount, cli, common, control, flows, hooks, jobs, limits, sessions, supervisor,
+    timing)
 from test_autopilot import FAKE, python_tool  # noqa: E402
+from test_autopilot_flows import FlowRepo  # noqa: E402
 
 DEFAULT = 'default'
 FIELDS = ('claude_config_dir', 'codex_home', 'orca_profile')
@@ -600,6 +603,253 @@ class DriverProcess(TempHome):
             self.assertTrue((self.sdir(sid) / name).exists(), name)
 
 
+class ChatAccountFlow(FlowRepo):
+    """The account of the chat in flow.json: `flow next`, the hooks and the owner lookup.
+
+    The flow lives in the state folder of the test (a fresh temporary folder, never a real flow).
+    """
+
+    def setUp(self):
+        super().setUp()
+        # the hook of an in-process test changes the folder to the repository: restore it before
+        # the temporary folder goes, or the next test starts in a folder that no longer exists
+        self.addCleanup(os.chdir, os.getcwd())
+        self.home = Path(self.tmp.name) / 'home'
+        self.home.mkdir()
+        for var in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
+            self.env.pop(var, None)
+        self.env.update(HOME=str(self.home), USERPROFILE=str(self.home))
+        patcher = unittest.mock.patch.dict(os.environ, {'HOME': str(self.home),
+                                                        'USERPROFILE': str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for var in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
+            os.environ.pop(var, None)  # patch.dict puts them back after the test
+
+    def profile(self, name):
+        return str(self.home / 'orca' / 'claude-profiles' / name / 'home')
+
+    def start(self, chat='chat-1'):
+        """A flow that `chat` started (the owner is the chat id, as `flow start` writes it)."""
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=chat)
+        return self.ap('flow', 'start', '--kind', 'complex', '--task', 'build the digest',
+                       env=env)['flow']
+
+    def flow_next(self, flow, chat, **env):
+        """`flow next` of `chat` under the given environment; it ends at once (timeout 0)."""
+        return self.ap('flow', 'next', '--flow', flow, '--timeout', '0', '--json',
+                       env=dict(self.env, CLAUDE_CODE_SESSION_ID=chat, **env))
+
+    def hook(self, event, chat, check=True, **env):
+        res = subprocess.run([sys.executable, str(DRIVER), 'hook', event], cwd=self.repo,
+                             env=dict(self.env, **env), input=json.dumps(
+                                 {'session_id': chat, 'cwd': str(self.repo)}),
+                             capture_output=True, text=True, timeout=60)
+        if check:
+            self.assertEqual(res.returncode, 0, res.stderr)
+        return res
+
+    def flow_file(self, flow):
+        return self.state / 'flows' / flow / 'flow.json'
+
+    def record(self, flow):
+        info = self.flow_json(flow)
+        return info.get('chat_account'), info.get('chat_account_owner'), info.get('chat_account_at')
+
+    def test_flow_next_records_the_account_the_owner_and_the_time(self):
+        flow = self.start()
+        self.assertEqual(self.record(flow), (None, None, None))
+        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        record, owner, at = self.record(flow)
+        self.assertEqual(record, account.current({'CLAUDE_CONFIG_DIR': self.profile('A')}))
+        self.assertEqual(record['orca_profile'], 'A')
+        self.assertEqual(owner, 'chat-1')
+        self.assertLessEqual(abs(at - time.time()), 60)
+
+    def test_a_flow_with_the_right_owner_but_no_record_gets_one_from_flow_next(self):
+        flow = self.start()  # `flow start` made chat-1 the owner: the owner block does not run
+        self.assertEqual(self.flow_json(flow)['owner'], 'chat-1')
+        self.flow_next(flow, 'chat-1')
+        record, owner, _at = self.record(flow)
+        self.assertEqual(record, account.current({}))  # no variable: the default account
+        self.assertEqual(owner, 'chat-1')
+
+    def test_a_new_chat_under_profile_b_replaces_the_record(self):
+        flow = self.start()
+        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.flow_next(flow, 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
+        record, owner, _at = self.record(flow)
+        self.assertEqual((record['orca_profile'], owner), ('B', 'chat-2'))
+        self.assertEqual(self.flow_json(flow)['owner'], 'chat-2')
+
+    def test_a_switch_of_the_account_inside_the_same_chat_replaces_the_record(self):
+        flow = self.start()
+        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('B'), CODEX_HOME='/x/codex')
+        record, owner, _at = self.record(flow)
+        self.assertEqual((record['orca_profile'], record['codex_home'], owner),
+                         ('B', '/x/codex', 'chat-1'))
+
+    def test_the_same_account_does_not_write_the_file_again(self):
+        flow = self.start()
+        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        path = self.flow_file(flow)
+        os.utime(path, (1_000_000, 1_000_000))  # an old mark: any write would move it
+        before = self.record(flow)
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.profile('A')}):
+            self.assertFalse(chataccount.record_chat(flow, 'chat-1'))
+        self.assertEqual(path.stat().st_mtime, 1_000_000)
+        self.assertEqual(self.record(flow), before)
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.profile('B')}):
+            self.assertTrue(chataccount.record_chat(flow, 'chat-1'))
+        self.assertGreater(path.stat().st_mtime, 1_000_000)
+
+    def test_a_flow_that_does_not_exist_raises_nothing(self):
+        self.assertFalse(chataccount.record_chat('flow-20260101-000000-dead', 'chat-1'))
+        self.assertFalse(chataccount.record_chat('not a flow id', 'chat-1'))
+        self.assertFalse(chataccount.record_chat(None, 'chat-1'))
+        self.assertFalse((self.state / 'flows').exists() and any((self.state / 'flows').iterdir()))
+
+    def test_a_flow_that_vanishes_under_the_lock_raises_nothing(self):
+        flow = self.start()
+        with unittest.mock.patch.object(chataccount, 'edit_flow',
+                                        side_effect=flows.FlowError('gone')):
+            self.assertFalse(chataccount.record_chat(flow, 'chat-1'))
+
+    def test_the_hook_of_the_owner_records_the_account_when_no_flow_needs_attention(self):
+        flow = self.start()
+        # nothing runs and no question is open: the hook has nothing to say, and still records
+        res = self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.assertEqual(res.stdout.strip(), '')
+        record, owner, _at = self.record(flow)
+        self.assertEqual((record['orca_profile'], owner), ('A', 'chat-1'))
+
+    def test_the_session_start_hook_records_too_and_a_switch_shows_up_on_the_next_prompt(self):
+        flow = self.start()
+        self.hook('session-start', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.assertEqual(self.record(flow)[0]['orca_profile'], 'A')
+        self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('B'))
+        self.assertEqual(self.record(flow)[0]['orca_profile'], 'B')
+
+    def test_the_hook_of_another_chat_does_not_record(self):
+        flow = self.start('chat-1')
+        before = self.flow_json(flow)
+        self.hook('prompt', 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
+        self.hook('session-start', 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
+        self.assertEqual(self.flow_json(flow), before)
+        self.assertEqual(self.record(flow), (None, None, None))
+
+    def test_a_new_chat_records_nothing_until_it_runs_flow_next(self):
+        flow = self.start('chat-1')
+        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        # the user switches the profile and opens chat-2: it is not the owner yet
+        self.hook('session-start', 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
+        self.hook('prompt', 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
+        record, owner, _at = self.record(flow)
+        self.assertEqual((record['orca_profile'], owner), ('A', 'chat-1'))  # stale, by the rule
+        self.flow_next(flow, 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
+        record, owner, _at = self.record(flow)
+        self.assertEqual((record['orca_profile'], owner), ('B', 'chat-2'))
+        # now chat-2 is the owner: its hooks follow a later switch
+        self.hook('prompt', 'chat-2', CLAUDE_CONFIG_DIR=self.profile('C'))
+        self.assertEqual(self.record(flow)[0]['orca_profile'], 'C')
+        self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.assertEqual(self.record(flow)[0]['orca_profile'], 'C')  # chat-1 lost the flow
+
+    def test_the_stop_event_never_records(self):
+        flow = self.start()
+        self.hook('stop', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.assertEqual(self.record(flow), (None, None, None))
+
+    def test_a_hook_error_gives_no_output_and_exit_0(self):
+        self.start()
+        data = json.dumps({'session_id': 'chat-1', 'cwd': str(self.repo)})
+        out = io.StringIO()
+        with unittest.mock.patch.object(chataccount, 'record_chat', side_effect=RuntimeError('x')), \
+                unittest.mock.patch.object(sys, 'stdin', io.StringIO(data)), \
+                contextlib.redirect_stdout(out):
+            hooks.cmd_hook(types.SimpleNamespace(event='prompt'))
+        self.assertEqual(out.getvalue(), '')
+        # a lookup error is ignored the same way
+        with unittest.mock.patch.object(chataccount, 'flows_of_chat', side_effect=OSError('x')), \
+                unittest.mock.patch.object(sys, 'stdin', io.StringIO(data)), \
+                contextlib.redirect_stdout(out):
+            hooks.cmd_hook(types.SimpleNamespace(event='session-start'))
+        self.assertEqual(out.getvalue(), '')
+
+    def test_a_hook_that_cannot_record_still_tells_about_a_flow_that_needs_attention(self):
+        flow = self.start('chat-1')
+        self.ap('flow', 'claim', '--flow', flow, '--worker', 'triage-1', '--stage', 'triage')
+        data = json.dumps({'session_id': 'chat-2', 'cwd': str(self.repo)})
+        out = io.StringIO()
+        with unittest.mock.patch.object(chataccount, 'flows_of_chat', side_effect=OSError('x')), \
+                unittest.mock.patch.object(sys, 'stdin', io.StringIO(data)), \
+                contextlib.redirect_stdout(out), \
+                unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state)}):
+            hooks.cmd_hook(types.SimpleNamespace(event='session-start'))
+        self.assertIn(flow, out.getvalue())
+
+    def test_the_flow_file_holds_no_token_value(self):
+        flow = self.start()
+        self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'), **SECRETS)
+        self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'), **SECRETS)
+        for path in (self.state / 'flows' / flow).rglob('*'):
+            if path.is_file():
+                text = path.read_text(encoding='utf-8', errors='replace')
+                for name, value in SECRETS.items():
+                    self.assertNotIn(value, text, f'{name} in {path.name}')
+
+    def make_flows(self, count, owner='chat-1'):
+        """`count` flow folders with a flow.json, each with a later modification time."""
+        names = []
+        for i in range(count):
+            name = f'flow-20261201-1000{i:02d}-{i:04x}'
+            folder = self.state / 'flows' / name
+            folder.mkdir(parents=True)
+            common.write_json(folder / 'flow.json', {'flow': name, 'owner': owner})
+            os.utime(folder, (1_000_000 + i, 1_000_000 + i))
+            names.append(name)
+        return names
+
+    def test_flows_of_chat_reads_at_most_20_folders_and_never_calls_flow_list(self):
+        names = self.make_flows(25)
+        real = chataccount.load_flow
+        with unittest.mock.patch.object(chataccount, 'load_flow', side_effect=real) as load, \
+                unittest.mock.patch('autopilot_driver.flowwatch.flow_list',
+                                    side_effect=AssertionError('flow_list is too heavy')), \
+                unittest.mock.patch('autopilot_driver.hooks.flow_list',
+                                    side_effect=AssertionError('flow_list is too heavy')):
+            found = chataccount.flows_of_chat('chat-1')
+        self.assertEqual(load.call_count, 20)
+        self.assertEqual(sorted(found), sorted(names[5:]))  # the 20 newest by modification time
+
+    def test_flows_of_chat_returns_only_the_flows_of_that_chat(self):
+        mine = self.make_flows(3)
+        other = self.state / 'flows' / 'flow-20261201-200000-beef'
+        other.mkdir()
+        common.write_json(other / 'flow.json', {'owner': 'chat-2'})
+        (self.state / 'flows' / 'flow-20261201-200001-beef').mkdir()  # no flow.json (a v1 folder)
+        (self.state / 'flows' / 'stray.txt').write_text('x', encoding='utf-8')
+        self.assertEqual(sorted(chataccount.flows_of_chat('chat-1')), sorted(mine))
+        self.assertEqual(chataccount.flows_of_chat('chat-2'), [other.name])
+        self.assertEqual(chataccount.flows_of_chat('chat-3'), [])
+
+    def test_flows_of_chat_has_nothing_to_find_for_no_chat_or_no_folder(self):
+        self.assertEqual(chataccount.flows_of_chat('chat-1'), [])  # no flows folder yet
+        self.make_flows(2, owner=None)
+        for chat in ('', None):
+            self.assertEqual(chataccount.flows_of_chat(chat), [])
+
+    def test_a_steady_chat_does_only_a_scan_and_no_write(self):
+        flow = self.start()
+        self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        path = self.flow_file(flow)
+        os.utime(path, (1_000_000, 1_000_000))
+        self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.hook('session-start', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.assertEqual(path.stat().st_mtime, 1_000_000)
+
+
 class ModuleLayer(unittest.TestCase):
     def package_imports(self, name):
         """The sibling modules that a module of the package imports (relative imports)."""
@@ -624,6 +874,16 @@ class ModuleLayer(unittest.TestCase):
         self.assertLessEqual(found, {'common', 'hostenv'})
         for name in ('sessions', 'flows', 'quota', 'limits', 'control', 'supervisor'):
             self.assertNotIn(name, found)
+
+    def test_chataccount_imports_only_account_common_and_flows_from_the_package(self):
+        found = self.package_imports('chataccount.py')
+        self.assertLessEqual(found, {'account', 'common', 'flows'})
+        for name in ('sessions', 'flowwatch', 'hooks', 'quota', 'limits', 'supervisor'):
+            self.assertNotIn(name, found)
+
+    def test_the_hooks_and_the_flow_watcher_import_chataccount(self):
+        self.assertIn('chataccount', self.package_imports('hooks.py'))
+        self.assertIn('chataccount', self.package_imports('flowwatch.py'))
 
     def test_the_import_helper_sees_a_forbidden_import(self):
         # the check above must be able to fail: run the helper on a module that has imports
