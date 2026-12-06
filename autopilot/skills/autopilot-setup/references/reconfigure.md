@@ -86,7 +86,11 @@ odd; mention them instead.
 1. Show what changed: `git diff -- .ralphex .agrouter .autopilot` for tracked files,
    `AP config-show` for untracked ones.
 2. `AP doctor --json`: `spec_problems` empty, `doc_drift` null, executor as
-   chosen.
+   chosen. When `doctor` reports an old generated Codex wrapper, run
+   `AP upgrade-wrapper`. It keeps the doc lists and leaves a hand-written
+   wrapper untouched. Reconfigure and `set-docs` also write an older
+   generated wrapper again with its doc lists kept, and never overwrite a
+   hand-written one.
 3. Offer to commit (`git add` the changed files; message such as
    "Reconfigure autonomous runs: routed plan model, docs synced"). Offer to
    undo with `git checkout -- <files>` when the user does not like the

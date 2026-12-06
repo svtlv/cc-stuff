@@ -7,9 +7,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import common
+from . import common, configfile
 from .common import command_kwargs, die, emit, find_cli, ROUTER, SCRIPT, state_root
-from .ini import HEADER_RE, ini_set
+from .ini import HEADER_RE, LINE_BREAK, LOCK_HELD_ENV, config_lock, ini_set, lock_repo
 from .timing import fmt_duration, POLICY
 
 
@@ -137,6 +137,18 @@ def cmd_config_init(args):
     key of the old file is set again in it, with the comment lines that stood above it.
     """
     dest = Path(args.dest or CONFIG_DEST[args.tool])
+    repo = lock_repo(dest)
+    # a file inside the repository changes under config_lock, like config-set and set-docs
+    if repo and not os.environ.get(LOCK_HELD_ENV):
+        try:
+            with config_lock(repo):
+                return write_config_init(args, dest)
+        except common.LockTimeout as exc:
+            die(str(exc))
+    return write_config_init(args, dest)
+
+
+def write_config_init(args, dest):
     state = config_state(dest, args.tool)
     if state != 'missing' and not args.force and not (args.merge and state == 'partial'):
         emit({'ok': True, 'tool': args.tool, 'file': str(dest), 'created': False,
@@ -156,7 +168,7 @@ def cmd_config_init(args):
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(dest, backup)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text, encoding='utf-8')
+    configfile.write_atomic(dest, text)
     emit({'ok': True, 'tool': args.tool, 'file': str(dest), 'created': True,
           'state': 'full', 'merged': [f'[{sec}] {k}' if sec else k for sec, k, _, _ in kept],
           'backup': str(backup) if kept else None})
@@ -168,8 +180,26 @@ def sh_literal(value):
 
 
 def cmd_install_wrapper(args):
-    """Install the Codex-through-router wrapper into .ralphex/scripts/."""
+    """Install the Codex-through-router wrapper into .ralphex/scripts/.
+
+    A direct call holds config_lock, so it cannot run while set-docs or upgrade-wrapper may
+    put the wrapper files back. Those two hold the lock themselves and set LOCK_HELD_ENV.
+    """
+    repo = common.git_root()
+    if repo and not os.environ.get(LOCK_HELD_ENV):
+        try:
+            with config_lock(repo):
+                return write_wrapper(args)
+        except common.LockTimeout as exc:
+            die(str(exc))
+    return write_wrapper(args)
+
+
+def write_wrapper(args):
     assets = SCRIPT.parents[2] / 'autopilot-setup' / 'assets'
+    for name in list(args.docs) + list(args.doc_dirs):
+        if LINE_BREAK.search(name):
+            die(f'a name with a line break is not allowed: {name!r}')
     dest_dir = Path('.ralphex/scripts')
     dest_dir.mkdir(parents=True, exist_ok=True)
     windows = args.windows or common.WINDOWS
@@ -189,9 +219,9 @@ def cmd_install_wrapper(args):
             text = text.replace('DOCS = []', f'DOCS = {args.docs!r}', 1) \
                        .replace('DOC_DIRS = []', f'DOC_DIRS = {args.doc_dirs!r}', 1)
         dest = dest_dir / name
-        with dest.open('w', encoding='utf-8', newline='') as handle:
-            handle.write(text.replace('\r\n', '\n').replace('\n', '\r\n')
-                         if name.endswith('.cmd') else text)
+        # through a temporary file: a failed write (disk full) keeps the old wrapper whole
+        configfile.write_atomic(dest, text.replace('\r\n', '\n').replace('\n', '\r\n')
+                            if name.endswith('.cmd') else text, newline='')
         if name.endswith('.sh'):
             dest.chmod(0o755)
     command = str(dest_dir / names[0]).replace('\\', '/')

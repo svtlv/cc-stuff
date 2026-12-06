@@ -13,7 +13,8 @@ import threading
 import time
 from pathlib import Path
 
-from .patterns import TS_RE
+from .patterns import (  # noqa: F401
+    TS_RE, is_generated_wrapper, wrapper_version, WRAPPER_MARKER, WRAPPER_VERSION)
 from .procinfo import (  # noqa: F401
     detect_host, own_token, process_token, run_child)
 
@@ -44,8 +45,6 @@ LINGER_S = float(os.environ.get('AUTOPILOT_LINGER_S', 6 * 3600))
 WAKE_CHECK_S = float(os.environ.get('AUTOPILOT_WAKE_CHECK_S', 15))
 WAKE_EVENTS = {'task-done', 'phase-start', 'all-tasks-done', 'restart', 'failed', 'done', 'stopped',
                'stalled', 'router-fallback', 'limit', 'limit-cleared', 'needs-input', 'auto-answered'}
-
-WRAPPER_MARKER = 'autopilot-wrapper'
 
 # a chat restarts its watch within this time; a worker renews its lease within it too
 WATCH_GAP_S = float(os.environ.get('AUTOPILOT_WATCH_GAP_S', 180))
@@ -301,7 +300,7 @@ def command_kwargs(argv):
     if WINDOWS and path.suffix.lower() in ('.cmd', '.bat'):
         companion = path.with_suffix('.py')
         if path.name.lower() == 'codex-agrouter.cmd' and companion.is_file() \
-                and WRAPPER_MARKER in companion.read_text(encoding='utf-8'):
+                and is_generated_wrapper(companion.read_text(encoding='utf-8')):
             return {'args': [sys.executable, str(companion), *argv[1:]]}
         # npm installs codex/claude as batch launchers. Prompts stay on stdin.
         return {'args': [command, *argv[1:]], 'shell': True}

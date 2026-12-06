@@ -7,7 +7,7 @@ from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
 from .timing import cmd_policy, cmd_timer
 from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
-from .docsconfig import cmd_set_docs
+from .docsconfig import cmd_set_docs, cmd_upgrade_wrapper
 from .capabilities import cmd_catalog
 from .routing import HOSTS as ROUTE_HOSTS, TYPES as ROUTE_TYPES, cmd_route_agent, role_name
 from .place import cmd_place
@@ -17,6 +17,7 @@ from .runcmd import cmd_run
 from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
+from .proberesume import PROBE as RESUME_PROBE
 from .probe import NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .flows import KINDS, STAGES, STEP_STATES
@@ -224,8 +225,10 @@ def build_parser(description=None):
     s.add_argument('--comment', help='full-line comment(s) written above the key')
     s.set_defaults(fn=cmd_config_set)
     s = sub.add_parser('install-wrapper')
-    s.add_argument('--docs', nargs='*', default=[], help='doc files, relative to the repo root')
-    s.add_argument('--doc-dirs', nargs='*', default=[], help='directories whose *.md are docs')
+    s.add_argument('--docs', nargs='*', action='extend', default=[],
+                   help='doc files, relative to the repo root (repeat --docs=<file> for a name that starts with -)')
+    s.add_argument('--doc-dirs', nargs='*', action='extend', default=[],
+                   help='directories whose *.md are docs')
     s.add_argument('--windows', action='store_true', help='install the .cmd + .py pair')
     s.add_argument('--force', action='store_true')
     s.set_defaults(fn=cmd_install_wrapper)
@@ -257,6 +260,8 @@ def build_parser(description=None):
     s.add_argument('--replace-wrapper', action='store_true',
                    help='replace a hand-written wrapper with the template')
     s.set_defaults(fn=cmd_set_docs)
+    s = sub.add_parser('upgrade-wrapper')
+    s.set_defaults(fn=cmd_upgrade_wrapper)
     s = sub.add_parser('config-show')
     s.add_argument('file')
     s.set_defaults(fn=cmd_config_show)
@@ -465,12 +470,17 @@ def build_parser(description=None):
     s.add_argument('--session', help='read the limit episode of this session only')
     s.set_defaults(fn=cmd_quota_probe)
     s = sub.add_parser('probe')
-    s.add_argument('name', choices=[PROBE], help='check what survives the end of a chat (a check '
-                   f'only): start three dummy processes ({", ".join(PROBE_NAMES)}) and compare '
-                   'them after the chat ends')
+    s.add_argument('name', choices=[PROBE, RESUME_PROBE],
+                   help=f'{PROBE}: check what survives the end of a chat (a check only): start '
+                   f'three dummy processes ({", ".join(PROBE_NAMES)}) and compare them after the '
+                   f'chat ends. {RESUME_PROBE}: check with the real codex and agrouter that a '
+                   'resume through the Codex wrapper keeps the session id')
     s.add_argument('--report', action='store_true',
-                   help='read the dummies: alive, beat, host variables, survived')
-    s.add_argument('--stop', action='store_true', help='end the dummies and release the job')
+                   help=f'({PROBE} only) read the dummies: alive, beat, host variables, survived')
+    s.add_argument('--stop', action='store_true',
+                   help=f'({PROBE} only) end the dummies and release the job')
+    s.add_argument('--wrapper', help=f'({RESUME_PROBE} only) the Codex wrapper to probe '
+                                     '(default: codex_command of the repository)')
     s.set_defaults(fn=cmd_probe)
     s = sub.add_parser('_probe_beat')
     s.add_argument('dir')
