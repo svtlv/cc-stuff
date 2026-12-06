@@ -14,7 +14,7 @@ flows/<flow>/to-post.json for the Stop hook.
 import os
 import time
 
-from . import common, qshow, waiting
+from . import chataccount, common, qshow, waiting
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import clock
 from .events import event_line
@@ -248,6 +248,8 @@ def flow_next(flow, timeout):
         with edit_flow(flow) as fresh:  # the chat that watches now is in charge, in its tab
             fresh['owner'] = owner or fresh.get('owner')
             fresh['tab'] = tab or fresh.get('tab')
+    # outside the block above: a flow whose owner is already right still gets its record
+    chataccount.record_chat(flow, owner)
     if replay:  # a new chat hears about every open problem again
         watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={})
     end = now() + timeout

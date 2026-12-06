@@ -119,7 +119,7 @@ Token budget. Long runs must not spend model tokens on watching:
 | Watchdog, supervisor, sleep guard, session carry, journals, every driver loop | Plain processes: they spend no model tokens and never call a model to check state. |
 | Chat and workers (subagents) | Woken only by a real event: a question, a state change, a lost process, the reset wake-up or a user message. `flow next`, `next` and `question wait` block in the driver for long chunks (up to the host limit). No polling turn per minute; a `NO NEWS` return gets no chat text. |
 | Long limit wait | Nothing wakes the chat or a worker before the reset plus the margin, except a real event or a user message. The wake-up fires once. The watchdog sends it again only when no chat took the flow after a long interval, with a cap. |
-| Quota probe | First a check with no tokens: the reset time in the limit episode, agrouter's quota data, the CLI's own rate-limit status. One cheap model call only when nothing else answers, at most once per wake-up. |
+| Quota probe | First a check with no tokens: the reset time in the limit episode, then the CLI's own rate-limit record on disk. One cheap model call only when nothing else answers, at most once in 10 minutes for one account. |
 | `route-agent` | The agrouter classifier only (no Claude tokens), with a cache per worker role and brief type. |
 | Watch-only workers in a long run | The cheapest model (Story 16) and long blocking waits. |
 
@@ -258,12 +258,12 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 **Depends on:** 1
 
 - `session.json` and each limit episode record the account of the runner: the `CLAUDE_CONFIG_DIR` path (or `default`), the `CODEX_HOME` path (or `default`) and the Orca profile id. They never record a token.
-- New `AP account` prints the account of the current environment. New `AP quota-probe` checks the quota of that account (agrouter's claude quota probe or one cheap CLI call) and returns `free` or `limited` with the reset time.
+- New `AP account` prints the account of the current environment. New `AP quota-probe` checks the quota of that account (the limit episode, the CLI's own disk record, or one cheap CLI call) and returns `free` or `limited` with the reset time.
 - `resume` and every session start pass the account of the current environment to the new supervisor on purpose (not by inheritance), and log `account: <profile>` in the session decisions.
 - `flow next` and the hooks record the account of the chat in the flow (`flow.json`), so the driver and the watchdog know the current chat account.
 - Setup and `limits.md` recommend a separate account for the chat and the runner, or Codex for the runner in long runs.
 - Tests: the account record of a session and of a limit episode, with and without `CLAUDE_CONFIG_DIR` and `CODEX_HOME`; no secret in the record; the probe result for free and limited quota with a fake CLI.
-- The quota probe follows the token budget: first the reset time of the limit episode, agrouter's quota data or the CLI's own rate-limit status; one cheap model call only when nothing else answers, at most once per wake-up.
+- The quota probe follows the token budget: first the reset time of the limit episode, then the CLI's own rate-limit record on disk; one cheap model call only when nothing else answers, at most once in 10 minutes for one account.
 - **Done when:** a session started under profile A records profile A in `session.json` and in its limit episode, `AP account` names the current profile, `AP quota-probe` makes no model call when the limit episode has the reset time, and `AP quota-probe` returns `free` or `limited` with the reset time in the tests.
 
 ### Story 6 — Follow an account switch at any stage
@@ -463,7 +463,7 @@ The plan of each story settles the questions of its rows and records the answer.
 | 6 | 3 | How does `--reply` read a free reply that is not an option, a number or a known word? | It refuses it and returns the plain-text form again; the chat asks once more. **Settled in the Story 3 plan:** as proposed. `--reply` prints `understood: false`, the reason and the form, and exits with code 2. A free-text question (kind `question` or `text`, or a choice with the `Other` option) takes any text. |
 | 7 | 3 | When is a shown question with no reply posted again? | Once, at its reminder time from `response-times.md`. Built-in default, not a config key. **Settled in the Story 3 plan:** as proposed, with one built-in fallback. A question whose policy key has no reminder (for example the triage question) gets its re-post when a third of its wait is left. A question with no timer has no re-post. |
 | 8 | 4 | Does a restored limit wait keep the old retry time after a long downtime? | Yes, when it is still in the future; else restart at once and let ralphex wait in place. |
-| 9 | 5 | Which quota probe? | The token-budget order: the reset time of the limit episode, then agrouter's quota data for `--cli claude`, then the CLI's own rate-limit status; one `claude -p` call with the smallest model and one turn only when nothing else answers. Built-in default, not a config key. |
+| 9 | 5 | Which quota probe? | The token-budget order: the reset time of the limit episode, then the CLI's own rate-limit record read from disk (no call), then one `claude -p` call with the smallest model and one turn only when nothing else answers. Built-in default, not a config key. **Settled in the Story 5 plan:** agrouter's quota data is not a step now: see the backlog item for a prompt-free `agrouter quota` command (`docs/backlog/20261206-agrouter-prompt-free-quota-command.md`). |
 | 10 | 5 | How to read the Orca profile id? | From `CLAUDE_CONFIG_DIR` (`.../claude-profiles/<id>/home`); else `default`. |
 | 11 | 6 | How does the watchdog build the environment of the new account? | The flow's recorded `CLAUDE_CONFIG_DIR` (from the last chat or Orca's selected profile) over the clean environment of Story 1. |
 | 12 | 6 | Does a switch stop a run at once or after the current task? | At once, on the assumption that ralphex resumes its own session. |

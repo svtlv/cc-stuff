@@ -224,7 +224,11 @@ chat history. For an active flow, both hooks direct the chat to `AP flow
 next --flow <flow>`, also before any runner session exists (in triage or
 at the epic), so a new chat can continue the flow. Codex runs them after
 you trust them in its hook review. Hosts without hooks still get the typed
-wake line. See [control.md](skills/autopilot/references/control.md).
+wake line. The hooks also keep `chat_account` in `flow.json` right for each
+flow that the chat owns: the account of the chat (a folder path or `default`,
+never a token). They write only when it changes. See
+[control.md](skills/autopilot/references/control.md) and "Which Account Is
+Limited" in [limits.md](skills/autopilot/references/limits.md).
 
 Session state lives in `~/.local/state/autopilot/` (`%LOCALAPPDATA%\autopilot`
 on Windows; `AUTOPILOT_STATE_DIR` overrides), outside the repository. Each
@@ -248,6 +252,13 @@ every flag.
 | `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `backlog add`, `backlog list` | Write a backlog item, list the items |
+| `account`, `quota-probe` | Show the account of this environment (the Claude folder, the Codex home and the Orca profile, never a token). Ask if that account is free or limited until a reset time: the probe reads the limit episode and the CLI's own record on disk first, and makes one cheap `claude -p` call (at most once in 10 minutes) only when nothing else answers |
+
+A limit belongs to an account. Use a separate Claude account for the chat
+and for the runner, or Codex for the runner in long runs, so a limit of one
+does not stop the other. Setup shows this advice at its end and writes no
+config key for it. See "Which Account Is Limited" in
+[limits.md](skills/autopilot/references/limits.md).
 
 ### Code Layout
 
@@ -262,6 +273,7 @@ every flag.
 | `plancheck`, `sessions`, `place`, `uncommitted`, `worktree`, `publish`, `control` | plans and runs: `check-plan`, session start, branch and worktree names, changed files, push and pull request, stop and resume |
 | `events`, `watch`, `answers`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, wake lines, hooks, the final report, agrouter log lines per session |
 | `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `questions`, `steps` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the question queue, stories in Git |
+| `account`, `chataccount`, `quota` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
 | `hostenv`, `jobs`, `sleepguard`, `probe` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
 | `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention` |
