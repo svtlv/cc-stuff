@@ -1,6 +1,7 @@
 """Shared constants, JSON files, processes, Git and state folders."""
 import contextlib
 import csv
+import errno
 import json
 import os
 import re
@@ -39,6 +40,30 @@ WAKE_EVENTS = {'task-done', 'phase-start', 'all-tasks-done', 'restart', 'failed'
                'stalled', 'router-fallback', 'limit', 'limit-cleared', 'needs-input', 'auto-answered'}
 
 WRAPPER_MARKER = 'autopilot-wrapper'
+# The version of the generated Codex wrappers. The first marker line of a template reads
+# `autopilot-wrapper v<N>: ...`; a marker with no `v<N>` is version 1. v2 carries a Codex
+# session resume (`exec <options> resume <id> -`) through unchanged.
+WRAPPER_VERSION = 2
+# The marker counts only at the start of a comment line (`#`, `rem` or `::`): the name, an
+# optional ` v<N>`, then `:` or the end of the line. A script that names a path such as
+# tools/autopilot-wrapper, or a comment such as `# autopilot-wrapper is installed separately`,
+# holds no marker.
+WRAPPER_VERSION_RE = re.compile(
+    r'(?im)^[ \t]*(?:#|rem\b|::)[ \t]*' + re.escape(WRAPPER_MARKER)
+    + r'(?:[ \t]+v(\d+))?(?=:|[ \t]*$)')
+
+
+def is_generated_wrapper(text):
+    """True when the text holds the marker of a generated wrapper."""
+    return bool(WRAPPER_VERSION_RE.search(text or ''))
+
+
+def wrapper_version(text):
+    """The version a generated wrapper's marker names: 1 for a bare marker, None for no marker."""
+    found = WRAPPER_VERSION_RE.search(text or '')
+    if not found:
+        return None
+    return int(found.group(1)) if found.group(1) else 1
 
 # a chat restarts its watch within this time; a worker renews its lease within it too
 WATCH_GAP_S = float(os.environ.get('AUTOPILOT_WATCH_GAP_S', 180))
@@ -83,19 +108,76 @@ def read_json(path, default=None):
     return default
 
 
-def write_json(path, data):
-    path = Path(path)
-    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+def replace_file(tmp, path):
+    """Move tmp over path. Windows readers and virus scanners can briefly hold the old file."""
     for attempt in range(10):
         try:
             os.replace(tmp, path)
             return
         except PermissionError:
-            # Windows readers and virus scanners can briefly hold the previous state file.
             if not WINDOWS or attempt == 9:
                 raise
             time.sleep(0.02)
+
+
+def write_json(path, data):
+    path = Path(path)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+    replace_file(tmp, path)
+
+
+def copy_access(src, dst):
+    """Give dst the access rules of src: the mode and, where the OS shows them, the POSIX ACLs.
+
+    A new file in a folder with a default ACL gets entries that src may not have, so the ACL
+    names are copied and the extra ones are removed. A failure other than "no ACL support"
+    is raised: the write fails and the old file stays, so access is never widened. An ACL
+    that the OS keeps out of the extended attributes (macOS, Windows) is not copied.
+    """
+    if hasattr(os, 'listxattr'):
+        old = {n for n in os.listxattr(src) if n.startswith('system.posix_acl_')}
+        new = {n for n in os.listxattr(dst) if n.startswith('system.posix_acl_')}
+        try:
+            for name in new - old:
+                os.removexattr(dst, name)
+            for name in old:
+                os.setxattr(dst, name, os.getxattr(src, name))
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTSUP, errno.ENODATA, errno.ENOSYS):
+                raise
+    shutil.copymode(src, dst)
+
+
+def write_atomic(path, data, newline=None):
+    """Write str or bytes to path through a temporary file, so a failed write keeps the old file.
+
+    A symbolic link at path stays a link: the file it points to is replaced. The temporary file
+    is created owner-only and gets the mode and the ACLs of the old file (see copy_access). A new file gets the
+    default mode. newline='' stops the platform line-end translation of a str. When the write
+    fails, the temporary file is removed and path is as it was before the call.
+    """
+    path = Path(os.path.realpath(path))
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    existed = path.exists()
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0),
+                     0o600 if existed else 0o666)
+        if isinstance(data, str):
+            handle = os.fdopen(fd, 'w', encoding='utf-8', newline=newline)
+        else:
+            handle = os.fdopen(fd, 'wb')
+        with handle:
+            handle.write(data)
+        if existed:
+            copy_access(path, tmp)
+        replace_file(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 # a detached supervisor has no console: without this flag every console program it starts
@@ -129,7 +211,7 @@ def command_kwargs(argv):
     if WINDOWS and path.suffix.lower() in ('.cmd', '.bat'):
         companion = path.with_suffix('.py')
         if path.name.lower() == 'codex-agrouter.cmd' and companion.is_file() \
-                and WRAPPER_MARKER in companion.read_text(encoding='utf-8'):
+                and is_generated_wrapper(companion.read_text(encoding='utf-8')):
             return {'args': [sys.executable, str(companion), *argv[1:]]}
         # npm installs codex/claude as batch launchers. Prompts stay on stdin.
         return {'args': [command, *argv[1:]], 'shell': True}

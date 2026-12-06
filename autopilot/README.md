@@ -171,6 +171,7 @@ changes and lost workers.
 | You ask about or change the run mid-way | The chat that started it stays in charge: it answers from the log and the branch's commits while the run continues. Code, plan or model changes go through a safe point: "pause after this task", change, "resume". `resume` refuses while ticked work has no commit, and lists the files to commit or discard. |
 | The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (Orca tab, tmux, WezTerm, kitty or iTerm2), which works for Claude Code, Codex or any other agent CLI; otherwise it shows a desktop notification. The chat then posts the updates you missed. For a flow, the wake line is `autopilot: reattach to flow <flow>`, one per flow, and the chat continues with `AP flow next`. |
 | The host ends the chat | The supervisor does not belong to the chat. It starts as a user job with a clean environment: no `ORCA_*`, `CLAUDE_CODE_*` or other session variable, so the host has nothing to match when it ends the chat. The job is a LaunchAgent on macOS, `systemd-run --user` on Linux and a job breakaway on Windows, with a plain detached start as the last fallback. While a run is active, the supervisor also holds an idle-sleep assertion (`caffeinate` on macOS, `systemd-inhibit` on Linux, `SetThreadExecutionState` on Windows), so limit retries happen on time. A sleep that you start (lid close, sleep command) still stops the run until the machine wakes. `doctor --json` shows the launch method and the sleep guard of each active session, and `AP probe host-lifetime` checks what survives the end of a chat. |
+| A Codex session is resumed | ralphex resumes a Codex session through `codex_command` as `exec <options> resume <id> -`, so the wrapper must pass every argument on. The generated wrapper does. `doctor` lists an older generated wrapper (`AP upgrade-wrapper` writes it again and keeps its doc lists) and warns about a hand-written wrapper that may drop arguments. `AP probe codex-resume` checks with the real `codex` and `agrouter` that a resume keeps the session; it needs a classifier key and Codex quota. |
 | Run finished | Autopilot pushes the run branch and opens a pull request into the branch the run started from (for example `master` for a worktree run planned on `master`), or into the default branch when that branch is not on the remote. An open pull request is reused, and a run that did not finish opens a draft. It needs `gh` or `glab`; without them it pushes only. No config changes this: tell the chat "push only", "keep it local" or "open a draft" during the flow. |
 | Flow ends (any outcome) | A short report in two main parts: first every decision made without you (with why and how to change it), then the goal and what was done. An epic adds the "Epic" line (file, integration branch, final pull request) and the "Stories" table with each story's tasks; every flow lists the backlog items added and who answered each relayed question. A flow that ends at triage or at the epic gets a report too. Open items follow only when you must act. Saved next to the session state. |
 
@@ -270,12 +271,12 @@ config key for it. See "Which Account Is Limited" in
 | Modules | Concern |
 |---|---|
 | `common`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks; runner output patterns; response times; usage limits; INI configs |
-| `templates`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, routing docs, tool versions, host capabilities, `doctor` |
+| `templates`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, routing docs and the wrapper (`set-docs`, `upgrade-wrapper`), tool versions, host capabilities, `doctor` |
 | `plancheck`, `sessions`, `place`, `uncommitted`, `worktree`, `publish`, `control` | plans and runs: `check-plan`, session start, branch and worktree names, changed files, push and pull request, stop and resume |
 | `events`, `watch`, `answers`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, wake lines, hooks, the final report, agrouter log lines per session |
 | `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `questions`, `steps` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the question queue, stories in Git |
 | `account`, `chataccount`, `quota` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
-| `hostenv`, `jobs`, `sleepguard`, `probe` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check |
+| `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check, and the `probe codex-resume` check |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
 | `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention` |
 | `cli` | the argparse parser and `main` |
@@ -345,7 +346,7 @@ you pick — executor, phase models, routing docs, router on/off, external
 review, limits, long-context routing, routable CLIs, classifier and key,
 response times, tool versions.
 A missing `.agrouter/config` or `.autopilot/config` is listed as an
-issue and offered first. It then shows the diff and offers to commit or undo. Hand-written wrapper
+issue and offered first. An older generated Codex wrapper is an issue too (`AP upgrade-wrapper` fixes it). It then shows the diff and offers to commit or undo. Hand-written wrapper
 scripts are never overwritten without asking.
 
 ## Requirements
@@ -410,6 +411,9 @@ other way round.
   [Windows guide](skills/autopilot/references/windows.md). CI runs the driver
   suite on Windows and Linux; real ralphex/model calls still need an
   integration run.
+- A Codex session resume through the generated wrapper is tested with a fake
+  `agrouter` and `codex` only. Run `AP probe codex-resume` to check it with the
+  real CLIs (see "Codex session resume" in `config-recipes.md`).
 - Planning runs through the runner's numbered-answer fallback, so the
   planner's questions arrive as plain text, not a fuzzy picker.
 - Waking by typing needs a terminal that can be typed into from outside

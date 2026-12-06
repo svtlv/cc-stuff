@@ -25,15 +25,13 @@ The linked records contain the requirements, status, and owner decisions. This o
    Move all flow changes, not only the design. Keep changes that existed before the flow in the source checkout.
 9. [Give queued prompts a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
    Cover a worker that never adds its question. Keep the normal queue-head timer after admission.
-10. [Forward Codex session resumes through the wrapper](20261203-autopilot-codex-wrapper-resume.md) (P2).
-    Verify all three wrappers and the real CLI path. Coordinate with persistent ralphex resume; do not pin a model.
-11. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
+10. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
     Preserve stop, review-break, and restart behavior.
-12. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-13. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
-14. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
+11. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
+12. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
+13. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
-15. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+14. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
     `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
 
 ## Value decision open (`worth: later`)
@@ -56,6 +54,7 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
+- [Check a Codex session resume through the wrapper with the real CLIs](20261206-autopilot-codex-resume-real-cli-check.md) (P3).
 - [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
 - [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).

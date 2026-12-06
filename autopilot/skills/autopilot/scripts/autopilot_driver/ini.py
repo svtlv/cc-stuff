@@ -8,6 +8,9 @@ from pathlib import Path
 from . import common
 from .common import die, emit
 
+# every character that str.splitlines reads as a line end: the INI reader splits on all of them
+LINE_BREAK = re.compile(r'[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
+
 
 # secret keys: api_key, *_token (not bytes_per_token), *secret*, *password*
 SECRET_KEY = re.compile(r'(?i)(api_key|(?<!_per)_token$|^token$|secret|password|passwd)')
@@ -193,7 +196,58 @@ def redact(key, value):
     return '<set>' if value and SECRET_KEY.search(key) else value
 
 
-def cmd_config_set(args):
+LOCK_HELD_ENV = 'AUTOPILOT_CONFIG_LOCK_HELD'
+
+
+def _repo_above(folder):
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return common.git_root(folder)
+
+
+def file_repo(path):
+    """The git root of the repository that holds path, found from the file and not from the cwd."""
+    return _repo_above(Path(path).expanduser().resolve().parent)
+
+
+def lock_repo(path):
+    """The repository whose config_lock guards path.
+
+    A link guards the repository that holds the link itself. When that is no repository, the
+    repository that holds the file the link points to guards it. So a config link that points
+    outside Git still takes the lock of the repository where set-docs works.
+    """
+    path = Path(path).expanduser()
+    return _repo_above(path.parent.resolve()) or file_repo(path)
+
+
+def config_lock(repo):
+    """One change of the repository config at a time: set-docs, upgrade-wrapper, config-set.
+
+    set-docs and upgrade-wrapper read the config, write it and may put it back after a failure.
+    Without the lock a failed command could put back a config that config-set had just changed.
+    """
+    git_dir = common.git_common_dir(repo)
+    return common.file_lock((git_dir or Path(repo) / '.ralphex') / 'autopilot-set-docs.lock')
+
+
+def locked_file(command):
+    """Run an INI command on --file, holding config_lock when a repository holds the file."""
+    def run(args):
+        path = Path(args.file).expanduser()
+        repo = lock_repo(path)  # the repository of the file, wherever the command runs
+        if not repo:
+            return command(args)
+        try:
+            with config_lock(repo):
+                return command(args)
+        except common.LockTimeout as exc:
+            die(str(exc))
+    run.__doc__ = command.__doc__
+    return run
+
+
+def config_set(args):
     path = Path(args.file).expanduser()
     if args.value_stdin:
         value = sys.stdin.readline().strip()
@@ -201,7 +255,7 @@ def cmd_config_set(args):
         value = args.value if args.value is not None else ''
     if args.value_stdin and not value:
         die('no value on stdin')
-    repo = common.git_root()
+    repo = file_repo(path)
     if value and SECRET_KEY.search(args.key) and repo and \
             path.resolve().is_relative_to(Path(repo).resolve()):
         die(f'refusing to write the secret {args.key} into {path}: repository configs are '
@@ -291,7 +345,7 @@ def merged(paths):
     return data
 
 
-def cmd_config_unset(args):
+def config_unset(args):
     """Comment out a key so it inherits again (global config or default)."""
     path = Path(args.file).expanduser()
     if not path.exists():
@@ -309,3 +363,7 @@ def cmd_config_unset(args):
             changed += 1
     path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     emit({'ok': True, 'file': str(path), 'unset': args.key, 'lines': changed})
+
+
+cmd_config_set = locked_file(config_set)
+cmd_config_unset = locked_file(config_unset)

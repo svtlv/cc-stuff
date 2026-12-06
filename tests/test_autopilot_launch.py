@@ -1251,6 +1251,7 @@ class RunnerSurvives(unittest.TestCase):
         'control.py': ['stop_session'],       # the stop request of the user or the flow
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
         'probe.py': ['end_process'],          # `probe --stop`: the dummy beats, never a runner
+        'proberesume.py': ['stop_run'],       # `probe codex-resume`: its own timed-out codex run
         'quota.py': ['stop_tree'],            # the cheap call of `quota-probe` that timed out, never a runner
         'sleepguard.py': ['end_helper'],      # the sleep helper of the supervisor, never the runner
         'supervisor/core.py': [
@@ -1708,7 +1709,8 @@ class ProbeBase(unittest.TestCase):
         out, code = io.StringIO(), 0
         with contextlib.redirect_stdout(out):
             try:
-                probe.cmd_probe(argparse.Namespace(name=probe.PROBE, report=report, stop=stop))
+                probe.cmd_probe(argparse.Namespace(name=probe.PROBE, report=report, stop=stop,
+                                                    wrapper=None))
             except SystemExit as exc:
                 code = exc.code
         return code, json.loads(out.getvalue())
