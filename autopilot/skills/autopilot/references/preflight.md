@@ -20,6 +20,13 @@ doctor ─► missing_tools? ──yes──► ask: run setup? ──yes──�
 release and an incomplete configuration only get an offer, because runs
 still work with the installed versions and fixed models.
 
+Missing tools have no timer, so they are untimed: a blocking dialog is
+allowed (only when the user wrote in the last 5 minutes). An update, an
+incomplete setup and doc drift have a `preflight` response time, so they are
+timed: show them in plain text with a push notification, as the last part of
+the message ("Showing a Question" in `hosts.md`). Nothing follows the
+question.
+
 ## Steps
 
 1. `cd` to the repository root and run `AP doctor --json --updates`. The
@@ -28,7 +35,9 @@ still work with the installed versions and fixed models.
    in 24 hours and is cached, so most starts
    send no request.
 2. **`missing_tools` is not empty** (ralphex.windows or agrouter is not
-   installed). List what is missing, in one line each, then ask one question:
+   installed). List what is missing, in one line each, then ask one question
+   (untimed: a dialog is allowed when the user wrote in the last 5 minutes,
+   else plain text):
 
    | Option | Effect |
    |---|---|
@@ -40,7 +49,8 @@ still work with the installed versions and fixed models.
 3. **`updates` is not empty** (a newer release of an installed tool). Show
    one line per tool: `tool`, `installed` → `latest`. When `other_copies` is
    not empty, add that an older copy sits later on `PATH` (it does not run,
-   but an upgrade through it changes nothing). Then ask one question:
+   but an upgrade through it changes nothing). Then ask one question in
+   plain text (timed: "Showing a Question" in `hosts.md`):
 
    | Option | Effect |
    |---|---|
@@ -59,7 +69,8 @@ still work with the installed versions and fixed models.
 4. **`setup_incomplete` is not empty** (no classifier key, a missing
    repository config: `.ralphex/config`, `.agrouter/config` or
    `.autopilot/config`, or a runner older than v1.7.0-windows.4, which has
-   no plan review: `cli.plan_review: false`). Mention each item in one line and ask: run setup now
+   no plan review: `cli.plan_review: false`). Mention each item in one line and ask in plain text
+   (timed: "Showing a Question" in `hosts.md`): run setup now
    (Recommended), or continue with the current settings. Without a reply
    within the `preflight` response time (10 min, `response-times.md`),
    continue with the current settings and log it; setup needs
@@ -70,7 +81,7 @@ still work with the installed versions and fixed models.
    wrapper picks up from its folders (`unlisted`), so Claude and Codex calls
    route on different docs. Name the files in one line and offer to fix
    `claude_args` now (`config-set`, keeping everything after ` -- `
-   unchanged), or continue.
+   unchanged), or continue. Ask in plain text (timed).
 6. Otherwise continue silently.
 
 ## Running Setup From Another Skill

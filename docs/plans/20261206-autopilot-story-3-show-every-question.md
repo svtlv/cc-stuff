@@ -121,7 +121,7 @@ The design worker explains the epic with `explain-summarize` and passes the resu
 
 - Create: `tests/test_autopilot_question_rules.py` (the reference checks; Task 5 adds the skill checks)
 - Modify: `autopilot/skills/autopilot/references/hosts.md`, `orchestrator.md`, `response-times.md`, `worker.md`, `monitoring.md`, `preflight.md`, `recovery.md`, `limits.md`, `control.md`, `driver.md`
-- [ ] `hosts.md`: add the part "Showing a Question", the single source of the rule, for Claude Code and Codex.
+- [x] `hosts.md`: add the part "Showing a Question", the single source of the rule, for Claude Code and Codex.
   - Show a timed question as plain text and end the turn at once. The text is the last part of the last message, after every tool call. Nothing follows it.
   - Never use a blocking dialog for a timed question. A dialog is for an untimed question only (missing tool, install, key, login, `plan_pick`, free text), and only when the user wrote in the last 5 minutes.
   - Send a push notification for each shown question and each re-post: `PushNotification` or the host's equal, else `AP question shown <qid> --notify` or `AP notify`.
@@ -130,17 +130,17 @@ The design worker explains the epic with `explain-summarize` and passes the resu
   - Change the row "Question tool" of the capability table to match.
   - Add the part "Waking the chat after a question": Claude Code starts `flow next` in the background before the text, and the completion notice wakes the chat. Codex and every host without such a notice use `question shown --nudge`: its typed wake line wakes the chat at the reminder time and at the deadline. Say that a Codex poll needs an active turn, so the turn must not wait for it.
   - Add "Reminders of runner prompts": on a `reminder` result of `ask-timer wait` or a `reminder` event of `next`, show the whole stored form again as the last part, send `AP notify`, and end the turn. `ask-timer start` stores the form with `--text`.
-- [ ] `orchestrator.md`:
+- [x] `orchestrator.md`:
   - "Relay a Question": the new order (`question shown`, then the notification, then the text as the last part).
   - `REPLAY` and `REPOST` give the full text again; a reply goes through `question answer --reply`; the "Open question" block.
   - "Watch the Flow" lists `waiting for you`; "Inline Mode" uses the same order.
   - "The Design-Review Question": the shown explanation (short form, with the file path) comes before the question.
-- [ ] `response-times.md`: "Asking" shows the form with the clock time and the worker. "Reminders" describes `REPOST` and the one-third fallback. "More Time, or None" lists the reply words. Say that agent timers (`ask-timer`) post the whole form again at their `reminder`.
-- [ ] `worker.md`: replace the words that name dialogs. A worker never uses a question tool, and says which worker waits. Add the explain step to "Design Worker" (the same step as the SIMPLE worker, with the details file).
-- [ ] `monitoring.md` (line 90 on, the critical prompt), `preflight.md` (steps 2 to 4: missing tools are untimed, so a dialog is allowed; updates and an incomplete setup are timed, so plain text with the notification), `recovery.md`, `limits.md`, `control.md`: link to "Showing a Question" in each place that asks the user. Say nothing follows the question.
-- [ ] `driver.md`: document `question answer --reply`, `question shown --notify --nudge`, `AP notify` (its status and exit codes), `ask-timer start --text`, `REPOST`, `NOT SHOWN`, `waiting for you` (with the lease rule), the `warning` of an unshown critical answer and of a missing details file, and `text` and `open_block`.
-- [ ] Tests: create `tests/test_autopilot_question_rules.py` with the reference checks. `hosts.md` and `orchestrator.md` contain "last part" and "Open question". `hosts.md` contains "Showing a Question", "Waking the chat after a question", `--nudge` and "Reminders of runner prompts". `preflight.md`, `recovery.md`, `limits.md`, `response-times.md`, `monitoring.md` and `control.md` link to "Showing a Question". `response-times.md` and `monitoring.md` say that a reminder shows the whole form again and sends `AP notify`. No reference has an instruction such as "ask with the question tool" for a timed question. `worker.md` and `orchestrator.md` name `explain-summarize`, `--details-file` and the design-review details file. `driver.md` names `--reply`, `--nudge`, `AP notify`, `REPOST` and `NOT SHOWN`.
-- [ ] run project test suite - must pass before task 5
+- [x] `response-times.md`: "Asking" shows the form with the clock time and the worker. "Reminders" describes `REPOST` and the one-third fallback. "More Time, or None" lists the reply words. Say that agent timers (`ask-timer`) post the whole form again at their `reminder`.
+- [x] `worker.md`: replace the words that name dialogs. A worker never uses a question tool, and says which worker waits. Add the explain step to "Design Worker" (the same step as the SIMPLE worker, with the details file).
+- [x] `monitoring.md` (line 90 on, the critical prompt), `preflight.md` (steps 2 to 4: missing tools are untimed, so a dialog is allowed; updates and an incomplete setup are timed, so plain text with the notification), `recovery.md`, `limits.md`, `control.md`: link to "Showing a Question" in each place that asks the user. Say nothing follows the question.
+- [x] `driver.md`: document `question answer --reply`, `question shown --notify --nudge`, `AP notify` (its status and exit codes), `ask-timer start --text`, `REPOST`, `NOT SHOWN`, `waiting for you` (with the lease rule), the `warning` of an unshown critical answer and of a missing details file, and `text` and `open_block`.
+- [x] Tests: create `tests/test_autopilot_question_rules.py` with the reference checks. `hosts.md` and `orchestrator.md` contain "last part" and "Open question". `hosts.md` contains "Showing a Question", "Waking the chat after a question", `--nudge` and "Reminders of runner prompts". `preflight.md`, `recovery.md`, `limits.md`, `response-times.md`, `monitoring.md` and `control.md` link to "Showing a Question". `response-times.md` and `monitoring.md` say that a reminder shows the whole form again and sends `AP notify`. No reference has an instruction such as "ask with the question tool" for a timed question. `worker.md` and `orchestrator.md` name `explain-summarize`, `--details-file` and the design-review details file. `driver.md` names `--reply`, `--nudge`, `AP notify`, `REPOST` and `NOT SHOWN`.
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: The rules in the skills, the explain step and the lint test
 

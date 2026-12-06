@@ -87,15 +87,20 @@ are timed by the driver, so they fire even when the chat is idle:
    Then triage it ("Critical or Trivial" in `response-times.md`): answer a
    trivial prompt now with `--by agent --reason "trivial: ..."`, post one
    `⏩` line and skip steps 3–4.
-3. Ask a critical prompt in **plain text**, not a blocking question tool, so the monitor keeps
-   running: question, numbered options, the recommended one marked, and the
-   clock time of the auto-answer from the `PROMPT` line ("Asking" in
-   `response-times.md`).
-4. Keep `AP next` running: an open prompt wakes the agent only once, then
-   `next` blocks until a `reminder`, the reply's effect, or an
-   `auto-answered` event. A reply → `AP answer <session> ...` (add
-   `--reason` when the user explained); "more time" → `AP extend`. An
-   `auto-answered` event → tell the user what was chosen and why.
+3. Show a critical prompt as **plain text**, never in a blocking dialog, so the monitor keeps
+   running ("Showing a Question" in `hosts.md`): question, numbered options,
+   the recommended one marked, the clock time of the auto-answer from the
+   `PROMPT` line ("Asking" in `response-times.md`), and the worker that
+   waits. Send a push notification. The text is the last part of the last
+   message. Nothing follows it, and the turn ends. Start step 4 first,
+   because no tool call can follow the text.
+4. Keep `AP next` running in the background: an open prompt wakes the agent
+   only once, then `next` blocks until a `reminder`, the reply's effect, or
+   an `auto-answered` event. A `reminder` event carries the whole form
+   (`text`): show it again as the last part, send `AP notify`, and end the
+   turn. A reply → `AP answer <session> ...` (add `--reason` when the user
+   explained); "more time" → `AP extend`. An `auto-answered` event → tell the
+   user what was chosen and why.
 5. Late replies: see `response-times.md`.
 
 Without a registered recommendation the driver falls back to the first
@@ -103,9 +108,11 @@ option, accepting the draft, or "no", and logs that as the reason. Prompts
 whose policy is `never` (free text, plan choice) wait for the user.
 
 **Agent-level questions** (`decide`, `run_start`, `limit`, `recovery`,
-`preflight`) use `AP ask-timer` with the policy key: start it when asking,
-`wait` in chunks, `cancel` on a reply, act on `expired`, post a reminder on
-`reminder` ("Two Kinds of Timers" in `response-times.md`). Log the outcome
+`preflight`) use `AP ask-timer` with the policy key: start it when asking
+(`--text` stores the form that the chat showed), `wait` in chunks, `cancel`
+on a reply, act on `expired`, and on `reminder` show the whole form again,
+send `AP notify` and end the turn ("Three Kinds of Timers" in
+`response-times.md`; "Showing a Question" in `hosts.md`). Log the outcome
 with `AP log <session> --kind decision ...`.
 
 ## Logging Critical Decisions

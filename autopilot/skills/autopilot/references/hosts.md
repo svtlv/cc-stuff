@@ -33,15 +33,13 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Background command with completion notice (Claude Code: `run_in_background`) | Run `next` (Bash timeout 7200000 ms) or `ask-timer wait` in the background, end the turn, continue on the notice; the user can talk meanwhile | — |
 | Async process polling (Codex: `exec_command` yielding a session, polled with `write_stdin`) | Start `next`, poll the same process until it exits; keep the turn active | — |
 | Neither | Run `next --timeout 60` and `ask-timer wait --max 60` in the foreground in a loop, posting updates between calls | Runner prompts still auto-answer on the driver's timer |
-| Question tool (AskUserQuestion and similar) | Only for setup, which never runs unattended | Numbered options in plain text |
+| Question tool (AskUserQuestion and similar) | Only for an untimed question, and only when the user wrote in the last 5 minutes ("Showing a Question") | Numbered options in plain text |
+| Push notification tool (Claude Code: `PushNotification`) | One push for each shown question and each re-post | `AP question shown <qid> --notify` or `AP notify`: a desktop notification on macOS and Linux |
 | Terminal that can be typed into (Orca tab, tmux, WezTerm, kitty or iTerm2) | The supervisor wakes the owner chat after its usage limit by typing one line: any provider (`control.md`) | Desktop notification |
 | Scheduled prompts (Claude Code: `CronCreate`) | Optional watchdog when the tab cannot be typed into | Typed wake line, notification |
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
 | Loading a skill by name (Skill tool, `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
 | Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
-
-Never block on a question tool while a session runs: it stops monitoring
-and recovery. Ask runtime questions in plain text (`monitoring.md`).
 
 A worker subagent never talks to the user and never uses a question tool:
 it sends critical questions to the flow's queue (`worker.md`). Only the
@@ -51,6 +49,81 @@ A turn that ends while a session runs is fine only when something will wake
 the agent again (a completion notice). Without one, keep the turn active
 with foreground `next` calls until the session ends; the run itself
 continues either way, and `list`/`next` reattach later.
+
+## Showing a Question
+
+This part is the single source of the rule. Other files link to it.
+
+A timed question has a response time (`response-times.md`): the recommended
+answer is taken at the deadline. The user may be away, so the chat must
+show it in a way that never blocks the chat. Do these steps in this order:
+
+```
+AP question shown <qid> --nudge ─► push notification ─► (Claude Code) background flow next ─► the text ─► end the turn
+        │ timer starts, the driver prints the final text       tool calls come first            last part of the message
+```
+**Note:** the driver starts the timer and gives the exact text. The text is
+the last part of the last message. The turn ends right after it.
+
+1. Run `AP question shown <qid> --nudge`. Add `--notify` when the host has
+   no push tool. The timer starts and the driver prints the final `text`.
+2. Send a push notification for each shown question and each re-post:
+   `PushNotification` or the host's equal. Without such a tool, `--notify`
+   in step 1 did it. A timed question that is not in the queue (an agent
+   timer) uses `AP notify --text T`.
+3. Claude Code: start `AP flow next --flow <flow>` in the background
+   ("Waking the chat after a question" below).
+4. Write the `text` as the last part of the last message, after every tool
+   call. Nothing follows it: no tool call, no other sentence, no second
+   question. End the turn at once.
+
+Rules:
+
+- Never use a blocking dialog for a timed question. A dialog stops the
+  monitor and the timer, and the user may not see it.
+- A dialog is for an untimed question only: a missing tool, an install, a
+  key, a login, `plan_pick` or a free-text answer. Use it only when the user
+  wrote in the last 5 minutes. The current turn must start from their
+  message, not from a background notice or a wake line. Else ask in plain
+  text.
+- While a head question is open, every reply of the chat ends with the
+  "Open question" block (`question list` gives it as `open_block`). This
+  includes the answer to an unrelated message of the user.
+- Show every head that `flow next` gives, also a `REPLAY`. A head that was
+  never shown comes back with `NOT SHOWN`. A head with no reply comes back
+  once with `REPOST`.
+- Never answer a shown or critical question `--by agent` without showing it.
+  One exception: a pure duplicate that the latest message of the user
+  already answers. Then give the reason with `--reason`, so the log keeps it.
+  The driver warns when an agent answers a critical question that was never
+  shown.
+- Read the reply with `AP question answer <qid> --reply "<reply>"`. A
+  reply that is not an option, a number or a known word comes back with
+  `understood: false` and the form again. Ask once more.
+
+### Waking the chat after a question
+
+The chat ends its turn after it shows a question. Something must wake it
+at the reminder time and at the deadline.
+
+| Host | What wakes the chat |
+|---|---|
+| Claude Code | The completion notice of `AP flow next` that runs in the background. Start it before the text, because a tool call cannot follow the text. |
+| Codex, and every host with no completion notice | `AP question shown --nudge`. A detached timer process (no model call) types one wake line into the owner tab at the reminder time and at the deadline. At the deadline it first takes the recommended answer, so the flow goes on when the chat is idle. |
+| No tab that can be typed into | A desktop notification. The reply of the user wakes the chat. |
+
+A Codex poll (`write_stdin`) needs an active turn, but the turn must end
+after the text. So do not wait for a poll in that turn. The woken chat runs
+`AP flow next --flow <flow>`. It gets `REPOST`, or the closed line and the
+next head.
+
+### Reminders of runner prompts
+
+A runner prompt of a standalone run and an agent timer have no queue
+question. Their reminders work the same way. On a `reminder` result of
+`AP ask-timer wait`, or a `reminder` event of `AP next`, show the whole
+stored form again as the last part, send `AP notify`, and end the turn.
+`AP ask-timer start --text` stores the form.
 
 ## Naming the Commands
 
