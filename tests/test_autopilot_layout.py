@@ -317,5 +317,54 @@ def package_imports():
     return out
 
 
+class RouteAgentDocs(unittest.TestCase):
+    """The orchestrator, worker and driver references describe `AP route-agent`."""
+
+    def text(self, name):
+        return (SKILLS / 'autopilot/references' / name).read_text(encoding='utf-8')
+
+    def test_the_orchestrator_and_the_driver_name_the_command_and_its_flags(self):
+        for name in ('orchestrator.md', 'driver.md'):
+            text = self.text(name)
+            with self.subTest(doc=name):
+                self.assertIn('route-agent', text)
+                for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
+                    self.assertIn(flag, text)
+                for value in ('watch', 'plan', 'run', 'review'):
+                    self.assertIn(value, text)
+        parser = subparsers(build_parser())['route-agent']
+        flags = {o for a in parser._actions for o in a.option_strings}
+        for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
+            self.assertIn(flag, flags)
+
+    def test_the_allowed_types_in_the_docs_are_the_types_of_the_parser(self):
+        parser = subparsers(build_parser())['route-agent']
+        action = next(a for a in parser._actions if '--type' in a.option_strings)
+        self.assertEqual(sorted(action.choices), ['plan', 'review', 'run', 'watch'])
+        self.assertIn('watch|plan|run|review', self.text('orchestrator.md'))
+        self.assertIn('watch\\|plan\\|run\\|review', self.text('driver.md'))
+
+    def test_the_orchestrator_says_how_the_start_uses_the_route(self):
+        text = self.text('orchestrator.md')
+        self.assertIn('briefs/<label>.md', text)
+        self.assertIn('never a story id', text.replace('\n', ' '))
+        self.assertIn('first brief decides', text.replace('\n', ' '))
+        self.assertIn('--timeout 60', text)
+        self.assertIn('does not apply', text.replace('\n', ' '))
+
+    def test_the_watch_rule_is_in_the_three_references(self):
+        for name in ('orchestrator.md', 'worker.md', 'driver.md'):
+            with self.subTest(doc=name):
+                text = self.text(name).replace('\n', ' ')
+                self.assertIn('watch', text)
+        worker = self.text('worker.md').replace('\n', ' ')
+        self.assertIn('type `watch`', worker)
+        self.assertIn('AP next <session> --worker <label>', worker)
+        self.assertIn('never polls in short chunks', worker)
+        driver = self.text('driver.md')
+        self.assertIn('`haiku`', driver)
+        self.assertIn('gpt-6-luna', driver)
+
+
 if __name__ == '__main__':
     unittest.main()

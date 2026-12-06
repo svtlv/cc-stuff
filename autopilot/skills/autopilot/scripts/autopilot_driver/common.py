@@ -262,7 +262,8 @@ NO_WINDOW = {'creationflags': 0x08000000} if WINDOWS else {}  # CREATE_NO_WINDOW
 
 
 def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True, label=None):
-    """(exit code, output); stderr=False leaves the diagnostics out of an output to parse.
+    """(exit code, output); stderr=False leaves the diagnostics out of an output to parse,
+    stderr='on-failure' keeps them only when the command exits with a non-zero code.
 
     label: a child that finishes its work when this process is killed (run_child). Each
     CHILD_WATCH callable learns its pid at the start, then comes crash point proc.<label>.started.
@@ -275,7 +276,8 @@ def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True, label=None):
             res = subprocess.run(**kwargs, capture_output=True, text=True, encoding='utf-8',
                                  errors='replace', timeout=timeout)
             code, out, err = res.returncode, res.stdout, res.stderr
-        return code, (out + (err if stderr else '')).strip()
+        keep = code != 0 if stderr == 'on-failure' else stderr
+        return code, (out + (err if keep else '')).strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
 

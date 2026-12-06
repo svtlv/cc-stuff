@@ -26,6 +26,6 @@ First use: triage. State: the task text, the repository docs (the agrouter `--do
 
 ## Related work
 
-- [Route subagents through agrouter](20261201-autopilot-agrouter-subagent-model-routing.md) uses the same classifier for model and effort; the two items can share the client and the key lookup.
+- Subagent model routing through agrouter (done) uses the same classifier for model and effort; the two items can share the client and the key lookup.
 - [Partner as flow expert](20261201-autopilot-partner-flow-expert.md) is another way to check flow decisions; Jev gives a fixed option, the partner gives a second opinion.
 - svtlv design `docs/designs/20261104-multi-user-digest.md` §8.5 and open question 12: the Jev idea for CoreAI decisions.

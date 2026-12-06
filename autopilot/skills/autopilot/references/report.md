@@ -22,8 +22,11 @@ duration, attempts, restarts, errors, `task_log`, `router_fallbacks`,
 during the session: time, `section`, `phase`, `task`, `model`, `how`,
 `fallback`); the full decision log in time order; `without_user`, every
 decision that the user did not make (by `auto`, `agent`, `autopilot`,
-`agrouter` or `ralphex`; user answers and notes are not in it);
-`timeouts`, the subset taken on a timeout; and, on the run's branch, the
+`agrouter` or `ralphex`; user answers, notes and `subagents` entries are
+not in it);
+`timeouts`, the subset taken on a timeout; `subagents`, one entry for each
+worker start that `AP route-agent` decided (`role`, `type`, `host`, `model`,
+`effort`, `source`, `cached`, `reason`); and, on the run's branch, the
 commits and a diffstat against the default branch. Also read the final
 plan file (it may have moved to `<plans_dir>/completed/`).
 
@@ -129,6 +132,15 @@ For a COMPLEX flow, first give the stories as a table from `steps`:
 Name each story with its ID and title (`Story 3: UserService`). Then give
 the task table of each story under a line `**Story 3: UserService**`.
 
+## Subagents
+One row for each entry of `subagents`, oldest first:
+| Role | Type | Model | Effort | Chosen by |
+"Chosen by" is "agrouter" for `source` `agrouter`, "rule (watch worker)"
+for `rule`, and "host default" when `source` is `host-default`. A `cached`
+entry says "same as the first". A null `model` or `effort` is "host
+default". Add the `reason` when it is set. When the list is empty, write
+"None. No worker was routed."
+
 ## Backlog items added
 One line per item of `backlog`: `- [<title>](<file>) (<worth>, <priority>)`,
 with the story when it has one. When the list is empty, write "None."
@@ -144,7 +156,7 @@ one next step.
 Do not add other sections. Problems that autopilot solved are already
 rows in "Decided without you". Routine restarts need only a count in the
 **Result** line when there are any. Give the executor and models used
-only in the task and step tables.
+only in the task and step tables and in the "Subagents" section.
 
 ## Delivery
 

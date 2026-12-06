@@ -100,6 +100,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `config-unset FILE KEY [--section S]` | Comment a key out so it inherits again. |
 | `set-docs --docs F... --doc-dirs D... [--replace-wrapper]` | Rewrite the `--doc` part of `claude_args` and regenerate an autopilot wrapper; a hand-written wrapper is kept unless `--replace-wrapper`. |
 | `catalog` | Models and efforts per CLI from the router config (global + local). |
+| `route-agent --flow ID --role R --type watch\|plan\|run\|review --brief-file F --host claude\|codex` | Pick the model and effort of a worker subagent before it starts. Prints one JSON line: `model`, `effort`, `source` (`agrouter`, `rule` or `host-default`) and `reason`; a `null` value means the host default. It runs `agrouter --cli HOST --prompt-file F` with the `--doc` files of the runner config in decision mode (it starts nothing; fixed timeout 20 s). It maps the decision by family for Claude Code (`claude-haiku-5-5` gives `haiku`; the Agent tool takes `sonnet`, `opus`, `haiku` and `fable`) and passes the model id as it is for Codex. An effort passes only when `catalog` lists it for that model. Type `watch` (a worker that only blocks in `next --worker`) is a rule: no agrouter call, `haiku` (Claude Code) or `gpt-6-luna` (Codex), effort `low`, only when the catalog enables the model. `--role` is a role name (`[a-z][a-z0-9-]*`, never a story id). The cache `flows/<flow>/routes.json` has the key host, role and type, and keeps failures too: the first brief decides for the role and type. The classifier key comes only from the user settings: when the repository's `.agrouter/config` sets a `url`, an `api_key` or a `classifier_provider` other than `typesafe` or `openai` (the values that `autopilot-setup` writes), agrouter is not called (host default), so the key and the brief never go to a place or a provider that the repository chose (a config that is not a regular file, or is over 1 MiB, gives the host default too). The scan reads the file as the agrouter parser does (it cuts only at a newline and drops a byte order mark) and also with every Python line break. Agrouter opens the file again after the check: the backlog item `20261206-agrouter-refuse-repository-classifier-key` asks agrouter to enforce the rule itself. The driver reads each runner config layer once, so the source check and the paths use the same text. A `--doc` path from the repository's runner config must resolve inside the checkout (links followed), or it is dropped, and agrouter gets the resolved absolute path; paths from the user's global runner config may point anywhere. A failure, a timeout, a bad answer or an unknown value gives the host default and exit code 0. A failed agrouter call shows the tail of its stderr in the `reason`. Each call writes one `kind: route` line to the flow's `decisions.jsonl`; `report` lists them in `subagents`. |
 
 `plan` and `run` add `--wait=900s` when no `wait_on_limit` is configured
 (see `limits.md`), and refuse to start when ralphex.windows or agrouter is not
@@ -521,6 +522,7 @@ autopilot.py
         quota
         runcmd · epicmerge
         sessions · steps
+        routing
         capabilities · events · publish · templates
         backlog · chataccount · gitlock
         flows
@@ -560,6 +562,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `updates.py` | tool versions, release lookup, pending and skipped updates |
 | `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`) |
 | `capabilities.py` | Claude and Codex status, executor fallback, review support, `catalog` |
+| `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the flow cache (`routes.json`) and the `route` decision line |
 | `doctor.py` | repository config states, `doctor` (also the launch method and sleep guard of active sessions), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |
 | `layout.py` | the docs folders, context files and the plan context line, `layout` |

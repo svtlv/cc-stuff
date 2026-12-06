@@ -23,6 +23,10 @@ front of every `AP` command, so every worktree uses the same flow state.
    worker is alive.
 4. Watch a runner session with `AP next <session> --worker <label>` in a
    loop. It holds a worker lease, keeps the owner chat and posts nothing.
+   A worker of type `watch` (its brief says so) only watches. It blocks in
+   `AP next <session> --worker <label>` with the default long timeout and
+   never polls in short chunks (`--timeout 60`). It runs on the cheapest
+   model, so a long blocking call costs almost nothing.
 5. Answer a trivial prompt at once with its recommendation: `AP answer
    <session> <answer flags> --by agent --reason "trivial: <why>"`
    ("Critical or Trivial" in `response-times.md`).
