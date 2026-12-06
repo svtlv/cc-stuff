@@ -22,4 +22,4 @@ During an autopilot run, the orchestrator picks a recommendation for every quest
 ## Related work
 
 - Feature step 2 of 3. Depends on [Background partner mode](20261201-partner-background-mode.md): a partner in a new terminal tab does not fit an unattended run.
-- [Route subagents through agrouter](20261201-autopilot-agrouter-subagent-model-routing.md) can pick the partner's model.
+- Subagent model routing through agrouter (done, `AP route-agent`) can pick the partner's model.

@@ -121,11 +121,11 @@ Note: the router decides, with no Claude tokens. A failed or unknown answer give
 - Delete: `docs/backlog/20261201-autopilot-agrouter-subagent-model-routing.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] delete the item file
-- [ ] remove its line 18 from `docs/backlog/README.md` and renumber the list after it
-- [ ] remove the link at line 29 of `docs/backlog/20261201-autopilot-jev-flow-decisions.md` and the link at line 25 of `docs/backlog/20261201-autopilot-partner-flow-expert.md`; keep the idea in plain words where it still helps
-- [ ] run `grep -rn "agrouter-subagent-model-routing" docs autopilot README.md`; only this plan and the epic design may still name the file
-- [ ] run the test suite - must pass before task 5
+- [x] delete the item file
+- [x] remove its line 18 from `docs/backlog/README.md` and renumber the list after it
+- [x] remove the link at line 29 of `docs/backlog/20261201-autopilot-jev-flow-decisions.md` and the link at line 25 of `docs/backlog/20261201-autopilot-partner-flow-expert.md`; keep the idea in plain words where it still helps
+- [x] run `grep -rn "agrouter-subagent-model-routing" docs autopilot README.md`; only this plan and the epic design may still name the file
+- [x] run the test suite - must pass before task 5
 
 ### Task 5: Verify acceptance criteria
 
