@@ -112,6 +112,12 @@ FAKE = textwrap.dedent('''\
         print('ralphex v1.7.0-windows.4'); sys.exit(0)
     def out(s, end='\\n'):
         sys.stdout.write(s + end); sys.stdout.flush()
+    def gate():
+        # a test that sets FAKE_GATE decides when the run goes on: no race on a slow machine
+        import time
+        path, end = os.environ.get('FAKE_GATE'), time.time() + 90
+        while path and not os.path.exists(path) and time.time() < end:
+            time.sleep(0.05)
     def line():
         return sys.stdin.readline().strip()
     def ask(question, options):
@@ -268,7 +274,7 @@ FAKE = textwrap.dedent('''\
         out('[26-01-01 10:00:00] {"cli":"claude","model":"claude-opus-5-5","effort":"xhigh"}')
         Path('src').mkdir(exist_ok=True)
         Path('src/cache.py').write_text('x = 1\\ny = 2\\n')
-        time.sleep(1.2); done('a', 'b'); commit('Task 1: one'); time.sleep(1.5)
+        gate(); time.sleep(1.2); done('a', 'b'); commit('Task 1: one'); time.sleep(1.5)
         out('--- task iteration 2 ---')
         # routing fails: agrouter warns, then its selection says what fell back, wrapped at spaces
         out("[26-01-01 10:00:01] agrouter: warning: Classifier routing failed at the classify stage")
@@ -307,7 +313,7 @@ FAKE = textwrap.dedent('''\
         out('[26-01-01 10:00:01] Task 1: add rate limiting')
         out("agrouter: You've hit your limit; weekly subscription quota exhausted; resets at 2099-01-01T00:00:00Z")
         out('[26-01-01 10:00:02] rate limit detected: "You' + "'" + 've hit your limit" in claude output, waiting 2s before retry...')
-        time.sleep(2.5)
+        time.sleep(2.5); gate()
         out("agrouter: You've hit your limit; weekly subscription quota exhausted; resets at 2099-01-01T00:00:00Z")
         out('[26-01-01 10:00:05] rate limit detected: "You' + "'" + 've hit your limit" in claude output, waiting 2s before retry...')
         time.sleep(2.5)

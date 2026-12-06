@@ -7,7 +7,7 @@ import ctypes
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import plistlib
 import shutil
 import signal
@@ -424,7 +424,7 @@ class LinuxLaunch(LaunchBase):
 
     def test_systemd_run_keeps_a_dollar_and_a_percent_literal(self):
         self.argv = [*SUPERVISE, '/state/${HOME}/s%h/session-1']
-        self.log = Path('/state/${HOME}/s%h/supervisor.log')
+        self.log = PurePosixPath('/state/${HOME}/s%h/supervisor.log')  # also when run on Windows
         self.launch('linux')
         call = self.tools.calls[0]
         self.assertIn('/state/$${HOME}/s%%h/session-1', call)
@@ -896,6 +896,7 @@ class StartResult(unittest.TestCase):
                     unittest.mock.patch.object(sessions, 'launch_supervisor', return_value=job):
                 result = sessions.start_session('plan', 'x', [], 1, None, prompt='x',
                                                 report=False)
+            os.chdir(cwd)  # Windows cannot remove the current folder of a process
         self.assertEqual((result['launch_method'], result['supervisor_pid']),
                          ('systemd-run', 4242))
 
@@ -1297,7 +1298,8 @@ class RunnerSurvives(unittest.TestCase):
         for patch in (
                 unittest.mock.patch.object(os, 'kill', kill),
                 unittest.mock.patch.object(os, 'killpg',
-                                           lambda *a: self.stopped.append(('killpg',) + a)),
+                                           lambda *a: self.stopped.append(('killpg',) + a),
+                                           create=True),  # Windows has no os.killpg
                 unittest.mock.patch.object(common, 'kill_tree',
                                            lambda *a, **k: self.stopped.append(('kill_tree',) + a)),
                 unittest.mock.patch.object(supervisor.Supervisor, 'kill_child',

@@ -530,14 +530,19 @@ class DriverProcess(TempHome):
 
     def test_a_session_under_profile_a_records_a_in_session_json_and_in_its_limit_episode(self):
         record = profile_record(self.tmp_home, 'A')
-        start = self.drive('run', '--plan', 'p.md', FAKE_MODE='limit-wait',
+        gate = self.tmp / 'gate'  # the limit episode stays open until the test saw it
+        start = self.drive('run', '--plan', 'p.md', FAKE_MODE='limit-wait', FAKE_GATE=str(gate),
                            CLAUDE_CONFIG_DIR=record['claude_config_dir'])
         sid = start['session']
         self.assertEqual(self.meta(sid)['account'], record)
-        rep = self.drive('wait', sid, '--timeout', '20')
+        # --since 0: the limit line can come before this wait starts
+        rep, deadline = {'limit': None, 'seq': 0}, time.time() + 40
+        while not rep['limit'] and time.time() < deadline:
+            rep = self.drive('wait', sid, '--timeout', '20', '--since', str(rep['seq']))
         self.assertEqual(rep['limit']['account'], 'A')  # the label of the episode of the limit line
         self.assertEqual(json.loads((self.sdir(sid) / 'state.json').read_text())['limit']['account'],
                          record)
+        gate.write_text('go')
         self.until(sid, 'done')
 
     def test_a_session_with_no_variable_records_default(self):
