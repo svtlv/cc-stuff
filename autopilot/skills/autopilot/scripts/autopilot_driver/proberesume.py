@@ -32,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from . import common, docsconfig
@@ -43,8 +44,14 @@ OPTIONS = ['--skip-git-repo-check', '--sandbox', 'read-only']
 FIRST_PROMPT = 'Reply with the single word: ready\n'
 SECOND_PROMPT = 'Reply with the single word: again\n'
 TAIL_LINES = 12
+STOP_WAIT_S = 10  # time to collect the output of a run that was just stopped
 
-SESSION_RE = re.compile(r'^\s*session id:\s*(\S+)', re.IGNORECASE | re.MULTILINE)
+# a Codex session id is a UUID: nothing else from stderr is ever passed on to a command line
+UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+SESSION_RE = re.compile(r'^\s*session id:\s*(' + UUID + r')\s*$', re.IGNORECASE | re.MULTILINE)
+# cmd.exe expands these even inside double quotes; the other syntax characters (& | < > ^) are
+# literal inside the quotes that launch_kwargs puts around the path
+CMD_EXPANDS = re.compile(r'[%!"]')
 MODEL_RE = re.compile(r'^\s*model:\s*(.+?)\s*$', re.IGNORECASE | re.MULTILINE)
 EFFORT_RE = re.compile(r'^\s*reasoning effort:\s*(.+?)\s*$', re.IGNORECASE | re.MULTILINE)
 
@@ -74,15 +81,61 @@ def find_wrapper(wrapper_arg):
     return (Path(repo) / wrapper['path']).resolve()
 
 
+def launch_kwargs(wrapper, argv):
+    """How the probe starts the wrapper: the file ralphex starts, not a helper behind it.
+
+    On Windows a .cmd wrapper runs as the .cmd itself, so a .cmd that drops %* fails the probe.
+    `common.command_kwargs` would start the generated .py companion and skip the .cmd.
+    """
+    if common.WINDOWS and Path(str(wrapper)).suffix.lower() in ('.cmd', '.bat'):
+        if CMD_EXPANDS.search(str(wrapper)):
+            raise OSError(f'the wrapper path {wrapper} holds a character that cmd.exe expands '
+                          'inside quotes (% ! "): move the repository or pass another --wrapper')
+        # shell=True gives one string to `cmd.exe /c "<string>"`. The path is always quoted, so a
+        # character such as & stays part of the path. The other words are fixed and hold no syntax.
+        return {'args': f'"{wrapper}" ' + subprocess.list2cmdline(list(map(str, argv))),
+                'shell': True}
+    return common.command_kwargs([wrapper, *argv])
+
+
+def stop_run(proc):
+    """Stop the run and its children, then collect what is left without waiting for ever."""
+    if common.WINDOWS:
+        common.run_quiet(['taskkill', '/T', '/F', '/PID', str(proc.pid)])
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.communicate(timeout=STOP_WAIT_S)
+    except subprocess.TimeoutExpired:
+        # a child that outlived the kill holds a pipe open: let go of the pipes. On Windows a
+        # close can wait for a reader thread of communicate(), so it runs apart and is not awaited.
+        def close_pipes():
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    pipe and pipe.close()
+                except (OSError, ValueError):
+                    pass
+        closer = threading.Thread(target=close_pipes, daemon=True)
+        closer.start()
+        closer.join(STOP_WAIT_S)
+
+
 def run_wrapper(wrapper, argv, prompt, folder):
     """Run the wrapper with `argv` and `prompt` on stdin: (exit code, stdout, stderr).
 
-    The wrapper starts agrouter and codex. On a timeout the whole process group stops, so no
+    The wrapper starts agrouter and codex. On a timeout or an interrupt the whole process group stops, so no
     Codex session keeps running and no child holds the pipes open.
     """
     group = {} if common.WINDOWS else {'start_new_session': True}
     try:
-        proc = subprocess.Popen(**common.command_kwargs([wrapper, *argv]), stdin=subprocess.PIPE,
+        proc = subprocess.Popen(**launch_kwargs(wrapper, argv), stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 encoding='utf-8', errors='replace', cwd=folder,
                                 **common.NO_WINDOW, **group)
@@ -91,16 +144,27 @@ def run_wrapper(wrapper, argv, prompt, folder):
     try:
         out, err = proc.communicate(prompt, timeout=RUN_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        if common.WINDOWS:
-            common.run_quiet(['taskkill', '/T', '/F', '/PID', str(proc.pid)])
-        else:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        proc.communicate()
+        stop_run(proc)
         return None, '', f'the run took more than {RUN_TIMEOUT_S:g} s'
+    except BaseException:
+        # Ctrl+C: the wrapper has its own process group, so the terminal does not stop it
+        stop_run(proc)
+        raise
     return proc.returncode, out, err
+
+
+def copy_router_config(folder):
+    """Give the throw-away folder the repository's `.agrouter/config`.
+
+    agrouter reads its local config from the working folder. Without it the probe could use
+    another classifier provider or key than a real run in the repository.
+    """
+    repo = common.git_root()
+    source = Path(repo) / '.agrouter' / 'config' if repo else None
+    if source and source.is_file():
+        target = Path(folder) / '.agrouter'
+        target.mkdir(exist_ok=True)
+        shutil.copyfile(source, target / 'config')
 
 
 def read_banner(stderr):
@@ -134,6 +198,7 @@ def cmd_probe_codex_resume(args):
                    'codex and agrouter')
     wrapper = find_wrapper(args.wrapper)
     with tempfile.TemporaryDirectory(prefix='autopilot-probe-codex-') as folder:
+        copy_router_config(folder)
         first = step(wrapper, ['exec', *OPTIONS], FIRST_PROMPT, folder)
         second = None
         if not first['error']:

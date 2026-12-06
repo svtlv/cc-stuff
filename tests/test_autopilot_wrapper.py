@@ -11,7 +11,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
-from autopilot_driver import common, docsconfig  # noqa: E402
+from autopilot_driver import common, docsconfig, ini, proberesume  # noqa: E402
+from unittest import mock  # noqa: E402
 ASSETS = ROOT / 'autopilot/skills/autopilot-setup/assets'
 
 SESSION = '019e1c3a-7b52-7d10-a3c4-5f6e8d9a0b12'
@@ -307,6 +308,11 @@ class DoctorWrapper(unittest.TestCase):
 
 FAKE_AGROUTER_RUNS_CODEX = textwrap.dedent('''\
     import subprocess, sys
+    import os
+    if os.environ.get('FAKE_AGROUTER_LOG'):
+        local = os.path.join('.agrouter', 'config')
+        with open(os.environ['FAKE_AGROUTER_LOG'], 'a', encoding='utf-8') as log:
+            log.write((open(local, encoding='utf-8').read() if os.path.isfile(local) else 'none') + '\\n')
     rest = sys.argv[sys.argv.index('--') + 1:]  # agrouter emits codex's own `exec`
     sys.exit(subprocess.run(['codex', 'exec', *rest]).returncode)
     ''')
@@ -385,6 +391,15 @@ class ProbeCodexResume(unittest.TestCase):
         self.assertEqual(first, 'exec --skip-git-repo-check --sandbox read-only')
         self.assertEqual(resume, 'exec --skip-git-repo-check --sandbox read-only resume '
                                  f"{out['first']['session_id']} -")
+
+    def test_the_probe_folder_gets_the_router_config_of_the_repository(self):
+        self.install()
+        (self.repo / '.agrouter').mkdir()
+        (self.repo / '.agrouter/config').write_text('provider-x', encoding='utf-8')
+        seen = self.log.with_name('agrouter.log')
+        code, out = self.ap('probe', 'codex-resume', env={'FAKE_AGROUTER_LOG': str(seen)})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen.read_text(encoding='utf-8').split(), ['provider-x', 'provider-x'])
 
     def test_another_id_is_not_the_same_session(self):
         self.install()
@@ -479,6 +494,720 @@ class ProbeCodexResume(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('codex-resume', out['error'])
         self.assertFalse((Path(self.env['AUTOPILOT_STATE_DIR']) / 'probes').exists())
+
+
+class ParseWrapperNames(unittest.TestCase):
+    """A document name with `$` or quotes survives install-wrapper and parse_wrapper."""
+    NAMES = ['Budget$2026.md', 'Guide "v2".md', "it's.md", 'plain.md']
+
+    def roundtrip(self, windows):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [sys.executable, str(DRIVER), 'install-wrapper', '--docs', *self.NAMES,
+                   '--doc-dirs', 'docs "x"']
+            if windows:
+                cmd.append('--windows')
+            res = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, encoding='utf-8')
+            command = json.loads(res.stdout)['codex_command']
+            return docsconfig.parse_wrapper(tmp, command)
+
+    def test_a_shell_wrapper_keeps_the_names(self):
+        wrapper = self.roundtrip(False)
+        self.assertEqual(wrapper['docs'], sorted(self.NAMES))
+        self.assertEqual(wrapper['doc_dirs'], ['docs "x"'])
+
+    def test_a_cmd_and_python_pair_keeps_the_names(self):
+        wrapper = self.roundtrip(True)
+        self.assertEqual(wrapper['docs'], sorted(self.NAMES))
+        self.assertEqual(wrapper['doc_dirs'], ['docs "x"'])
+
+    def test_shell_words_reads_quotes_as_bash_does(self):
+        self.assertEqual(docsconfig.shell_words(""" 'a "b".md' "old.md" "$root/x" """),
+                         ['a "b".md', 'old.md'])
+
+
+HAND_WRITTEN = '#!/bin/sh\nexec mine "$@"\n'
+
+
+def hand_written_installs(repo):
+    """A hand-written file at every path install-wrapper may write, so a test holds on any host."""
+    scripts = Path(repo) / '.ralphex/scripts'
+    scripts.mkdir(parents=True, exist_ok=True)
+    paths = [scripts / name for name in ('codex-agrouter.sh', 'codex-agrouter.cmd', 'codex-agrouter.py')]
+    for path in paths:
+        path.write_bytes(HAND_WRITTEN.encode('utf-8'))
+    return paths
+
+
+class UpgradeKeepsHandWrittenFiles(unittest.TestCase):
+    """The upgrade of a generated wrapper at a custom path never overwrites a hand-written file."""
+
+    def test_a_hand_written_file_at_the_install_path_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / '.ralphex/scripts').mkdir(parents=True)
+            generated = (ASSETS / 'codex-agrouter.sh').read_text(encoding='utf-8') \
+                .replace('__DOCS__', "  'AGENTS.md'").replace('__DOC_DIRS__', '')
+            (repo / 'old.sh').write_text(generated, encoding='utf-8')
+            mine = hand_written_installs(repo)
+            result = docsconfig.regenerate_wrapper(
+                str(repo), {'path': 'old.sh'}, ['AGENTS.md'], [])
+            self.assertIn('not overwritten', result['error'])
+            for path in mine:
+                self.assertEqual(path.read_bytes(), HAND_WRITTEN.encode('utf-8'))
+
+    def test_a_generated_file_at_the_install_path_is_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / '.ralphex/scripts').mkdir(parents=True)
+            old = '# autopilot-wrapper: generated\n'
+            (repo / '.ralphex/scripts/codex-agrouter.sh').write_text(old, encoding='utf-8')
+            result = docsconfig.regenerate_wrapper(
+                str(repo), {'path': '.ralphex/scripts/codex-agrouter.sh'}, ['AGENTS.md'], [])
+            self.assertTrue(result['ok'], result)
+
+
+class ProbeLaunch(unittest.TestCase):
+    """The probe starts the file ralphex starts, and a stuck stop never hangs it."""
+
+    def test_a_windows_cmd_wrapper_runs_as_the_cmd(self):
+        with mock.patch.object(common, 'WINDOWS', True):
+            kwargs = proberesume.launch_kwargs('C:/r/codex-agrouter.cmd', ['exec', 'resume'])
+        self.assertEqual(kwargs, {'args': '"C:/r/codex-agrouter.cmd" exec resume', 'shell': True})
+
+    def test_a_windows_cmd_path_with_an_ampersand_is_quoted_and_runs(self):
+        with mock.patch.object(common, 'WINDOWS', True):
+            for path in ('C:/Research & Development/x.cmd', 'C:/r&d/x.cmd'):
+                with self.subTest(path=path):
+                    kwargs = proberesume.launch_kwargs(path, ['exec', 'resume'])
+                    self.assertEqual(kwargs['args'], f'"{path}" exec resume')
+                    self.assertTrue(kwargs['shell'])
+
+    def test_a_stop_that_leaves_the_pipes_open_returns(self):
+        proc = mock.Mock(pid=1, stdin=mock.Mock(), stdout=mock.Mock(), stderr=mock.Mock())
+        proc.communicate.side_effect = subprocess.TimeoutExpired('x', 1)
+        with mock.patch.object(common, 'WINDOWS', True), \
+                mock.patch.object(common, 'run_quiet', return_value=(1, 'no process')):
+            proberesume.stop_run(proc)
+        proc.kill.assert_called_once()
+        proc.stdout.close.assert_called_once()
+        proc.communicate.assert_called_once_with(timeout=proberesume.STOP_WAIT_S)
+
+
+class InterruptedProbe(unittest.TestCase):
+    def test_ctrl_c_stops_the_wrapper_run(self):
+        proc = mock.Mock()
+        proc.communicate.side_effect = KeyboardInterrupt
+        with mock.patch.object(proberesume.subprocess, 'Popen', return_value=proc), \
+                mock.patch.object(proberesume, 'stop_run') as stop, \
+                self.assertRaises(KeyboardInterrupt):
+            proberesume.run_wrapper('w.sh', ['exec'], 'hi', '.')
+        stop.assert_called_once_with(proc)
+
+
+class SetDocsAndUpgradeSafety(unittest.TestCase):
+    """Windows hosts, list order and a refused set-docs (Codex review of Story 14)."""
+
+    def test_a_shell_wrapper_on_windows_guards_the_cmd_and_py_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / '.ralphex/scripts').mkdir(parents=True)
+            (repo / 'old.sh').write_text('# autopilot-wrapper: generated\n', encoding='utf-8')
+            mine = repo / '.ralphex/scripts/codex-agrouter.cmd'
+            mine.write_bytes(b'@echo mine\r\n')
+            with mock.patch.object(common, 'WINDOWS', True):
+                result = docsconfig.regenerate_wrapper(str(repo), {'path': 'old.sh'}, [], [])
+            self.assertIn('not overwritten', result['error'])
+            self.assertEqual(mine.read_bytes(), b'@echo mine\r\n')
+
+    def test_parse_wrapper_keeps_the_order_and_repeats_of_the_lists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            text = (ASSETS / 'codex-agrouter.sh').read_text(encoding='utf-8') \
+                .replace('__DOCS__', "  'z.md'\n  'a.md'\n  'z.md'") \
+                .replace('__DOC_DIRS__', "  'docs/y'\n  'docs/b'")
+            (repo / 'w.sh').write_text(text, encoding='utf-8')
+            wrapper = docsconfig.parse_wrapper(str(repo), 'w.sh')
+            self.assertEqual(wrapper['docs'], ['z.md', 'a.md', 'z.md'])
+            self.assertEqual(wrapper['doc_dirs'], ['docs/y', 'docs/b'])
+
+    def test_a_refused_set_docs_changes_no_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+            (repo / 'AGENTS.md').write_text('x', encoding='utf-8')
+            (repo / '.ralphex/scripts').mkdir(parents=True)
+            (repo / 'old.sh').write_text('# autopilot-wrapper: generated\n', encoding='utf-8')
+            mine = hand_written_installs(repo)
+            config = 'codex_command = old.sh\n'
+            (repo / '.ralphex/config').write_text(config, encoding='utf-8')
+            env = dict(os.environ, AUTOPILOT_STATE_DIR=str(repo / 'state'),
+                       AUTOPILOT_LAUNCH_METHOD='popen')
+            res = subprocess.run([sys.executable, str(DRIVER), 'set-docs', '--docs', 'AGENTS.md'],
+                                 cwd=repo, capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn('not overwritten', res.stdout)
+            self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
+            for path in mine:
+                self.assertEqual(path.read_bytes(), HAND_WRITTEN.encode('utf-8'))
+
+
+class CodexReviewRound3(unittest.TestCase):
+    """A hand-written .cmd, a failed installer, and a document name with a parenthesis."""
+
+    def test_a_hand_written_cmd_over_a_generated_py_stays_hand_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            scripts = repo / '.ralphex/scripts'
+            scripts.mkdir(parents=True)
+            py = (ASSETS / 'codex-agrouter.py').read_text(encoding='utf-8') \
+                .replace('autopilot-wrapper v2', 'autopilot-wrapper')
+            (scripts / 'codex-agrouter.py').write_text(py, encoding='utf-8')
+            mine = scripts / 'codex-agrouter.cmd'
+            mine.write_bytes(b'@echo off\r\npython "%~dp0codex-agrouter.py" %*\r\n')
+            wrapper = docsconfig.parse_wrapper(str(repo), '.ralphex/scripts/codex-agrouter.cmd')
+            self.assertEqual(wrapper['style'], 'hand-written')
+            self.assertIsNone(wrapper['version'])
+
+    def test_a_generated_cmd_pair_is_still_generated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            scripts = repo / '.ralphex/scripts'
+            scripts.mkdir(parents=True)
+            for name in ('codex-agrouter.cmd', 'codex-agrouter.py'):
+                text = (ASSETS / name).read_text(encoding='utf-8').replace('autopilot-wrapper v2', 'autopilot-wrapper')
+                (scripts / name).write_text(text, encoding='utf-8')
+            wrapper = docsconfig.parse_wrapper(str(repo), '.ralphex/scripts/codex-agrouter.cmd')
+            self.assertEqual((wrapper['style'], wrapper['version']), ('autopilot', 1))
+
+    def test_a_failed_installer_leaves_claude_args_as_they_were(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+            (repo / 'AGENTS.md').write_text('x', encoding='utf-8')
+            (repo / 'NEW.md').write_text('x', encoding='utf-8')
+            scripts = repo / '.ralphex/scripts'
+            scripts.mkdir(parents=True)
+            sh = (ASSETS / 'codex-agrouter.sh').read_text(encoding='utf-8') \
+                .replace('__DOCS__', "  'AGENTS.md'").replace('__DOC_DIRS__', '')
+            (scripts / 'codex-agrouter.sh').write_text(sh, encoding='utf-8')
+            config = ('codex_command = .ralphex/scripts/codex-agrouter.sh\n'
+                      'claude_command = agrouter\n'
+                      'claude_args = --model x --doc=AGENTS.md -- --tail\n')
+            (repo / '.ralphex/config').write_text(config, encoding='utf-8')
+            env = dict(os.environ, AUTOPILOT_STATE_DIR=str(repo / 'state'),
+                       RALPHEX_CONFIG_DIR=str(repo / 'global'), AUTOPILOT_CONFIG='/none',
+                       AUTOPILOT_LAUNCH_METHOD='popen')
+            bad = {'ok': False, 'error': 'disk full'}
+            with mock.patch.object(docsconfig, 'regenerate_wrapper', return_value=bad), \
+                    mock.patch.object(docsconfig.common, 'git_root', return_value=str(repo)), \
+                    mock.patch.dict(os.environ, env), \
+                    mock.patch.object(docsconfig, 'ROUTER', 'agrouter'), \
+                    self.assertRaises(SystemExit):
+                docsconfig.cmd_set_docs(mock.Mock(docs=['NEW.md'], doc_dirs=[], replace_wrapper=False))
+            self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
+
+    def test_parse_wrapper_reads_a_double_quoted_name_with_a_parenthesis(self):
+        self.assertEqual(docsconfig.shell_words('"Guide (v2).md" "README.md" "a\\"b.md"'),
+                         ['Guide (v2).md', 'README.md', 'a"b.md'])
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            text = (ASSETS / 'codex-agrouter.sh').read_text(encoding='utf-8') \
+                .replace('__DOCS__', '  "Guide (v2).md" "README.md"').replace('__DOC_DIRS__', '')
+            (repo / 'w.sh').write_text(text, encoding='utf-8')
+            wrapper = docsconfig.parse_wrapper(str(repo), 'w.sh')
+            self.assertEqual(wrapper['docs'], ['Guide (v2).md', 'README.md'])
+
+
+class ProbeSafety(unittest.TestCase):
+    def test_the_session_id_must_be_a_uuid(self):
+        self.assertEqual(proberesume.read_banner(f'session id: {SESSION}\n')['session_id'], SESSION)
+        for bad in ('session id: x & calc', 'session id: abc', 'session id: ' + SESSION + ' & dir'):
+            with self.subTest(bad=bad):
+                self.assertIsNone(proberesume.read_banner(bad)['session_id'])
+
+    def test_a_windows_batch_path_that_cmd_expands_is_refused(self):
+        with mock.patch.object(common, 'WINDOWS', True):
+            for path in ('C:/100%/codex-agrouter.cmd', 'C:/hi!/codex-agrouter.cmd'):
+                with self.subTest(path=path):
+                    with self.assertRaises(OSError):
+                        proberesume.launch_kwargs(path, ['exec'])
+            proberesume.launch_kwargs('C:/my repo/codex-agrouter.cmd', ['exec'])
+
+
+class CodexReviewRound4(unittest.TestCase):
+    """set-docs rollback, the marker, names that start with a dash and an escaped dollar sign."""
+
+    def test_a_failed_wrapper_install_puts_claude_args_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+            (repo / 'AGENTS.md').write_text('x', encoding='utf-8')
+            (repo / '.ralphex').mkdir()
+            config = ('codex_command = old.sh\nclaude_command = agrouter\n'
+                      'claude_args = --doc=old.md -- --x\n')
+            (repo / '.ralphex/config').write_text(config, encoding='utf-8')
+            (repo / 'old.sh').write_text('# autopilot-wrapper: generated\n', encoding='utf-8')
+            args = mock.Mock(docs=['AGENTS.md'], doc_dirs=[], replace_wrapper=False)
+            with mock.patch.object(docsconfig.common, 'git_root', return_value=str(repo)), \
+                    mock.patch.object(docsconfig, 'regenerate_wrapper',
+                                      return_value={'ok': False, 'error': 'boom'}), \
+                    self.assertRaises(SystemExit):
+                docsconfig.cmd_set_docs(args)
+            self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
+
+    def test_a_script_that_only_names_the_wrapper_path_is_hand_written(self):
+        text = '#!/bin/sh\nexec tools/autopilot-wrapper "$@"\n'
+        self.assertFalse(common.is_generated_wrapper(text))
+        self.assertIsNone(common.wrapper_version(text))
+        self.assertFalse(common.is_generated_wrapper('# calls tools/autopilot-wrapper\n'))
+        self.assertTrue(common.is_generated_wrapper('#!/bin/sh\n# autopilot-wrapper: x\n'))
+        self.assertTrue(common.is_generated_wrapper('@echo off\r\nREM autopilot-wrapper v2: x\r\n'))
+
+    def test_a_name_that_starts_with_a_dash_survives_regeneration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / '.ralphex/scripts').mkdir(parents=True)
+            old = '# autopilot-wrapper: generated\n'
+            (repo / '.ralphex/scripts/codex-agrouter.sh').write_text(old, encoding='utf-8')
+            result = docsconfig.regenerate_wrapper(
+                str(repo), {'path': '.ralphex/scripts/codex-agrouter.sh'},
+                ['-notes.md', '--force', 'b.md'], ['-dir'])
+            self.assertTrue(result['ok'], result)
+            wrapper = docsconfig.parse_wrapper(str(repo), result['codex_command'])
+            self.assertEqual(wrapper['docs'], ['-notes.md', '--force', 'b.md'])
+            self.assertEqual(wrapper['doc_dirs'], ['-dir'])
+
+    def test_an_escaped_dollar_sign_is_part_of_the_name(self):
+        self.assertEqual(docsconfig.shell_words(' "Budget\\$2026.md" "a\\`b.md" "$root/x" "`pwd`" '),
+                         ['Budget$2026.md', 'a`b.md'])
+
+
+class CodexReviewRound5(unittest.TestCase):
+    """A failed install puts the wrapper back, set-docs runs one at a time, prose is no marker."""
+
+    def make_repo(self, tmp, config):
+        repo = Path(tmp)
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+        (repo / 'AGENTS.md').write_text('x', encoding='utf-8')
+        (repo / '.ralphex/scripts').mkdir(parents=True)
+        (repo / '.ralphex/config').write_text(config, encoding='utf-8')
+        return repo
+
+    def test_a_failed_install_after_the_write_puts_the_wrapper_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'codex_command = .ralphex/scripts/codex-agrouter.sh\n')
+            wrapper = repo / '.ralphex/scripts/codex-agrouter.sh'
+            old = "# autopilot-wrapper: generated\ndocs=(\n  'old.md'\n)\n"
+            wrapper.write_text(old, encoding='utf-8')
+            wrapper.chmod(0o640)
+            real_run = subprocess.run
+
+            def run_and_fail(argv, **kwargs):
+                real_run(argv, **kwargs)  # the installer writes the new wrapper ...
+                return subprocess.CompletedProcess(argv, 1, '{"error": "chmod failed"}', '')
+
+            with mock.patch.object(docsconfig.subprocess, 'run', side_effect=run_and_fail):
+                result = docsconfig.regenerate_wrapper(
+                    str(repo), {'path': '.ralphex/scripts/codex-agrouter.sh'}, ['AGENTS.md'], [])
+            self.assertFalse(result.get('ok'))
+            self.assertEqual(wrapper.read_text(encoding='utf-8'), old)
+            if not common.WINDOWS:  # Windows keeps no POSIX mode bits
+                self.assertEqual(wrapper.stat().st_mode & 0o777, 0o640)
+
+    def test_a_failed_codex_command_write_puts_the_wrapper_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = 'codex_command = ./.ralphex/scripts/codex-agrouter.sh\n'
+            repo = self.make_repo(tmp, config)
+            wrapper = repo / '.ralphex/scripts/codex-agrouter.sh'
+            old = "# autopilot-wrapper: generated\ndocs=(\n  'old.md'\n)\n"
+            wrapper.write_text(old, encoding='utf-8')
+            with mock.patch.object(docsconfig, 'ini_set', side_effect=OSError('read-only')), \
+                    self.assertRaises(OSError):
+                docsconfig.regenerate_wrapper(
+                    str(repo), {'path': './.ralphex/scripts/codex-agrouter.sh'}, ['AGENTS.md'], [])
+            self.assertEqual(wrapper.read_text(encoding='utf-8'), old)
+            self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
+
+    def test_a_new_wrapper_file_is_removed_after_a_failed_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'codex_command = .ralphex/scripts/codex-agrouter.cmd\n')
+            real_run = subprocess.run
+
+            def run_and_fail(argv, **kwargs):
+                real_run(argv, **kwargs)
+                return subprocess.CompletedProcess(argv, 1, '', 'boom')
+
+            with mock.patch.object(docsconfig.subprocess, 'run', side_effect=run_and_fail):
+                result = docsconfig.regenerate_wrapper(
+                    str(repo), {'path': '.ralphex/scripts/codex-agrouter.sh'}, [], [])
+            self.assertFalse(result.get('ok'))
+            self.assertEqual(sorted(p.name for p in (repo / '.ralphex/scripts').iterdir()), [])
+
+    def test_a_rollback_skips_a_file_that_did_not_change_and_restores_the_rest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second, third = (Path(tmp) / n for n in ('a.cmd', 'b.py', 'c.sh'))
+            for path in (first, second, third):
+                path.write_bytes(b'old')
+            saved = docsconfig.snapshot_files([first, second, third])
+            third.write_bytes(b'new')  # only the file that the install wrote changed
+            real_write = Path.write_bytes
+
+            def write_bytes(path, data):
+                if Path(path).name == first.name:
+                    raise PermissionError('read-only')  # an unused wrapper must not be written
+                return real_write(path, data)
+
+            with mock.patch.object(Path, 'write_bytes', write_bytes):
+                docsconfig.restore_files(saved)
+            self.assertEqual(third.read_bytes(), b'old')
+
+    def test_a_rollback_goes_on_after_one_file_cannot_be_restored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp) / 'a.cmd', Path(tmp) / 'b.py'
+            for path in (first, second):
+                path.write_bytes(b'old')
+            saved = docsconfig.snapshot_files([first, second])
+            for path in (first, second):
+                path.write_bytes(b'new')
+            real_replace = common.replace_file
+
+            def replace_file(tmp, path):
+                if Path(path).name == first.name:
+                    raise PermissionError('read-only')
+                return real_replace(tmp, path)
+
+            with mock.patch.object(common, 'replace_file', replace_file), \
+                    self.assertRaises(OSError) as caught:
+                docsconfig.restore_files(saved)
+            self.assertIn('a.cmd', str(caught.exception))
+            self.assertEqual(second.read_bytes(), b'old')
+
+    def test_config_set_waits_for_the_config_lock_in_the_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'claude_command = x\n')
+            args = mock.Mock(file=str(repo / '.ralphex/config'), key='k', value='v', section=None,
+                             comment=None, value_stdin=False, private=False)
+            with mock.patch.object(common, 'git_root', return_value=str(repo)), \
+                    docsconfig.config_lock(str(repo)), \
+                    mock.patch.object(common, 'LOCK_WAIT_S', 0.1), \
+                    self.assertRaises(SystemExit):
+                ini.cmd_config_set(args)
+            self.assertNotIn('k = v', (repo / '.ralphex/config').read_text(encoding='utf-8'))
+            with mock.patch.object(common, 'git_root', return_value=str(repo)), \
+                    mock.patch.object(ini, 'emit'):
+                ini.cmd_config_set(args)  # the lock is free again
+            self.assertIn('k = v', (repo / '.ralphex/config').read_text(encoding='utf-8'))
+
+    def test_set_docs_holds_one_lock_so_a_second_call_waits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'claude_command = x\n')
+            args = mock.Mock(docs=['AGENTS.md'], doc_dirs=[], replace_wrapper=False)
+            with mock.patch.object(docsconfig.common, 'git_root', return_value=str(repo)), \
+                    docsconfig.config_lock(str(repo)), \
+                    mock.patch.object(common, 'LOCK_WAIT_S', 0.1), \
+                    self.assertRaises(SystemExit):
+                docsconfig.cmd_set_docs(args)
+            with mock.patch.object(docsconfig.common, 'git_root', return_value=str(repo)):
+                docsconfig.cmd_set_docs(args)  # the lock is free again
+
+    def test_a_comment_that_starts_with_the_marker_name_is_not_a_marker(self):
+        for text in ('# autopilot-wrapper is installed separately\n',
+                     '#!/bin/sh\n# autopilot-wrapper lives in tools/\n',
+                     'rem autopilot-wrapper vX: no\n'):
+            with self.subTest(text=text):
+                self.assertFalse(common.is_generated_wrapper(text))
+        self.assertTrue(common.is_generated_wrapper('# autopilot-wrapper\n'))
+        self.assertEqual(common.wrapper_version('# autopilot-wrapper v3: x\n'), 3)
+
+
+class CodexReviewRound6(unittest.TestCase):
+    """The lock follows the file, install-wrapper takes it, a first write is rolled back."""
+
+    make_repo = CodexReviewRound5.make_repo
+
+    def test_config_set_from_another_folder_still_takes_the_repository_lock(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as elsewhere:
+            repo = self.make_repo(tmp, 'claude_command = x\n')
+            args = mock.Mock(file=str(repo / '.ralphex/config'), key='k', value='v', section=None,
+                             comment=None, value_stdin=False, private=False)
+            old = os.getcwd()
+            os.chdir(elsewhere)  # not a repository: git_root() of the cwd is None
+            try:
+                with docsconfig.config_lock(str(repo)), \
+                        mock.patch.object(common, 'LOCK_WAIT_S', 0.1), \
+                        self.assertRaises(SystemExit):
+                    ini.cmd_config_set(args)
+            finally:
+                os.chdir(old)
+            self.assertNotIn('k = v', (repo / '.ralphex/config').read_text(encoding='utf-8'))
+
+    def test_install_wrapper_waits_for_the_config_lock(self):
+        from autopilot_driver import templates
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'claude_command = x\n')
+            args = mock.Mock(docs=[], doc_dirs=[], force=True, windows=False)
+            old = os.getcwd()
+            os.chdir(repo)
+            try:
+                with docsconfig.config_lock(str(repo)), \
+                        mock.patch.object(common, 'LOCK_WAIT_S', 0.1), \
+                        mock.patch.dict(os.environ, {}, clear=False), \
+                        self.assertRaises(SystemExit):
+                    os.environ.pop(ini.LOCK_HELD_ENV, None)
+                    templates.cmd_install_wrapper(args)
+                self.assertFalse((repo / '.ralphex/scripts/codex-agrouter.sh').exists())
+                with mock.patch.object(templates, 'emit'):
+                    templates.cmd_install_wrapper(args)  # the lock is free again
+            finally:
+                os.chdir(old)
+            self.assertTrue((repo / '.ralphex/scripts/codex-agrouter.sh').exists())
+
+    def test_set_docs_does_not_deadlock_on_its_own_install_wrapper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'codex_command = .ralphex/scripts/codex-agrouter.sh\n')
+            (repo / '.ralphex/scripts/codex-agrouter.sh').write_text(
+                "# autopilot-wrapper v1: generated\ndocs=(\n  'AGENTS.md'\n)\n", encoding='utf-8')
+            args = mock.Mock(docs=['AGENTS.md'], doc_dirs=[], replace_wrapper=False)
+            with mock.patch.object(common, 'git_root', return_value=str(repo)), \
+                    mock.patch.object(common, 'LOCK_WAIT_S', 5), \
+                    mock.patch.object(docsconfig, 'emit') as emitted:
+                docsconfig.cmd_set_docs(args)
+            self.assertTrue(emitted.call_args[0][0]['wrapper']['ok'])
+
+    def test_a_partial_first_config_write_is_rolled_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = ('claude_command = /x/agrouter\nclaude_args = --a -- --b\n')
+            repo = self.make_repo(tmp, config)
+            args = mock.Mock(docs=['AGENTS.md'], doc_dirs=[], replace_wrapper=False)
+            real_replace = common.replace_file
+            calls = []
+
+            def failing(tmp_path, dest):
+                if calls:  # only the first replace fails; the rollback replaces whole
+                    return real_replace(tmp_path, dest)
+                calls.append(dest)
+                raise OSError('disk full')
+
+            with mock.patch.object(docsconfig, 'ROUTER', 'agrouter'), \
+                    mock.patch.object(common, 'replace_file', failing), \
+                    self.assertRaises(OSError):
+                docsconfig.set_docs(args, str(repo))
+            self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
+
+    def test_a_document_name_that_looks_like_an_array_does_not_empty_doc_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            wrapper = repo / 'w.sh'
+            wrapper.write_text("# autopilot-wrapper v1: generated\ndocs=(\n  'Notes doc_dirs=().md'\n)\n"
+                               "doc_dirs=(\n  'docs/x'\n)\n", encoding='utf-8')
+            parsed = docsconfig.parse_wrapper(str(repo), 'w.sh')
+            self.assertEqual(parsed['docs'], ['Notes doc_dirs=().md'])
+            self.assertEqual(parsed['doc_dirs'], ['docs/x'])
+
+
+class CodexReviewRound7(unittest.TestCase):
+    """config-init takes the lock, a config write is atomic, a name has no line break."""
+
+    make_repo = CodexReviewRound5.make_repo
+
+    def test_config_init_waits_for_the_config_lock(self):
+        from autopilot_driver import templates
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'claude_command = x\n')
+            args = mock.Mock(tool='ralphex', dest=str(repo / '.ralphex/config'), force=True, merge=False)
+            with docsconfig.config_lock(str(repo)), \
+                    mock.patch.object(common, 'LOCK_WAIT_S', 0.1), \
+                    mock.patch.dict(os.environ, {}, clear=False), \
+                    self.assertRaises(SystemExit):
+                os.environ.pop(ini.LOCK_HELD_ENV, None)
+                templates.cmd_config_init(args)
+            self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), 'claude_command = x\n')
+
+    def test_a_write_that_fails_twice_keeps_the_config_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'claude_command = agrouter\nclaude_args = a -- b\n')
+            config = (repo / '.ralphex/config').read_text(encoding='utf-8')
+            args = mock.Mock(docs=['AGENTS.md'], doc_dirs=[], replace_wrapper=False)
+            with mock.patch.object(docsconfig, 'ROUTER', 'agrouter'), \
+                    mock.patch.object(common, 'replace_file', side_effect=OSError('disk full')), \
+                    self.assertRaises(OSError):
+                docsconfig.set_docs(args, str(repo))
+            self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
+            self.assertEqual([p.name for p in (repo / '.ralphex').iterdir()], ['config', 'scripts'])
+
+    def test_a_document_name_with_a_line_break_is_refused(self):
+        from autopilot_driver import templates
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'codex_command = .ralphex/scripts/codex-agrouter.sh\n')
+            name = 'a\ndoc_dirs=()\n.md'  # Windows cannot create this file: the check is mocked
+            args = mock.Mock(docs=[name], doc_dirs=[], replace_wrapper=False)
+            with mock.patch.object(Path, 'is_file', return_value=True), \
+                    self.assertRaises(SystemExit):
+                docsconfig.set_docs(args, str(repo))
+            old = os.getcwd()
+            os.chdir(repo)
+            try:
+                with self.assertRaises(SystemExit):
+                    templates.write_wrapper(mock.Mock(docs=[name], doc_dirs=[], force=True, windows=False))
+            finally:
+                os.chdir(old)
+            self.assertFalse((repo / '.ralphex/scripts/codex-agrouter.sh').exists())
+
+    def test_a_name_found_in_a_doc_dir_with_a_line_break_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'claude_command = agrouter\nclaude_args = a -- b\n')
+            (repo / 'docs').mkdir()
+            config = (repo / '.ralphex/config').read_text(encoding='utf-8')
+            args = mock.Mock(docs=[], doc_dirs=['docs'], replace_wrapper=False)
+            found = [repo / 'docs' / 'x\nclaude_args=y.md']
+            with mock.patch.object(docsconfig, 'ROUTER', 'agrouter'), \
+                    mock.patch.object(Path, 'glob', return_value=found), \
+                    self.assertRaises(SystemExit):
+                docsconfig.set_docs(args, str(repo))
+            self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
+
+
+class AtomicWrite(unittest.TestCase):
+    """write_atomic keeps a link, a private mode and an old file when a write fails."""
+
+    @unittest.skipIf(common.WINDOWS, 'a link needs a privilege on Windows')
+    def test_a_symbolic_link_stays_a_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / 'real'
+            real.write_text('old', encoding='utf-8')
+            link = Path(tmp) / 'link'
+            link.symlink_to(real)
+            common.write_atomic(link, 'new')
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(real.read_text(encoding='utf-8'), 'new')
+
+    @unittest.skipIf(common.WINDOWS, 'POSIX modes')
+    def test_the_temporary_file_is_never_wider_than_the_old_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config'
+            path.write_text('old', encoding='utf-8')
+            path.chmod(0o600)
+            modes = []
+            real_replace = common.replace_file
+            def spy(tmp_path, dest):
+                modes.append(os.stat(tmp_path).st_mode & 0o777)
+                real_replace(tmp_path, dest)
+            with mock.patch.object(common, 'replace_file', spy):
+                common.write_atomic(path, 'new')
+            self.assertEqual(modes, [0o600])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_a_failed_wrapper_install_keeps_the_old_wrapper(self):
+        from autopilot_driver import templates
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / '.ralphex/scripts'
+            dest.mkdir(parents=True)
+            wrapper = dest / 'codex-agrouter.sh'
+            wrapper.write_text('old wrapper', encoding='utf-8')
+            old = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(common, 'replace_file', side_effect=OSError('disk full')), \
+                        self.assertRaises(OSError):
+                    templates.write_wrapper(mock.Mock(docs=[], doc_dirs=[], force=True, windows=False))
+            finally:
+                os.chdir(old)
+            self.assertEqual(wrapper.read_text(encoding='utf-8'), 'old wrapper')
+            self.assertEqual([p.name for p in dest.iterdir()], ['codex-agrouter.sh'])
+
+    def test_a_wrapper_keeps_its_line_ends(self):
+        from autopilot_driver import templates
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.getcwd()
+            os.chdir(tmp)
+            try:
+                templates.write_wrapper(mock.Mock(docs=[], doc_dirs=[], force=True, windows=True))
+            finally:
+                os.chdir(old)
+            cmd = (Path(tmp) / '.ralphex/scripts/codex-agrouter.cmd').read_bytes()
+            self.assertIn(b'\r\n', cmd)
+            self.assertNotIn(b'\r\r', cmd)
+            self.assertNotIn(b'\r', (Path(tmp) / '.ralphex/scripts/codex-agrouter.py').read_bytes())
+
+
+class CodexReviewRound8(unittest.TestCase):
+    """A config link outside Git is locked, a missing link target stays, more line ends, ACLs."""
+
+    make_repo = CodexReviewRound5.make_repo
+
+    @unittest.skipIf(common.WINDOWS, 'a link needs a privilege on Windows')
+    def test_a_config_link_that_points_outside_git_still_takes_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            repo = self.make_repo(tmp, 'claude_command = x\n')
+            target = Path(outside) / 'config'
+            target.write_text('claude_command = x\n', encoding='utf-8')
+            (repo / '.ralphex/config').unlink()
+            (repo / '.ralphex/config').symlink_to(target)
+            args = mock.Mock(file=str(repo / '.ralphex/config'), key='k', value='v', section=None,
+                             comment=None, value_stdin=False, private=False)
+            with docsconfig.config_lock(str(repo)), \
+                    mock.patch.object(common, 'LOCK_WAIT_S', 0.1), \
+                    self.assertRaises(SystemExit):
+                ini.cmd_config_set(args)
+            self.assertNotIn('k = v', target.read_text(encoding='utf-8'))
+
+    @unittest.skipIf(common.WINDOWS, 'a link needs a privilege on Windows')
+    def test_a_rollback_keeps_a_config_link_whose_target_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            repo = self.make_repo(tmp, 'x = y\n')
+            link = repo / '.ralphex/config'
+            link.unlink()
+            link.symlink_to(Path(outside) / 'config')
+            common.write_atomic(link, 'claude_args = new\n')  # set-docs wrote the first config
+            docsconfig.restore_config(link, None, 'new')
+            self.assertTrue(link.is_symlink())
+            self.assertFalse((Path(outside) / 'config').exists())
+
+    def test_every_line_end_of_the_ini_reader_is_a_line_break(self):
+        for char in ('\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'):
+            self.assertTrue(ini.LINE_BREAK.search('a' + char + 'b'), repr(char))
+            self.assertEqual(len(('a' + char + 'b').splitlines()), 2, repr(char))
+        self.assertIsNone(ini.LINE_BREAK.search('a b\t.md'))
+
+    def test_a_document_name_with_a_unicode_line_separator_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.make_repo(tmp, 'claude_command = agrouter\nclaude_args = a -- b\n')
+            args = mock.Mock(docs=['a\u2028b.md'], doc_dirs=[], replace_wrapper=False)
+            with mock.patch.object(Path, 'is_file', return_value=True), \
+                    self.assertRaises(SystemExit):
+                docsconfig.set_docs(args, str(repo))
+
+    @unittest.skipIf(common.WINDOWS, 'POSIX modes')
+    def test_the_acl_of_the_old_file_is_copied_and_an_inherited_one_removed(self):
+        calls = []
+        names = {'old': ['system.posix_acl_access'], 'new': ['system.posix_acl_default', 'user.x']}
+
+        def lister(path):
+            return names['old' if str(path) == 'old' else 'new']
+        with mock.patch.object(os, 'listxattr', lister, create=True), \
+                mock.patch.object(os, 'getxattr', lambda p, n: b'acl', create=True), \
+                mock.patch.object(os, 'setxattr', lambda p, n, v: calls.append(('set', p, n)), create=True), \
+                mock.patch.object(os, 'removexattr', lambda p, n: calls.append(('rm', p, n)), create=True), \
+                mock.patch.object(common.shutil, 'copymode') as copymode:
+            common.copy_access('old', 'new')
+        self.assertEqual(sorted(calls), [('rm', 'new', 'system.posix_acl_default'),
+                                         ('set', 'new', 'system.posix_acl_access')])
+        copymode.assert_called_once_with('old', 'new')
+
+    @unittest.skipIf(common.WINDOWS, 'POSIX modes')
+    def test_an_acl_that_cannot_be_copied_fails_the_write_and_keeps_the_old_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config'
+            path.write_text('old', encoding='utf-8')
+            denied = OSError(13, 'denied')
+            with mock.patch.object(os, 'listxattr', lambda p: ['system.posix_acl_access'], create=True), \
+                    mock.patch.object(os, 'getxattr', lambda p, n: b'acl', create=True), \
+                    mock.patch.object(os, 'setxattr', mock.Mock(side_effect=denied), create=True), \
+                    mock.patch.object(os, 'removexattr', lambda p, n: None, create=True), \
+                    self.assertRaises(OSError):
+                common.write_atomic(path, 'new')
+            self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ['config'])
 
 
 if __name__ == '__main__':

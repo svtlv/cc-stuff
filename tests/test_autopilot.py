@@ -2573,7 +2573,7 @@ class UpgradeWrapper(unittest.TestCase):
         command = self.install()
         before = self.parsed(command)
         self.assertEqual((before['version'], before['docs'], before['doc_dirs']),
-                         (1, sorted(self.DOCS), self.DOC_DIRS))
+                         (1, list(self.DOCS), self.DOC_DIRS))
         config = self.config.read_bytes()
         out = self.ap('upgrade-wrapper')
         self.assertEqual((out['ok'], out['upgraded'], out['version'], out['to']),
@@ -2593,7 +2593,7 @@ class UpgradeWrapper(unittest.TestCase):
         self.assertTrue(out['upgraded'], out)
         after = self.parsed(command)
         self.assertEqual((after['version'], after['style'], after['docs'], after['doc_dirs']),
-                         (common.WRAPPER_VERSION, 'autopilot', sorted(self.DOCS), self.DOC_DIRS))
+                         (common.WRAPPER_VERSION, 'autopilot', list(self.DOCS), self.DOC_DIRS))
         for suffix in ('.cmd', '.py'):
             text = (self.repo / command).with_suffix(suffix).read_text(encoding='utf-8')
             self.assertIn(self.V2, text)
@@ -2601,17 +2601,20 @@ class UpgradeWrapper(unittest.TestCase):
         self.assertIn(f'codex_command = {command}', self.config.read_text())
 
     def test_upgrade_follows_a_wrapper_at_another_path_and_rewrites_the_config(self):
-        self.install()
-        elsewhere = self.repo / 'tools/codex-agrouter.sh'
-        elsewhere.parent.mkdir()
-        shutil.move(str(self.repo / '.ralphex/scripts/codex-agrouter.sh'), str(elsewhere))
-        self.config.write_text('codex_command = tools/codex-agrouter.sh\n')
+        command = self.install()
+        elsewhere = self.repo / 'tools'
+        elsewhere.mkdir()
+        scripts = self.repo / '.ralphex/scripts'
+        for path in sorted(scripts.iterdir()):  # the .sh file, or the .cmd and .py pair on Windows
+            shutil.move(str(path), str(elsewhere / path.name))
+        moved = f'tools/{Path(command).name}'
+        self.config.write_text(f'codex_command = {moved}\n')
         out = self.ap('upgrade-wrapper')
         self.assertTrue(out['upgraded'], out)
-        self.assertEqual(out['codex_command'], '.ralphex/scripts/codex-agrouter.sh')
-        self.assertIn('codex_command = .ralphex/scripts/codex-agrouter.sh', self.config.read_text())
-        self.assertEqual(self.parsed('.ralphex/scripts/codex-agrouter.sh')['docs'], sorted(self.DOCS))
-        self.assertIn(self.V1, elsewhere.read_text(encoding='utf-8'))  # the old file is not touched
+        self.assertEqual(out['codex_command'], command)
+        self.assertIn(f'codex_command = {command}', self.config.read_text())
+        self.assertEqual(self.parsed(command)['docs'], list(self.DOCS))
+        self.assertIn(self.V1, (self.repo / moved).read_text(encoding='utf-8'))  # the old file is not touched
 
     def test_a_hand_written_wrapper_keeps_its_bytes(self):
         hand = self.repo / '.ralphex/scripts/codex-agrouter.sh'

@@ -221,8 +221,10 @@ def build_parser(description=None):
     s.add_argument('--comment', help='full-line comment(s) written above the key')
     s.set_defaults(fn=cmd_config_set)
     s = sub.add_parser('install-wrapper')
-    s.add_argument('--docs', nargs='*', default=[], help='doc files, relative to the repo root')
-    s.add_argument('--doc-dirs', nargs='*', default=[], help='directories whose *.md are docs')
+    s.add_argument('--docs', nargs='*', action='extend', default=[],
+                   help='doc files, relative to the repo root (repeat --docs=<file> for a name that starts with -)')
+    s.add_argument('--doc-dirs', nargs='*', action='extend', default=[],
+                   help='directories whose *.md are docs')
     s.add_argument('--windows', action='store_true', help='install the .cmd + .py pair')
     s.add_argument('--force', action='store_true')
     s.set_defaults(fn=cmd_install_wrapper)

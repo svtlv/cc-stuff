@@ -1,14 +1,15 @@
 """The routing wrapper and its documentation arguments (set-docs)."""
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 from . import common
-from .common import die, emit, ROUTER, SCRIPT, WRAPPER_MARKER, WRAPPER_VERSION, wrapper_version
-from .ini import cli_config_paths, ini_set, merged
+from .common import die, emit, ROUTER, SCRIPT, WRAPPER_VERSION, is_generated_wrapper, wrapper_version
+from .ini import LINE_BREAK, LOCK_HELD_ENV, cli_config_paths, config_lock, ini_set, merged
 
 
 DOC_ARG_RE = re.compile(r'--doc=("(?:[^"\\]|\\.)*"|\S+)')
@@ -80,6 +81,29 @@ def forwards_args(text, suffix):
     return any(re.search(r'\$\{' + re.escape(name) + r'\[[@*]\]\}', rest) for name in names)
 
 
+SH_DOUBLE = r'"(?:[^"\\]|\\.)*"'  # a double-quoted word may hold ")" and \" or \\
+SH_WORD = re.compile(r"""(?:'[^']*'|""" + SH_DOUBLE + r"""|\\.)+""")
+SH_PART = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)""")
+SH_ARRAY = r"=\(((?:[^)'\"\\]|\\.|'[^']*'|" + SH_DOUBLE + r")*)\)"
+
+
+def shell_words(block):
+    """The literal words of a shell array body, read left to right as bash reads them.
+
+    A quote inside another quote is part of the word ('Guide "v2".md' is one word). A word
+    with a shell variable in double quotes is no literal path and is left out.
+    """
+    words = []
+    for match in SH_WORD.finditer(block):
+        parts = SH_PART.findall(match.group(0))
+        # an escaped \$ or \` is literal; a bare one starts an expansion
+        if any(re.search(r'[$`]', re.sub(r'\\.', '', double)) for _single, double, _escaped in parts):
+            continue
+        words.append(''.join(single or re.sub(r'\\([\\"$`])', r'\1', double) or escaped
+                             for single, double, escaped in parts))
+    return words
+
+
 def parse_wrapper(repo, codex_command):
     """What the Codex wrapper feeds the router: docs, folders, and who wrote it."""
     wrapper = Path(repo) / codex_command if codex_command else None
@@ -87,34 +111,37 @@ def parse_wrapper(repo, codex_command):
         return None
     text = wrapper.read_text(encoding='utf-8', errors='replace')
     versions = [wrapper_version(text)]
+    generated = is_generated_wrapper(text)  # the configured file itself, not a helper behind it
     forwards = forwards_args(text, wrapper.suffix)
     if wrapper.suffix.lower() == '.cmd':
         companion = wrapper.with_suffix('.py')
         if companion.is_file() and companion.name in text:
             python_text = companion.read_text(encoding='utf-8', errors='replace')
             forwards = forwards and forwards_args(python_text, '.py')
-            if WRAPPER_MARKER in python_text:
+            if is_generated_wrapper(python_text):
                 text = python_text
-                versions.append(wrapper_version(python_text))
+                # a hand-written .cmd that starts a generated .py stays hand-written
+                if generated:
+                    versions.append(wrapper_version(python_text))
     versions = [v for v in versions if v is not None]
     docs, folders = [], []
-    literal = {'docs': [], 'doc_dirs': []}  # single-quoted words: exact paths, "$" included
+    literal = {'docs': [], 'doc_dirs': []}  # exact paths: "$" and quotes stay as written
     # template style: docs=( 'x' ) doc_dirs=( 'docs/x' ) (older: "x"); hand-written:
     # --doc="$root/x", "$root"/docs/x/*.md
-    for name, target in (('docs', docs), ('doc_dirs', folders)):
-        block = re.search(name + r"=\(((?:[^)'\\]|\\.|'[^']*')*)\)", text)
+    for name in ('docs', 'doc_dirs'):
+        # the name starts a line (after an optional local/declare): "doc_dirs=()" inside a file name is no array
+        block = re.search(r'(?m)^[ \t]*(?:(?:local|declare|typeset|readonly)[ \t]+(?:-\w+[ \t]+)*)?'
+                          + name + SH_ARRAY, text)
         if block:
-            target += re.findall(r'"([^"$]+)"', block.group(1))
-            for word in re.findall(r"(?:'[^']*'\\')*'[^']*'", block.group(1)):
-                literal[name].append(re.sub(r"'\\''", "'", word)[1:-1])
+            literal[name] += shell_words(block.group(1))
     docs += re.findall(r'--doc="\$root/([^"]+)"', text)
     folders += re.findall(r'\$root"?/([^"*\s]+)/\*\.md', text)
-    for name, target in (('DOCS', docs), ('DOC_DIRS', folders)):
-        block = re.search(name + r' = (\[[^\n]*\])', text)
+    for name, key in (('DOCS', 'docs'), ('DOC_DIRS', 'doc_dirs')):
+        block = re.search(r'(?m)^[ \t]*' + name + r' = (\[[^\n]*\])', text)
         if block:
             try:
                 values = ast.literal_eval(block.group(1))
-                target += [v for v in values if isinstance(v, str)]
+                literal[key] += [v for v in values if isinstance(v, str)]
             except (ValueError, SyntaxError):
                 pass
     # quoted fragments of hand-written --doc="$root/x" entries are not paths
@@ -124,9 +151,9 @@ def parse_wrapper(repo, codex_command):
     docs = [d for d in docs if is_path(d)] + literal['docs']
     folders = [d for d in folders if is_path(d)] + literal['doc_dirs']
     # a cmd and Python pair counts as old when either file is old
-    return {'path': codex_command, 'style': 'autopilot' if WRAPPER_MARKER in text else 'hand-written',
+    return {'path': codex_command, 'style': 'autopilot' if generated else 'hand-written',
             'version': min(versions) if versions else None, 'forwards': forwards,
-            'routes': ROUTER in text, 'docs': sorted(set(docs)), 'doc_dirs': sorted(set(folders))}
+            'routes': ROUTER in text, 'docs': docs, 'doc_dirs': folders}
 
 
 def doc_drift(repo, claude_args, codex_command):
@@ -141,16 +168,41 @@ def doc_drift(repo, claude_args, codex_command):
     return {'missing': missing, 'unlisted': unlisted} if missing or unlisted else None
 
 
-def cmd_set_docs(args):
+def locked(command):
+    """Run a command that changes the repository config while it holds config_lock."""
+    def run(args):
+        repo = common.git_root()
+        if not repo:
+            die('not inside a git repository')
+        try:
+            with config_lock(repo):
+                command(args, repo)
+        except common.LockTimeout as exc:
+            die(str(exc))
+    run.__doc__ = command.__doc__
+    return run
+
+
+def set_docs(args, repo):
     """Change the routing docs in claude_args and the Codex wrapper together."""
-    repo = common.git_root()
     local = Path(repo) / '.ralphex/config'
     eff = merged(cli_config_paths(repo)).get('', {})
     missing = [d for d in args.docs if not (Path(repo) / d).is_file()] + \
         [d for d in args.doc_dirs if not (Path(repo) / d).is_dir()]
     if missing:
         die(f'not found: {", ".join(missing)}')
+    bad = [d for d in list(args.docs) + list(args.doc_dirs) if LINE_BREAK.search(d)]
+    if bad:
+        die(f'a name with a line break is not allowed: {", ".join(map(repr, bad))}')
+    wrapper = parse_wrapper(repo, eff.get('codex_command'))
+    replaces = bool(wrapper) and (wrapper['style'] != 'hand-written' or args.replace_wrapper)
+    if replaces:
+        # refuse before any file changes: claude_args and the wrapper change together or not at all
+        conflict = wrapper_conflict(repo, wrapper)
+        if conflict:
+            die(conflict)
     result = {'ok': True}
+    new_args = None
     claude_args = eff.get('claude_args', '')
     if ROUTER in eff.get('claude_command', '') and ' -- ' in claude_args:
         head, tail = claude_args.split(' -- ', 1)
@@ -158,19 +210,104 @@ def cmd_set_docs(args):
         files = list(args.docs) + sorted(
             str(p.relative_to(repo)).replace('\\', '/')
             for d in args.doc_dirs for p in (Path(repo) / d).glob('*.md'))
-        new = ' '.join([head] + [f'--doc={runner_arg(f)}' for f in dict.fromkeys(files)]) \
+        bad = [f for f in files if LINE_BREAK.search(f)]  # a name found in a folder
+        if bad:
+            die(f'a name with a line break is not allowed: {", ".join(map(repr, bad))}')
+        new_args = ' '.join([head] + [f'--doc={runner_arg(f)}' for f in dict.fromkeys(files)]) \
             + ' -- ' + tail
-        local.write_text(ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
-                                 'claude_args', new), encoding='utf-8')
-        result['claude_args'] = new
-    wrapper = parse_wrapper(repo, eff.get('codex_command'))
+        result['claude_args'] = new_args
+    before = local.read_text(encoding='utf-8') if local.exists() else None
+    if new_args is not None:
+        # claude_args goes first: a failed write here leaves the wrapper as it was
+        try:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            common.write_atomic(local, ini_set(before or '', 'claude_args', new_args))
+        except BaseException:
+            restore_config(local, before, new_args)  # a partial write must not stay
+            raise
     if wrapper:
-        if wrapper['style'] == 'hand-written' and not args.replace_wrapper:
+        if not replaces:
             result['wrapper'] = (f"{wrapper['path']} is hand-written and was not changed; "
                                  'pass --replace-wrapper to replace it with the template')
         else:
-            result['wrapper'] = regenerate_wrapper(repo, wrapper, args.docs, args.doc_dirs)
+            try:
+                result['wrapper'] = regenerate_wrapper(repo, wrapper, args.docs, args.doc_dirs)
+            except BaseException:
+                restore_config(local, before, new_args)
+                raise
+            if not result['wrapper'].get('ok'):
+                # the install failed: put claude_args back, so both lists stay the same
+                restore_config(local, before, new_args)
+                die(f"the wrapper {wrapper['path']} was not changed: "
+                    f"{result['wrapper'].get('error') or 'install-wrapper gave no result'}")
     emit(result)
+
+
+def restore_config(local, before, new_args):
+    """Put the repository config back as it was before set-docs changed claude_args."""
+    if new_args is None:
+        return
+    if before is None:
+        # a link to a missing file stays a link: write_atomic made the file it points to
+        Path(os.path.realpath(local)).unlink(missing_ok=True)
+    else:
+        common.write_atomic(local, before)
+
+
+def writes_windows_pair(wrapper):
+    """True when install-wrapper writes the .cmd and .py pair: for a .cmd wrapper, or on Windows."""
+    return Path(wrapper['path']).suffix.lower() == '.cmd' or common.WINDOWS
+
+
+def wrapper_conflict(repo, wrapper):
+    """The error text when install-wrapper would overwrite a file that autopilot did not generate.
+
+    install-wrapper writes the fixed folder .ralphex/scripts. A wrapper with another path does
+    not own the files there. Every file the install writes is checked, not only the wrapper's own.
+    """
+    own = (Path(repo) / wrapper['path']).resolve()
+    for name in ('codex-agrouter.cmd', 'codex-agrouter.py') if writes_windows_pair(wrapper) \
+            else ('codex-agrouter.sh',):
+        dest = Path(repo) / '.ralphex/scripts' / name
+        if dest.is_file() and dest.resolve() != own and \
+                not is_generated_wrapper(dest.read_text(encoding='utf-8', errors='replace')):
+            return (f'{dest.relative_to(repo).as_posix()} exists and is not an autopilot wrapper: '
+                    'it was not overwritten')
+    return None
+
+
+WRAPPER_FILES = ('codex-agrouter.cmd', 'codex-agrouter.py', 'codex-agrouter.sh')
+
+
+def snapshot_files(paths):
+    """The bytes and mode of each file in paths (None for a file that does not exist)."""
+    saved = {}
+    for path in paths:
+        path = Path(path)
+        saved[path] = (path.read_bytes(), path.stat().st_mode & 0o7777) if path.is_file() else None
+    return saved
+
+
+def restore_files(saved):
+    """Put every file of a snapshot back as it was.
+
+    A file that did not change is left alone, so a read-only file that the install never wrote
+    cannot stop the rollback. A file that cannot be restored does not stop the others: the
+    error is raised after every file was tried.
+    """
+    failed = []
+    for path, state in saved.items():
+        try:
+            if state is None:
+                if path.exists():
+                    path.unlink()
+            elif snapshot_files([path])[path] != state:
+                common.write_atomic(path, state[0])
+                path.chmod(state[1])
+        except OSError as exc:
+            failed.append(f'{path}: {exc}')
+    if failed:
+        raise OSError('could not put back: ' + '; '.join(failed))
 
 
 def regenerate_wrapper(repo, wrapper, docs, doc_dirs):
@@ -178,31 +315,48 @@ def regenerate_wrapper(repo, wrapper, docs, doc_dirs):
 
     The .cmd and .py pair stays a pair. When the new wrapper has another path, codex_command in
     the repository config follows it. Run from the repository root: install-wrapper writes
-    the relative folder .ralphex/scripts. Return the install-wrapper result.
+    the relative folder .ralphex/scripts. Return the install-wrapper result. When the install
+    or the config write fails, the wrapper files and the config are put back as they were.
     """
-    argv = ['install-wrapper', '--force', '--docs', *docs, '--doc-dirs', *doc_dirs]
-    if Path(wrapper['path']).suffix.lower() == '.cmd':
+    windows = writes_windows_pair(wrapper)
+    conflict = wrapper_conflict(repo, wrapper)
+    if conflict:
+        return {'ok': False, 'error': conflict}
+    # --docs=<name> keeps a name that starts with "-" from reading as an option
+    argv = ['install-wrapper', '--force', *(f'--docs={d}' for d in docs),
+            *(f'--doc-dirs={d}' for d in doc_dirs)]
+    if windows:
         argv.append('--windows')
-    res = subprocess.run([sys.executable, str(SCRIPT), *argv], cwd=repo,
-                         capture_output=True, text=True)
-    result = json.loads(res.stdout or '{}')
-    command = result.get('codex_command')
-    if command and command != wrapper['path']:
-        local = Path(repo) / '.ralphex/config'
-        local.write_text(ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
-                                 'codex_command', command), encoding='utf-8')
+    local = Path(repo) / '.ralphex/config'
+    saved = snapshot_files([Path(repo) / '.ralphex/scripts' / n for n in WRAPPER_FILES] + [local])
+    try:
+        res = subprocess.run([sys.executable, str(SCRIPT), *argv], cwd=repo,
+                             capture_output=True, text=True,
+                             env=dict(os.environ, **{LOCK_HELD_ENV: '1'}))
+        try:
+            result = json.loads(res.stdout or '{}')
+        except ValueError:
+            result = {'ok': False, 'error': (res.stderr or res.stdout or '').strip()[-300:]}
+        if not result.get('ok'):
+            # the install may have written some files before it failed
+            restore_files(saved)
+            return result
+        command = result.get('codex_command')
+        if command and command != wrapper['path']:
+            common.write_atomic(local, ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
+                                               'codex_command', command))
+    except BaseException:
+        restore_files(saved)
+        raise
     return result
 
 
-def cmd_upgrade_wrapper(args):
+def upgrade_wrapper(args, repo):
     """Write an older generated Codex wrapper again, with its doc lists kept.
 
     A hand-written wrapper and a current one stay as they are. The doc lists come from the
     wrapper itself, so no list is lost.
     """
-    repo = common.git_root()
-    if not repo:
-        die('not inside a git repository')
     eff = merged(cli_config_paths(repo)).get('', {})
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
     if not wrapper:
@@ -226,3 +380,7 @@ def cmd_upgrade_wrapper(args):
                   docs=wrapper['docs'], doc_dirs=wrapper['doc_dirs'],
                   message=f"{wrapper['path']} was version {wrapper['version']}; "
                           f'it is now version {WRAPPER_VERSION}'))
+
+
+cmd_set_docs = locked(set_docs)
+cmd_upgrade_wrapper = locked(upgrade_wrapper)
