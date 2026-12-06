@@ -101,20 +101,20 @@ queued prompt ──▶ safety deadline (3 x runtime)
 - Modify: `autopilot/skills/autopilot/references/driver.md`
 - Create: `tests/test_autopilot_decide.py`
 
-- [ ] `parse_duration` reads `now` as 0 (`0` and `0s` give 0 already)
-- [ ] Add the constant `NOT_ASKED = 'decide = 0'` in `timing.py`. Name `0` in the `about` text of `decide`, so the config template shows it
-- [ ] In `questions.add`, answer a `decide` question that has a recommendation at once when the timeout is 0: `by auto`, reason `NOT_ASKED`. A question without a recommendation still waits
-- [ ] Put this rule in one helper that `add` (after `save`) and `sweep` call. A kill between the save and the answer journal then leaves no open question: the next queue call answers it before it shows the head. The helper reads the stored `decision` and `timeout` and skips a stuck journal
-- [ ] In `report.py`, keep a `NOT_ASKED` decision in `without_user` and leave it out of `timeouts`
-- [ ] In `flow next`, post `⏩ <text> (decide = 0)` once for each flow decision line with `by auto` and reason `NOT_ASKED`. Keep the count in the flow cursor
-- [ ] In `flow next`, show a question that `decide = 0` answered as `⏩ <question> → <answer> (decide = 0)`, not as `⏱ ... no reply`
-- [ ] Update the `question add`, `flow next` and `policy` rows in `driver.md`
-- [ ] Test: `0`, `0s` and `now` give timeout 0 with no reminder; the default stays 3600 with a 900 reminder
-- [ ] Test: a `decide` question with `decide = 0` is answered at once by `auto`; with the default it stays open
-- [ ] Test: stop `add` after it saves the record (a mock makes the answer step fail). The next `poll` gives the `auto` answer and no head
-- [ ] Test: the worker commands (`AP log --flow ... --by auto --reason "decide = 0"`) make no question; `flow next` posts the line once
-- [ ] Test: the report lists each `decide = 0` decision (worker log and queue answer) in `without_user` and not in `timeouts`
-- [ ] Run `python3 -m unittest discover -s tests` - must pass before task 3
+- [x] `parse_duration` reads `now` as 0 (`0` and `0s` give 0 already)
+- [x] Add the constant `NOT_ASKED = 'decide = 0'` in `timing.py`. Name `0` in the `about` text of `decide`, so the config template shows it
+- [x] In `questions.add`, answer a `decide` question that has a recommendation at once when the timeout is 0: `by auto`, reason `NOT_ASKED`. A question without a recommendation still waits
+- [x] Put this rule in one helper that `add` (after `save`) and `sweep` call. A kill between the save and the answer journal then leaves no open question: the next queue call answers it before it shows the head. The helper reads the stored `decision` and `timeout` and skips a stuck journal
+- [x] In `report.py`, keep a `NOT_ASKED` decision in `without_user` and leave it out of `timeouts`
+- [x] In `flow next`, post `⏩ <text> (decide = 0)` once for each flow decision line with `by auto` and reason `NOT_ASKED`. Keep the count in the flow cursor
+- [x] In `flow next`, show a question that `decide = 0` answered as `⏩ <question> → <answer> (decide = 0)`, not as `⏱ ... no reply`
+- [x] Update the `question add`, `flow next` and `policy` rows in `driver.md`
+- [x] Test: `0`, `0s` and `now` give timeout 0 with no reminder; the default stays 3600 with a 900 reminder
+- [x] Test: a `decide` question with `decide = 0` is answered at once by `auto`; with the default it stays open
+- [x] Test: stop `add` after it saves the record (a mock makes the answer step fail). The next `poll` gives the `auto` answer and no head
+- [x] Test: the worker commands (`AP log --flow ... --by auto --reason "decide = 0"`) make no question; `flow next` posts the line once
+- [x] Test: the report lists each `decide = 0` decision (worker log and queue answer) in `without_user` and not in `timeouts`
+- [x] Run `python3 -m unittest discover -s tests` - must pass before task 3
 
 ### Task 3: The rule for the workers, the skills and setup
 

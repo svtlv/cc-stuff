@@ -4,19 +4,20 @@ list` finds the flows of a repository.
 It holds the flow watcher lease (flows/<flow>/watcher.json) and blocks until the head of the
 question queue is new (or is replayed to a new chat, or was reported but never shown), the
 reminder time of the head comes, a session of the flow has notable news, a story changes its state, a session is lost or no
-worker watches it, a claimed worker renews no lease for the watch gap, or the timeout ends.
+worker watches it, a claimed worker renews no lease for the watch gap, a worker logs an
+implement decision that `decide = 0` made, or the timeout ends.
 
 The flow cursor (flows/<flow>/seen.json) keeps what was reported: the head, the story states,
-the closed questions and the problems. The update lines of each session continue after the
-chat's cursor of that session (its seen.json), are tagged with the story and kind, and go to
-flows/<flow>/to-post.json for the Stop hook.
+the closed questions, the problems and the count of `decide = 0` lines. The update lines of
+each session continue after the chat's cursor of that session (its seen.json), are tagged with
+the story and kind, and go to flows/<flow>/to-post.json for the Stop hook.
 """
 import os
 import time
 
 from . import chataccount, common, qshow, waiting
 from .common import die, emit, now, read_json, session_active, write_json
-from .timing import clock
+from .timing import clock, NOT_ASKED
 from .events import event_line
 from .watch import WAIT_QUIET, events_since, lease_live, note_to_post, one_line
 from .wake import host_session_id, own_tab
@@ -82,6 +83,15 @@ def worker_quiet(flow, d, st):
     return quiet if quiet is not None and quiet > common.WATCH_GAP_S else None
 
 
+def not_asked(folder):
+    """The implement decisions that workers logged in the flow log because of `decide = 0`.
+
+    A queue answer has a qid and comes as a closed question, so it is not one of them.
+    """
+    return [d for d in common.read_jsonl(folder / 'decisions.jsonl')
+            if d.get('by') == 'auto' and d.get('reason') == NOT_ASKED and not d.get('qid')]
+
+
 def new_chat(old, cursor, owner):
     """True when this watch starts the lease of a new chat (a replacement chat).
 
@@ -113,6 +123,9 @@ class FlowWatch:
         state = info.get('state') or 'active'
         if state != (cur.get('state') or 'active'):
             found['flow_state'] = {'from': cur.get('state') or 'active', 'to': state}
+        skipped = not_asked(self.folder)
+        if skipped[cur.get('not_asked') or 0:]:
+            found['not_asked'] = skipped[cur.get('not_asked') or 0:]
         questions, head, due = poll_queue(flow)
         if head:
             new = head['qid'] != cur.get('head')
@@ -171,7 +184,7 @@ class FlowWatch:
         if lapsed:
             found['lapsed'] = lapsed
         self.last = {'info': info, 'questions': questions, 'head': head, 'steps': steps,
-                     'state': state,
+                     'state': state, 'not_asked': len(skipped),
                      'sessions': sessions, 'quiet_sessions': quiet_sessions}
         return found
 
@@ -181,7 +194,7 @@ class FlowWatch:
         workers, waiting_sessions = waiting.waiting_map(
             self.flow, [q for q in last['questions'] if q['state'] == 'open'])
         stories = waiting.waiting_stories(last['info'], workers)
-        updates = []
+        updates = [f"⏩ {d.get('text')} ({NOT_ASKED})" for d in found.get('not_asked') or []]
         for d, meta, st, fresh in last['sessions']:
             step = step_id(meta.get('step'))
             label = tag(meta, last['info'],
@@ -223,6 +236,7 @@ class FlowWatch:
             closed=sorted({q['qid'] for q in questions if q['state'] != 'open'},
                           key=lambda x: int(x.rsplit('.q', 1)[-1]))[-KEEP_CLOSED:],
             lost=sorted(set(cur.get('lost') or []) | {x['session'] for x in out['lost']}),
+            not_asked=last['not_asked'],
             unwatched={sid: t for sid, t in dict(
                 cur.get('unwatched') or {},
                 **{x['session']: now() for x in out['unwatched']}).items()
@@ -348,9 +362,13 @@ def flow_text(out):
         lines.append(f"{name}: {c.get('from') or 'new'} → {c['to']}{why}")
     for q in out.get('closed') or []:
         a = q.get('answer') or {}
-        lines.append(f"⏱ {q['qid']} no reply in {round(a.get('waited_min') or 0)} min: took "
-                     f"\"{a.get('summary')}\"" if q['state'] == 'answered' else
-                     f"• {q['qid']} is stale, nothing sent: {q.get('stale_reason')}")
+        if q['state'] != 'answered':
+            lines.append(f"• {q['qid']} is stale, nothing sent: {q.get('stale_reason')}")
+        elif a.get('reason') == NOT_ASKED:
+            lines.append(f"⏩ {q['question']} → {a.get('summary')} ({NOT_ASKED})")
+        else:
+            lines.append(f"⏱ {q['qid']} no reply in {round(a.get('waited_min') or 0)} min: "
+                         f"took \"{a.get('summary')}\"")
     for q in out.get('closed') or []:
         if q.get('accept_error'):
             lines.append(f"! {q['qid']}: the epic was not accepted: {q['accept_error']}")
