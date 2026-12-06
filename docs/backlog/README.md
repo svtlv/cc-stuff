@@ -59,3 +59,7 @@ The runner-lifetime, account-switch, and reset-wake items have different require
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
 - [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
   Closes the gap between the driver check and the agrouter config read.
+
+## Later (`worth: later`)
+
+- [Stop the runner gracefully when SIGINT is ignored by the parent shell](20261206-autopilot-stop-with-ignored-sigint.md) (P3).
