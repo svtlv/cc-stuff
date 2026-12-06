@@ -230,6 +230,18 @@ def load_launch_env(env_file, method, label):
     return env
 
 
+def reexec_supervisor(sdir, method, label, env):
+    """POSIX: replace this process by a fresh supervisor that has the clean environment.
+
+    A manager starts Python with a poor environment, and the package reads timing values at
+    import. The exec makes the imports, the timing values and the process environment
+    (`ps eww`, `/proc/<pid>/environ`) all show `env`. The pid stays, so the manager job keeps it.
+    """
+    argv = [sys.executable, str(common.SCRIPT), '_supervise', str(sdir),
+            '--launch-method', method, '--launch-label', label]
+    os.execve(sys.executable, argv, env)
+
+
 def spawn(argv, cwd, log, env, **kwargs):
     """A detached `Popen` whose output goes to `log` (the child keeps its own handle)."""
     with open(log, 'ab') as handle:

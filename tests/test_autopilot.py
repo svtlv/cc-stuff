@@ -279,8 +279,12 @@ FAKE = textwrap.dedent('''\
         time.sleep(1.5)
         sys.exit(0)
     if mode == 'env':
+        from autopilot_driver import hostenv
         leaked = [k for k in ('CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID') if k in os.environ]
-        out('LEAKED=' + ','.join(leaked)); sys.exit(0)
+        out('LEAKED=' + ','.join(leaked))
+        out('HOSTVARS=' + ','.join(hostenv.host_vars_in()))  # every session variable of the host
+        out('KEPT=' + ','.join(hostenv.kept_account_vars()))  # kept account values, names only
+        sys.exit(0)
     if mode == 'limit-wait':
         import time
         out('--- task iteration 1 ---')
@@ -350,6 +354,7 @@ class AutopilotDriver(unittest.TestCase):
         self.env = dict(os.environ, AUTOPILOT_CLI=str(fake),
                         AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_BACKOFF='0',
                         AUTOPILOT_NO_ROUTER='1', AUTOPILOT_LIMIT_MIN='1', AUTOPILOT_CODEX_LOGIN_OK='1',
+                        AUTOPILOT_LAUNCH_METHOD='popen',  # no test calls a real launchctl
                         RALPHEX_CONFIG_DIR=str(base / 'no-runner-config'),
                         AGROUTER_CONFIG_DIR=str(base / 'no-router-config'),
                         AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
@@ -851,6 +856,38 @@ class AutopilotDriver(unittest.TestCase):
         rep = self.until(sid, 'done')
         self.assertIn('LEAKED=', Path(rep['log']).read_text())
         self.assertNotIn('LEAKED=C', Path(rep['log']).read_text())
+
+    HOST_CHAT_VARS = {
+        'CLAUDECODE': '1', 'CLAUDE_CODE_SESSION_ID': 'chat-1', 'CLAUDE_CODE_ENTRYPOINT': 'cli',
+        'CLAUDE_CODE_MESSAGING_TOKEN': 'secret-message-token', 'ORCA_AGENT_SESSION_ID': 'orca-1',
+        'ORCA_AGENT_SESSION_SPAWN_TOKEN': 'secret-spawn-token', 'CODEX_THREAD_ID': 'thread-1',
+        'CODEX_SANDBOX': 'seatbelt', 'CODEX_SANDBOX_NETWORK_DISABLED': '1'}
+
+    def run_from_a_chat(self, **extra):
+        """A run started from a process that has the session variables of a chat."""
+        env = dict(self.env, FAKE_MODE='env', **self.HOST_CHAT_VARS, **extra)
+        (self.repo / 'p.md').write_text('### Task 1: a\n- [ ] a\n')
+        start = self.drive('run', '--plan', 'p.md', env=env)
+        rep = self.until(start['session'], 'done')
+        meta = json.loads((Path(start['state_dir']) / 'session.json').read_text())
+        return start, meta, Path(rep['log']).read_text()
+
+    def test_session_json_records_the_launch_and_no_session_variable_reaches_the_runner(self):
+        start, meta, log = self.run_from_a_chat()
+        self.assertEqual(start['launch_method'], 'popen')  # the test hook forces the plain start
+        self.assertEqual(meta['launch'], {'method': 'popen', 'label': '', 'host_vars': [],
+                                          'kept_account_vars': []})
+        self.assertIn('HOSTVARS=\n', log)
+        self.assertIn('KEPT=\n', log)
+        self.assertIn('LEAKED=\n', log)
+
+    def test_a_token_login_keeps_its_value_and_shows_only_its_name(self):
+        start, meta, log = self.run_from_a_chat(CLAUDE_CODE_OAUTH_TOKEN='secret-oauth-token')
+        self.assertEqual(meta['launch']['host_vars'], [])
+        self.assertEqual(meta['launch']['kept_account_vars'], ['CLAUDE_CODE_OAUTH_TOKEN'])
+        self.assertIn('HOSTVARS=\n', log)
+        self.assertIn('KEPT=CLAUDE_CODE_OAUTH_TOKEN\n', log)
+        self.assertNotIn('secret-oauth-token', json.dumps(meta))
 
     def test_running_model_and_executor_are_reported(self):
         plan = self.repo / 'p.md'

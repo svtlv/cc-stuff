@@ -1,5 +1,8 @@
 """Start the supervisor outside the host: the clean environment, the user job, the sleep guard
 and the host-lifetime probe (Story 1 of the limit-recovery epic)."""
+import argparse
+import ast
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -9,13 +12,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
-from autopilot_driver import common, hostenv, jobs, supervisor  # noqa: E402
+from autopilot_driver import cli, common, control, hostenv, jobs, sessions, supervisor  # noqa: E402
 
 # the session variables that an Orca chat, Claude Code and Codex set
 SESSION_VARS = {
@@ -630,6 +634,605 @@ class StartWithoutEnvFile(LaunchBase):
                          CLEAN_ENV)
         self.assertFalse(self.env_path.exists())
         self.assertEqual(self.tools.calls, [])
+
+
+class FakeJob:
+    """A job handle for `launch_supervisor`: `registers_after` polls it writes `running`."""
+
+    def __init__(self, sdir, method='popen', manager=False, registers_after=None, exit_code=None,
+                 attempts=None):
+        self.sdir = Path(sdir)
+        self.method = method
+        self.label = ''
+        # a manager job has no process: the launch asks the manager about once a second
+        self.proc = None if manager else object()
+        self.attempts = attempts or []
+        self.registers_after = registers_after
+        self.exit_code = exit_code
+        self.polls = 0
+        self.stopped = 0
+
+    @property
+    def pid(self):
+        return 4242
+
+    def poll(self):
+        self.polls += 1
+        if self.registers_after is not None and self.polls >= self.registers_after:
+            common.write_json(self.sdir / 'state.json', {'status': 'running', 'pid': 4242})
+        return self.exit_code
+
+    def stop(self):
+        self.stopped += 1
+
+
+class LaunchSupervisor(unittest.TestCase):
+    """`launch_supervisor` starts the supervisor through a job handle and waits for it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sdir = Path(self.tmp.name) / 'sessions' / 's1'
+        self.sdir.mkdir(parents=True)
+        common.write_json(self.sdir / 'session.json', {'kind': 'plan', 'flow': None})
+        common.write_json(self.sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': []})
+        self.starts = []
+
+    def launch(self, *jobs_made, flow=None, wait_s=None, plain_s=None):
+        """Run `launch_supervisor` with `launch_job` giving `jobs_made` in turn."""
+        queue = list(jobs_made)
+
+        def launch_job(argv, cwd, log, sdir, env, force=None):
+            self.starts.append({'argv': argv, 'cwd': cwd, 'log': log, 'env': env, 'force': force})
+            return queue.pop(0)
+
+        patches = [unittest.mock.patch.object(jobs, 'launch_job', launch_job),
+                   unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit),
+                   unittest.mock.patch.object(sessions, 'REGISTER_WAIT_S',
+                                              60 if wait_s is None else wait_s),
+                   unittest.mock.patch.object(sessions, 'PLAIN_WAIT_S',
+                                              5 if plain_s is None else plain_s)]
+        with contextlib.ExitStack() as stack:
+            mocks = [stack.enter_context(p) for p in patches]
+            self.die = mocks[1]
+            return sessions.launch_supervisor(self.sdir, self.tmp.name, flow)
+
+    def error(self):
+        return self.die.call_args[0][0]
+
+    def decisions(self):
+        path = self.sdir / 'decisions.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_the_job_starts_the_supervisor_with_the_clean_environment(self):
+        job = FakeJob(self.sdir, registers_after=3)
+        with unittest.mock.patch.dict(os.environ, {**SESSION_VARS, 'PATH': '/usr/bin'}):
+            self.assertIs(self.launch(job), job)
+        start = self.starts[0]
+        self.assertEqual(start['argv'], [sys.executable, str(common.SCRIPT), '_supervise',
+                                         str(self.sdir)])
+        self.assertEqual((start['cwd'], start['log'], start['force']),
+                         (self.tmp.name, self.sdir / 'supervisor.log', None))
+        self.assertEqual(hostenv.host_vars_in(start['env']), [])
+        self.assertEqual(start['env']['PATH'], '/usr/bin')
+
+    def test_it_waits_until_starting_ends(self):
+        job = FakeJob(self.sdir, registers_after=4)
+        self.launch(job)
+        self.assertEqual(job.polls, 5)  # four waiting steps, then the check after the loop
+        self.assertEqual(common.read_json(self.sdir / 'state.json')['status'], 'running')
+        self.assertEqual(job.stopped, 0)
+
+    def test_a_supervisor_that_exits_early_fails_the_launch(self):
+        job = FakeJob(self.sdir, exit_code=1)  # the plain method: no second try
+        with self.assertRaises(SystemExit):
+            self.launch(job)
+        self.assertIn('the supervisor exited before it started the runner', self.error())
+        state = common.read_json(self.sdir / 'state.json')
+        self.assertEqual((state['status'], state['last_error']), ('failed', self.error()))
+        self.assertEqual(len(self.starts), 1)
+
+    def test_a_job_that_never_registers_is_stopped_at_the_timeout_also_with_no_flow(self):
+        job = FakeJob(self.sdir, method='launchd', manager=True)
+        with self.assertRaises(SystemExit):
+            self.launch(job, wait_s=0)
+        self.assertEqual(job.stopped, 1)
+        self.assertIn('did not start in 0s and was stopped', self.error())
+        self.assertEqual(common.read_json(self.sdir / 'state.json')['status'], 'failed')
+
+    def test_every_manager_method_waits_the_long_time(self):
+        for method in jobs.MANAGER_METHODS:
+            with self.subTest(method=method):
+                common.write_json(self.sdir / 'state.json', {'status': 'starting'})
+                job = FakeJob(self.sdir, method=method, manager=True)
+                with self.assertRaises(SystemExit):
+                    self.launch(job, wait_s=0, plain_s=999)  # a long plain wait would hang
+                self.assertEqual(job.stopped, 1)
+
+    def test_a_plain_job_with_a_pid_that_is_still_starting_is_not_stopped_with_no_flow(self):
+        for method in ('popen', 'job-breakaway'):
+            with self.subTest(method=method):
+                common.write_json(self.sdir / 'state.json', {'status': 'starting'})
+                job = FakeJob(self.sdir, method=method)
+                self.assertIs(self.launch(job, plain_s=0), job)
+                self.assertEqual(job.stopped, 0)
+
+    def test_a_plain_job_is_stopped_at_the_timeout_in_a_flow(self):
+        job = FakeJob(self.sdir)
+        with unittest.mock.patch.object(sessions, 'load_flow', return_value={'flow': 'f'}), \
+                unittest.mock.patch.object(sessions, 'launch_lock', contextlib.nullcontext), \
+                unittest.mock.patch.object(sessions, 'launch_problem', return_value=None):
+            with self.assertRaises(SystemExit):
+                self.launch(job, flow='f', wait_s=0)
+        self.assertEqual(job.stopped, 1)
+        self.assertIn('did not start in 0s and was stopped', self.error())
+
+    def test_a_dead_manager_job_is_stopped_then_the_launch_tries_popen_once(self):
+        first = FakeJob(self.sdir, method='systemd-run', manager=True, exit_code=0)
+        second = FakeJob(self.sdir, method='popen', registers_after=2)
+        self.assertIs(self.launch(first, second), second)
+        self.assertEqual(first.stopped, 1)  # no job and no env file stay
+        self.assertEqual([s['force'] for s in self.starts], [None, 'popen'])
+        note = self.decisions()[0]
+        self.assertEqual((note['kind'], note['by']), ('note', 'autopilot'))
+        self.assertIn('systemd-run job ended before it registered', note['text'])
+        self.assertEqual(second.stopped, 0)
+
+    def test_the_retry_happens_under_the_same_flow_lock(self):
+        entered = []
+
+        @contextlib.contextmanager
+        def lock(flow):
+            entered.append(flow)
+            yield
+
+        first = FakeJob(self.sdir, method='launchd', manager=True, exit_code=0)
+        second = FakeJob(self.sdir, registers_after=1)
+        with unittest.mock.patch.object(sessions, 'launch_lock', lock):
+            self.launch(first, second, flow='f')
+        self.assertEqual(entered, ['f'])
+        self.assertEqual(len(self.starts), 2)
+
+    def test_a_second_failure_is_the_real_failure(self):
+        first = FakeJob(self.sdir, method='launchd', manager=True, exit_code=0)
+        second = FakeJob(self.sdir, method='popen', exit_code=3)
+        with self.assertRaises(SystemExit):
+            self.launch(first, second)
+        self.assertEqual(len(self.starts), 2)  # never a third try
+        self.assertIn('the supervisor exited before it started the runner', self.error())
+
+    def test_a_dead_plain_job_has_no_retry(self):
+        job = FakeJob(self.sdir, method='popen', exit_code=1)
+        with self.assertRaises(SystemExit):
+            self.launch(job)
+        self.assertEqual(len(self.starts), 1)
+
+    def test_a_job_that_registered_and_then_died_is_not_retried(self):
+        common.write_json(self.sdir / 'state.json', {'status': 'running', 'pid': 1})
+        job = FakeJob(self.sdir, method='launchd', manager=True, exit_code=0)
+        self.assertIs(self.launch(job), job)
+        self.assertEqual((len(self.starts), job.stopped), (1, 0))
+
+    def test_failed_manager_methods_leave_one_note(self):
+        job = FakeJob(self.sdir, registers_after=1,
+                      attempts=[('launchd', 'bootstrap failed'), ('launchctl-submit', 'no')])
+        self.launch(job)
+        note = self.decisions()[0]
+        self.assertIn('popen method', note['text'])
+        self.assertIn('launchd: bootstrap failed', note['reason'])
+        self.assertIn('launchctl-submit: no', note['reason'])
+
+    def test_no_note_when_the_first_method_worked(self):
+        self.launch(FakeJob(self.sdir, registers_after=1))
+        self.assertEqual(self.decisions(), [])
+
+
+class StartResult(unittest.TestCase):
+    """`launch_session` reports the method and the pid of the job."""
+
+    def test_the_result_names_the_launch_method_and_the_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'repo'
+            repo.mkdir()
+            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+            job = FakeJob(Path(tmp), method='systemd-run', manager=True)
+            usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True}}
+            cwd = os.getcwd()
+            self.addCleanup(os.chdir, cwd)
+            os.chdir(repo)
+            with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(Path(tmp) / 's'),
+                                                       'AUTOPILOT_CONFIG': '/none'}), \
+                    unittest.mock.patch.object(sessions, 'require_tools', return_value='ralphex'), \
+                    unittest.mock.patch.object(sessions, 'review_capability', return_value=usable), \
+                    unittest.mock.patch.object(sessions, 'runner_has_plan_review',
+                                               return_value=True), \
+                    unittest.mock.patch.object(sessions, 'launch_supervisor', return_value=job):
+                result = sessions.start_session('plan', 'x', [], 1, None, prompt='x',
+                                                report=False)
+        self.assertEqual((result['launch_method'], result['supervisor_pid']),
+                         ('systemd-run', 4242))
+
+
+class FakeSupervisor:
+    """The part of `Supervisor` that `cmd_supervise` touches."""
+    made = []
+
+    def __init__(self, sdir):
+        self.sdir = Path(sdir)
+        self.meta = common.read_json(self.sdir / 'session.json', {}) or {}
+        self.state = {}
+        self.calls = []
+        self.fail = None
+        self.events = []
+        FakeSupervisor.made.append(self)
+
+    def run(self):
+        self.calls.append('run')
+        if self.fail:
+            raise self.fail
+
+    def linger(self):
+        self.calls.append('linger')
+
+    def event(self, kind, **data):
+        self.events.append((kind, data))
+
+
+class Supervise(unittest.TestCase):
+    """`_supervise` with and without `--env-file`, and the record of how it started."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sdir = Path(self.tmp.name) / 'sessions' / 's1'
+        self.sdir.mkdir(parents=True)
+        self.repo = Path(self.tmp.name) / 'repo'
+        self.repo.mkdir()
+        common.write_json(self.sdir / 'session.json', {'kind': 'run', 'repo': str(self.repo)})
+        self.env_file = self.sdir / jobs.ENV_FILE
+        FakeSupervisor.made = []
+        self.tools = FakeTools()
+        self.chdir = unittest.mock.Mock()
+        for patch in (unittest.mock.patch.object(supervisor, 'Supervisor', FakeSupervisor),
+                      unittest.mock.patch.object(common, 'run_quiet', self.tools),
+                      unittest.mock.patch.object(jobs, 'user_domain', return_value='gui/501'),
+                      unittest.mock.patch.object(os, 'chdir', self.chdir),
+                      unittest.mock.patch.object(common, 'WINDOWS', False)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def args(self, **kwargs):
+        values = {'sdir': str(self.sdir), 'env_file': None, 'launch_method': 'popen',
+                  'launch_label': ''}
+        return argparse.Namespace(**{**values, **kwargs})
+
+    def test_a_start_with_an_env_file_loads_deletes_and_re_executes_with_the_clean_environment(self):
+        self.env_file.write_text(json.dumps(CLEAN_ENV))
+        with unittest.mock.patch.object(os, 'execve') as execve:
+            supervisor.cmd_supervise(self.args(env_file=str(self.env_file),
+                                               launch_method='launchd', launch_label='autopilot-x-1'))
+        self.assertFalse(self.env_file.exists())
+        execve.assert_called_once_with(
+            sys.executable,
+            [sys.executable, str(common.SCRIPT), '_supervise', str(self.sdir),
+             '--launch-method', 'launchd', '--launch-label', 'autopilot-x-1'], CLEAN_ENV)
+        self.assertEqual(FakeSupervisor.made, [])  # the exec replaces this process
+        self.assertEqual(self.tools.calls, [])  # the job lives on in the manager
+
+    def test_the_re_executed_command_has_no_env_file(self):
+        self.env_file.write_text(json.dumps(CLEAN_ENV))
+        with unittest.mock.patch.object(os, 'execve') as execve:
+            supervisor.cmd_supervise(self.args(env_file=str(self.env_file)))
+        self.assertNotIn('--env-file', execve.call_args[0][1])
+
+    def test_a_start_with_an_env_file_that_is_gone_releases_the_job_and_exits_with_zero(self):
+        with unittest.mock.patch.object(os, 'execve') as execve:
+            with self.assertRaises(SystemExit) as raised:
+                supervisor.cmd_supervise(self.args(env_file=str(self.env_file),
+                                                   launch_method='launchctl-submit',
+                                                   launch_label='autopilot-x-1'))
+        self.assertEqual(raised.exception.code, 0)
+        execve.assert_not_called()
+        self.assertEqual(FakeSupervisor.made, [])
+        self.assertEqual(self.tools.calls, [['launchctl', 'remove', 'autopilot-x-1']])  # once
+
+    def test_a_failed_exec_removes_the_job_and_raises(self):
+        self.env_file.write_text(json.dumps(CLEAN_ENV))
+        with unittest.mock.patch.object(os, 'execve', side_effect=OSError('no exec')):
+            with self.assertRaises(OSError):
+                supervisor.cmd_supervise(self.args(env_file=str(self.env_file),
+                                                   launch_method='launchd', launch_label='l1'))
+        self.assertEqual(self.tools.calls, [['launchctl', 'bootout', 'gui/501/l1']])
+
+    def test_windows_applies_the_file_in_place_and_runs(self):
+        self.env_file.write_text(json.dumps({'ONLY': 'this'}))
+        with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                unittest.mock.patch.object(os, 'execve') as execve, \
+                unittest.mock.patch.dict(os.environ, {'GONE': '1'}):
+            supervisor.cmd_supervise(self.args(env_file=str(self.env_file)))
+            self.assertEqual(dict(os.environ), {'ONLY': 'this'})
+        execve.assert_not_called()  # Windows has no exec that keeps the pid
+        self.assertEqual(FakeSupervisor.made[0].calls, ['run', 'linger'])
+
+    def test_a_start_without_an_env_file_runs_in_the_repository(self):
+        supervisor.cmd_supervise(self.args())
+        self.chdir.assert_called_once_with(str(self.repo))
+        self.assertEqual(FakeSupervisor.made[0].calls, ['run', 'linger'])
+
+    def test_a_missing_repository_folder_does_not_stop_the_start(self):
+        self.chdir.side_effect = OSError('gone')
+        supervisor.cmd_supervise(self.args())
+        self.assertEqual(FakeSupervisor.made[0].calls, ['run', 'linger'])
+
+    def test_the_launch_record_holds_the_method_the_label_and_the_names_only(self):
+        env = {**SESSION_VARS, 'CLAUDE_CODE_OAUTH_TOKEN': 'secret-oauth-token', 'PATH': '/usr/bin'}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            supervisor.cmd_supervise(self.args(launch_method='launchd', launch_label='l1'))
+        text = (self.sdir / 'session.json').read_text()
+        launch = json.loads(text)['launch']
+        self.assertEqual(launch['method'], 'launchd')
+        self.assertEqual(launch['label'], 'l1')
+        self.assertEqual(launch['kept_account_vars'], ['CLAUDE_CODE_OAUTH_TOKEN'])
+        self.assertEqual(launch['host_vars'], sorted(SESSION_VARS))  # this process kept them
+        self.assertNotIn('secret-oauth-token', text)
+        self.assertNotIn('secret-spawn-token', text)
+
+    def test_a_clean_process_records_an_empty_host_vars_list(self):
+        with unittest.mock.patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True):
+            supervisor.cmd_supervise(self.args())
+        self.assertEqual(common.read_json(self.sdir / 'session.json')['launch'],
+                         {'method': 'popen', 'label': '', 'host_vars': [], 'kept_account_vars': []})
+
+    def test_the_record_is_written_before_the_run_and_survives_later_writes_of_the_meta(self):
+        seen = {}
+        original = FakeSupervisor.run
+
+        def run(sup):
+            seen['launch'] = common.read_json(sup.sdir / 'session.json').get('launch')
+            sup.meta['executor'] = 'codex'  # the executor fallback writes the whole meta again
+            common.write_json(sup.sdir / 'session.json', sup.meta)
+            return original(sup)
+
+        with unittest.mock.patch.object(FakeSupervisor, 'run', run):
+            supervisor.cmd_supervise(self.args())
+        self.assertEqual(seen['launch']['method'], 'popen')
+        final = common.read_json(self.sdir / 'session.json')
+        self.assertEqual((final['executor'], final['launch']['method']), ('codex', 'popen'))
+
+    def test_the_default_method_is_popen_for_a_start_without_launch_options(self):
+        supervisor.cmd_supervise(argparse.Namespace(sdir=str(self.sdir)))
+        self.assertEqual(common.read_json(self.sdir / 'session.json')['launch']['method'], 'popen')
+
+    def test_the_job_is_released_as_the_last_step(self):
+        order = []
+        with unittest.mock.patch.object(FakeSupervisor, 'run', lambda sup: order.append('run')), \
+                unittest.mock.patch.object(FakeSupervisor, 'linger',
+                                           lambda sup: order.append('linger')), \
+                unittest.mock.patch.object(jobs, 'release_job',
+                                           side_effect=lambda m, l: order.append(('release', m, l))):
+            supervisor.cmd_supervise(self.args(launch_method='launchd', launch_label='l1'))
+        self.assertEqual(order, ['run', 'linger', ('release', 'launchd', 'l1')])
+
+    def test_the_job_is_released_also_after_a_crash(self):
+        def run(sup):
+            raise RuntimeError('boom')
+
+        with unittest.mock.patch.object(FakeSupervisor, 'run', run), \
+                unittest.mock.patch.object(jobs, 'release_job') as release:
+            with self.assertRaises(RuntimeError):
+                supervisor.cmd_supervise(self.args(launch_method='launchd', launch_label='l1'))
+        release.assert_called_once_with('launchd', 'l1')
+        kind, data = FakeSupervisor.made[0].events[0]
+        self.assertEqual((kind, data['category']), ('failed', 'internal'))
+
+    def test_the_job_is_released_when_the_supervisor_cannot_be_made(self):
+        with unittest.mock.patch.object(supervisor, 'Supervisor', side_effect=KeyError('repo')), \
+                unittest.mock.patch.object(jobs, 'release_job') as release:
+            with self.assertRaises(KeyError):
+                supervisor.cmd_supervise(self.args(launch_method='launchd', launch_label='l1'))
+        release.assert_called_once_with('launchd', 'l1')
+
+    def test_a_plain_method_runs_no_manager_command(self):
+        supervisor.cmd_supervise(self.args())
+        self.assertEqual(self.tools.calls, [])
+
+
+class SupervisorCommandLine(unittest.TestCase):
+    def test_the_parser_takes_the_launch_options(self):
+        args = cli.build_parser().parse_args(
+            ['_supervise', '/s', '--env-file', '/s/supervisor.env', '--launch-method', 'launchd',
+             '--launch-label', 'autopilot-x'])
+        self.assertEqual((args.sdir, args.env_file, args.launch_method, args.launch_label),
+                         ('/s', '/s/supervisor.env', 'launchd', 'autopilot-x'))
+
+    def test_the_old_form_still_parses_with_the_plain_method(self):
+        args = cli.build_parser().parse_args(['_supervise', '/s'])
+        self.assertEqual((args.env_file, args.launch_method, args.launch_label),
+                         (None, 'popen', ''))
+
+
+class ResumeAndStop(unittest.TestCase):
+    def test_resume_extra_drops_the_old_launch_record(self):
+        meta = {'kind': 'run', 'target': 'p.md', 'step': '2', 'design': 'd.md',
+                'launch': {'method': 'launchd', 'label': 'l1', 'host_vars': [],
+                           'kept_account_vars': []}}
+        self.assertEqual(control.resume_extra(meta), {'step': '2', 'design': 'd.md'})
+
+    def test_a_stop_removes_the_manager_job_of_a_killed_supervisor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp)
+            common.write_json(sdir / 'session.json', {
+                'launch': {'method': 'launchctl-submit', 'label': 'autopilot-x-1'}})
+            common.write_json(sdir / 'state.json', {'status': 'running'})
+            with unittest.mock.patch.object(jobs, 'release_job') as release:
+                self.assertEqual(control.stop_session(sdir)['status'], 'stopped')
+        release.assert_called_once_with('launchctl-submit', 'autopilot-x-1')
+
+    def test_a_stop_of_a_session_without_a_launch_record_runs_no_manager_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp)
+            common.write_json(sdir / 'session.json', {})
+            common.write_json(sdir / 'state.json', {'status': 'done'})
+            tools = FakeTools()
+            with unittest.mock.patch.object(common, 'run_quiet', tools):
+                control.stop_session(sdir)
+        self.assertEqual(tools.calls, [])
+
+
+def kill_sites():
+    """{module: [function]} of every function in the driver that can end a process."""
+    names = {'kill_tree', 'kill_child', 'killpg', 'kill', 'terminate'}
+    root = DRIVER.parent / 'autopilot_driver'
+    found = {}
+    for path in sorted(root.rglob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        stack = []
+
+        class Visitor(ast.NodeVisitor):
+            def scope(self, node):
+                stack.append(node.name)
+                self.generic_visit(node)
+                stack.pop()
+
+            visit_ClassDef = visit_FunctionDef = visit_AsyncFunctionDef = scope
+
+            def visit_Call(self, node):
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', None)
+                if name in names and stack:
+                    found.setdefault(path.relative_to(root).as_posix(), set()).add('.'.join(stack))
+                self.generic_visit(node)
+
+        Visitor().visit(tree)
+    return {k: sorted(v) for k, v in found.items()}
+
+
+class RunnerSurvives(unittest.TestCase):
+    """The runner stops only for a stop request, the stop-after-task point and a restart path.
+
+    A chat that ends, a limit episode, a change of owner and a wake must never stop it while the
+    supervisor lives. A crash of the supervisor is not covered: it closes the runner pipes and
+    the runner can die of SIGPIPE; Stories 4 and 8 recover from that.
+    """
+
+    # the audit of the call sites that can end a process (Story 1, Task 3). A new site must
+    # be added here with a reason, so the next reader checks it against the rule above.
+    SITES = {
+        'common.py': ['kill_tree',            # the helper itself (os.killpg)
+                      'pid_alive'],           # signal 0 only: it asks, it never stops
+        'control.py': ['stop_session'],       # the stop request of the user or the flow
+        'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
+        'supervisor/core.py': [
+            'SupervisorCore.break_external_review',  # restart path: skip the external review
+            'SupervisorCore.kill_child',             # the stop itself (os.killpg)
+            'SupervisorCore.safe_point'],            # the stop-after-task point
+        'supervisor/prompts.py': ['PromptMixin.process_inbox'],  # the stop message
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sdir = Path(self.tmp.name)
+        self.sdir.joinpath('inbox').mkdir()
+        self.write_meta(owner='chat-1')
+        self.sup = supervisor.Supervisor(self.sdir)
+        self.addCleanup(self.sup.log.close)
+        self.sup.proc = types.SimpleNamespace(pid=999999, returncode=None, poll=lambda: None)
+        self.sup.state.update({'status': 'running', 'waiting': {'id': 'p1', 'kind': 'question'}})
+        self.sup.save()
+        self.stopped = []
+        real_kill = os.kill
+
+        def kill(pid, sig):
+            if sig == 0:
+                return real_kill(pid, sig)
+            self.stopped.append(('kill', pid, sig))
+
+        for patch in (
+                unittest.mock.patch.object(os, 'kill', kill),
+                unittest.mock.patch.object(os, 'killpg',
+                                           lambda *a: self.stopped.append(('killpg',) + a)),
+                unittest.mock.patch.object(common, 'kill_tree',
+                                           lambda *a, **k: self.stopped.append(('kill_tree',) + a)),
+                unittest.mock.patch.object(supervisor.Supervisor, 'kill_child',
+                                           lambda sup: self.stopped.append(('kill_child',))),
+                unittest.mock.patch.object(supervisor.attention, 'notify'),
+                unittest.mock.patch.object(supervisor.attention, 'WAKE_AFTER_S', 0),
+                unittest.mock.patch.object(common, 'run_quiet', return_value=(0, ''))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def write_meta(self, **kwargs):
+        common.write_json(self.sdir / 'session.json', {
+            'repo': self.tmp.name, 'argv': ['ralphex', 'p.md'], 'kind': 'run', 'target': 'p.md',
+            'executor': 'claude', 'flow': None,
+            'tab': {'kind': 'tmux', 'handle': '%1', 'bin': '/usr/bin/tmux', 'socket': None},
+            **kwargs})
+
+    def wake(self):
+        self.sup.wake_checked = 0
+        self.sup.woke_at = 0
+        self.sup.check_wake()
+
+    def assert_runner_alive(self):
+        self.assertEqual(self.stopped, [])
+        self.assertIsNone(self.sup.proc.poll())
+
+    def test_the_chat_that_started_the_run_ends(self):
+        # nobody holds a watcher lease any more: the owner chat is gone
+        common.write_json(self.sdir / 'watcher.json', {'pid': None, 'ended': 1})
+        self.assertEqual(self.sup.needs_chat(), 'a question is waiting')
+        self.wake()
+        self.wake()
+        self.assert_runner_alive()
+
+    def test_a_limit_episode(self):
+        self.sup.scan_limit('[26-01-01 10:00:02] rate limit detected: "You\'ve hit your limit" '
+                            'in claude output, waiting 2s before retry...')
+        self.assertIsNotNone(self.sup.state.get('limit'))
+        self.sup.state['exit_code'] = 1
+        with unittest.mock.patch.object(self.sup, 'sleep_interruptible', return_value=True):
+            self.assertTrue(self.sup.wait_out_limit('limit hit'))
+        self.assertEqual(self.sup.state['status'], 'restarting')
+        self.assert_runner_alive()
+
+    def test_a_change_of_owner(self):
+        self.write_meta(owner='chat-2', tab={'kind': 'tmux', 'handle': '%9', 'bin': '/usr/bin/tmux',
+                                             'socket': None})
+        self.assertFalse(self.sup.superseded_in_flow())
+        self.wake()
+        self.assert_runner_alive()
+
+    def test_a_wake(self):
+        self.wake()
+        self.assertEqual(self.sup.state['events'][-1]['kind'], 'wake')
+        self.assert_runner_alive()
+
+    def test_a_wake_by_notification(self):
+        self.write_meta(tab=None)
+        self.wake()
+        supervisor.attention.notify.assert_called_once()
+        self.assert_runner_alive()
+
+    def test_the_end_of_the_run_and_the_linger_of_the_supervisor(self):
+        self.sup.state['status'] = 'done'
+        with unittest.mock.patch.object(supervisor.attention, 'LINGER_S', 0):
+            self.sup.linger()
+        self.assert_runner_alive()
+
+    def test_a_stop_request_does_stop_the_runner(self):
+        # the control: the stub records a real stop, so the tests above prove something
+        (self.sdir / 'inbox' / '1.json').write_text(json.dumps({'stop': True}))
+        self.sup.process_inbox()
+        self.assertEqual(self.stopped, [('kill_child',)])
+
+    def test_the_stop_after_task_point_does_stop_the_runner(self):
+        self.sup.state['stop_after'] = True
+        self.sup.safe_point('task 1')
+        self.assertEqual(self.stopped, [('kill_child',)])
+
+    def test_the_audit_of_the_call_sites_that_can_end_a_process(self):
+        self.assertEqual(kill_sites(), self.SITES)
 
 
 class Helpers(unittest.TestCase):

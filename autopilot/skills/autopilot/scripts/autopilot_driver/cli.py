@@ -414,6 +414,10 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_question_list)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
+    s.add_argument('--env-file', help='the clean environment of a service-manager start: load, '
+                                      'delete and re-execute with it')
+    s.add_argument('--launch-method', default='popen', help='how the launcher started this process')
+    s.add_argument('--launch-label', default='', help='the job label in the service manager')
     s.set_defaults(fn=cmd_supervise)
     s = sub.add_parser('_shim')
     s.add_argument('name')

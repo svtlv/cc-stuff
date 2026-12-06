@@ -84,7 +84,7 @@ class Repo(unittest.TestCase):
         if args_file.exists():  # from an earlier start in the same test
             args_file.unlink()
         env = dict(self.env, AUTOPILOT_CLI=str(fake), AUTOPILOT_NO_ROUTER='1',
-                   AUTOPILOT_BACKOFF='0', AUTOPILOT_CODEX_LOGIN_OK='1',
+                   AUTOPILOT_LAUNCH_METHOD='popen', AUTOPILOT_BACKOFF='0', AUTOPILOT_CODEX_LOGIN_OK='1',
                    AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), FAKE_ARGS=str(args_file),
                    PATH=str(fakebin) + os.pathsep + os.environ['PATH'])
         for var in ('ORCA_TERMINAL_HANDLE', 'TMUX', 'TMUX_PANE', 'WEZTERM_PANE', 'KITTY_WINDOW_ID',
