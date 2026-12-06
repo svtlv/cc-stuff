@@ -713,7 +713,8 @@ class AutopilotDriver(unittest.TestCase):
         return json.loads(res.stdout) if res.stdout.strip() else None
 
     def test_stop_after_task_then_resume_with_the_same_flow(self):
-        env = self.milestone_env()
+        gate = Path(self.tmp.name) / 'gate'  # task 1 ends only after the stop was announced
+        env = dict(self.milestone_env(), FAKE_GATE=str(gate))
         start = self.drive('run', '--plan', 'p.md', env=env)
         sid = start['session']
         rep = self.wait(sid)
@@ -725,6 +726,8 @@ class AutopilotDriver(unittest.TestCase):
         while time.time() < deadline:
             rep = self.wait(sid, rep['seq'])
             updates += rep['updates']
+            if any(u.startswith('⏸') for u in updates):
+                gate.write_text('go')
             if rep['status'] in ('stopped', 'done', 'failed'):
                 break
         self.assertEqual(rep['status'], 'stopped')

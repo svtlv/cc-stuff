@@ -2408,8 +2408,9 @@ class PowerShellCommand(unittest.TestCase):
     def test_the_process_environment_is_not_changed(self):
         with unittest.mock.patch.object(common.shutil, 'which', return_value=None), \
                 unittest.mock.patch.dict(os.environ, self.ENV, clear=True):
+            before = dict(os.environ)  # on Windows the two key cases are one variable
             common.powershell_command('x')
-            self.assertEqual(dict(os.environ), self.ENV)
+            self.assertEqual(dict(os.environ), before)
 
 
 class ProbeIdentity(unittest.TestCase):
