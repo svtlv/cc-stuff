@@ -110,7 +110,8 @@ Keep `exec claude` as the first two words of `claude_args`, and never add
 `--no-session-persistence`. ralphex.windows v1.7.0-windows.5 resumes a
 retried review round only for `claude` or for `agrouter` with `exec
 claude` first. Any other form starts the round again with the full prompt.
-The Codex wrapper never resumes: routing has priority over the resume.
+The Codex wrapper carries a resume through unchanged; see "Codex session
+resume".
 
 Empty `codex_model`/`codex_reasoning_effort` are required for routing: the
 runner's own defaults would otherwise pin both.
@@ -300,6 +301,36 @@ ralphex resumes a Codex session through `codex_command` as
 `exec <options> resume <id> -`. The generated wrappers pass this form
 to `agrouter exec codex` unchanged. Unit tests with a fake `agrouter`
 cover the argv for bash, Python and cmd.
+
+A custom `codex_command` wrapper must forward all arguments. A wrapper
+that drops the tail starts a new session on every resume. These one-line
+forms count as forwarding:
+
+| File type | Form |
+|---|---|
+| sh, bash | `-- "$@"` |
+| cmd | `%*` |
+| Python | `sys.argv[1:]` |
+
+`doctor` warns about a hand-written wrapper when it cannot see one of
+these forms. The check is a heuristic. A generated wrapper that is older
+than the current version gets a `doctor` line: run `AP upgrade-wrapper`.
+It writes the wrapper again with its doc lists kept and leaves a
+hand-written wrapper alone.
+
+Manual check `AP probe codex-resume`. It needs `codex` and `agrouter` on
+`PATH`, an agrouter classifier key, Codex quota and a generated
+`codex_command` (or `--wrapper <path>`).
+
+1. Run `AP probe codex-resume` from the repository root.
+2. The probe works in a temporary folder. It runs one short Codex
+   session through the wrapper and reads `session id` from the banner.
+3. It resumes that session through the wrapper as
+   `exec <options> resume <id> -` and reads the second banner.
+4. Read the JSON result. `same_session: true` means the resume kept the
+   session. `ok: false` shows the stderr tail of the failed run.
+
+The probe is a check only. No command reads its result.
 
 Real-CLI check: not verified yet. The Task 5 run on 2026-12-06 used
 codex 0.174.0 and agrouter v1.0.2. The Codex subscription quota was

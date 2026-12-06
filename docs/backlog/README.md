@@ -27,15 +27,13 @@ The linked records contain the requirements, status, and owner decisions. This o
    Move all flow changes, not only the design. Keep changes that existed before the flow in the source checkout.
 10. [Give queued prompts a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
    Cover a worker that never adds its question. Keep the normal queue-head timer after admission.
-11. [Forward Codex session resumes through the wrapper](20261203-autopilot-codex-wrapper-resume.md) (P2).
-    Verify all three wrappers and the real CLI path. Coordinate with persistent ralphex resume; do not pin a model.
-12. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
+11. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
     Preserve stop, review-break, and restart behavior.
-13. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-14. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
-15. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
+12. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
+13. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
+14. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
-16. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+15. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
     `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
 
 ## Value decision open (`worth: later`)

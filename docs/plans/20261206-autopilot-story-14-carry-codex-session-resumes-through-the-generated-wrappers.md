@@ -145,12 +145,12 @@ Decisions for the open questions of the epic (`docs/designs/20261206-autopilot-l
 - Delete: `docs/backlog/20261203-autopilot-codex-wrapper-resume.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] `config-recipes.md`: add the section "Codex session resume": ralphex resumes through `codex_command` as `exec <options> resume <id> -`, so a custom wrapper must forward all arguments, with the one-line forms that count (`-- "$@"`, `%*`, `sys.argv[1:]`). The line "The Codex wrapper never resumes: routing has priority over the resume." sits in the Claude review-resume paragraph (about line 113, after the `exec claude` rule). Rewrite it there as a short correct statement ("The Codex wrapper carries a resume through unchanged; see Codex session resume") and put the new Codex text in the new section, not in that paragraph. Add the manual check `AP probe codex-resume`: the steps, the CLIs it needs, and how to read the result.
-- [ ] `SKILL.md` (setup) and `reconfigure.md`: after the wrapper step, run `AP upgrade-wrapper` when `doctor` reports an old generated wrapper. State that setup, reconfigure and `set-docs` write an older generated wrapper again with its doc lists kept, and never overwrite a hand-written wrapper.
-- [ ] `driver.md` and `autopilot/README.md`: add `upgrade-wrapper` and `probe codex-resume` to the command tables, and the module note if a new module is added
-- [ ] delete the backlog file `20261203-autopilot-codex-wrapper-resume.md` and its line in `docs/backlog/README.md`; renumber the lines after it if the index is numbered. Check that no other file links to the deleted file.
-- [ ] add no new test for the backlog README links: `tests/test_autopilot_backlog.py` has no such test, and it is outside Story 14. Check by hand instead: every link in `docs/backlog/README.md` points to an existing file
-- [ ] run the project test suite - must pass before task 7
+- [x] `config-recipes.md`: add the section "Codex session resume": ralphex resumes through `codex_command` as `exec <options> resume <id> -`, so a custom wrapper must forward all arguments, with the one-line forms that count (`-- "$@"`, `%*`, `sys.argv[1:]`). The line "The Codex wrapper never resumes: routing has priority over the resume." sits in the Claude review-resume paragraph (about line 113, after the `exec claude` rule). Rewrite it there as a short correct statement ("The Codex wrapper carries a resume through unchanged; see Codex session resume") and put the new Codex text in the new section, not in that paragraph. Add the manual check `AP probe codex-resume`: the steps, the CLIs it needs, and how to read the result.
+- [x] `SKILL.md` (setup) and `reconfigure.md`: after the wrapper step, run `AP upgrade-wrapper` when `doctor` reports an old generated wrapper. State that setup, reconfigure and `set-docs` write an older generated wrapper again with its doc lists kept, and never overwrite a hand-written wrapper.
+- [x] `driver.md` and `autopilot/README.md`: add `upgrade-wrapper` and `probe codex-resume` to the command tables, and the module note if a new module is added
+- [x] delete the backlog file `20261203-autopilot-codex-wrapper-resume.md` and its line in `docs/backlog/README.md`; renumber the lines after it if the index is numbered. Check that no other file links to the deleted file.
+- [x] add no new test for the backlog README links: `tests/test_autopilot_backlog.py` has no such test, and it is outside Story 14. Check by hand instead: every link in `docs/backlog/README.md` points to an existing file
+- [x] run the project test suite - must pass before task 7
 
 ### Task 7: Verify acceptance criteria
 
