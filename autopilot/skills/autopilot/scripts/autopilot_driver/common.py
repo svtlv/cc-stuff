@@ -100,7 +100,8 @@ def write_json(path, data):
 
 # a detached supervisor has no console: without this flag every console program it starts
 # (git, tasklist, codex ...) opens a window of its own for a moment
-NO_WINDOW = {'creationflags': 0x08000000} if WINDOWS else {}  # CREATE_NO_WINDOW
+CREATE_NO_WINDOW = 0x08000000
+NO_WINDOW = {'creationflags': CREATE_NO_WINDOW} if WINDOWS else {}
 
 
 def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True):

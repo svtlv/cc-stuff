@@ -61,13 +61,13 @@ Two Windows problems get fixed. First, the runner starts in a visible console wi
 - Modify: `autopilot/skills/autopilot/references/windows.md`
 - Modify: `tests/test_autopilot.py`
 
-- [ ] name the flag once in `common` (`CREATE_NO_WINDOW = 0x08000000`) and build `NO_WINDOW` from it
-- [ ] in `Supervisor.spawn`, set `creationflags` to `subprocess.CREATE_NEW_PROCESS_GROUP | common.CREATE_NO_WINDOW` on Windows; POSIX stays `start_new_session`
-- [ ] check that the supervisor sends no console control event on Windows (grep for `CTRL_BREAK_EVENT`, `send_signal`, `GenerateConsoleCtrlEvent`); stop, the external-review break and restart must use only `kill_tree` (`taskkill /T /F`)
-- [ ] state in `windows.md` that the runner and its Claude and Codex children open no window (they share the hidden console), and that stop uses `taskkill`
-- [ ] add a test that checks the `creationflags` of the Windows runner launch (patch `common.WINDOWS`, `subprocess.CREATE_NEW_PROCESS_GROUP` with `create=True`, `subprocess.Popen` and `threading.Thread`); keep a POSIX test with `start_new_session` and no `creationflags`
-- [ ] add a test that `kill_child` and `break_external_review` call `common.kill_tree` on Windows (patch `common.WINDOWS`); in the same test patch `os.kill` and `os.killpg` and assert they are not called
-- [ ] run project test suite - must pass before task 3
+- [x] name the flag once in `common` (`CREATE_NO_WINDOW = 0x08000000`) and build `NO_WINDOW` from it
+- [x] in `Supervisor.spawn`, set `creationflags` to `subprocess.CREATE_NEW_PROCESS_GROUP | common.CREATE_NO_WINDOW` on Windows; POSIX stays `start_new_session`
+- [x] check that the supervisor sends no console control event on Windows (grep for `CTRL_BREAK_EVENT`, `send_signal`, `GenerateConsoleCtrlEvent`); stop, the external-review break and restart must use only `kill_tree` (`taskkill /T /F`)
+- [x] state in `windows.md` that the runner and its Claude and Codex children open no window (they share the hidden console), and that stop uses `taskkill`
+- [x] add a test that checks the `creationflags` of the Windows runner launch (patch `common.WINDOWS`, `subprocess.CREATE_NEW_PROCESS_GROUP` with `create=True`, `subprocess.Popen` and `threading.Thread`); keep a POSIX test with `start_new_session` and no `creationflags`
+- [x] add a test that `kill_child` and `break_external_review` call `common.kill_tree` on Windows (patch `common.WINDOWS`); in the same test patch `os.kill` and `os.killpg` and assert they are not called
+- [x] run project test suite - must pass before task 3
 
 ### Task 3: Windows install rows use `pwsh` first
 

@@ -160,7 +160,8 @@ class SupervisorCore:
         env['AUTOPILOT_PYTHON'] = sys.executable
         kwargs = {} if common.WINDOWS else {'start_new_session': True}
         if common.WINDOWS:
-            kwargs['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
+            # no console window: a closed window would stop the run; the children share the hidden console
+            kwargs['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP | common.CREATE_NO_WINDOW
         cwd, argv = self.launch()
         if self.state.get('skip_external'):
             # Replace explicit flags too: Windows resumes without the review after a stop.

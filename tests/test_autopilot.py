@@ -1266,6 +1266,62 @@ class HostPortability(unittest.TestCase):
                 finally:
                     sup.log.close()
 
+    def _supervisor_in(self, tmp):
+        directory = Path(tmp)
+        (directory / 'session.json').write_text(json.dumps({
+            'repo': tmp, 'argv': ['ralphex', 'plan.md']}))
+        return supervisor.Supervisor(directory)
+
+    def test_windows_runner_launch_has_no_console_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = self._supervisor_in(tmp)
+            try:
+                with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                        unittest.mock.patch.object(subprocess, 'CREATE_NEW_PROCESS_GROUP',
+                                                   512, create=True), \
+                        unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
+                        unittest.mock.patch.object(threading, 'Thread'):
+                    sup.spawn()
+                kwargs = spawn.call_args.kwargs
+                self.assertEqual(kwargs['creationflags'], 512 | 0x08000000)
+                self.assertEqual(common.CREATE_NO_WINDOW, 0x08000000)
+                self.assertNotIn('start_new_session', kwargs)
+            finally:
+                sup.log.close()
+
+    def test_posix_runner_launch_keeps_a_new_session_and_no_creationflags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = self._supervisor_in(tmp)
+            try:
+                with unittest.mock.patch.object(common, 'WINDOWS', False), \
+                        unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
+                        unittest.mock.patch.object(threading, 'Thread'):
+                    sup.spawn()
+                kwargs = spawn.call_args.kwargs
+                self.assertTrue(kwargs['start_new_session'])
+                self.assertNotIn('creationflags', kwargs)
+            finally:
+                sup.log.close()
+
+    def test_windows_stop_and_review_skip_use_only_kill_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = self._supervisor_in(tmp)
+            try:
+                sup.proc = unittest.mock.Mock(pid=42)
+                sup.proc.poll.return_value = None
+                with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                        unittest.mock.patch.object(common, 'kill_tree') as kill, \
+                        unittest.mock.patch.object(os, 'kill') as os_kill, \
+                        unittest.mock.patch.object(os, 'killpg', create=True) as os_killpg:
+                    sup.kill_child()
+                    sup.break_external_review()
+                self.assertEqual(kill.call_args_list,
+                                 [unittest.mock.call(42), unittest.mock.call(42)])
+                os_kill.assert_not_called()
+                os_killpg.assert_not_called()
+            finally:
+                sup.log.close()
+
     def test_windows_pid_check_uses_the_pid_column(self):
         # win_pid_alive answers on a real Windows host; None makes it fall back to tasklist
         with unittest.mock.patch.object(common, 'WINDOWS', True), \
