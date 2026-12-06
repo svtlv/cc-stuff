@@ -38,4 +38,3 @@ What changed against the earlier runs, where limit waits finished well: the chat
 - ralphex `docs/backlog/session-ids-lost-on-process-restart.md`: the runner side of the same loss (persist plan, task and review session ids so a new process continues the session).
 - ralphex epic "Persistent session resume" (flow `flow-20261203-143539-9fab`, branch `epic/persistent-session-resume`): implements that item and also skips finished phases on a restart (Story 7).
 - [Continue a limited flow at once after a Claude account switch](20261203-autopilot-account-switch-stalls-flow.md) and [Continue a limited flow on its own at the reset](20261204-autopilot-flow-no-auto-continue-after-limit.md).
-- `20261202-autopilot-stop-after-task-before-commit.md` and `20261202-autopilot-task-line-after-all-done.md`: other defects seen in the same run.
