@@ -75,10 +75,10 @@ Two Windows problems get fixed. First, the runner starts in a visible console wi
 - Modify: `autopilot/skills/autopilot-setup/references/install.md`
 - Modify: `tests/test_autopilot_layout.py` (no test reads `install.md` today; this task adds the first one there)
 
-- [ ] in the Windows rows for ralphex.windows and agrouter, tell the chat to run the PowerShell command with `pwsh` when it exists, else with `powershell.exe` after removal of `PSModulePath` from its environment; give one example for Git Bash and one for PowerShell
-- [ ] keep the table cells short; put the shared explanation in one note under the tables
-- [ ] add a new test in `tests/test_autopilot_layout.py` that reads `install.md` and checks that both Windows rows and the note name `pwsh`, `powershell.exe` and `PSModulePath`
-- [ ] run project test suite - must pass before task 4
+- [x] in the Windows rows for ralphex.windows and agrouter, tell the chat to run the PowerShell command with `pwsh` when it exists, else with `powershell.exe` after removal of `PSModulePath` from its environment; give one example for Git Bash and one for PowerShell
+- [x] keep the table cells short; put the shared explanation in one note under the tables
+- [x] add a new test in `tests/test_autopilot_layout.py` that reads `install.md` and checks that both Windows rows and the note name `pwsh`, `powershell.exe` and `PSModulePath`
+- [x] run project test suite - must pass before task 4
 
 ### Task 4: Backlog: agrouter note and deletions
 
