@@ -12,6 +12,7 @@ from .capabilities import cmd_catalog
 from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
+from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .probe import NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
@@ -443,6 +444,16 @@ def build_parser(description=None):
                                               'profile (no token), and the profile label')
     s.add_argument('--json', action='store_true', help='accepted; the output is always JSON')
     s.set_defaults(fn=cmd_account)
+    s = sub.add_parser('quota-probe', description='is the account of this environment free, or '
+                                                  'limited until a reset time? Reads the limit '
+                                                  'episodes and the CLI\'s own record on disk '
+                                                  'first; makes one cheap model call only when '
+                                                  'nothing else answers')
+    s.add_argument('--cli', choices=QUOTA_CLIS,
+                   help='the CLI to ask about (default: the executor of the repository config, '
+                        'else claude)')
+    s.add_argument('--session', help='read the limit episode of this session only')
+    s.set_defaults(fn=cmd_quota_probe)
     s = sub.add_parser('probe')
     s.add_argument('name', choices=[PROBE], help='check what survives the end of a chat (a check '
                    f'only): start three dummy processes ({", ".join(PROBE_NAMES)}) and compare '

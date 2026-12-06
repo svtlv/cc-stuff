@@ -5,6 +5,7 @@ Every test uses its own temporary folder. No test changes the live state of the 
 """
 import ast
 import contextlib
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -24,8 +25,8 @@ PACKAGE = DRIVER.parent / 'autopilot_driver'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    account, chataccount, cli, common, control, flows, hooks, jobs, limits, sessions, supervisor,
-    timing)
+    account, chataccount, cli, common, control, flows, hooks, jobs, limits, quota, sessions,
+    supervisor, timing)
 from test_autopilot import FAKE, python_tool  # noqa: E402
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
@@ -848,6 +849,674 @@ class ChatAccountFlow(FlowRepo):
         self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
         self.hook('session-start', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
         self.assertEqual(path.stat().st_mtime, 1_000_000)
+
+
+# ---- Story 5, Task 4: AP quota-probe, steps 1 and 2 (no model call) ----
+
+def iso(seconds):
+    """An ISO time stamp with milliseconds and `Z`, the form of the transcripts and rollouts."""
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.') + \
+        '%03dZ' % int((seconds % 1) * 1000)
+
+
+def claude_line(status, resets_at=None, stamp=None, field='status'):
+    """A transcript line with the real nesting: `apiErrorParams.rate_limit_info`."""
+    info = {field: status, 'rateLimitType': 'five_hour', 'overageStatus': 'rejected',
+            'isUsingOverage': False}
+    if resets_at is not None or field != 'status':
+        info['resetsAt'] = resets_at
+    return json.dumps({'type': 'assistant', 'timestamp': iso(stamp or time.time()),
+                       'apiErrorParams': {'rate_limit_info': info},
+                       'message': {'content': 'RAW-REPLY-TEXT that never reaches the output'}})
+
+
+def window(used, resets_at, minutes=300):
+    return {'used_percent': used, 'window_minutes': minutes, 'resets_at': resets_at}
+
+
+def codex_line(rate_limits, stamp=None):
+    """A rollout line with the real nesting: `payload.rate_limits` of a `token_count` event."""
+    return json.dumps({'timestamp': iso(stamp or time.time()), 'type': 'event_msg',
+                       'payload': {'type': 'token_count', 'info': None,
+                                   'rate_limits': rate_limits}})
+
+
+def codex_limits(primary, secondary, **extra):
+    return dict({'limit_id': 'codex', 'limit_name': None, 'primary': primary,
+                 'secondary': secondary, 'credits': {'has_credits': False, 'unlimited': False},
+                 'plan_type': 'plus', 'rate_limit_reached_type': None}, **extra)
+
+
+class QuotaCase(TempHome):
+    """A probe in its own state folder, with a fake `claude` that counts its starts."""
+
+    def setUp(self):
+        super().setUp()
+        TMP_STATE = Path(tempfile.mkdtemp(prefix='ap-quota-state-'))
+        self.addCleanup(shutil.rmtree, TMP_STATE, ignore_errors=True)
+        self.tmp_root = TMP_STATE
+        self.state = TMP_STATE / 'state'
+        self.fakebin = TMP_STATE / 'bin'
+        self.fakebin.mkdir()
+        self.start_log = TMP_STATE / 'claude-starts.log'
+        python_tool(self.fakebin / 'claude', 'import sys\n'
+                    f'open({str(self.start_log)!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+                    'print("ok")\n')
+        patch = unittest.mock.patch.dict(os.environ, {
+            'AUTOPILOT_STATE_DIR': str(self.state),
+            'PATH': str(self.fakebin) + os.pathsep + os.environ.get('PATH', ''), **SECRETS})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop('CLAUDE_CONFIG_DIR', None)
+        os.environ.pop('CODEX_HOME', None)
+
+    def starts(self):
+        """How many times the fake `claude` started."""
+        if not self.start_log.exists():
+            return 0
+        return len(self.start_log.read_text(encoding='utf-8').splitlines())
+
+    def make_session(self, name, limit=None, status='running'):
+        sdir = self.state / 'sessions' / name
+        sdir.mkdir(parents=True)
+        common.write_json(sdir / 'session.json', {'kind': 'run', 'target': 'p.md',
+                                                  'repo': str(self.tmp_root)})
+        common.write_json(sdir / 'state.json', {'status': status, 'limit': limit})
+        return sdir
+
+    def episode(self, resets_at=None, record=None, tool=None, resets=None, **extra):
+        """A limit episode of the account `record` (default: the current account)."""
+        episode = {'since': time.time() - 60, 'retries': 1, 'account': record or account.current()}
+        if tool:
+            episode['tool'] = tool
+        if resets is not None or resets_at is not None:
+            episode.update({'resets': resets or iso(resets_at), 'resets_at': resets_at})
+        episode.update(extra)
+        return episode
+
+    def write_lines(self, path, lines, mtime=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        if mtime:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def transcript(self, lines, name='t1', home=None, mtime=None):
+        home = home or (self.tmp_home / '.claude')
+        return self.write_lines(home / 'projects' / '-proj' / f'{name}.jsonl', lines, mtime)
+
+    def rollout(self, lines, name='a', home=None, day='2026/12/06', mtime=None):
+        home = home or (self.tmp_home / '.codex')
+        return self.write_lines(home / 'sessions' / day / f'rollout-{day.replace("/", "-")}-{name}.jsonl',
+                                lines, mtime)
+
+    def probe(self, cli='claude', **kwargs):
+        """The probe, with every process start (but the fake counter) forbidden."""
+        with unittest.mock.patch('subprocess.Popen', side_effect=AssertionError('process started')):
+            result = quota.probe(cli, **kwargs)
+        # the output holds no raw reply, no token and no secret value
+        text = json.dumps(result)
+        self.assertNotIn('RAW-REPLY-TEXT', text)
+        for value in SECRETS.values():
+            self.assertNotIn(value, text)
+        self.assertIs(result['model_call'], False)
+        return result
+
+    def assertNoStart(self):
+        self.assertEqual(self.starts(), 0)
+
+
+class QuotaEpisodeStep(QuotaCase):
+    """Step 1: the reset time of the limit episode of a session with the same account."""
+
+    def test_a_future_reset_time_gives_limited_and_starts_no_process(self):
+        future = int(time.time()) + 3600
+        self.make_session('s1', self.episode(future))
+        result = self.probe()
+        self.assertTrue(result['ok'])
+        self.assertEqual((result['status'], result['source']), ('limited', 'limit-episode'))
+        self.assertEqual(result['resets_at'], future)
+        self.assertEqual(result['resets'], iso(future))
+        self.assertTrue(3590 <= result['resets_in_s'] <= 3600)
+        self.assertEqual(result['cli'], 'claude')
+        self.assertEqual(result['account'], dict(account.current(), label='default'))
+        self.assertEqual(result['notes'], [])
+        self.assertNoStart()
+
+    def test_a_past_reset_time_gives_free(self):
+        self.make_session('s1', self.episode(int(time.time()) - 60))
+        result = self.probe()
+        self.assertEqual((result['status'], result['source']), ('free', 'limit-episode'))
+        self.assertIsNone(result['resets_at'])
+        self.assertNoStart()
+
+    def test_the_newest_open_episode_of_the_account_wins(self):
+        self.make_session('s1', self.episode(int(time.time()) + 7200))
+        self.make_session('s2', self.episode(int(time.time()) - 60))  # newer by name
+        self.assertEqual(self.probe()['status'], 'free')
+        self.make_session('s3', None)  # a session with no open episode is no episode
+        self.assertEqual(self.probe()['status'], 'free')
+
+    def test_an_episode_of_another_account_is_skipped(self):
+        other = profile_record(self.tmp_home, 'B')
+        self.make_session('s1', self.episode(int(time.time()) + 3600, record=other))
+        result = self.probe()  # the current account is `default`: step 2 has no record either
+        self.assertFalse(result['ok'])
+        self.assertIn('limit-episode: only episodes of other accounts', result['notes'])
+        self.assertIn('disk-record: no record', result['notes'])
+        self.assertNoStart()
+
+    def test_the_account_is_the_current_one_under_a_profile(self):
+        record = profile_record(self.tmp_home, 'B')
+        self.make_session('s1', self.episode(int(time.time()) + 3600, record=record))
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': record['claude_config_dir']}):
+            result = self.probe()
+        self.assertEqual(result['status'], 'limited')
+        self.assertEqual(result['account']['label'], 'B')
+
+    def test_an_account_that_differs_in_one_field_is_another_account(self):
+        record = dict(account.current(), codex_home=str(self.tmp_home / 'cx'))
+        self.make_session('s1', self.episode(int(time.time()) + 3600, record=record))
+        self.assertFalse(self.probe()['ok'])
+
+    def test_an_old_episode_with_no_account_key_is_skipped_with_a_note(self):
+        episode = self.episode(int(time.time()) + 3600)
+        del episode['account']
+        self.make_session('s1', episode)
+        result = self.probe()
+        self.assertFalse(result['ok'])
+        self.assertIn('limit-episode: no account record', result['notes'])
+        self.assertNoStart()
+
+    def test_an_old_episode_is_skipped_and_an_older_one_of_the_account_answers(self):
+        self.make_session('s1', self.episode(int(time.time()) + 3600))
+        old = self.episode(int(time.time()) - 60)
+        del old['account']
+        self.make_session('s2', old)  # newer, but its account is unknown
+        result = self.probe()
+        self.assertEqual(result['status'], 'limited')
+        self.assertEqual(result['notes'], ['limit-episode: no account record'])
+
+    def test_an_episode_with_reset_text_and_no_epoch_gives_no_answer_and_goes_on(self):
+        self.make_session('s1', self.episode(None, resets='3pm (Asia/Jerusalem)'))
+        self.assertEqual(self.make_session_state('s1')['limit']['resets_at'], None)
+        future = int(time.time()) + 1800
+        self.transcript([claude_line('rejected', future)])
+        result = self.probe()
+        # step 1 gave no answer; step 2 answered
+        self.assertEqual((result['status'], result['source']), ('limited', 'disk-record'))
+        self.assertEqual(result['resets_at'], future)
+        self.assertEqual(result['notes'], ['limit-episode: no reset time'])
+        self.assertNoStart()
+
+    def make_session_state(self, name):
+        return common.read_json(self.state / 'sessions' / name / 'state.json')
+
+    def test_an_episode_of_another_tool_does_not_answer_for_this_cli(self):
+        self.make_session('s1', self.episode(int(time.time()) + 3600, tool='codex'))
+        self.assertFalse(self.probe('claude')['ok'])
+        self.assertEqual(self.probe('codex')['status'], 'limited')
+        # an episode that names no tool counts for both
+        self.make_session('s2', self.episode(int(time.time()) + 3600))
+        self.assertEqual(self.probe('claude')['status'], 'limited')
+
+    def test_the_session_option_reads_that_session_only(self):
+        self.make_session('s1', self.episode(int(time.time()) + 3600))
+        self.make_session('s2', self.episode(int(time.time()) - 60))
+        self.assertEqual(self.probe(session='s1')['status'], 'limited')
+        self.assertEqual(self.probe(session='s2')['status'], 'free')
+        self.assertEqual(self.probe(session=str(self.state / 'sessions' / 's1'))['status'],
+                         'limited')
+
+    def test_an_unknown_session_gives_a_note_and_no_raise(self):
+        result = self.probe(session='nope')
+        self.assertFalse(result['ok'])
+        self.assertIn('limit-episode: unknown session', result['notes'])
+        self.assertFalse(self.probe(session='../s1')['ok'])
+
+    def test_only_the_newest_twenty_sessions_are_read(self):
+        self.make_session('s00', self.episode(int(time.time()) + 3600))  # the oldest
+        for i in range(1, 21):
+            self.make_session(f's{i:02d}')
+        self.assertFalse(self.probe()['ok'])
+        self.assertIn('limit-episode: no open episode', self.probe()['notes'])
+
+    def test_a_damaged_state_file_is_no_answer_and_no_raise(self):
+        sdir = self.make_session('s1')
+        (sdir / 'state.json').write_text('{not json', encoding='utf-8')
+        self.make_session('s2', {'account': 'not a record', 'resets_at': 'soon'})
+        result = self.probe()
+        self.assertFalse(result['ok'])
+        self.assertIn('limit-episode: no account record', result['notes'])
+
+    def test_an_exception_in_a_step_becomes_a_note(self):
+        with unittest.mock.patch.object(quota.sessions, 'list_sessions', side_effect=OSError('x')):
+            result = self.probe()
+        self.assertFalse(result['ok'])
+        self.assertIn('limit-episode: failed (OSError)', result['notes'])
+        self.assertIn('disk-record: no record', result['notes'])
+
+    def test_an_implausible_reset_time_is_no_answer(self):
+        self.make_session('s1', self.episode(int(time.time()) * 1000, resets='soon'))  # milliseconds
+        result = self.probe()
+        self.assertFalse(result['ok'])
+        self.assertIn('limit-episode: no reset time', result['notes'])
+
+    def test_the_closed_episode_makes_no_claim(self):
+        self.make_session('s1', None, status='done')
+        self.assertFalse(self.probe()['ok'])
+        self.assertNoStart()
+
+
+class QuotaClaudeDiskStep(QuotaCase):
+    """Step 2, Claude: `rate_limit_info` in the transcripts, read from disk."""
+
+    def test_a_rejected_record_with_a_future_reset_gives_limited(self):
+        future = int(time.time()) + 5400
+        self.transcript([claude_line('rejected', future)])
+        result = self.probe()
+        self.assertEqual((result['status'], result['source']), ('limited', 'disk-record'))
+        self.assertEqual(result['resets_at'], future)
+        self.assertEqual(result['resets'], iso(future).split('.')[0] + 'Z')
+        self.assertEqual(result['notes'], ['limit-episode: no open episode'])
+        self.assertNoStart()
+
+    def test_a_rejected_record_with_a_past_reset_gives_free(self):
+        self.transcript([claude_line('rejected', int(time.time()) - 600)])
+        result = self.probe()
+        self.assertEqual((result['status'], result['source']), ('free', 'disk-record'))
+        self.assertIsNone(result['resets_at'])
+
+    def test_a_fresh_allowed_record_gives_free_and_a_stale_one_gives_no_answer(self):
+        self.transcript([claude_line('allowed', None, stamp=time.time() - 60)])
+        self.assertEqual(self.probe()['status'], 'free')
+        self.transcript([claude_line('allowed_warning', None, stamp=time.time() - 60)])
+        self.assertEqual(self.probe()['status'], 'free')
+        self.transcript([claude_line('allowed', None, stamp=time.time() - 3600)])
+        result = self.probe()
+        self.assertFalse(result['ok'])
+        self.assertIn('disk-record: stale or unclear record', result['notes'])
+        self.assertNoStart()
+
+    def test_an_allowed_record_with_no_time_stamp_gives_no_answer(self):
+        line = json.loads(claude_line('allowed'))
+        del line['timestamp']
+        self.transcript([json.dumps(line)])
+        self.assertFalse(self.probe()['ok'])
+
+    def test_a_renamed_null_or_unknown_field_gives_no_answer(self):
+        for line in (claude_line('rejected', field='state'),  # `status` renamed
+                     claude_line(None, int(time.time()) + 3600),  # `status` null
+                     claude_line('rejected', None),  # no reset time
+                     claude_line('rejected', 'tomorrow'),  # a text reset time
+                     claude_line('rejected', int(time.time()) * 1000),  # milliseconds
+                     claude_line('overloaded', int(time.time()) + 3600),  # an unknown status
+                     json.dumps({'timestamp': iso(time.time()),
+                                 'apiErrorParams': {'rate_limit_info': None}}),
+                     json.dumps({'timestamp': iso(time.time()),
+                                 'apiErrorParams': {'rate_limit_info': 'rejected'}})):
+            self.transcript([line])
+            result = self.probe()
+            self.assertFalse(result['ok'], line)
+        self.assertNoStart()
+
+    def test_no_transcript_gives_no_answer_with_a_note(self):
+        result = self.probe()
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['notes'], ['limit-episode: no open episode',
+                                           'disk-record: no record'])
+        self.assertEqual(result['error'], 'no answer from the limit episode or the disk record '
+                                          'of the claude CLI')
+
+    def test_the_newest_record_wins(self):
+        now = time.time()
+        self.transcript([claude_line('rejected', int(now) + 3600, stamp=now - 600),
+                         claude_line('allowed', None, stamp=now - 30)])
+        self.assertEqual(self.probe()['status'], 'free')
+        self.transcript([claude_line('allowed', None, stamp=now - 600),
+                         claude_line('rejected', int(now) + 3600, stamp=now - 30)])
+        self.assertEqual(self.probe()['status'], 'limited')
+
+    def test_the_newest_record_wins_across_files(self):
+        now = time.time()
+        self.transcript([claude_line('rejected', int(now) + 3600, stamp=now - 600)], 'old',
+                        mtime=now - 900)
+        self.transcript([claude_line('allowed', None, stamp=now - 30)], 'new', mtime=now - 10)
+        self.assertEqual(self.probe()['status'], 'free')
+
+    def test_a_malformed_line_is_skipped(self):
+        future = int(time.time()) + 3600
+        self.transcript(['{"rate_limit_info": ', 'rate_limit_info garbage', '\xff\xfe',
+                         claude_line('rejected', future), '{"rate_limit_info": {'])
+        self.assertEqual(self.probe()['status'], 'limited')
+
+    def test_a_record_at_the_top_level_is_found_too(self):
+        future = int(time.time()) + 3600
+        self.transcript([json.dumps({'type': 'rate_limit_event', 'timestamp': iso(time.time()),
+                                     'rate_limit_info': {'status': 'rejected',
+                                                         'resetsAt': future}})])
+        self.assertEqual(self.probe()['resets_at'], future)
+
+    def test_the_record_is_read_from_the_end_of_a_large_file(self):
+        future = int(time.time()) + 3600
+        filler = json.dumps({'type': 'user', 'message': 'x' * 1000})
+        lines = [filler] * 600 + [claude_line('rejected', future)]  # about 600 KB
+        path = self.transcript(lines)
+        self.assertGreater(path.stat().st_size, quota.TAIL_BYTES)
+        self.assertEqual(self.probe()['status'], 'limited')
+        # a record that only the head of the file holds is not read
+        self.transcript([claude_line('rejected', future)] + [filler] * 600)
+        self.assertFalse(self.probe()['ok'])
+
+    def test_only_the_newest_transcripts_are_read(self):
+        future = int(time.time()) + 3600
+        now = time.time()
+        self.transcript([claude_line('rejected', future)], 'oldest', mtime=now - 5000)
+        for i in range(quota.TRANSCRIPT_FILES):
+            self.transcript(['{}'], f'n{i}', mtime=now - 100 + i)
+        self.assertFalse(self.probe()['ok'])
+
+    def test_the_folder_of_a_profile_is_read_and_the_default_folder_is_not(self):
+        future = int(time.time()) + 3600
+        self.transcript([claude_line('rejected', future)])  # in ~/.claude
+        record = profile_record(self.tmp_home, 'P')
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': record['claude_config_dir']}):
+            self.assertFalse(self.probe()['ok'])  # the profile folder has no record
+            self.transcript([claude_line('allowed', None, stamp=time.time())],
+                            home=Path(record['claude_config_dir']))
+            result = self.probe()
+        self.assertEqual((result['status'], result['account']['label']), ('free', 'P'))
+        self.assertEqual(self.probe()['status'], 'limited')  # the default account again
+
+    def test_the_disk_step_starts_no_process_and_reads_no_credential_file(self):
+        (self.tmp_home / '.claude').mkdir()
+        credentials = self.tmp_home / '.claude' / '.credentials.json'
+        credentials.write_text('{"claudeAiOauth": {"accessToken": "TOKEN-IN-FILE"}}')
+        self.transcript([claude_line('rejected', int(time.time()) + 3600)])
+        opened = []
+        real_open = open
+
+        def spy(path, *args, **kwargs):
+            opened.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        with unittest.mock.patch('builtins.open', spy):
+            result = self.probe()
+        self.assertEqual(result['status'], 'limited')
+        self.assertFalse([p for p in opened if 'credentials' in p])
+        self.assertNotIn('TOKEN-IN-FILE', json.dumps(result))
+        self.assertNoStart()
+
+
+class QuotaCodexDiskStep(QuotaCase):
+    """Step 2, Codex: the nested `rate_limits` of the `token_count` events of the rollouts."""
+
+    def answer(self, *lines, **kwargs):
+        self.rollout(list(lines))
+        return self.probe('codex', **kwargs)
+
+    def test_the_primary_window_at_100_with_a_future_reset_gives_limited(self):
+        future = int(time.time()) + 3600
+        result = self.answer(codex_line(codex_limits(window(100.0, future), window(12.0, future + 9))))
+        self.assertEqual((result['status'], result['source'], result['cli']),
+                         ('limited', 'disk-record', 'codex'))
+        self.assertEqual(result['resets_at'], future)
+        self.assertNoStart()
+
+    def test_the_secondary_window_at_100_gives_limited_with_the_secondary_reset(self):
+        now = int(time.time())
+        result = self.answer(codex_line(codex_limits(window(44.0, now + 600),
+                                                     window(100.0, now + 86400, 10080))))
+        self.assertEqual((result['status'], result['resets_at']), ('limited', now + 86400))
+
+    def test_both_windows_at_100_give_limited_with_the_later_reset(self):
+        now = int(time.time())
+        result = self.answer(codex_line(codex_limits(window(100, now + 600),
+                                                     window(100.0, now + 86400, 10080))))
+        self.assertEqual((result['status'], result['resets_at']), ('limited', now + 86400))
+        result = self.answer(codex_line(codex_limits(window(100, now + 9000),
+                                                     window(100.0, now + 600, 10080))))
+        self.assertEqual(result['resets_at'], now + 9000)
+
+    def test_a_window_at_100_with_a_past_reset_does_not_count(self):
+        now = int(time.time())
+        result = self.answer(codex_line(codex_limits(window(100.0, now - 60),
+                                                     window(20.0, now + 86400, 10080))))
+        self.assertEqual((result['status'], result['source']), ('free', 'disk-record'))
+        # the exhausted window with a past reset, and one that is exhausted with a future reset
+        result = self.answer(codex_line(codex_limits(window(100.0, now - 60),
+                                                     window(100.0, now + 7200, 10080))))
+        self.assertEqual((result['status'], result['resets_at']), ('limited', now + 7200))
+
+    def test_both_windows_below_100_and_a_fresh_event_give_free(self):
+        now = int(time.time())
+        result = self.answer(codex_line(codex_limits(window(31.0, now + 600),
+                                                     window(60.0, now + 86400, 10080)),
+                                        stamp=time.time() - 120))
+        self.assertEqual(result['status'], 'free')
+        self.assertIsNone(result['resets_at'])
+        self.assertNoStart()
+
+    def test_an_old_event_below_100_gives_no_answer(self):
+        now = int(time.time())
+        result = self.answer(codex_line(codex_limits(window(31.0, now + 600), window(60.0, now + 9)),
+                                        stamp=time.time() - 3600))
+        self.assertFalse(result['ok'])
+        self.assertIn('disk-record: stale or unclear record', result['notes'])
+
+    def test_an_old_event_with_a_future_reset_still_gives_limited(self):
+        future = int(time.time()) + 86400
+        result = self.answer(codex_line(codex_limits(window(100.0, future), None),
+                                        stamp=time.time() - 7200))
+        self.assertEqual((result['status'], result['resets_at']), ('limited', future))
+
+    def test_null_rate_limits_give_no_answer(self):
+        result = self.answer(codex_line(None), codex_line(None))
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['notes'][-1], 'disk-record: no record')
+
+    def test_odd_windows_are_skipped_without_a_raise(self):
+        now = int(time.time())
+        low = window(10.0, now + 600)
+        cases = {
+            'missing secondary': ({'primary': low}, 'free'),
+            'null primary': (codex_limits(None, window(100.0, now + 600)), 'limited'),
+            'null both': (codex_limits(None, None), None),
+            'string used_percent': (codex_limits(window('100', now + 600), None), None),
+            'string with a valid window': (codex_limits(window('100', now + 600), low), 'free'),
+            'string resets_at': (codex_limits(window(100.0, 'soon'), None), None),
+            'a window that is a list': (codex_limits([100.0], low), 'free'),
+            'a window that is a number': (codex_limits(100, low), 'free'),
+            'a bool used_percent': (codex_limits(window(True, now + 600), None), None),
+            'unknown extra key': (dict(codex_limits(low, None),
+                                       tertiary=window(100.0, now + 600)), 'free'),
+            'rate_limits is a list': ([window(100.0, now + 600)], None),
+            'rate_limits is a string': ('limited', None),
+            'resets_at in milliseconds': (codex_limits(window(100.0, now * 1000), None), None),
+        }
+        for name, (limits_value, want) in cases.items():
+            result = self.answer(codex_line(limits_value))
+            self.assertEqual(result['status'], want, name)
+            self.assertEqual(result['ok'], want is not None, name)
+        self.assertNoStart()
+
+    def test_an_exhausted_window_that_cannot_be_read_never_gives_free(self):
+        now = int(time.time())
+        no_reset = {'used_percent': 100.0, 'window_minutes': 300}
+        result = self.answer(codex_line(codex_limits(no_reset, window(10.0, now + 600))))
+        self.assertFalse(result['ok'])
+        # a readable exhausted window still gives limited
+        result = self.answer(codex_line(codex_limits(no_reset, window(100.0, now + 600))))
+        self.assertEqual(result['status'], 'limited')
+
+    def test_the_newest_event_with_a_valid_window_wins_over_an_older_limited_one(self):
+        now = int(time.time())
+        result = self.answer(
+            codex_line(codex_limits(window(100.0, now + 3600), None), stamp=time.time() - 300),
+            codex_line(codex_limits(window(5.0, now + 3600), None), stamp=time.time() - 30))
+        self.assertEqual(result['status'], 'free')
+
+    def test_an_event_without_a_valid_window_does_not_hide_an_older_one(self):
+        now = int(time.time())
+        result = self.answer(
+            codex_line(codex_limits(window(100.0, now + 3600), None), stamp=time.time() - 300),
+            codex_line(None, stamp=time.time() - 30),
+            codex_line(codex_limits(None, None), stamp=time.time() - 20))
+        self.assertEqual((result['status'], result['resets_at']), ('limited', now + 3600))
+
+    def test_other_lines_and_event_types_are_ignored(self):
+        now = int(time.time())
+        other = json.dumps({'timestamp': iso(time.time()), 'type': 'event_msg',
+                            'payload': {'type': 'agent_message', 'message': 'token_count',
+                                        'rate_limits': codex_limits(window(100.0, now + 600), None)}})
+        wrong_type = json.dumps({'timestamp': iso(time.time()), 'type': 'response_item',
+                                 'payload': {'type': 'token_count',
+                                             'rate_limits': codex_limits(window(100.0, now + 600),
+                                                                         None)}})
+        result = self.answer('{"token_count": ', other, wrong_type, 'token_count')
+        self.assertFalse(result['ok'])
+
+    def test_the_newest_rollout_files_are_read_and_the_fixed_number_bounds_them(self):
+        now = time.time()
+        future = int(now) + 3600
+        self.rollout([codex_line(codex_limits(window(100.0, future), None), stamp=now - 100)],
+                     'x', day='2026/12/01', mtime=now - 5000)
+        for i in range(quota.ROLLOUT_FILES):
+            self.rollout([codex_line(None, stamp=now - 50)], f'n{i}', day='2026/12/06',
+                         mtime=now - 100 + i)
+        self.assertFalse(self.probe('codex')['ok'])  # the old day is not read
+        # fewer new files: the older day is reached
+        for path in (self.tmp_home / '.codex' / 'sessions' / '2026' / '12' / '06').iterdir():
+            path.unlink()
+        self.assertEqual(self.probe('codex')['status'], 'limited')
+
+    def test_codex_home_decides_the_folder(self):
+        future = int(time.time()) + 3600
+        home = self.tmp_home / 'cx'
+        self.rollout([codex_line(codex_limits(window(100.0, future), None))], home=home)
+        self.assertFalse(self.probe('codex')['ok'])  # the default folder has no rollout
+        with unittest.mock.patch.dict(os.environ, {'CODEX_HOME': str(home)}):
+            result = self.probe('codex')
+        self.assertEqual((result['status'], result['resets_at']), ('limited', future))
+
+    def test_no_rollout_folder_gives_no_answer_and_starts_no_process(self):
+        result = self.probe('codex')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['error'], 'no answer from the limit episode or the disk record '
+                                          'of the codex CLI')
+        self.assertNoStart()
+
+    def test_a_claude_record_does_not_answer_for_codex_and_the_reverse(self):
+        future = int(time.time()) + 3600
+        self.transcript([claude_line('rejected', future)])
+        self.assertFalse(self.probe('codex')['ok'])
+        self.rollout([codex_line(codex_limits(window(100.0, future), None))])
+        self.assertEqual(self.probe('codex')['status'], 'limited')
+        shutil.rmtree(self.tmp_home / '.claude')
+        self.assertFalse(self.probe('claude')['ok'])
+
+
+class QuotaProbeCommand(QuotaCase):
+    """`AP quota-probe` on the command line."""
+
+    def run_main(self, *argv):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                cli.main(['quota-probe', *argv])
+            code = 0
+        except SystemExit as exc:
+            code = exc.code
+        return code, json.loads(out.getvalue())
+
+    def test_an_answer_is_one_json_object_with_exit_code_0(self):
+        future = int(time.time()) + 3600
+        self.make_session('s1', self.episode(future))
+        code, data = self.run_main('--cli', 'claude')
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(data), sorted(['ok', 'status', 'resets_at', 'resets', 'resets_in_s',
+                                               'source', 'model_call', 'account', 'cli', 'notes']))
+        self.assertEqual((data['ok'], data['status'], data['cli']), (True, 'limited', 'claude'))
+        self.assertNoStart()
+
+    def test_no_answer_prints_the_error_and_exits_with_1(self):
+        code, data = self.run_main('--cli', 'codex')
+        self.assertEqual(code, 1)
+        self.assertFalse(data['ok'])
+        self.assertIn('no answer', data['error'])
+        self.assertNoStart()
+
+    def test_the_session_option(self):
+        self.make_session('s1', self.episode(int(time.time()) - 60))
+        code, data = self.run_main('--cli', 'claude', '--session', 's1')
+        self.assertEqual((code, data['status']), (0, 'free'))
+        code, data = self.run_main('--cli', 'claude', '--session', 'zz')
+        self.assertEqual(code, 1)
+        self.assertIn('limit-episode: unknown session', data['notes'])
+
+    def test_an_unknown_cli_is_refused_by_the_parser(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            cli.build_parser().parse_args(['quota-probe', '--cli', 'gemini'])
+        self.assertEqual(caught.exception.code, 2)
+        args = cli.build_parser().parse_args(['quota-probe', '--session', 'x'])
+        self.assertIs(args.fn, quota.cmd_quota_probe)
+        self.assertEqual((args.cli, args.session), (None, 'x'))
+
+    def test_the_default_cli_is_the_executor_of_the_repository_config(self):
+        repo = self.tmp_root / 'repo'
+        (repo / '.ralphex').mkdir(parents=True)
+        (repo / '.ralphex' / 'config').write_text('executor = codex\n', encoding='utf-8')
+        env = {'RALPHEX_CONFIG_DIR': str(self.tmp_root / 'noglobal')}
+        with unittest.mock.patch.dict(os.environ, env), \
+                unittest.mock.patch.object(common, 'git_root', return_value=str(repo)):
+            self.assertEqual(quota.default_cli(), 'codex')
+            self.assertEqual(quota.probe()['cli'], 'codex')
+            (repo / '.ralphex' / 'config').write_text('executor = gemini\n', encoding='utf-8')
+            self.assertEqual(quota.default_cli(), 'claude')
+            (repo / '.ralphex' / 'config').unlink()
+            self.assertEqual(quota.default_cli(), 'claude')
+        with unittest.mock.patch.dict(os.environ, env), \
+                unittest.mock.patch.object(common, 'git_root', return_value=None):
+            self.assertEqual(quota.default_cli(), 'claude')
+
+    def test_the_entry_file_runs_the_command_in_a_fresh_process(self):
+        future = int(time.time()) + 3600
+        self.make_session('s1', self.episode(future))
+        env = dict(os.environ, HOME=str(self.tmp_home), USERPROFILE=str(self.tmp_home))
+        res = subprocess.run([sys.executable, str(DRIVER), 'quota-probe', '--cli', 'claude'],
+                             cwd=str(self.tmp_root), env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual((data['status'], data['resets_at'], data['source']),
+                         ('limited', future, 'limit-episode'))
+        for value in SECRETS.values():
+            self.assertNotIn(value, res.stdout + res.stderr)
+        self.assertNoStart()
+
+
+class QuotaHelpers(unittest.TestCase):
+    def test_iso_epoch_reads_the_forms_of_the_cli_stamps(self):
+        want = 1794322800.0
+        for text in ('2026-11-10T15:00:00Z', '2026-11-10T15:00:00.000Z', '2026-11-10T15:00:00+00:00',
+                     '2026-11-10T15:00:00.123456789Z', '2026-11-10T17:00:00+02:00'):
+            self.assertAlmostEqual(quota.iso_epoch(text), want, delta=1, msg=text)
+        for text in (None, 5, '', 'yesterday', '2026-11-10', '2026-13-40T99:00:00Z'):
+            self.assertIsNone(quota.iso_epoch(text), text)
+
+    def test_number_and_epoch_refuse_odd_values(self):
+        for value in (True, False, None, 'x', '5', [1], float('nan'), float('inf')):
+            self.assertFalse(quota.number(value), value)
+        for value in (0, -5, True, None, 'x', 1e12, float('nan')):
+            self.assertIsNone(quota.epoch(value), value)
+        self.assertEqual(quota.epoch(1794322800), 1794322800.0)
+
+    def test_fresh_allows_a_small_clock_skew_only(self):
+        now = 1_000_000.0
+        self.assertTrue(quota.fresh(now - 60, now))
+        self.assertTrue(quota.fresh(now + 30, now))
+        self.assertFalse(quota.fresh(now + 600, now))
+        self.assertFalse(quota.fresh(now - 3600, now))
+        self.assertFalse(quota.fresh(None, now))
 
 
 class ModuleLayer(unittest.TestCase):
