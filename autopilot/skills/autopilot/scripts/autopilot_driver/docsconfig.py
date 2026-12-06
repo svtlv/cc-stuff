@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import common
+from . import common, configfile
 from .common import die, emit, ROUTER, SCRIPT, WRAPPER_VERSION, is_generated_wrapper, wrapper_version
 from .ini import LINE_BREAK, LOCK_HELD_ENV, cli_config_paths, config_lock, ini_set, merged
 
@@ -222,7 +222,7 @@ def set_docs(args, repo):
         # claude_args goes first: a failed write here leaves the wrapper as it was
         try:
             local.parent.mkdir(parents=True, exist_ok=True)
-            common.write_atomic(local, ini_set(before or '', 'claude_args', new_args))
+            configfile.write_atomic(local, ini_set(before or '', 'claude_args', new_args))
         except BaseException:
             restore_config(local, before, new_args)  # a partial write must not stay
             raise
@@ -252,7 +252,7 @@ def restore_config(local, before, new_args):
         # a link to a missing file stays a link: write_atomic made the file it points to
         Path(os.path.realpath(local)).unlink(missing_ok=True)
     else:
-        common.write_atomic(local, before)
+        configfile.write_atomic(local, before)
 
 
 def writes_windows_pair(wrapper):
@@ -303,7 +303,7 @@ def restore_files(saved):
                 if path.exists():
                     path.unlink()
             elif snapshot_files([path])[path] != state:
-                common.write_atomic(path, state[0])
+                configfile.write_atomic(path, state[0])
                 path.chmod(state[1])
         except OSError as exc:
             failed.append(f'{path}: {exc}')
@@ -344,7 +344,7 @@ def regenerate_wrapper(repo, wrapper, docs, doc_dirs):
             return result
         command = result.get('codex_command')
         if command and command != wrapper['path']:
-            common.write_atomic(local, ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
+            configfile.write_atomic(local, ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
                                                'codex_command', command))
     except BaseException:
         restore_files(saved)

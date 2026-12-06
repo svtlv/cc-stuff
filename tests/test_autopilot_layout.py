@@ -26,15 +26,16 @@ MAX_ENTRY_LINES = 40
 
 # every method of the Supervisor class (1.x and v2), by the mixin module that holds it now
 SUPERVISOR_METHODS = {
-    'core': ['__init__', 'save', 'event', 'worktree_mode', 'run_branch', 'launch', 'spawn',
-             'break_external_review', 'kill_child', 'safe_point', 'attempt', 'classify', 'run',
-             'sleep_interruptible'],
+    'core': ['__init__', 'register', 'save', 'replay_events', 'event', 'worktree_mode',
+             'run_branch', 'launch', 'spawn', 'break_external_review', 'kill_child',
+             'safe_point', 'attempt', 'classify', 'run', 'sleep_interruptible'],
     'scan': ['reader', 'scan_line', 'scan_review', 'scan_model', 'codex_step', 'router_log',
              'router_log_mark', 'take_selection', 'use_logged_selection', 'selection_from_log',
              'use_selection', 'count_model', 'record_router_pids'],
     'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
-                'review_plan_file', 'process_inbox', 'deliver', 'set_deadline', 'check_deadline'],
+                'review_plan_file', 'process_inbox', 'take_answer', 'queue_answer_line',
+                'deliver', 'set_deadline', 'check_deadline'],
     'progress': ['plan_progress', 'task_position', 'announce_step', 'agent_activity_age',
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
                  'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
@@ -68,6 +69,24 @@ class DriverLayout(unittest.TestCase):
         for path in [ENTRY, *package_modules()]:
             with self.subTest(module=path.name):
                 ast.parse(path.read_text(encoding='utf-8'), str(path), feature_version=(3, 9))
+
+    def test_design_merge_lives_in_epicmerge_and_steps_does_not_import_it(self):
+        from autopilot_driver import epicmerge, steps
+        tree = ast.parse((PACKAGE / 'steps.py').read_text(encoding='utf-8'))
+        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                    for alias in node.names} | \
+            {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+        self.assertNotIn('epicmerge', imported)  # epicmerge imports steps: no cycle
+        moved = ('last_run', 'check_run', 'begin_merge', 'abort_leftover', 'merge_commit',
+                 'update_epic_files', 'finish_merge', 'merge_step', 'merge_locked',
+                 'cmd_design_merge')
+        for name in moved:
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(steps, name))
+                self.assertEqual(getattr(epicmerge, name).__module__,
+                                 'autopilot_driver.epicmerge')
+        merge = subparsers(subparsers(build_parser())['design'])['merge']
+        self.assertIs(merge.get_default('fn'), epicmerge.cmd_design_merge)
 
     @unittest.skipUnless(hasattr(sys, 'stdlib_module_names'),
                          'sys.stdlib_module_names needs Python 3.10 or newer')
@@ -193,6 +212,109 @@ class DocsMatchTheDriver(unittest.TestCase):
         text = (SKILLS / 'autopilot/SKILL.md').read_text(encoding='utf-8')
         for name in ('orchestrator.md', 'worker.md', 'backlog.md', 'docs-layout.md'):
             self.assertIn(f'`references/{name}`', text)
+
+    def test_each_line_of_the_code_layout_imports_only_from_the_lines_below(self):
+        level = layout_levels()
+        imports = package_imports()
+        self.assertEqual(sorted(level), sorted(imports), 'the diagram lists every module once')
+        for module, deps in sorted(imports.items()):
+            for dep in sorted(deps - {module}):
+                with self.subTest(module=module, imports=dep):
+                    self.assertLess(level[module], level[dep],
+                                    f'{module} imports {dep} from its own line or above')
+
+    def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
+        from autopilot_driver import delivery, epicmerge, publish, runcmd, steps
+        code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, steps.DESIGN_START_STEPS,
+                steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
+                delivery.ANSWER_STEPS}
+        text = DRIVER_DOC.read_text(encoding='utf-8')
+        table = text.split('### The Journaled Operations', 1)[1].split('\n#', 1)[0]
+        rows = [line for line in table.splitlines() if line.startswith('|')][2:]
+        documented = {tuple(re.findall(r'`([a-z-]+)`', row.split('|')[3])) for row in rows}
+        self.assertEqual(len(rows), len(code))
+        self.assertEqual(documented, code)
+
+
+TEST_ONLY_HOOKS = re.compile(r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE)\b')
+
+
+class TestOnlyHooksStayHidden(unittest.TestCase):
+    """AUTOPILOT_CRASH_AT and AUTOPILOT_LOCK_STALE are for the tests: driver.md documents them
+    as test-only hooks, and no skill, --help text or config template offers them to a user."""
+
+    def test_no_skill_names_a_test_only_hook(self):
+        skills = sorted(SKILLS.glob('*/SKILL.md'))
+        self.assertGreaterEqual(len(skills), 4)
+        for path in skills:
+            with self.subTest(skill=path.parent.name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(path.read_text(encoding='utf-8')))
+
+    def test_no_config_template_names_a_test_only_hook(self):
+        from autopilot_driver import templates
+        texts = {'autopilot config template': templates.autopilot_template()}
+        for path in sorted((SKILLS / 'autopilot-setup/assets').rglob('*')):
+            if path.is_file():
+                texts[path.name] = path.read_text(encoding='utf-8')
+        for name, text in texts.items():
+            with self.subTest(template=name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(text))
+
+    def test_no_help_text_names_a_test_only_hook(self):
+        helps = list(help_texts(build_parser(), 'autopilot.py'))
+        self.assertGreater(len(helps), 50)
+        for name, text in helps:
+            with self.subTest(command=name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(text))
+
+    def test_driver_md_documents_both_hooks_as_test_only(self):
+        text = DRIVER_DOC.read_text(encoding='utf-8')
+        hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE'):
+            self.assertIn(f'`{name}=', hooks)
+
+
+def help_texts(parser, name):
+    """(command, --help text) of parser and of every subcommand under it."""
+    yield name, parser.format_help()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub, child in action.choices.items():
+                yield from help_texts(child, f'{name} {sub}')
+
+
+def layout_levels():
+    """{module: line number} of the Code Layout diagram in driver.md (`supervisor/` is the
+    supervisor package); a smaller number is a line higher up."""
+    block = DRIVER_DOC.read_text(encoding='utf-8').split('## Code Layout', 1)[1]
+    block = block.split('```', 2)[1]
+    rows = block.split('└─► cli', 1)[1].splitlines()
+    level = {'cli': 0}
+    for n, row in enumerate((r for r in rows if r.strip()), start=1):
+        for name in re.split(r'\s*·\s*', row.strip()):
+            level[name.rstrip('/')] = n
+    return level
+
+
+def package_imports():
+    """{module: package modules it imports}; the supervisor package counts as one module."""
+    out = {}
+    for path in package_modules():
+        parts = path.relative_to(PACKAGE).with_suffix('').parts
+        if parts == ('__init__',):
+            continue
+        module, inside = parts[0], parts[0] == 'supervisor'
+        deps = out.setdefault(module, set())
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if not isinstance(node, ast.ImportFrom) or not node.level:
+                continue
+            if inside and node.level == 1:
+                continue  # a supervisor module imports another one of its package
+            if node.module:
+                deps.add(node.module.split('.')[0])
+            else:
+                deps.update(alias.name for alias in node.names)
+    return out
 
 
 class RouteAgentDocs(unittest.TestCase):

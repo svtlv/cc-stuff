@@ -101,6 +101,8 @@ def cmd_supervise(args):
     try:
         enter_repo(args.sdir)
         sup = Supervisor(args.sdir)
+        if not sup.register():
+            return  # another supervisor runs this session: this one leaves its files alone
         try:
             record_launch(sup, method, label)
             guard = hold_sleep_guard(sup)

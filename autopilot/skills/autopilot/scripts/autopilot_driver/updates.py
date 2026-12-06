@@ -98,10 +98,7 @@ def read_update_cache():
 def write_update_cache(data):
     path = update_cache_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(f'.{os.getpid()}.tmp')
-        tmp.write_text(json.dumps(data, indent=1), encoding='utf-8')
-        os.replace(tmp, path)
+        common.atomic_write(path, json.dumps(data, indent=1))
     except OSError:
         pass  # the check still works, it just runs again next time
 

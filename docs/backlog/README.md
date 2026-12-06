@@ -33,6 +33,10 @@ The linked records contain the requirements, status, and owner decisions. This o
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
 14. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
     `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
+15. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+    The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
+16. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+    A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
 

@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import common
+from . import common, configfile
 from .common import command_kwargs, die, emit, find_cli, ROUTER, SCRIPT, state_root
 from .ini import HEADER_RE, LINE_BREAK, LOCK_HELD_ENV, config_lock, ini_set, lock_repo
 from .timing import fmt_duration, POLICY
@@ -168,7 +168,7 @@ def write_config_init(args, dest):
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(dest, backup)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    common.write_atomic(dest, text)
+    configfile.write_atomic(dest, text)
     emit({'ok': True, 'tool': args.tool, 'file': str(dest), 'created': True,
           'state': 'full', 'merged': [f'[{sec}] {k}' if sec else k for sec, k, _, _ in kept],
           'backup': str(backup) if kept else None})
@@ -220,7 +220,7 @@ def write_wrapper(args):
                        .replace('DOC_DIRS = []', f'DOC_DIRS = {args.doc_dirs!r}', 1)
         dest = dest_dir / name
         # through a temporary file: a failed write (disk full) keeps the old wrapper whole
-        common.write_atomic(dest, text.replace('\r\n', '\n').replace('\n', '\r\n')
+        configfile.write_atomic(dest, text.replace('\r\n', '\n').replace('\n', '\r\n')
                             if name.endswith('.cmd') else text, newline='')
         if name.endswith('.sh'):
             dest.chmod(0o755)

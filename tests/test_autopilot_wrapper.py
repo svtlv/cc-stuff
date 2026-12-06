@@ -11,7 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
-from autopilot_driver import common, docsconfig, ini, proberesume  # noqa: E402
+from autopilot_driver import common, configfile, docsconfig, ini, proberesume  # noqa: E402
 from unittest import mock  # noqa: E402
 ASSETS = ROOT / 'autopilot/skills/autopilot-setup/assets'
 
@@ -869,14 +869,14 @@ class CodexReviewRound5(unittest.TestCase):
             saved = docsconfig.snapshot_files([first, second])
             for path in (first, second):
                 path.write_bytes(b'new')
-            real_replace = common.replace_file
+            real_replace = configfile.replace_file
 
             def replace_file(tmp, path):
                 if Path(path).name == first.name:
                     raise PermissionError('read-only')
                 return real_replace(tmp, path)
 
-            with mock.patch.object(common, 'replace_file', replace_file), \
+            with mock.patch.object(configfile, 'replace_file', replace_file), \
                     self.assertRaises(OSError) as caught:
                 docsconfig.restore_files(saved)
             self.assertIn('a.cmd', str(caught.exception))
@@ -979,7 +979,7 @@ class CodexReviewRound6(unittest.TestCase):
             config = ('claude_command = /x/agrouter\nclaude_args = --a -- --b\n')
             repo = self.make_repo(tmp, config)
             args = mock.Mock(docs=['AGENTS.md'], doc_dirs=[], replace_wrapper=False)
-            real_replace = common.replace_file
+            real_replace = configfile.replace_file
             calls = []
 
             def failing(tmp_path, dest):
@@ -989,7 +989,7 @@ class CodexReviewRound6(unittest.TestCase):
                 raise OSError('disk full')
 
             with mock.patch.object(docsconfig, 'ROUTER', 'agrouter'), \
-                    mock.patch.object(common, 'replace_file', failing), \
+                    mock.patch.object(configfile, 'replace_file', failing), \
                     self.assertRaises(OSError):
                 docsconfig.set_docs(args, str(repo))
             self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
@@ -1029,7 +1029,7 @@ class CodexReviewRound7(unittest.TestCase):
             config = (repo / '.ralphex/config').read_text(encoding='utf-8')
             args = mock.Mock(docs=['AGENTS.md'], doc_dirs=[], replace_wrapper=False)
             with mock.patch.object(docsconfig, 'ROUTER', 'agrouter'), \
-                    mock.patch.object(common, 'replace_file', side_effect=OSError('disk full')), \
+                    mock.patch.object(configfile, 'replace_file', side_effect=OSError('disk full')), \
                     self.assertRaises(OSError):
                 docsconfig.set_docs(args, str(repo))
             self.assertEqual((repo / '.ralphex/config').read_text(encoding='utf-8'), config)
@@ -1077,7 +1077,7 @@ class AtomicWrite(unittest.TestCase):
             real.write_text('old', encoding='utf-8')
             link = Path(tmp) / 'link'
             link.symlink_to(real)
-            common.write_atomic(link, 'new')
+            configfile.write_atomic(link, 'new')
             self.assertTrue(link.is_symlink())
             self.assertEqual(real.read_text(encoding='utf-8'), 'new')
 
@@ -1088,12 +1088,12 @@ class AtomicWrite(unittest.TestCase):
             path.write_text('old', encoding='utf-8')
             path.chmod(0o600)
             modes = []
-            real_replace = common.replace_file
+            real_replace = configfile.replace_file
             def spy(tmp_path, dest):
                 modes.append(os.stat(tmp_path).st_mode & 0o777)
                 real_replace(tmp_path, dest)
-            with mock.patch.object(common, 'replace_file', spy):
-                common.write_atomic(path, 'new')
+            with mock.patch.object(configfile, 'replace_file', spy):
+                configfile.write_atomic(path, 'new')
             self.assertEqual(modes, [0o600])
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
@@ -1107,7 +1107,7 @@ class AtomicWrite(unittest.TestCase):
             old = os.getcwd()
             os.chdir(tmp)
             try:
-                with mock.patch.object(common, 'replace_file', side_effect=OSError('disk full')), \
+                with mock.patch.object(configfile, 'replace_file', side_effect=OSError('disk full')), \
                         self.assertRaises(OSError):
                     templates.write_wrapper(mock.Mock(docs=[], doc_dirs=[], force=True, windows=False))
             finally:
@@ -1158,7 +1158,7 @@ class CodexReviewRound8(unittest.TestCase):
             link = repo / '.ralphex/config'
             link.unlink()
             link.symlink_to(Path(outside) / 'config')
-            common.write_atomic(link, 'claude_args = new\n')  # set-docs wrote the first config
+            configfile.write_atomic(link, 'claude_args = new\n')  # set-docs wrote the first config
             docsconfig.restore_config(link, None, 'new')
             self.assertTrue(link.is_symlink())
             self.assertFalse((Path(outside) / 'config').exists())
@@ -1188,8 +1188,8 @@ class CodexReviewRound8(unittest.TestCase):
                 mock.patch.object(os, 'getxattr', lambda p, n: b'acl', create=True), \
                 mock.patch.object(os, 'setxattr', lambda p, n, v: calls.append(('set', p, n)), create=True), \
                 mock.patch.object(os, 'removexattr', lambda p, n: calls.append(('rm', p, n)), create=True), \
-                mock.patch.object(common.shutil, 'copymode') as copymode:
-            common.copy_access('old', 'new')
+                mock.patch.object(configfile.shutil, 'copymode') as copymode:
+            configfile.copy_access('old', 'new')
         self.assertEqual(sorted(calls), [('rm', 'new', 'system.posix_acl_default'),
                                          ('set', 'new', 'system.posix_acl_access')])
         copymode.assert_called_once_with('old', 'new')
@@ -1205,7 +1205,7 @@ class CodexReviewRound8(unittest.TestCase):
                     mock.patch.object(os, 'setxattr', mock.Mock(side_effect=denied), create=True), \
                     mock.patch.object(os, 'removexattr', lambda p, n: None, create=True), \
                     self.assertRaises(OSError):
-                common.write_atomic(path, 'new')
+                configfile.write_atomic(path, 'new')
             self.assertEqual(path.read_text(encoding='utf-8'), 'old')
             self.assertEqual([p.name for p in Path(tmp).iterdir()], ['config'])
 

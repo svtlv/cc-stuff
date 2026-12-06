@@ -152,6 +152,7 @@ changes and lost workers.
 | Plan finished, you want changes | Ask any time before the run ("drop task 3", "use Redis instead"), as many rounds as you like. Small changes are edited in place, keeping checked boxes; bigger ones are re-planned. Each round shows a task-level diff and is checked against ralphex's format. A replaced plan is kept as a backup. Mid-run changes stop the run at a safe point, edit, and resume. |
 | "Continue with implementation?" | Answered "no" by the plan step; implementation starts only after you choose it. |
 | Run fails (crash, kill, network) | Restarted after 30 s, 60 s, 120 s … up to 5 times; finished tasks are kept. |
+| A driver command is killed (closed terminal, reboot, power loss) | Run the same command again. `run`, `publish`, `design start`, `design worktree`, `design merge` and `question answer` continue at the first open step. They do not push, open a pull request, merge or send an answer twice (`resumed: true`). |
 | Codex can't do the external code review (not installed, logged out) | Setup tells you up front; runs skip the review automatically and say why. If Codex fails mid-review, the run restarts without it, keeping finished tasks. |
 | You want to skip the external review | Say so: before the run it starts without it; during the run it ends the review at once (ralphex's manual break) or as soon as the review starts. |
 | Plan review | ralphex reviews the plan itself after it writes it (ralphex.windows v1.7.0-windows.4 or newer). It asks which reviewer to use: External reviewer (Codex in the Claude setup), Same agent (read-only), or Skip review. Autopilot relays the question with a recommendation (External reviewer by default, Same agent when ralphex does not offer it) and takes it after 10 minutes without a reply. You see each finding with an assessment and pick which to apply (after 15 minutes: the critical and major ones). The ralphex planner then edits the plan. Drafts are not reviewed by another model, so planning stays one question at a time. `/autopilot-plan --review <file>` reviews an existing plan the same way. |
@@ -236,6 +237,9 @@ Session state lives in `~/.local/state/autopilot/` (`%LOCALAPPDATA%\autopilot`
 on Windows; `AUTOPILOT_STATE_DIR` overrides), outside the repository. Each
 flow has a folder `flows/<flow>/` there with `flow.json`, the question queue
 and the leases. All worktrees of a repository share one state root.
+An unfinished multi-step command keeps a journal in an `ops/` folder
+(`flows/<flow>/ops/`, `sessions/<id>/ops/` or `ops/`). Do not remove these
+files: the same command reads them when you run it again.
 
 ### Driver Commands
 
@@ -270,11 +274,11 @@ config key for it. See "Which Account Is Limited" in
 
 | Modules | Concern |
 |---|---|
-| `common`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks; runner output patterns; response times; usage limits; INI configs |
-| `templates`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, routing docs and the wrapper (`set-docs`, `upgrade-wrapper`), tool versions, host capabilities, `doctor` |
-| `plancheck`, `sessions`, `place`, `uncommitted`, `worktree`, `publish`, `control` | plans and runs: `check-plan`, session start, branch and worktree names, changed files, push and pull request, stop and resume |
-| `events`, `watch`, `answers`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, wake lines, hooks, the final report, agrouter log lines per session |
-| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `questions`, `steps` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the question queue, stories in Git |
+| `common`, `procinfo`, `journal`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks, durable writes; process start tokens; step journals of multi-step operations (kill safety); runner output patterns; response times; usage limits; INI configs |
+| `templates`, `configfile`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, atomic writes of config files, routing docs and the wrapper (`set-docs`, `upgrade-wrapper`), tool versions, host capabilities, `doctor` |
+| `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `control` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, stop and resume |
+| `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
+| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `questions`, `steps`, `epicmerge`, `gitlock` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the question queue, stories in Git, `design merge`, the Git locks of a flow |
 | `account`, `chataccount`, `quota` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
 | `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check, and the `probe codex-resume` check |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |

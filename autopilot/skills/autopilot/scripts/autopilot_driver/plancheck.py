@@ -1,7 +1,6 @@
 """Plan checks and plan revisions (check-plan, plan-rev)."""
 import hashlib
 import re
-import shutil
 import time
 from pathlib import Path
 
@@ -125,9 +124,7 @@ def cmd_check_plan(args):
 def plan_store(plan):
     """Revision folder of one plan file, keyed by its absolute path."""
     key = hashlib.sha1(str(Path(plan).resolve()).encode()).hexdigest()[:12]
-    folder = state_root() / 'plans' / f'{Path(plan).stem[:40]}-{key}'
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
+    return common.make_dirs(state_root() / 'plans' / f'{Path(plan).stem[:40]}-{key}')
 
 
 def cmd_plan_rev(args):
@@ -140,7 +137,7 @@ def cmd_plan_rev(args):
     revs = sorted(folder.glob('rev-*.md'), key=lambda p: int(p.stem[4:]))
     if args.action == 'snapshot':
         dest = folder / f'rev-{len(revs) + 1}.md'
-        shutil.copyfile(plan, dest)
+        common.atomic_write(dest, plan.read_bytes())
         emit({'ok': True, 'revision': len(revs) + 1, 'snapshot': str(dest)})
         return
     if args.action == 'diff':
@@ -164,12 +161,12 @@ def cmd_plan_rev(args):
     if not args.by or not Path(args.by).is_file():
         die('supersede needs --by <new plan file>')
     backup = folder / f'superseded-{time.strftime("%Y%m%d-%H%M%S")}.md'
-    shutil.copyfile(plan, backup)
+    common.atomic_write(backup, plan.read_bytes())
     # the retired plan becomes the new file's "before": plan-rev diff <new> shows the round
     new_folder = plan_store(args.by)
     new_revs = list(new_folder.glob('rev-*.md'))
     carried = new_folder / f'rev-{len(new_revs) + 1}.md'
-    shutil.copyfile(plan, carried)
+    common.atomic_write(carried, plan.read_bytes())
     code, out = common.run_quiet(['git', 'ls-files', '--error-unmatch', str(plan)])
     if code == 0:
         common.run_quiet(['git', 'rm', '-q', str(plan)])

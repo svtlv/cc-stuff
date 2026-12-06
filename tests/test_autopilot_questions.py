@@ -1,4 +1,5 @@
 """Autopilot 2: the question queue of a flow (question add, shown, wait, answer, extend, list)."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -13,13 +14,28 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, flows, qshow, questions, supervisor, timing  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, delivery, flows, qshow, questions, supervisor, timing)
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
 CHOICE = {'id': 3, 'kind': 'choice', 'question': 'Pick a store', 'options': ['SQLite', 'Files'],
           'free_text': False, 'queue': True, 'deadline': None}
+
+
+class Killed(BaseException):
+    """The in-process stand-in of a kill at a crash point: no except clause catches it."""
+
+
+@contextlib.contextmanager
+def killed_at(point):
+    """common.crash_point raises Killed at point (the real one ends the process)."""
+    def crash(name):
+        if name == point:
+            raise Killed(name)
+    with unittest.mock.patch.object(common, 'crash_point', crash):
+        yield
 
 
 def default_policy(test):
@@ -377,6 +393,194 @@ class SessionQuestions(Queue):
                 self.assertEqual(self.inbox(sdir)[0]['send'], send)
 
 
+class PendingAnswers(Queue):
+    """An answer that a kill stopped (an open answer journal) is delivered by the next sweep
+    with the stored answer: with or without a deadline, and before any stale check."""
+
+    def journals(self):
+        return sorted(p.name for p in (self.state / 'flows' / self.flow / 'ops').glob('*.json'))
+
+    def test_a_question_with_no_deadline(self):
+        qid = self.add()['qid']  # never shown: no deadline
+        with killed_at('answer.log.before'), self.assertRaises(Killed):
+            questions.answer(qid, choice=2, by='user', reason='simple')
+        self.assertEqual(self.journals(), [f'answer-{qid}.json'])
+        raw = common.read_json(self.state / 'flows' / self.flow / 'questions' / 'q1.json')
+        self.assertEqual(raw['state'], 'open')
+        got = self.get(qid)  # any queue call: list sweeps the queue
+        self.assertEqual((got['state'], got['answer']['summary'], got['answer']['reason']),
+                         ('answered', 'Files', 'simple'))
+        self.assertEqual(self.journals(), [])
+        self.assertEqual([(e['kind'], e['answer']) for e in self.flow_log()], [('answer', 'Files')])
+
+    def test_a_head_past_its_deadline(self):
+        qid = self.add(recommend=1)['qid']
+        later = self.add('Later?')['qid']
+        questions.shown(qid)
+        self.clock += 601
+        with killed_at('answer.save.before'), self.assertRaises(Killed):
+            questions.poll(self.flow)  # the sweep takes the recommendation by auto
+        self.assertEqual(self.journals(), [f'answer-{qid}.json'])
+        self.clock += 3600  # later: the stored answer keeps its time and its wait
+        _, head, _ = questions.poll(self.flow)
+        self.assertEqual(head['qid'], later)
+        got = self.get(qid)
+        self.assertEqual((got['state'], got['answer']['by'], got['answer']['summary'],
+                          got['answer']['waited_min']), ('answered', 'auto', 'SQLite', 10.0))
+        self.assertEqual(got['answer']['t'], 1_000_000.0 + 601)
+        self.assertEqual([(e['kind'], e['by']) for e in self.flow_log()], [('answer', 'auto')])
+        self.assertEqual(self.get(later)['state'], 'open')
+
+    def test_a_pending_session_answer_is_never_marked_stale(self):
+        sdir = self.session(dict(CHOICE))
+        qid = self.add('Pick a store', options=None, recommend=2, session=sdir.name,
+                       prompt=3)['qid']
+        with killed_at('answer.post.done'), self.assertRaises(Killed):
+            questions.answer(qid, choice=1, by='user')
+        # the message and answered.json are there: without the journal, the prompt would look
+        # answered outside the queue and the question would become stale
+        self.assertEqual(common.read_json(sdir / 'answered.json'), {'prompt_id': 3})
+        got = questions.answer(qid, choice=1, by='user')  # the same command again
+        self.assertEqual((got['state'], got['sent'], got['answer']['summary']),
+                         ('answered', True, 'SQLite'))
+        self.assertEqual([m['send'] for m in self.inbox(sdir)], ['1\n'])
+        self.assertEqual([p.name for p in (sdir / 'inbox').glob('*.json')],
+                         [f'answer-{qid}.json'])
+        self.assertEqual(self.journals(), [])
+        self.assertEqual(self.flow_log(), [])
+
+    def test_a_stopped_answer_to_a_prompt_that_closed_meanwhile_becomes_stale(self):
+        sdir = self.session(dict(CHOICE))
+        qid = self.add('Pick a store', options=None, recommend=2, session=sdir.name,
+                       prompt=3)['qid']
+        with killed_at('answer.post.before'), self.assertRaises(Killed):
+            questions.answer(qid, choice=1, by='user')
+        common.write_json(sdir / 'state.json', {'status': 'running', 'waiting': None})
+        got = self.get(qid)
+        self.assertEqual((got['state'], got['stale_reason']),
+                         ('stale', 'the session prompt was answered, dropped or ended'))
+        self.assertEqual(self.inbox(sdir), [])
+        self.assertEqual([e['kind'] for e in self.flow_log()], ['note'])
+
+
+class InboxReceipt(unittest.TestCase):
+    """The supervisor side of a queue answer: the message stays until the receipt is logged,
+    and a kill in any gap delivers the answer once (the receipt and the prompt state)."""
+
+    QID = 'flow-x.q1'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.sdir = Path(tmp.name)
+        (self.sdir / 'inbox').mkdir()
+        common.write_json(self.sdir / 'session.json', {
+            'kind': 'run', 'target': 'docs/plans/x.md', 'repo': tmp.name, 'argv': ['ralphex'],
+            'policy': timing.load_policy(), 'queue_prompts': True})
+        self.sup = self.start()
+        self.sup.handle_prompt({'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'],
+                                'free_text': False})
+        self.pid = self.sup.state['waiting']['id']
+        self.msg = self.sdir / 'inbox' / f'answer-{self.QID}.json'
+        common.write_json(self.msg, {'send': '2\n', 'summary': 'B', 'by': 'user',
+                                     'reason': None, 'prompt_id': self.pid, 'qid': self.QID})
+
+    def start(self):
+        """A supervisor that reads the session from disk, as after a restart."""
+        sup = supervisor.Supervisor(self.sdir)
+        self.addCleanup(sup.log.close)
+        sup.proc = test_autopilot.FakeProc(rc=None)
+        return sup
+
+    def lines(self, kind):
+        return [d for d in common.read_jsonl(self.sdir / 'decisions.jsonl')
+                if d.get('kind') == kind and d.get('qid') == self.QID]
+
+    def writes(self, sup):
+        return [c.args[0] for c in sup.proc.stdin.write.call_args_list]
+
+    def test_a_run_with_no_kill(self):
+        self.sup.process_inbox()
+        self.assertEqual(self.writes(self.sup), [b'2\n'])
+        self.assertFalse(self.msg.exists())
+        self.assertEqual((len(self.lines('sending')), len(self.lines('answer'))), (1, 1))
+        self.assertIsNone(self.sup.state['waiting'])
+
+    def test_a_kill_before_the_send_sends_once_when_the_prompt_is_still_open(self):
+        with killed_at('inbox.sending'), self.assertRaises(Killed):
+            self.sup.process_inbox()
+        self.assertEqual(self.writes(self.sup), [])
+        again = self.start()
+        self.assertEqual(again.state['waiting']['id'], self.pid)
+        again.process_inbox()
+        self.assertEqual(self.writes(again), [b'2\n'])
+        self.assertFalse(self.msg.exists())
+        self.assertEqual((len(self.lines('sending')), len(self.lines('answer'))), (1, 1))
+
+    def test_a_kill_between_the_send_and_the_receipt_sends_once(self):
+        with killed_at('inbox.sent'), self.assertRaises(Killed):
+            self.sup.process_inbox()
+        self.assertEqual(self.writes(self.sup), [b'2\n'])
+        self.assertTrue(self.msg.exists())
+        self.assertEqual(self.lines('answer'), [])
+        again = self.start()  # the saved prompt is closed: the runner got the answer
+        again.process_inbox()
+        self.assertEqual(self.writes(again), [])
+        self.assertFalse(self.msg.exists())
+        [receipt] = self.lines('answer')
+        self.assertEqual((receipt['how'], receipt['answer'], receipt['by']), ('found', 'B', 'user'))
+
+    def test_a_kill_between_the_receipt_and_the_unlink_sends_once(self):
+        with killed_at('inbox.receipt'), self.assertRaises(Killed):
+            self.sup.process_inbox()
+        self.assertTrue(self.msg.exists())
+        again = self.start()
+        again.state['waiting'] = {'id': self.pid, 'kind': 'choice'}  # even an open prompt
+        again.process_inbox()
+        self.assertEqual(self.writes(again), [])
+        self.assertFalse(self.msg.exists())
+        self.assertEqual(len(self.lines('answer')), 1)
+        self.assertNotIn('how', self.lines('answer')[0])
+
+    def test_a_failed_write_keeps_the_message_and_the_prompt_open(self):
+        self.sup.proc.stdin.write.side_effect = BrokenPipeError('broken pipe')
+        for _ in range(3):
+            self.sup.process_inbox()
+        self.assertTrue(self.msg.exists())
+        self.assertEqual(self.sup.state['waiting']['id'], self.pid)
+        self.assertEqual(self.sup.state['status'], 'waiting')
+        self.assertEqual(self.lines('answer'), [])
+        errors = [e for e in common.read_jsonl(self.sdir / 'events.jsonl')
+                  if e['kind'] == 'error']
+        self.assertEqual(len(errors), 1)  # logged once, not on every inbox pass
+        self.assertIn('could not send the answer "B"', errors[0]['line'])
+        self.sup.proc.stdin.write.side_effect = None
+        self.sup.process_inbox()
+        self.assertFalse(self.msg.exists())
+        self.assertEqual((len(self.lines('sending')), len(self.lines('answer'))), (1, 1))
+        self.assertEqual(self.writes(self.sup)[-1], b'2\n')
+
+    def test_a_failed_write_then_a_dropped_prompt_logs_no_receipt(self):
+        self.sup.proc.stdin.write.side_effect = BrokenPipeError('broken pipe')
+        self.sup.process_inbox()
+        self.assertEqual(len(self.lines('sending')), 1)
+        again = self.start()  # a restart: the saved state names no sent answer
+        again.state['waiting'] = None  # the new attempt dropped the old prompt
+        again.process_inbox()
+        self.assertEqual(self.writes(again), [])
+        self.assertFalse(self.msg.exists())
+        self.assertEqual(self.lines('answer'), [])
+        stale = [e for e in common.read_jsonl(self.sdir / 'events.jsonl')
+                 if e['kind'] == 'stale-answer']
+        self.assertEqual(len(stale), 1)
+
+    def test_a_closed_runner_input_is_a_failed_write(self):
+        self.sup.proc.stdin.write.side_effect = ValueError('write to closed file')
+        self.sup.process_inbox()
+        self.assertTrue(self.msg.exists())
+        self.assertEqual(self.lines('answer'), [])
+
+
 class PlainForm(Queue):
     """The text the chat shows for a question, and the seconds to its default."""
 
@@ -573,7 +777,7 @@ class Replies(Queue):
         sdir = self.session({'id': 8, 'kind': 'text', 'prompt': 'Enter revision feedback'})
         qid = self.add('Enter revision feedback', options=None, recommend=None,
                        session=sdir.name, prompt=8)['qid']
-        with unittest.mock.patch.object(questions, 'post_answer') as post:
+        with unittest.mock.patch.object(delivery, 'post_answer') as post:
             got = self.reply(qid, 'shorter, please')
         self.assertTrue(got['understood'])
         self.assertEqual(post.call_args.args[2], 'shorter, please\n')
@@ -584,6 +788,14 @@ class Replies(Queue):
         self.reply(qid, '1')
         with self.assertRaisesRegex(questions.QuestionError, 'is answered'):
             self.reply(qid, '2')
+
+    def test_the_same_reply_again_reports_the_answer(self):
+        qid = self.add()['qid']
+        self.reply(qid, '1')
+        got = self.reply(qid, '1')  # the same command again, after a kill
+        self.assertEqual((got['understood'], got['state'], got['answer']['choice']),
+                         (True, 'answered', 1))
+        self.assertEqual(len([e for e in self.flow_log() if e['kind'] == 'answer']), 1)
 
     def test_the_command_line_exit_codes_and_the_default_by(self):
         qid = self.add()['qid']

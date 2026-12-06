@@ -1,12 +1,12 @@
 """Watch a session: reports, events, watch status and the wait and next commands."""
-import json
 import os
 import time
 
 from . import common
 from .patterns import REVIEW_ALL, REVIEW_NONE
 from .common import (
-    clean_line, emit, now, read_json, session_active, session_dir, state_root, write_json)
+    clean_line, emit, now, read_json, read_jsonl, session_active, session_dir, state_root,
+    write_json)
 from .timing import clock
 from .limits import limit_view
 from .wake import host_session_id, own_tab
@@ -35,7 +35,7 @@ def report(sdir, st, since):
         status = 'lost'
     return {
         'session': sdir.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
-        'status': status, 'seq': st.get('seq', 0),
+        'status': status, 'seq': max([st.get('seq', 0)] + [e.get('seq', 0) for e in fresh]),
         'new_events': [dict(e, line=event_line(e)) for e in fresh],
         'updates': [event_line(e) for e in fresh if event_line(e)],
         'phase': st.get('phase'), 'section': st.get('section'), 'tasks': st.get('tasks'),
@@ -52,26 +52,26 @@ def report(sdir, st, since):
     }
 
 
+def current_run(events):
+    """The events after the last place where seq goes back: an older supervisor started seq
+    again at each restart, and only the current run of numbers counts."""
+    seqs = [e.get('seq', 0) for e in events]
+    cut = max((i for i in range(1, len(seqs)) if seqs[i] < seqs[i - 1]), default=0)
+    return events[cut:]
+
+
 def events_since(sdir, st, since):
-    """Events after since: from state (the last 40), or the full timeline when older."""
+    """Events after since: from state (the last 40), or the full timeline when older.
+
+    The supervisor logs an event before it saves the state, so the end of events.jsonl can
+    hold an event that a kill left out of the state: it is added too."""
     recent = st.get('events', [])
-    if not recent or recent[0]['seq'] <= since + 1:
-        return [e for e in recent if e['seq'] > since]
-    out = []
     path = sdir / 'events.jsonl'
-    if path.exists():
-        for line in path.read_text(encoding='utf-8').splitlines():
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if e.get('seq', 0) > since:
-                out.append(e)
-    # a restart of the supervisor starts seq again: keep only the current run of numbers
-    seqs = [e['seq'] for e in out]
-    if seqs and seqs != sorted(seqs):
-        cut = max(i for i in range(1, len(seqs)) if seqs[i] < seqs[i - 1])
-        out = out[cut:]
+    if recent and recent[0]['seq'] <= since + 1:
+        top = max(since, recent[-1]['seq'])
+        later = [e for e in current_run(read_jsonl(path, tail=16384)) if e.get('seq', 0) > top]
+        return [e for e in recent if e['seq'] > since] + later
+    out = [e for e in current_run(read_jsonl(path)) if e.get('seq', 0) > since]
     return out or [e for e in recent if e['seq'] > since]
 
 

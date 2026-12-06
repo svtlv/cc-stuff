@@ -1,6 +1,5 @@
 """Answer prompts: answer, recommend, extend, skip-review and log."""
 import json
-import os
 import time
 from pathlib import Path
 
@@ -78,13 +77,13 @@ def post_answer(sdir, w, send, summary, by, reason=None, **extra):
     """Put the answer to prompt w in the session inbox; the supervisor sends it to the runner.
 
     extra goes into the inbox message (the question queue adds qid, recommended, waited_min).
+    The answer of a queue question has the fixed name answer-<qid>.json: a second write of it
+    replaces the first, so the inbox never holds it twice.
     """
-    inbox = Path(sdir) / 'inbox'
-    tmp = inbox / f'.{time.time_ns()}.tmp'
-    tmp.write_text(json.dumps({'send': send, 'summary': summary[:200], 'by': by,
-                               'reason': reason, 'prompt_id': w.get('id'), **extra}),
-                   encoding='utf-8')
-    os.replace(tmp, inbox / f'{time.time_ns()}.json')
+    name = f"answer-{extra['qid']}" if extra.get('qid') else str(time.time_ns())
+    common.atomic_write(Path(sdir) / 'inbox' / f'{name}.json',
+                        json.dumps({'send': send, 'summary': summary[:200], 'by': by,
+                                    'reason': reason, 'prompt_id': w.get('id'), **extra}))
     write_json(Path(sdir) / 'answered.json', {'prompt_id': w.get('id')})
 
 
@@ -114,9 +113,8 @@ def cmd_skip_review(args):
     st = read_json(sdir / 'state.json', {}) or {}
     if not common.pid_alive(st.get('pid')):
         die('the session is not running')
-    inbox = sdir / 'inbox'
-    (inbox / f'{time.time_ns()}.json').write_text(
-        json.dumps({'skip_external': True, 'by': args.by, 'reason': args.reason}), encoding='utf-8')
+    common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps(
+        {'skip_external': True, 'by': args.by, 'reason': args.reason}))
     emit({'ok': True, 'when': 'now' if st.get('phase') == 'external review'
           else 'when the external review starts'})
 
@@ -126,9 +124,8 @@ def cmd_extend(args):
     sdir = session_dir(args.session)
     w = open_prompt(sdir)
     seconds = None if args.never else parse_duration(args.by)
-    inbox = sdir / 'inbox'
-    (inbox / f'{time.time_ns()}.json').write_text(
-        json.dumps({'extend': seconds, 'prompt_id': w.get('id')}), encoding='utf-8')
+    common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
+                        json.dumps({'extend': seconds, 'prompt_id': w.get('id')}))
     emit({'ok': True, 'auto_answer_in_s': seconds})
 
 

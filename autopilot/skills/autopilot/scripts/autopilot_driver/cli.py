@@ -12,7 +12,8 @@ from .capabilities import cmd_catalog
 from .routing import HOSTS as ROUTE_HOSTS, TYPES as ROUTE_TYPES, cmd_route_agent, role_name
 from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
-from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
+from .sessions import cmd_list, cmd_plan, cmd_plan_review
+from .runcmd import cmd_run
 from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
@@ -33,8 +34,8 @@ from .questions import (
 from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
 from .wake import cmd_notify
 from .publish import cmd_publish
-from .steps import (
-    cmd_design_merge, cmd_design_publish, cmd_design_start, cmd_design_worktree)
+from .steps import cmd_design_publish, cmd_design_start, cmd_design_worktree
+from .epicmerge import cmd_design_merge
 from .report import cmd_report
 from .supervisor import cmd_supervise
 from .control import cmd_resume, cmd_shim, cmd_stop

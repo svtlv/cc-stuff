@@ -113,7 +113,7 @@ def run_beat(folder, method, label, beat_s=None, lifetime_s=None):
     state = {'pid': os.getpid(), 'status': 'running', 'method': method,
              'host_vars': hostenv.host_vars_in(os.environ), 'started': started}
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        common.make_dirs(folder)
         common.write_json(folder / 'state.json', state)
         while not stop and common.now() < started + lifetime_s:
             common.write_json(folder / 'beat.json', {'pid': os.getpid(), 'time': common.now()})
@@ -232,7 +232,7 @@ def live_probe_dummies(record):
 
 def start_dummy(name, folder):
     """Start one dummy; returns its `Job` handle."""
-    folder.mkdir(parents=True, exist_ok=True)
+    common.make_dirs(folder)
     argv = [sys.executable, str(common.SCRIPT), BEAT_COMMAND, str(folder)]
     log = folder / 'probe.log'
     cwd = str(Path.cwd())
@@ -276,7 +276,7 @@ def start_probe():
         for job in handles:
             job.stop()
         common.die(f'cannot start the {name} dummy: {exc}')
-    probes_root().mkdir(parents=True, exist_ok=True)
+    common.make_dirs(probes_root())
     common.write_json(record_path(), {'probe': PROBE, 'started': started,
                                       'chat': host_session_id(), 'dummies': dummies})
     common.emit({'probe': PROBE, 'started': started,

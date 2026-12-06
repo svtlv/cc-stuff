@@ -548,9 +548,14 @@ class Cache(RouteCase):
         self.route()
         self.runs.clear()
         sdir = self.state / 'flows' / 'f1'
+        real = common.file_lock
+
+        def no_route_lock(path, *args, **kwargs):  # the log of the decision has its own short lock
+            self.assertFalse(Path(path).name.startswith('routes'), 'the cache hit took a lock')
+            return real(path, *args, **kwargs)
+
         with common.file_lock(sdir / 'routes-claude-reviewer-review.lock', wait=1):
-            with unittest.mock.patch.object(
-                    common, 'file_lock', side_effect=AssertionError('the cache hit took a lock')):
+            with unittest.mock.patch.object(common, 'file_lock', no_route_lock):
                 out = self.route()
         self.assertEqual((out['model'], out['cached']), ('sonnet', True))
         self.assertEqual(self.runs, [])

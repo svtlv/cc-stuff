@@ -46,7 +46,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `flow release --flow ID --worker LABEL` | End the claim of a worker (`released`). |
 | `question add --flow ID --from LABEL --question T [--option O...] [--kind question\|choice\|yesno\|draft] [--recommend N\|--recommend-text T] --reason T --decision KEY [--details-file F] [--session SID --prompt PID] [--approve-design FILE]` | A worker sends a critical question to the flow's queue (`<state>/flows/<flow>/questions/q<N>.json`); the orchestrator shows it to the user. Prints the question with `qid` (`<flow>.q<N>`), `position`, `head`, `recommended` and `never_expires`. With `--session` and `--prompt` the question is bound to that open prompt of a session of the flow: it takes the prompt's kind and options (yes/no: `yes`, `no`; draft: `accept`, `revise`, `edited`, `reject`). Without them the kind is `--kind`, else `choice` with options, else `question` (free text). `choice`, `yesno` and `draft` need a recommendation; a `question` without one never expires. A draft recommends `--recommend 2 --recommend-text "revision text"` for revise; `edited` is never a recommendation. A recommendation the answer flags cannot send is an `error`. `--decision` is a policy key (its response time and reminder). The question records its `story` (`Story 3: UserService`): the story of its session, else of the sender's claim. `--approve-design FILE` makes the design-review question of a complex flow: a yes/no question that records the file's path and Git blob hash (`design_review`); a yes (by the user, the agent or `auto`) stores them as the flow's `accepted_design`, and the answer shows `accepted`. The design-review question needs the explanation of the epic as its `--details-file`: the output has a `warning` when the file is missing, not found or empty. The question is still added. |
 | `question shown QID` | The orchestrator showed the head question to the user: its timer starts now (the `--decision` timeout and reminder; `remind_at` is stored). Only the head (the oldest open question) can be shown, one question at a time; a head that is not shown never expires. A second `shown` keeps the deadline (`already_shown`). It returns `text`: the final plain-text form that the chat shows as the last part of its message ("Showing a Question" in `hosts.md`). `--notify` also sends one driver notification (one line of the question and the clock time of the default; `notified` holds the status of `AP notify`), also for a question shown before (a `REPOST` or a `REPLAY`). `--nudge` starts a detached timer process, with no model call, so a host with no completion notice wakes: it types the wake line `autopilot: question <qid> waits: run AP flow next --flow <id>` into the owner tab at the reminder time and at the deadline (at the deadline it first runs the queue sweep, so the recommendation is taken even when the chat is idle), or sends a desktop notification without a tab. One nudge runs for each question and timer (`nudges/<qid>.json` with a lock); `nudge` is `started`, `running`, `failed` (the process did not start; the form is still shown) or `none`. The nudge ends when the question is no longer open; `question extend` moves its times. |
-| `question answer QID (--choice N \| --action accept\|revise\|edited\|reject \| --text T \| --reply TEXT) [--text T] [--text-file F] [--by user\|agent] [--reason T]` | Answer an open question (any position). `--reply TEXT` reads the free reply of the user: a number, an option text, or a word (a draft's `accept`, `revise: <text>`, `edited`, `reject`; `yes`, `no`; `recommended` or `default`; `wait` or `more time`, 30 minutes more through `extend`; `never` or `no auto-answer`). `--by` defaults to `user` with `--reply`, else it is required. A free-text question (kind `question`, kind `text`, or a `choice` with the `Other` option) takes any text. Any other reply is refused: the output is `{"understood": false, "reason": ..., "text": <the form again>}` and the exit code is 2. An answer `--by agent` to a critical question (`triage`, `design`, `decide`, `limit`, `recovery`) that was never shown still goes through, but the output has a `warning`, and a decision-log line (kind `note`) keeps the `--reason`. `--action revise` takes the revision text in `--text`. A session question goes to its prompt through the same rules as `answer` (`sent: true`); when the session waits on another prompt or none, the question becomes `stale` and nothing is sent. Answers of questions without a session are logged in the flow's `decisions.jsonl`; the supervisor logs the others when it sends them (with `qid`). |
+| `question answer QID (--choice N \| --action accept\|revise\|edited\|reject \| --text T \| --reply TEXT) [--text T] [--text-file F] [--by user\|agent] [--reason T]` | Answer an open question (any position). `--reply TEXT` reads the free reply of the user: a number, an option text, or a word (a draft's `accept`, `revise: <text>`, `edited`, `reject`; `yes`, `no`; `recommended` or `default`; `wait` or `more time`, 30 minutes more through `extend`; `never` or `no auto-answer`). `--by` defaults to `user` with `--reply`, else it is required. A free-text question (kind `question`, kind `text`, or a `choice` with the `Other` option) takes any text. Any other reply is refused: the output is `{"understood": false, "reason": ..., "text": <the form again>}` and the exit code is 2. An answer `--by agent` to a critical question (`triage`, `design`, `decide`, `limit`, `recovery`) that was never shown still goes through, but the output has a `warning`, and a decision-log line (kind `note`) keeps the `--reason`. `--action revise` takes the revision text in `--text`. A session question goes to its prompt through the same rules as `answer` (`sent: true`); when the session waits on another prompt or none, the question becomes `stale` and nothing is sent. Answers of questions without a session are logged in the flow's `decisions.jsonl`; the supervisor logs the others when it sends them (with `qid`). The answer goes through its journal `flows/<flow>/ops/answer-<qid>.json`: after a kill, the next queue call (`question answer`, `list`, `poll`, the deadline sweep) delivers the stored answer, and the first answer wins. The same command again reports the answer and sends nothing; another answer to an answered question is an error. |
 | `question wait QID [--timeout S] [--worker LABEL]` | The worker waits for the answer: returns at `answered`, `stale` or `cancelled` (`flow stop`), or `open` after `S` seconds (default 240). |
 | `--worker LABEL` (worker lease) | `question wait`, `design check` (with `--flow ID`), `design start`, `design step`, `design worktree`, `design merge`, `design publish`, `publish` and `backlog add` take the label of the flow worker that runs them. The command renews that worker's lease (`flows/<flow>/leases/<label>.json`: `pid`, `t`, `command`, `holding`) when it starts, every 30 s while it runs (a long wait, push or merge) and when it ends, so `flow next` never reports an active worker as `lapsed`. `flow claim` and `question add --from LABEL` renew the lease too. A label without a flow is an `error`. |
 | `question extend QID (--by 30m \| --never)` | More time from now (a question that is not shown yet gets this time when it is shown), or no auto-answer. |
@@ -59,7 +59,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `backlog add --title T --slug S --worth yes\|no\|later --priority P1\|P2\|P3 --finding-key K [--where path:line] --evidence-file F --criterion TEXT... [--related TEXT] [--flow ID] [--step ID]` | Write one item `docs/backlog/<YYYYMMDD>-<slug>.md` (no commit): front matter (`worth`, `added`, optional `where`, `finding_key`, `priority`), the title, `## Evidence` (the file F), `## Acceptance criteria` (one checkbox per `--criterion`), `## Related work`. Adds a link line under the heading of its `worth` in `docs/backlog/README.md` (makes the heading or the file when missing, keeps all other text, never adds a second line for a file). An item with the same `finding_key` in this checkout, or in the flow with `--flow`, is returned (`created: false`) and nothing is written. With `--flow` the check and the write hold the flow lock, and the flow record (`flows/<flow>/backlog.json`) keeps the full item, its step and `state` (`written`, `merged`); when the step of the first copy failed, was queued again or lost its file, the stored item is written here (`recovered: true`) and the record moves to this step. In a step worktree of a complex flow (`--step`, or the worktree or branch of a step in `flow.json`) the README stays as it is (`readme: skipped ...`): `design merge` updates it. A bad `worth` or `priority`, an empty field or a file name that another item uses is an `error`. |
 | `backlog list [--flow ID]` | The items of `docs/backlog` (`yes`, then `later`, then `no`; oldest first), or of the flow record with `--flow` (with `exists`: the file is still in its worktree). |
 | `plan-review PLAN [--flow ID] [--max-restarts N] [-- CLI ARGS]` | Start the runner's review of an existing plan file (`--plan-review PLAN`): no planner questions, no drafts, no branch. Relayed like a `plan` session. Refuses to start when the runner has no plan review. |
-| `run --plan PATH [--new-worktree] [--worktree-path DIR] [--branch NAME] [--flow ID] [--step N] [--max-restarts N] [-- CLI ARGS]` | Start plan execution. Default 5 restarts. Reuse the flow id of the plan and of earlier runs. `--new-worktree` makes `<parent>/workspaces/<repo>/<Summary>` (the plan title, else the branch with a capital first letter) with `git worktree add` or reuses the branch's existing worktree, copies and commits an uncommitted plan and repository configs there, and runs inside it. With `--flow`, every file changed, created or deleted since the flow started (its first session keeps a `baseline` of the files that had changes before) moves too: it is committed there in one "add plan and flow changes" commit, and this checkout gets it back as in HEAD. A file that had changes before the flow is copied but kept here. The run session logs both lists as autopilot decisions; the session keeps `source_repo`, so this folder's chat, `list` and the hooks still find it. A runner `--worktree` flag is turned into `--new-worktree`. Refuses a place `place` marks unusable. `--branch` names the run branch (the runner's `--branch`). Refuses a plan that git ignores: the plans folder must not be in `.gitignore`, because the run commits the plan. `--step N` (with `--flow`) runs a story of the design: start it in the story worktree (`design worktree`), with a story in `planning` or `running`; it refuses `--new-worktree`. The session keeps `step` and `design`, and the story becomes `running` with its `session` and `plan`; the output adds `step`. |
+| `run --plan PATH [--new-worktree] [--worktree-path DIR] [--branch NAME] [--flow ID] [--step N] [--max-restarts N] [-- CLI ARGS]` | Start plan execution. Default 5 restarts. Reuse the flow id of the plan and of earlier runs. `--new-worktree` makes `<parent>/workspaces/<repo>/<Summary>` (the plan title, else the branch with a capital first letter) with `git worktree add` or reuses the branch's existing worktree, copies and commits an uncommitted plan and repository configs there, and runs inside it. With `--flow`, every file changed, created or deleted since the flow started (its first session keeps a `baseline` of the files that had changes before) moves too: it is committed there in one "add plan and flow changes" commit, and this checkout gets it back as in HEAD. A file that had changes before the flow is copied but kept here. The run session logs both lists as autopilot decisions; the session keeps `source_repo`, so this folder's chat, `list` and the hooks still find it. A runner `--worktree` flag is turned into `--new-worktree`. Refuses a place `place` marks unusable. `--branch` names the run branch (the runner's `--branch`). Refuses a plan that git ignores: the plans folder must not be in `.gitignore`, because the run commits the plan. `--step N` (with `--flow`) runs a story of the design: start it in the story worktree (`design worktree`), with a story in `planning` or `running`; it refuses `--new-worktree`. The session keeps `step` and `design`, and the story becomes `running` with its `session` and `plan`; the output adds `step`. A story run is a journaled operation (`run-step`: `flows/<flow>/ops/run-step-<sid>.json`; steps `reserve`, `launch`, `mark-running`). After a stop, run the same command again: it starts one runner with the reserved session id and records `running` once (`resumed: true`). After the journal is gone, the same command reports the active session that it started (`op_id` in `session.json`). `--new-worktree` is a journaled operation too (`new-worktree`, see Kill Safety). After a stop, run the same command again: it continues also when the plan has already left this checkout (`resumed: true`). Another `--branch` or `--worktree-path` is an `error` while the first run is unfinished. A child `git worktree add` of the stopped run that still runs is waited for, up to 300 s; after that the command is an `error`: run it again when that pid has ended. |
 | `next SESSION [--timeout S] [--catch-up] [--json] [--worker LABEL]` | The chat's watch call. `--catch-up` (reattach) also returns an open prompt an earlier watch reported. Blocks until a prompt the chat has not seen, a notable event, the end, or `S` seconds (default 6900, under the 2 h background limit). Continues after the last reported event on its own. Prints short text (see "The `next` Report"); `--json` prints the `wait` report. With `--worker LABEL` a flow worker watches its session: it holds the worker lease (`worker.json`), not the chat's watcher lease, keeps the session's owner and tab, continues after its own cursor (`worker-seen.json`), writes no `to-post.json` (the chat gets the update lines through `flow next`) and renews the worker's flow lease while it waits. A prompt of a queue session shows `no timer of its own` and a `relay:` line with the `question add` command. |
 | `wait SESSION [--since SEQ] [--timeout S] [--any] [--worker LABEL]` | The full JSON report, for diagnosis and tests. Blocks like `next` or until `S` seconds pass (default 240). `--any` also returns on phase changes. `--worker` as for `next`. |
 | `answer SESSION ... [--text-file F] [--by user\|agent] [--reason TEXT]` | Answer the prompt the session waits on (see below). `--text-file` reads the text from a file, so `$`, quotes and backticks reach the runner unchanged. |
@@ -87,16 +87,16 @@ wrapper pair, Python selection and review-skip recovery.
 | `upgrade-wrapper` | Write an older generated Codex wrapper again with the current template. It reads the doc lists from the old wrapper, keeps the `.cmd` and `.py` pair form, and rewrites `codex_command` only when the path changes. A hand-written wrapper and a current wrapper stay untouched, and the command says so. Run it from the repository root. `doctor` reports an old wrapper in `setup_incomplete` and puts a hand-written wrapper that does not forward all arguments in `warnings`. |
 | `config-show FILE` | Active INI lines with secret values shown as `<set>`. |
 | `plan-rev snapshot\|diff\|supersede PLAN [--by NEW]` | Revisions of a finished plan: snapshot before a change; diff against the last snapshot (with task counts, `checked_boxes_lost` and the check verdict); supersede an old plan by a re-planned one (backup kept, `git rm` when committed). See `plan-revision.md`. |
-| `publish RUN_SESSION [--mode pr\|push\|off] [--base B] [--title T] [--body-file F] [--draft] [--step N]` | Push the run branch (from its worktree when it has one; never forced) and open a pull request with `gh` (GitHub) or `glab` (GitLab), or reuse an open one. Every `gh` and `glab` request command names the repository of the pushed remote (`--repo`: the push URL of Git, with `insteadOf`, `pushurl` and `pushInsteadOf` applied and an SSH host alias resolved with the user and the port of the URL (an `ssh://` URL percent-decoded first, as Git does) (brackets of a short URL, `[addr]:path` or `[host:port]:path`, read as Git does; an IPv6 address goes back into brackets in the repository URL) by the SSH command of Git: `GIT_SSH_COMMAND`, `core.sshCommand`, `GIT_SSH`, else `ssh`), never the default repository of the tool. Messages and logs show a remote URL without user, password, token and query. The host name of that URL selects `gh` or `glab`, never the project path. Base: the branch the run started from (`start_branch`); for a run on a feature branch, the branch it was created from (reflog); the default branch when that base is not on the remote. Draft when the run did not finish. Before the push it commits the flow's uncommitted backlog files on the run branch in one `docs(backlog): add N item(s)` commit: the files of the flow record for that folder, every backlog file in a worktree of the run, and in place only the files that were not dirty when the flow started. Returns `branch`, `folder`, `base`, `base_why`, `commits`, `uncommitted`, `backlog` (`files`, `commit`, `message`, `error` when the commit failed; null when there was nothing to commit), `pushed`, `pr` (`url`, `created`, `draft`) or `skipped` with the reason, and logs the outcome. Mode is `pr` unless the user asks for `push` or `off` in the chat. The title is the plan title (`Add the user service`); `--title` only for a title the user names. A story run (`step` in its session, or `--step N`) is a story publish: the base is always the integration branch `epic/<slug>` of `flow.json` (another `--base` and `--mode push\|off` are refused), the publish fails when that branch is not on the remote (no fallback to the default branch), and an open request of the head branch is reused only when it goes into that branch (`gh pr view`, `glab mr list`; another base is an error). It goes to the remote that `design start` recorded, and it pushes by commit id, so a commit made during the push stays local. One publish of a story runs at a time (`publish-<step>.lock` in the flow folder), and `design merge` waits for it. A `done` story is not published again. A `--body-file` that cannot be read is an `error` before any change. Before its push, a story publish removes the stored `pr` until the pull request step ends, so a publish that fails or stops there leaves the story not mergeable. When the push URL differs from the fetch URL, the branch check needs Git 2.31 or newer (`GIT_CONFIG_COUNT`, so the URL is not in the command line of that check). It adds `step` and `published_sha` (the step branch commit that this publish pushed) and records `pr`, `published_sha`, `session`, `published_session` and `published_status` (the run status at that publish) in the story state. A reused draft becomes ready when the run is `done` and `--draft` is not set. A story publish that gets no pull request (another base, or the request was not created) removes the stored `pr`, so `design merge` refuses the story until a publish succeeds. |
+| `publish RUN_SESSION [--mode pr\|push\|off] [--base B] [--title T] [--body-file F] [--draft] [--step N]` | Push the run branch (from its worktree when it has one; never forced) and open a pull request with `gh` (GitHub) or `glab` (GitLab), or reuse an open one. The open request of the branch is looked up first on both hosts (`gh pr list --head`, `glab mr list --source-branch`; a request from a fork does not count). A lookup that fails is an `error` and opens no request. Every `gh` and `glab` request command names the repository of the pushed remote (`--repo`: the push URL of Git, with `insteadOf`, `pushurl` and `pushInsteadOf` applied and an SSH host alias resolved with the user and the port of the URL (an `ssh://` URL percent-decoded first, as Git does) (brackets of a short URL, `[addr]:path` or `[host:port]:path`, read as Git does; an IPv6 address goes back into brackets in the repository URL) by the SSH command of Git: `GIT_SSH_COMMAND`, `core.sshCommand`, `GIT_SSH`, else `ssh`), never the default repository of the tool. Messages and logs show a remote URL without user, password, token and query. The host name of that URL selects `gh` or `glab`, never the project path. Base: the branch the run started from (`start_branch`); for a run on a feature branch, the branch it was created from (reflog); the default branch when that base is not on the remote. Draft when the run did not finish. Before the push it commits the flow's uncommitted backlog files on the run branch in one `docs(backlog): add N item(s)` commit: the files of the flow record for that folder, every backlog file in a worktree of the run, and in place only the files that were not dirty when the flow started. Returns `branch`, `folder`, `base`, `base_why`, `commits`, `uncommitted`, `backlog` (`files`, `commit`, `message`, `error` when the commit failed; null when there was nothing to commit), `pushed`, `pr` (`url`, `created`, `draft`) or `skipped` with the reason, and logs the outcome. Mode is `pr` unless the user asks for `push` or `off` in the chat. The title is the plan title (`Add the user service`); `--title` only for a title the user names. A story run (`step` in its session, or `--step N`) is a story publish: the base is always the integration branch `epic/<slug>` of `flow.json` (another `--base` and `--mode push\|off` are refused), the publish fails when that branch is not on the remote (no fallback to the default branch), and an open request of the head branch is reused only when it goes into that branch (another base is an error). It goes to the remote that `design start` recorded, and it pushes by commit id, so a commit made during the push stays local. One publish of a story runs at a time (`publish-<step>.lock` in the flow folder), and `design merge` waits for it. A `done` story is not published again. A `--body-file` that cannot be read is an `error` before any change. Before its push, a story publish removes the stored `pr` until the pull request step ends, so a publish that fails or stops there leaves the story not mergeable. When the push URL differs from the fetch URL, the branch check needs Git 2.31 or newer (`GIT_CONFIG_COUNT`, so the URL is not in the command line of that check). It adds `step` and `published_sha` (the step branch commit that this publish pushed) and records `pr`, `published_sha`, `session`, `published_session` and `published_status` (the run status at that publish) in the story state. A reused draft becomes ready when the run is `done` and `--draft` is not set. A story publish that gets no pull request (another base, or the request was not created) removes the stored `pr`, so `design merge` refuses the story until a publish succeeds. The publish is a journaled operation (`publish`: `flows/<flow>/ops/publish-<sid>.json` for a story, else `sessions/<id>/ops/publish.json`; steps `backlog`, `prepare`, `push`, `record-push`, `pull-request`, `record`). After a stop, run the same command again: it continues at the first open step, and it pushes, opens a request and logs its outcome only once (`resumed: true`). When the branch tip changed after the stop (it is not the tip before or after the backlog commit), it logs what the stopped publish did and starts again. A rerun after the journal is gone (a stop after its end, before the output) logs nothing again, and it reports the open request as reused (`created: false`) and `backlog: null`. A child `gh pr create` of the stopped run that still runs is waited for, up to 300 s; after that the publish is an `error`: run it again when that pid has ended. |
 | `place [--plan PLAN] [--flow ID] [--branch NAME] [--summary TEXT]` | Where the implementation run should work: `checkout` (`main checkout` or `worktree`), `branch`, `default_branch`, `dirty` (without the plan), `operation`, `use_worktree`, `recommended` (`worktree`, `here` or null), `why`, and `options` (recommended first, each with `run_args` for `run`, `usable`, `reason`, `text`; the worktree option also has its `path`). `run` refuses a place that is not usable (for example a new worktree from a feature branch), unless `--force`. With `--flow`, the worktree option also lists `moves` (files changed during the flow: they go to the new worktree) and `keeps` (files with earlier changes: copied, kept here). `names`: the proposed `branch` and `path`, after the fixed convention `{type}/{slug}` (`{type}` = `feature` or `bugfix`) and the folder `<parent>/workspaces/<repo>/<plan title>`; `--branch` (a name the user asked for) wins over the convention; the options' `run_args` carry `--branch` and `--worktree-path` when they differ from the runner's defaults. |
 | `skip-review SESSION [--by user\|agent] [--reason TEXT]` | Skip the run's external code review: SIGQUIT now if it runs, queued until it starts otherwise (restart without it on Windows). |
 | `check-plan FILE` | Can the runner execute this file: `verdict` (`ready`, `warnings`, `redesign`), `status` (`not started`, `in progress`, `complete`), `problems`, `warnings`, the tasks with checkbox counts. Mirrors the runner's parser. See `plan-check.md`. |
 | `design check FILE` | Can autopilot run this design (epic): `verdict` (`ready` or `redesign`), `title`, `problems` (each with a fix hint), `steps` (`id`, `title`, `depends_on`, `done_when`, `line`) and `waves` (the dependency layers; the steps of a cycle are in none). A step is a `### Story <id> — <title>` or `### Step <id> — <title>` section (id: a number with an optional letter; em dash, en dash or hyphen) with one `**Depends on:** none | <id>, <id>` line and one `**Done when:** <text>` line; the rest of the section is its scope. Problems: no steps, a duplicate id, an unknown dependency, a cycle, a missing or unreadable field per step, a heading that is almost a step heading, and a missing required part: the status table under the title, Goal, Non-goals, Today, Target architecture, Implementation steps (with a graph code block and a `**Note:**` under it), Open questions, Decision log. At most 3 steps are active (planning, running, merging) at a time. The driver writes the story table (Story, Title, Depends on, State, Plan, Branch, PR) between `<!-- autopilot:steps -->` and `<!-- /autopilot:steps -->` under the status table and never reads it back. |
 | `design step N --flow ID --state queued\|planning\|running\|failed\|blocked [--reason T] [--plan P] [--session SID] [--pr URL]` | Change the state of one story of the flow's design and record the given fields; returns `step`, `from`, `state`, `blocked`, `unblocked` and `ready` (the queued steps whose dependencies are all done, while fewer than 3 steps are active). Allowed: queued → planning, failed, blocked; planning → queued, running, failed, blocked; running and merging → failed, blocked; failed → queued; blocked → queued, failed; the same state again only records the fields. `planning` needs every dependency `done` and a free slot. `done` and `merging` are refused: only `design merge` sets them. A failed or blocked step blocks every step that needs it (`blocked_by`); a retry (back to `queued`) frees the steps that nothing else blocks. A step blocked by hand stays blocked until it is queued again. |
-| `design start FILE --flow ID` | Start the epic of a complex flow: run `design check` (must be `ready`), check that the file is the accepted revision (`accepted_design`: the same path and Git blob hash; no approval, or a change after it, is an `error` that asks for the design-review question), check that publishing works (a remote, and `gh` or `glab` installed and logged in for its host; every story merge needs a pull request), make `epic/<slug>` (`<slug>`: the design file name without its date) from the flow's base branch in the worktree `<parent>/workspaces/<repo>/<Design-title>` (an `epic/<slug>` branch that exists, here or on the remote, and that this flow did not make is an `error`; the git config entry `branch.epic/<slug>.autopilotflow` records the flow that made it, and Git drops it with the branch, so `design worktree`, `design merge`, `design publish` and a story `publish` refuse a branch that was deleted or made again), copy the design there with the story table and commit only the design file, copy the untracked configs (`.ralphex/config`, `.agrouter/config`, `.autopilot/config`, `.ralphex/scripts/`) without a commit, push the branch and queue every story. No other file of this checkout moves. Returns `epic`, `worktree`, `base`, `design`, `reused`, `commit`, `pushed`, `configs`, `steps` and `ready`; `flow.json` gets `epic` (`branch`, `slug`, `worktree`, `base`, `path`, `remote`, `host`, `title`) and stage `steps`. A second call reuses the branch, the worktree and the recorded remote. |
-| `design worktree N --flow ID` | Reserve a story and make its worktree: under the flow lock the story goes from `queued` to `planning` (refused when a dependency is not `done` or 3 stories are active), then the branch `{type}/<slug>-<id>-<story-title>` (`feature`, or `bugfix` when the title names a fix) is made from the current `epic/<slug>` in `<parent>/workspaces/<repo>/<Design-title>-<id>`, with the untracked configs. A failed create queues the story again. A story in `planning` gets its worktree again (`reused`). Returns `branch`, `worktree`, `base`, `forked_from` (the epic commit) and `next`. Plan and run the story in that folder. |
-| `design merge N --flow ID` | Merge one finished story into `epic/<slug>`, one merge at a time (`git.lock` in the flow folder). It needs the story's newest run session `done`, its `pr` and `published_sha` from a publish of that session after it ended `done`, and a published commit that `epic/<slug>` does not have yet. It stores `merging` with that commit, merges it with `--no-ff` in the integration worktree (never the local story head, which can move after the publish), adds the README links of the story's backlog items, renders the story table with the story `done`, commits the changed files (`docs(epic): story N done`), pushes `epic/<slug>` and only then sets `done` (`merged_sha`) and queues the stories that its conflict blocked. Returns `merged`, `state`, `published_sha`, `merge_commit`, `table_commit`, `pushed`, `retry`, `unblocked` and `ready`. A conflict aborts the merge and blocks the story (`conflicts`, `merged: false`) and the stories that need it; merge `epic/<slug>` into the story branch, resolve, publish again, then merge. `design merge` and `design publish` refuse an integration worktree that does not have `epic/<slug>` checked out. A retry after an interruption checks the run again (a run resumed meanwhile must end `done` and be published; one that added nothing after the merge commit needs no publish), skips the merge when the commit is already in `epic/<slug>`, commits only changed files and pushes only when the remote is behind: it never makes a second merge commit. A retry also needs the stored `pr`: when a later publish removed it, publish again first. A `done` story returns `already: true`. |
-| `design publish --flow ID [--body-file F] [--title T]` | The final pull request from `epic/<slug>` into the flow's base branch (never another branch; an error when the base is not on the remote or an open request of `epic/<slug>` goes into another base). A draft while a story is not `done` (`not_done`); a reused draft is marked ready when every story is `done` (`skipped` says why when that fails). First it writes the stored backlog items that no story merge brings any more (no story, or a story that is done, failed, blocked or queued) into the integration worktree, adds their README links and commits them, then pushes `epic/<slug>`. The push and the request use the remote that `design start` recorded, also when another remote was added later. The title is the design title; the default body is the story table. Returns `pr`, `draft`, `base`, `pushed`, `skipped` and `backlog` (`items`, `commit`); `flow.json` records `epic.pr`. |
+| `design start FILE --flow ID` | Start the epic of a complex flow: run `design check` (must be `ready`), check that the file is the accepted revision (`accepted_design`: the same path and Git blob hash; no approval, or a change after it, is an `error` that asks for the design-review question), check that publishing works (a remote, and `gh` or `glab` installed and logged in for its host; every story merge needs a pull request), make `epic/<slug>` (`<slug>`: the design file name without its date) from the flow's base branch in the worktree `<parent>/workspaces/<repo>/<Design-title>` (an `epic/<slug>` branch that exists, here or on the remote, and that this flow did not make is an `error`; the git config entry `branch.epic/<slug>.autopilotflow` records the flow that made it, and Git drops it with the branch, so `design worktree`, `design merge`, `design publish` and a story `publish` refuse a branch that was deleted or made again), copy the design there with the story table and commit only the design file, copy the untracked configs (`.ralphex/config`, `.agrouter/config`, `.autopilot/config`, `.ralphex/scripts/`) without a commit, push the branch and queue every story. No other file of this checkout moves. Returns `epic`, `worktree`, `base`, `design`, `reused`, `commit`, `pushed`, `configs`, `steps` and `ready`; `flow.json` gets `epic` (`branch`, `slug`, `worktree`, `base`, `path`, `remote`, `host`, `title`) and stage `steps`. A second call reuses the branch, the worktree and the recorded remote. It is a journaled operation (`design-start`: `flows/<flow>/ops/design-start.json`, for one accepted revision; steps `branch`, `files`, `commit`, `push`, `record`). After a stop, run the same command again: it commits and pushes once (`resumed: true`). When another revision was accepted meanwhile, the flow log keeps what the stopped start did, and the new revision starts. |
+| `design worktree N --flow ID` | Reserve a story and make its worktree: under the flow lock the story goes from `queued` to `planning` (refused when a dependency is not `done` or 3 stories are active), then the branch `{type}/<slug>-<id>-<story-title>` (`feature`, or `bugfix` when the title names a fix) is made from the current `epic/<slug>` in `<parent>/workspaces/<repo>/<Design-title>-<id>`, with the untracked configs. A failed create queues the story again. A story in `planning` gets its worktree again (`reused`). Returns `branch`, `worktree`, `base`, `forked_from` (the epic commit) and `next`. Plan and run the story in that folder. It is a journaled operation (`design-worktree`: `flows/<flow>/ops/design-worktree-<sid>.json`; steps `reserve`, `worktree`, `record`). After a stop, run the same command again: the story stays in `planning` and gets its one worktree (`resumed: true`). |
+| `design merge N --flow ID` | Merge one finished story into `epic/<slug>`, one merge at a time (`git.lock` in the flow folder). It needs the story's newest run session `done`, its `pr` and `published_sha` from a publish of that session after it ended `done`, and a published commit that `epic/<slug>` does not have yet. It stores `merging` with that commit, merges it with `--no-ff` in the integration worktree (never the local story head, which can move after the publish), adds the README links of the story's backlog items, renders the story table with the story `done`, commits the changed files (`docs(epic): story N done`, with the trailer `autopilot-merge: N`), pushes `epic/<slug>` and only then sets `done` (`merged_sha`) and queues the stories that its conflict blocked. The table and the README are built from the committed files (`HEAD`), never from the working files, and each file is replaced atomically. Returns `merged`, `state`, `published_sha`, `merge_commit`, `table_commit`, `pushed`, `retry`, `unblocked` and `ready`. A conflict aborts the merge and blocks the story (`conflicts`, `merged: false`) and the stories that need it; merge `epic/<slug>` into the story branch, resolve, publish again, then merge. `design merge` and `design publish` refuse an integration worktree that does not have `epic/<slug>` checked out. A retry after an interruption checks the run again (a run resumed meanwhile must end `done` and be published; one that added nothing after the merge commit needs no publish), skips the merge when the commit is already in `epic/<slug>`, commits only changed files and pushes only when the remote is behind: it never makes a second merge commit. A retry also needs the stored `pr`: when a later publish removed it, publish again first. A `done` story returns `already: true`. It is a journaled operation (`merge`: `flows/<flow>/ops/merge-<sid>.json`, for the story and its published commit; steps `begin`, `merge`, `table`, `push`, `done`). After a stop, run the same command again: it continues at the first open step and reports the merge, the table commit and the push of the one operation (`resumed: true`). After a stop just after the `done` step set the story `done`, the rerun reports `unblocked: []`; `ready` lists the queued stories. When the story was published again after the stop, the flow log keeps what the stopped merge did, and the new commit is merged. Before it changes the integration worktree, a merge completes the unfinished merge of every other story first (`settled`: `step` and `state`, or `error` when that merge cannot finish now; the flow log keeps the error and the journal stays for that story's own `design merge`). |
+| `design publish --flow ID [--body-file F] [--title T]` | The final pull request from `epic/<slug>` into the flow's base branch (never another branch; an error when the base is not on the remote or an open request of `epic/<slug>` goes into another base). A draft while a story is not `done` (`not_done`); a reused draft is marked ready when every story is `done` (`skipped` says why when that fails). First it writes the stored backlog items that no story merge brings any more (no story, or a story that is done, failed, blocked or queued) into the integration worktree, adds their README links and commits them, then pushes `epic/<slug>`. The push and the request use the remote that `design start` recorded, also when another remote was added later. The title is the design title; the default body is the story table. Returns `pr`, `draft`, `base`, `pushed`, `skipped` and `backlog` (`items`, `commit`); `flow.json` records `epic.pr`. The open request of `epic/<slug>` is looked up first; a lookup that fails is an `error` and opens no request: check the network and the login, then run the same command again. It has no journal: after a stop, run the same command again. It finds the push (the remote has the commit) and the open request, so it pushes once and opens one request. |
 | `config-summary` | The repository's setup property by property (executor, phase models with source local/global/default and mode, docs and wrapper style, router, external review, limits, local router limits, classifier, response-time overrides), issues and file git states. |
 | `config-unset FILE KEY [--section S]` | Comment a key out so it inherits again. |
 | `set-docs --docs F... --doc-dirs D... [--replace-wrapper]` | Rewrite the `--doc` part of `claude_args` and regenerate an autopilot wrapper; a hand-written wrapper is kept unless `--replace-wrapper`. |
@@ -300,6 +300,207 @@ the checked-out branch and keeps the ticks. With `use_worktree = true` in a
 runner config this cannot be turned off per run, so the driver stops with
 `restarting would lose the progress on the run branch` (see `recovery.md`).
 
+## Kill Safety
+
+A kill (SIGKILL, a reboot, a power loss) can stop a command at any point.
+It must leave no half state. Run the same command again: it continues at
+the step where the kill came and repeats no finished side effect.
+
+### Durable Writes and Logs
+
+The driver writes every state file through `common.atomic_write`
+(`write_json`, `write_text_atomic`). It writes a hidden temp file in the
+same folder, syncs it (`F_FULLFSYNC` on macOS), replaces the old file with
+`os.replace` and syncs the folder. After a kill the file holds the old or
+the new content, never an empty or torn one. `common.make_dirs` syncs the
+parent of each new folder, so a power loss cannot remove a new folder whose
+files are synced. Windows has no folder sync: the driver skips it there,
+and also when a folder cannot be opened.
+
+The JSON-lines logs (`decisions.jsonl`, `events.jsonl`, `ops.jsonl`) use
+`common.append_jsonl`. It takes the log lock (`<log>.lock`), cuts a torn
+last line back to the last newline, then writes the new line and syncs
+it. `common.read_jsonl` skips a torn or bad line, also one that ends inside
+a UTF-8 character. So a log never keeps a bad line in its middle.
+
+`file_lock` stores the owner pid and its process start token. After the
+stale time (60 s) it takes over the lock of an exited owner, a lock whose
+pid now belongs to another process, and an empty or torn lock file. It
+never takes over the lock of a live owner. The supervisor appends each event to `events.jsonl`
+before it saves `state.json`. At start it replays the events that a kill
+kept out of `state.json`.
+
+### Journals and Step Markers
+
+Each multi-step operation keeps a step journal (`journal.py`): the file
+`<kind>[-<key>].json` in an `ops/` folder.
+
+| Folder | Operations |
+|---|---|
+| `flows/<flow>/ops/` | the operations of a flow |
+| `sessions/<id>/ops/` | the publish of a single run |
+| `<state>/ops/` | a `run --new-worktree` without a flow (its session folder does not exist yet) |
+
+The rule: check the side effect, never repeat it. Each step first looks
+for its side effect (a pushed branch, an open pull request, a merge
+commit, an answer that reached the runner). When the side effect is there,
+the step stores what it found (`how: found`) and does not do it again.
+Else it does the work (`how: ran`). Then it writes its marker. A check
+that cannot decide (a lookup error) stops the step: the work never runs
+after an unclear check.
+
+A journal stores its `params`. A rerun with the same `params` continues
+the journal (`resumed: true` in the output). A journal with other
+`params` and no marked step is replaced, and `ops.jsonl` records it as
+`superseded`. A journal with marked steps is never dropped. The
+operation first settles each recorded side effect, then starts again.
+When it cannot settle them, it stops with an error and changes nothing.
+
+The operation deletes its journal when it ends. A visible result (a
+decision line, a flow record, `session.json`) carries the operation id
+`op_id`: a hash of the kind, the key and the `params`. The step that
+writes the result looks for its `op_id` first. So a rerun after the delete
+logs no second result.
+
+Each operation holds its operation lock (`<kind>[-<key>].lock`, beside the
+journal) from the first journal lookup until the journal is deleted. Take
+the locks in this order: the operation lock, then `git_lock`, then the story
+publish lock. `journal.op_lock` refuses an operation lock inside the other
+two.
+
+| Operation | Operation lock | Also held |
+|---|---|---|
+| `run --new-worktree` | `new-worktree-<hash>.lock` in `flows/<flow>/ops/`, else in `<state>/ops/` | `git_lock` for each git step |
+| single-run `publish` | `sessions/<id>/ops/publish.lock` | `git_lock` for the push |
+| story `publish` | `flows/<flow>/ops/publish-<sid>.lock` | the story publish lock |
+| `design start`, `design worktree` | `flows/<flow>/ops/design-start.lock`, `design-worktree-<sid>.lock` | `git_lock` |
+| `run --step` | `flows/<flow>/ops/run-step-<sid>.lock`, until `mark-running` is marked | `git_lock` for the git steps |
+| `design merge` | `flows/<flow>/ops/merge-<sid>.lock` | `git_lock` and the story publish lock |
+| queue answer | `flows/<flow>/ops/answer-<qid>.lock`, inside the queue lock `questions.lock` | none |
+
+**Note:** the table shows which lock each operation takes first. Every
+operation takes the other locks inside its operation lock, never before it.
+
+### The Journaled Operations
+
+| Operation | Journal | `STEPS` |
+|---|---|---|
+| `run --new-worktree` | `new-worktree-<hash of repo and plan>.json` | `worktree`, `copy`, `commit`, `restore`, `reserve`, `launch` |
+| `publish` | `publish-<sid>.json` (story), `publish.json` (single run) | `backlog`, `prepare`, `push`, `record-push`, `pull-request`, `record` |
+| `design start` | `design-start.json` | `branch`, `files`, `commit`, `push`, `record` |
+| `design worktree` | `design-worktree-<sid>.json` | `reserve`, `worktree`, `record` |
+| `run --step` | `run-step-<sid>.json` | `reserve`, `launch`, `mark-running` |
+| `design merge` | `merge-<sid>.json` | `begin`, `merge`, `table`, `push`, `done` |
+| queue answer | `answer-<qid>.json` | `post`, `log`, `accept`, `save` |
+
+**Note:** each row is one operation. A rerun of the same command skips the
+marked steps and continues at the first open step. `design publish` has no
+journal: its push and its pull request check the remote state.
+
+### The Runner Receipt
+
+The supervisor delivers an inbox answer in this order:
+
+```
+inbox/answer-<qid>.json ─► `sending` line ─► send to the runner ─► `answer` line (receipt) ─► unlink the message
+```
+**Note:** the inbox message stays until the receipt is logged. A failed
+send keeps the message and logs the error.
+
+The `answer` line in the session `decisions.jsonl` is the receipt. When the
+supervisor starts, it settles each message that is left in the inbox:
+
+| State after a kill | Action |
+|---|---|
+| The `qid` has a receipt | Unlink the message. Send nothing. |
+| A `sending` line, the prompt is closed by this `qid` | The runner got the answer. Log the receipt with `how: found`. |
+| A `sending` line, the prompt is still open | Send the answer again. |
+| No receipt, the prompt is closed by another answer | The answer is stale. Send nothing. |
+
+### Children That Outlive a Kill
+
+A kill stops the CLI, but not the children that it started. Three children
+must finish their work after a kill:
+
+| Child | Label | Its step |
+|---|---|---|
+| `git worktree add` of `run --new-worktree` | `worktree-add` | `worktree` |
+| `gh pr create`, `glab mr create` | `pr-create` | `pull-request` of `publish` |
+| the supervisor of a new session | `supervisor` | `launch` of `run --new-worktree` and `run --step` |
+
+**Note:** each row is one child that keeps running when the CLI dies. A
+rerun of the same command must find its side effect, not repeat it.
+
+`common.run_quiet(argv, label=...)` starts a labelled child. It writes the
+output of the child to temp files, not to pipes, so the dead parent cannot
+stop it with SIGPIPE. The journal stores the pid and the start token of
+the child before the child can work:
+
+```
+first run:  step ─► do() ─► run_quiet(label) ─► child starts ─► journal stores pid ─► child ends ─► marker
+rerun:      step ─► wait until the stored child ended ─► check ─► do() only when check finds nothing
+```
+**Note:** a rerun at once, while the orphan child still runs, waits for it
+first. Then the check finds the worktree or the pull request.
+
+The rerun waits up to 300 s (`journal.ORPHAN_WAIT_S`). After that the step
+stops with an error and the journal keeps the child for the next rerun. A
+stored pid that now belongs to another process (another start token) does
+not count. A kill after the start of the child and before the journal
+stores its pid leaves an orphan that the rerun does not know. Then the rerun
+stops with an error: GitHub and GitLab refuse a second request for the same
+branch, and `git worktree add` refuses a path that exists. The next rerun
+finds the side effect.
+
+The supervisor runs for the whole session, so a rerun does not wait for it
+to end. Instead, one supervisor runs each session. A supervisor registers
+(its pid and start token in `state.json`) under `sessions/<id>/register.lock`.
+When another live supervisor registered first, it exits and writes nothing.
+`sessions.finish_launch` reads and writes `state.json` under the same lock.
+So a rerun that comes before the orphan supervisor registered can start a
+second supervisor, but only one of the two starts a runner.
+
+### Test-Only Hooks
+
+Two environment variables exist for the tests only. They are not user
+settings: no `SKILL.md`, no `--help` text and no config template names
+them.
+
+| Variable | What the tests use it for |
+|---|---|
+| `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started` and `proc.supervisor.started` (the child keeps running). |
+| `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
+
+The kill matrix (`tests/test_autopilot_kill.py`) runs the real CLI with
+each crash point. It checks that the state is sound, runs the command
+again with no kill, and compares the end state with a run that had no kill.
+For a `proc.<label>.started` point it runs the command again in two ways:
+at once while the orphan child still runs (a slow fake `git` or `gh`), and
+after the child ended. It stops the orphan children at the end of each case.
+
+### Add a Journaled Operation
+
+Stories 6, 7 and 9 use the journal for the account switch, the session
+carry and the wake-up arming. To add an operation:
+
+1. Declare its `STEPS` tuple. Give each step one side effect.
+2. Get the folder with `journal.ops_dir(flow=...)` or `journal.ops_dir(sdir=...)`.
+3. Take `journal.op_lock(folder, kind, key)` before the first journal lookup.
+   Take `git_lock` only inside it.
+4. Call `journal.begin(folder, kind, key, params=..., steps=STEPS)`. Put in
+   `params` only the values that name the operation. Store other values with
+   `j.store(...)`. Give a `reconcile` function when an older run with other
+   `params` can have marked steps.
+5. Run each step with `j.step(name, do=..., check=...)`. `check` returns
+   data when the side effect is there, `None` when it is not, and raises
+   when it cannot tell. Start a child that must finish its work after a kill
+   with `common.run_quiet(argv, label=...)` inside `do`: the journal stores
+   its pid, and a rerun waits for it before `check`.
+6. Put `j.op_id` into the visible result. The step that writes the result
+   first looks for that `op_id`.
+7. Call `j.finish()` inside the lock.
+8. Add the operation to the kill matrix with `journal.crash_points(kind, STEPS)`.
+
 ## Code Layout
 
 `scripts/autopilot.py` is the entry file only: it puts its folder on
@@ -317,23 +518,26 @@ autopilot.py
         questions
         waiting
         qshow
+        delivery
         answers
         watch · doctor · control · probe
         quota
+        runcmd · epicmerge
         sessions · steps
-        routing
+        proberesume · routing
         capabilities · events · publish · templates
-        backlog
-        chataccount
+        backlog · chataccount · gitlock
         flows
         design
-        timing · place · uncommitted · plancheck · docsconfig · layout · routerlog
-        ini · limits · updates · wake · worktree
+        uncommitted
+        timing · place · plancheck · docsconfig · layout · routerlog
+        ini · configfile · journal · limits · remotes · updates · wake · worktree
         sleepguard
         jobs
         account
         hostenv
         common
+        procinfo
         patterns
 ```
 **Note:** each line imports only from the lines below it, so the package
@@ -343,7 +547,9 @@ called as `common.<name>`, so one test patch reaches every caller.
 
 | Module (in `scripts/autopilot_driver/`) | Concern |
 |---|---|
-| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`) |
+| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`, `read_jsonl`), the test-only crash hook (`crash_point`) and the labelled children of `run_quiet` (`CHILD_WATCH`) |
+| `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
+| `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, a child that outlives a killed parent (`run_child`) |
 | `account.py` | the account record (`current`, `label`, `same`, `key`, `env_for`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/limits`, `chataccount`, `quota` and `cli` import it |
 | `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `load_env_file` |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job` |
@@ -355,8 +561,10 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `limits.py` | usage-limit reset times, the limit view of a session |
 | `ini.py` | INI files and config paths, `config-set`, `config-show`, `config-unset` |
 | `templates.py` | config templates and states, `config-init`, `install-wrapper` |
+| `configfile.py` | the atomic write of a config file of the user (`write_atomic`): it keeps a link, the mode and the ACLs |
 | `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs`, `upgrade-wrapper` |
 | `updates.py` | tool versions, release lookup, pending and skipped updates |
+| `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`) |
 | `capabilities.py` | Claude and Codex status, executor fallback, review support, `catalog` |
 | `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the flow cache (`routes.json`) and the `route` decision line |
 | `doctor.py` | repository config states, `doctor` (also the launch method and sleep guard of active sessions), `config-summary` |
@@ -367,7 +575,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
 | `chataccount.py` | the account of the chat that watches a flow: `record_chat` (`chat_account` in `flow.json`, written only on a change) and `flows_of_chat` (the light owner scan of the hooks); imports `account`, `common` and `flows`; `flowwatch` and `hooks` import it |
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini` and `common`; only `cli` imports it |
-| `sessions.py` | `list`, shims, tool checks, `plan` (with `--step`), `plan-review`, `run` (with `--step`); the owner of a flow session |
+| `sessions.py` | `list`, shims, tool checks, the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), `plan` (with `--step`), `plan-review`; the owner of a flow session |
+| `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices (`notify` returns `sent`, `no-tool` or `failed`) |
 | `events.py` | model setup and labels, step phrases, the text of each event |
 | `watch.py` | reports, events, watch status (the flow lease for a flow session), `wait`, `next` (with `--worker`), `watch-status` |
@@ -376,24 +585,26 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `waiting.py` | which workers and sessions wait for the user (`waiting_map`, from the open questions and the `question wait` leases), the `flow status` view; imports only `common` and `flows` |
 | `qnudge.py` | `question shown` with `--notify` and `--nudge`, and the detached nudge process that wakes an idle chat; imports `questions` |
 | `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions |
+| `delivery.py` | the delivery of a queue answer through its journal `answer-<qid>.json` (steps `post`, `log`, `accept`, `save`): the stored answer, the checks of each step, `resume_answers` for the sweep |
 | `flowwatch.py` | the flow watcher: `flow next` (its lease, cursor, replay, reminders, update lines, story changes, lost sessions and quiet workers), `flow list` (the flows of a repository) |
 | `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat), `mark-reported` |
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |
 | `uncommitted.py` | the plan a run ticks, the tasks with all boxes ticked but no commit, and the `resume` refusal text |
-| `publish.py` | push the run branch, open its pull or merge request; a story publish into `epic/<slug>` with the recorded base; the pull request helpers |
+| `publish.py` | push the run branch, open its pull or merge request; a story publish into `epic/<slug>` with the recorded base; the publish journal (`PUBLISH_STEPS`); the pull request helpers (`open_pr_of`: found, none or `PrLookupError`) |
 | `gitlock.py` | the Git locks of a flow: `git.lock` (the story steps and the launch of a story run) and the publish lock of each story (a publish and `design merge`); the stop checks under `git.lock` (`require_launch`, `idle_git_lock`) |
-| `steps.py` | stories in Git: `design start` (the integration branch and its worktree), `design worktree`, `design merge` (with retries), `design publish` (the final pull request) |
+| `steps.py` | stories in Git: `design start` (the integration branch and its worktree; the `design-start` journal), `design worktree` (the `design-worktree` journal), `design publish` (the final pull request); the Git helpers of `epicmerge` |
+| `epicmerge.py` | `design merge`: the journaled merge of a published story into `epic/<slug>` (`MERGE_STEPS`), the story table and the backlog items built from `HEAD`, and the completion of the unfinished merges of other stories |
 | `flowcmd.py` | `flow start`, `flow kind`, `flow status`, `flow claim`, `flow release`, `flow stop` (`stop_flow`, `settle_stop`), `design check` (with the lease), `design step` |
 | `routerlog.py` | the agrouter pids of a session's runner process tree, and the lines of a shared agrouter log that belong to one session |
 | `report.py` | the final report: sessions, steps, router selections, Git |
 | `control.py` | `stop`, `resume` (keeps the story of the session), `_shim` |
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
-| `supervisor/core.py` | state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |
+| `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |
 | `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections |
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
-| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (none for a `queue_prompts` session: `queue: true`), `describe_prompt`, `fallback_answer` |
+| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (none for a `queue_prompts` session: `queue: true`), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |
 | `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed, waking it (the flow's chat and one wake line per flow for a flow session), lingering after the end, a later session of the same flow and step |
 
