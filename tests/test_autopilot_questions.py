@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, flows, questions, supervisor, timing  # noqa: E402
+from autopilot_driver import common, flows, qshow, questions, supervisor, timing  # noqa: E402
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
@@ -578,6 +578,77 @@ class Replies(Queue):
         out = self.ap('question', 'answer', qid, '--reply', '2')
         self.assertEqual((out['understood'], out['state'], out['answer']['by'],
                           out['answer']['summary']), (True, 'answered', 'user', 'Files'))
+
+
+class UnshownCriticalAnswers(Queue):
+    """An agent answer to a critical question that the user never saw: a warning and a log."""
+
+    def notes(self):
+        return [e for e in self.flow_log() if e['kind'] == 'note']
+
+    def test_an_agent_answer_to_an_unshown_critical_question_warns_and_logs(self):
+        for key in qshow.CRITICAL:
+            with self.subTest(key):
+                qid = self.add(f'Decide {key}?', decision=key)['qid']
+                out = questions.answer(qid, choice=1, by='agent', reason='the user said so')
+                self.assertEqual((out['state'], out['sent']), ('answered', True))
+                self.assertIn(f'question {qid} is critical and was never shown', out['warning'])
+                self.assertIn('--reason', out['warning'])
+                note = self.notes()[-1]
+                self.assertEqual((note['qid'], note['by'], note['reason']),
+                                 (qid, 'agent', 'the user said so'))
+                self.assertIn('without showing', note['text'])
+        self.assertEqual(len(self.notes()), len(qshow.CRITICAL))
+
+    def test_the_answer_goes_through_without_a_reason_and_the_log_has_none(self):
+        qid = self.add(decision='decide')['qid']
+        out = questions.answer(qid, choice=2, by='agent')
+        self.assertEqual((out['state'], out['answer']['summary']), ('answered', 'Files'))
+        self.assertIn('never shown', out['warning'])
+        self.assertIsNone(self.notes()[-1]['reason'])
+
+    def test_a_shown_critical_question_and_the_other_keys_do_not_warn(self):
+        shown = self.add('Shown?', decision='decide')['qid']
+        questions.shown(shown)
+        trivial = [self.add(f'Trivial {key}?', decision=key)['qid']
+                   for key in ('choice', 'question', 'plan_pick', 'runtime', 'text')]
+        for qid in [shown] + trivial:
+            with self.subTest(qid=qid):
+                out = questions.answer(qid, choice=1, by='agent', reason='fine')
+                self.assertNotIn('warning', out)
+        self.assertEqual(self.notes(), [])
+
+    def test_a_user_answer_never_warns(self):
+        qid = self.add(decision='triage')['qid']
+        self.assertNotIn('warning', questions.answer(qid, choice=1, by='user'))
+        qid = self.add(decision='limit')['qid']
+        self.assertNotIn('warning', questions.answer_reply(qid, '1'))
+        self.assertEqual(self.notes(), [])
+
+    def test_a_reply_by_an_agent_warns_too(self):
+        qid = self.add(decision='recovery')['qid']
+        out = questions.answer_reply(qid, 'recommended', by='agent', reason='the user said so')
+        self.assertTrue(out['understood'])
+        self.assertIn('never shown', out['warning'])
+        self.assertEqual(self.notes()[-1]['reason'], 'the user said so')
+
+    def test_a_question_that_became_stale_has_no_warning_and_no_note(self):
+        sdir = self.session(dict(CHOICE))
+        qid = self.add('Pick a store', options=None, decision='limit', session=sdir.name,
+                       prompt=3)['qid']
+        common.write_json(sdir / 'state.json', {'status': 'waiting',
+                                                'waiting': dict(CHOICE, id=4)})
+        out = questions.answer(qid, choice=1, by='agent', reason='x')
+        self.assertEqual(out['state'], 'stale')
+        self.assertNotIn('warning', out)
+        self.assertEqual([n['text'] for n in self.notes() if 'without showing' in n['text']], [])
+
+    def test_the_command_prints_the_warning(self):
+        qid = self.add(decision='design')['qid']
+        out = self.ap('question', 'answer', qid, '--choice', '1', '--by', 'agent',
+                      '--reason', 'the user said so')
+        self.assertIn('never shown', out['warning'])
+        self.assertEqual(out['state'], 'answered')
 
 
 class SupervisorQueuePrompts(unittest.TestCase):

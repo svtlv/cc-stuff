@@ -14,7 +14,7 @@ flows/<flow>/to-post.json for the Stop hook.
 import os
 import time
 
-from . import common, qshow
+from . import common, qshow, waiting
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import clock
 from .events import event_line
@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .flows import (
     FlowError, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow, queue_summary,
-    require_flow, run_flow_command, session_entry, story_label, watcher_state)
+    require_flow, run_flow_command, session_entry, step_id, story_label, watcher_state)
 from .flowcmd import settle_stop
 from .questions import poll as poll_queue
 
@@ -55,11 +55,15 @@ def flow_session_dirs(flow, cache):
     return cache['dirs']
 
 
-def tag(meta, info=None):
-    """The tag of a session's update lines: its story ("Story 3: UserService") and kind."""
+def tag(meta, info=None, waiting_qid=None):
+    """The tag of a session's update lines: its story ("Story 3: UserService") and kind.
+
+    A story or session that waits for the user gets ` · waiting for you: <qid>`.
+    """
     kind = meta.get('kind') or 'session'
-    return (f"[{story_label(info, meta['step'])} · {kind}]" if meta.get('step') is not None
-            else f'[{kind}]')
+    more = f' · waiting for you: {waiting_qid}' if waiting_qid else ''
+    return (f"[{story_label(info, meta['step'])} · {kind}{more}]" if meta.get('step') is not None
+            else f'[{kind}{more}]')
 
 
 def worker_quiet(flow, d, st):
@@ -174,9 +178,14 @@ class FlowWatch:
     def report(self, found):
         """The report of found plus the update lines of every session; moves the cursors."""
         last, cur = self.last, self.cursor
+        workers, waiting_sessions = waiting.waiting_map(
+            self.flow, [q for q in last['questions'] if q['state'] == 'open'])
+        stories = waiting.waiting_stories(last['info'], workers)
         updates = []
         for d, meta, st, fresh in last['sessions']:
-            label = tag(meta, last['info'])
+            step = step_id(meta.get('step'))
+            label = tag(meta, last['info'],
+                        waiting_sessions.get(d.name) or (stories.get(step) if step else None))
             lines = [f'{label} {line}' for line in (event_line(e) for e in fresh) if line]
             updates += lines
             if fresh:
@@ -194,6 +203,7 @@ class FlowWatch:
                'stories': {'done': states.count('done'), 'total': len(states),
                            'active': active} if steps else None,
                'open_questions': sum(q['state'] == 'open' for q in questions),
+               'waiting_for_you': [{'worker': w, 'qid': qid} for w, qid in workers.items()],
                'updates': updates, 'question': found.get('question'),
                'closed': [{'qid': q['qid'], 'state': q['state'], 'question': q['question'],
                            'answer': q.get('answer'), 'stale_reason': q.get('stale_reason'),
@@ -320,8 +330,11 @@ def flow_text(out):
         active = ', '.join(f'{sid} {state}' for sid, state in stories['active'].items())
         head.append(f"stories {stories['done']}/{stories['total']} done"
                     + (f' ({active})' if active else ''))
-    if out.get('open_questions'):
-        head.append(f"{out['open_questions']} open question(s)")
+    waiting_now = out.get('waiting_for_you') or []
+    head += [f"waiting for you: {w['qid']} (worker {w['worker']})" for w in waiting_now]
+    others = (out.get('open_questions') or 0) - len(waiting_now)
+    if others > 0:
+        head.append(f"{others} {'more ' if waiting_now else ''}open question(s)")
     lines = [' · '.join(head)]
     if out.get('flow_state'):
         lines.append(f"FLOW {out['flow_state']['from']} → {out['flow_state']['to']}")

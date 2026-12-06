@@ -6,6 +6,7 @@ with a number or with words, and parse_reply reads the reply (question answer --
 This module imports only common, timing and watch: questions.py imports it, not the reverse.
 """
 import re
+from pathlib import Path
 
 from . import timing
 from .common import OTHER
@@ -16,6 +17,7 @@ WORDS_MORE = ('wait', 'more time')
 WORDS_NEVER = ('never', 'no auto-answer')
 WORDS_DEFAULT = ('recommended', 'default')
 YES, NO = ('yes', 'y'), ('no', 'n')
+CRITICAL = ('triage', 'design', 'decide', 'limit', 'recovery')  # policy keys the user must see
 LABELS = (  # (pattern of the worker label, who waits)
     (r'(design|simple)-\d+(?:-r\d+)?', 'The {0} worker waits for this answer'),
     (r'story-([0-9a-z]+)(?:-r\d+)?', 'The story {0} worker waits for this answer'),
@@ -210,3 +212,26 @@ def parse_reply(q, text):
     if kind in ('question', 'text') or (kind == 'choice' and OTHER in opts):
         return 'answer', {'text': reply}
     raise ReplyError(f'cannot read {reply!r} as an answer to this question')
+
+
+def unshown_warning(q, by):
+    """The warning for an agent answer to a critical question that was never shown, else None."""
+    if by != 'agent' or q.get('decision') not in CRITICAL or q.get('shown'):
+        return None
+    return (f"question {q['qid']} is critical and was never shown to the user: show every "
+            'critical question. Answer it by agent only when the latest message of the user '
+            'answers it already, and give --reason: the reason goes to the decision log')
+
+
+def details_warning(path):
+    """Why a design-review question has no usable explanation of the epic, or None."""
+    if not path:
+        why = 'it has no --details-file'
+    elif not Path(path).is_file():
+        why = f'the details file {path} was not found'
+    elif not Path(path).read_text(encoding='utf-8', errors='replace').strip():
+        why = f'the details file {path} is empty'
+    else:
+        return None
+    return (f'the design-review question has no explanation of the epic: {why}. Write the '
+            'explanation first (explain-summarize) and pass it with --details-file FILE')

@@ -361,8 +361,9 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
             raise QuestionError('a choice needs two or more --option values')
     if kind not in KINDS + ('text',):
         raise QuestionError(f"bad kind {kind!r}: use {', '.join(KINDS)}")
+    warning = qshow.details_warning(details_file) if review else None
     details = None
-    if details_file:
+    if details_file and not warning:  # a design-review question is added without a usable file
         details = Path(details_file)
         if not details.is_file():
             raise QuestionError(f'details file not found: {details_file}')
@@ -390,7 +391,8 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
              'design_review': review}
         save(q)
     renew_lease(flow, sender, 'question add')
-    return view(q, questions + [q])
+    out = view(q, questions + [q])
+    return dict(out, warning=warning) if warning else out
 
 
 def shown(qid):
@@ -425,15 +427,24 @@ def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
     with queue_lock(flow):
         questions = sweep(flow)
         q = pick(questions, qid)
+        warning = None
         if q['state'] == 'open':
             a = resolve(q, choice, action, text)
-            settle(q, a, by, one_line(reason) or None if reason else None)
+            why = one_line(reason) or None if reason else None
+            warning = qshow.unshown_warning(q, by)  # before settle: the state is still open
+            settle(q, a, by, why)
+            if warning and q['state'] == 'answered':
+                flow_log(q, kind='note', by=by, text=f'answered without showing {qid} to the '
+                         'user', reason=why, question=q['question'])
+            else:
+                warning = None
         elif q['state'] != 'stale':
             done = q.get('answer') or {}
             raise QuestionError(f"question {qid} is {q['state']}" + (
                 f" (by {done.get('by')}: {done.get('summary')})" if done else ''))
-        return dict(view(q, questions), sent=q['state'] == 'answered' and bool(
+        out = dict(view(q, questions), sent=q['state'] == 'answered' and bool(
             q.get('delivered') or not q.get('session')))
+        return dict(out, warning=warning) if warning else out
 
 
 def answer_reply(qid, reply, by='user', reason=None):
