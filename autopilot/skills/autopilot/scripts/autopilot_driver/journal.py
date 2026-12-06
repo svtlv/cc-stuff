@@ -119,14 +119,17 @@ def op_lock(folder, kind, key=None, wait=None):
             mine.remove(path)
 
 
-def begin(folder, kind, key=None, params=None, steps=(), reconcile=None, data=None):
+def begin(folder, kind, key=None, params=None, steps=(), reconcile=None, data=None,
+          resume=None):
     """Open the journal <kind>[-<key>].json, or resume it when its params are equal.
 
     An older journal with other params and no marked step is replaced and the replacement is
     logged as superseded. One with marked steps is first given to reconcile(old journal), which
     settles every recorded effect (rolls the run forward, or logs it, so no fact is lost);
     without reconcile PendingOperation is raised and nothing changes. data: values stored at
-    the start; a resumed run keeps the stored ones (the first run wins). Hold op_lock first.
+    the start; a resumed run keeps the stored ones (the first run wins). resume(old journal):
+    False when a state that is data, not a param, changed since the older run (a branch tip),
+    so the older journal is treated like one with other params. Hold op_lock first.
     """
     folder = Path(folder)
     name = _name(kind, key)
@@ -145,7 +148,8 @@ def begin(folder, kind, key=None, params=None, steps=(), reconcile=None, data=No
         raise JournalError(f'{path} cannot be read: it is kept for a manual check')
     superseded = None
     if old is not None:
-        if old.get('params') == params:
+        if old.get('params') == params and (
+                resume is None or resume(Journal(path, old, resumed=True))):
             journal = Journal(path, old, resumed=True)
             if old.get('steps') != list(steps):
                 old['steps'] = list(steps)

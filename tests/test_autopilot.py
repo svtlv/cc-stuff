@@ -2041,12 +2041,11 @@ class Publish(unittest.TestCase):
             import json, os, sys
             with open({str(self.calls)!r}, 'a') as f:
                 f.write(json.dumps(sys.argv[1:]) + '\\n')
-            if sys.argv[1:3] == ['pr', 'view']:
-                if os.environ.get('FAKE_PR_OPEN'):
-                    print(json.dumps({{'url': 'https://github.com/o/r/pull/7', 'state': 'OPEN',
-                                      'baseRefName': 'master'}}))
-                    sys.exit(0)
-                sys.exit(1)
+            if sys.argv[1:3] == ['pr', 'list']:
+                found = [{{'url': 'https://github.com/o/r/pull/7', 'state': 'OPEN',
+                          'baseRefName': 'master'}}] if os.environ.get('FAKE_PR_OPEN') else []
+                print(json.dumps(found))
+                sys.exit(0)
             print('https://github.com/o/r/pull/8')
             '''))
         self.env = dict(os.environ, PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}",

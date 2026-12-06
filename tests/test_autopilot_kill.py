@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -26,8 +27,12 @@ SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
-from autopilot_driver import common, gitlock, journal, sessions  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, flows, gitlock, journal, publish, sessions, steps)
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_autopilot_flows import DESIGN  # noqa: E402
+from test_autopilot_steps import EPIC, GH, GLAB, SMALL  # noqa: E402
 
 KILLED = 137
 STALE_S = 1  # AUTOPILOT_LOCK_STALE of a killed run, of its rerun and of the lock check
@@ -582,6 +587,23 @@ class JournalContract(KillCase):
             self.again({'tip': 'bbb'}, reconcile=reconcile)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_resume_false_treats_an_older_run_like_one_with_other_params(self):
+        """A state that is data, not a param (a branch tip), changed since the older run."""
+        self.begin({'branch': 'x'}, data={'tip': 'aaa'}).step('a', lambda: {'tip': 'aaa'})
+        known = []
+        with self.assertRaises(journal.PendingOperation):
+            self.again({'branch': 'x'}, resume=lambda old: known.append(old.data) or False)
+        self.assertEqual(known, [{'tip': 'aaa'}])
+        self.assertTrue(self.again({'branch': 'x'}, resume=lambda old: True).resumed)
+        seen = []
+        j = self.again({'branch': 'x'}, data={'tip': 'ccc'}, resume=lambda old: False,
+                       reconcile=lambda old: seen.append(old.marked))
+        self.assertEqual((j.resumed, seen, j.data, j.marked), (False, [['a']], {'tip': 'ccc'}, []))
+        self.assertEqual(j.record['superseded']['done'], ['a'])
+        # no marked step: the older run is replaced with no reconcile
+        again = self.again({'branch': 'x'}, data={'tip': 'ddd'}, resume=lambda old: False)
+        self.assertEqual((again.resumed, again.data), (False, {'tip': 'ddd'}))
+
     def test_data_of_the_first_run_wins_and_store_keeps_more(self):
         j = self.begin({'qid': 'q1'}, data={'choice': 2})
         j.store(tip='abc')
@@ -1131,6 +1153,282 @@ class ReservedLaunch(KillCase):
         common.write_json(self.sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
         self.assertEqual(sessions.op_session('OP', plan_here=True)['session'], self.SID)
         self.assertIsNone(sessions.op_session('NONE', plan_here=False))
+
+
+# ssh for every remote URL: it serves the bare repository FAKE_REMOTE and logs each push
+SSH = """import os, subprocess, sys
+if sys.argv[1] == '-G':
+    print('hostname ' + sys.argv[-1].split('@')[-1])
+    sys.exit(0)
+service = sys.argv[-1].split()[0].replace('git-', '', 1)
+if service == 'receive-pack':
+    with open(os.environ['FAKE_PUSH_LOG'], 'a') as fh:
+        fh.write('push\\n')
+sys.exit(subprocess.call(['git', service, os.environ['FAKE_REMOTE']]))
+"""
+HOSTS = {'github': 'git@github.com:o/r.git', 'gitlab': 'git@gitlab.com:o/r.git'}
+STORY_SESSION = '20261206-100000-run-0001'
+SINGLE_SESSION = '20261206-100000-run-0002'
+SINGLE_PLAN = 'docs/plans/20261206-add-cache.md'
+STORY_BRANCH = 'feature/digest-1-crawler-catalog'
+ITEM = 'docs/backlog/20261206-cache-item.md'
+STATE_WRITES = ('state-write.tmp', 'state-write.renamed')
+
+
+def git_env(cwd, env, *args):
+    return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True,
+                          encoding='utf-8', env={**os.environ, **env}).stdout.strip()
+
+
+class Publish(KillCase):
+    """publish killed at every crash point, for a story and a single run, on GitHub and on
+    GitLab: the same command continues, with one push, one request, the same flow record and
+    the same decision lines as a run with no kill."""
+
+    def tools(self, folder):
+        """The bare remote, ssh (it logs each push), gh and glab with persistent requests."""
+        fakebin, remote = folder / 'bin', folder / 'remote.git'
+        fakebin.mkdir(parents=True)
+        git_out(folder, 'init', '-q', '--bare', str(remote))
+        ssh = executable(fakebin / 'ssh', SSH)
+        for name, source in (('gh', GH), ('glab', GLAB)):
+            executable(fakebin / name, source)
+        env = {'FAKE_REMOTE': str(remote), 'FAKE_PUSH_LOG': str(folder / 'pushes.log'),
+               'FAKE_GH_CALLS': str(folder / 'gh.jsonl'),
+               'FAKE_GLAB_CALLS': str(folder / 'glab.jsonl'),
+               'FAKE_PR_STATE': str(folder / 'prs.json'), 'AUTOPILOT_CONFIG': str(folder / 'none'),
+               'GIT_SSH_COMMAND': shlex.join([Path(sys.executable).as_posix(), ssh.as_posix()]),
+               'GIT_SSH_VARIANT': 'ssh', 'PATH': str(fakebin) + os.pathsep + os.environ['PATH'],
+               **GIT_ID}
+        if os.name == 'nt':
+            env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
+        return env, remote
+
+    def repo(self, folder, env, host):
+        repo = folder / 'repo'
+        git_out(folder, 'init', '-q', '-b', 'master', str(repo))
+        (repo / 'README.md').write_text('readme\n', encoding='utf-8')
+        git_out(repo, 'add', '.')
+        git_out(repo, 'commit', '-qm', 'init')
+        git_out(repo, 'remote', 'add', 'origin', HOSTS[host])
+        git_env(repo, env, 'push', '-q', 'origin', 'master')
+        return repo
+
+    @staticmethod
+    def ready(ctx):
+        """A backlog item for the publish commit; the logs start empty after the setup."""
+        (ctx.wt / ITEM).parent.mkdir(parents=True, exist_ok=True)
+        (ctx.wt / ITEM).write_text('# Item\n', encoding='utf-8')
+        for name in ('pushes.log', 'gh.jsonl', 'glab.jsonl'):
+            with contextlib.suppress(FileNotFoundError):
+                (ctx.folder / name).unlink()
+        return ctx
+
+    def story_fixture(self, folder, host='github'):
+        """A design started (epic/digest pushed), story 1 worked on in its worktree and its run
+        session done."""
+        folder.mkdir(parents=True, exist_ok=True)
+        env, remote = self.tools(folder)
+        state = folder / 'state'
+        repo = self.repo(folder, env, host)
+        with mock.patch.dict(os.environ, {**env, 'AUTOPILOT_STATE_DIR': str(state)}):
+            path = repo / DESIGN
+            path.parent.mkdir(parents=True)
+            path.write_text(SMALL, encoding='utf-8')
+            flow = flows.start_flow('complex', 'build the digest platform', str(repo))['flow']
+            flows.accept_design(flow, {'path': flows.design_rel(path, repo),
+                                       'blob': flows.blob_hash(path.read_bytes())}, 'user')
+            steps.start_epic(flow, path)
+            wt = Path(steps.open_step(flow, '1')['worktree'])
+            (wt / 'a.txt').write_text('a\n', encoding='utf-8')
+            git_out(wt, 'add', '.')
+            git_out(wt, 'commit', '-qm', 'story 1')
+            sdir = state / 'sessions' / STORY_SESSION
+            common.write_json(sdir / 'session.json', {
+                'kind': 'run', 'target': 'docs/plans/20261201-story.md', 'repo': str(wt),
+                'argv': ['ralphex', 'docs/plans/20261201-story.md'], 'cli_args': [],
+                'start_branch': STORY_BRANCH, 'flow': flow, 'step': '1', 'design': DESIGN,
+                'created': time.time()})
+            common.write_json(sdir / 'state.json', {'status': 'done', 'events': []})
+            flows.set_step(flow, '1', 'running', session=STORY_SESSION)
+        return self.ready(types.SimpleNamespace(
+            folder=folder, state=state, env=env, remote=remote, repo=repo, wt=wt, cwd=wt,
+            session=STORY_SESSION, flow=flow, branch=STORY_BRANCH, base=EPIC))
+
+    def single_fixture(self, folder, host='github'):
+        """A run from master in the worktree of add-cache, with one commit; its session done."""
+        folder.mkdir(parents=True, exist_ok=True)
+        env, remote = self.tools(folder)
+        state = folder / 'state'
+        repo = self.repo(folder, env, host)
+        wt = repo / '.ralphex' / 'worktrees' / 'add-cache'
+        git_out(repo, 'worktree', 'add', '-q', '-b', 'add-cache', str(wt), 'master')
+        (wt / 'cache.txt').write_text('cache\n', encoding='utf-8')
+        git_out(wt, 'add', '.')
+        git_out(wt, 'commit', '-qm', 'add the cache')
+        sdir = state / 'sessions' / SINGLE_SESSION
+        with mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(state)}):
+            common.write_json(sdir / 'session.json', {
+                'kind': 'run', 'target': SINGLE_PLAN, 'repo': str(repo),
+                'argv': ['ralphex', SINGLE_PLAN], 'start_branch': 'master', 'flow': 'f1'})
+            common.write_json(sdir / 'state.json', {'status': 'done', 'events': []})
+        return self.ready(types.SimpleNamespace(
+            folder=folder, state=state, env=env, remote=remote, repo=repo, wt=wt, cwd=repo,
+            session=SINGLE_SESSION, flow=None, branch='add-cache', base='master'))
+
+    @staticmethod
+    def command(ctx, crash, extra=None):
+        return run_cli(['publish', ctx.session], ctx.state, crash, cwd=ctx.cwd,
+                       env={**ctx.env, **(extra or {})})
+
+    @staticmethod
+    def calls(ctx):
+        out = []
+        for name in ('gh.jsonl', 'glab.jsonl'):
+            path = ctx.folder / name
+            if path.exists():
+                out += [json.loads(line) for line in path.read_text().splitlines()]
+        return out
+
+    def snapshot(self, ctx):
+        """The end state: pushes, requests, the branch on the remote, the flow record, the
+        decision lines of the session."""
+        pushes = ctx.folder / 'pushes.log'
+        tip = git_out(ctx.wt, 'rev-parse', f'refs/heads/{ctx.branch}')
+        there = git_out(ctx.wt, 'ls-remote', str(ctx.remote), f'refs/heads/{ctx.branch}').split()
+        upstream = subprocess.run(['git', 'rev-parse', '--abbrev-ref', f'{ctx.branch}@{{upstream}}'],
+                                  cwd=ctx.wt, capture_output=True, text=True).stdout.strip()
+        prs = ctx.folder / 'prs.json'
+        sdir = ctx.state / 'sessions' / ctx.session
+        out = {
+            'pushes': len(pushes.read_text().splitlines()) if pushes.exists() else 0,
+            'creates': sum(c[1:2] == ['create'] for c in self.calls(ctx)),
+            'remote_is_tip': there[:1] == [tip], 'upstream': upstream,
+            'commits': git_out(ctx.wt, 'log', '--format=%s', f'{ctx.base}..{ctx.branch}'),
+            'dirty': sorted(porcelain_paths(str(ctx.wt))),
+            'requests': [(p['head'], p['base'], p['draft'], p['state'], p['url'])
+                         for p in (json.loads(prs.read_text()) if prs.exists() else [])],
+            'decisions': [(d.get('text'), d.get('reason'), bool(d.get('op_id')))
+                          for d in common.read_jsonl(sdir / 'decisions.jsonl')],
+        }
+        if ctx.flow:
+            info = common.read_json(ctx.state / 'flows' / ctx.flow / 'flow.json')
+            step = info['steps']['1']
+            out['story'] = {k: step.get(k) for k in (
+                'state', 'pr', 'session', 'published_session', 'published_status')}
+            out['story']['published_is_tip'] = step.get('published_sha') == tip
+        return out
+
+    def matrix(self, kind, host):
+        fixture = self.story_fixture if kind == 'story' else self.single_fixture
+        return Matrix(self, lambda folder: fixture(folder, host), self.command, self.snapshot,
+                      {'publish': publish.PUBLISH_STEPS}, extra=STATE_WRITES)
+
+    def check_end(self, end, branch, base, url):
+        self.assertEqual((end['pushes'], end['creates'], end['remote_is_tip'], end['dirty']),
+                         (1, 1, True, []))
+        self.assertEqual(end['requests'], [(branch, base, False, 'open', url)])
+        self.assertEqual(end['commits'].splitlines()[0], 'docs(backlog): add 1 item(s)')
+        self.assertEqual([(text, op) for text, _, op in end['decisions']], [
+            (f'committed 1 backlog file(s) on {branch}: docs(backlog): add 1 item(s)', True),
+            (f'Opened pull request {url} ({branch} into {base})', True)])
+
+    def test_a_story_publish_on_github(self):
+        matrix = self.matrix('story', 'github')
+        self.assertEqual(matrix.points()[:3], ['publish.begin', 'publish.backlog.before',
+                                               'publish.backlog.done'])
+        matrix.run()
+        end = matrix.expected
+        url = 'https://github.com/o/r/pull/11'
+        self.check_end(end, STORY_BRANCH, EPIC, url)
+        self.assertEqual(end['upstream'], f'origin/{STORY_BRANCH}')
+        self.assertEqual(end['story'], {'state': 'running', 'pr': url, 'session': STORY_SESSION,
+                                        'published_session': STORY_SESSION,
+                                        'published_status': 'done', 'published_is_tip': True})
+
+    def test_a_story_publish_on_gitlab(self):
+        matrix = self.matrix('story', 'gitlab')
+        matrix.run()
+        url = 'https://gitlab.com/o/r/-/merge_requests/11'
+        self.check_end(matrix.expected, STORY_BRANCH, EPIC, url)
+        self.assertEqual(matrix.expected['story']['pr'], url)
+
+    def test_a_single_run_publish_on_github(self):
+        matrix = self.matrix('single', 'github')
+        matrix.run()
+        self.check_end(matrix.expected, 'add-cache', 'master', 'https://github.com/o/r/pull/11')
+        self.assertEqual(matrix.expected['upstream'], 'origin/add-cache')
+
+    def test_a_single_run_publish_on_gitlab(self):
+        """A GitLab publish that is not strict looks up the open request too: a rerun after
+        the request was made opens no second one."""
+        matrix = self.matrix('single', 'gitlab')
+        matrix.run()
+        self.check_end(matrix.expected, 'add-cache', 'master',
+                       'https://gitlab.com/o/r/-/merge_requests/11')
+
+    def test_a_failed_lookup_creates_no_request(self):
+        ctx = self.story_fixture(self.dir / 'case')
+        res = self.command(ctx, None, {'FAKE_GH_LOOKUP_FAILS': '1'})
+        self.assertEqual(res.returncode, 1, explain(res))
+        self.assertIn('cannot look up the open pull request', res.stdout)
+        self.assertFalse(any(c[:2] == ['pr', 'create'] for c in self.calls(ctx)))
+        self.assertNotIn('pr', common.read_json(ctx.state / 'flows' / ctx.flow / 'flow.json')
+                         ['steps']['1'])
+        [left] = left_journals(ctx.state, 'publish')
+        self.assertEqual(list(left['done']), ['backlog', 'prepare', 'push', 'record-push'])
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        self.assertTrue(json.loads(res.stdout.strip().splitlines()[-1])['resumed'])
+        self.check_end(self.snapshot(ctx), STORY_BRANCH, EPIC, 'https://github.com/o/r/pull/11')
+
+    def seed(self, ctx, base, draft):
+        (ctx.folder / 'prs.json').write_text(json.dumps([{
+            'url': 'https://github.com/o/r/pull/7', 'head': ctx.branch, 'base': base,
+            'draft': draft, 'state': 'open'}]), encoding='utf-8')
+
+    def test_a_reused_request_on_another_base_fails_in_strict_mode(self):
+        ctx = self.story_fixture(self.dir / 'case')
+        self.seed(ctx, 'master', False)
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 1, explain(res))
+        self.assertIn(f'goes into master, not into {EPIC}', res.stdout)
+        self.assertFalse(any(c[:2] == ['pr', 'create'] for c in self.calls(ctx)))
+        self.assertNotIn('pr', common.read_json(ctx.state / 'flows' / ctx.flow / 'flow.json')
+                         ['steps']['1'])
+
+    def test_a_reused_draft_request_is_promoted(self):
+        ctx = self.story_fixture(self.dir / 'case')
+        self.seed(ctx, EPIC, True)
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        url = 'https://github.com/o/r/pull/7'
+        self.assertEqual(json.loads(res.stdout.strip().splitlines()[-1])['pr'],
+                         {'url': url, 'created': False, 'base': EPIC, 'draft': False})
+        self.assertIn(['pr', 'ready', url], self.calls(ctx))
+        self.assertEqual(self.snapshot(ctx)['requests'], [(STORY_BRANCH, EPIC, False, 'open', url)])
+
+    def test_a_new_tip_after_a_kill_starts_again_and_logs_the_older_run(self):
+        ctx = self.story_fixture(self.dir / 'case')
+        self.run_killed(['publish', ctx.session], 'publish.record-push.done', state=ctx.state,
+                        cwd=ctx.cwd, env=ctx.env)
+        pushed = git_out(ctx.wt, 'rev-parse', 'HEAD')
+        (ctx.wt / 'late.txt').write_text('late\n', encoding='utf-8')
+        git_out(ctx.wt, 'add', '.')
+        git_out(ctx.wt, 'commit', '-qm', 'late')
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertNotIn('resumed', out)
+        end = self.snapshot(ctx)
+        self.assertEqual((end['pushes'], end['creates'], end['remote_is_tip']), (2, 1, True))
+        self.assertTrue(end['story']['published_is_tip'])
+        texts = [text for text, _, _ in end['decisions']]
+        self.assertEqual(texts[1], f'A stopped publish of {STORY_BRANCH} is replaced (done: '
+                                   f'backlog, prepare, push); it pushed {pushed[:12]}')
+        self.assertTrue(texts[2].startswith('Opened pull request'))
+        [line] = common.read_jsonl(ctx.state / 'flows' / ctx.flow / 'ops' / journal.OPS_LOG)
+        self.assertEqual((line['event'], line['reconciled']), ('superseded', True))
 
 
 if __name__ == '__main__':

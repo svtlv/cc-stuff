@@ -19,7 +19,7 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, control, epicmerge, flowcmd, flows, publish, sessions, steps)
+    common, control, epicmerge, flowcmd, flows, publish, remotes, sessions, steps)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -54,34 +54,105 @@ Read the sources from the database.
 - [ ] add the table
 - [ ] run the tests
 '''
-# gh: auth status, pr view (an open PR into FAKE_PR_BASE) and pr create (a new URL each time)
-GH = '''\
+# gh: auth status, pr list and pr view (an open PR into FAKE_PR_BASE), pr create (a new URL
+# each time) and pr ready. With FAKE_PR_STATE (a JSON file) the requests persist: pr create
+# stores one, pr list and pr view read them and pr ready changes one. FAKE_GH_LOOKUP_FAILS
+# makes pr list and pr view fail.
+FAKE_PRS = '''\
 import json, os, sys
 from pathlib import Path
+args = sys.argv[1:]
+store = os.environ.get('FAKE_PR_STATE')
+prs = json.loads(Path(store).read_text()) if store and Path(store).exists() else []
+
+
+def save():
+    if store:
+        Path(store + '.tmp').write_text(json.dumps(prs))
+        os.replace(store + '.tmp', store)
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def open_of(head):
+    return [p for p in prs if p['head'] == head and p['state'] == 'open']
+
+
+def created(calls, url_of, head, base):
+    if os.environ.get('FAKE_GH_CREATE_FAILS'):
+        print('create refused')
+        sys.exit(1)
+    n = sum(1 for line in calls.read_text().splitlines() if '"create"' in line)
+    url = url_of(10 + n)
+    prs.append({'url': url, 'head': head, 'base': base, 'draft': '--draft' in args,
+                'state': 'open'})
+    save()
+    print(url)
+    sys.exit(0)
+
+
+def lookup_fails():
+    if os.environ.get('FAKE_GH_LOOKUP_FAILS'):
+        print('HTTP 502: Bad Gateway', file=sys.stderr)
+        sys.exit(1)
+'''
+GH = FAKE_PRS + '''
 calls = Path(os.environ['FAKE_GH_CALLS'])
 with open(calls, 'a') as f:
-    f.write(json.dumps(sys.argv[1:]) + '\\n')
-args = sys.argv[1:]
+    f.write(json.dumps(args) + '\\n')
 if args[:2] == ['auth', 'status']:
     sys.exit(1 if os.environ.get('FAKE_GH_LOGGED_OUT') else 0)
-if args[:2] == ['pr', 'view']:
+if args[:2] in (['pr', 'list'], ['pr', 'view']):
+    lookup_fails()
+    head = opt('--head') if args[1] == 'list' else args[2]
+    found = [{'url': p['url'], 'state': 'OPEN', 'baseRefName': p['base'], 'isDraft': p['draft'],
+              'isCrossRepository': False} for p in open_of(head)]
     if os.environ.get('FAKE_PR_BASE'):
-        print(json.dumps({'url': 'https://github.com/o/r/pull/7', 'state': 'OPEN',
-                          'baseRefName': os.environ['FAKE_PR_BASE'],
-                          'isDraft': bool(os.environ.get('FAKE_PR_DRAFT'))}))
+        found = [{'url': 'https://github.com/o/r/pull/7', 'state': 'OPEN',
+                  'baseRefName': os.environ['FAKE_PR_BASE'],
+                  'isDraft': bool(os.environ.get('FAKE_PR_DRAFT')), 'isCrossRepository': False}]
+    if args[1] == 'list':
+        print(json.dumps(found))
         sys.exit(0)
+    if found:
+        print(json.dumps(found[-1]))
+        sys.exit(0)
+    print(f'no pull requests found for branch "{head}"', file=sys.stderr)
     sys.exit(1)
 if args[:2] == ['pr', 'ready']:
     if os.environ.get('FAKE_GH_READY_FAILS'):
         print('not allowed')
         sys.exit(1)
+    for p in prs:
+        p['draft'] = p['draft'] and p['url'] != args[2]
+    save()
     sys.exit(0)
 if args[:2] == ['pr', 'create']:
-    if os.environ.get('FAKE_GH_CREATE_FAILS'):
-        print('create refused')
-        sys.exit(1)
-    n = sum(1 for line in calls.read_text().splitlines() if '"create"' in line)
-    print(f'https://github.com/o/r/pull/{10 + n}')
+    created(calls, lambda n: f'https://github.com/o/r/pull/{n}', opt('--head'), opt('--base'))
+sys.exit(2)
+'''
+# glab with the same request state: auth status, mr list, mr create and mr update --ready
+GLAB = FAKE_PRS + '''
+calls = Path(os.environ['FAKE_GLAB_CALLS'])
+with open(calls, 'a') as f:
+    f.write(json.dumps(args) + '\\n')
+if args[:2] == ['auth', 'status']:
+    sys.exit(1 if os.environ.get('FAKE_GH_LOGGED_OUT') else 0)
+if args[:2] == ['mr', 'list']:
+    lookup_fails()
+    print(json.dumps([{'web_url': p['url'], 'state': 'opened', 'target_branch': p['base'],
+                       'draft': p['draft'], 'source_project_id': 1, 'target_project_id': 1}
+                      for p in open_of(opt('--source-branch'))]))
+    sys.exit(0)
+if args[:2] == ['mr', 'create']:
+    created(calls, lambda n: f'https://gitlab.com/o/r/-/merge_requests/{n}',
+            opt('--source-branch'), opt('--target-branch'))
+if args[:2] == ['mr', 'update'] and '--ready' in args:
+    for p in prs:
+        p['draft'] = p['draft'] and not p['url'].endswith('/' + args[2])
+    save()
     sys.exit(0)
 sys.exit(2)
 '''
@@ -602,7 +673,7 @@ class PublishStory(EpicRepo):
         self.assertEqual(create[:2], ['pr', 'create'])
         self.assertEqual((create[create.index('--base') + 1], create[create.index('--head') + 1]),
                          (EPIC, branch))
-        view = [c for c in self.gh() if c[:2] == ['pr', 'view']][-1]
+        view = [c for c in self.gh() if c[:2] == ['pr', 'list']][-1]
         for call in (view, create):  # the pushed remote, not the default repository of gh
             self.assertEqual(call[call.index('--repo') + 1], 'https://github.com/o/r')
         step = self.flow_json(flow)['steps']['1']
@@ -658,7 +729,7 @@ class PublishStory(EpicRepo):
         self.assertIsNone(self.flow_json(flow)['steps']['1'].get('pr'))
         with self.assertRaises(flows.FlowError):
             epicmerge.merge_step(flow, '1')
-        with unittest.mock.patch.object(publish, 'open_pr', side_effect=Interrupted), \
+        with unittest.mock.patch.object(publish, 'create_pr', side_effect=Interrupted), \
                 self.assertRaises(Interrupted), redirect_stdout(io.StringIO()):
             publish.publish_run(args)
         step = self.flow_json(flow)['steps']['1']
@@ -695,7 +766,7 @@ class PublishStory(EpicRepo):
         threads, waited = [], []
 
         def slow_gh(argv, **kwargs):
-            if argv[:3] == ['gh', 'pr', 'view'] and not threads:
+            if argv[:3] == ['gh', 'pr', 'list'] and not threads:
                 threads.append(threading.Thread(target=other))
                 threads[0].start()
                 threads[0].join(timeout=3)
@@ -762,6 +833,14 @@ class PublishStory(EpicRepo):
         self.edit_flow_json(flow, base_branch='develop')
         with self.assertRaisesRegex(flows.FlowError, 'base branch develop is not on origin'):
             steps.publish_epic(flow)
+
+    def test_a_failed_lookup_stops_the_final_pull_request(self):
+        flow, _ = self.start()
+        with unittest.mock.patch.dict(os.environ, {'FAKE_GH_LOOKUP_FAILS': '1'}):
+            with self.assertRaisesRegex(flows.FlowError, 'cannot look up the open pull request'):
+                steps.publish_epic(flow)
+        self.assertFalse(any(c[:2] == ['pr', 'create'] for c in self.gh()))
+        self.assertIsNone(self.flow_json(flow)['epic'].get('pr'))
 
     def test_a_reused_pr_with_a_wrong_base_fails(self):
         flow, _ = self.start()
@@ -1177,7 +1256,8 @@ class FinalPullRequest(EpicRepo):
 
 
 class GitLabRequests(unittest.TestCase):
-    """glab: the open request of a branch that also has closed and merged requests."""
+    """The open request of a branch (glab also lists closed and merged ones; gh), a lookup that
+    fails, a request from a fork."""
 
     URL = 'https://gitlab.com/o/r/-/merge_requests/12'
 
@@ -1207,6 +1287,27 @@ class GitLabRequests(unittest.TestCase):
                                lambda: publish.open_pr_of('.', 'gitlab', EPIC, 'https://gitlab.com/o/r.git'))
             self.assertEqual(out and out['url'], url)
 
+    def test_a_failed_lookup_raises_and_an_empty_list_is_none(self):
+        for host, code, output in (('gitlab', 1, 'HTTP 502'), ('gitlab', 0, 'not json'),
+                                   ('github', 1, ''), ('github', 0, '{"url": "u"}'),
+                                   ('github', None, 'timed out')):
+            with self.subTest(host=host, code=code, output=output), \
+                    unittest.mock.patch.object(common, 'run_quiet', return_value=(code, output)):
+                with self.assertRaisesRegex(publish.PrLookupError, 'cannot look up'):
+                    publish.open_pr_of('.', host, EPIC, 'https://gitlab.com/o/r.git')
+        out, argv = self.glab('[]', lambda: publish.open_pr_of('.', 'github', EPIC,
+                                                               'https://github.com/o/r.git'))
+        self.assertIsNone(out)
+        self.assertEqual(argv[:6], ['gh', 'pr', 'list', '--head', EPIC, '--state'])
+
+    def test_a_github_request_of_a_fork_is_not_reused(self):
+        fork = {'url': 'u0', 'state': 'OPEN', 'baseRefName': 'master', 'isCrossRepository': True}
+        own = dict(fork, url='u1', isCrossRepository=False)
+        for found, url in (([fork], None), ([fork, own], 'u1')):
+            out, _ = self.glab(json.dumps(found), lambda: publish.open_pr_of(
+                '.', 'github', EPIC, 'https://github.com/o/r.git'))
+            self.assertEqual(out and out['url'], url)
+
     def test_a_draft_is_made_ready_by_its_number(self):
         out, argv = self.glab('', lambda: publish.mark_ready('.', 'gitlab', self.URL))
         self.assertIsNone(out)
@@ -1218,9 +1319,9 @@ class RewrittenRemotes(EpicRepo):
     def test_the_request_repository_is_the_one_that_git_pushes_to(self):
         git(self.repo, 'remote', 'set-url', 'origin', 'gh:o/r.git')
         git(self.repo, 'config', 'url.git@github.com:.insteadOf', 'gh:')
-        self.assertEqual(publish.git_remote(self.repo), ('origin', 'git@github.com:o/r.git'))
+        self.assertEqual(remotes.git_remote(self.repo), ('origin', 'git@github.com:o/r.git'))
         git(self.repo, 'config', 'url.git@gitlab.com:.pushInsteadOf', 'gh:')
-        self.assertEqual(publish.git_remote(self.repo), ('origin', 'git@gitlab.com:o/r.git'))
+        self.assertEqual(remotes.git_remote(self.repo), ('origin', 'git@gitlab.com:o/r.git'))
 
     def test_a_second_rewrite_does_not_move_the_branch_check(self):
         other = Path(self.tmp.name) / 'other.git'
@@ -1232,7 +1333,7 @@ class RewrittenRemotes(EpicRepo):
         git(self.repo, 'config', f'url.{pushed}.pushInsteadOf', 'alias:repo')
         git(self.repo, 'config', f'url.{other}.insteadOf', 'alias:repo')
         git(self.repo, 'config', '--add', f'url.{other}.insteadOf', str(pushed))
-        self.assertEqual(publish.remote_sha(self.repo, 'origin', self.branch),
+        self.assertEqual(remotes.remote_sha(self.repo, 'origin', self.branch),
                          git(self.repo, 'rev-parse', self.branch))
 
     def test_the_branch_check_keeps_the_push_url_out_of_the_command_line(self):
@@ -1249,7 +1350,7 @@ class RewrittenRemotes(EpicRepo):
             return real(argv, **kwargs)
 
         with unittest.mock.patch.object(common, 'run_quiet', side_effect=spy):
-            sha = publish.remote_sha(self.repo, 'origin', self.branch)
+            sha = remotes.remote_sha(self.repo, 'origin', self.branch)
         self.assertEqual(sha, git(self.repo, 'rev-parse', self.branch))
         self.assertNotIn('a=b.git', ' '.join(seen[-1]))
 
@@ -1262,11 +1363,11 @@ class RewrittenRemotes(EpicRepo):
         git(self.repo, 'config', 'core.sshCommand', command)
         with unittest.mock.patch.dict(os.environ):
             os.environ.pop('GIT_SSH_COMMAND', None)
-            self.assertEqual(publish.repo_url('alias:o/r.git', self.repo),
+            self.assertEqual(remotes.repo_url('alias:o/r.git', self.repo),
                              'https://github.com/o/r')
         git(self.repo, 'config', 'core.sshCommand', 'false')
         with unittest.mock.patch.dict(os.environ, {'GIT_SSH_COMMAND': command}):
-            self.assertEqual(publish.repo_url('alias:o/r.git', self.repo),
+            self.assertEqual(remotes.repo_url('alias:o/r.git', self.repo),
                              'https://github.com/o/r')
 
     def test_start_does_not_print_the_credentials_of_a_rewrite(self):
@@ -1278,21 +1379,21 @@ class RewrittenRemotes(EpicRepo):
 
     def test_the_branch_check_matches_only_the_exact_ref(self):
         git(self.repo, 'push', '-q', 'origin', f'{self.branch}:refs/heads/x/refs/heads/absent')
-        self.assertEqual(publish.remote_sha(self.repo, 'origin', 'absent'), '')
+        self.assertEqual(remotes.remote_sha(self.repo, 'origin', 'absent'), '')
 
     def test_the_branch_check_does_not_read_diagnostics(self):
         git(self.repo, 'push', '-q', 'origin', self.branch)
         sha = git(self.repo, 'rev-parse', self.branch)
         with unittest.mock.patch.dict(os.environ, {'GIT_TRACE': '1'}):  # writes to stderr
-            self.assertEqual(publish.remote_sha(self.repo, 'origin', 'absent'), '')
-            self.assertEqual(publish.remote_sha(self.repo, 'origin', self.branch), sha)
+            self.assertEqual(remotes.remote_sha(self.repo, 'origin', 'absent'), '')
+            self.assertEqual(remotes.remote_sha(self.repo, 'origin', self.branch), sha)
 
     def test_the_remote_branches_are_read_where_the_push_goes(self):
         other = Path(self.tmp.name) / 'fetch.git'
         git(self.repo, 'init', '-q', '--bare', str(other))
         git(self.repo, 'remote', 'set-url', 'origin', str(other))
         git(self.repo, 'remote', 'set-url', '--push', 'origin', 'git@github.com:o/r.git')
-        self.assertEqual(publish.remote_sha(self.repo, 'origin', self.branch),
+        self.assertEqual(remotes.remote_sha(self.repo, 'origin', self.branch),
                          git(self.repo, 'rev-parse', self.branch))
 
 
@@ -1316,12 +1417,12 @@ class RepositoryUrls(unittest.TestCase):
                     ('/local/github/r.git', None), ('C:/github/r.git', None),
                     ('file:///github/o/r.git', None)):
                 with self.subTest(url=url):
-                    self.assertEqual(publish.repo_url(url), repo)
-            self.assertEqual(publish.remote_host('git@work:team/repo.git'), 'github')
-            self.assertIsNone(publish.remote_host('git@elsewhere:team/repo.git'))
+                    self.assertEqual(remotes.repo_url(url), repo)
+            self.assertEqual(remotes.remote_host('git@work:team/repo.git'), 'github')
+            self.assertIsNone(remotes.remote_host('git@elsewhere:team/repo.git'))
             # the project path never selects the tool
-            self.assertEqual(publish.remote_host('git@lab:team/github-migration.git'), 'gitlab')
-            self.assertIsNone(publish.remote_host('https://example.com/github/gitlab.git'))
+            self.assertEqual(remotes.remote_host('git@lab:team/github-migration.git'), 'gitlab')
+            self.assertIsNone(remotes.remote_host('https://example.com/github/gitlab.git'))
 
     def test_ssh_resolves_the_destination_that_git_uses(self):
         with unittest.mock.patch.object(common, 'run_quiet', return_value=(1, '')) as run, \
@@ -1330,7 +1431,7 @@ class RepositoryUrls(unittest.TestCase):
                               ('work:o/r.git', ['--', 'work']),
                               ('ssh://git@work:2222/o/r.git', ['-p', '2222', '--', 'git@work'])):
                 with self.subTest(url=url):
-                    publish.repo_url(url)
+                    remotes.repo_url(url)
                     self.assertEqual(run.call_args[0][0], ['ssh', '-G', *tail])
 
     def test_an_ssh_url_is_decoded_as_git_decodes_it(self):
@@ -1344,7 +1445,7 @@ class RepositoryUrls(unittest.TestCase):
                      'https://[fe80::1]/o/r'),
                     ('g%69t@Work:o/r.git', ['--', 'g%69t@Work'], 'https://Work/o/r')):
                 with self.subTest(url=url):
-                    self.assertEqual(publish.repo_url(url), repo)
+                    self.assertEqual(remotes.repo_url(url), repo)
                     self.assertEqual(run.call_args[0][0], ['ssh', '-G', *tail])
 
     def test_a_bracketed_host_of_a_short_ssh_url(self):
@@ -1359,9 +1460,9 @@ class RepositoryUrls(unittest.TestCase):
                      'https://work/o/r'),
                     ('ssh://git@[2001:db8::1]/o/r.git', ['--', 'git@2001:db8::1'], v6)):
                 with self.subTest(url=url):
-                    self.assertEqual(publish.repo_url(url), repo)
+                    self.assertEqual(remotes.repo_url(url), repo)
                     self.assertEqual(run.call_args[0][0], ['ssh', '-G', *tail])
-            self.assertEqual(publish.repo_url('https://[2001:db8::1]:8443/o/r'),
+            self.assertEqual(remotes.repo_url('https://[2001:db8::1]:8443/o/r'),
                              'https://[2001:db8::1]:8443/o/r')
 
     def test_an_output_to_parse_has_no_diagnostics(self):
@@ -1370,7 +1471,7 @@ class RepositoryUrls(unittest.TestCase):
         self.assertIn('note', common.run_quiet(argv)[1])
 
         def gh(argv, stderr=True, **kwargs):
-            found = json.dumps({'url': 'u', 'state': 'OPEN', 'baseRefName': 'b'})
+            found = json.dumps([{'url': 'u', 'state': 'OPEN', 'baseRefName': 'b'}])
             return 0, found + ('\nA new release of gh is available' if stderr else '')
 
         with unittest.mock.patch.object(common, 'run_quiet', side_effect=gh):
@@ -1384,7 +1485,7 @@ class RepositoryUrls(unittest.TestCase):
                 ('hg::https://u:p@ss@host.example/r', 'hg::https://host.example/r'),
                 ('git@host.example:o/r.git', 'git@host.example:o/r.git')):
             with self.subTest(url=url):
-                self.assertEqual(publish.safe_url(url), safe)
+                self.assertEqual(remotes.safe_url(url), safe)
         _, skipped = publish.open_pr('.', 'https://u:secret@host.example/o/r.git', 'b', 'main',
                                      't', 'b', False)
         self.assertNotIn('secret', skipped)

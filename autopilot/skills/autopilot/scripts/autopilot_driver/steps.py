@@ -16,9 +16,8 @@ from .flows import (
 from .gitlock import git_lock, require_launch
 from .layout import BACKLOG_DIR
 from .place import REPO_CONFIGS, change_type, sibling_path
-from .publish import (
-    BaseMismatch, TOOLS, git_remote, mark_ready, open_pr, remote_host, remote_sha, repo_url,
-    safe_url, url_hostname)
+from .publish import BaseMismatch, PrLookupError, TOOLS, mark_ready, open_pr
+from .remotes import git_remote, remote_host, remote_sha, repo_url, safe_url, url_hostname
 from .worktree import branch_owner, owner_key, porcelain_paths, worktree_of
 
 EPIC_PREFIX = 'epic/'
@@ -391,7 +390,7 @@ def publish_epic(flow, body=None, title=None):
         try:
             pr, skipped = open_pr(wt, url, branch, base, title or epic.get('title') or branch,
                                   body or epic_body(info), bool(waiting), strict=True)
-        except BaseMismatch as exc:
+        except (BaseMismatch, PrLookupError) as exc:
             raise FlowError(str(exc))
         if pr and not waiting and pr.get('draft'):  # reused: opened while a story was not done
             skipped = mark_ready(wt, remote_host(url, wt), pr['url'])
