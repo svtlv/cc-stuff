@@ -1,0 +1,492 @@
+# Autopilot limit recovery and backlog fixes
+
+| | |
+|---|---|
+| Status | Not started. |
+| Date | 2026-12-06 |
+| Scope | The `autopilot` plugin: the driver package `autopilot/skills/autopilot/scripts/autopilot_driver/` (supervisor, sessions, flows, design, publish, hooks, doctor, templates), a new watchdog, the setup assets (the Codex wrappers) and the configs that setup writes, the skills and their references (also how they show questions), and the tests in `tests/`. No ralphex or agrouter change. |
+| How it was made | From the 14 open backlog items that are not about partner or Jev integration, in autopilot flow `flow-20261206-085231-4afd`. The user answered the watchdog, scope, kill-safety, ralphex-resume and question-display questions. The design workers answered the trivial questions. |
+| Next step | Each story in [Implementation stories](#6-implementation-stories) becomes its own plan in `docs/plans/`. The plan of a story settles its open questions. This file is in `docs/designs/` because the runner treats every file in `docs/plans/` as a plan. |
+
+<!-- autopilot:steps -->
+| Story | Title | Depends on | State | Plan | Branch | PR |
+|---|---|---|---|---|---|---|
+| 1 | Start the supervisor outside the host | none | queued | — | — | — |
+| 2 | Make the driver state and operations kill-safe | none | queued | — | — | — |
+| 3 | Show every question so the user sees it, without a blocking dialog | none | queued | — | — | — |
+| 4 | Resume every autopilot process at its exact step | 2 | queued | — | — | — |
+| 5 | Record the account and probe the quota | 1 | queued | — | — | — |
+| 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
+| 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
+| 8 | Restart lost supervisors with a watchdog | 1, 4 | queued | — | — | — |
+| 9 | Wake the chat at the reset and continue the flow | 6, 8 | queued | — | — | — |
+| 10 | Count a task as done only with its commit | none | queued | — | — | — |
+| 11 | Open a ready pull request when a stopped run finished | 2, 10 | queued | — | — | — |
+| 12 | Give queued prompts a safety deadline | 2 | queued | — | — | — |
+| 13 | Start the epic clean and guard story branches | 2 | queued | — | — | — |
+| 14 | Carry Codex session resumes through the generated wrappers | none | queued | — | — | — |
+| 15 | Keep the ralphex resume match in configs and restarts | 4, 14 | queued | — | — | — |
+| 16 | Route subagents through agrouter | none | queued | — | — | — |
+| 17 | Clean Windows process launches | 1 | queued | — | — | — |
+| 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17 | queued | — | — | — |
+| 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
+<!-- /autopilot:steps -->
+
+## 1. Goal
+
+Autopilot must run well on small subscriptions such as Claude Pro, where the 5-hour limit stops the work many times a day. After each stop it must continue at the exact point of the stop, with no repeated work and no user message. A stop can come from a rate limit, the end of the chat, an account switch, a lost supervisor or worker, or another failure. An account switch can come at any stage, also without a limit, and the flow continues on the new account from the point of the switch. When the keep-alive layers fail, a kill of any autopilot process at any moment (`SIGKILL`, reboot, power loss, a user or host kill) also continues at the exact autopilot step of the kill. Everything that autopilot generates or configures for ralphex (the Codex wrappers, the configs and each restart) keeps the ralphex session resume working, also across an account switch. A timed question never blocks the flow and never gets lost: the chat shows it as plain text at the end of its message, with a notification, and never in a blocking dialog. The watchdog, the supervisors and the other scripts spend no model tokens on long runs, and the chat and the workers wake only for real events. The epic also closes the other open autopilot backlog items, so the backlog keeps only the partner and Jev items.
+
+### Non-goals
+
+- No change to ralphex. This epic assumes the ralphex epic "Persistent session resume" (`ralphex/docs/designs/20261203-persistent-session-resume.md`): ralphex keeps the session id of each phase in its own record, resumes the interrupted session when the match rules pass, skips finished phases on a restart and waits out a limit in place (`--wait`). Autopilot does not read the ralphex record or any other ralphex file. It starts ralphex again with the same inputs, and ralphex decides.
+- No new config. `.autopilot/config` and `~/.config/autopilot/config` keep only the `[timeouts]` section, as today. The epic adds no section, key or user-facing environment variable, and setup adds no key to `.ralphex/config` or `.agrouter/config`. Every new value is a fixed built-in default in the code: the watchdog check interval, the wake margin, the wake re-send interval and cap, the restart budget, the re-post at the reminder time, the quota-probe order, the session-carry rules, the journal paths and the `route-agent` cache. The safety deadline derives from the existing `runtime` timeout.
+- No change to agrouter. A problem that agrouter must fix becomes a note for the agrouter repository.
+- No headless orchestrator. The watchdog wakes the existing chat. It never starts a new hidden chat that uses quota.
+- No partner or Jev work: `20261201-partner-background-mode.md`, `20261201-autopilot-partner-flow-expert.md` and `20261201-autopilot-jev-flow-decisions.md` stay in the backlog.
+
+## 2. Today
+
+- **Supervisor launch.** `sessions.launch_supervisor` starts `autopilot.py _supervise` with `common.detach_kwargs()`: `start_new_session=True` on macOS and Linux, `DETACHED_PROCESS` on Windows. The supervisor inherits the whole chat environment, also `ORCA_AGENT_SESSION_ID`, `ORCA_STRUCTURED_SESSION` and the other `ORCA_*` and `CLAUDE_CODE_*` values. Only the runner child loses `common.HOST_SESSION_VARS`, and that list has no `ORCA_*` name. In flow `flow-20261201-092601-ce33` the supervisor and ralphex died eight times, 5 to 35 minutes after the Orca chat went idle on its limit.
+- **Limits.** `supervisor/limits.py` tracks one limit episode: tool, pattern, reset time, retries. Ralphex waits in place with `--wait=900s`. When the runner exits on a limit, `wait_out_limit` sleeps until the reset plus 1 minute, for at most 6 hours, inside the supervisor. A dead supervisor loses this wait. `limits.md` offers "Continue on Codex: start again with `-- --codex`" when Claude is limited.
+- **Accounts.** `session.json` and the limit episode do not record the Claude account (`CLAUDE_CONFIG_DIR`, the Orca profile). `limits.md` says "reset under 6 h: wait", also when the chat now runs on another account with free quota. An Orca profile switch starts the chat again ("Continue where you left off"); the subagents of the old chat are gone, and nothing tells the runs or the queue about the new account.
+- **Waking the chat.** `supervisor/attention.py` types a wake line into the owner tab (Orca terminal, tmux, WezTerm, kitty, iTerm2) or shows a notification. Only a live supervisor does this. An Orca chat session has `ORCA_AGENT_SESSION_ID` but no terminal handle, so it gets only a notification. `orca agent send <id> <text>` can send a message to such a chat, but the driver does not use it. Nothing arms a wake-up for the reset time.
+- **Lost workers and sessions.** `flow next` reports `LOST`, `NO WORKER` and `QUIET WORKER`. The orchestrator restarts a worker with a hand-written resume brief (`orchestrator.md`). `AP resume` accepts only run sessions; a lost plan session starts the planning again.
+- **Queued prompts.** A flow session with `queue_prompts` sets `deadline: None` on each runner prompt (`supervisor/prompts.py`). When the worker never adds the question, the prompt waits for ever.
+- **Task completion.** `safe_point` in `supervisor/progress.py` treats ticked boxes as the end of a task, before the commit. After a resume with all boxes ticked, the update line says `Task ?/N started: ?`. `publish.py:447` opens a draft for every session that is not `done`.
+- **Design start.** `design start` copies the epic to `epic/<slug>` and leaves the original and other flow changes in the source checkout. `design worktree` reuses any story branch with the computed name, also one of an old epic.
+- **Kill safety.** `common.write_json` writes a temp file and renames it, with no `fsync`. `publish` (push, then the pull request), `design start`, `design merge`, the file move of `run --new-worktree` and the delivery of a queue answer have no journal: a kill between two steps leaves a half state that a second run must guess. A new supervisor starts with fresh state: an open limit wait, a queued stop and the restart counters are lost. `recovery.md` tells the chat to commit "wip: autopilot recovery" in a worktree before a restart.
+- **Ralphex session resume.** The ralphex epic has stories 1 (record store) and 2 (executor start report) done; the other stories are queued. Ralphex keeps one record `.ralphex/progress/session-<stem>.json` (mode 0600) and resumes only when the phase and step, the executor and the command base name, the plan hash, the branch and HEAD match. Claude resumes with `--resume <id>` after the `--` of `agrouter exec claude`. Codex resumes with `<codex_command> exec <options> resume <id> -`. Ralphex never pins a model on a resume and adds no config key. `.ralphex/.gitignore` (written by ralphex) ignores `progress/` and `worktrees/`.
+- **Codex wrappers.** Setup writes `codex-agrouter.sh`, or `.cmd` with `.py` on Windows, from `autopilot-setup/assets/` (`templates.cmd_install_wrapper`); `set-docs` writes them again. They drop the leading `exec` and pass every other argument after `--` to `agrouter exec codex`. agrouter then runs `codex exec -c model="<m>" -c model_reasoning_effort="<e>" <forwarded arguments>` (`agrouter/pkg/args/build.go`), so its flags come before `resume`. No test or probe checks the resume argv or that `codex exec` applies those flags to a resume. The marker `autopilot-wrapper` has no version, so setup cannot see an old generated wrapper.
+- **Configs that setup writes.** `.ralphex/config` sets `claude_command = agrouter`, `claude_args = exec claude --doc=... -- <claude options>`, `codex_command = .ralphex/scripts/codex-agrouter.sh`, `plan_model`, `task_model` and `review_model` to `:`, and `wait_on_limit = 15m`. `doctor` checks the docs drift and the model specs, but not whether a setting breaks the ralphex resume. `doctor` detects `plan_review` support by the ralphex version (`patterns.PLAN_REVIEW_MIN`), but not session resume.
+- **Sessions of the CLIs.** Claude keeps each conversation under the `projects/` folder of its config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`). Codex keeps each rollout under `sessions/` of `CODEX_HOME`. After an account switch to another profile, `--resume <id>` finds no conversation, so ralphex starts a fresh session and repeats the step.
+- **Questions.** Every autopilot skill lists `AskUserQuestion` in `allowed-tools`, and `autopilot-setup` asks with it. `hosts.md` allows the question tool only for setup and asks for plain text during a run, but no rule covers the queue questions of a flow. A blocking dialog pauses the orchestrator turn until the user answers. When the queue takes the recommendation at the deadline, the dialog stays open, the next head is never shown, its timer never starts, and the flow stops. The driver can show a desktop notification (`wake.notify`), but only for a wake after a limit, never for a shown question. In this flow the user twice missed a plain-text question in the middle of a message, and `flow status` shows a worker that waits in `question wait` as running.
+- **Other.** `Supervisor.spawn` starts the Windows runner without `CREATE_NO_WINDOW`. `routerlog.process_table` runs `powershell` with the inherited `PSModulePath`. Subagents start with the host default model. The autopilot 2 review left test gaps and small duplicates.
+
+## 3. Target architecture
+
+```
+ user job domain (launchd · systemd --user · Windows job breakaway), clean environment
+ ┌──────────────────────────────────────────────────────────────────────────────────────┐
+ │ watchdog ──every check──▶ sessions/*/state.json ──pid gone──▶ AP resume (after reset)  │
+ │    │                       flows/*/wake.json   ──reset + margin──▶ wake the chat ───┐  │
+ │    ▼                                                                                │  │
+ │ supervisor ──▶ ralphex (--wait, session resume, phase skip) ──▶ claude / codex       │  │
+ │    └─ records the account; holds a sleep assertion                                  │  │
+ └─────────────────────────────────────────────────────────────────────────────────────┼──┘
+                                                                                       ▼
+ chat (orchestrator) ◄── orca agent send │ typed wake line │ host wake-up │ notification
+    └─▶ account check ─▶ quota probe ─▶ AP flow recover ─▶ resume workers and sessions
+```
+**Note:** the supervisor, ralphex and the watchdog run outside the chat, so the end of the chat stops none of them. The ralphex features in the box come from the ralphex epic: autopilot only starts ralphex again with the same inputs. At the reset the watchdog wakes the chat. The chat checks the account and the quota, then continues each worker and session at its recorded point.
+
+What protects the runner, layer by layer. No process can block a kill from outside (`SIGKILL`, the end of a job object). So the first layer prevents the kill, and the other layers bring the run back fast:
+
+| Layer | What it does | Alive when | Limit |
+|---|---|---|---|
+| 0. Launch outside the host (Story 1) | The supervisor and ralphex are not in the chat's job, session or environment, so the end of the chat does not reach them. A sleep assertion keeps the machine awake while a run is active. | always | A user kill or a reboot still stops them. |
+| 1. Worker (Story 8) | The worker that watches a session with `AP next` sees a lost supervisor at its next check and runs `resume` at once. | while the chat has quota | Workers are subagents: they end with the chat on its limit, which is exactly when the past kills happened. |
+| 2. Watchdog (Story 8) | A user job checks every session. It resumes a lost one, after the reset when a limit is open. | always | It acts at its next check (minutes). |
+| 3. Chat wake-up (Story 9) | At the reset the chat wakes, checks the account and continues the workers with `flow recover`. | after the reset | Needs a wake target (Orca chat, terminal tab, host scheduler) or a notification. |
+
+**Note:** a worker never owns the runner as its child process: then the runner would end with the worker. A worker and the watchdog never both resume one session: they share one resume lock, and the second one gets the new session id.
+
+How a restart keeps the ralphex session resume (Stories 14 and 15):
+
+```
+ AP resume / watchdog / switch ──▶ same argv, folder, plan path, branch, HEAD, executor, command
+   └─▶ ralphex reads its own record ──match──▶ claude: agrouter exec claude --doc=… -- <options> --resume <id>
+                                    │          codex:  codex-agrouter exec <options> resume <id> -
+                                    │                    └─▶ agrouter exec codex --doc=… -- <options> resume <id> -
+                                    └─no match──▶ fresh session; autopilot logs why when it caused it
+```
+**Note:** autopilot never reads the ralphex record. It keeps every input of the match the same, and its generated wrapper and configs carry the resume arguments to the CLI unchanged. When autopilot itself must change an input (for example the executor), it logs that the session is not resumable.
+
+An account switch follows the same recovery path at any stage:
+
+```
+ switch (user or Orca) ─► detect: hooks · flow next · next · watchdog ─► ACCOUNT CHANGED (point of the switch)
+     ─► sessions on the old account: stop ─► carry the CLI session files of the run folder to the new account
+     ─► start the same runner argv on the new account (ralphex resumes its session)
+     ─► workers: flow recover ─► continue or new worker with the brief
+     ─► queue: questions keep their state and deadlines ─► REPLAY in the new chat
+```
+**Note:** the switch needs no limit. The record of the account in each session tells which sessions move. The carry (Story 7) copies the conversation files, so `--resume <id>` finds the session under the new profile. A session on a separate runner account stays where it is.
+
+Token budget. Long runs must not spend model tokens on watching:
+
+| Part | Rule |
+|---|---|
+| Watchdog, supervisor, sleep guard, session carry, journals, every driver loop | Plain processes: they spend no model tokens and never call a model to check state. |
+| Chat and workers (subagents) | Woken only by a real event: a question, a state change, a lost process, the reset wake-up or a user message. `flow next`, `next` and `question wait` block in the driver for long chunks (up to the host limit). No polling turn per minute; a `NO NEWS` return gets no chat text. |
+| Long limit wait | Nothing wakes the chat or a worker before the reset plus the margin, except a real event or a user message. The wake-up fires once. The watchdog sends it again only when no chat took the flow after a long interval, with a cap. |
+| Quota probe | First a check with no tokens: the reset time in the limit episode, agrouter's quota data, the CLI's own rate-limit status. One cheap model call only when nothing else answers, at most once per wake-up. |
+| `route-agent` | The agrouter classifier only (no Claude tokens), with a cache per worker role and brief type. |
+| Watch-only workers in a long run | The cheapest model (Story 16) and long blocking waits. |
+
+**Note:** the table is a rule for every story. The stories that own a part check it in their "Done when".
+
+Who owns what after the epic:
+
+| Data | Owner | Where |
+|---|---|---|
+| Current chat account of the flow, each account switch | driver (`flow next`, hooks, watchdog) | `flow.json`, `decisions.jsonl` |
+| Journals of multi-step operations (push, pull request, design start, merge, answer delivery, wake-up, account switch, session carry) | driver | `flows/<flow>/ops/`, `sessions/<id>/ops/` |
+| Runner process, limit episode, account of the run | supervisor | `sessions/<id>/session.json`, `state.json` |
+| Liveness of every supervisor, restarts after a death, reset wake-ups | watchdog | `watchdog/state.json`, `flows/<flow>/wake.json`, the events |
+| Exact recovery action for each lost worker and session | driver (`flow recover`) | computed from `flow.json`, claims, sessions, drafts and the queue |
+| Wake-up armed in the host (cron, ScheduleWakeup, auto continue) | orchestrator chat | recorded in `decisions.jsonl` |
+| Ralphex session record, finished phases | ralphex | `.ralphex/progress/` (never read, moved or committed by autopilot) |
+| Generated Codex wrapper and its version | setup (`templates`) | `.ralphex/scripts/codex-agrouter.*` |
+
+## 4. Components
+
+| Component | Change | Owns |
+|---|---|---|
+| Process launch (`common`, `sessions`, `supervisor/core`) | Changed: starts the supervisor as a user job with a clean environment; keeps the account variables; Windows children get no console | the launch method in `session.json` |
+| Supervisor | Changed: records the account, holds an idle-sleep assertion on macOS, Windows and Linux, stops after a task only with its commit, reports uncommitted ticked work | session state, limit episode, account |
+| Watchdog (new module and command) | New: a user-level job that restarts lost supervisors, after the reset when a limit is open, and wakes the chat at the reset | watchdog state, wake records |
+| State files and journals (`common`, new journal module) | Changed: durable atomic writes; a journal with step markers for each multi-step operation; a test-only crash hook | operation journals |
+| Flow recovery (`flows`, `control`, new `flow recover`) | Changed: a new supervisor restores the state of the lost one; an orphaned runner is stopped; `resume` also continues plan sessions; `flow recover` gives the exact next action and resume brief for each lost worker | recovery actions |
+| Account and quota (new module) | New: reads the current account from the environment and probes the quota | none (computed) |
+| Account switch (`flows`, `flowwatch`, `hooks`, watchdog) | New: detects a switch at any stage, moves the sessions of the old account and records the point of the switch | the flow account, switch records |
+| Session carry (new module, used by `resume`) | New: copies the Claude and Codex session files of the run folder from the old account to the new one before a restart | carry journal |
+| Wake (`wake`, `supervisor/attention`) | Changed: adds the Orca chat target (`orca agent send`) | wake targets |
+| Flow watch and hooks (`flowwatch`, `watch`, `hooks`) | Changed: report `ACCOUNT CHANGED` and lost supervisors with the last write and the open limit; tell a new chat to resume | none (computed) |
+| Queue (`supervisor/prompts`, `questions`) | Changed: a safety deadline for queued prompts | prompt deadlines |
+| Publish | Changed: ready pull request when tasks and reviews finished; the reason for a draft | none |
+| Design (`design`, `steps`) | Changed: `design start` moves the flow changes to the epic branch; `design worktree` refuses a story branch of another epic | epic commit, story branches |
+| Codex wrappers (`autopilot-setup/assets`, `templates`) | Changed: a versioned marker; tested forward of a new and a resumed session; old generated wrappers upgraded | the wrapper text |
+| Question display (skills, references, `flowwatch`, `flowcmd`, `questions`, `wake`) | Changed: every timed question as plain text at the end of the turn with a notification, never a blocking dialog; an "Open question" block on every reply; a re-post at the reminder; `waiting for you` for a waiting worker; a warning for an unshown agent answer; a plain-text reply maps to the queue answer | the reply mapping, re-post state |
+| Routing (new `route-agent` command) | New: asks agrouter for the model and effort of each subagent | `decisions.jsonl` entries `by: agrouter` |
+| Setup, doctor, preflight (`doctor`, `capabilities`, `docsconfig`) | Changed: resume-safety checks of the configs and the wrapper, ralphex session-resume detection, wake-up check, account advice, PowerShell module path | none |
+| Skills and references | Changed: `limits.md`, `orchestrator.md`, `recovery.md`, `control.md`, `hosts.md`, `preflight.md`, setup references, `autopilot/README.md` | the rules for the chat and the workers |
+
+## 5. Security
+
+- The watchdog and the supervisors run as the user, in the user domain (`gui/<uid>` on macOS, `systemd --user`, a user job on Windows). Nothing needs root or a system service.
+- The account record holds only the `CLAUDE_CONFIG_DIR` path, the `CODEX_HOME` path and the Orca profile id. The watchdog reads Orca's selected profile only to compare it; it never changes it. It never holds a token, a key or a credential file content. The quota probe uses the CLIs' own login.
+- The session carry copies only conversation files of the run folder, from one profile folder of the same user to another, with mode 0600. It never copies a credential file, a settings file or a file of another project, and never overwrites or deletes a file. The conversation holds repository content that the same user already has.
+- Autopilot never reads, moves or commits `.ralphex/progress/` (the ralphex record holds session ids). Its file moves and commits skip that folder, also when `.ralphex/.gitignore` is missing.
+- The clean environment removes the host session variables, also `ORCA_AGENT_SESSION_SPAWN_TOKEN` and `CLAUDE_CODE_MESSAGING_TOKEN`, from the supervisor and the runner. The watchdog keeps the Orca chat id only as data, to send the wake line.
+- The watchdog sends a wake line only to the chat that the flow recorded (its tab or Orca session id). The text is fixed automation text with the flow id; it never carries user data.
+- The watchdog only runs `resume` and the wake. It never pushes, merges, deletes a branch or changes a config.
+- The `route-agent` command passes the subagent brief to agrouter, as the runner already does with each prompt. It uses the classifier key from the global config, never from the repository.
+
+## 6. Implementation stories
+
+Each story ships alone and keeps autopilot working. Story 3 makes every question of a flow visible and non-blocking; it needs nothing and starts in the first wave. Stories 1, 2 and 4 to 9 build the recovery: the supervisor outside the host, the kill-safe driver, the exact resume of every autopilot process, the account record, the account switch, the session carry, the watchdog and the wake-up. Story 9 turns on the full path at the reset. Stories 14 and 15 make the generated wrappers, the configs and the restarts keep the ralphex session resume. Stories 10 to 17 run in parallel with the recovery stories where their dependencies allow. Story 18 cleans up after all code stories, and Story 19 releases version 2.1.0.
+
+Each story deletes the backlog files that it fixes, and their lines in `docs/backlog/README.md`, in its fixing commit. A backlog item that more than one story fixes is deleted by the last of them (named in the scope).
+
+```
+1 Supervisor outside the host ──▶ 5 Account record ──┐
+2 Kill-safe driver ──▶ 4 Exact resume ───────────────┴──▶ 6 Account switch ──▶ 7 Session carry across a switch
+1 and 4 ──▶ 8 Watchdog
+6 and 8 ──▶ 9 Wake at the reset
+1 ──▶ 17 Windows launches
+3 Visible questions
+10 Task done with its commit ──┐
+2 ─────────────────────────────┴──▶ 11 Ready pull request
+2 ──▶ 12 Safety deadline
+2 ──▶ 13 Clean epic start
+14 Codex wrapper resume ──┐
+4 ────────────────────────┴──▶ 15 Resume-safe configs and restarts
+16 Subagent routing
+3, 7, 9, 11, 12, 13, 15, 16, 17 ──▶ 18 Test gaps ──▶ 19 Release
+```
+**Note:** each line shows the stories that a story needs. Stories 1, 2, 3, 10, 14 and 16 need nothing and start first, at most 3 at a time, lowest ID first. Story 4 needs 2; Stories 5 and 17 need 1; Story 6 needs 4 and 5; Story 7 needs 6; Story 8 needs 1 and 4; Story 9 needs 6 and 8. Stories 11, 12 and 13 need 2, and Story 11 also needs 10. Story 15 needs 4 and 14. Story 18 waits for every code story, and Story 19 comes last.
+
+### Story 1 — Start the supervisor outside the host
+**Depends on:** none
+
+- Build one clean environment for the supervisor and the runner: remove the host session variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `ORCA_*`, `CODEX_*` sandbox and thread values). Keep the account variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) and `PATH`.
+- Launch the supervisor as a user job: a LaunchAgent in `gui/<uid>` (or `launchctl submit`) on macOS, `systemd-run --user` on Linux, `CREATE_BREAKAWAY_FROM_JOB` with a detached process on Windows. Fall back to today's detached `Popen` when the job tool is missing or fails. Record the launch method in `session.json` and `doctor`.
+- The supervisor never stops ralphex when the chat ends, hits its limit or switches account. Ralphex waits out a limit in place (`--wait`) and continues on its own.
+- Hold an idle-sleep assertion while a run is active, so the in-place limit retries happen on time. It ends with the supervisor:
+  - macOS: `caffeinate -i -w <supervisor pid>`.
+  - Windows: the supervisor calls `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` through `ctypes` and clears it at the end.
+  - Linux: `systemd-inhibit --what=idle:sleep --mode=block` around a process that ends with the supervisor; none when `systemd-inhibit` is missing.
+  - The assertion does not stop a sleep that the user starts (lid close, sleep command). `limits.md` and `doctor` say so.
+- Add the host-lifetime probe `AP probe host-lifetime`: it starts dummy processes with and without the host variables, and one as a user job, and a later call reports which survived. Document the manual check in `recovery.md`: run the probe, end the Orca chat through a profile switch, read the result. The probe is a check, not a blocker for the code.
+- Tests: the clean environment has no host session variable and keeps the account variables; the launch argv for macOS, Linux and Windows; the fallback; the sleep assertion for each of the three systems and its release.
+- **Done when:** a supervisor started from an Orca chat runs as a user job without any `ORCA_*` or `CLAUDE_CODE_*` variable (shown by `session.json` and the process environment), `AP probe host-lifetime` reports its result, and the tests pass.
+
+### Story 2 — Make the driver state and operations kill-safe
+**Depends on:** none
+
+- Core rule: when the keep-alive layers fail, a kill at any moment (`SIGKILL`, reboot, power loss, a user or host kill) of any autopilot process leaves no half state. A new run of the same command continues at the autopilot step where the kill came. Autopilot keeps this state in its own state folder only.
+- Every state write is atomic and durable: temp file, `fsync`, rename, and an `fsync` of the folder where the system has one. Readers of the append-only logs (`events.jsonl`, `decisions.jsonl`) skip a torn last line.
+- Each multi-step operation keeps a journal with a step marker: the file move of `run --new-worktree`, `publish` (push, then the pull request), `design start`, `design merge`, the story state changes and the delivery of a queue answer. A second run reads the journal, checks each finished side effect (the branch is pushed, the pull request exists, the merge commit exists, the answer reached the runner) and continues at the first open step. It never repeats a finished side effect.
+- A shared journal helper, so the later stories use the same step markers for the account switch (Story 6), the session carry (Story 7) and the wake-up arming (Story 9).
+- A test-only crash hook (`AUTOPILOT_CRASH_AT=<point>`) stops a command at a named point. `driver.md` documents it as test-only, not as a user setting.
+- Tests: a kill matrix over every crash point of each operation above. The second run reaches the same end state as a run with no kill, with one push, one pull request, one merge and one delivered answer.
+- **Done when:** the kill matrix passes for every crash point, and no state file is ever empty or half written after a kill in the tests.
+
+### Story 3 — Show every question so the user sees it, without a blocking dialog
+**Depends on:** none
+
+- Problems: a host dialog (`AskUserQuestion` in Claude Code, or an equal blocking tool) pauses the orchestrator turn, so the next head is never shown and the flow stops. A plain-text question in the middle of a message, before a tool call, gets lost under the next status line. A worker that only waits in `question wait` shows as "running", so the user reads it as work in progress.
+- Rule for every autopilot skill and reference (the `autopilot` orchestrator, `autopilot-plan`, `autopilot-run`, `autopilot-design`, `autopilot-setup`, `preflight.md`, `recovery.md`, `limits.md`, `response-times.md` and `hosts.md`, for Claude Code and Codex): show each timed question as plain text and end the turn at once. The text gives the question, the numbered options, the recommendation, the clock time of the default, how to answer (a number or words) and which worker waits for the answer ("The design worker waits for this answer").
+- The question text is always the last part of the last message of the turn, after every tool call. Nothing follows it.
+- While a head question is open, every orchestrator reply, also an answer to an unrelated user message, ends with a short "Open question" block: the question, the numbered options, the recommendation and the clock time of the default.
+- Never use a blocking dialog for a timed question. A dialog is allowed only for an untimed question that waits for the user anyway (a missing tool, an install, a key, a login, `plan_pick`, free text), and only when the user wrote in the last few minutes. `allowed-tools` keeps `AskUserQuestion` only in the skills that ask such a question.
+- No question is skipped: the orchestrator shows every head that `flow next` gives, also a `REPLAY` after a restart. It never answers a shown or critical question `by agent` without showing it, except a pure duplicate that the user's latest message already answers; then it logs the reason.
+- Send a push notification for each shown question and each reminder: the host's notification tool (`PushNotification` or an equal) when it exists, else the driver's notification path (`wake.notify`). A lost notification never hides a question: a shown question with no user reply is posted again once at its reminder time.
+- Explain the epic as a step of the COMPLEX flow: the design worker explains the accepted epic with the code-explainer `explain-summarize` skill, as the SIMPLE worker does for a plan ("Finding explain-summarize" in `hosts.md`, with the same fallback when the skill is missing). It writes the result to a details file in the flow folder and passes it as the `--details-file` of the design-review question. It does the same for a draft question when a draft round is large. The orchestrator shows that explanation in short form, with the file path, before the design-review question. Update `autopilot-design/SKILL.md`, "Design Worker" in `worker.md` and "The Design-Review Question" in `orchestrator.md`, and add a driver test when the driver takes part.
+- The orchestrator maps a plain-text reply (`1`, `accept`, `revise: ...`, `wait`) to the queue answer. Update `hosts.md`, "Asking" in `response-times.md`, "Relay a Question", "Watch the Flow" and "Inline Mode" in `orchestrator.md`, and `worker.md` where it names dialogs.
+- Driver:
+  - The `flow next` question text gives the plain-text form to show (with the clock time of the default, how to answer and the waiting worker) and a `notify:` line. New `AP question answer <qid> --reply "<text>"` maps a plain-text reply to the answer.
+  - `question shown --notify` and each reminder send the driver notification when the host has no notification tool. At the reminder time of a shown question with no user answer, `flow next` gives the question again as `REPOST`.
+  - `flow status`, `flow next` and the update lines show `waiting for you: <qid>` for each worker that waits in `question wait`, not `running`.
+  - `question answer --by agent` on a critical decision key (`triage`, `design`, `decide`, `limit`, `recovery`) that was never shown gives a warning and a decision-log line.
+- Tests: the `flow next` text has the plain-text form, the waiting worker and the `notify:` line; a fake notifier gets one notification for a shown question and one for a reminder; a shown question with no answer comes back once as `REPOST`; `flow status` shows `waiting for you: <qid>` for a waiting worker; an agent answer to a critical question that was never shown gives the warning; `--reply` maps `1`, `accept`, `revise: <text>` and `wait` and refuses an unclear reply.
+- **Done when:** no autopilot skill or reference tells the chat to use a dialog for a timed question or to put text after a question, the design-review question of a test flow has the `explain-summarize` explanation (or its fallback) as its details file, and the tests above pass.
+
+### Story 4 — Resume every autopilot process at its exact step
+**Depends on:** 2
+
+- A supervisor that starts again for a lost session restores its own state from the session folder: an open limit wait (the same retry time, not a new wait), a queued after-task stop, the open prompt with its question id, and the restart counters. It starts ralphex again with the same argv, folder, plan, flow and step. Ralphex resumes itself; autopilot does not read its files.
+- Recovery does not change the run folder before a resume: no commit, rebase or plan edit. `recovery.md` loses its "wip: autopilot recovery" commit before a restart. A change that must come first is logged as "exact resume lost: <reason>".
+- Before a resume, stop an orphaned runner of the lost supervisor (the recorded `child_pid`, checked by its command line). Two runners never run one plan in one folder.
+- `AP resume` also accepts a plan session. It starts the runner again with the same plan arguments, flow, step and folder. An open prompt of the old session goes to the queue again, with its question id.
+- New `AP flow recover --flow <flow>`: for each lost worker, lost or stopped session and unfinished journal it gives one exact action from the flow state and the journals (Story 2): watch the live session, resume the session, finish a journaled operation, continue the worker, or start a new worker with a resume brief. The brief names the stage, the story, the session, the last draft round of a design, the open questions and what is done. A merged story, a published pull request or an accepted draft gives the next stage, never the same one.
+- The orchestrator chat and the workers use `flow recover` after a kill. `orchestrator.md` "Restart a Worker" and `recovery.md` use it instead of a hand-written brief.
+- Tests with a fake runner: a kill of the supervisor during a task, a review round, a limit wait and a planning prompt starts the same runner argv once, keeps the limit retry time and the question id, and repeats no autopilot step; an orphaned runner is stopped first; `flow recover` gives the exact action for a lost design worker, planning session, run and half-done publish.
+- **Done when:** the fake-runner kill tests restart the same runner argv with the restored autopilot state and no repeated autopilot step, and `AP flow recover` returns the correct action and brief for each lost worker and unfinished operation in the test flows.
+
+### Story 5 — Record the account and probe the quota
+**Depends on:** 1
+
+- `session.json` and each limit episode record the account of the runner: the `CLAUDE_CONFIG_DIR` path (or `default`), the `CODEX_HOME` path (or `default`) and the Orca profile id. They never record a token.
+- New `AP account` prints the account of the current environment. New `AP quota-probe` checks the quota of that account (agrouter's claude quota probe or one cheap CLI call) and returns `free` or `limited` with the reset time.
+- `resume` and every session start pass the account of the current environment to the new supervisor on purpose (not by inheritance), and log `account: <profile>` in the session decisions.
+- `flow next` and the hooks record the account of the chat in the flow (`flow.json`), so the driver and the watchdog know the current chat account.
+- Setup and `limits.md` recommend a separate account for the chat and the runner, or Codex for the runner in long runs.
+- Tests: the account record of a session and of a limit episode, with and without `CLAUDE_CONFIG_DIR` and `CODEX_HOME`; no secret in the record; the probe result for free and limited quota with a fake CLI.
+- The quota probe follows the token budget: first the reset time of the limit episode, agrouter's quota data or the CLI's own rate-limit status; one cheap model call only when nothing else answers, at most once per wake-up.
+- **Done when:** a session started under profile A records profile A in `session.json` and in its limit episode, `AP account` names the current profile, `AP quota-probe` makes no model call when the limit episode has the reset time, and `AP quota-probe` returns `free` or `limited` with the reset time in the tests.
+
+### Story 6 — Follow an account switch at any stage
+**Depends on:** 4, 5
+
+- An account switch is its own path, also without a limit. It can come at any stage: triage, design, plan, run, review, publish or merge. After the switch the flow continues on the new account at the exact point of the switch, with no wait for the old reset.
+- Detection: `flow next`, `next` and the hooks compare the account of each live or limited session and of the flow with the current chat account. The watchdog does the same with the account that the flow recorded last and, in Orca, with the selected profile. On a difference they report `ACCOUNT CHANGED` with the point of the switch and the actions.
+- Runner sessions on the old account (run, review and plan sessions) stop at once and `resume` on the new account with the same runner argv. Ralphex then resumes its own session and skips finished phases, so the same task, review round or plan round continues; Story 7 makes the session visible under the new account. A session on another account than the old chat account (a separate runner account) does not move.
+- Workers: the chat continues them on the new account with `flow recover` (Story 4): `SendMessage` when the old subagent still exists, else a new worker with the resume brief.
+- Open queue questions keep their state, their answers and their deadlines. The new chat gets the head question again with `REPLAY`.
+- The switch handling is journaled (Story 2): a kill during the switch continues it, and no session is stopped or resumed twice.
+- The decision log records each switch: the time, the old and the new profile, the stage, the story, the session and the task or review round. The final report has one line for each switch.
+- `limits.md`, `orchestrator.md` and `recovery.md`: a new chat, a "Continue where you left off" or a wake-up checks the account and the quota probe first, then resumes or waits.
+- Tests with a fake runner check only the autopilot side: a switch during task N, during a review round and during planning restarts the same runner argv once with the new account environment; a switch with no limit moves the sessions too; a separate runner account does not move; queue deadlines stay the same.
+- Delete `20261203-autopilot-account-switch-stalls-flow.md` and its README line.
+- **Done when:** the tests show each switch case above restart the same runner argv once on the new account with no wait and no repeated autopilot step, and a limited session recorded for profile A with a watch from profile B with free quota reports `ACCOUNT CHANGED` and resumes at once.
+
+### Story 7 — Keep the exact runner resume across an account switch
+**Depends on:** 6
+
+- Problem: the Claude conversation of a run lives in the `projects/` folder of the old `CLAUDE_CONFIG_DIR`, and a Codex rollout in the `sessions/` folder of the old `CODEX_HOME`. Under a new profile, the resume finds no session, and ralphex starts the step again.
+- Before `resume` starts a runner under an account that is not the recorded account of the session (Story 5), it carries the CLI session files of the run folder from the old account to the new one. This sits in `resume`, so every path uses it: the switch, the watchdog and the chat.
+  - Claude: the conversation files in the old profile's project folder for the run folder, changed since the session started.
+  - Codex: the rollout files changed since the session started whose recorded working folder is the run folder.
+- The carry copies; it never moves, overwrites or deletes a file. A copy gets mode 0600. A file that exists in the new profile stays as it is. The carry is journaled (Story 2), so a kill during it continues with no double copy.
+- Autopilot still does not read the ralphex record: it selects the files by run folder and time, not by session id.
+- When the store layout is unknown, a copy fails or the CLI does not find the carried session, the driver logs `exact resume lost: session not on the new account (<reason>)` in the decisions and the report. Ralphex then starts a fresh session for that step.
+- Add the probe `AP probe account-resume`: with the real CLIs and two profiles, it starts a short session under profile A, carries it, resumes it under profile B and compares the session id. Document it as a manual check in `recovery.md`.
+- Tests with fake profile folders: a switch copies only the run folder's session files changed since the start, keeps the old files, never overwrites, sets mode 0600 and logs the carry; the same account copies nothing; an unknown layout logs the lost line; a kill during the carry continues with no double copy.
+- **Done when:** the tests above pass, a Story 6 switch test finds the carried session files under the new profile before the runner restarts, and `AP probe account-resume` reports the same session id under both profiles on a machine with the CLIs.
+
+### Story 8 — Restart lost supervisors with a watchdog
+**Depends on:** 1, 4
+
+- New watchdog: one user-level job per state root, with the launch of Story 1. The first live session or flow starts it. It ends when no live session or flow is left.
+- On each check it finds live sessions whose supervisor pid is gone. It runs `resume` for each one, with the same flow and step and the current account of the flow. With an open limit episode it waits until the reset plus a margin first. The event `supervisor-restarted` names the old and the new session.
+- The worker is the fast first responder: when `AP next` sees that the supervisor of its session is gone, it returns `lost` with the resume command, and the worker runs it at once (`worker.md`). The watchdog covers the time when no worker is alive.
+- One resume per lost session: the worker and the watchdog take the same resume lock. The second one gets the new session id and watches it.
+- The watchdog is kill-safe too: the job restarts it when it dies (`KeepAlive`, `Restart=on-failure`, a restarting task), and it starts at login after a reboot or power loss. At start it reads its state and resumes every session that was live before.
+- A restart budget stops a loop: after 3 watchdog restarts of one session without progress, the session is `failed` and the chat gets a wake line.
+- `next` and `watch-status` report a lost supervisor with its last write time and the open limit episode. The hooks tell a new chat to resume, not only to watch.
+- `doctor` shows the watchdog state; `AP watchdog status` and `AP watchdog stop` control it.
+- Tests: the watchdog resumes a session whose pid is gone and keeps the flow; the restart waits for a known limit reset; the budget stops a loop; a worker and the watchdog that see the same loss start only one new session.
+- The watchdog is a plain process: it spends no model tokens and never calls a model to check state. During a limit wait it does nothing until the reset plus the margin.
+- **Done when:** the watchdog makes no model call in the tests, and in a test, a session whose supervisor pid is gone is resumed by the watchdog with the same flow and step, after the reset when a limit is open, and `watch-status` reports the loss with its last write time.
+
+### Story 9 — Wake the chat at the reset and continue the flow
+**Depends on:** 6, 8
+
+- On a `limit` event with a known reset, the orchestrator arms a wake-up for the reset plus a margin before it goes idle: the host's auto continue where it exists, else `ScheduleWakeup`, `CronCreate` or an equal host tool. `AP flow wake --flow <flow> --at <time>` records it in a journal (Story 2), so a kill never loses or doubles an armed wake-up.
+- The watchdog is the fallback: at the reset plus the margin it wakes the flow's chat. New wake target: an Orca chat session gets the line through `orca agent send <ORCA_AGENT_SESSION_ID>`. Terminals get the typed line, other hosts a notification. It repeats until a chat watches the flow.
+- A wake-up that fires runs the account check (Story 6) and the quota probe (Story 5), then `flow recover` (Story 4). It continues each lost worker (`SendMessage` in Claude Code, a new worker with the brief in Codex) and resumes each lost session.
+- `preflight.md` and `doctor` check whether the host continues a limited chat on its own. When it does not, they say so once and name the fallback.
+- The decision log records each armed wake-up (time, reason) and each fire. The final report shows how long the flow waited and why.
+- An end-to-end test with a fake runner and fake hosts: a limit, a chat end, a supervisor kill, a watchdog kill and an account switch in one flow reach the same autopilot end state as a flow with none of them: one push, one pull request, one merge, and each runner argv restarted only after its loss.
+- `limits.md` and `orchestrator.md`: never leave a limited flow without an armed wake-up. A reset more than 6 h away still asks the user ("Long Limits").
+- Delete `20261204-autopilot-flow-no-auto-continue-after-limit.md` and `20261202-autopilot-supervisor-dies-with-chat.md` (Stories 1, 6 and 8 fix its other criteria) and their README lines.
+- Token budget for the waits: `flow next`, `next` and `question wait` block in the driver for long chunks (up to the host limit) and return early only for a real event (a question, a state change, a lost process, the reset wake-up). A `NO NEWS` return gets no chat text. Before the reset plus the margin nothing wakes the chat or a worker, except a real event or a user message. The wake-up fires once; the watchdog sends it again only when no chat took the flow after a long interval, with a cap.
+- Test: a quiet fake run of N hours gives at most a few chat or worker returns, and the watchdog and the probes make no model call when the limit episode has the reset time.
+- **Done when:** driver tests show that a limit episode with a known reset gives the wake-up at the right time and only once (with the capped re-send), that a quiet run of N hours gives at most a few chat or worker returns, that a reset more than 6 h away asks the user, and that the watchdog wakes an Orca chat through a fake `orca` command at the reset plus the margin.
+
+### Story 10 — Count a task as done only with its commit
+**Depends on:** none
+
+- A queued after-task stop fires only after the task's commit: a new commit on the run branch after the last box was ticked, or the runner's next `task iteration` section, whichever comes first.
+- When the runner stops anyway with ticked boxes and changes not committed, the `stopped` event says so (`uncommitted: true`, the changed files). `resume` refuses to skip that task until the changes are committed or discarded, and says how.
+- The `✓ Task N done` line appears only with a commit; else it says `waiting for the commit`.
+- A task section with no open box posts `▶ All tasks done; checking the plan, then reviews`. The form `Task ?` never appears; an unknown task is named as unknown in words.
+- Delete `20261202-autopilot-stop-after-task-before-commit.md` and `20261202-autopilot-task-line-after-all-done.md` and their README lines.
+- **Done when:** tests show that a stop queued before the commit waits for it, a stop after the commit fires at once, a killed runner with uncommitted ticked work is reported, and an all-done task section gives the new line.
+
+### Story 11 — Open a ready pull request when a stopped run finished
+**Depends on:** 2, 10
+
+- `publish` opens a ready pull request when the plan has no open box, every task has its commit and the review phase finished or was skipped, also when the session is `stopped`.
+- A draft pull request says why in its body and in the command output: open tasks, uncommitted work or reviews that did not finish.
+- `--draft` still forces a draft.
+- Delete `20261203-autopilot-ready-pr-after-stopped-run.md` and its README line.
+- **Done when:** tests show a ready pull request for a stopped run with all tasks and reviews done, and a draft with its reason for a run that stopped during the reviews.
+
+### Story 12 — Give queued prompts a safety deadline
+**Depends on:** 2
+
+- A queued flow prompt that no `question add` claimed gets a long safety deadline (2 to 3 times the `runtime` timeout).
+- At that deadline the supervisor sends the v1 fallback answer and logs it.
+- `question add --session` replaces the safety deadline with the queue head timer.
+- Delete `20261202-autopilot-flow-prompt-safety-deadline.md` and its README line.
+- **Done when:** a test with a worker that never adds the question shows the fallback answer at the safety deadline, and a test with `question add` shows the queue timer instead.
+
+### Story 13 — Start the epic clean and guard story branches
+**Depends on:** 2
+
+- `design start` moves every file changed, created or deleted since the flow started (the flow `baseline`, as in `run --new-worktree --flow`) to the `epic/<slug>` worktree and commits it with the epic in one commit. It uses the same file-move helper as `run --new-worktree`.
+- The source checkout gets those files back as in HEAD. Files that had changes before the flow are copied and kept.
+- Backlog items written during the design stage get their README lines in that commit, and the flow backlog record marks them `merged`, so `design publish` does not write them again.
+- The `design start` output and the decision log list what moved and what stayed. A second `design start` still finds the accepted revision after the source file is gone.
+- `design worktree` refuses a story branch of another epic, but reuses its own branch after an interrupted `design worktree`.
+- Delete `20261202-autopilot-design-source-file-cleanup.md` and `20261202-autopilot-stale-story-branch-reuse.md` and their README lines.
+- **Done when:** tests show a clean source checkout after `design start`, a kept file with changes from before the flow, a clean `git pull` after the final merge, a refused story branch of another epic and a reused own branch.
+
+### Story 14 — Carry Codex session resumes through the generated wrappers
+**Depends on:** none
+
+- On a resume ralphex calls `<codex_command> exec <options> resume <id> -`. The wrappers drop the leading `exec` and pass the rest after `--` to `agrouter exec codex`, which runs `codex exec <agrouter -c flags> <options> resume <id> -`. Check with the real CLIs that `codex exec` accepts this form, applies agrouter's model and effort to the resumed session and continues the same session id.
+- When `codex exec` refuses agrouter's flags before `resume`, fix it in the wrappers when they can. When only agrouter can fix it, write a note for the agrouter repository. Record which in `config-recipes.md`.
+- Tests for the bash, Python and cmd wrappers, each with a new-session argv (`exec <options>`, prompt on stdin) and a resume argv (`exec <options> resume <id> -`): a fake `agrouter` gets `exec codex`, the same `--doc` set, `--` and the arguments unchanged and in order. Only one leading `exec` is dropped.
+- Give the generated wrappers a versioned marker (`autopilot-wrapper v2`). Setup, reconfigure and `set-docs` write an older generated wrapper again and keep its doc lists. They never overwrite a hand-written wrapper.
+- `doctor` reports an old generated wrapper with the command that upgrades it, and warns when a hand-written `codex_command` wrapper does not forward all arguments.
+- Add the probe `AP probe codex-resume`: with the real CLIs, it runs a short session, resumes it through the wrapper and compares the `session id` in the banner. Document it as a manual check in `config-recipes.md`.
+- `config-recipes.md`: ralphex resumes through `codex_command`, so a custom wrapper must forward all arguments.
+- Delete `20261203-autopilot-codex-wrapper-resume.md` and its README line.
+- **Done when:** the six wrapper tests (three wrappers, new and resume argv) pass, setup upgrades an old generated wrapper with its docs kept, `doctor` warns on a hand-written wrapper without the forward, and `AP probe codex-resume` reports the same session id before and after the resume on a machine with the CLIs.
+
+### Story 15 — Keep the ralphex resume match in configs and restarts
+**Depends on:** 4, 14
+
+- Setup adds no new key to `.ralphex/config`, `.agrouter/config` or `.autopilot/config`; this story only checks the existing settings and keeps them resume-safe, and `doctor` only warns.
+- Setup writes only resume-safe configs: `claude_args` for `agrouter` keeps `exec claude --doc=... --`, so ralphex puts `--resume <id>` after the `--`; `codex_command` is the generated wrapper; `use_worktree` stays off; `wait_on_limit` stays set, so a limit waits in the same session. `config-recipes.md` lists each setting that the resume needs and why.
+- Setup and `doctor` warn on settings that break the resume: `claude_command = agrouter` with no `--` in `claude_args`, `use_worktree = true`, and a hand-written `codex_command` without the forward (Story 14). A model pin (`task_model = opus`) gets a note only: ralphex never pins a model on a resume, so a resumed session can run on the routed model.
+- Autopilot never moves or commits `.ralphex/progress/` or `.ralphex/worktrees/`: the shared file-move helper (`run --new-worktree`, `design start`) and every autopilot commit skip them, also when `.ralphex/.gitignore` is missing. `doctor` warns when that ignore file is missing.
+- Restarts keep the match: `resume`, the watchdog, the account switch and the chat use the run's recorded plan path, folder, branch and executor, and change no HEAD or plan before the restart (Story 4).
+- When a restart changes the executor or the command (the `-- --codex` fallback of `limits.md`), the driver logs `session not resumable: executor changed` in the decisions and the report. `limits.md` says that this fallback costs the exact resume.
+- `doctor` detects whether the installed ralphex has session resume, as it does for `plan_review`, and reports `session_resume: yes | no | unknown`. With `no` it says that a restart repeats the interrupted step.
+- `autopilot/README.md` and `limits.md` explain the resume support for both hosts: the Claude path, the Codex path, what autopilot keeps the same, and what loses the resume (an executor change, a plan edit, a new HEAD, an account switch without the carry of Story 7).
+- Tests: setup configs pass the resume check; `doctor` warns for each breaking setting; a file move with no `.ralphex/.gitignore` leaves `.ralphex/progress/` in place and not committed; a restart with a changed executor logs the line; the capability detection for an old, a new and an unknown ralphex version.
+- **Done when:** the tests above pass, `doctor` shows `session_resume` and every resume warning for a test repository with the breaking settings, and a test `run --new-worktree` with a `session-<stem>.json` file in `.ralphex/progress/` neither moves nor commits it.
+
+### Story 16 — Route subagents through agrouter
+**Depends on:** none
+
+- New `AP route-agent --brief-file <file> --host claude|codex`: it asks agrouter for a decision with the brief as the prompt and the repository's routing docs, and maps the model and effort to the host's subagent options.
+- An unknown or unavailable value, or an agrouter failure (no key, timeout, quota), gives the host default. The flow never waits for it.
+- The decision goes to `decisions.jsonl` with `by: agrouter`, and the final report names the model and effort of each subagent.
+- `orchestrator.md` calls it before each worker start. A cheap model for a watch-only worker saves quota on small plans.
+- Delete `20261201-autopilot-agrouter-subagent-model-routing.md` and its README line.
+- `route-agent` uses the agrouter classifier only (no Claude tokens) and caches the decision per worker role and brief type. A watch-only worker in a long run gets the cheapest model and long blocking waits.
+- **Done when:** tests cover the decision call, the cache (a second worker of the same role and brief type makes no new call), the cheapest model for a watch-only worker, the mapping for Claude Code and Codex and the fallback, and the report of a test flow shows the routed model of each worker.
+
+### Story 17 — Clean Windows process launches
+**Depends on:** 1
+
+- On Windows, `Supervisor.spawn` adds `CREATE_NO_WINDOW` to `CREATE_NEW_PROCESS_GROUP`. Stop, the external-review break and restart still work (`taskkill /T /F`). The Claude and Codex children open no window.
+- The Windows install rows in `install.md` tell the chat to use `pwsh` when it exists, else `powershell.exe` without `PSModulePath`. `routerlog.process_table` does the same.
+- Write the note for the agrouter installer (call `Get-FileHash` by its module name or fall back to `certutil`) for the agrouter repository.
+- Delete `20261203-autopilot-windows-runner-console-window.md` and `20261203-autopilot-windows-powershell-module-path.md` and their README lines.
+- **Done when:** tests check the Windows `creationflags` of the runner launch and the environment and argv of the Windows process-table call.
+
+### Story 18 — Close the review test gaps and duplicates
+**Depends on:** 3, 7, 9, 11, 12, 13, 15, 16, 17
+
+- Add a test for each listed gap: interrupted merge recovery, the GitLab path in `publish.py`, `questions.settle` with `accept_error` and a stale session branch, answer validation errors, the `run --step` guards, the `check_plan` warnings, the kitty and iTerm wake branches, and a standard-library-only, no-cycle import check on Python 3.9.
+- Give each duplicate one implementation: `questions.resolve` and `answers.build_answer`; `flows.design_rel` and `layout.rel`; the one-line helpers in `backlog`, `design`, `watch` and `hooks`; `flowwatch.named()`; `flows.queue_prompts`.
+- Delete `20261202-autopilot-review-test-gaps.md` and its README line.
+- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes.
+
+### Story 19 — Release autopilot 2.1.0
+**Depends on:** 18
+
+- Set version 2.1.0 in both manifests, in the `metadata.version` of every autopilot skill and in the root `README.md` plugin table.
+- Add a "What is new in 2.1.0" part to `autopilot/README.md`: the limit recovery path for both hosts, the watchdog, the account check and switch, the ralphex session resume support, the visible plain-text questions with notifications and the new commands.
+- Check that `docs/backlog/README.md` lists only the three partner and Jev items.
+- Check that the autopilot config template (`templates.py`, `config-recipes.md`) still has only the `[timeouts]` section.
+- **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 -m unittest discover -s tests` pass with version 2.1.0, the backlog keeps only the three excluded items, and the autopilot config template has only `[timeouts]`.
+
+## 7. Open questions, settled per story
+
+The plan of each story settles the questions of its rows and records the answer. The defaults are proposals, not decisions.
+
+| # | Story | Question | Proposed default |
+|---|---|---|---|
+| 1 | 1 | Which macOS job command: a LaunchAgent plist with `launchctl bootstrap gui/<uid>`, or `launchctl submit`? | A plist per session in the session folder, loaded with `bootstrap`; `submit` as the second try; `Popen` last. |
+| 2 | 1 | Which variables does the clean environment keep? | All except `CLAUDECODE`, `CLAUDE_CODE_*`, `ORCA_*` and the Codex thread and sandbox values; keep `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. |
+| 3 | 1 | How does the Linux sleep inhibitor follow the supervisor? | `systemd-inhibit ... tail --pid=<supervisor pid> -f /dev/null`. |
+| 4 | 2 | Where do the operation journals live? | `flows/<flow>/ops/<op>.json` for flow operations, `sessions/<id>/ops/` for session operations. Built-in default, not a config key. |
+| 5 | 2 | Folder `fsync` on Windows | Skip it: Windows has no folder `fsync`; the file `fsync` and `os.replace` stay. |
+| 6 | 3 | How does `--reply` read a free reply that is not an option, a number or a known word? | It refuses it and returns the plain-text form again; the chat asks once more. |
+| 7 | 3 | When is a shown question with no reply posted again? | Once, at its reminder time from `response-times.md`. Built-in default, not a config key. |
+| 8 | 4 | Does a restored limit wait keep the old retry time after a long downtime? | Yes, when it is still in the future; else restart at once and let ralphex wait in place. |
+| 9 | 5 | Which quota probe? | The token-budget order: the reset time of the limit episode, then agrouter's quota data for `--cli claude`, then the CLI's own rate-limit status; one `claude -p` call with the smallest model and one turn only when nothing else answers. Built-in default, not a config key. |
+| 10 | 5 | How to read the Orca profile id? | From `CLAUDE_CONFIG_DIR` (`.../claude-profiles/<id>/home`); else `default`. |
+| 11 | 6 | How does the watchdog build the environment of the new account? | The flow's recorded `CLAUDE_CONFIG_DIR` (from the last chat or Orca's selected profile) over the clean environment of Story 1. |
+| 12 | 6 | Does a switch stop a run at once or after the current task? | At once, on the assumption that ralphex resumes its own session. |
+| 13 | 7 | Copy or link the carried session files? | Copy: the old profile keeps its file, and each profile writes only its own copy. Built-in default, not a config key. |
+| 14 | 7 | Does Codex need more than the rollout file (for example a session index) to find a carried session? | Copy the rollout files only; `AP probe account-resume` shows whether Codex finds them, and the plan adds the index when it does not. Built-in default, not a config key. |
+| 15 | 8 | How often does the watchdog check? | Every 2 minutes. Built-in default, not a config key. |
+| 16 | 8 | How does the watchdog end? | It exits when no live session or flow is left for 30 minutes; the next session or the login starts it again. Built-in default, not a config key. |
+| 17 | 8 | How many watchdog restarts of one session without progress before `failed`? | 3. Built-in default, not a config key. |
+| 18 | 9 | Margin after the reset before the wake-up | 2 minutes. Built-in default, not a config key. |
+| 19 | 9 | How often and how many times does the watchdog send the wake-up again when no chat took the flow? | Every 30 minutes, at most 3 times. Built-in default, not a config key. |
+| 20 | 12 | Length of the safety deadline | 3 times the `runtime` timeout (30 minutes). Built-in default, not a config key. |
+| 21 | 14 | Where to fix a wrong agrouter flag place | In the wrapper here; a note for agrouter when only it can fix it. |
+| 22 | 14 | How to test the cmd wrapper on macOS and Linux | Run the cmd tests only on Windows; elsewhere test the Python wrapper and check that the cmd text passes `%*` to it. |
+| 23 | 15 | How does `doctor` detect ralphex session resume? | A minimum version constant, as `PLAN_REVIEW_MIN`, set when the ralphex epic ships; `unknown` when the version cannot be read. |
+| 24 | 16 | How to map an agrouter model id to a Claude Code `Agent` model | By family (`opus`, `sonnet`, `haiku`, `fable`); else the host default. |
+| 25 | 16 | How long does the `route-agent` cache keep a decision? | For the flow, per worker role and brief type. Built-in default, not a config key. |
+
+## 8. Decision log
+
+| Decision | Alternatives considered | Why | Decided by |
+|---|---|---|---|
+| One user-level watchdog job restarts lost supervisors and wakes the chat at the reset; supervisors also start as user jobs | No watchdog, host wake-ups only; watchdog plus a headless orchestrator | Works when the chat is dead or has no scheduler; no hidden chat uses quota | user |
+| Add the exact-resume story (Story 4): exact resume of plan sessions and `flow recover` | Only the 14 items; a later backlog item | The goal asks for no repeated work at every stage | user |
+| Treat ralphex as ready: session resume, phase skip, `--wait` | Plan ralphex changes here | User statement: the ralphex work is done elsewhere | user |
+| Manual experiments become probes and documented checks | Block the code stories on them | User statement | user |
+| Include the stale story branch item | Leave it as `worth: later` | User statement | user |
+| Idle-sleep assertion on all three systems (caffeinate, `SetThreadExecutionState`, `systemd-inhibit`) | macOS only | In-place limit retries must happen on time on every system | user (draft 1 review) |
+| Workers resume a lost supervisor at once; the watchdog guards when no worker lives; launch outside the host prevents the kill | Workers as the only guard | Workers end with the chat on its limit, when the kills happened; no process can block an outside kill | user asked, agent evaluated |
+| Account switch is its own path at every stage, also without a limit; it is its own story (Story 6) after the account record (Story 5) | Keep it inside the account record story; only a limit case | A switch can come at any stage; one story for record and switch would pass ten tasks | user (09:08 request), agent split the story |
+| Runs follow a switch only when they ran on the old chat account | Every run follows; no run follows | A separate runner account (setup advice) must not move | agent |
+| The recovery stories come first; the other stories run beside them | One long chain | The other stories build on the recovery core; parallel work saves time | agent |
+| Merge the commit-backed stop with the task line, the two Windows items, and the design cleanup with the branch guard | One story per item | Same code and the same tests; fewer merge conflicts | agent |
+| Story 18 (test gaps and duplicates) after all code stories | First | It touches modules that every other story changes | agent |
+| Version 2.1.0 | 2.0.1, 3.0.0 | New features, no break in commands | agent |
+| Core guarantee: when the keep-alive layers fail, every autopilot process continues at the exact autopilot step of the kill | Fewer kills only | User request (round 3 review) | user |
+| Autopilot does not read or depend on the ralphex session store; it starts ralphex again with the same argv, and ralphex resumes itself | Read the ralphex store for the exact point | User correction (09:15) | user |
+| New early Story 2 for kill-safe state and journaled operations; the exact resume and the operation stories depend on it | Put it inside the exact-resume story | It is a base for every recovery story and passes ten tasks with the resume work | agent |
+| Everything that autopilot generates or configures (Codex wrappers, configs, restarts) must keep the ralphex session resume working; autopilot still does not read the ralphex record | Leave resume support to the user's own setup | User request (round 4 review) | user |
+| Put the resume support in three stories: Story 14 (wrappers and their upgrade), Story 15 (configs, file moves, restarts, `doctor` detection, docs) and Story 7 (session carry across an account switch) | One story for all of it | One story would pass ten tasks; each part depends on other code (wrappers none, configs on Story 4, carry on Story 6) | agent |
+| Keep the exact resume across an account switch: copy the run folder's CLI session files to the new profile before the restart; log when it is not possible | Say that it is not possible and log it; keep the runner on the old account | The goal asks for no repeated work; the old account is often the limited one | agent (from the user's example in the round 4 review) |
+| A model pin in the config gets a note, not a warning | Warn or block | Ralphex never pins a model on a resume, so a pin does not break the match | agent |
+| Show every timed question as plain text with a push notification; never a blocking dialog for a timed question; a dialog only for untimed questions when the user wrote a few minutes ago | Keep the dialog; plain text without a notification | A dialog blocks the turn, so the next head is never shown and the flow stops; a notification keeps the user from missing a plain-text question | user (round 5 review) |
+| The question display is its own Story 3 with no dependency, so it starts in the first wave | Put it in the wake-up story; give it the next free ID | It fixes a stop of every flow, also of this one; the lowest-ID-first order starts it early | agent |
+| Every question is the last part of the turn; every reply ends with an "Open question" block while a head is open; a waiting worker shows `waiting for you`; no critical question is answered by the agent without being shown; one re-post at the reminder | Plain text and a notification only | The user missed questions in the middle of a message and read a waiting worker as working | user (round 6 review) |
+| Explain step for the epic: the design worker explains the accepted epic with `explain-summarize` and uses it as the details of the design-review question (and of a large draft round) | The short review summary only | The user asked to see the design explained as a step of the flow | user, 09:34 |
+| Token budget: the scripts spend no model tokens; the chat and the workers wake only for real events; long blocking waits; the quota probe and `route-agent` avoid model calls | Accept polling turns and probe calls | Long runs on small subscriptions must not spend quota on watching | user, 09:39 |
+| No new config: `.autopilot/config` keeps only `[timeouts]`; every new value is a built-in default; setup adds no ralphex or agrouter key | New keys for the watchdog, the wake-up and the budgets | Keep the configs small; the defaults fit every repository | user, 09:47 |
