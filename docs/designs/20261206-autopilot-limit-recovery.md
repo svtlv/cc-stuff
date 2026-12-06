@@ -41,6 +41,7 @@ Autopilot must run well on small subscriptions such as Claude Pro, where the 5-h
 - No change to ralphex. This epic assumes the ralphex epic "Persistent session resume" (`ralphex/docs/designs/20261203-persistent-session-resume.md`): ralphex keeps the session id of each phase in its own record, resumes the interrupted session when the match rules pass, skips finished phases on a restart and waits out a limit in place (`--wait`). Autopilot does not read the ralphex record or any other ralphex file. It starts ralphex again with the same inputs, and ralphex decides.
 - No new config. `.autopilot/config` and `~/.config/autopilot/config` keep only the `[timeouts]` section, as today. The epic adds no section, key or user-facing environment variable, and setup adds no key to `.ralphex/config` or `.agrouter/config`. Every new value is a fixed built-in default in the code: the watchdog check interval, the wake margin, the wake re-send interval and cap, the restart budget, the re-post at the reminder time, the quota-probe order, the session-carry rules, the journal paths and the `route-agent` cache. The safety deadline derives from the existing `runtime` timeout.
 - No change to agrouter. A problem that agrouter must fix becomes a note for the agrouter repository.
+- No dependency on Orca. Autopilot runs in any terminal: Terminal.app, iTerm2, tmux, a VS Code terminal, Windows Terminal or a plain SSH shell. Orca is only one optional wake target and one optional source of the profile id. No story may need the `orca` command, an `ORCA_*` variable or an Orca profile to reach its goal, and each Orca feature has a path without Orca.
 - No headless orchestrator. The watchdog wakes the existing chat. It never starts a new hidden chat that uses quota.
 - No partner or Jev work: `20261201-partner-background-mode.md`, `20261201-autopilot-partner-flow-expert.md` and `20261201-autopilot-jev-flow-decisions.md` stay in the backlog.
 
@@ -74,7 +75,7 @@ Autopilot must run well on small subscriptions such as Claude Pro, where the 5-h
  │    └─ records the account; holds a sleep assertion                                  │  │
  └─────────────────────────────────────────────────────────────────────────────────────┼──┘
                                                                                        ▼
- chat (orchestrator) ◄── orca agent send │ typed wake line │ host wake-up │ notification
+ chat (orchestrator) ◄── host wake-up │ typed wake line │ orca agent send (only in Orca) │ notification
     └─▶ account check ─▶ quota probe ─▶ AP flow recover ─▶ resume workers and sessions
 ```
 **Note:** the supervisor, ralphex and the watchdog run outside the chat, so the end of the chat stops none of them. The ralphex features in the box come from the ralphex epic: autopilot only starts ralphex again with the same inputs. At the reset the watchdog wakes the chat. The chat checks the account and the quota, then continues each worker and session at its recorded point.
@@ -86,7 +87,7 @@ What protects the runner, layer by layer. No process can block a kill from outsi
 | 0. Launch outside the host (Story 1) | The supervisor and ralphex are not in the chat's job, session or environment, so the end of the chat does not reach them. A sleep assertion keeps the machine awake while a run is active. | always | A user kill or a reboot still stops them. |
 | 1. Worker (Story 8) | The worker that watches a session with `AP next` sees a lost supervisor at its next check and runs `resume` at once. | while the chat has quota | Workers are subagents: they end with the chat on its limit, which is exactly when the past kills happened. |
 | 2. Watchdog (Story 8) | A user job checks every session. It resumes a lost one, after the reset when a limit is open. | always | It acts at its next check (minutes). |
-| 3. Chat wake-up (Story 9) | At the reset the chat wakes, checks the account and continues the workers with `flow recover`. | after the reset | Needs a wake target (Orca chat, terminal tab, host scheduler) or a notification. |
+| 3. Chat wake-up (Story 9) | At the reset the chat wakes, checks the account and continues the workers with `flow recover`. | after the reset | Needs a wake target (host scheduler, terminal tab or Orca chat) or a notification. No target needs Orca. |
 
 **Note:** a worker never owns the runner as its child process: then the runner would end with the worker. A worker and the watchdog never both resume one session: they share one resume lock, and the second one gets the new session id.
 
@@ -104,7 +105,7 @@ How a restart keeps the ralphex session resume (Stories 14 and 15):
 An account switch follows the same recovery path at any stage:
 
 ```
- switch (user or Orca) ─► detect: hooks · flow next · next · watchdog ─► ACCOUNT CHANGED (point of the switch)
+ switch (any terminal) ─► detect: hooks · flow next · next · watchdog ─► ACCOUNT CHANGED (point of the switch)
      ─► sessions on the old account: stop ─► carry the CLI session files of the run folder to the new account
      ─► start the same runner argv on the new account (ralphex resumes its session)
      ─► workers: flow recover ─► continue or new worker with the brief
@@ -164,7 +165,7 @@ Who owns what after the epic:
 ## 5. Security
 
 - The watchdog and the supervisors run as the user, in the user domain (`gui/<uid>` on macOS, `systemd --user`, a user job on Windows). Nothing needs root or a system service.
-- The account record holds only the `CLAUDE_CONFIG_DIR` path, the `CODEX_HOME` path and the Orca profile id. The watchdog reads Orca's selected profile only to compare it; it never changes it. It never holds a token, a key or a credential file content. The quota probe uses the CLIs' own login.
+- The account record holds only the `CLAUDE_CONFIG_DIR` path, the `CODEX_HOME` path, the Orca profile id (`default` outside Orca) and a short hash of the Claude account id (Story 6). The watchdog reads Orca's selected profile only to compare it; it never changes it. It never holds a token, a key or a credential file content. The quota probe uses the CLIs' own login.
 - The session carry copies only conversation files of the run folder, from one profile folder of the same user to another, with mode 0600. It never copies a credential file, a settings file or a file of another project, and never overwrites or deletes a file. The conversation holds repository content that the same user already has.
 - Autopilot never reads, moves or commits `.ralphex/progress/` (the ralphex record holds session ids). Its file moves and commits skip that folder, also when `.ralphex/.gitignore` is missing.
 - The clean environment removes the host session variables, also `ORCA_AGENT_SESSION_SPAWN_TOKEN` and `CLAUDE_CODE_MESSAGING_TOKEN`, from the supervisor and the runner. The watchdog keeps the Orca chat id only as data, to send the wake line.
@@ -270,14 +271,15 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 **Depends on:** 4, 5
 
 - An account switch is its own path, also without a limit. It can come at any stage: triage, design, plan, run, review, publish or merge. After the switch the flow continues on the new account at the exact point of the switch, with no wait for the old reset.
-- Detection: `flow next`, `next` and the hooks compare the account of each live or limited session and of the flow with the current chat account. The watchdog does the same with the account that the flow recorded last and, in Orca, with the selected profile. On a difference they report `ACCOUNT CHANGED` with the point of the switch and the actions.
+- Detection: `flow next`, `next` and the hooks compare the account of each live or limited session and of the flow with the current chat account. The watchdog does the same with the account that the flow recorded last and, only when Orca is present, with the selected profile. On a difference they report `ACCOUNT CHANGED` with the point of the switch and the actions.
+- A switch works the same in any terminal, without Orca. It has two forms: another `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, or a new `/login` in the same folder. For the second form the record gets one more field, `account_id`: a short hash of `oauthAccount.accountUuid` from the CLI's own `.claude.json`. It never holds the id, the email or a token. A missing file or field gives `unknown`, and `unknown` never counts as a switch. After a `/login` in the same folder the session files are already in place, so Story 7 copies nothing.
 - Runner sessions on the old account (run, review and plan sessions) stop at once and `resume` on the new account with the same runner argv. Ralphex then resumes its own session and skips finished phases, so the same task, review round or plan round continues; Story 7 makes the session visible under the new account. A session on another account than the old chat account (a separate runner account) does not move.
 - Workers: the chat continues them on the new account with `flow recover` (Story 4): `SendMessage` when the old subagent still exists, else a new worker with the resume brief.
 - Open queue questions keep their state, their answers and their deadlines. The new chat gets the head question again with `REPLAY`.
 - The switch handling is journaled (Story 2): a kill during the switch continues it, and no session is stopped or resumed twice.
 - The decision log records each switch: the time, the old and the new profile, the stage, the story, the session and the task or review round. The final report has one line for each switch.
 - `limits.md`, `orchestrator.md` and `recovery.md`: a new chat, a "Continue where you left off" or a wake-up checks the account and the quota probe first, then resumes or waits.
-- Tests with a fake runner check only the autopilot side: a switch during task N, during a review round and during planning restarts the same runner argv once with the new account environment; a switch with no limit moves the sessions too; a separate runner account does not move; queue deadlines stay the same.
+- Tests with a fake runner check only the autopilot side: a switch during task N, during a review round and during planning restarts the same runner argv once with the new account environment; a switch with no limit moves the sessions too; a separate runner account does not move; queue deadlines stay the same. Every switch test runs with no `ORCA_*` variable and no `orca` command; one more test covers a `/login` in the same folder and one the `unknown` account id.
 - Delete `20261203-autopilot-account-switch-stalls-flow.md` and its README line.
 - **Done when:** the tests show each switch case above restart the same runner argv once on the new account with no wait and no repeated autopilot step, and a limited session recorded for profile A with a watch from profile B with free quota reports `ACCOUNT CHANGED` and resumes at once.
 
@@ -314,7 +316,7 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 **Depends on:** 6, 8
 
 - On a `limit` event with a known reset, the orchestrator arms a wake-up for the reset plus a margin before it goes idle: the host's auto continue where it exists, else `ScheduleWakeup`, `CronCreate` or an equal host tool. `AP flow wake --flow <flow> --at <time>` records it in a journal (Story 2), so a kill never loses or doubles an armed wake-up.
-- The watchdog is the fallback: at the reset plus the margin it wakes the flow's chat. New wake target: an Orca chat session gets the line through `orca agent send <ORCA_AGENT_SESSION_ID>`. Terminals get the typed line, other hosts a notification. It repeats until a chat watches the flow.
+- The watchdog is the fallback: at the reset plus the margin it wakes the flow's chat. Terminals that can be typed into (tmux, WezTerm, kitty, iTerm2, an Orca tab) get the typed line, all other terminals a notification. One optional new target: an Orca chat session gets the line through `orca agent send <ORCA_AGENT_SESSION_ID>`. When the `orca` command is missing or fails, the watchdog uses the next target. The runs never wait for a wake-up: the watchdog resumes them in every terminal (Story 8). It repeats until a chat watches the flow.
 - A wake-up that fires runs the account check (Story 6) and the quota probe (Story 5), then `flow recover` (Story 4). It continues each lost worker (`SendMessage` in Claude Code, a new worker with the brief in Codex) and resumes each lost session.
 - `preflight.md` and `doctor` check whether the host continues a limited chat on its own. When it does not, they say so once and name the fallback.
 - The decision log records each armed wake-up (time, reason) and each fire. The final report shows how long the flow waited and why.
@@ -323,7 +325,7 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - Delete `20261204-autopilot-flow-no-auto-continue-after-limit.md` and `20261202-autopilot-supervisor-dies-with-chat.md` (Stories 1, 6 and 8 fix its other criteria) and their README lines.
 - Token budget for the waits: `flow next`, `next` and `question wait` block in the driver for long chunks (up to the host limit) and return early only for a real event (a question, a state change, a lost process, the reset wake-up). A `NO NEWS` return gets no chat text. Before the reset plus the margin nothing wakes the chat or a worker, except a real event or a user message. The wake-up fires once; the watchdog sends it again only when no chat took the flow after a long interval, with a cap.
 - Test: a quiet fake run of N hours gives at most a few chat or worker returns, and the watchdog and the probes make no model call when the limit episode has the reset time.
-- **Done when:** driver tests show that a limit episode with a known reset gives the wake-up at the right time and only once (with the capped re-send), that a quiet run of N hours gives at most a few chat or worker returns, that a reset more than 6 h away asks the user, and that the watchdog wakes an Orca chat through a fake `orca` command at the reset plus the margin.
+- **Done when:** driver tests show that a limit episode with a known reset gives the wake-up at the right time and only once (with the capped re-send), that a quiet run of N hours gives at most a few chat or worker returns, that a reset more than 6 h away asks the user, and that at the reset plus the margin the watchdog wakes a chat in each case: a tmux tab with no Orca (typed line), a plain terminal with no Orca (notification), an Orca chat through a fake `orca` command, and an Orca chat whose `orca` command fails (notification).
 
 ### Story 10 — Count a task as done only with its commit
 **Depends on:** none
@@ -437,8 +439,11 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
   - `mark-reported --flow ID` marks every session of the flow in one call.
   - `orchestrator.md` ("Parallel Stories", the publish step) and the simple flow say: after the publish and the final report, stop the flow watcher and do not start a new one.
 - Move a finished design to the completed folder, as the runner does with plans. `design publish` moves the epic from `docs/designs/` to `docs/designs/completed/` (`git mv`) in the epic branch before it opens the final pull request, and updates the links to it (the designs `README.md`, the plans and the backlog). `AP layout` lists `designs_completed`. The flow records the new path, so a second `design publish` finds the design.
+- Autopilot works in any terminal, without Orca:
+  - The test run removes every `ORCA_*` variable and the `orca` command from `PATH`; only the tests of the Orca targets add a fake one. A layout test lists the modules that may name Orca (`wake`, `account`, `hostenv`, `probe`, `jobs`, `chataccount`, `cli` and the Story 8 and 9 wake and watchdog modules) and fails on a new one.
+  - `autopilot/README.md`, `hosts.md`, `control.md` and `recovery.md` say that autopilot runs in any terminal and that Orca is optional. `recovery.md` and `probe host-lifetime` name "end the chat" first, with the Orca profile switch only as an example.
 - Delete `20261202-autopilot-review-test-gaps.md` and `20261206-autopilot-finished-flow-stays-active.md` and their README lines.
-- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated.
+- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated. The full test suite passes with no `ORCA_*` variable and no `orca` command.
 
 ### Story 19 — Release autopilot 2.1.0
 **Depends on:** 18
@@ -511,3 +516,4 @@ The plan of each story settles the questions of its rows and records the answer.
 | Explain step for the epic: the design worker explains the accepted epic with `explain-summarize` and uses it as the details of the design-review question (and of a large draft round) | The short review summary only | The user asked to see the design explained as a step of the flow | user, 09:34 |
 | Token budget: the scripts spend no model tokens; the chat and the workers wake only for real events; long blocking waits; the quota probe and `route-agent` avoid model calls | Accept polling turns and probe calls | Long runs on small subscriptions must not spend quota on watching | user, 09:39 |
 | No new config: `.autopilot/config` keeps only `[timeouts]`; every new value is a built-in default; setup adds no ralphex or agrouter key | New keys for the watchdog, the wake-up and the budgets | Keep the configs small; the defaults fit every repository | user, 09:47 |
+| No dependency on Orca: autopilot runs in any terminal; Orca is one optional wake target and profile source; a `/login` in the same folder counts as an account switch | Orca as the main host, with other terminals as a fallback | Users run autopilot in any terminal | user, 18:12; the `/login` detail by the agent |
