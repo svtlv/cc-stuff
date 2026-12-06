@@ -106,10 +106,10 @@ Two Windows problems get fixed. First, the runner starts in a visible console wi
 
 ### Task 6: Update documentation
 
-- [ ] add one line to the "PowerShell Setup Commands" section of `autopilot/skills/autopilot/references/windows.md`: the chat uses `pwsh` first, else `powershell.exe` without `PSModulePath`, as in `install.md`
-- [ ] update `autopilot/README.md` only if it describes the Windows launch or the install rows (check with grep)
-- [ ] record any other real issue found during the work as one backlog item per issue in `docs/backlog/` and add it to the README; do not fix it in this plan
-- [ ] AGENTS.md and CLAUDE.md need no change unless a new internal pattern appears
+- [x] add one line to the "PowerShell Setup Commands" section of `autopilot/skills/autopilot/references/windows.md`: the chat uses `pwsh` first, else `powershell.exe` without `PSModulePath`, as in `install.md`
+- [x] update `autopilot/README.md` only if it describes the Windows launch or the install rows (check with grep; updated the host-ends-the-chat row and the install step)
+- [x] record any other real issue found during the work as one backlog item per issue in `docs/backlog/` and add it to the README; do not fix it in this plan (no other issue found)
+- [x] AGENTS.md and CLAUDE.md need no change unless a new internal pattern appears (no new pattern)
 
 ## Post-Completion
 

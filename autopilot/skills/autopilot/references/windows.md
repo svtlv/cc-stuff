@@ -74,6 +74,10 @@ Remove-Variable key
 Use the correct provider section for the chosen classifier. Never place
 the key inside the repository.
 
+Run PowerShell commands from the chat with `pwsh` first. If `pwsh` is not
+installed, use `powershell.exe` with `PSModulePath` removed from its
+environment, as in `install.md`.
+
 PowerShell does not support `< NUL` input redirection. For the optional
 paid routing check, use:
 
