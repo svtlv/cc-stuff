@@ -98,11 +98,11 @@ Two Windows problems get fixed. First, the runner starts in a visible console wi
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] run `python3 -m unittest discover -s tests`
-- [ ] run `python3 scripts/validate_plugins.py`
-- [ ] run `claude plugin validate ./autopilot`
-- [ ] check the test set against "Done when": Windows `creationflags` of the runner launch, and environment and argv of the Windows process-table call
-- [ ] check `git status` shows changes only in this worktree and no change to state folders or other worktrees
+- [x] run `python3 -m unittest discover -s tests` (1108 tests, OK, 1 skipped)
+- [x] run `python3 scripts/validate_plugins.py` (passed)
+- [x] run `claude plugin validate ./autopilot` (passed; only an icon hint)
+- [x] check the test set against "Done when": Windows `creationflags` of the runner launch, and environment and argv of the Windows process-table call
+- [x] check `git status` shows changes only in this worktree and no change to state folders or other worktrees
 
 ### Task 6: Update documentation
 
