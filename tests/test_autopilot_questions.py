@@ -128,6 +128,13 @@ class FifoAndTimers(Queue):
         self.assertEqual(out['auto_answer_in_s'], 3600)
         self.assertEqual(out['remind_at'], self.clock + 3600 - 900)
 
+    def test_a_reminder_set_to_never_stays_off(self):
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_TIMEOUTS': 'choice.remind=never'}):
+            qid = self.add()['qid']  # choice: 10 min wait, its reminder turned off
+            out = questions.shown(qid)
+        self.assertEqual(out['auto_answer_in_s'], 600)
+        self.assertIsNone(out['remind_at'])
+
     def test_a_key_without_a_reminder_reminds_when_a_third_of_the_wait_is_left(self):
         qid = self.add()['qid']  # choice: 10 min and no reminder in the policy
         self.assertIsNone(questions.load_policy()['choice']['remind_before'])

@@ -87,7 +87,7 @@ def load_policy():
             overrides[key.strip()] = value.strip()
     for key, value in overrides.items():
         if key.endswith('.remind') and key[:-7] in policy:
-            policy[key[:-7]]['remind_before'] = parse_duration(value)
+            policy[key[:-7]]['remind_before'] = parse_duration(value) or 0  # 0: reminder off
             continue
         if key in policy:
             policy[key]['timeout'] = parse_duration(value)

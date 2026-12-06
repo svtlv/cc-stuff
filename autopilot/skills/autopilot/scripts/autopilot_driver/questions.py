@@ -171,10 +171,13 @@ def start_timer(q, seconds, remind=True):
     """Set the deadline of a shown head: seconds from now; none without a recommendation.
 
     The reminder comes `remind_before` seconds before the deadline; a policy key without one
-    reminds when a third of the wait is left (a built-in default, no config key).
+    reminds when a third of the wait is left (a built-in default, no config key). A
+    `remind_before` of 0 (`<key>.remind = never`) turns the reminder off.
     """
     q['deadline'] = None if never_expires(q) or seconds is None else now() + seconds
-    before = q.get('remind_before') or (int(seconds / 3) if seconds else None)  # a third is left
+    before = q.get('remind_before')
+    if before is None:  # no reminder in the policy: a third of the wait is left
+        before = int(seconds / 3) if seconds else None
     q['remind_at'] = q['deadline'] - before if q['deadline'] and remind and before else None
     q['reminded'] = False
 

@@ -84,7 +84,8 @@ question = never
 ```
 
 `AUTOPILOT_TIMEOUTS="decide=2h,question=15m"` overrides for one shell.
-Values: `90s`, `10m`, `1h`, `1h30m`, `never`. A session keeps the policy it
+Values: `90s`, `10m`, `1h`, `1h30m`, `never`. `<key>.remind = never` turns the
+reminder of that key off, also the built-in third-of-the-wait default. A session keeps the policy it
 started with.
 
 ## Three Kinds of Timers
