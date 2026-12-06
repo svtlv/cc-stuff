@@ -108,12 +108,12 @@ Note: the router decides, with no Claude tokens. A failed or unknown answer give
 - Modify: `autopilot/skills/autopilot/references/driver.md`
 - Modify: `autopilot/skills/autopilot/references/worker.md`
 
-- [ ] in "Start a Worker", add the step: write the brief to `<flow_dir>/briefs/<label>.md`, run `AP route-agent`, then start the worker with the returned model and effort (Claude Code: the Agent tool `model` and `effort`; Codex: its subagent options); omit a null value
-- [ ] in `orchestrator.md`, say that the role is a role name and not a story id, that the first brief decides for the role and type, and that the "short chunks" text (`--timeout 60`) does not apply to a watch worker
-- [ ] in `worker.md`, say that a worker of type `watch` blocks in `AP next --worker` with the default long timeout and does not poll in short chunks; the worker follows this file
-- [ ] add the `route-agent` command and its flags to `driver.md`
-- [ ] write a test that checks both files name `route-agent`, its flags, the allowed `--type` values and the watch rule (`worker.md` too) (same style as the layout tests)
-- [ ] run the test suite - must pass before task 4
+- [x] in "Start a Worker", add the step: write the brief to `<flow_dir>/briefs/<label>.md`, run `AP route-agent`, then start the worker with the returned model and effort (Claude Code: the Agent tool `model` and `effort`; Codex: its subagent options); omit a null value
+- [x] in `orchestrator.md`, say that the role is a role name and not a story id, that the first brief decides for the role and type, and that the "short chunks" text (`--timeout 60`) does not apply to a watch worker
+- [x] in `worker.md`, say that a worker of type `watch` blocks in `AP next --worker` with the default long timeout and does not poll in short chunks; the worker follows this file
+- [x] add the `route-agent` command and its flags to `driver.md`
+- [x] write a test that checks both files name `route-agent`, its flags, the allowed `--type` values and the watch rule (`worker.md` too) (same style as the layout tests)
+- [x] run the test suite - must pass before task 4
 
 ### Task 4: Delete the agrouter backlog item
 

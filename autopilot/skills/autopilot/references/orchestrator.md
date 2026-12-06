@@ -67,6 +67,42 @@ The worker claims its stage first (`AP flow claim --flow <flow> --worker
 <label> --stage <stage> [--step <id>]`). The claim records the worker
 before any runner starts, so a new chat can see it.
 
+### Route the Worker
+
+Before each worker starts, pick its model and effort with agrouter. The
+router decides, so this costs no Claude tokens.
+
+1. Write the brief to `<flow_dir>/briefs/<label>.md` (`flow_dir` is in the
+   result of `flow start`).
+2. Run:
+
+   ```
+   AP route-agent --flow <flow> --role <role> --type watch|plan|run|review \
+     --brief-file <flow_dir>/briefs/<label>.md --host claude|codex
+   ```
+
+3. Read the one JSON line: `model`, `effort`, `source` and `reason`. Start
+   the worker with them. Claude Code: pass `model` and `effort` to the Agent
+   tool. Codex: pass them as the options of its subagent. Omit a value that
+   is `null`: the host default applies. The command exits 0 on every
+   fallback, so the flow never stops here.
+
+Rules for the flags:
+
+- `--role` is a role name that matches `[a-z][a-z0-9-]*`, for example
+  `planner`, `runner` or `watcher`. It is never a story id such as
+  `story 3`, and the command refuses a space or a capital.
+- `--type` is one of `watch`, `plan`, `run` or `review`: the work of the
+  worker.
+- The cache key is the host, the role and the type. The first brief decides
+  for the role and type, and every later worker with the same role and type
+  in the flow reuses that decision. A failed decision is cached too.
+- A worker of type `watch` only blocks in `AP next --worker`. It gets the
+  cheapest model with no agrouter call (`source: rule`). The "short chunks"
+  text (`--timeout 60`) in "Inline Mode" does not apply to it (`worker.md`).
+
+The report lists the model and effort of each subagent (`report.md`).
+
 ## Watch the Flow
 
 Run `AP flow next --flow <flow>` in the background (Bash timeout
@@ -220,6 +256,8 @@ line) starts.
 
 Run `flow next` in short chunks (`--timeout 60`) while a session works.
 Post the update lines between the chunks.
+This is for the inline chat only. A worker of type `watch` never uses short
+chunks ("Route the Worker").
 
 ## Stop the Flow
 
