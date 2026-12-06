@@ -51,7 +51,7 @@ class SupervisorCore:
         self.plan_path = None   # the plan file progress is read from (worktree copy or repo)
         self.plan_tasks = []    # [(title, done, total)] from the last progress read
         self.complete = None    # titles of finished tasks; None until the first read
-        self.done_pending = []  # finished tasks waiting briefly for their commit
+        self.done_pending = []  # finished tasks waiting for their commit
         self.head = None        # last commit already reported
         self.head_where = None  # the checkout self.head belongs to
         self.stalled = False
@@ -269,7 +269,8 @@ class SupervisorCore:
             time.sleep(0.2)
         time.sleep(0.3)  # let the reader drain
         self.track_progress()
-        self.flush_done(force=True)
+        # a crashed attempt must not leave a pending task for the next attempt's first commit
+        self.end_waits(fire_stop=False)
         self.announce_step(timed_out=True)
         self.step = None
         return self.proc.returncode
@@ -317,7 +318,7 @@ class SupervisorCore:
             self.state['exit_code'] = rc
             if self.stop_requested:
                 self.state['status'] = 'stopped'
-                self.event('stopped', after=self.state.get('stopped_after'))
+                self.report_stop(self.state.get('stopped_after'))
                 return
             if rc == 0:
                 self.state['status'] = 'done'
@@ -410,7 +411,7 @@ class SupervisorCore:
             self.process_inbox()
             if self.stop_requested:
                 self.state['status'] = 'stopped'
-                self.event('stopped')
+                self.report_stop(self.state.get('stopped_after'))
                 return False
             self.check_wake()
             time.sleep(0.5)

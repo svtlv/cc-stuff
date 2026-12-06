@@ -9,7 +9,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import uncommitted  # noqa: E402
+from autopilot_driver import common, events, supervisor, timing, uncommitted  # noqa: E402
 
 PLAN_REL = 'docs/plans/20261206-sample-plan.md'
 OPEN = """# Sample plan
@@ -215,6 +215,273 @@ class UncommittedWork(GitCase):
         git(wt, 'add', '-A')
         git(wt, 'commit', '-q', '-m', 'task 1')
         self.assertIsNone(uncommitted.uncommitted_work(plan))
+
+
+class SupervisorCase(GitCase):
+    """A supervisor on a real temp repo: the runner is the test, which ticks and commits."""
+
+    def setUp(self):
+        super().setUp()
+        # the supervisor writes only into its own session folder, inside the temp folder
+        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.tmp / 'state')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.plan = make_repo(self.repo)
+        sdir = self.tmp / 'run'
+        (sdir / 'inbox').mkdir(parents=True)
+        common.write_json(sdir / 'session.json', {
+            'kind': 'run', 'target': PLAN_REL, 'repo': str(self.repo),
+            'argv': ['ralphex', PLAN_REL], 'policy': timing.load_policy()})
+        self.sup = supervisor.Supervisor(sdir)
+        self.addCleanup(self.sup.log.close)
+        self.sup.state['status'] = 'running'
+        self.sup.track_progress()  # the baseline: the plan has no ticked task, HEAD is known
+
+    def events(self, *kinds):
+        return [e for e in self.sup.state['events'] if e['kind'] in kinds]
+
+    def lines(self):
+        return [events.event_line(e) for e in self.sup.state['events']]
+
+    def tick(self, text=TASK1_TICKED):
+        self.plan.write_text(text, encoding='utf-8')
+
+    def commit(self, message, name=None):
+        if name:
+            (self.repo / name).write_text('x = 1\n', encoding='utf-8')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', message)
+
+    def age_pending(self, seconds=120):
+        for pending in self.sup.done_pending:
+            pending['at'] -= seconds
+
+
+class QueuedStopWaitsForTheCommit(SupervisorCase):
+    def setUp(self):
+        super().setUp()
+        self.sup.state['stop_after'] = True
+
+    def test_a_stop_queued_before_the_commit_does_not_fire_even_after_a_minute(self):
+        self.tick()
+        self.sup.track_progress()
+        self.assertEqual([p['title'] for p in self.sup.done_pending], ['Task 1: First'])
+        self.assertFalse(self.sup.stop_requested)
+        self.age_pending()
+        self.sup.track_progress()
+        self.assertFalse(self.sup.stop_requested)
+        self.assertEqual(len(self.sup.done_pending), 1)  # still pending: only a commit ends it
+        self.assertEqual(self.events('task-done'), [])
+        self.assertEqual(len(self.events('task-waiting')), 1)
+
+    def test_the_commit_fires_the_stop_at_once_with_the_task_label(self):
+        self.tick()
+        self.age_pending()
+        self.sup.track_progress()
+        self.age_pending()
+        self.commit('Task 1: First', 'feature.py')
+        self.sup.track_progress()
+        self.assertTrue(self.sup.stop_requested)
+        self.assertEqual(self.sup.state['stopped_after'], 'Task 1/2')
+        self.assertEqual(self.sup.done_pending, [])
+        [done] = self.events('task-done')
+        self.assertEqual(done['commit'], git(self.repo, 'rev-parse', '--short', 'HEAD'))
+        self.assertEqual(done['title'], 'Task 1: First')
+
+    def test_the_commit_in_the_same_tick_as_the_ticks_fires_the_stop_too(self):
+        self.tick()
+        self.commit('Task 1: First', 'feature.py')
+        self.sup.track_progress()
+        self.assertTrue(self.sup.stop_requested)
+        self.assertEqual(len(self.events('task-done')), 1)
+        self.assertEqual(self.events('task-waiting'), [])
+
+    def test_a_new_section_without_a_commit_fires_the_stop_and_drops_the_entry(self):
+        self.tick()
+        self.sup.track_progress()
+        self.sup.scan_line('--- claude review 0: all findings ---')
+        self.assertFalse(self.sup.stop_requested)  # the scan thread only marks; the next tick acts
+        self.assertEqual(len(self.sup.done_pending), 1)
+        self.sup.track_progress()
+        self.assertTrue(self.sup.stop_requested)
+        self.assertEqual(self.sup.state['stopped_after'], 'Task 1/2')
+        self.assertEqual(self.sup.done_pending, [])
+        self.assertEqual(len(self.events('task-waiting')), 1)
+        self.assertEqual(self.events('task-done'), [])
+
+    def test_a_review_fix_commit_after_that_section_is_a_plain_commit(self):
+        self.tick()
+        self.sup.track_progress()
+        self.sup.scan_line('--- claude review 0: all findings ---')
+        self.sup.track_progress()
+        self.commit('fix: review finding', 'fix.py')
+        self.sup.track_progress()
+        self.assertEqual(self.events('task-done'), [])
+        [plain] = self.events('commit')
+        self.assertEqual(plain['subject'], 'fix: review finding')
+
+    def test_a_commit_that_lands_with_the_section_header_still_pairs(self):
+        self.tick()
+        self.sup.track_progress()
+        self.commit('Task 1: First', 'feature.py')
+        self.sup.scan_line('--- claude review 0: all findings ---')
+        self.sup.track_progress()  # one tick sees the commit and the header: the commit wins
+        self.assertEqual(len(self.events('task-done')), 1)
+        self.assertEqual(self.events('task-waiting'), [])
+
+    def test_the_waiting_line_posts_once_only(self):
+        self.tick()
+        self.sup.track_progress()
+        self.age_pending()
+        for _ in range(3):
+            self.sup.track_progress()
+        self.sup.scan_line('--- claude review 0: all findings ---')
+        self.sup.track_progress()
+        self.assertEqual(len(self.events('task-waiting')), 1)
+
+    def test_a_new_attempt_starts_with_no_pending_task(self):
+        self.tick()
+        self.sup.track_progress()
+
+        class Exited:
+            returncode = 1
+            pid = 0
+
+            def poll(self):
+                return 1
+
+        def spawn():
+            self.sup.proc = Exited()
+        with mock.patch.object(self.sup, 'spawn', side_effect=spawn):
+            self.assertEqual(self.sup.attempt(), 1)
+        self.assertEqual(self.sup.done_pending, [])
+        self.assertFalse(self.sup.stop_requested)  # the end of an attempt never fires a stop
+        self.assertEqual(len(self.events('task-waiting')), 1)
+        # the next attempt's first commit is a plain commit, never the old task's commit
+        self.commit('fix: something', 'fix.py')
+        self.sup.track_progress()
+        self.assertEqual(self.events('task-done'), [])
+        self.assertEqual(len(self.events('commit')), 1)
+
+    def test_the_waiting_path_writes_no_done_fields_into_the_task_log(self):
+        self.sup.state['task_log']['Task 1: First'] = {
+            'index': 1, 'started': common.now() - 300, 'models': ['m'], 'iterations': 1}
+        self.tick()
+        self.sup.track_progress()
+        self.age_pending()
+        self.sup.track_progress()
+        self.sup.scan_line('--- claude review 0: all findings ---')
+        self.sup.track_progress()
+        entry = self.sup.state['task_log']['Task 1: First']
+        for key in ('done', 'minutes', 'did', 'changes', 'commit'):
+            self.assertNotIn(key, entry)
+
+    def test_the_commit_writes_them(self):
+        self.tick()
+        self.sup.track_progress()
+        self.age_pending()
+        self.sup.track_progress()
+        self.commit('Task 1: First', 'feature.py')
+        self.sup.track_progress()
+        entry = self.sup.state['task_log']['Task 1: First']
+        for key in ('done', 'minutes', 'did', 'changes', 'commit'):
+            self.assertIn(key, entry)
+        self.assertEqual(len(self.events('task-waiting')), 1)  # then the real line follows
+        self.assertEqual(len(self.events('task-done')), 1)
+
+    def test_the_lines_the_chat_sees(self):
+        self.tick()
+        self.sup.track_progress()
+        self.age_pending()
+        self.sup.track_progress()
+        self.commit('Task 1: First', 'feature.py')
+        self.sup.track_progress()
+        waiting, done = self.lines()[-2:]
+        self.assertEqual(waiting, '… Task 1/2: First: boxes ticked, waiting for the commit')
+        self.assertNotIn('done', waiting)
+        self.assertTrue(done.startswith('✓ Task 1/2 done'), done)
+        self.assertNotIn('no commit yet', done)
+        self.assertIn(git(self.repo, 'rev-parse', '--short', 'HEAD'), done)
+
+    def test_the_waiting_line_does_not_wake_the_chat_and_the_done_line_does(self):
+        self.assertNotIn('task-waiting', common.WAKE_EVENTS)
+        self.assertIn('task-done', common.WAKE_EVENTS)
+
+    def test_a_task_done_event_without_a_commit_has_no_commit_text(self):
+        line = events.event_line({'kind': 'task-done', 'task': 1, 'tasks': 2, 'title': 'Task 1: One',
+                                  'models': ['m']})
+        self.assertNotIn('no commit yet', line)
+
+    def test_a_stop_with_no_queued_stop_still_ends_the_wait_quietly(self):
+        self.sup.state['stop_after'] = False
+        self.tick()
+        self.sup.track_progress()
+        self.sup.scan_line('--- claude review 0: all findings ---')
+        self.sup.track_progress()
+        self.assertFalse(self.sup.stop_requested)
+        self.assertEqual(self.sup.done_pending, [])
+
+
+class StoppedEventReportsUncommittedWork(SupervisorCase):
+    def stop_run(self):
+        """A hard stop: the runner dies, then the run loop reports it."""
+        def attempt():
+            self.sup.stop_requested = True
+            return -9
+        with mock.patch.object(self.sup, 'attempt', side_effect=attempt):
+            self.sup.run()
+        [stopped] = self.events('stopped')
+        return stopped
+
+    def test_a_killed_runner_with_ticked_uncommitted_work_is_reported(self):
+        self.tick()
+        (self.repo / 'feature.py').write_text('x = 1\n', encoding='utf-8')
+        stopped = self.stop_run()
+        self.assertIs(stopped['uncommitted'], True)
+        self.assertEqual(stopped['tasks'], ['Task 1: First'])
+        self.assertEqual(sorted(stopped['files']), sorted([PLAN_REL, 'feature.py']))
+        line = events.event_line(stopped)
+        self.assertIn('Task 1: First', line)
+        self.assertIn('feature.py', line)
+        self.assertIn('Commit or discard', line)
+        self.assertIn('"resume"', line)
+        self.assertEqual(self.sup.state['status'], 'stopped')
+
+    def test_a_clean_stop_has_no_uncommitted_key(self):
+        stopped = self.stop_run()
+        self.assertNotIn('uncommitted', stopped)
+        self.assertNotIn('files', stopped)
+        self.assertEqual(events.event_line(stopped), '■ Run stopped.')
+
+    def test_a_stop_after_the_commit_is_clean(self):
+        self.tick()
+        self.commit('Task 1: First', 'feature.py')
+        self.sup.state['stopped_after'] = 'Task 1/2'
+        stopped = self.stop_run()
+        self.assertNotIn('uncommitted', stopped)
+        self.assertEqual(stopped['after'], 'Task 1/2')
+        self.assertIn('Say "resume"', events.event_line(stopped))
+
+    def test_the_report_does_not_write_the_result_into_state(self):
+        self.tick()
+        self.stop_run()
+        self.assertNotIn('uncommitted', self.sup.state)
+
+    def test_a_stop_during_the_restart_wait_is_reported_the_same_way(self):
+        self.tick()
+        self.sup.stop_requested = True
+        self.assertFalse(self.sup.sleep_interruptible(5))
+        [stopped] = self.events('stopped')
+        self.assertIs(stopped['uncommitted'], True)
+        self.assertEqual(stopped['tasks'], ['Task 1: First'])
+
+    def test_a_long_file_list_is_shortened_in_the_line_only(self):
+        event = {'kind': 'stopped', 'uncommitted': True, 'tasks': ['Task 1: First'],
+                 'files': [f'f{n}.py' for n in range(9)]}
+        line = events.event_line(event)
+        self.assertIn('f0.py', line)
+        self.assertIn('+3 more', line)
+        self.assertNotIn('f8.py', line)
 
 
 if __name__ == '__main__':

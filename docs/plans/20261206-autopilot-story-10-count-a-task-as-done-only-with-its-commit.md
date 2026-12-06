@@ -82,20 +82,20 @@ Source: "### Story 10" of `docs/designs/20261206-autopilot-limit-recovery.md`.
 - Modify: `tests/test_autopilot_layout.py`
 - Modify: `tests/test_autopilot_taskcommit.py`
 
-- [ ] split the commit-less path out of `emit_done`. With no commit, the supervisor emits a `task-waiting` event, does not call `safe_point` and does not post `✓ done`. The line reads `… Task N/M: title: boxes ticked, waiting for the commit`
-- [ ] the waiting path writes no `done`, `minutes`, `did`, `changes` or `commit` field into `state['task_log']`. Only `emit_done` with a commit sets them, so `report.py` sees a task as done only with its commit
-- [ ] each `done_pending` entry gets a `waiting_posted` flag. `flush_done` keeps the pending task after one minute and posts the waiting line once, then sets the flag. A later commit pairs with it and posts the real `✓ Task N done` line. Then `safe_point` fires
-- [ ] the section handler in `scan.py` marks the pending tasks as `section_seen` instead of popping them. `track_progress` pairs commits first. Then it removes the pending tasks that saw a new section, posts the waiting line for each one whose flag is not set, and fires `safe_point`
-- [ ] guard `done_pending` against the two threads: `scan_line` (reader thread) and `track_progress` and `flush_done` (main thread) change the list only while they hold `state_lock`
-- [ ] at the end of an attempt, post the waiting line for each pending task whose flag is not set, and do not fire a stop. Then clear `done_pending`, so a pending task of a crashed attempt never pairs with the first commit of the next attempt
-- [ ] add a `report_stop` method in the progress mixin. It emits the `stopped` event with `after` and, from `uncommitted_work`, `uncommitted=True`, `files` and `tasks`. It does not write to `state`. Use it in `core.run` and in `sleep_interruptible`
-- [ ] `event_line` for `stopped` with `uncommitted` names the task and the files, and says to commit or discard the changes before `resume`
-- [ ] in `event_line`, remove the `no commit yet` text from the `task-done` branch (`events.py:238`): a `task-done` event always has a commit now. Add a `task-waiting` branch for the waiting line
-- [ ] do not add `task-waiting` to `WAKE_EVENTS` in `common.py`
-- [ ] add the new method names to `SUPERVISOR_METHODS` in `tests/test_autopilot_layout.py`
-- [ ] tests: a stop queued while boxes are ticked and no commit exists does not fire, even after the one-minute flush; the commit then fires it at once with the task label; a new section header without a commit fires it and removes the pending entry; a review-fix commit after that section gives a plain `commit` line, not a `task-done` line; the waiting line posts once only; a new attempt starts with an empty `done_pending`; the waiting path leaves `done`, `minutes`, `did` and `changes` out of `task_log`; a killed runner with ticked uncommitted work gives `stopped` with `uncommitted: true` and the files; a clean stop has no `uncommitted` key; the `done` line has a commit and the waiting line does not say `done`
-- [ ] re-run `test_milestones_report_each_task_with_its_model_and_commit` (line 616) and `test_stop_after_task_then_resume_with_the_same_flow` (line 688) in `tests/test_autopilot.py`. Both assert the `✓ Task N/M done` line
-- [ ] run project test suite - must pass before task 3
+- [x] split the commit-less path out of `emit_done`. With no commit, the supervisor emits a `task-waiting` event, does not call `safe_point` and does not post `✓ done`. The line reads `… Task N/M: title: boxes ticked, waiting for the commit`
+- [x] the waiting path writes no `done`, `minutes`, `did`, `changes` or `commit` field into `state['task_log']`. Only `emit_done` with a commit sets them, so `report.py` sees a task as done only with its commit
+- [x] each `done_pending` entry gets a `waiting_posted` flag. `flush_done` keeps the pending task after one minute and posts the waiting line once, then sets the flag. A later commit pairs with it and posts the real `✓ Task N done` line. Then `safe_point` fires
+- [x] the section handler in `scan.py` marks the pending tasks as `section_seen` instead of popping them. `track_progress` pairs commits first. Then it removes the pending tasks that saw a new section, posts the waiting line for each one whose flag is not set, and fires `safe_point`
+- [x] guard `done_pending` against the two threads: `scan_line` (reader thread) and `track_progress` and `flush_done` (main thread) change the list only while they hold `state_lock`
+- [x] at the end of an attempt, post the waiting line for each pending task whose flag is not set, and do not fire a stop. Then clear `done_pending`, so a pending task of a crashed attempt never pairs with the first commit of the next attempt
+- [x] add a `report_stop` method in the progress mixin. It emits the `stopped` event with `after` and, from `uncommitted_work`, `uncommitted=True`, `files` and `tasks`. It does not write to `state`. Use it in `core.run` and in `sleep_interruptible`
+- [x] `event_line` for `stopped` with `uncommitted` names the task and the files, and says to commit or discard the changes before `resume`
+- [x] in `event_line`, remove the `no commit yet` text from the `task-done` branch (`events.py:238`): a `task-done` event always has a commit now. Add a `task-waiting` branch for the waiting line
+- [x] do not add `task-waiting` to `WAKE_EVENTS` in `common.py`
+- [x] add the new method names to `SUPERVISOR_METHODS` in `tests/test_autopilot_layout.py`
+- [x] tests: a stop queued while boxes are ticked and no commit exists does not fire, even after the one-minute flush; the commit then fires it at once with the task label; a new section header without a commit fires it and removes the pending entry; a review-fix commit after that section gives a plain `commit` line, not a `task-done` line; the waiting line posts once only; a new attempt starts with an empty `done_pending`; the waiting path leaves `done`, `minutes`, `did` and `changes` out of `task_log`; a killed runner with ticked uncommitted work gives `stopped` with `uncommitted: true` and the files; a clean stop has no `uncommitted` key; the `done` line has a commit and the waiting line does not say `done`
+- [x] re-run `test_milestones_report_each_task_with_its_model_and_commit` (line 616) and `test_stop_after_task_then_resume_with_the_same_flow` (line 688) in `tests/test_autopilot.py`. Both assert the `✓ Task N/M done` line
+- [x] run project test suite - must pass before task 3
 
 ### Task 3: Make resume refuse to skip uncommitted work
 

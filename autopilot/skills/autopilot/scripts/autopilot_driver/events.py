@@ -219,6 +219,17 @@ def steps_summary(steps, limit=200, most=3):
     return '; '.join(out) + (f' (+{rest} more)' if rest > 0 else '')
 
 
+def uncommitted_stop_line(e, shown=6):
+    """The `stopped` line when ticked tasks have no commit: it names them and the files."""
+    files = e.get('files') or []
+    names = ', '.join(files[:shown]) + (f', +{len(files) - shown} more' if len(files) > shown else '')
+    head = f"■ Stopped after {e['after']}." if e.get('after') else '■ Run stopped.'
+    tasks = '; '.join(e.get('tasks') or []) or 'a task'
+    return (f"{head} Boxes are ticked but not committed: {tasks}"
+            + (f" (files: {names})" if names else '')
+            + '. Commit or discard these changes before "resume".')
+
+
 def event_line(e):
     """The fixed one-line chat update for an event; None for events the chat skips."""
     k = e['kind']
@@ -235,12 +246,14 @@ def event_line(e):
         return line + (f"\n   Plan: {e['about']}" if e.get('about') else '')
     if k == 'task-done':
         took = f" in {e['minutes']} min" if e.get('minutes') is not None else ''
-        commit = f"{e['commit']} {e['subject']}" if e.get('commit') else 'no commit yet'
+        commit = f"{e['commit']} {e['subject']}" if e.get('commit') else None
         models = ', '.join(e.get('models') or []) or 'runner default model'
         line = ' · '.join(x for x in (f"✓ {task} done{took}: {title}",
                                       models, steps, commit) if x)
         done = ' · '.join(x for x in (e.get('did'), e.get('changes')) if x)
         return line + (f"\n   Done: {done}" if done else '')
+    if k == 'task-waiting':
+        return f"… {task}: {title}: boxes ticked, waiting for the commit"
     if k == 'phase-start':
         return ' · '.join(x for x in (
             f"▶ {e['phase'][:1].upper()}{e['phase'][1:]}: {e['section']}",
@@ -266,6 +279,8 @@ def event_line(e):
     if k == 'failed':
         return f"✗ Run failed ({e.get('category')}): {e.get('error')}"
     if k == 'stopped':
+        if e.get('uncommitted'):
+            return uncommitted_stop_line(e)
         if e.get('after'):
             return f"■ Stopped after {e['after']}. Say \"resume\" to continue from the next one."
         return '■ Run stopped.'
