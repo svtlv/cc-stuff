@@ -2685,6 +2685,7 @@ class Publish(unittest.TestCase):
         self.assertNotIn('--draft', self.create_call())
 
     def crash_publish(self, sid, point, *args):
+        self.env['AUTOPILOT_LOCK_STALE'] = '1'  # the rerun takes the dead run's lock after 1 s, not 60
         res = subprocess.run([sys.executable, str(DRIVER), 'publish', sid, *args], cwd=self.repo,
                              env=dict(self.env, AUTOPILOT_CRASH_AT=point), capture_output=True,
                              text=True)
