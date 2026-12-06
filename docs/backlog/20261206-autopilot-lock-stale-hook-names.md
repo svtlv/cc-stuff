@@ -24,4 +24,4 @@ Both are test hooks, not settings. No test, skill or reference uses `AUTOPILOT_L
 
 ## Related work
 
-- [Make the driver state and operations kill-safe (Story 2)](../plans/20261206-autopilot-story-2-kill-safe-driver.md): added `AUTOPILOT_LOCK_STALE` for the kill matrix.
+- [Make the driver state and operations kill-safe (Story 2)](../plans/completed/20261206-autopilot-story-2-kill-safe-driver.md): added `AUTOPILOT_LOCK_STALE` for the kill matrix.

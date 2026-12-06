@@ -16,7 +16,7 @@ from pathlib import Path
 from .patterns import (  # noqa: F401
     TS_RE, is_generated_wrapper, wrapper_version, WRAPPER_MARKER, WRAPPER_VERSION)
 from .procinfo import (  # noqa: F401
-    detect_host, own_token, process_token, run_child)
+    detect_host, own_token, powershell_command, process_token, run_child, win_pid_alive)
 
 try:
     import fcntl
@@ -53,6 +53,7 @@ WATCH_GAP_S = float(os.environ.get('AUTOPILOT_WATCH_GAP_S', 180))
 # owner is taken over (the lock of a live owner is never taken over)
 LOCK_WAIT_S = float(os.environ.get('AUTOPILOT_LOCK_WAIT_S', 900))
 LOCK_STALE_S = float(os.environ.get('AUTOPILOT_LOCK_STALE_S', 60))
+RELEASE_TRIES = 500  # Windows: the tries, 10 ms apart, to remove the own lock file
 FLOW_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 
 
@@ -282,20 +283,6 @@ def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True, label=None):
         return None, str(exc)
 
 
-def powershell_command(script):
-    """(argv, env) that run a PowerShell `script` on Windows.
-
-    `pwsh` (PowerShell 7) runs it when it exists. Else `powershell` (Windows PowerShell 5.1)
-    runs it with `PSModulePath` removed: a value that PowerShell 7 set hides the modules of 5.1,
-    so cmdlets such as Get-CimInstance fail. env is None when the environment stays as it is.
-    """
-    flags = ['-NoProfile', '-NonInteractive', '-Command', script]
-    if shutil.which('pwsh'):
-        return ['pwsh'] + flags, None
-    env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
-    return ['powershell'] + flags, env
-
-
 CHILD_WATCH = []  # callables(label, pid): Journal.step puts one here while its do() runs
 
 
@@ -413,27 +400,6 @@ def session_active(st):
     """The run is still going: its supervisor lives and has not ended (it may linger after the
     end to wake the chat, which does not count)."""
     return pid_alive(st.get('pid')) and st.get('status') not in ('done', 'failed', 'stopped')
-
-
-def win_pid_alive(pid):
-    """True/False from the Windows API without starting a process; None when it cannot tell."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return ctypes.get_last_error() == 5  # access denied: it exists
-        try:
-            code = wintypes.DWORD()
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return None
-            return code.value == 259  # STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
-    except Exception:
-        return None
 
 
 def pid_alive(pid):
@@ -562,6 +528,25 @@ def _take_over(path, seen):
     return False
 
 
+def _release(path, token):
+    """Remove the own lock file (it still holds token).
+
+    On Windows a waiter that reads the file at this moment makes the removal fail. A lock that
+    stays would belong to a live owner, which nobody takes over: try again for a short time.
+    """
+    for attempt in range(RELEASE_TRIES):
+        try:
+            if path.read_text(encoding='utf-8') == token:
+                path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if not WINDOWS or attempt == RELEASE_TRIES - 1:
+                return
+            time.sleep(0.01)
+
+
 @contextlib.contextmanager
 def file_lock(path, wait=None, stale=None, poll=0.05):
     """Hold the lock file path for the with block; works across processes and threads.
@@ -607,8 +592,4 @@ def file_lock(path, wait=None, stale=None, poll=0.05):
         yield path
     finally:
         _held.paths = [p for p in held_locks() if p is not path]
-        try:
-            if path.read_text(encoding='utf-8') == token:
-                path.unlink()
-        except OSError:
-            pass
+        _release(path, token)

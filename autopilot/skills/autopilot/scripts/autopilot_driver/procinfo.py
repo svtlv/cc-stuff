@@ -1,6 +1,7 @@
-"""Process facts: the agent host of this process, the start token of a pid, a child that
-outlives a killed parent."""
+"""Process facts: the agent host of this process, the start token of a pid, the PowerShell
+command of Windows, a child that outlives a killed parent."""
 import os
+import shutil
 import subprocess
 import tempfile
 
@@ -25,6 +26,41 @@ def detect_host():
     sandboxed = bool(env.get('CODEX_SANDBOX') or env.get('CODEX_SANDBOX_NETWORK_DISABLED'))
     return {'name': name, 'sandboxed': sandboxed,
             'network_disabled': bool(env.get('CODEX_SANDBOX_NETWORK_DISABLED'))}
+
+
+def win_pid_alive(pid):
+    """True/False from the Windows API without starting a process; None when it cannot tell."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied: it exists
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def powershell_command(script):
+    """(argv, env) that run a PowerShell `script` on Windows.
+
+    `pwsh` (PowerShell 7) runs it when it exists. Else `powershell` (Windows PowerShell 5.1)
+    runs it with `PSModulePath` removed: a value that PowerShell 7 set hides the modules of 5.1,
+    so cmdlets such as Get-CimInstance fail. env is None when the environment stays as it is.
+    """
+    flags = ['-NoProfile', '-NonInteractive', '-Command', script]
+    if shutil.which('pwsh'):
+        return ['pwsh'] + flags, None
+    env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
+    return ['powershell'] + flags, env
 
 
 def win_start_time(pid):
