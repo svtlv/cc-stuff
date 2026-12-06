@@ -11,9 +11,9 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Start the supervisor outside the host | none | queued | — | — | — |
-| 2 | Make the driver state and operations kill-safe | none | queued | — | — | — |
-| 3 | Show every question so the user sees it, without a blocking dialog | none | queued | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | — |
+| 1 | Start the supervisor outside the host | none | running | `docs/plans/20261206-story-1-start-the-supervisor-outside-the-host.md` | `feature/autopilot-limit-recovery-1-start-the-supervisor-outside-the-host` | — |
+| 2 | Make the driver state and operations kill-safe | none | running | `docs/plans/20261206-autopilot-story-2-kill-safe-driver.md` | `feature/autopilot-limit-recovery-2-make-the-driver-state-and-operations-kil` | — |
+| 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
 | 4 | Resume every autopilot process at its exact step | 2 | queued | — | — | — |
 | 5 | Record the account and probe the quota | 1 | queued | — | — | — |
 | 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
