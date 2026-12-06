@@ -20,7 +20,11 @@ between.
 The runner commits on the branch while it works, so the chat never edits
 repository files during a run. Changes go through a safe point: `AP stop
 <session> --after-task` lets the current task finish and commit (during a
-review, the current review round), then stops. `AP resume <session>` starts
+review, the current review round), then stops. Ticked boxes without the
+commit do not count: the update line says `waiting for the commit` and the
+stop waits. If the runner stops with uncommitted ticked work anyway, the
+`stopped` event names the task and the files, and `AP resume` refuses until
+the changes are committed or the listed files are discarded. `AP resume <session>` starts
 again with the same plan, flags and flow, from the first open task.
 
 | User asks | Action |

@@ -183,12 +183,17 @@ start line also says what the task is going to do, and a done line with its time
 and what it did. The plan file is not counted in the changed files: the
 runner commits its ticked boxes with the code. When agrouter could not
 route a step, a fallback line comes first: why routing failed, and the CLI
-defaults it ran on instead. Reviews get one line
+defaults it ran on instead. A task counts as done only with its commit.
+When all its boxes are ticked and the commit is not there, the line is
+`… Task N/M: title: boxes ticked, waiting for the commit` (once). When a task
+section starts and no box is open, the line is `▶ All tasks done; checking the
+plan, then reviews`. Reviews get one line
 each, and commits outside tasks (review fixes) get their own line.
 
 | Event | Line starts with | Extra from the agent |
 |---|---|---|
-| `task-start`, `phase-start` | `▶` | None |
+| `task-start`, `phase-start`, `all-tasks-done` | `▶` | None |
+| `task-waiting` | `…` | None. All boxes are ticked and the commit is not there yet; the real `✓ done` line follows with the commit |
 | `task-done`, `commit` | `✓`, `•` | None |
 | `restart`, `error` | `⚠` | None; recovery follows only on `failed` |
 | `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run. For `request_too_long`, recommend the long-context keys and apply them between tasks (`limits.md`) |

@@ -160,7 +160,7 @@ the effort and the `Plan:` line. The table says what to add or do on top.
 | Report | Response |
 |---|---|
 | `NO NEWS` | Post nothing; run `next` again. |
-| `task-start`, `task-done`, `phase-start`, `commit`, `error`, `restart` | The line only. |
+| `task-start`, `task-waiting`, `task-done`, `all-tasks-done`, `phase-start`, `commit`, `error`, `restart` | The line only. |
 | `stalled` | The line, plus one sentence from the log's last lines on what it is stuck on. |
 | `PROMPT` | The runner needs input. Register a recommendation and triage it ("Critical or Trivial" in `response-times.md`): answer a trivial one at once with `--by agent`; show a critical one in plain text as the last part of the message, verbatim with its auto-answer time (`runtime`, 10 min: the run is blocked meanwhile), with a push notification and nothing after it ("Showing a Question" in `hosts.md`); answer with the user's reply ("Unattended Defaults"). |
 | `reminder` | The prompt got no reply at its reminder time. Show the whole form again as the last part, run `AP notify` and end the turn. |
@@ -170,7 +170,7 @@ the effort and the `Plan:` line. The table says what to add or do on top.
 | `failed` / `lost` | Show the error in one or two lines, then recover on your own per `recovery.md`: known fix or diagnosis (a read-only subagent may help), log every step, start again with the same `--flow`. Stop only when recovery needs the user or 3 rounds are used. |
 | `review-skipped` / `review-skip-queued` | The external code review was ended (or will be when it starts). One line; note it for the report. |
 | User: "skip the external review" | `AP skip-review <session>` ("External Code Review" in `reviews.md`); before the start, `-- --external-review-tool=none` instead. |
-| `stopped` | Confirm, with tasks done so far, then Step 5. |
+| `stopped` | Confirm, with tasks done so far, then Step 5. When it names uncommitted ticked work, say so: `AP resume` refuses until the changes are committed or the listed files are discarded. |
 | `done` | Step 5. |
 
 ### Staying in Charge
