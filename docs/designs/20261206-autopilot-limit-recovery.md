@@ -15,16 +15,16 @@
 | 2 | Make the driver state and operations kill-safe | none | running | `docs/plans/20261206-autopilot-story-2-kill-safe-driver.md` | `feature/autopilot-limit-recovery-2-make-the-driver-state-and-operations-kil` | — |
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
 | 4 | Resume every autopilot process at its exact step | 2 | queued | — | — | — |
-| 5 | Record the account and probe the quota | 1 | running | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | — |
-| 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
-| 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
+| 5 | Record the account and probe the quota | 1 | done | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | [#7](https://github.com/svtlv/cc-stuff/pull/7) |
+| 6 | Follow an account switch at any stage | 4, 5 | blocked | — | — | — |
+| 7 | Keep the exact runner resume across an account switch | 6 | blocked | — | — | — |
 | 8 | Restart lost supervisors with a watchdog | 1, 4 | queued | — | — | — |
-| 9 | Wake the chat at the reset and continue the flow | 6, 8 | queued | — | — | — |
+| 9 | Wake the chat at the reset and continue the flow | 6, 8 | blocked | — | — | — |
 | 10 | Count a task as done only with its commit | none | done | `docs/plans/20261206-autopilot-story-10-count-a-task-as-done-only-with-its-commit.md` | `feature/autopilot-limit-recovery-10-count-a-task-as-done-only-with-its-commi` | [#6](https://github.com/svtlv/cc-stuff/pull/6) |
-| 11 | Open a ready pull request when a stopped run finished | 2, 10 | blocked | — | — | — |
+| 11 | Open a ready pull request when a stopped run finished | 2, 10 | queued | — | — | — |
 | 12 | Give queued prompts a safety deadline | 2 | queued | — | — | — |
 | 13 | Start the epic clean and guard story branches | 2 | queued | — | — | — |
-| 14 | Carry Codex session resumes through the generated wrappers | none | queued | — | — | — |
+| 14 | Carry Codex session resumes through the generated wrappers | none | running | `docs/plans/20261206-autopilot-story-14-carry-codex-session-resumes-through-the-generated-wrappers.md` | `feature/autopilot-limit-recovery-14-carry-codex-session-resumes-through-the` | — |
 | 15 | Keep the ralphex resume match in configs and restarts | 4, 14 | queued | — | — | — |
 | 16 | Route subagents through agrouter | none | queued | — | — | — |
 | 17 | Clean Windows process launches | 1 | queued | — | — | — |
