@@ -148,7 +148,7 @@ Source: "### Story 10" of `docs/designs/20261206-autopilot-limit-recovery.md`.
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] run full test suite: `python3 -m unittest discover -s tests`
-- [ ] run `python3 scripts/validate_plugins.py`, `claude plugin validate .` and `claude plugin validate ./autopilot`
-- [ ] confirm the four "Done when" tests exist and pass: stop queued before the commit waits; stop after the commit fires at once; killed runner with uncommitted ticked work is reported; an all-done task section gives the new line
-- [ ] confirm no module in `autopilot_driver` is over 600 lines and `test_autopilot_layout.py` passes
+- [x] run full test suite: `python3 -m unittest discover -s tests`
+- [x] run `python3 scripts/validate_plugins.py`, `claude plugin validate .` and `claude plugin validate ./autopilot`
+- [x] confirm the four "Done when" tests exist and pass: stop queued before the commit waits; stop after the commit fires at once; killed runner with uncommitted ticked work is reported; an all-done task section gives the new line
+- [x] confirm no module in `autopilot_driver` is over 600 lines and `test_autopilot_layout.py` passes
