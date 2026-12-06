@@ -23,13 +23,12 @@ So a Windows user with a host that has no notification tool can miss a timed que
 
 - [ ] On Windows, `wake.notify` shows a notification and returns `sent`. Use a tool that every supported Windows has (for example a toast through `powershell.exe`), with no new Python package.
 - [ ] The title and the text reach the tool as data, not as script source. A quote, a backslash or a `$` in them cannot change the script. This is the rule that the macOS call follows.
-- [ ] The call opens no console window (`common.NO_WINDOW`) and never runs with the inherited `PSModulePath` (see the related PowerShell item).
+- [ ] The call opens no console window (`common.NO_WINDOW`) and never runs with the inherited `PSModulePath` (use `common.powershell_command`).
 - [ ] `no-tool` stays the result when the tool is missing, and `failed` when it exits with a non-zero code.
 - [ ] A test checks the Windows argv and that the title and the text are data (fake `run_quiet` and `shutil.which`).
 
 ## Related work
 
 - Epic `docs/designs/20261206-autopilot-limit-recovery.md`, Story 17 (clean Windows process launches): the same Windows PowerShell and window rules apply to this call.
-- [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md): `common.NO_WINDOW` and the process rules on Windows.
-- [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md): a PowerShell call from the driver must not inherit `PSModulePath`.
+- `common.NO_WINDOW` and `common.powershell_command` (Story 17): the process rules on Windows. A PowerShell call from the driver uses `pwsh`, or `powershell.exe` without `PSModulePath`.
 - Epic Story 3 (show every question): it adds `AP notify` and `--notify`, and found this gap.

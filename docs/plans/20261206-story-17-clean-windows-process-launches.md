@@ -89,12 +89,12 @@ Two Windows problems get fixed. First, the runner starts in a visible console wi
 - Modify: `docs/backlog/README.md`
 - Modify: `docs/backlog/20261206-autopilot-windows-desktop-notification.md` (lines 33-34 link to both deleted files; remove or change these two links)
 
-- [ ] write the agrouter note as a backlog item (`worth: yes`, `priority: P3`, no `where` in this repository): evidence from the ATH-2391 Windows run (`Get-FileHash is not recognized`), and the request that `install-windows.ps1` call `Microsoft.PowerShell.Utility\Get-FileHash` by its module name or fall back to `certutil -hashfile`; add its line to the agrouter lines of the README
-- [ ] delete the two finished items and their README lines; renumber the ordered list
-- [ ] remove or change the two links in `20261206-autopilot-windows-desktop-notification.md` (lines 33-34)
-- [ ] grep the repository for further links to the two deleted file names and fix each link (do not touch `docs/plans/completed/` or the epic design text)
-- [ ] if the existing layout or backlog tests count items or check links, update them; run the backlog link check in the tests
-- [ ] run project test suite - must pass before task 5
+- [x] write the agrouter note as a backlog item (`worth: yes`, `priority: P3`, no `where` in this repository): evidence from the ATH-2391 Windows run (`Get-FileHash is not recognized`), and the request that `install-windows.ps1` call `Microsoft.PowerShell.Utility\Get-FileHash` by its module name or fall back to `certutil -hashfile`; add its line to the agrouter lines of the README
+- [x] delete the two finished items and their README lines; renumber the ordered list
+- [x] remove or change the two links in `20261206-autopilot-windows-desktop-notification.md` (lines 33-34)
+- [x] grep the repository for further links to the two deleted file names and fix each link (do not touch `docs/plans/completed/` or the epic design text)
+- [x] if the existing layout or backlog tests count items or check links, update them; run the backlog link check in the tests (no such test existed; added `BacklogLinks` in `tests/test_autopilot_layout.py`)
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Verify acceptance criteria
 

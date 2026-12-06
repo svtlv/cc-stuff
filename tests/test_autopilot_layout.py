@@ -283,3 +283,33 @@ class InstallDocWindowsRows(unittest.TestCase):
         self.assertIn('```powershell', note)
         for row in self.windows_rows():
             self.assertIn('Windows PowerShell Commands', row)
+
+
+class BacklogLinks(unittest.TestCase):
+    """Every relative link in the backlog points to a file, and the finished Windows items are gone."""
+    BACKLOG = ROOT / 'docs/backlog'
+    LINK_RE = re.compile(r'\]\(([^)#\s]+\.md)\)')
+
+    def test_every_relative_link_in_the_backlog_resolves(self):
+        for path in sorted(self.BACKLOG.glob('*.md')):
+            for link in self.LINK_RE.findall(path.read_text(encoding='utf-8')):
+                if link.startswith('http'):
+                    continue
+                with self.subTest(file=path.name, link=link):
+                    self.assertTrue((path.parent / link).exists())
+
+    def test_every_item_has_a_line_in_the_readme(self):
+        readme = (self.BACKLOG / 'README.md').read_text(encoding='utf-8')
+        for path in sorted(self.BACKLOG.glob('2*.md')):
+            with self.subTest(item=path.name):
+                self.assertIn(f'({path.name})', readme)
+
+    def test_the_finished_windows_items_are_deleted_and_the_agrouter_note_exists(self):
+        for name in ('20261203-autopilot-windows-runner-console-window.md',
+                     '20261203-autopilot-windows-powershell-module-path.md'):
+            with self.subTest(item=name):
+                self.assertFalse((self.BACKLOG / name).exists())
+        note = (self.BACKLOG / '20261206-agrouter-installer-get-filehash.md').read_text(encoding='utf-8')
+        for token in ('worth: yes', 'priority: P3', 'Get-FileHash', 'certutil'):
+            self.assertIn(token, note)
+        self.assertNotIn('\nwhere:', note)

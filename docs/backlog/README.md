@@ -27,13 +27,10 @@ The linked records contain the requirements, status, and owner decisions. This o
    Cover a worker that never adds its question. Keep the normal queue-head timer after admission.
 10. [Forward Codex session resumes through the wrapper](20261203-autopilot-codex-wrapper-resume.md) (P2).
     Verify all three wrappers and the real CLI path. Coordinate with persistent ralphex resume; do not pin a model.
-11. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
-    Preserve stop, review-break, and restart behavior.
-12. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-13. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
-14. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
+11. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
+12. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
-15. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+13. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
     `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
 
 ## Value decision open (`worth: later`)
@@ -60,3 +57,5 @@ The runner-lifetime, account-switch, and reset-wake items have different require
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
 - [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
   Closes the gap between the driver check and the agrouter config read.
+- [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
+  `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
