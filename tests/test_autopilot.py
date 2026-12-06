@@ -2503,6 +2503,7 @@ class Publish(unittest.TestCase):
         self.assertEqual((out['branch'], out['base']), ('feature-x', 'develop'))
         self.assertIn('created from develop', out['base_why'])
         self.assertTrue(out['pr']['draft'])
+        self.assertEqual(out['draft_reasons'], ['the run is failed'])
 
     def test_base_missing_on_the_remote_falls_back_to_the_default_branch(self):
         git(self.repo, 'branch', 'local-only')
@@ -2522,6 +2523,112 @@ class Publish(unittest.TestCase):
         off = self.publish(self.session('master'), '--mode', 'off')
         self.assertEqual((off['pushed'], off['skipped']),
                          (False, 'publish --mode off: the user asked to keep the branch local'))
+
+    # --- publish decides ready or draft from the facts (Story 11) ---
+    def reset(self, folder):
+        """Drop the run branch, also on the remote, so the next case pushes it fresh."""
+        git(self.repo, 'worktree', 'remove', '--force', str(folder))
+        git(self.repo, 'branch', '-D', 'add-cache')
+        git(self.remote, 'branch', '-D', 'add-cache')
+
+    def create_call(self):
+        return [c for c in self.gh() if c[:2] == ['pr', 'create']][-1]
+
+    def body_of(self, call):
+        return call[call.index('--body') + 1]
+
+    def archive(self, folder):
+        (folder / 'docs/plans/completed').mkdir()
+        git(folder, 'mv', self.PLAN_REL, 'docs/plans/completed/20261116-add-cache.md')
+        git(folder, 'commit', '-qm', 'archive')
+
+    def assert_draft(self, out, *parts):
+        """A draft: the output, the create call and the body all hold the reason."""
+        create = self.create_call()
+        self.assertIn('--draft', create)
+        self.assertTrue(out['pr']['draft'], out)
+        self.assertTrue(out['draft_reasons'], out)
+        for part in parts:
+            self.assertTrue(any(part in r for r in out['draft_reasons']), out['draft_reasons'])
+            self.assertIn(part, self.body_of(create))
+        self.assertIn('Draft because:', self.body_of(create))
+
+    def test_a_stopped_run_that_finished_gets_a_ready_pull_request(self):
+        for how in ('archived plan', 'final line'):
+            with self.subTest(how=how):
+                sid, folder, _ = self.run_of(log='' if how == 'archived plan' else self.FINAL_LOG)
+                if how == 'archived plan':
+                    self.archive(folder)
+                out = self.publish(sid)
+                self.assertIsNone(out['skipped'], out)
+                self.assertEqual(out['draft_reasons'], [])
+                self.assertFalse(out['pr']['draft'])
+                self.assertNotIn('--draft', self.create_call())
+                self.assertNotIn('Draft because', self.body_of(self.create_call()))
+                self.reset(folder)
+
+    def test_a_run_stopped_in_the_reviews_is_a_draft_with_the_reason(self):
+        cases = {
+            'code review': dict(events=[self.section('code review')]),
+            'implementing tasks': dict(events=[self.section('implementing tasks')]),
+            'review-skipped then the claude review': dict(
+                events=[{'kind': 'review-skipped'}, self.section('code review')]),
+        }
+        for name, extra in cases.items():
+            with self.subTest(case=name):
+                sid, folder, _ = self.run_of(log='', **extra)
+                out = self.publish(sid)
+                self.assert_draft(out, 'the reviews did not finish (stopped in ')
+                self.reset(folder)
+
+    def test_open_work_and_changed_files_give_a_draft_with_that_reason(self):
+        sid, folder, _ = self.run_of(plan_text=self.PLAN_OPEN)
+        self.assert_draft(self.publish(sid), '1 open boxes (Task 2: Second)')
+        self.reset(folder)
+        sid, folder, _ = self.run_of(plan_text=self.PLAN_OPEN)
+        (folder / self.PLAN_REL).write_text(self.PLAN_DONE, encoding='utf-8')
+        self.assert_draft(self.publish(sid), 'uncommitted work: Task 2: Second')
+        self.reset(folder)
+        sid, folder, _ = self.run_of()
+        (folder / 'add-cache.txt').write_text('changed', encoding='utf-8')
+        self.assert_draft(self.publish(sid), 'uncommitted changes: add-cache.txt')
+
+    def test_draft_flag_forces_a_draft_for_a_finished_stopped_run(self):
+        sid, folder, _ = self.run_of()
+        out = self.publish(sid, '--draft')
+        self.assert_draft(out, '--draft was set')
+        self.assertEqual(out['draft_reasons'], ['--draft was set'])
+
+    def test_a_done_run_is_still_ready_and_a_failed_run_names_its_status(self):
+        self.work('add-cache')
+        out = self.publish(self.session('master', status='done'))
+        self.assertEqual((out['draft_reasons'], out['pr']['draft']), ([], False))
+        self.assertNotIn('--draft', self.create_call())
+
+    def crash_publish(self, sid, point):
+        res = subprocess.run([sys.executable, str(DRIVER), 'publish', sid], cwd=self.repo,
+                             env=dict(self.env, AUTOPILOT_CRASH_AT=point), capture_output=True,
+                             text=True)
+        self.assertEqual(res.returncode, 137, res.stdout + res.stderr)
+
+    def test_a_rerun_keeps_the_stored_reasons_and_a_new_tip_decides_again(self):
+        sid, folder, _ = self.run_of()
+        (folder / 'add-cache.txt').write_text('changed', encoding='utf-8')
+        self.crash_publish(sid, 'publish.record-push.done')
+        git(folder, 'checkout', '--', 'add-cache.txt')  # the tree is clean now, the tip is the same
+        out = self.publish(sid)
+        self.assertTrue(out['resumed'], out)
+        self.assertEqual(out['draft_reasons'], ['uncommitted changes: add-cache.txt'])
+        self.assert_draft(out, 'uncommitted changes: add-cache.txt')
+        self.reset(folder)
+        # a new tip makes a new decision: the user commits the change, so nothing is open
+        sid, folder, _ = self.run_of()
+        (folder / 'add-cache.txt').write_text('changed', encoding='utf-8')
+        self.crash_publish(sid, 'publish.record-push.done')
+        git(folder, 'commit', '-qam', 'the user commits it')
+        out = self.publish(sid)
+        self.assertNotIn('resumed', out)
+        self.assertEqual(out['draft_reasons'], [])
 
 
 class ClaudeAvailability(unittest.TestCase):

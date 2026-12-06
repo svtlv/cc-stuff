@@ -684,6 +684,49 @@ class PublishStory(EpicRepo):
         self.assertEqual((step['pr'], step['published_sha'], step['session']),
                          (out['pr']['url'], out['published_sha'], name))
 
+    STORY_PLAN = 'docs/plans/20261201-story.md'
+    PLAN_DONE = '# Plan\n\n### Task 1: First\n\n- [x] code\n'
+    FINAL_LOG = ('--- claude review 1: critical/major ---\n'
+                 '[26-12-06 12:36:02] all phases completed successfully\n')
+
+    def stopped_story(self, flow, finished):
+        """A story whose run stopped with every box ticked and committed; finished: the
+        reviews ended too (the runner printed its final line)."""
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        self.work(wt, {'a.txt': 'a\n'}, 'story 1')
+        self.work(wt, {self.STORY_PLAN: self.PLAN_DONE}, 'plan')
+        name = self.session(flow, '1', wt, status='stopped')
+        (self.state / 'sessions' / name / 'output.log').write_text(
+            self.FINAL_LOG if finished else '', encoding='utf-8')
+        flows.set_step(flow, '1', 'running', session=name)
+        return wt, name
+
+    def test_a_stopped_story_run_that_finished_gets_a_ready_request(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=True)
+        out = self.publish(name, wt)
+        self.assertEqual(out['draft_reasons'], [])
+        self.assertFalse(out['pr']['draft'])
+        self.assertNotIn('--draft', self.gh()[-1])
+        self.assertEqual(self.flow_json(flow)['steps']['1']['published_status'], 'stopped')
+
+    def test_a_reused_draft_of_a_finished_stopped_story_is_marked_ready(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=True)
+        out = self.publish(name, wt, env={**self.env, 'FAKE_PR_BASE': EPIC, 'FAKE_PR_DRAFT': '1'})
+        self.assertEqual((out['pr']['created'], out['pr']['draft'], out['draft_reasons']),
+                         (False, False, []))
+        self.assertEqual(self.gh()[-1][:2], ['pr', 'ready'])
+
+    def test_a_reused_draft_that_stays_a_draft_keeps_its_body_and_names_the_reason(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=False)
+        out = self.publish(name, wt, env={**self.env, 'FAKE_PR_BASE': EPIC, 'FAKE_PR_DRAFT': '1'})
+        self.assertEqual((out['pr']['created'], out['pr']['draft']), (False, True))
+        self.assertEqual(out['draft_reasons'], ['the reviews did not finish (no phase was seen)'])
+        self.assertFalse([c for c in self.gh() if c[:2] in (['pr', 'ready'], ['pr', 'edit'],
+                                                             ['pr', 'create'])])
+
     def test_a_later_push_by_another_client_is_not_recorded_as_published(self):
         flow, _ = self.start()
         wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)

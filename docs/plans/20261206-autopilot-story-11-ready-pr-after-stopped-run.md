@@ -86,18 +86,18 @@ Note: each failed check adds one reason. No reason gives a ready pull request. A
 - Modify: `tests/test_autopilot.py`
 - Modify: `tests/test_autopilot_steps.py`
 
-- [ ] in `push_run`, replace the status test with `reasons = draft_reasons(...)` and `draft = bool(reasons)`. Compute it once, in a journal step placed AFTER the `backlog` step (that step commits files in `folder`, so the changed-files check must see the tree after it) and BEFORE the pull request step. Store the result with `j.store(...)` in the journal data, so a rerun that continues the journal reads the stored reasons and does not read live git and log state again. A user commit between two runs then changes neither the draft decision nor `result_id`. A new journal run (a new branch tip) computes the reasons again. Add `reasons` to the `result_id` digest, so the digest also follows the stored list
-- [ ] when `draft` is true, add a "Draft because:" section (one line per reason) to the pull request body, also when the body comes from `--body-file`
-- [ ] add `draft_reasons` to the command output (a list; empty for a ready pull request), also when an existing draft is reused and stays a draft. The body of an existing request is never changed. Make `skipped` and the decision-log text name the reasons when a draft opens. Keep `result_id` stable for a rerun: it uses the stored reasons, not a new computation
-- [ ] keep the reuse path: a reused story draft becomes ready when `reasons` is empty (it was `status == done` before). When `mark_ready` fails, keep its reason as before
-- [ ] update the `--draft` help text in `cli.py`: "open as a draft (also when the run did not finish its tasks or reviews)"
-- [ ] test: a stopped run with all boxes ticked and committed, and the plan archived (and one with the final output line), gives a ready pull request: no `--draft` in the `gh pr create` call, `draft_reasons == []`
-- [ ] test: a run stopped in `code review` (and one stopped in `implementing tasks` with all boxes ticked, and one with a `review-skipped` event then a stop in the Claude review) gives a draft; the body and the output state the reason
-- [ ] test: a stopped run with an open box, one with ticked work not committed, and one with a changed tracked file each give a draft with that reason
-- [ ] test: a rerun of a journaled publish after the user committed the open work keeps the stored reasons and the same `result_id`; a new tip makes a new decision
-- [ ] test: `--draft` forces a draft for a finished stopped run; a `done` run is still ready; update the existing `status='failed'` test to check the new reason
-- [ ] test in `test_autopilot_steps.py`: a story run that stopped and finished gets a ready request; a reused draft of that story is marked ready; a reused draft that stays a draft gives `draft_reasons` and its body is not changed
-- [ ] run project test suite - must pass before task 3
+- [x] in `push_run`, replace the status test with `reasons = draft_reasons(...)` and `draft = bool(reasons)`. Compute it once, in a journal step placed AFTER the `backlog` step (that step commits files in `folder`, so the changed-files check must see the tree after it) and BEFORE the pull request step. Store the result with `j.store(...)` in the journal data, so a rerun that continues the journal reads the stored reasons and does not read live git and log state again. A user commit between two runs then changes neither the draft decision nor `result_id`. A new journal run (a new branch tip) computes the reasons again. Add `reasons` to the `result_id` digest, so the digest also follows the stored list
+- [x] when `draft` is true, add a "Draft because:" section (one line per reason) to the pull request body, also when the body comes from `--body-file`
+- [x] add `draft_reasons` to the command output (a list; empty for a ready pull request), also when an existing draft is reused and stays a draft. The body of an existing request is never changed. Make `skipped` and the decision-log text name the reasons when a draft opens. Keep `result_id` stable for a rerun: it uses the stored reasons, not a new computation
+- [x] keep the reuse path: a reused story draft becomes ready when `reasons` is empty (it was `status == done` before). When `mark_ready` fails, keep its reason as before
+- [x] update the `--draft` help text in `cli.py`: "open as a draft (also when the run did not finish its tasks or reviews)"
+- [x] test: a stopped run with all boxes ticked and committed, and the plan archived (and one with the final output line), gives a ready pull request: no `--draft` in the `gh pr create` call, `draft_reasons == []`
+- [x] test: a run stopped in `code review` (and one stopped in `implementing tasks` with all boxes ticked, and one with a `review-skipped` event then a stop in the Claude review) gives a draft; the body and the output state the reason
+- [x] test: a stopped run with an open box, one with ticked work not committed, and one with a changed tracked file each give a draft with that reason
+- [x] test: a rerun of a journaled publish after the user committed the open work keeps the stored reasons and the same `result_id`; a new tip makes a new decision
+- [x] test: `--draft` forces a draft for a finished stopped run; a `done` run is still ready; update the existing `status='failed'` test to check the new reason
+- [x] test in `test_autopilot_steps.py`: a story run that stopped and finished gets a ready request; a reused draft of that story is marked ready; a reused draft that stays a draft gives `draft_reasons` and its body is not changed
+- [x] run project test suite - must pass before task 3
 
 ### Task 3: Docs and backlog cleanup
 

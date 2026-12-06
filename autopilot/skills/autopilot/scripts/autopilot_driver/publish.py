@@ -2,6 +2,7 @@
 import json
 import re
 import shutil
+import types
 from pathlib import Path
 
 from . import common, journal
@@ -363,7 +364,7 @@ def push_run(args, sdir, meta, st, story, ops):
            'mode': mode, 'pushed': False, 'pr': None, 'skipped': None, 'backlog': None}
     if story:
         out['step'] = story[1]
-    j, local = None, None
+    j, local, reasons = None, None, []
 
     def record(skipped):
         """The flow record (again: prepare dropped the request) and the decision line, which
@@ -378,9 +379,12 @@ def push_run(args, sdir, meta, st, story, ops):
                             published=common.now())
             except (FlowError, common.LockTimeout) as exc:
                 die(f'published, but could not record it in flow.json: {exc}')
-        text = (f"Opened pull request {out['pr']['url']} ({branch} into {base})"
+        text = (f"Opened {'draft ' if reasons else ''}pull request {out['pr']['url']} "
+                f"({branch} into {base})" + (f" as a draft because: {'; '.join(reasons)}" if reasons else '')
                 if out['pr'] and out['pr'].get('created')
-                else f"Updated pull request {out['pr']['url']}" if out['pr']
+                else f"Updated pull request {out['pr']['url']}"
+                + (f" (a draft because: {'; '.join(reasons)})" if reasons and out['pr'].get('draft') else '')
+                if out['pr']
                 else f'Pushed {branch} to {out.get("remote")}' if out['pushed']
                 else f'Did not publish {branch}')
         if j and logged(skipped):
@@ -392,7 +396,7 @@ def push_run(args, sdir, meta, st, story, ops):
 
     def result_id(skipped):
         return journal.digest(local if out['pushed'] else None, (out['pr'] or {}).get('url'),
-                              st.get('status'), skipped)
+                              st.get('status'), skipped, reasons)
 
     def logged(skipped):
         """True when the last result line of this operation is this result."""
@@ -445,6 +449,14 @@ def push_run(args, sdir, meta, st, story, ops):
     if not out['commits']:
         return finish(f'{branch} has no commits ahead of {base}')
     out['uncommitted'] = porcelain_paths(folder)
+    if mode == 'pr':
+        # Decided once per journal run, after the backlog commit: a rerun reads the stored list,
+        # so a commit of the user between two runs changes neither the draft nor result_id.
+        # --draft is the option of this call, so it is added live, not stored.
+        if 'reasons' not in j.data:
+            j.store(reasons=draft_reasons(types.SimpleNamespace(draft=False), meta, st, sdir, folder))
+        reasons = (['--draft was set'] if args.draft else []) + list(j.data['reasons'])
+        out['draft_reasons'] = reasons
     # a story goes to the remote of its epic, also when another remote was added later
     recorded_remote = (load_flow(story[0])['epic'].get('remote')) if story else None
     remote, url = git_remote(folder, recorded_remote)
@@ -515,12 +527,14 @@ def push_run(args, sdir, meta, st, story, ops):
             base, base_why = default, f'{out["base"]} is not on {remote}: the default branch'
             out.update(base=base, base_why=base_why)
     title = args.title or pr_title(st.get('plan_file') or meta['target'], branch)
-    draft = args.draft or st.get('status') != 'done'
+    draft = bool(reasons)
     if body is None and story:
         body = (f"Story {story[1]} of the epic `{meta.get('design') or 'design'}`: "
                 f'implements `{Path(meta["target"]).name}` (autopilot run {sdir.name}).\n')
     elif body is None:
         body = f'Implements `{Path(meta["target"]).name}` (autopilot run {sdir.name}).\n'
+    if draft:
+        body = body.rstrip('\n') + '\n\nDraft because:\n' + ''.join(f'- {r}\n' for r in reasons)
     host, why = pr_tool(folder, url)
 
     def find_pr():
