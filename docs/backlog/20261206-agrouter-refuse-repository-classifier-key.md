@@ -15,7 +15,7 @@ The same gap exists for the routing docs. `routing.checked_doc` resolves each re
 ## Acceptance criteria
 
 - [ ] Agrouter ignores `url` and `api_key` of a `[classifier.*]` section that comes from the local layer (`.agrouter/config`), or refuses it with a config error. The global layer, the environment and `--api-key` keep working.
-- [ ] Agrouter ignores `classifier_provider` from the local layer too, or binds `AGROUTER_CLASSIFIER_API_KEY` to the provider of the global layer. Autopilot refuses a repository `classifier_provider` today.
+- [ ] Agrouter ignores `classifier_provider` from the local layer too, or binds `AGROUTER_CLASSIFIER_API_KEY` to the provider of the global layer. Autopilot refuses a repository `classifier_provider` other than `typesafe` or `openai` today.
 - [ ] Agrouter refuses a `--doc` path whose real path is outside its working directory, unless a flag or setting allows it. A path that the user gives in the global config may stay allowed.
 - [ ] A flag or setting lets a user keep the old behavior on purpose.
 - [ ] Tests: a local `url` does not receive the key; the global `url` still does.

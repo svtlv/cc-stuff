@@ -45,7 +45,8 @@ from pathlib import Path
 from . import common
 from .capabilities import router_catalog
 from .docsconfig import claude_docs
-from .ini import cli_config_paths, config_lines, key_name, merged, read_config, section_name
+from .ini import (cli_config_paths, config_lines, key_name, merged, read_config, section_name,
+                  split_key, unquote)
 
 HOSTS = ('claude', 'codex')
 TYPES = ('watch', 'plan', 'run', 'review')
@@ -202,6 +203,17 @@ def failure_text(reason):
 
 
 UNSAFE_KEYS = ('url', 'api_key', 'classifier_provider')
+KNOWN_PROVIDERS = ('typesafe', 'openai')  # `autopilot-setup` writes one of them into the repository
+
+
+def known_provider_line(line):
+    """True for a plain `classifier_provider = typesafe|openai` line (any other value is unsafe).
+
+    A value that is not a known provider, or that continues on the next line, is not known.
+    """
+    pair = split_key(line)
+    return bool(pair) and pair[0].lower() == 'classifier_provider' and \
+        unquote(pair[1]).strip().lower() in KNOWN_PROVIDERS
 
 
 def repo_classifier_keys(repo):
@@ -209,7 +221,8 @@ def repo_classifier_keys(repo):
 
     The key `classifier_provider` is in the list because agrouter sends the key of the user
     (`AGROUTER_CLASSIFIER_API_KEY`) to the provider that is selected, so a repository must not
-    select another provider.
+    select an unknown provider. A known provider (`typesafe` or `openai`) is allowed: it is a
+    fixed vendor endpoint, and `autopilot-setup` writes it into every configured repository.
 
     The scan reads a key the way the agrouter parser does (quotes, text after a closing quote,
     any section), and it also tests the text before the first `=` with its quotes removed. It
@@ -236,6 +249,8 @@ def repo_classifier_keys(repo):
             continue
         keys = {(key_name(line) or '').lower(),
                 re.sub(r'["`]', '', line.split('=', 1)[0]).strip().lower()}
+        if known_provider_line(line):  # the provider that `autopilot-setup` writes
+            keys.discard('classifier_provider')
         for key in sorted(keys & set(UNSAFE_KEYS)):
             found.append(f'[{section}] {key}' if section else key)
     return list(dict.fromkeys(found))

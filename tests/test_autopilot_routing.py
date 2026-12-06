@@ -263,7 +263,9 @@ class RepositoryClassifier(RouteCase):
             'byte order mark': '\ufeff[classifier.openai]\napi_key = sk-test\n',
             'text after a closing quote': '[classifier.typesafe]\n"url" junk = https://evil.example\n',
             'text after a closing backtick': '[classifier.openai]\n`api_key`x = sk-test\n',
-            'other provider': '[agrouter]\nclassifier_provider = openai\n',
+            'unknown provider': '[agrouter]\nclassifier_provider = evil\n',
+            'quoted unknown provider': '[agrouter]\n"classifier_provider" = "evil"\n',
+            'continued provider': '[agrouter]\nclassifier_provider = openai\\\nx\n',
         }
         for name, text in cases.items():
             with self.subTest(name):
@@ -273,6 +275,16 @@ class RepositoryClassifier(RouteCase):
                 self.assertIsNone(out['model'])
                 self.assertIn('the classifier key and the brief go only', out['reason'])
                 self.assertEqual(self.runs, [])
+
+    def test_a_known_repository_provider_still_reaches_the_router(self):
+        for number, text in enumerate(('[agrouter]\nclassifier_provider = typesafe\n',
+                                       '[agrouter]\nclassifier_provider = "openai"\n')):
+            with self.subTest(text):
+                self.runs.clear()
+                self.router(decision())
+                self.local(text)
+                self.assertEqual(self.route(flow='known%d' % number)['model'], 'opus')
+                self.assertEqual(len(self.runs), 1)
 
     def test_other_repository_settings_still_reach_the_router(self):
         self.router(decision())
