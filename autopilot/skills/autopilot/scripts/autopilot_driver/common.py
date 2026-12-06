@@ -104,12 +104,17 @@ NO_WINDOW = {'creationflags': 0x08000000} if WINDOWS else {}  # CREATE_NO_WINDOW
 
 
 def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True):
-    """(exit code, output); stderr=False leaves the diagnostics out of an output to parse."""
+    """(exit code, output).
+
+    stderr=False leaves the diagnostics out of an output to parse. stderr='on-failure' leaves
+    them out of a successful run and adds them when the command exits with a non-zero code.
+    """
     try:
         res = subprocess.run(**command_kwargs(argv), capture_output=True, text=True,
                              encoding='utf-8', errors='replace', timeout=timeout,
                              cwd=cwd, env=env, stdin=subprocess.DEVNULL, **NO_WINDOW)
-        return res.returncode, (res.stdout + (res.stderr if stderr else '')).strip()
+        keep = res.returncode != 0 if stderr == 'on-failure' else bool(stderr)
+        return res.returncode, (res.stdout + (res.stderr if keep else '')).strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
 

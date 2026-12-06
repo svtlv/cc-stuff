@@ -16,6 +16,9 @@ from .backlog import load_record
 from .routerlog import SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_filter
 
 
+# the fields of a route decision (AP route-agent) in the report's subagent list
+ROUTE_KEYS = ('t', 'role', 'type', 'host', 'model', 'effort', 'source', 'cached', 'reason')
+
 # the fields of a flow question in the report
 QUESTION_KEYS = ('qid', 'from', 'question', 'kind', 'decision', 'state', 'created_iso')
 
@@ -225,10 +228,13 @@ def cmd_report(args):
                      'by': d.get('by'), 'question': d.get('question'),
                      'chosen': d.get('answer') or d.get('text'), 'reason': d.get('reason'),
                      'waited_min': d.get('waited_min'), 'recommended': d.get('recommended')}
-                    for d in decisions if d.get('by', 'user') != 'user' and d.get('kind') != 'note']
+                    for d in decisions if d.get('by', 'user') != 'user'
+                    and d.get('kind') not in ('note', 'route')]
+    # the model and effort of every subagent that AP route-agent chose a start for
+    subagents = [{k: d.get(k) for k in ROUTE_KEYS} for d in decisions if d.get('kind') == 'route']
     repo = next((m.get('repo') for m in reversed(metas) if m.get('repo')), None) or \
         (info or {}).get('repo')
     git = flow_git(info, repo, metas, decisions) if repo else {}
     linked = [{'session': d.name, 'step': m.get('step')} for d, m in zip(dirs, metas)]
     emit({'flow': flow, 'sessions': sessions, 'decisions': decisions, 'timeouts': timeouts,
-          'without_user': without_user, 'git': git, **flow_parts(flow, info, linked)})
+          'without_user': without_user, 'subagents': subagents, 'git': git, **flow_parts(flow, info, linked)})
