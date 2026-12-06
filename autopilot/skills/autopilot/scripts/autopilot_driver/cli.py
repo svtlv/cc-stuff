@@ -6,7 +6,7 @@ from . import common
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
 from .timing import cmd_policy, cmd_timer
 from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
-from .docsconfig import cmd_set_docs
+from .docsconfig import cmd_set_docs, cmd_upgrade_wrapper
 from .capabilities import cmd_catalog
 from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
@@ -253,6 +253,8 @@ def build_parser(description=None):
     s.add_argument('--replace-wrapper', action='store_true',
                    help='replace a hand-written wrapper with the template')
     s.set_defaults(fn=cmd_set_docs)
+    s = sub.add_parser('upgrade-wrapper')
+    s.set_defaults(fn=cmd_upgrade_wrapper)
     s = sub.add_parser('config-show')
     s.add_argument('file')
     s.set_defaults(fn=cmd_config_show)

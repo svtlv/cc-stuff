@@ -39,6 +39,19 @@ WAKE_EVENTS = {'task-done', 'phase-start', 'all-tasks-done', 'restart', 'failed'
                'stalled', 'router-fallback', 'limit', 'limit-cleared', 'needs-input', 'auto-answered'}
 
 WRAPPER_MARKER = 'autopilot-wrapper'
+# The version of the generated Codex wrappers. The first marker line of a template reads
+# `autopilot-wrapper v<N>: ...`; a marker with no `v<N>` is version 1. v2 carries a Codex
+# session resume (`exec <options> resume <id> -`) through unchanged.
+WRAPPER_VERSION = 2
+WRAPPER_VERSION_RE = re.compile(re.escape(WRAPPER_MARKER) + r'(?:[ \t]+v(\d+))?')
+
+
+def wrapper_version(text):
+    """The version a generated wrapper's marker names: 1 for a bare marker, None for no marker."""
+    found = WRAPPER_VERSION_RE.search(text or '')
+    if not found:
+        return None
+    return int(found.group(1)) if found.group(1) else 1
 
 # a chat restarts its watch within this time; a worker renews its lease within it too
 WATCH_GAP_S = float(os.environ.get('AUTOPILOT_WATCH_GAP_S', 180))

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import common
-from .common import die, emit, ROUTER, SCRIPT, WRAPPER_MARKER
+from .common import die, emit, ROUTER, SCRIPT, WRAPPER_MARKER, WRAPPER_VERSION, wrapper_version
 from .ini import cli_config_paths, ini_set, merged
 
 
@@ -37,12 +37,15 @@ def parse_wrapper(repo, codex_command):
     if not wrapper or not wrapper.is_file():
         return None
     text = wrapper.read_text(encoding='utf-8', errors='replace')
+    versions = [wrapper_version(text)]
     if wrapper.suffix.lower() == '.cmd':
         companion = wrapper.with_suffix('.py')
         if companion.is_file() and companion.name in text:
             python_text = companion.read_text(encoding='utf-8', errors='replace')
             if WRAPPER_MARKER in python_text:
                 text = python_text
+                versions.append(wrapper_version(python_text))
+    versions = [v for v in versions if v is not None]
     docs, folders = [], []
     literal = {'docs': [], 'doc_dirs': []}  # single-quoted words: exact paths, "$" included
     # template style: docs=( 'x' ) doc_dirs=( 'docs/x' ) (older: "x"); hand-written:
@@ -69,7 +72,9 @@ def parse_wrapper(repo, codex_command):
         return bool(d) and '--doc' not in d and '$' not in d
     docs = [d for d in docs if is_path(d)] + literal['docs']
     folders = [d for d in folders if is_path(d)] + literal['doc_dirs']
+    # a cmd and Python pair counts as old when either file is old
     return {'path': codex_command, 'style': 'autopilot' if WRAPPER_MARKER in text else 'hand-written',
+            'version': min(versions) if versions else None,
             'routes': ROUTER in text, 'docs': sorted(set(docs)), 'doc_dirs': sorted(set(folders))}
 
 
@@ -113,14 +118,60 @@ def cmd_set_docs(args):
             result['wrapper'] = (f"{wrapper['path']} is hand-written and was not changed; "
                                  'pass --replace-wrapper to replace it with the template')
         else:
-            argv = ['install-wrapper', '--force', '--docs', *args.docs, '--doc-dirs', *args.doc_dirs]
-            if Path(wrapper['path']).suffix.lower() == '.cmd':
-                argv.append('--windows')
-            res = subprocess.run([sys.executable, str(SCRIPT), *argv], cwd=repo,
-                                 capture_output=True, text=True)
-            result['wrapper'] = json.loads(res.stdout or '{}')
-            command = result['wrapper'].get('codex_command')
-            if command and command != wrapper['path']:
-                local.write_text(ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
-                                         'codex_command', command), encoding='utf-8')
+            result['wrapper'] = regenerate_wrapper(repo, wrapper, args.docs, args.doc_dirs)
     emit(result)
+
+
+def regenerate_wrapper(repo, wrapper, docs, doc_dirs):
+    """Write the template again over a wrapper (install-wrapper --force) with the given doc lists.
+
+    The .cmd and .py pair stays a pair. When the new wrapper has another path, codex_command in
+    the repository config follows it. Run from the repository root: install-wrapper writes
+    the relative folder .ralphex/scripts. Return the install-wrapper result.
+    """
+    argv = ['install-wrapper', '--force', '--docs', *docs, '--doc-dirs', *doc_dirs]
+    if Path(wrapper['path']).suffix.lower() == '.cmd':
+        argv.append('--windows')
+    res = subprocess.run([sys.executable, str(SCRIPT), *argv], cwd=repo,
+                         capture_output=True, text=True)
+    result = json.loads(res.stdout or '{}')
+    command = result.get('codex_command')
+    if command and command != wrapper['path']:
+        local = Path(repo) / '.ralphex/config'
+        local.write_text(ini_set(local.read_text(encoding='utf-8') if local.exists() else '',
+                                 'codex_command', command), encoding='utf-8')
+    return result
+
+
+def cmd_upgrade_wrapper(args):
+    """Write an older generated Codex wrapper again, with its doc lists kept.
+
+    A hand-written wrapper and a current one stay as they are. The doc lists come from the
+    wrapper itself, so no list is lost.
+    """
+    repo = common.git_root()
+    if not repo:
+        die('not inside a git repository')
+    eff = merged(cli_config_paths(repo)).get('', {})
+    wrapper = parse_wrapper(repo, eff.get('codex_command'))
+    if not wrapper:
+        emit({'ok': True, 'upgraded': False, 'wrapper': None,
+              'message': 'no Codex wrapper is configured (codex_command); nothing to upgrade'})
+        return
+    base = {'ok': True, 'upgraded': False, 'path': wrapper['path'], 'version': wrapper['version']}
+    if wrapper['style'] == 'hand-written':
+        emit(dict(base, message=f"{wrapper['path']} is hand-written and was not changed; "
+                                'pass --replace-wrapper to set-docs to replace it with the template'))
+    elif wrapper['version'] >= WRAPPER_VERSION:
+        emit(dict(base, message=f"{wrapper['path']} is version {wrapper['version']}: "
+                                'it is current and was not changed'))
+    else:
+        install = regenerate_wrapper(repo, wrapper, wrapper['docs'], wrapper['doc_dirs'])
+        if 'error' in install or not install.get('ok'):
+            die(f"the wrapper {wrapper['path']} was not upgraded: "
+                f"{install.get('error') or 'install-wrapper gave no result'}")
+        emit(dict(base, upgraded=True, to=WRAPPER_VERSION, files=install.get('files'),
+                  codex_command=install.get('codex_command'),
+                  docs=wrapper['docs'], doc_dirs=wrapper['doc_dirs'],
+                  message=f"{wrapper['path']} was version {wrapper['version']}; "
+                          f'it is now version {WRAPPER_VERSION}'))
