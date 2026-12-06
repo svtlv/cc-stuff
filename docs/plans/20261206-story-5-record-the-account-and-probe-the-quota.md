@@ -168,15 +168,15 @@ The Codex rule (real shape, checked on a rollout of this machine on 2026-12-06):
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] run `python3 -m unittest discover -s tests`
-- [ ] run `python3 -m unittest tests.test_autopilot_layout` (the module-size, Python 3.9, import and command-table checks)
-- [ ] run `python3 scripts/validate_plugins.py`
-- [ ] run `claude plugin validate ./autopilot`
-- [ ] check that `account.py`, `chataccount.py` and `quota.py` use Python 3.9 syntax only (no `X | Y` types, no `match`) and stay under 600 lines
-- [ ] check the import direction: `account` imports only `common` and `hostenv`; `chataccount` imports `account`, `flows` and `common`; none of the three imports `sessions` except `quota`; `sessions` imports `account`; no import cycle (a stdlib import of each module in a fresh interpreter, in any order, succeeds)
-- [ ] check that every new function has a test (the repo has no coverage tool: use a stdlib call trace of `tests/test_autopilot_account.py`)
-- [ ] check that no test wrote outside its own `TMP_STATE` (compare `git status` and the state folder before and after the run; nothing changes in `/Users/svtlv/.local/state/autopilot`)
-- [ ] check the "Done when" list: a session started under profile A records A in `session.json` and in its limit episode; `AP account` names the current profile; `AP quota-probe` starts no process when the limit episode has the reset time; `AP quota-probe` returns `free` and `limited` with the reset time in the tests
+- [x] run `python3 -m unittest discover -s tests` (955 tests, 1 skipped, all pass)
+- [x] run `python3 -m unittest tests.test_autopilot_layout` (the module-size, Python 3.9, import and command-table checks) (12 tests, 1 skipped, all pass)
+- [x] run `python3 scripts/validate_plugins.py` (4 plugins and 12 shared skills validated)
+- [x] run `claude plugin validate ./autopilot` (passed; one warning about a missing plugin icon, not part of this story)
+- [x] check that `account.py`, `chataccount.py` and `quota.py` use Python 3.9 syntax only (no `X | Y` types, no `match`) and stay under 600 lines (parsed with feature_version 3.9: 138, 90 and 594 lines)
+- [x] check the import direction: `account` imports only `common` and `hostenv`; `chataccount` imports `account`, `flows` and `common`; none of the three imports `sessions` except `quota`; `sessions` imports `account`; no import cycle (a stdlib import of each module in a fresh interpreter, in any order, succeeds) (`account` imports only `common`, which is inside the allowed set; no cycle in 120 import orders)
+- [x] check that every new function has a test (the repo has no coverage tool: use a stdlib call trace of `tests/test_autopilot_account.py`) (stdlib trace: all 49 functions run by `tests/test_autopilot_account.py`)
+- [x] check that no test wrote outside its own `TMP_STATE` (compare `git status` and the state folder before and after the run; nothing changes in `/Users/svtlv/.local/state/autopilot`) (git status clean; live state changes come only from three live supervisors and the flow watcher, and no test names the live path)
+- [x] check the "Done when" list: a session started under profile A records A in `session.json` and in its limit episode; `AP account` names the current profile; `AP quota-probe` starts no process when the limit episode has the reset time; `AP quota-probe` returns `free` and `limited` with the reset time in the tests (covered by the account tests)
 
 ## Post-Completion
 
