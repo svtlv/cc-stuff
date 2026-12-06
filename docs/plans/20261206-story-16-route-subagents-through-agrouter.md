@@ -94,12 +94,12 @@ Note: the router decides, with no Claude tokens. A failed or unknown answer give
 - Modify: `autopilot/skills/autopilot/references/report.md`
 - Modify: `tests/test_autopilot_report.py`
 
-- [ ] add a `subagents` list to `AP report`: one entry for each `kind: route` decision, with role, type, host, model, effort, source and reason
-- [ ] leave `kind: route` entries out of `without_user`
-- [ ] add a "Subagents" section to the report template, one row for each subagent
-- [ ] write a test: a test flow with two workers of the same role and type (one cached) and one watch worker shows the model and effort of each
-- [ ] write a test for a flow that has `flow.json`: `read_decisions` reads the flow-level `decisions.jsonl`, and the route entries (with `session: None`) appear in `subagents`
-- [ ] run the test suite - must pass before task 3
+- [x] add a `subagents` list to `AP report`: one entry for each `kind: route` decision, with role, type, host, model, effort, source and reason
+- [x] leave `kind: route` entries out of `without_user`
+- [x] add a "Subagents" section to the report template, one row for each subagent
+- [x] write a test: a test flow with two workers of the same role and type (one cached) and one watch worker shows the model and effort of each
+- [x] write a test for a flow that has `flow.json`: `read_decisions` reads the flow-level `decisions.jsonl`, and the route entries (with `session: None`) appear in `subagents`
+- [x] run the test suite - must pass before task 3
 
 ### Task 3: The orchestrator routes each worker start
 

@@ -82,6 +82,42 @@ class FlowReport(FlowRepo):
                           (q2['qid'], 'worker-1', 'answered', 'yes', 'auto')])
         self.assertGreater(out['questions'][1]['waited_min'], 0)
 
+    def route(self, fdir, role, type_, model, effort, source='agrouter', cached=False):
+        common.log_decision(fdir, kind='route', by='rule' if source == 'rule' else 'agrouter',
+                            role=role, type=type_, host='claude', model=model, effort=effort,
+                            source=source, cached=cached, reason=None, session=None)
+
+    def test_the_report_lists_the_routed_model_of_each_subagent(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.plan_session(flow)
+        fdir = self.state / 'flows' / flow
+        self.route(fdir, 'planner', 'plan', 'opus', 'high')
+        self.route(fdir, 'planner', 'plan', 'opus', 'high', cached=True)
+        self.route(fdir, 'watcher', 'watch', 'haiku', 'low', source='rule')
+        common.log_decision(fdir, kind='recovery', by='orchestrator', worker='plan-1',
+                            text='restarted the plan worker')
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual([(s['role'], s['type'], s['model'], s['effort'], s['source'], s['cached'])
+                          for s in out['subagents']],
+                         [('planner', 'plan', 'opus', 'high', 'agrouter', False),
+                          ('planner', 'plan', 'opus', 'high', 'agrouter', True),
+                          ('watcher', 'watch', 'haiku', 'low', 'rule', False)])
+        self.assertEqual({s['host'] for s in out['subagents']}, {'claude'})
+        # a route entry is a subagent row, not a decision made without the user
+        self.assertEqual([d['kind'] for d in out['without_user']], ['draft', 'recovery'])
+
+    def test_route_entries_of_the_flow_log_have_no_session(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        fdir = self.state / 'flows' / flow
+        self.route(fdir, 'runner', 'run', 'sonnet', None)
+        entries = report.read_decisions(fdir / 'decisions.jsonl', None)
+        self.assertEqual([(e['session'], e['kind']) for e in entries], [(None, 'route')])
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual(out['sessions'], [])
+        self.assertEqual([(s['role'], s['model'], s['effort']) for s in out['subagents']],
+                         [('runner', 'sonnet', None)])
+        self.assertEqual(out['without_user'], [])
+
     def test_a_flow_without_runner_sessions_gives_a_report(self):
         flow = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']
         q = questions.add(flow, 'orchestrator', 'One story or an epic?', 'size', 'triage',
