@@ -138,8 +138,8 @@ Note: the router decides, with no Claude tokens. A failed or unknown answer give
 
 ### Task 6: Update documentation
 
-- [ ] update `autopilot/README.md` if it lists the driver commands
-- [ ] update `AGENTS.md` only if an internal pattern changed (it did not)
+- [x] update `autopilot/README.md` if it lists the driver commands
+- [x] update `AGENTS.md` only if an internal pattern changed (it did not)
 
 ## Post-Completion
 
