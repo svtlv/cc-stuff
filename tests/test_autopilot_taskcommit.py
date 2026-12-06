@@ -567,5 +567,44 @@ class ResumeRefusesToSkipUncommittedWork(GitCase):
                                                     'target': None, 'argv': []}))
 
 
+class AllTasksDoneAndTaskLabels(SupervisorCase):
+    ALL_TICKED = TASK1_TICKED.replace('- [ ] more code', '- [x] more code')
+
+    def start_section(self, text):
+        self.plan.write_text(text, encoding='utf-8')
+        self.sup.step = {'section': 'task iteration 3', 'phase': 'implementing tasks',
+                         'at': common.now(), 'model': None}
+        self.sup.announce_step(timed_out=True)
+
+    def test_a_section_on_a_plan_with_every_box_ticked_gives_the_all_done_line(self):
+        self.start_section(self.ALL_TICKED)
+        self.assertEqual(self.events('task-start'), [])
+        [done] = self.events('all-tasks-done')
+        self.assertEqual(events.event_line(done), '▶ All tasks done; checking the plan, then reviews')
+        self.assertEqual(self.sup.state['task_log'], {})
+
+    def test_a_section_with_open_boxes_keeps_the_task_start_line(self):
+        self.start_section(TASK1_TICKED)
+        self.assertEqual(self.events('all-tasks-done'), [])
+        [start] = self.events('task-start')
+        self.assertTrue(events.event_line(start).startswith('▶ Task 2/2 started: Second'))
+
+    def test_the_all_done_event_wakes_the_chat(self):
+        self.assertIn('all-tasks-done', common.WAKE_EVENTS)
+
+    def test_a_line_without_a_task_number_or_title_has_no_question_mark(self):
+        for kind in ('task-start', 'task-done', 'task-waiting', 'heartbeat', 'stalled',
+                     'router-fallback', 'stop-queued'):
+            line = events.event_line({'kind': kind, 'minutes': 5, 'models': []}) or ''
+            self.assertNotIn('?', line, kind)
+            self.assertNotIn('Task ?', line, kind)
+
+    def test_the_task_label_has_three_forms(self):
+        self.assertEqual(events.task_label({'task': 2, 'tasks': 5}), 'Task 2/5')
+        self.assertEqual(events.task_label({'task': 2}), 'Task 2')
+        self.assertEqual(events.task_label({}), 'An unknown task')
+        self.assertIn('title unknown', events.event_line({'kind': 'task-start'}))
+
+
 if __name__ == '__main__':
     unittest.main()

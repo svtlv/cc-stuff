@@ -117,11 +117,11 @@ Source: "### Story 10" of `docs/designs/20261206-autopilot-limit-recovery.md`.
 - Modify: `autopilot/skills/autopilot/scripts/autopilot_driver/common.py`
 - Modify: `tests/test_autopilot_taskcommit.py`
 
-- [ ] in `announce_step`, when the plan has boxes and none is open (`done == total`), emit an `all-tasks-done` event instead of `task-start`, and do not write a `task_log` entry. `event_line` prints `▶ All tasks done; checking the plan, then reviews`
-- [ ] add `all-tasks-done` to `WAKE_EVENTS` in `common.py`
-- [ ] in `event_line`, build the task label in one helper and replace the `task` and `title` lines (`events.py:225` and `227`). With a known number it gives `Task n/m` (or `Task n` when the count is unknown). Without a number it gives `An unknown task`, and a missing title gives `title unknown`. No line contains `Task ?` or a bare `?`. The `heartbeat`, `stalled` and `router-fallback` branches use the same `task` variable, so this one helper fixes them too
-- [ ] tests: a `task iteration` section on a plan with every box ticked gives the new line and no `task-start`; a section with open boxes keeps today's `task-start` line; an event with no task number and no title has no `?` in its line, for `task-start`, `heartbeat`, `stalled` and `router-fallback`
-- [ ] run project test suite - must pass before task 5
+- [x] in `announce_step`, when the plan has boxes and none is open (`done == total`), emit an `all-tasks-done` event instead of `task-start`, and do not write a `task_log` entry. `event_line` prints `▶ All tasks done; checking the plan, then reviews`
+- [x] add `all-tasks-done` to `WAKE_EVENTS` in `common.py`
+- [x] in `event_line`, build the task label in one helper and replace the `task` and `title` lines (`events.py:225` and `227`). With a known number it gives `Task n/m` (or `Task n` when the count is unknown). Without a number it gives `An unknown task`, and a missing title gives `title unknown`. No line contains `Task ?` or a bare `?`. The `heartbeat`, `stalled` and `router-fallback` branches use the same `task` variable, so this one helper fixes them too
+- [x] tests: a `task iteration` section on a plan with every box ticked gives the new line and no `task-start`; a section with open boxes keeps today's `task-start` line; an event with no task number and no title has no `?` in its line, for `task-start`, `heartbeat`, `stalled` and `router-fallback`
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Update backlog and documentation
 

@@ -77,6 +77,10 @@ class ProgressMixin:
         tasks = self.plan_progress() or {}
         self.state['tasks'] = tasks
         title = tasks.get('current_task')
+        if not title and tasks.get('total') and tasks.get('done') == tasks.get('total'):
+            # every box is ticked: the section only checks the plan, so it starts no task
+            self.event('all-tasks-done', steps_done=tasks.get('done'), steps_total=tasks.get('total'))
+            return
         index, count = self.task_position(title)
         log = self.state['task_log']
         entry = log.get(title) if title else None

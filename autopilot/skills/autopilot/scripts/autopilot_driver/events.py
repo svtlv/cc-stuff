@@ -230,12 +230,20 @@ def uncommitted_stop_line(e, shown=6):
             + '. Commit or discard these changes before "resume".')
 
 
+def task_label(e):
+    """The label of the task of an event: `Task n/m`, `Task n` or `An unknown task`; never `?`."""
+    if not e.get('task'):
+        return 'An unknown task'
+    return f"Task {e['task']}/{e['tasks']}" if e.get('tasks') else f"Task {e['task']}"
+
+
 def event_line(e):
     """The fixed one-line chat update for an event; None for events the chat skips."""
     k = e['kind']
-    task = f"Task {e.get('task') or '?'}/{e.get('tasks') or '?'}"
+    task = task_label(e)
     # "### Task 2: Seed migration" -> "Seed migration": the number is already in `task`
-    title = re.sub(r'^Task\s+\d+\s*[:.\-–]?\s*', '', e.get('title') or '') or e.get('title') or '?'
+    title = (re.sub(r'^Task\s+\d+\s*[:.\-–]?\s*', '', e.get('title') or '') or e.get('title')
+             or 'title unknown')
     steps = f"steps {e['steps_done']}/{e['steps_total']}" if e.get('steps_total') else None
     if k == 'task-start':
         how = f"continued (iteration {e['iteration']})" if e.get('continued') and e.get('iteration') \
@@ -244,6 +252,8 @@ def event_line(e):
                                       model_label(e.get('model'), e.get('how')),
                                       e.get('how'), steps) if x)
         return line + (f"\n   Plan: {e['about']}" if e.get('about') else '')
+    if k == 'all-tasks-done':
+        return '▶ All tasks done; checking the plan, then reviews'
     if k == 'task-done':
         took = f" in {e['minutes']} min" if e.get('minutes') is not None else ''
         commit = f"{e['commit']} {e['subject']}" if e.get('commit') else None
