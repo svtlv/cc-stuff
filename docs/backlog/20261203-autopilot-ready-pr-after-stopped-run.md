@@ -22,5 +22,3 @@ In the Windows run of ATH-2391 (autopilot before 2.0), the publish step opened a
 
 ## Related work
 
-- [Stop after a task only when its commit exists](20261202-autopilot-stop-after-task-before-commit.md): ticked boxes without a commit must not count as done here either.
-- [No task start line when every task is done](20261202-autopilot-task-line-after-all-done.md): the same "all tasks done" state, in the update lines.

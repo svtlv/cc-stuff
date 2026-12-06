@@ -136,15 +136,15 @@ Source: "### Story 10" of `docs/designs/20261206-autopilot-limit-recovery.md`.
 - Modify: `autopilot/skills/autopilot-run/SKILL.md`
 - Modify: `autopilot/README.md` (only if it describes the stop or update lines)
 
-- [ ] delete the two backlog items and their README lines, then renumber the README list if it is numbered
-- [ ] add one backlog item in the same format as the other items (front matter `worth`, `added`, `finding_key`, `priority`; add its README line). The item is: after a runner crash (not a stop) the supervisor restarts the runner with a ticked task whose commit is missing, and the runner skips that task. The fix would reuse `uncommitted_work`. Do not fix it in this plan
-- [ ] update the `stop --after-task` and `resume` rows and the `stopped` event fields (`uncommitted`, `files`, `tasks`) in `references/driver.md`, and the "after this task" text in `references/control.md`. Mention the `waiting for the commit` line and the all-done line where the update lines are listed
-- [ ] add `task-waiting` and `all-tasks-done` to the event table in `references/monitoring.md` (near line 192): `task-waiting` starts with `…`, `all-tasks-done` with `▶`, no extra from the agent
-- [ ] add `task-waiting` and `all-tasks-done` to the response table in `autopilot-run/SKILL.md` (near line 163), in the "The line only." row
-- [ ] update `autopilot/README.md` if it describes the stop or update lines
-- [ ] update AGENTS.md only if an internal pattern changed (none expected)
-- [ ] grep the repo for the two deleted file names and fix any dangling reference
-- [ ] run project test suite - must pass before task 6
+- [x] delete the two backlog items and their README lines, then renumber the README list if it is numbered
+- [x] add one backlog item in the same format as the other items (front matter `worth`, `added`, `finding_key`, `priority`; add its README line). The item is: after a runner crash (not a stop) the supervisor restarts the runner with a ticked task whose commit is missing, and the runner skips that task. The fix would reuse `uncommitted_work`. Do not fix it in this plan
+- [x] update the `stop --after-task` and `resume` rows and the `stopped` event fields (`uncommitted`, `files`, `tasks`) in `references/driver.md`, and the "after this task" text in `references/control.md`. Mention the `waiting for the commit` line and the all-done line where the update lines are listed
+- [x] add `task-waiting` and `all-tasks-done` to the event table in `references/monitoring.md` (near line 192): `task-waiting` starts with `…`, `all-tasks-done` with `▶`, no extra from the agent
+- [x] add `task-waiting` and `all-tasks-done` to the response table in `autopilot-run/SKILL.md` (near line 163), in the "The line only." row
+- [x] update `autopilot/README.md` if it describes the stop or update lines
+- [x] update AGENTS.md only if an internal pattern changed (none expected)
+- [x] grep the repo for the two deleted file names and fix any dangling reference
+- [x] run project test suite - must pass before task 6
 
 ### Task 6: Verify acceptance criteria
 
