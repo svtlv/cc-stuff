@@ -154,12 +154,13 @@ Decisions for the open questions of the epic (`docs/designs/20261206-autopilot-l
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] run `python3 -m unittest discover -s tests`; the six wrapper tests and all other tests must pass
-- [ ] run `python3 scripts/validate_plugins.py`
-- [ ] run `claude plugin validate .` and `claude plugin validate ./autopilot`
-- [ ] check each "Done when" item of Story 14 against a test: six wrapper tests; setup upgrades an old generated wrapper with its docs kept; `doctor` warns on a hand-written wrapper without the forward; `AP probe codex-resume` reports the same session id in the Task 5 run (when Task 5 ended in case D, leave this item open and report it as not verified)
-- [ ] check that no module passes about 600 lines and that `autopilot.py` has no new functions
-- [ ] check that the new tests do not touch the live state folder
+- [x] run `python3 -m unittest discover -s tests`; the six wrapper tests and all other tests must pass (889 tests, OK, 1 skipped)
+- [x] run `python3 scripts/validate_plugins.py`
+- [x] run `claude plugin validate .` and `claude plugin validate ./autopilot`
+- [x] check each "Done when" item of Story 14 against a test: six wrapper tests; setup upgrades an old generated wrapper with its docs kept; `doctor` warns on a hand-written wrapper without the forward; `AP probe codex-resume` reports the same session id in the Task 5 run (when Task 5 ended in case D, leave this item open and report it as not verified)
+  - Result: the first three items are covered by tests. The probe item is NOT verified (case D, Codex quota exhausted): it stays open in the Post-Completion section and in the final report.
+- [x] check that no module passes about 600 lines (largest: flows.py, 597) and that `autopilot.py` has no new functions
+- [x] check that the new tests do not touch the live state folder
 
 ## Post-Completion
 
