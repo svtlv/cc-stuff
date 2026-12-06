@@ -13,7 +13,7 @@
 |---|---|---|---|---|---|---|
 | 1 | Start the supervisor outside the host | none | queued | — | — | — |
 | 2 | Make the driver state and operations kill-safe | none | queued | — | — | — |
-| 3 | Show every question so the user sees it, without a blocking dialog | none | queued | — | — | — |
+| 3 | Show every question so the user sees it, without a blocking dialog | none | queued | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | — |
 | 4 | Resume every autopilot process at its exact step | 2 | queued | — | — | — |
 | 5 | Record the account and probe the quota | 1 | queued | — | — | — |
 | 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
@@ -439,8 +439,8 @@ The plan of each story settles the questions of its rows and records the answer.
 | 3 | 1 | How does the Linux sleep inhibitor follow the supervisor? | `systemd-inhibit ... tail --pid=<supervisor pid> -f /dev/null`. |
 | 4 | 2 | Where do the operation journals live? | `flows/<flow>/ops/<op>.json` for flow operations, `sessions/<id>/ops/` for session operations. Built-in default, not a config key. |
 | 5 | 2 | Folder `fsync` on Windows | Skip it: Windows has no folder `fsync`; the file `fsync` and `os.replace` stay. |
-| 6 | 3 | How does `--reply` read a free reply that is not an option, a number or a known word? | It refuses it and returns the plain-text form again; the chat asks once more. |
-| 7 | 3 | When is a shown question with no reply posted again? | Once, at its reminder time from `response-times.md`. Built-in default, not a config key. |
+| 6 | 3 | How does `--reply` read a free reply that is not an option, a number or a known word? | It refuses it and returns the plain-text form again; the chat asks once more. **Settled in the Story 3 plan:** as proposed. `--reply` prints `understood: false`, the reason and the form, and exits with code 2. A free-text question (kind `question` or `text`, or a choice with the `Other` option) takes any text. |
+| 7 | 3 | When is a shown question with no reply posted again? | Once, at its reminder time from `response-times.md`. Built-in default, not a config key. **Settled in the Story 3 plan:** as proposed, with one built-in fallback. A question whose policy key has no reminder (for example the triage question) gets its re-post when a third of its wait is left. A question with no timer has no re-post. |
 | 8 | 4 | Does a restored limit wait keep the old retry time after a long downtime? | Yes, when it is still in the future; else restart at once and let ralphex wait in place. |
 | 9 | 5 | Which quota probe? | The token-budget order: the reset time of the limit episode, then agrouter's quota data for `--cli claude`, then the CLI's own rate-limit status; one `claude -p` call with the smallest model and one turn only when nothing else answers. Built-in default, not a config key. |
 | 10 | 5 | How to read the Orca profile id? | From `CLAUDE_CONFIG_DIR` (`.../claude-profiles/<id>/home`); else `default`. |

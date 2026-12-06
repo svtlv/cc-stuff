@@ -182,8 +182,8 @@ The design worker explains the epic with `explain-summarize` and passes the resu
 
 ### Task 8: Update documentation
 
-- [ ] Update `docs/designs/20261206-autopilot-limit-recovery.md`: in the Story 3 row of the step table set the plan and the branch; record the answers to open questions 6 and 7 (with the one-third fallback).
-- [ ] Update `AGENTS.md` only if an internal pattern changed (none is expected: `qshow.py` follows the existing package layout).
+- [x] Update `docs/designs/20261206-autopilot-limit-recovery.md`: in the Story 3 row of the step table set the plan and the branch; record the answers to open questions 6 and 7 (with the one-third fallback). (Done. The State column stays `queued`: the driver owns it. `design check` still gives `ready`.)
+- [x] Update `AGENTS.md` only if an internal pattern changed (none is expected: `qshow.py` follows the existing package layout). (No change: `qshow.py`, `waiting.py` and `qnudge.py` follow the existing package layout.)
 
 ## Post-Completion
 
