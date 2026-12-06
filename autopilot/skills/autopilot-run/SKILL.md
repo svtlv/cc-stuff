@@ -123,9 +123,13 @@ start right away or the `autopilot` skill obtained consent. Offer three
 answers: start, **change the plan first** (revision rounds per
 `plan-revision.md`, then this question again with a fresh timer), or stop.
 Ask in plain text with the start time ("starting at 16:10 unless you say
-stop"), run an
-`ask-timer` with `--decision run_start` (30 min, reminder 10 min before) per
-`response-times.md`, and start when it expires. Log the
+stop"). The start question is timed ("Showing a Question" in
+`../autopilot/references/hosts.md`). Run `ask-timer start` with
+`--decision run_start` (30 min, reminder 10 min before) and `--text`
+(the form to show) per `response-times.md`, then start `ask-timer wait`
+in the background. Send a push notification (`AP notify`). Write the
+question as the last part of the last message. Nothing follows it, and
+the turn ends. Start the run when the timer expires. Log the
 start decision on the run session once it exists (`--by auto --question
 ... --waited <N>` when it started on the timeout, per "Logging Critical
 Decisions" in `monitoring.md`).
@@ -155,10 +159,11 @@ the effort and the `Plan:` line. The table says what to add or do on top.
 | `NO NEWS` | Post nothing; run `next` again. |
 | `task-start`, `task-done`, `phase-start`, `commit`, `error`, `restart` | The line only. |
 | `stalled` | The line, plus one sentence from the log's last lines on what it is stuck on. |
-| `PROMPT` | The runner needs input. Register a recommendation and triage it ("Critical or Trivial" in `response-times.md`): answer a trivial one at once with `--by agent`; relay a critical one verbatim with its auto-answer time (`runtime`, 10 min: the run is blocked meanwhile), answer with the user's reply ("Unattended Defaults"). |
+| `PROMPT` | The runner needs input. Register a recommendation and triage it ("Critical or Trivial" in `response-times.md`): answer a trivial one at once with `--by agent`; show a critical one in plain text as the last part of the message, verbatim with its auto-answer time (`runtime`, 10 min: the run is blocked meanwhile), with a push notification and nothing after it ("Showing a Question" in `hosts.md`); answer with the user's reply ("Unattended Defaults"). |
+| `reminder` | The prompt got no reply at its reminder time. Show the whole form again as the last part, run `AP notify` and end the turn. |
 | `auto-answered` | The line (what was chosen without a reply, and why). |
 | `limit` / `limit-cleared` | The line, with the reset as a clock time. See `limits.md`. |
-| `failed`, category `limit` | Reset is hours away: pick and recommend an option per "Long Limits" in `limits.md`; `ask-timer` with `--decision limit` (30 min). |
+| `failed`, category `limit` | Reset is hours away: pick and recommend an option per "Long Limits" in `limits.md`; `ask-timer` with `--decision limit` (30 min), shown in plain text with a push notification. |
 | `failed` / `lost` | Show the error in one or two lines, then recover on your own per `recovery.md`: known fix or diagnosis (a read-only subagent may help), log every step, start again with the same `--flow`. Stop only when recovery needs the user or 3 rounds are used. |
 | `review-skipped` / `review-skip-queued` | The external code review was ended (or will be when it starts). One line; note it for the report. |
 | User: "skip the external review" | `AP skip-review <session>` ("External Code Review" in `reviews.md`); before the start, `-- --external-review-tool=none` instead. |
@@ -192,6 +197,19 @@ made without the user (`without_user`), then the goal and what was done
 status), then only the open items that need the user. Note where the plan went when the runner moved it to `completed/`.
 Then `AP mark-reported <session>` (the supervisor stops waking) and delete
 the watchdog cron job if one was made.
+
+## Showing Questions
+
+Show every question as "Showing a Question" in
+`../autopilot/references/hosts.md` says. A timed question is plain text,
+with a push notification, as the last part of the last message. Nothing
+follows a question. Never use a blocking dialog for a timed question.
+
+| Question | Kind |
+|---|---|
+| The start question (`run_start`, Step 2), a critical `PROMPT` of the run (`runtime`), a long limit (`limit`), a recovery step (`recovery`) | Timed: plain text, then the notification |
+| An old plan to redesign or run (`plan_check`), a dirty tree, a model-spec fix or doc drift (`preflight`) | Timed: plain text, then the notification |
+| Missing tools (Step 0), which plan to run (`plan_pick`, Step 1), free text without a default | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 
 ## Rules
 

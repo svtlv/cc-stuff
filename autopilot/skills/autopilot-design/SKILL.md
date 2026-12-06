@@ -2,7 +2,7 @@
 name: autopilot-design
 description: This skill should be used when the user runs "/autopilot-design" or "$autopilot-design", or asks to "design this", "write an epic", "plan an epic", "write a design document for autopilot", "split this into stories", "design it before planning" or "convert this svtlv design into an epic". It writes an epic (a design document in docs/designs/<YYYYMMDD>-<slug>.md) from a task the way the plan runner's plan mode writes a plan - it reads the context files and the code, asks clarifying questions one at a time (the critical ones reach the user through the flow's question queue with a recommended answer and a response time, the trivial ones are answered at once and logged), shows a design draft and revises it until it is accepted, then writes the file, checks it with the driver's design check and prepares the design review. The epic stays high level - the overall design and one story per future plan, with its scope, dependencies and "Done when".
 argument-hint: "[task description | --convert <design file>]"
-allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Skill
+allowed-tools: Bash, Read, Write, Edit, Glob, Grep, Skill
 metadata:
   version: "2.0.0"
 ---
@@ -21,12 +21,13 @@ Write the epic file only after the draft is accepted.
                             trivial: answer + log    └─────────┼───────────────────┘
                                                                ├─ reject ─► end the flow, report
                                                                └─ accept ─► docs/designs/<file>.md
-                                                                              ─► design check ─► design review
+                                                                              ─► design check ─► explain ─► design review
 ```
 **Note:** the user sees only the critical questions and the drafts. The
 epic file appears in `docs/designs/` only after the user (or the response
-time) accepts a draft. The design-review question then decides whether
-the stories start.
+time) accepts a draft. The explanation of the epic comes before the
+design-review question. That question then decides whether the stories
+start.
 
 ## Modes
 
@@ -38,6 +39,17 @@ the stories start.
 
 Every mode uses the flow's queue, so each critical question has a
 recommendation, a response time and a log entry.
+
+This skill has no dialog tool. A worker never asks the user. Inline and
+standalone modes show every question in plain text, as "Showing a
+Question" in `../autopilot/references/hosts.md` says: the text is the last
+part of the last message, with a push notification. Nothing follows a
+question.
+
+| Question | Kind |
+|---|---|
+| A critical clarifying question (`question`), the epic draft (`design`), the design review (`design`) | Timed: through the queue, then plain text with the notification |
+| The task description (standalone, Step 1), a question with no safe default (`--kind question`, no recommendation) | Untimed: plain text, no timer |
 
 ## Paths
 
@@ -75,11 +87,13 @@ chat skip it, because the orchestrator ran it.
 
 1. Standalone: run `AP flow start --kind complex --task "<task in one
    line>"` from the repository root. Keep `flow`, `flow_dir` and `env`.
-   A worker takes them from its brief.
+   A worker takes them from its brief. Standalone with no task text: ask
+   the user to describe what to build, in one open question in plain text
+   (untimed), before the flow starts.
 2. Claim the stage: `AP flow claim --flow <flow> --worker <label> --stage
    design`. Use the label of the brief, else `design-1`.
 3. The flow folder (`<state root>/flows/<flow>/`) holds the drafts and
-   the review file. Never put them in the repository.
+   the explanation file. Never put them in the repository.
 
 `--convert <file>`: the input is an existing design, for example an svtlv
 design without `**Depends on:**` lines. Run `AP design check <file>` for
@@ -132,10 +146,12 @@ AP question add --flow <flow> --from <label> --question "<question>" \
   `answer.text` for free text).
 - Inline and standalone: relay it ("Relay a Question" in
   `orchestrator.md`): `AP flow next --flow <flow> --timeout 60` returns
-  `QUESTION <qid>`; show it, run `AP question shown <qid>`, and on the
-  reply run its `answer:` command with `--by user`. Without a reply, run
-  `flow next` in the background; at the deadline it returns the
-  recommendation (`by auto`).
+  `QUESTION <qid>`. Run `AP question shown <qid> --nudge`, send the push
+  notification and write the `text` as the last part of the last message
+  ("Showing a Question" in `hosts.md`). Nothing follows it, and the turn
+  ends. On the reply, run `AP question answer <qid> --reply "<reply>"`.
+  Without a reply, `flow next` runs in the background; at the deadline it
+  returns the recommendation (`by auto`).
 - A question without a safe default (a name only the user knows) uses
   `--kind question` and no recommendation: it waits without a timer.
 
@@ -172,6 +188,12 @@ A `cancelled` answer means the flow stops: release the claim and end
    passes the check. When a gap stays that only the user can close,
    recommend `revise` with the gap (`--recommend 2 --recommend-text
    "<gap>"`). Relay or wait as in Step 3.
+
+   A large draft round (more than 300 lines) gets an explanation first.
+   Run `explain-summarize` on the draft ("Finding explain-summarize" in
+   `hosts.md`, with the same fallback as Step 5). Write the result to
+   `<flow_dir>/epic-draft-<round>-explain.md`, name the draft path in it,
+   and pass it as `--details-file` in place of the draft file.
 4. Act on the answer:
 
 | Answer | Action |
@@ -195,25 +217,29 @@ Ask again after every change. Repeat as often as the user wants.
    verdict is `ready`. A fix that changes the design (scope, stories,
    dependencies) needs a new draft round (Step 4).
 3. Do not commit the file: `design start` commits it on `epic/<slug>`.
-4. Write the review file `<flow_dir>/epic-review.md` for the
-   design-review question. Use `explain-summarize` on the epic when it is
-   available ("Finding explain-summarize" in `hosts.md`). Otherwise write
-   it: the goal in two sentences, the story table (story, title, depends
-   on, done when), the waves of `design check` (which stories run in
-   parallel), the graph with its Note, the open questions per story and
-   the decisions made without the user.
+4. Explain the epic. The explanation comes before the design-review
+   question. Run `explain-summarize` on the accepted epic file ("Finding
+   explain-summarize" in `hosts.md`). Write the result to
+   `<flow_dir>/epic-explain.md`: the design-review details file. When
+   `explain-summarize` is not available, write the compact built-in
+   report to that file: the goal in two sentences, the story table (story,
+   title, depends on, done when), the waves of `design check` (which
+   stories run in parallel), the graph with its Note, the open questions
+   per story and the decisions made without the user. Never leave the
+   file empty: the driver warns when it is missing, not found or empty.
 
 ## Step 6 — Design Review and Hand-Over
 
 1. Claim the stage `design-review` (`AP flow claim ... --stage
    design-review`).
 2. Ask the design-review question ("The Design-Review Question" in
-   `orchestrator.md`):
+   `orchestrator.md`). Pass the explanation of Step 5 as its details
+   file:
 
    ```
    AP question add --flow <flow> --from <label> --approve-design docs/designs/<file>.md \
      --question "Start the stories of this epic?" --recommend 1 \
-     --reason "<why>" --decision design --details-file <flow_dir>/epic-review.md
+     --reason "<why>" --decision design --details-file <flow_dir>/epic-explain.md
    ```
 
 3. On `yes`, run `AP design start <file> --flow <flow> --worker <label>`.
@@ -245,11 +271,13 @@ Then hand over:
   3 at a time.
 - Each "Done when" is a result that someone can check.
 - A worker never talks to the user. The orchestrator owns the chat.
+- Never use a dialog for a question of this skill. Show it as "Showing a
+  Question" says: nothing follows it.
 
 ## Output Language
 
 Write all text for the user in ASD-STE100 Simplified Technical English:
-questions, drafts, the epic and the review file. Do not apply it to code,
+questions, drafts, the epic and the explanation file. Do not apply it to code,
 identifiers, file paths, commands, quotes, error messages or the driver's
 update lines.
 

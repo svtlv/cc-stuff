@@ -147,16 +147,16 @@ The design worker explains the epic with `explain-summarize` and passes the resu
 **Files:**
 
 - Modify: `autopilot/skills/autopilot/SKILL.md`, `autopilot-plan/SKILL.md`, `autopilot-run/SKILL.md`, `autopilot-design/SKILL.md`, `autopilot-setup/SKILL.md`, `tests/test_autopilot_question_rules.py` (created in Task 4)
-- [ ] Each of the five skills links to "Showing a Question" and keeps its own list of questions with the kind of each (timed or untimed). `autopilot-plan` and `autopilot-run` keep their "show a critical prompt in plain text" steps and add the last-part and notification rule. `autopilot-run` Step 2 (the start question) says the same.
-- [ ] `autopilot-setup`: "Use the host's question tool when it has one" becomes: use it only when the user wrote in the last 5 minutes, else plain text. Setup questions are untimed.
-- [ ] `allowed-tools`: keep `AskUserQuestion` in `autopilot`, `autopilot-plan`, `autopilot-run` and `autopilot-setup`. Remove it from `autopilot-design`. Ask for the task description there in plain text.
-- [ ] `autopilot-design/SKILL.md` Step 5 and Step 6: make "Explain the epic" an explicit step. Use `explain-summarize` on the accepted epic ("Finding explain-summarize" in `hosts.md`, with the same fallback). Write the result to `<flow_dir>/epic-explain.md` and pass it as `--details-file` of the design-review question. Do the same for a draft question when a draft round is large.
-- [ ] Extend `tests/test_autopilot_question_rules.py` with the skill checks (the reference checks exist since Task 4):
+- [x] Each of the five skills links to "Showing a Question" and keeps its own list of questions with the kind of each (timed or untimed). `autopilot-plan` and `autopilot-run` keep their "show a critical prompt in plain text" steps and add the last-part and notification rule. `autopilot-run` Step 2 (the start question) says the same.
+- [x] `autopilot-setup`: "Use the host's question tool when it has one" becomes: use it only when the user wrote in the last 5 minutes, else plain text. Setup questions are untimed.
+- [x] `allowed-tools`: keep `AskUserQuestion` in `autopilot`, `autopilot-plan`, `autopilot-run` and `autopilot-setup`. Remove it from `autopilot-design`. Ask for the task description there in plain text.
+- [x] `autopilot-design/SKILL.md` Step 5 and Step 6: make "Explain the epic" an explicit step. Use `explain-summarize` on the accepted epic ("Finding explain-summarize" in `hosts.md`, with the same fallback). Write the result to `<flow_dir>/epic-explain.md` and pass it as `--details-file` of the design-review question. Do the same for a draft question when a draft round is large.
+- [x] Extend `tests/test_autopilot_question_rules.py` with the skill checks (the reference checks exist since Task 4):
   - `allowed-tools` has `AskUserQuestion` only in the four skills above.
   - Each skill links to "Showing a Question" and says that nothing follows a question.
   - No skill has an instruction such as "ask with the question tool" for a timed question.
   - `autopilot-design/SKILL.md` names `explain-summarize`, `--details-file` and the details file of the design-review question.
-- [ ] run project test suite - must pass before task 6
+- [x] run project test suite - must pass before task 6
 
 ### Task 6: Backlog and plugin docs
 

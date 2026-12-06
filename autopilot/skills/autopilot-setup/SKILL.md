@@ -46,9 +46,15 @@ stable version.
 
 ## Interaction Rules
 
-- Ask one decision at a time. Use the host's question tool when it has one
-  (AskUserQuestion in Claude Code; recommended option first, marked
-  "(Recommended)"); otherwise ask in plain text with numbered options.
+- Ask one decision at a time. Every setup question is untimed: the tool
+  install, the classifier, the key, the repository config and each
+  reconfigure pick. Nothing expires, and no default is taken. A dialog is
+  allowed only when the user wrote in the last 5 minutes, and the turn
+  must start from their message (AskUserQuestion in Claude Code,
+  recommended option first, marked "(Recommended)"). Else ask in plain text
+  with numbered options ("Showing a Question" in
+  `../autopilot/references/hosts.md`). Nothing follows a question: end
+  the turn after it.
 - Show every install command and get a yes before running it.
 - Never print a secret. Use `AP config-show` (redacts) to display configs;
   never `cat` them.
