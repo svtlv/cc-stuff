@@ -278,11 +278,71 @@ def finish_launch(sdir, meta, flow):
     return session_result(sdir, meta, st)
 
 
+def new_command(cli, kind, target, cli_args, repo, prompt, review_only):
+    """(session.json keys, decisions to log) of a new session: the runner argv with the flags
+    that autopilot adds, and the executor that is usable now (none ends the command)."""
+    effective = merged(cli_config_paths(repo)).get('', {})
+    executor = 'codex' if '--codex' in cli_args else (effective.get('executor') or 'claude')
+    capabilities = review_capability(repo, dict(effective, executor=executor))
+    execution = capabilities['execution']
+    fallback, decisions = {}, []
+    if not execution['usable']:
+        if not execution['fallback']:
+            die(f"{execution['reason']}; run autopilot-setup or log in before starting")
+        blocker = codex_fallback_blocker(repo, effective, cli_args)
+        if blocker:
+            die(f"{execution['reason']}; {blocker}")
+        cli_args = codex_fallback_args(cli_args)
+        executor, fallback = 'codex', {'executor_fallback_reason': execution['reason']}
+        decisions.append(('switched this session to the Codex executor; phase models reset to '
+                          'routing', execution['reason']))
+    argv = [cli, '--no-color']
+    if kind == 'plan':
+        argv += ['--plan-review', target] if review_only else ['--plan', prompt or target]
+    else:
+        argv += [target]
+    if not any(a == '--wait' or a.startswith('--wait=') for a in cli_args) \
+            and not effective.get('wait_on_limit'):
+        # without it the runner exits on a limit and the whole run restarts;
+        # with it the runner retries the same step in place
+        argv.append(f"--wait={int(os.environ.get('AUTOPILOT_LIMIT_WAIT', 900))}s")
+        decisions.append((f'added {argv[-1]}', 'wait_on_limit is not set: let the runner wait on '
+                          'rate limits and retry the same step instead of exiting'))
+    if kind == 'run' and executor == 'claude' and \
+            not any(a.startswith('--external-review-tool') for a in cli_args):
+        code_review = capabilities['code_review']
+        if code_review['tool'] == 'codex' and not code_review['usable']:
+            argv.append('--external-review-tool=none')
+            decisions.append(('skipped the external code review for this run',
+                              code_review['reason']))
+    return {'argv': argv + cli_args, 'cli_args': list(cli_args), 'executor': executor,
+            'policy': load_policy(), **fallback}, decisions
+
+
+def resumed_command(source, cli):
+    """(session.json keys, decisions to log) of a session that resumes session source: the same
+    runner argv (also after an executor fallback), executor and policy, with no new choice. None
+    when source has no session.json in this state folder."""
+    old = read_json(state_root() / 'sessions' / source / 'session.json')
+    if not isinstance(old, dict) or not old.get('argv'):
+        return None
+    runner, *rest = old['argv']
+    decisions = []
+    if not (os.path.exists(runner) or shutil.which(runner)):  # an upgrade of the runner moved it
+        decisions.append((f'started the runner {cli}', f'the runner {runner} of {source} is gone'))
+        runner = cli
+    reason = old.get('executor_fallback_reason')
+    return {'argv': [runner, *rest], 'cli_args': list(old.get('cli_args') or []),
+            'executor': old.get('executor'), 'policy': old.get('policy') or load_policy(),
+            **({'executor_fallback_reason': reason} if reason else {})}, decisions
+
+
 def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, sid=None):
     """The checks, the session folder and the supervisor of start_session.
 
     session.json is the last file of the folder, written before the supervisor starts: a
-    folder without it is a launch that a kill stopped early, and nothing reads it.
+    folder without it is a launch that a kill stopped early, and nothing reads it. With
+    restore_from in extra (a resume), the runner command is the one of that session.
     """
     cli = require_tools()
     repo = common.git_root()
@@ -298,19 +358,10 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     for s in list_sessions(repo):
         if s['alive'] and s['kind'] == kind and s['target'] == target:
             die(f"session already active for this target: {s['session']}")
-    effective = merged(cli_config_paths(repo)).get('', {})
-    executor = 'codex' if '--codex' in cli_args else (effective.get('executor') or 'claude')
-    capabilities = review_capability(repo, dict(effective, executor=executor))
-    execution = capabilities['execution']
-    executor_note = None
-    if not execution['usable']:
-        if not execution['fallback']:
-            die(f"{execution['reason']}; run autopilot-setup or log in before starting")
-        blocker = codex_fallback_blocker(repo, effective, cli_args)
-        if blocker:
-            die(f"{execution['reason']}; {blocker}")
-        cli_args = codex_fallback_args(cli_args)
-        executor, executor_note = 'codex', execution['reason']
+    review_only = (extra or {}).get('mode') == 'review'
+    source = (extra or {}).get('restore_from')
+    command, decisions = (resumed_command(source, cli) if source else None) or new_command(
+        cli, kind, target, cli_args, repo, prompt, review_only)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
@@ -318,30 +369,10 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         shutil.rmtree(sdir)
     common.make_dirs(sdir / 'inbox')
     write_shims(sdir)
-    review_only = (extra or {}).get('mode') == 'review'
     review_native = runner_has_plan_review(cli) if kind == 'plan' else None
     if review_only and review_native is False:
         die(f"{Path(cli).name} has no --plan-review (it needs v1.7.0-windows.4 or newer): "
             'upgrade it with autopilot-setup')
-    argv = [cli, '--no-color']
-    if kind == 'plan':
-        argv += ['--plan-review', target] if review_only else ['--plan', prompt or target]
-    else:
-        argv += [target]
-    added = []
-    if not any(a == '--wait' or a.startswith('--wait=') for a in cli_args) \
-            and not effective.get('wait_on_limit'):
-        # without it the runner exits on a limit and the whole run restarts;
-        # with it the runner retries the same step in place
-        added = [f"--wait={int(os.environ.get('AUTOPILOT_LIMIT_WAIT', 900))}s"]
-    review_note = None
-    if kind == 'run' and executor == 'claude' and \
-            not any(a.startswith('--external-review-tool') for a in cli_args):
-        code_review = capabilities['code_review']
-        if code_review['tool'] == 'codex' and not code_review['usable']:
-            added.append('--external-review-tool=none')
-            review_note = code_review['reason']
-    argv += added + cli_args
     _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     # the files that had changes before this flow: a move to a new worktree leaves them here
     baseline = None if flow else dirty_snapshot(repo)
@@ -361,19 +392,8 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
                      text='the runner has no plan review: the plan gets no review by another model',
                      reason=f'{Path(cli).name} is older than v1.7.0-windows.4; upgrade it with '
                             'autopilot-setup')
-    if executor_note:
-        log_decision(sdir, kind='decision', by='autopilot',
-                     text='switched this session to the Codex executor; phase models reset to routing',
-                     reason=executor_note)
-    for flag in added:
-        if flag.startswith('--wait'):
-            log_decision(sdir, kind='decision', by='autopilot', text=f'added {flag}',
-                         reason='wait_on_limit is not set: let the runner wait on rate limits '
-                                'and retry the same step instead of exiting')
-        else:
-            log_decision(sdir, kind='decision', by='autopilot',
-                         text='skipped the external code review for this run',
-                         reason=review_note)
+    for text, reason in decisions:
+        log_decision(sdir, kind='decision', by='autopilot', text=text, reason=reason)
     wt = (extra or {}).get('worktree') or {}
     if wt.get('moved'):
         names = ', '.join(wt['moved'][:8]) + (f" (+{len(wt['moved']) - 8} more)"
@@ -392,14 +412,12 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     # the last file of the folder: from here a rerun of a journal only starts the supervisor
     write_json(sdir / 'session.json', {
         'start_branch': start_branch or None,
-        'kind': kind, 'target': target, 'repo': repo, 'argv': argv, 'cli_args': list(cli_args),
+        'kind': kind, 'target': target, 'repo': repo, **command,
         'owner': owner or host_session_id(), 'tab': tab or own_tab(), 'account': record,
         'max_restarts': max_restarts, 'created': now(),
-        'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}', 'executor': executor,
-        'policy': load_policy(),
+        'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}',
         'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
-        **({'executor_fallback_reason': executor_note} if executor_note else {}),
         **({'baseline': baseline} if baseline is not None else {}),
         **({'queue_prompts': True} if queued else {}), **(extra or {})})
     job = launch_supervisor(sdir, repo, flow)

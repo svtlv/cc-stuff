@@ -889,7 +889,7 @@ class LockTable(KillCase):
         self.assertEqual(list(lock_table()), [
             '`run --new-worktree`', 'single-run `publish`', 'story `publish`',
             '`design start`, `design worktree`', '`run --step`', '`design merge`',
-            'queue answer'])
+            'queue answer', '`resume`'])
 
     def test_run_new_worktree(self):
         key = journal.digest('/repo', 'docs/plans/p.md')
@@ -943,6 +943,15 @@ class LockTable(KillCase):
         with questions.queue_lock(self.FLOW), journal.op_lock(ops, 'answer', qid, wait=1):
             self.assertEqual([p.name for p in common.held_locks()],
                              ['questions.lock', f'answer-{qid}.lock'])
+
+    def test_resume(self):
+        sdir = self.state / 'sessions' / 's1'
+        ops = journal.ops_dir(sdir=sdir)
+        self.check_row(ops, 'resume', None, sdir / 'ops' / 'resume.lock', inner=[self.git])
+        self.assertEqual(lock_table()['`resume`'][0], '`sessions/<old id>/ops/resume.lock`')
+        with journal.op_lock(ops, 'resume', wait=1), questions.queue_lock(self.FLOW):
+            self.assertEqual([p.name for p in common.held_locks()],
+                             ['resume.lock', 'questions.lock'])
 
     def test_an_operation_lock_inside_git_lock_names_both(self):
         with self.git(), self.assertRaisesRegex(journal.LockOrderError,

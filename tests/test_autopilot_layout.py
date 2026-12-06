@@ -227,10 +227,10 @@ class DocsMatchTheDriver(unittest.TestCase):
                                     f'{module} imports {dep} from its own line or above')
 
     def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
-        from autopilot_driver import delivery, epicmerge, publish, runcmd, steps
+        from autopilot_driver import control, delivery, epicmerge, publish, runcmd, steps
         code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, steps.DESIGN_START_STEPS,
                 steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
-                delivery.ANSWER_STEPS}
+                delivery.ANSWER_STEPS, control.RESUME_STEPS}
         text = DRIVER_DOC.read_text(encoding='utf-8')
         table = text.split('### The Journaled Operations', 1)[1].split('\n#', 1)[0]
         rows = [line for line in table.splitlines() if line.startswith('|')][2:]

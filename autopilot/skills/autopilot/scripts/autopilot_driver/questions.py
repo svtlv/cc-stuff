@@ -21,7 +21,7 @@ from .watch import one_line
 from .delivery import find_session, flow_log, open_prompt_of, save
 from .qshow import never_expires
 from .flows import (
-    FlowError, blob_hash, design_rel, flow_questions, renew_lease, require_flow,
+    FlowError, blob_hash, design_rel, flow_questions, load_flow, renew_lease, require_flow,
     run_flow_command, story_label, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
@@ -182,6 +182,25 @@ def cancel(flow, why, sender=None):
                          reason=why, question=q['question'])
                 done.append(q['qid'])
     return done
+
+
+def rebind(flow, old, new):
+    """Move the open questions of session old to session new, which resumes it; their ids.
+
+    The id, the timer and the shown state stay. The new runner has not asked its prompt yet:
+    prompt_id is empty and rebound_from_prompt keeps the old one. A second call moves nothing.
+    """
+    if load_flow(flow) is None:
+        return []
+    with queue_lock(flow):
+        open_ = [q for q in flow_questions(flow) if q['state'] == 'open']
+        for q in open_:
+            if q.get('session') == old:
+                q.update(session=new, prompt_id=None, rebound_from_prompt=q['prompt_id']
+                         if q.get('prompt_id') is not None else q.get('rebound_from_prompt'))
+                save(q)
+        return [q['qid'] for q in open_ if q.get('session') == new
+                and q.get('rebound_from_prompt') is not None]
 
 
 def sweep(flow):

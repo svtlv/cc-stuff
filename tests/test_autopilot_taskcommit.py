@@ -13,7 +13,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import common, control, events, supervisor, timing, uncommitted  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, control, events, sessions, supervisor, timing, uncommitted)
 
 PLAN_REL = 'docs/plans/20261206-sample-plan.md'
 OPEN = """# Sample plan
@@ -516,13 +517,16 @@ class ResumeRefusesToSkipUncommittedWork(GitCase):
                 'cli_args': [], 'flow': None, 'max_restarts': 5}
         (self.sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
         (self.sdir / 'state.json').write_text(json.dumps({'status': 'stopped'}), encoding='utf-8')
+        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.tmp / 'state')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
 
     def resume(self):
         """(exit code, printed JSON, calls of start_session)."""
         out = io.StringIO()
-        with mock.patch.object(control, 'start_session',
+        with mock.patch.object(sessions, 'start_session',
                                return_value={'session': 'S2'}) as start, \
                 redirect_stdout(out):
             try:

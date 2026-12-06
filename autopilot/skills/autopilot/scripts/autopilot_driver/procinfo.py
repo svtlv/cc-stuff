@@ -1,8 +1,10 @@
-"""Process facts: the agent host of this process, the start token of a pid, a child that
-outlives a killed parent."""
+"""Process facts: the agent host of this process, the start token and the command line of a
+pid, a child that outlives a killed parent."""
 import os
 import subprocess
 import tempfile
+
+ON_WINDOWS = os.name == 'nt'
 
 
 def detect_host():
@@ -66,6 +68,36 @@ def process_token(pid):
         return None
     out = ' '.join(res.stdout.split())
     return out if res.returncode == 0 and out else None
+
+
+def read_output(argv):
+    """(exit code, stdout) of a short command; (None, '') when it cannot run."""
+    no_window = {'creationflags': 0x08000000} if ON_WINDOWS else {}  # CREATE_NO_WINDOW
+    # the module path of PowerShell 7 hides the own modules of Windows PowerShell 5.1
+    env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', env=env,
+                             errors='replace', timeout=15, stdin=subprocess.DEVNULL, **no_window)
+    except (OSError, subprocess.SubprocessError):
+        return None, ''
+    return res.returncode, res.stdout
+
+
+def process_command(pid):
+    """The command line of process pid, or None when it cannot be read."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if ON_WINDOWS:
+        argv = ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine']
+    else:
+        argv = ['ps', '-p', str(pid), '-ww', '-o', 'command=']
+    code, out = read_output(argv)
+    return out.strip() or None if code == 0 else None
 
 
 _OWN_TOKEN = None

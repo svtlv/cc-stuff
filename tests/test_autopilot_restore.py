@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, events, patterns, sessions, supervisor, timing, watch  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, control, events, patterns, sessions, supervisor, timing, watch)
 from autopilot_driver.supervisor import limits, restore  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 
@@ -495,6 +496,37 @@ class NothingToRestore(RestoreCase):
     def test_a_live_old_supervisor_restores_nothing(self):
         sup = self.resumed({**self.lost(**self.ENDED), 'pid': os.getpid()})
         self.assert_fresh(sup)
+
+
+class RecordedRunner(RestoreCase):
+    """state.json names the runner as soon as it runs, so a resume can stop it after a kill."""
+
+    def test_the_pid_is_saved_before_the_started_event_and_the_token_with_it(self):
+        sup = self.same_folder({'status': 'starting', 'seq': 0, 'events': [],
+                                'child_pid': 1, 'child_token': 'an earlier attempt'},
+                               argv=[sys.executable, '-c', 'pass'])
+        seen = []
+
+        def crash_point(name):
+            if name == 'proc.runner.started':
+                seen.append(common.read_json(sup.sdir / 'state.json'))
+                seen.append([e['kind'] for e in sup.state['events']])
+        with mock.patch.object(common, 'crash_point', crash_point):
+            self.assertEqual(sup.attempt(), 0)
+        for pipe in (sup.proc.stdin, sup.proc.stdout):
+            pipe.close()
+        saved, events_then = seen
+        self.assertEqual((saved['child_pid'], saved['child_token']), (sup.proc.pid, None))
+        self.assertNotIn('started', events_then)
+        self.assertIn('started', self.kinds(sup))
+        after = common.read_json(sup.sdir / 'state.json')
+        self.assertEqual(after['child_pid'], sup.proc.pid)
+        self.assertNotEqual(after['child_token'], 'an earlier attempt')
+
+    def test_the_resumed_session_is_no_key_of_the_next_resume(self):
+        self.assertIn('restore_from', control.FIRST_START_KEYS)
+        self.assertEqual(control.resume_extra({'kind': 'run', 'step': '1', 'restore_from': OLD}),
+                         {'step': '1'})
 
 
 if __name__ == '__main__':

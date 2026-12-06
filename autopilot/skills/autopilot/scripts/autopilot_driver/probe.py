@@ -39,8 +39,8 @@ hooks, not user settings.
 
 The other probe, `codex-resume`, lives in `proberesume.py`; `cmd_probe` hands it over.
 
-This module starts and reads processes. It imports `common`, `hostenv`, `jobs`, `proberesume`
-and `wake` from the package.
+This module starts and reads processes. It imports `common`, `hostenv`, `jobs`, `proberesume`,
+`procinfo` and `wake` from the package.
 """
 import os
 import re
@@ -50,7 +50,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import common, hostenv, jobs
+from . import common, hostenv, jobs, procinfo
 from .proberesume import PROBE as RESUME_PROBE, cmd_probe_codex_resume
 from .wake import host_session_id
 
@@ -151,21 +151,7 @@ def cmd_probe_beat(args):
 
 def process_command(pid):
     """The command line of process `pid`, or None when it cannot be read."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return None
-    if pid <= 0:
-        return None
-    if common.WINDOWS:
-        argv = ['powershell', '-NoProfile', '-NonInteractive', '-Command',
-                f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine']
-    else:
-        argv = ['ps', '-p', str(pid), '-ww', '-o', 'command=']
-    code, out = common.run_quiet(argv, stderr=False)
-    if code != 0 or not (out or '').strip():
-        return None
-    return out.strip()
+    return procinfo.process_command(pid)
 
 
 def identity(pid, folder):

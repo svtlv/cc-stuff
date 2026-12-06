@@ -71,7 +71,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `log (SESSION \| --flow ID) --kind decision\|recovery\|fix\|note --text TEXT [--reason TEXT] [--by user\|agent\|auto] [--question TEXT] [--waited MIN]` | Append an agent decision to the session's `decisions.jsonl`, or with `--flow` to the flow's (`flows/<flow>/decisions.jsonl`: flow-level decisions such as the triage, the epic and the story order; the flow needs `flow.json`). `--by auto` marks a choice taken on a timeout without a reply; add the question and the minutes waited. |
 | `timer SECONDS` | Sleep, for timing agent-level questions. |
 | `stop SESSION --after-task \| --cancel [--by user\|agent] [--reason TEXT]` | Stop once the current task is done and committed (in a review phase: when the review round ends), or cancel that. Ticked boxes alone do not end a task: the stop waits for the task's commit, or for the runner's next section header. Events `stop-queued`, `stop-cancelled`, then `stopped` with `after`. When the runner stops with every box of a task ticked in the working copy but not in the plan at `HEAD`, `stopped` also has `uncommitted: true`, `files` (the changed files) and `tasks`, and its line says to commit or discard the changes before `resume`. |
-| `resume SESSION` | Start a stopped or failed run again: same plan, flags and flow, from the first open task. It refuses (an error that names the task, the files and the directory) while a task has all boxes ticked in the working copy of the plan but not committed, because the runner skips a ticked task: commit the changes, or discard only the listed files, then run `resume` again. A refused `resume` changes no state. Returns the new session. The new session keeps the extra metadata of the old one (`step`, `design`, `context` and other v2 keys; not the worktree that the first start made), and a story records the new session (`step` in the output). A story run (also `run --step`) holds `git.lock` while it starts, so it waits for a running `design merge`; a `done` story starts no run. |
+| `resume SESSION` | Start a stopped, failed or lost session again: the same runner arguments, executor and response times (no new choice), the same folder and flow. The runner continues from the first open task. A session that still runs is an `error`: stop it first. It stops the runner that a lost supervisor left behind first (see "Children That Outlive a Kill"). For a run it refuses (an error that names the task, the files and the directory) while a task has all boxes ticked in the working copy of the plan but not committed, because the runner skips a ticked task: commit the changes, or discard only the listed files, then run `resume` again. A refused `resume` changes no state. Returns the new session. Its `session.json` has `restore_from`, the session that it resumes: the supervisor takes the state of a lost one over. An open queue question of the old session moves to the new one with the same `qid`, timer and shown state (`rebound` lists them; `prompt_id` is empty and `rebound_from_prompt` keeps the old prompt id). It is a journaled operation (`resume`: `sessions/<old id>/ops/resume.json`; steps `stop-orphan`, `launch`, `rebind`, `record-step`). After a stop, run the same command again: it starts one runner (`resumed: true`). A second `resume` of a session reports the active session that resumed it already; when that one is lost, it is an `error` that names it. The new session keeps the extra metadata of the old one (`step`, `design`, `context` and other v2 keys; not the worktree that the first start made), and a story records the new session (`step` in the output). A story run (also `run --step`) holds `git.lock` while it starts, so it waits for a running `design merge`; a `done` story starts no run. |
 | `wait SESSION --catch-up` | JSON form of `next --catch-up`. Start after the last event any wait reported (`seen.json`), reading the full timeline (`events.jsonl`) when it is older than the last 40 events. Every wait holds the run's watcher lease (`watcher.json`, with the chat id); a newer wait takes it over and the older returns `{"superseded": true}`. |
 | `watch-status [SESSION]` | Per run: `alive`, `status` (`lost` when the supervisor died), `watched`, `owner`, `seen`, `seq`, `unseen_updates`, `reported`, `step`, `worker` and `worker_watched` (a live worker lease), `flow_watch`. For a session of a flow with `flow.json` (`flow_watch: true`) only the flow watcher lease of `flow next` counts as `watched` (a worker lease never does), and `owner` is the flow's owner. Without SESSION: the repository's live runs and its ended, unreported ones. |
 | `mark-reported SESSION` | The final report was posted: hooks and the watchdog stop asking for it. |
@@ -338,7 +338,7 @@ Each multi-step operation keeps a step journal (`journal.py`): the file
 | Folder | Operations |
 |---|---|
 | `flows/<flow>/ops/` | the operations of a flow |
-| `sessions/<id>/ops/` | the publish of a single run |
+| `sessions/<id>/ops/` | the publish of a single run, the resume of the session |
 | `<state>/ops/` | a `run --new-worktree` without a flow (its session folder does not exist yet) |
 
 The rule: check the side effect, never repeat it. Each step first looks
@@ -377,6 +377,7 @@ two.
 | `run --step` | `flows/<flow>/ops/run-step-<sid>.lock`, until `mark-running` is marked | `git_lock` for the git steps |
 | `design merge` | `flows/<flow>/ops/merge-<sid>.lock` | `git_lock` and the story publish lock |
 | queue answer | `flows/<flow>/ops/answer-<qid>.lock`, inside the queue lock `questions.lock` | none |
+| `resume` | `sessions/<old id>/ops/resume.lock` | `git_lock` for the launch of a story run; the queue lock for `rebind` |
 
 **Note:** the table shows which lock each operation takes first. Every
 operation takes the other locks inside its operation lock, never before it.
@@ -392,6 +393,7 @@ operation takes the other locks inside its operation lock, never before it.
 | `run --step` | `run-step-<sid>.json` | `reserve`, `launch`, `mark-running` |
 | `design merge` | `merge-<sid>.json` | `begin`, `merge`, `table`, `push`, `done` |
 | queue answer | `answer-<qid>.json` | `post`, `log`, `accept`, `save` |
+| `resume` | `resume.json` in the folder of the old session | `stop-orphan`, `launch`, `rebind`, `record-step` |
 
 **Note:** each row is one operation. A rerun of the same command skips the
 marked steps and continues at the first open step. `design publish` has no
@@ -426,10 +428,25 @@ must finish their work after a kill:
 |---|---|---|
 | `git worktree add` of `run --new-worktree` | `worktree-add` | `worktree` |
 | `gh pr create`, `glab mr create` | `pr-create` | `pull-request` of `publish` |
-| the supervisor of a new session | `supervisor` | `launch` of `run --new-worktree` and `run --step` |
+| the supervisor of a new session | `supervisor` | `launch` of `run --new-worktree`, `run --step` and `resume` |
 
 **Note:** each row is one child that keeps running when the CLI dies. A
 rerun of the same command must find its side effect, not repeat it.
+
+A killed supervisor leaves its runner behind. The supervisor saves
+`child_pid` in `state.json` right after it starts the runner, then
+`child_token` (the start token). The `stop-orphan` step of `resume` reads
+them:
+
+| The process `child_pid` | `resume` |
+|---|---|
+| It is gone, or another process has the pid now (another command line, another start token) | Goes on. It signals nothing. |
+| Its command line has the runner path and the target, and the token agrees (or no token is stored) | Stops it, waits until it is gone, then starts the new runner. |
+| Its command line cannot be read, or the command line and the token disagree | Refuses and starts no runner. The error names the process to check. |
+| It does not stop | Refuses and starts no runner. |
+
+**Note:** two runners never run one plan in one folder. `resume` starts a
+runner only when it knows that the old one is gone.
 
 `common.run_quiet(argv, label=...)` starts a labelled child. It writes the
 output of the child to temp files, not to pipes, so the dead parent cannot
@@ -468,7 +485,7 @@ them.
 
 | Variable | What the tests use it for |
 |---|---|
-| `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started` and `proc.supervisor.started` (the child keeps running). |
+| `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started`, `proc.supervisor.started` and, in the supervisor, `proc.runner.started` (the child keeps running). |
 | `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
 
 The kill matrix (`tests/test_autopilot_kill.py`) runs the real CLI with
@@ -514,13 +531,13 @@ autopilot.py
         hooks
         flowwatch
         flowcmd
-        qnudge
+        qnudge · control
         questions
         waiting
         qshow
         delivery
         answers
-        watch · doctor · control · probe
+        watch · doctor · probe
         quota
         runcmd · epicmerge
         sessions · steps
@@ -549,12 +566,12 @@ called as `common.<name>`, so one test patch reaches every caller.
 |---|---|
 | `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`, `read_jsonl`), the test-only crash hook (`crash_point`) and the labelled children of `run_quiet` (`CHILD_WATCH`) |
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
-| `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, a child that outlives a killed parent (`run_child`) |
+| `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`), a child that outlives a killed parent (`run_child`) |
 | `account.py` | the account record (`current`, `label`, `same`, `key`, `env_for`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/limits`, `chataccount`, `quota` and `cli` import it |
 | `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `load_env_file` |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job` |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
-| `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; it sends `probe codex-resume` to `proberesume.py` |
+| `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` |
 | `proberesume.py` | `probe codex-resume`: the same-session check of a Codex resume through the wrapper |
 | `patterns.py` | regular expressions and fixed texts that read the runner output |
 | `timing.py` | durations, the response-time policy, `policy`, `timer`, `ask-timer` |
@@ -575,7 +592,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
 | `chataccount.py` | the account of the chat that watches a flow: `record_chat` (`chat_account` in `flow.json`, written only on a change) and `flows_of_chat` (the light owner scan of the hooks); imports `account`, `common` and `flows`; `flowwatch` and `hooks` import it |
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini` and `common`; only `cli` imports it |
-| `sessions.py` | `list`, shims, tool checks, the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), `plan` (with `--step`), `plan-review`; the owner of a flow session |
+| `sessions.py` | `list`, shims, tool checks, the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv, executor and policy), `plan` (with `--step`), `plan-review`; the owner of a flow session |
 | `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices (`notify` returns `sent`, `no-tool` or `failed`) |
 | `events.py` | model setup and labels, step phrases, the text of each event |
@@ -584,7 +601,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `qshow.py` | the plain-text form of a question (`plain_form`), the waiting label, the "Open question" block, the reply reader (`parse_reply`), the notification text; imports only `common`, `timing` and `watch` |
 | `waiting.py` | which workers and sessions wait for the user (`waiting_map`, from the open questions and the `question wait` leases), the `flow status` view; imports only `common` and `flows` |
 | `qnudge.py` | `question shown` with `--notify` and `--nudge`, and the detached nudge process that wakes an idle chat; imports `questions` |
-| `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions |
+| `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions; `rebind` (the open questions of a resumed session move to the new one) |
 | `delivery.py` | the delivery of a queue answer through its journal `answer-<qid>.json` (steps `post`, `log`, `accept`, `save`): the stored answer, the checks of each step, `resume_answers` for the sweep |
 | `flowwatch.py` | the flow watcher: `flow next` (its lease, cursor, replay, reminders, update lines, story changes, lost sessions and quiet workers), `flow list` (the flows of a repository) |
 | `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat), `mark-reported` |
@@ -598,7 +615,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flowcmd.py` | `flow start`, `flow kind`, `flow status`, `flow claim`, `flow release`, `flow stop` (`stop_flow`, `settle_stop`), `design check` (with the lease), `design step` |
 | `routerlog.py` | the agrouter pids of a session's runner process tree, and the lines of a shared agrouter log that belong to one session |
 | `report.py` | the final report: sessions, steps, router selections, Git |
-| `control.py` | `stop`, `resume` (keeps the story of the session), `_shim` |
+| `control.py` | `stop`, `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
 | `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |

@@ -216,7 +216,7 @@ class SupervisorCore(RestoreMixin):
         self.proc = subprocess.Popen(**command_kwargs(argv), cwd=cwd, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, **kwargs)
-        self.state['child_pid'] = self.proc.pid
+        self.state.update(child_pid=self.proc.pid, child_token=None)
         threading.Thread(target=self.reader, daemon=True).start()
 
     def break_external_review(self):
@@ -288,6 +288,10 @@ class SupervisorCore(RestoreMixin):
             self.spawn()
         except ResumeBlocked as exc:
             return exc
+        # saved at once: a kill from here on leaves a recorded runner that a resume can stop
+        self.save()
+        common.crash_point('proc.runner.started')
+        self.state['child_token'] = common.process_token(self.proc.pid)
         self.state['status'] = 'running'
         self.event('started', attempt=self.state['attempt'])
         if self.head is None:
