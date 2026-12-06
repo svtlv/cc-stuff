@@ -139,7 +139,8 @@ def cmd_ask_timer(args):
         timeout = parse_duration(args.seconds) if args.seconds else rule['timeout']
         t = {'decision': args.decision, 'started': now(), 'state': 'pending',
              'deadline': now() + timeout if timeout is not None else None,
-             'remind_before': rule['remind_before'], 'reminded': False}
+             'remind_before': rule['remind_before'], 'reminded': False,
+             'text': args.text}  # the form the chat showed: a reminder gives it back
     elif not t:
         die(f'no timer {args.id}')
     elif args.action == 'cancel':
@@ -160,7 +161,7 @@ def cmd_ask_timer(args):
                 t['reminded'] = True
                 write_json(path, t)
                 emit({'state': 'reminder', 'left_s': int(deadline - now()),
-                      'decision': t['decision']})
+                      'decision': t['decision'], 'text': t.get('text')})
                 return
             if now() >= deadline:
                 t['state'] = 'expired'

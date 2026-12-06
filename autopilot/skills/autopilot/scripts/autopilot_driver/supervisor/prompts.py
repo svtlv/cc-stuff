@@ -11,6 +11,7 @@ from ..timing import load_policy
 from ..capabilities import plan_review_pick
 from ..watch import answer_pending
 from ..answers import build_answer
+from ..qshow import prompt_form
 
 
 def describe_prompt(w):
@@ -288,8 +289,12 @@ class PromptMixin:
         if waiting.get('remind_at') and not waiting.get('reminded') \
                 and now() >= waiting['remind_at'] and not answer_pending(self.sdir, self.state):
             waiting['reminded'] = True
-            self.event('reminder', question=describe_prompt(waiting),
-                       left_s=int(waiting['deadline'] - now()))
+            rec = read_json(self.sdir / 'recommend.json', {}) or {}
+            left = int(waiting['deadline'] - now())
+            self.event('reminder', question=describe_prompt(waiting), left_s=left,
+                       text=prompt_form(waiting, self.meta.get('kind') or 'run',
+                                        rec if rec.get('prompt_id') == waiting['id'] else None,
+                                        left))
         if waiting.get('deadline') is None or now() < waiting['deadline']:
             return
         if answer_pending(self.sdir, self.state):

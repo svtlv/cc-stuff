@@ -882,6 +882,9 @@ class AutopilotDriver(unittest.TestCase):
         # the open prompt does not wake wait again; the reminder does
         rep = self.wait(sid, rep['seq'])
         self.assertEqual([e['kind'] for e in rep['new_events']], ['reminder'])
+        form = rep['new_events'][0]['text']  # the whole form of the prompt, to show it again
+        self.assertTrue(form.startswith('Question prompt '))
+        self.assertIn('Reply your answer as text.', form)
         self.drive('extend', sid, '--never')
         time.sleep(6)  # past the old 10 s deadline
         rep = self.drive('wait', sid, '--timeout', '1', '--since', str(rep['seq']))
@@ -1238,8 +1241,12 @@ class ResponsePolicy(unittest.TestCase):
                 out = subprocess.run([sys.executable, str(DRIVER), 'ask-timer', *a], env=env,
                                      capture_output=True, text=True, check=True).stdout
                 return json.loads(out)
-            self.assertEqual(timer('start', '--id', 'impl', '--decision', 'decide')['state'], 'pending')
-            self.assertEqual(timer('wait', '--id', 'impl')['state'], 'reminder')
+            form = 'Question: Implement now?\n  1. yes\n  2. no\nReply 1 or 2.'
+            self.assertEqual(timer('start', '--id', 'impl', '--decision', 'decide',
+                                   '--text', form)['state'], 'pending')
+            reminder = timer('wait', '--id', 'impl')
+            self.assertEqual(reminder['state'], 'reminder')
+            self.assertEqual(reminder['text'], form)  # the chat shows the whole form again
             self.assertEqual(timer('wait', '--id', 'impl')['state'], 'expired')
             timer('start', '--id', 'impl2', '--decision', 'decide')
             timer('cancel', '--id', 'impl2')

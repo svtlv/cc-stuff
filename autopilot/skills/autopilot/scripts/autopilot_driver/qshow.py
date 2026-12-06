@@ -118,6 +118,38 @@ def open_block(view):
     return '\n'.join(lines)
 
 
+def prompt_form(prompt, sender, recommend=None, left_s=None):
+    """The plain-text form of a runner prompt that has no queue question (a standalone run).
+
+    `next` gives it with the `reminder` event, so the chat shows the whole form again.
+    """
+    view = {'qid': f"prompt {prompt.get('id')}", 'from': sender, 'story': None,
+            'kind': prompt.get('kind') or 'question', 'options': prompt.get('options') or [],
+            'question': prompt.get('question') or prompt.get('prompt') or prompt.get('kind'),
+            'recommended': (recommend or {}).get('summary'),
+            'reason': (recommend or {}).get('reason')}
+    return plain_form(view, left_s if recommend else None)
+
+
+NOTICE_MAX = 140  # characters of the question line in a push notification
+
+
+def notice(view):
+    """(title, text) of the push notification of a shown question.
+
+    The text is the question line and the clock time of the default, nothing more.
+    """
+    title = f"Autopilot question · {view['flow']}" + (
+        f" · {view['story']}" if view.get('story') else '')
+    line = one_line(view['question'])
+    if len(line) > NOTICE_MAX:
+        line = line[:NOTICE_MAX - 1].rstrip() + '…'
+    left = view.get('default_in_s')
+    if left is not None:
+        line += f" (default at {timing.clock(left).split(' ')[0]})"
+    return title, line
+
+
 def number_reply(q, n):
     """The answer of the option number n (a choice, a draft action or a yes/no)."""
     opts = q['options']

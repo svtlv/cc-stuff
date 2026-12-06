@@ -24,7 +24,9 @@ from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
 from .questions import (
     cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
-    cmd_question_shown, cmd_question_wait, KINDS as QUESTION_KINDS)
+    cmd_question_wait, KINDS as QUESTION_KINDS)
+from .qnudge import cmd_nudge, cmd_question_shown
+from .wake import cmd_notify
 from .publish import cmd_publish
 from .steps import (
     cmd_design_merge, cmd_design_publish, cmd_design_start, cmd_design_worktree)
@@ -152,10 +154,17 @@ def build_parser(description=None):
     s.add_argument('--id', required=True)
     s.add_argument('--decision', help='policy key, for start')
     s.add_argument('--seconds', help='override the policy timeout, for start (10m, 1h, never)')
+    s.add_argument('--text', help='the full form the chat showed, for start: a `reminder` '
+                                  'result gives it back as `text`')
     s.add_argument('--max', type=int, default=1500, help='longest single wait call (s)')
     s.add_argument('--by', default='30m')
     s.add_argument('--never', action='store_true')
     s.set_defaults(fn=cmd_ask_timer)
+    s = sub.add_parser('notify', description='send a desktop notification; exit code 0 when '
+                                             'sent, 1 when not (the chat then uses its own tool)')
+    s.add_argument('--text', required=True)
+    s.add_argument('--title', default='autopilot')
+    s.set_defaults(fn=cmd_notify)
     s = sub.add_parser('policy')
     s.set_defaults(fn=cmd_policy)
     s = sub.add_parser('timer')
@@ -387,6 +396,12 @@ def build_parser(description=None):
     s = question.add_parser('shown', help='the orchestrator showed the head question: its '
                                           'timer starts')
     s.add_argument('qid')
+    s.add_argument('--notify', action='store_true',
+                   help='send one desktop notification (status in `notified`); also for a '
+                        'question shown before')
+    s.add_argument('--nudge', action='store_true',
+                   help='start the timer process that types a wake line into the chat tab at '
+                        'the reminder time and at the deadline (no model call)')
     s.set_defaults(fn=cmd_question_shown)
     s = question.add_parser('wait', help='wait for the answer of a question (worker)')
     s.add_argument('qid')
@@ -420,6 +435,10 @@ def build_parser(description=None):
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
     s.set_defaults(fn=cmd_supervise)
+    s = sub.add_parser('_nudge')
+    s.add_argument('flow')
+    s.add_argument('qid')
+    s.set_defaults(fn=cmd_nudge)
     s = sub.add_parser('_shim')
     s.add_argument('name')
     s.add_argument('rest', nargs=argparse.REMAINDER)

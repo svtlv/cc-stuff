@@ -128,6 +128,28 @@ class FifoAndTimers(Queue):
         self.assertEqual(out['auto_answer_in_s'], 3600)
         self.assertEqual(out['remind_at'], self.clock + 3600 - 900)
 
+    def test_a_key_without_a_reminder_reminds_when_a_third_of_the_wait_is_left(self):
+        qid = self.add()['qid']  # choice: 10 min and no reminder in the policy
+        self.assertIsNone(questions.load_policy()['choice']['remind_before'])
+        out = questions.shown(qid)
+        self.assertEqual((out['auto_answer_in_s'], out['remind_at']), (600, self.clock + 400))
+        questions.answer(qid, choice=1, by='user')
+        triage = self.add('One story or an epic?', options=['one story', 'epic'],
+                          decision='triage')['qid']
+        self.assertEqual(questions.shown(triage)['remind_at'], self.clock + 600)  # 15 min wait
+        questions.answer(triage, choice=1, by='user')
+        # more time given before the show: a fixed wait and no reminder, as before
+        later = self.add('Later?')['qid']
+        questions.extend(later, by='30m')
+        self.assertIsNone(questions.shown(later)['remind_at'])
+        questions.answer(later, choice=1, by='user')
+        # no timer or no auto-answer: nothing to remind of
+        pick = self.add('Which plan?', decision='plan_pick')['qid']
+        self.assertIsNone(questions.shown(pick)['remind_at'])
+        questions.answer(pick, choice=1, by='user')
+        free = self.add('Cache key?', options=None, recommend=None, decision='question')['qid']
+        self.assertIsNone(questions.shown(free)['remind_at'])
+
     def test_extend_by_and_never(self):
         qid = self.add()['qid']
         questions.shown(qid)
@@ -393,6 +415,20 @@ class PlainForm(Queue):
                 self.assertEqual(questions.qshow.waiting_label(label), text)
         self.assertEqual(questions.qshow.waiting_label('story-3', 'Story 3: Users'),
                          'The story 3 worker waits for this answer (Story 3: Users)')
+
+    def test_the_form_of_a_runner_prompt_for_a_standalone_reminder(self):
+        prompt = {'id': 4, 'kind': 'choice', 'question': 'Pick a store',
+                  'options': ['SQLite', 'Files']}
+        rec = {'prompt_id': 4, 'summary': 'Files', 'reason': 'no new service'}
+        form = questions.qshow.prompt_form(prompt, 'run', rec, 300)
+        self.assertEqual(form.splitlines()[:3], ['Question prompt 4: Pick a store', '  1. SQLite',
+                                                  '  2. Files'])
+        for part in ('Recommended: Files (no new service)', 'Default: the recommended answer is '
+                     'taken at', 'Reply a number from 1 to 2.', 'Worker run waits.'):
+            self.assertIn(part, form)
+        bare = questions.qshow.prompt_form(dict(prompt, kind='question', options=[]), 'plan')
+        self.assertIn('No default: the question waits for you.', bare)
+        self.assertIn('Reply your answer as text.', bare)
 
     def test_the_seconds_to_the_default(self):
         qid = self.add()['qid']

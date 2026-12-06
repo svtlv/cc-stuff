@@ -75,12 +75,30 @@ def wake_argv(tab, text):
 
 
 def notify(title, text):
-    """A desktop notification, best effort: macOS, Linux; nothing elsewhere."""
+    """A desktop notification on macOS or Linux; the status: sent, no-tool or failed.
+
+    no-tool: no `osascript` and no `notify-send`, or Windows. failed: the tool exited with a
+    non-zero code or did not start. The title and the text reach the tool as argv items, so
+    a quote or a backslash in them cannot change an AppleScript.
+    """
     if sys.platform == 'darwin' and shutil.which('osascript'):
-        msg = text.replace('\\', '').replace('"', "'")
-        common.run_quiet(['osascript', '-e', f'display notification "{msg}" with title "{title}"'])
-    elif shutil.which('notify-send'):
-        common.run_quiet(['notify-send', title, text])
+        argv = ['osascript', '-e', 'on run argv',
+                '-e', 'display notification (item 1 of argv) with title (item 2 of argv)',
+                '-e', 'end run', text, title]
+    elif not common.WINDOWS and shutil.which('notify-send'):
+        argv = ['notify-send', '--', title, text]
+    else:
+        return 'no-tool'
+    code, _ = common.run_quiet(argv)
+    return 'sent' if code == 0 else 'failed'
+
+
+def cmd_notify(args):
+    """`notify --text T [--title T]`: send a desktop notification; exit code 0 only when sent."""
+    status = notify(args.title, args.text)
+    common.emit({'sent': status == 'sent', 'status': status})
+    if status != 'sent':
+        sys.exit(1)  # the chat then uses the notification tool of its host
 
 
 def wake_mode():

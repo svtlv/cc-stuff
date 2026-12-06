@@ -168,10 +168,14 @@ def answer_args(q, a):
 
 
 def start_timer(q, seconds, remind=True):
-    """Set the deadline of a shown head: seconds from now; none without a recommendation."""
+    """Set the deadline of a shown head: seconds from now; none without a recommendation.
+
+    The reminder comes `remind_before` seconds before the deadline; a policy key without one
+    reminds when a third of the wait is left (a built-in default, no config key).
+    """
     q['deadline'] = None if never_expires(q) or seconds is None else now() + seconds
-    q['remind_at'] = (q['deadline'] - q['remind_before']
-                      if q['deadline'] and remind and q.get('remind_before') else None)
+    before = q.get('remind_before') or (int(seconds / 3) if seconds else None)  # a third is left
+    q['remind_at'] = q['deadline'] - before if q['deadline'] and remind and before else None
     q['reminded'] = False
 
 
@@ -531,10 +535,6 @@ def cmd_question_add(args):
                      recommend_text=args.recommend_text, details_file=args.details_file,
                      session=args.session, prompt=args.prompt,
                      approve_design=getattr(args, 'approve_design', None))
-
-
-def cmd_question_shown(args):
-    run_flow_command(shown, args.qid)
 
 
 def cmd_question_answer(args):
