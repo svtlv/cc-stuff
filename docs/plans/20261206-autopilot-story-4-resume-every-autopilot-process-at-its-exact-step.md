@@ -157,7 +157,7 @@ Restore applies only to a LOST session: its status is not an end status (`runnin
 
 ### Task 8: Update documentation
 
-- [ ] `autopilot/README.md`: `AP flow recover`, `AP resume` for plan sessions, the restored state of a lost session
-- [ ] epic `docs/designs/20261206-autopilot-limit-recovery.md`: in the open-questions table (about line 470), row 8 gets `**Settled in the Story 4 plan:** as proposed ...` (the same wording as rows 6 and 7). Do not edit the story table, where row 8 is Story 8
-- [ ] record any real side finding as one file in `docs/backlog/` of this worktree plus a line in `docs/backlog/README.md`; fix only small issues in scope
-- [ ] update `AGENTS.md` only if an internal pattern changed
+- [x] `autopilot/README.md`: `AP flow recover`, `AP resume` for plan sessions, the restored state of a lost session
+- [x] epic `docs/designs/20261206-autopilot-limit-recovery.md`: in the open-questions table (about line 470), row 8 gets `**Settled in the Story 4 plan:** as proposed ...` (the same wording as rows 6 and 7). Do not edit the story table, where row 8 is Story 8
+- [x] record any real side finding as one file in `docs/backlog/` of this worktree plus a line in `docs/backlog/README.md`; fix only small issues in scope (done in Tasks 2 and 4: `20261206-autopilot-stop-checks-process-identity.md` and `20261206-autopilot-reused-supervisor-pid.md`; no new finding)
+- [x] update `AGENTS.md` only if an internal pattern changed (none changed)

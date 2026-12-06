@@ -466,6 +466,27 @@ class RecoveryDocs(unittest.TestCase):
         self.assertIn('`AP resume <session>` (a run or a plan session)', body)
         self.assertIn('AP flow recover --flow <flow>', body)
 
+    def test_the_readme_has_the_recovery_commands_and_the_restored_state(self):
+        readme = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
+        rows = [r for r in readme.splitlines() if r.startswith('|')]
+        command = next(r for r in rows if r.startswith('| `flow recover` |'))
+        for action in RECOVER_ACTIONS:
+            with self.subTest(action=action):
+                self.assertIn(f'`{action}`', command)
+        self.assertIn('a run or a plan session', next(r for r in rows
+                                                      if r.startswith('| `resume` |')))
+        self.assertIn('`AP flow recover`', next(r for r in rows
+                                                if r.startswith('| A worker is lost |')))
+        body = self.section(ROOT / 'autopilot/README.md', '### After a Kill')
+        self.assertIn('AP flow recover --flow <flow>', body)
+        self.assertIn('AP resume <session>', body)
+        for part in ('A usage-limit wait', 'A queued "stop after this task"', 'An open question',
+                     'The restart counters'):
+            with self.subTest(state=part):
+                self.assertIn(f'| {part} |', body)
+        self.assertIn('`stopped` or `failed` restores nothing', body)
+        self.assertIn('exact resume lost: <reason>', body)
+
     def test_the_code_layout_has_the_recovery_modules(self):
         levels = layout_levels()
         self.assertLess(levels['recover'], levels['flowwatch'])  # it imports flowwatch
