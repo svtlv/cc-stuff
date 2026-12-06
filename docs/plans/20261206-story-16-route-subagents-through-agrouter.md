@@ -129,12 +129,12 @@ Note: the router decides, with no Claude tokens. A failed or unknown answer give
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] run `python3 -m unittest discover -s tests` - all must pass
-- [ ] run `python3 scripts/validate_plugins.py`
-- [ ] run `claude plugin validate ./autopilot`
-- [ ] smoke test, in ONE shell call: run `TMP_STATE=$(mktemp -d)`, then run `AUTOPILOT_STATE_DIR="$TMP_STATE" AGROUTER_CONFIG_DIR="$TMP_STATE/agrouter" AP route-agent ...` with no key. The agrouter call fails (it exits non-zero with no key), and the command prints the host default with a reason. Use only `TMP_STATE` for both variables. Do not touch the live state folder or any worktree. Then remove only `TMP_STATE`.
-- [ ] check that the new module uses only the standard library and that `ast` parses it as Python 3.9
-- [ ] check that no test or smoke test wrote to `/Users/svtlv/.local/state/autopilot`
+- [x] run `python3 -m unittest discover -s tests` - all must pass
+- [x] run `python3 scripts/validate_plugins.py`
+- [x] run `claude plugin validate ./autopilot`
+- [x] smoke test, in ONE shell call: run `TMP_STATE=$(mktemp -d)`, then run `AUTOPILOT_STATE_DIR="$TMP_STATE" AGROUTER_CONFIG_DIR="$TMP_STATE/agrouter" AP route-agent ...` with no key. The agrouter call fails (it exits non-zero with no key), and the command prints the host default with a reason. Use only `TMP_STATE` for both variables. Do not touch the live state folder or any worktree. Then remove only `TMP_STATE`.
+- [x] check that the new module uses only the standard library and that `ast` parses it as Python 3.9
+- [x] check that no test or smoke test wrote to `/Users/svtlv/.local/state/autopilot`
 
 ### Task 6: Update documentation
 
