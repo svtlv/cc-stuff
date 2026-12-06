@@ -21,7 +21,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 60  # the kill tests start many processes, which is slow on Windows
     env:
       PYTHONUTF8: '1'
     steps:
