@@ -157,6 +157,8 @@ are, relay the head question as "Showing Questions" says, restart lost
 workers and start the next ready stories (`references/orchestrator.md`). The user can ask about the
 flow or have it changed at any time: "stop" gives `AP flow stop`, a
 request about one story goes to its session (`references/control.md`).
+Answer a status request in the layout of "The Status of All Stories" in
+`references/monitoring.md`.
 
 Without subagents, use inline mode: this chat takes both roles, one story
 at a time, and never blocks in `question wait` ("Inline Mode" in
