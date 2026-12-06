@@ -333,12 +333,9 @@ Manual check `AP probe codex-resume`. It needs `codex` and `agrouter` on
 
 The probe is a check only. No command reads its result.
 
-Real-CLI check: not verified yet. The Task 5 run on 2026-12-06 used
-codex 0.174.0 and agrouter v1.0.2. The Codex subscription quota was
-exhausted, so the probe stopped before the first session started
-(`agrouter: routing skipped: codex subscription quota exhausted`). This
-is a manual step. When Codex has quota, run `AP probe codex-resume` and
-check that `same_session` is true.
+Real-CLI check: verified on 2026-12-06 on macOS with codex 0.174.0 and
+agrouter v1.0.2. The resumed run kept the session id (`same_session: true`).
+After an update of either CLI, run `AP probe codex-resume` again.
 
 ## Committing
 

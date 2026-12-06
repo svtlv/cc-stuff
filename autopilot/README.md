@@ -415,9 +415,9 @@ other way round.
   [Windows guide](skills/autopilot/references/windows.md). CI runs the driver
   suite on Windows and Linux; real ralphex/model calls still need an
   integration run.
-- A Codex session resume through the generated wrapper is tested with a fake
-  `agrouter` and `codex` only. Run `AP probe codex-resume` to check it with the
-  real CLIs (see "Codex session resume" in `config-recipes.md`).
+- A Codex session resume through the generated wrapper is checked with the real
+  CLIs on macOS only (codex 0.174.0, agrouter v1.0.2). Run `AP probe
+  codex-resume` on another system or after an update of either CLI.
 - Planning runs through the runner's numbered-answer fallback, so the
   planner's questions arrive as plain text, not a fuzzy picker.
 - Waking by typing needs a terminal that can be typed into from outside
