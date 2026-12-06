@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import common
+from . import common, uncommitted
 from .common import die, emit, now, read_json, session_active, session_dir, write_json
 from .flows import FlowError, load_flow, record_step, step_id
 from .sessions import refuse_launch, start_session
@@ -63,6 +63,9 @@ def cmd_resume(args):
         die('only run sessions can be resumed; start planning again with plan')
     if session_active(st):
         die('the session is still running')
+    blocked = uncommitted.resume_block(meta)  # before any change: a refused resume leaves no trace
+    if blocked:
+        die(blocked)
     refuse_launch(meta.get('flow'))  # before anything changes: a stopped flow starts no runner
     os.chdir(meta['repo'])
     write_json(sdir / 'reported.json', {'t': now(), 'by': 'resume'})  # the new session carries on

@@ -1,15 +1,19 @@
 """A task counts as done only with its commit (Story 10): uncommitted ticked work."""
+import argparse
+import io
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import common, events, supervisor, timing, uncommitted  # noqa: E402
+from autopilot_driver import common, control, events, supervisor, timing, uncommitted  # noqa: E402
 
 PLAN_REL = 'docs/plans/20261206-sample-plan.md'
 OPEN = """# Sample plan
@@ -482,6 +486,85 @@ class StoppedEventReportsUncommittedWork(SupervisorCase):
         self.assertIn('f0.py', line)
         self.assertIn('+3 more', line)
         self.assertNotIn('f8.py', line)
+
+
+class ResumeRefusesToSkipUncommittedWork(GitCase):
+    def setUp(self):
+        super().setUp()
+        self.plan = make_repo(self.repo)
+        self.sdir = self.tmp / 'session'
+        (self.sdir / 'inbox').mkdir(parents=True)
+        meta = {'kind': 'run', 'repo': str(self.repo), 'target': PLAN_REL, 'argv': [],
+                'cli_args': [], 'flow': None, 'max_restarts': 5}
+        (self.sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
+        (self.sdir / 'state.json').write_text(json.dumps({'status': 'stopped'}), encoding='utf-8')
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+
+    def resume(self):
+        """(exit code, printed JSON, calls of start_session)."""
+        out = io.StringIO()
+        with mock.patch.object(control, 'start_session',
+                               return_value={'session': 'S2'}) as start, \
+                redirect_stdout(out):
+            try:
+                control.cmd_resume(argparse.Namespace(session=str(self.sdir)))
+                code = 0
+            except SystemExit as exc:
+                code = exc.code
+        return code, json.loads(out.getvalue().strip().splitlines()[-1]), start
+
+    def tick(self):
+        self.plan.write_text(TASK1_TICKED, encoding='utf-8')
+        (self.repo / 'src').mkdir()
+        (self.repo / 'src/new.py').write_text('x = 1\n', encoding='utf-8')
+
+    def test_a_ticked_task_without_a_commit_blocks_resume_and_starts_no_session(self):
+        self.tick()
+        code, out, start = self.resume()
+        self.assertEqual(code, 1)
+        text = out['error']
+        self.assertIn('Task 1: First', text)
+        self.assertIn(PLAN_REL, text)
+        self.assertIn('src/new.py', text)
+        self.assertIn(str(self.repo), text)
+        self.assertIn('git -C', text)
+        self.assertIn('add -A', text)
+        self.assertIn('commit', text)
+        self.assertIn('skips a task whose boxes are ticked', text)
+        start.assert_not_called()
+        self.assertFalse((self.sdir / 'reported.json').exists())  # a refused resume changes no state
+
+    def test_the_discard_advice_lists_only_the_changed_files(self):
+        self.tick()
+        text = self.resume()[1]['error']
+        self.assertIn(f'restore --staged --worktree -- {PLAN_REL}', text)
+        self.assertIn('clean -f -- src/new.py', text)
+        for bad in (' . ', ' .\n', ' -d', 'clean -fd', 'clean -fdx', 'reset --hard'):
+            self.assertNotIn(bad, text + '\n')
+
+    def test_after_a_commit_resume_starts(self):
+        self.tick()
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'task 1')
+        code, out, start = self.resume()
+        self.assertEqual((code, out['session']), (0, 'S2'))
+        start.assert_called_once()
+        self.assertTrue((self.sdir / 'reported.json').exists())
+
+    def test_after_the_listed_changes_are_discarded_resume_starts(self):
+        self.tick()
+        git(self.repo, 'restore', '--staged', '--worktree', '--', PLAN_REL)
+        git(self.repo, 'clean', '-f', '--', 'src/new.py')
+        code, out, start = self.resume()
+        self.assertEqual((code, out['session']), (0, 'S2'))
+        start.assert_called_once()
+
+    def test_resume_block_is_none_for_a_run_without_a_plan(self):
+        meta = {'kind': 'run', 'repo': str(self.repo), 'target': 'docs/plans/missing.md', 'argv': []}
+        self.assertIsNone(uncommitted.resume_block(meta))
+        self.assertIsNone(uncommitted.resume_block({'kind': 'run', 'repo': str(self.repo),
+                                                    'target': None, 'argv': []}))
 
 
 if __name__ == '__main__':

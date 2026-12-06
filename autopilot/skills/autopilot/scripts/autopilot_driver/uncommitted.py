@@ -1,5 +1,6 @@
 """Find the plan, and the tasks that the runner ticked but did not commit yet."""
 import re
+import shlex
 from pathlib import Path
 
 from . import common
@@ -113,3 +114,33 @@ def uncommitted_work(plan_path):
     if not files:
         return None
     return {'tasks': tasks, 'files': files, 'untracked': untracked, 'dir': top}
+
+
+def resume_block(meta):
+    """The error text that stops `resume`, or None when no ticked work lacks its commit.
+
+    `resume` starts the runner again, and the runner skips a task whose boxes are ticked.
+    So ticked work without a commit would be lost for good. The text names the task, the
+    files and the folder, and gives both ways out. It never advises a discard of the whole folder.
+    """
+    plan = locate_plan(meta, meta.get('target'))
+    found = uncommitted_work(plan) if plan else None
+    if not found:
+        return None
+    where = shlex.quote(found['dir'])
+    untracked = set(found.get('untracked', []))
+    tracked = [f for f in found['files'] if f not in untracked]
+    lost = [f for f in found['files'] if f in untracked]
+    discard = []
+    if tracked:
+        discard.append(f"git -C {where} restore --staged --worktree -- "
+                       + ' '.join(shlex.quote(f) for f in tracked))
+    if lost:
+        discard.append(f"git -C {where} clean -f -- " + ' '.join(shlex.quote(f) for f in lost))
+    return '\n'.join([
+        'resume refused: ' + ', '.join(found['tasks']) + ' has all its boxes ticked but no commit. '
+        'The runner skips a task whose boxes are ticked, so this work would be lost.',
+        'Changed files in ' + found['dir'] + ': ' + ', '.join(found['files']),
+        'Commit it: ' + f"git -C {where} add -A && git -C {where} commit",
+        'Or discard only these files: ' + ' ; '.join(discard),
+        'Then run resume again.'])

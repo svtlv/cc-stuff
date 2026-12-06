@@ -104,10 +104,10 @@ Source: "### Story 10" of `docs/designs/20261206-autopilot-limit-recovery.md`.
 - Modify: `autopilot/skills/autopilot/scripts/autopilot_driver/uncommitted.py`
 - Modify: `tests/test_autopilot_taskcommit.py`
 
-- [ ] add `resume_block(meta)` to `uncommitted.py`. It uses `locate_plan` and `uncommitted_work` and returns an error text or `None`. The text names the task, the files and the directory. It gives both ways out: commit (`git -C <dir> add -A && git -C <dir> commit`) or discard only the listed files (`git -C <dir> restore --staged --worktree -- <files>` for tracked files, and `git -C <dir> clean -f -- <files>` for untracked files). It never advises a discard of the whole directory or a repo-wide clean. It also says that `resume` skips a task whose boxes are ticked
-- [ ] call it in `cmd_resume` after the `session_active` check and before `refuse_launch`/`write_json(reported.json)`, so a refused resume changes no state, and `die()` with the text
-- [ ] tests: `resume` on a stopped run with ticked uncommitted work exits with an error that names the task, the files and both fixes, and starts no session; the discard advice lists only those files and has no `.` path and no `-d` flag; after a commit, `resume` starts; after the listed changes are discarded, `resume` starts
-- [ ] run project test suite - must pass before task 4
+- [x] add `resume_block(meta)` to `uncommitted.py`. It uses `locate_plan` and `uncommitted_work` and returns an error text or `None`. The text names the task, the files and the directory. It gives both ways out: commit (`git -C <dir> add -A && git -C <dir> commit`) or discard only the listed files (`git -C <dir> restore --staged --worktree -- <files>` for tracked files, and `git -C <dir> clean -f -- <files>` for untracked files). It never advises a discard of the whole directory or a repo-wide clean. It also says that `resume` skips a task whose boxes are ticked
+- [x] call it in `cmd_resume` after the `session_active` check and before `refuse_launch`/`write_json(reported.json)`, so a refused resume changes no state, and `die()` with the text
+- [x] tests: `resume` on a stopped run with ticked uncommitted work exits with an error that names the task, the files and both fixes, and starts no session; the discard advice lists only those files and has no `.` path and no `-d` flag; after a commit, `resume` starts; after the listed changes are discarded, `resume` starts
+- [x] run project test suite - must pass before task 4
 
 ### Task 4: Say when all tasks are done and never print `Task ?`
 
