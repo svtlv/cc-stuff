@@ -262,6 +262,33 @@ class ProcessTree(unittest.TestCase):
             self.assertEqual(routerlog.process_tree(10), set())
         self.assertEqual(routerlog.process_tree(None), set())
 
+    def table_call(self, windows, pwsh):
+        env = {'PSModulePath': 'C:\\pwsh7', 'psmodulepath': 'x', 'KEEP': '1'}
+        with unittest.mock.patch.object(common, 'WINDOWS', windows), \
+                unittest.mock.patch.object(common.shutil, 'which',
+                                           return_value='pwsh' if pwsh else None), \
+                unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(common, 'run_quiet',
+                                           return_value=(0, '5 1\n')) as run:
+            self.assertEqual(routerlog.process_table(), {5: 1})
+        return run.call_args.args[0], run.call_args.kwargs
+
+    def test_the_windows_table_runs_in_powershell_7_when_it_exists(self):
+        argv, kwargs = self.table_call(windows=True, pwsh=True)
+        self.assertEqual(argv[:4], ['pwsh', '-NoProfile', '-NonInteractive', '-Command'])
+        self.assertIn('Win32_Process', argv[-1])
+        self.assertIsNone(kwargs['env'])
+
+    def test_the_windows_table_drops_psmodulepath_for_windows_powershell(self):
+        argv, kwargs = self.table_call(windows=True, pwsh=False)
+        self.assertEqual(argv[:4], ['powershell', '-NoProfile', '-NonInteractive', '-Command'])
+        self.assertEqual(kwargs['env'], {'KEEP': '1'})
+
+    def test_the_posix_table_stays_ps(self):
+        argv, kwargs = self.table_call(windows=False, pwsh=True)
+        self.assertEqual(argv, ['ps', '-A', '-o', 'pid=,ppid='])
+        self.assertIsNone(kwargs['env'])
+
     @unittest.skipIf(common.WINDOWS, 'the real process table check uses ps')
     def test_a_real_child_is_in_the_tree_and_recorded(self):
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])

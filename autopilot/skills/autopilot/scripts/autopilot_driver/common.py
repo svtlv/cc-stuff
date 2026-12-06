@@ -119,6 +119,20 @@ def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True):
         return None, str(exc)
 
 
+def powershell_command(script):
+    """(argv, env) that run a PowerShell `script` on Windows.
+
+    `pwsh` (PowerShell 7) runs it when it exists. Else `powershell` (Windows PowerShell 5.1)
+    runs it with `PSModulePath` removed: a value that PowerShell 7 set hides the modules of 5.1,
+    so cmdlets such as Get-CimInstance fail. env is None when the environment stays as it is.
+    """
+    flags = ['-NoProfile', '-NonInteractive', '-Command', script]
+    if shutil.which('pwsh'):
+        return ['pwsh'] + flags, None
+    env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
+    return ['powershell'] + flags, env
+
+
 def command_kwargs(argv):
     """Resolve Windows batch CLIs and invoke our Python helpers without file associations."""
     argv = list(map(str, argv))
