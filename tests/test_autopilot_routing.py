@@ -369,7 +369,14 @@ class RoutingDocs(RouteCase):
         (outside / 'sub').mkdir()
         self.addCleanup((outside / 'sub').rmdir)
         self.configs(repo_args='--doc=docs/link/../secret.md')
-        self.assertEqual(routing.routing_docs(str(self.tmp)), [])
+        docs = routing.routing_docs(str(self.tmp))
+        if os.name == 'nt':
+            # Windows and Python remove `..` before they follow a link, like agrouter: the path
+            # names docs/secret.md of the checkout, so no private file can be read
+            self.assertEqual(docs, [str(self.tmp.resolve() / 'docs' / 'secret.md')])
+            self.assertFalse(Path(docs[0]).exists())
+        else:
+            self.assertEqual(docs, [])
 
     def test_each_config_layer_is_read_once(self):
         # a change between two reads must not give the check one text and the paths another

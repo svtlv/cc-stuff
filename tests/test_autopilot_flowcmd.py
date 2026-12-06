@@ -475,7 +475,8 @@ class WithRunner(unittest.TestCase):
                                        'runner')
 
     def test_flow_stop_after_the_task_keeps_the_queue_until_the_run_stops(self):
-        env = self.milestone_env()
+        gate = Path(self.tmp.name) / 'gate'  # task 1 ends only after the stop request
+        env = dict(self.milestone_env(), FAKE_GATE=str(gate))
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'add caching',
                           env=env)['flow']
         self.drive('flow', 'claim', '--flow', flow, '--worker', 'simple-1', '--stage', 'run',
@@ -498,6 +499,7 @@ class WithRunner(unittest.TestCase):
         # the worker can still answer what its runner needs before the task boundary
         self.assertEqual(self.drive('question', 'answer', q['qid'], '--choice', '1', '--by',
                                     'user', env=env)['state'], 'answered')
+        gate.write_text('go')
         deadline = time.time() + 30
         while rep['status'] not in ('stopped', 'done', 'failed') and time.time() < deadline:
             rep = self.wait(sid, rep['seq'])

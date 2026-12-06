@@ -45,7 +45,7 @@ The OS way for a new install:
 | Linux (Debian, Ubuntu) | `.deb` from the release, then `sudo apt install ./<file>.deb` ("Linux Packages") | install the newer package the same way |
 | Linux (Fedora, RHEL) | `.rpm` from the release, then `sudo dnf install ./<file>.rpm` | install the newer package the same way |
 | Linux / macOS without a package manager | `curl -fsSL https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install.sh \| sh` (installs to `~/.local/bin`; `RALPHEX_VERSION=<tag>` pins) | rerun the installer |
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install-windows.ps1 \| iex` (installs to `%LOCALAPPDATA%\Programs\ralphex`) | rerun the installer |
+| Windows (PowerShell) | `irm https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install-windows.ps1 \| iex` (installs to `%LOCALAPPDATA%\Programs\ralphex`). Run it with `pwsh`, else `powershell.exe` without `PSModulePath` (see "Windows PowerShell Commands") | rerun the installer |
 
 Notes:
 
@@ -65,7 +65,33 @@ Notes:
 | Linux (Debian, Ubuntu) | `.deb` from the release, then `sudo apt install ./<file>.deb` ("Linux Packages") | install the newer package the same way |
 | Linux (Fedora, RHEL) | `.rpm` from the release, then `sudo dnf install ./<file>.rpm` | install the newer package the same way |
 | Linux / macOS without a package manager | `curl -fsSL https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install.sh \| sh` (installs to `~/.local/bin`; `AGROUTER_VERSION=<tag>` pins) | rerun the installer |
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 \| iex` (installs to `%LOCALAPPDATA%\Programs\agrouter`) | rerun the installer |
+| Windows (PowerShell) | `irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 \| iex` (installs to `%LOCALAPPDATA%\Programs\agrouter`). Run it with `pwsh`, else `powershell.exe` without `PSModulePath` (see "Windows PowerShell Commands") | rerun the installer |
+
+## Windows PowerShell Commands
+
+Windows installs run in PowerShell. A `PSModulePath` that PowerShell 7
+(`pwsh`) set breaks Windows PowerShell 5.1 (`powershell.exe`): its core
+commands, such as `Get-FileHash`, fail to load. Use this order:
+
+1. Run the command with `pwsh` when `pwsh` exists.
+2. Else run it with `powershell.exe` and remove `PSModulePath` from its
+   environment first.
+
+```sh
+# Git Bash (pwsh exists)
+pwsh -NoProfile -Command 'irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 | iex'
+# Git Bash (no pwsh): drop PSModulePath for this one command
+env -u PSModulePath powershell.exe -NoProfile -Command 'irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 | iex'
+```
+
+```powershell
+# PowerShell 7 session
+pwsh -NoProfile -Command 'irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 | iex'
+# Windows PowerShell 5.1 session (no pwsh): drop PSModulePath for this session
+Remove-Item Env:PSModulePath; irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 | iex
+```
+
+For ralphex.windows, use the `install-windows.ps1` URL from its row.
 
 ## Linux Packages
 

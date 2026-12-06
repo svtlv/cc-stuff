@@ -946,21 +946,26 @@ class CodexReviewRound6(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.make_repo(tmp, 'claude_command = x\n')
             args = mock.Mock(docs=[], doc_dirs=[], force=True, windows=False)
+            # Windows gets the .cmd and .py pair instead of the .sh file
+            wrapper = repo / '.ralphex/scripts' / ('codex-agrouter.cmd' if os.name == 'nt'
+                                                   else 'codex-agrouter.sh')
             old = os.getcwd()
             os.chdir(repo)
             try:
                 with docsconfig.config_lock(str(repo)), \
                         mock.patch.object(common, 'LOCK_WAIT_S', 0.1), \
                         mock.patch.dict(os.environ, {}, clear=False), \
+                        mock.patch.object(common, 'emit') as emitted, \
                         self.assertRaises(SystemExit):
                     os.environ.pop(ini.LOCK_HELD_ENV, None)
                     templates.cmd_install_wrapper(args)
-                self.assertFalse((repo / '.ralphex/scripts/codex-agrouter.sh').exists())
+                self.assertIn('is still locked', emitted.call_args[0][0]['error'])
+                self.assertFalse(wrapper.exists())
                 with mock.patch.object(templates, 'emit'):
                     templates.cmd_install_wrapper(args)  # the lock is free again
             finally:
                 os.chdir(old)
-            self.assertTrue((repo / '.ralphex/scripts/codex-agrouter.sh').exists())
+            self.assertTrue(wrapper.exists())
 
     def test_set_docs_does_not_deadlock_on_its_own_install_wrapper(self):
         with tempfile.TemporaryDirectory() as tmp:

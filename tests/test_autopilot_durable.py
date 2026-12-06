@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -91,7 +92,9 @@ class CrashPoint(TempDir):
         code, out = common.run_quiet([sys.executable, '-c', 'print("hi")'], label='slow')
         self.assertEqual((code, out), (0, 'hi'))
         both = [sys.executable, '-c',
-                'import sys; print("out\\r\\nmore"); print("err", file=sys.stderr); sys.exit(3)']
+                # bytes: on Windows a text print would turn the line end into \r\r\n
+                'import sys; sys.stdout.buffer.write(b"out\\r\\nmore\\r\\n"); sys.stdout.flush(); '
+                'print("err", file=sys.stderr); sys.exit(3)']
         for label in (None, 'slow'):
             with self.subTest(label=label):
                 self.assertEqual(common.run_quiet(both, label=label), (3, 'out\nmore\nerr'))
@@ -324,6 +327,50 @@ class JsonLines(TempDir):
             b'{"seq": 3, "t": "10:0')
         steps = report.session_steps(sdir, {'created': time.time()})
         self.assertEqual([(s[1], s[3]) for s in steps], [('task iteration 1', 'Task 1')])
+
+
+class FileLockRelease(TempDir):
+    """On Windows a waiter that reads the lock file blocks its removal by the owner."""
+
+    def setUp(self):
+        super().setUp()
+        self.lock = self.dir / 'x.lock'
+
+    def release(self, failures, windows):
+        real, calls = Path.unlink, []
+
+        def unlink(path, *args, **kwargs):
+            calls.append(path)
+            if len(calls) <= failures:
+                raise PermissionError(13, 'used by another process')
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(common, 'WINDOWS', windows), mock.patch.object(common, 'fsync_dir'), \
+                mock.patch.object(Path, 'unlink', unlink):
+            with common.file_lock(self.lock, wait=1):
+                pass
+        return len(calls)
+
+    def test_a_removal_that_fails_for_a_moment_is_tried_again(self):
+        self.assertEqual(self.release(failures=3, windows=True), 4)
+        self.assertFalse(self.lock.exists())
+        with common.file_lock(self.lock, wait=0.2):  # the next owner gets it at once
+            pass
+
+    def test_the_tries_end(self):
+        with mock.patch.object(common, 'RELEASE_TRIES', 3):
+            self.assertEqual(self.release(failures=99, windows=True), 3)
+
+    def test_one_try_elsewhere(self):
+        self.assertEqual(self.release(failures=99, windows=False), 1)
+
+    @unittest.skipUnless(os.name == 'nt', 'only Windows blocks the removal of an open file')
+    def test_an_open_reader_delays_the_removal(self):
+        with common.file_lock(self.lock, wait=1):
+            reader = open(self.lock, encoding='utf-8')
+            self.addCleanup(reader.close)
+            threading.Timer(0.3, reader.close).start()
+        self.assertFalse(self.lock.exists())
 
 
 class FileLockTakeOver(TempDir):

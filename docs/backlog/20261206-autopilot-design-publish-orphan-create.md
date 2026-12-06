@@ -23,4 +23,4 @@ The journaled `publish` of a story or a single run does not have this problem: i
 
 ## Related work
 
-- [Make the driver state and operations kill-safe (Story 2)](../plans/20261206-autopilot-story-2-kill-safe-driver.md): Task 10 added the labelled children and the wait in `Journal.step`.
+- [Make the driver state and operations kill-safe (Story 2)](../plans/completed/20261206-autopilot-story-2-kill-safe-driver.md): Task 10 added the labelled children and the wait in `Journal.step`.
