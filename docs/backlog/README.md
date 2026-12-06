@@ -1,44 +1,49 @@
 # Backlog navigation
 
-Deferred work, one file per item: `docs/backlog/<YYYYMMDD>-<slug>.md`. The linked records hold the requirements and priority decisions. A fixed item is removed with `git rm` in the commit that fixes it.
+The linked records contain the requirements, status, and owner decisions. This order follows their recorded priorities. It does not change the feature step IDs or authorize implementation. Each item stays in `docs/backlog/<YYYYMMDD>-<slug>.md` until the fixing commit removes it.
 
-## Autopilot feature steps (`worth: yes`)
-
-Do 3 before 2: the flow expert needs a partner that runs without a terminal tab.
-
-1. [Route autopilot subagents through agrouter](20261201-autopilot-agrouter-subagent-model-routing.md) (P2).
-   Pick the model and effort of each subagent with the agrouter decision.
-2. [Use a partner agent as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
-   A second model checks each flow question before it is answered or shown.
-3. [Add a background mode to the partner skill](20261201-partner-background-mode.md) (P2).
-   Run a partner with no terminal tab. The mode is not decided yet.
-4. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
-   Start with triage: one story with one plan, or an epic with a design and several plans.
-
-## Autopilot 2 review follow-ups
-
-1. [Move the design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md) (P2).
-   `design start` leaves the design, new backlog items and README edits in the source checkout.
-2. [Give a queued flow prompt a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
-3. [Close the test gaps and small duplicates of the review](20261202-autopilot-review-test-gaps.md) (P3).
-4. [Refuse a story branch that an earlier epic left behind](20261202-autopilot-stale-story-branch-reuse.md) (P3).
-
-## Autopilot runner defects seen in the 2.0.0 run
+## First: supervisor survival (`worth: yes`)
 
 1. [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md) (P1).
-   The supervisor died eight times during limit waits; each restart repeated work.
-2. [Continue a limited flow at once after a Claude account switch](20261203-autopilot-account-switch-stalls-flow.md) (P1).
-   The flow waited for the old account's reset while the chat had a new account with quota.
-3. [Continue a limited flow on its own at the reset](20261204-autopilot-flow-no-auto-continue-after-limit.md) (P1).
-   Nothing woke the chat at the reset; the flow waited 4 h for a user message.
-4. [Stop after a task only when its commit exists](20261202-autopilot-stop-after-task-before-commit.md) (P2).
-5. [No task start line when every task is done](20261202-autopilot-task-line-after-all-done.md) (P3).
-6. [Make the routed codex wrapper carry ralphex session resumes](20261203-autopilot-codex-wrapper-resume.md) (P2).
-   ralphex adds `resume <id> -` for any `codex_command`; setup must keep the forward correct.
+   Prove the host-lifetime cause. Keep ralphex running during a limit wait; preserve the separate account-switch restart rule.
 
-## Autopilot defects seen in the Windows ATH-2391 run (before 2.0)
+## Next: remaining fixes and features (`worth: yes`)
 
-1. [Start the runner on Windows without its own console window](20261203-autopilot-windows-runner-console-window.md) (P2).
-   Closing the runner's console window stopped the run and used up a restart.
-2. [Run Windows PowerShell commands with a clean module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
-3. [Open a ready pull request when a stopped run finished its work](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
+2. [Continue after a Claude account switch](20261203-autopilot-account-switch-stalls-flow.md) (P1).
+   Restart an old-account wait only after the account and quota check. This depends on persistent ralphex resume and phase skipping.
+3. [Continue at the limit reset](20261204-autopilot-flow-no-auto-continue-after-limit.md) (P1).
+   Arrange a wake-up outside the limited chat. Run the account and quota check before recovery.
+4. [Route autopilot subagents through agrouter](20261201-autopilot-agrouter-subagent-model-routing.md) (P2).
+   Feature step 1: select the model and effort for each subagent, with a host-default fallback.
+5. [Add background partner mode](20261201-partner-background-mode.md) (P2).
+   Feature step 3: select the mode in a design. Complete it before feature step 2 below.
+6. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
+   Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
+7. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
+   Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
+8. [Move design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md) (P2).
+   Move all flow changes, not only the design. Keep changes that existed before the flow in the source checkout.
+9. [Give queued prompts a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
+   Cover a worker that never adds its question. Keep the normal queue-head timer after admission.
+10. [Stop after a task has its commit](20261202-autopilot-stop-after-task-before-commit.md) (P2).
+    Checked boxes alone do not prove committed work.
+11. [Forward Codex session resumes through the wrapper](20261203-autopilot-codex-wrapper-resume.md) (P2).
+    Verify all three wrappers and the real CLI path. Coordinate with persistent ralphex resume; do not pin a model.
+12. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
+    Preserve stop, review-break, and restart behavior.
+13. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
+14. [Avoid a task-start line after all tasks finish](20261202-autopilot-task-line-after-all-done.md) (P3).
+15. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
+16. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
+    Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
+
+## Value decision open (`worth: later`)
+
+- [Refuse a story branch left by another epic](20261202-autopilot-stale-story-branch-reuse.md) (P3).
+  Keep this separate from agreed fixes. A future guard must still permit recovery of this flow's interrupted worktree creation.
+
+## Existing plans
+
+[Autopilot 2.0.0](../plans/20261201-autopilot-2-orchestrator.md) reached the default branch in [PR #2](https://github.com/svtlv/cc-stuff/pull/2). Its post-completion checks still require real SIMPLE and COMPLEX flows, Codex with and without subagents, host plugin validation, and cross-platform CI evidence. The checked implementation tasks do not prove those manual checks.
+
+The runner-lifetime, account-switch, and reset-wake items have different required results. Persistent ralphex resume is a cross-repository dependency, not a duplicate or completed work on this branch. Keep their individual acceptance criteria and the owner's feature step IDs.
