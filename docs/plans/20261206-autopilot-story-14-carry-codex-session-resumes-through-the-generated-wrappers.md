@@ -78,13 +78,13 @@ Decisions for the open questions of the epic (`docs/designs/20261206-autopilot-l
 - Create: `tests/test_autopilot_wrapper.py`
 - Modify: `autopilot/skills/autopilot-setup/assets/codex-agrouter.sh` and `codex-agrouter.py` only if a test shows a defect
 
-- [ ] write a helper that installs the wrapper with `install-wrapper` (pass `--windows` for the Python and cmd wrappers: on macOS and Linux a plain `install-wrapper` writes only the `.sh` file), puts a fake `agrouter` first on `PATH` (it prints its argv as JSON and its stdin), and runs the wrapper with a given argv and a prompt on stdin
-- [ ] new-session argv for each wrapper: `exec -c model="x y" --json` with the prompt on stdin. Expect the fake to get `exec codex`, the `--doc` set, `--`, then `-c model="x y" --json` unchanged and in order, with the stdin prompt intact.
-- [ ] resume argv for each wrapper: `exec -c model="x y" --json resume <uuid> -`. Expect the same, with `resume <uuid> -` last and unchanged.
-- [ ] bash wrapper: run with `/bin/bash` (skipped on Windows). Python wrapper: run with `sys.executable`. Cmd wrapper: run the real `.cmd` only on Windows (`skipUnless(os.name == 'nt')`); on other systems check the text of the `.cmd` instead: all three launch lines pass `%*` and `%~dp0codex-agrouter.py`, and the Python payload (the same test as the Python one) shows the behaviour.
-- [ ] "only one leading `exec` is dropped": for each wrapper, an argv `exec exec foo` reaches agrouter as `-- exec foo`. An argv with no leading `exec` is unchanged.
-- [ ] keep the existing `WrapperInstall` tests; remove an old test only if the new file covers it with equal strength
-- [ ] run the project test suite - must pass before task 3
+- [x] write a helper that installs the wrapper with `install-wrapper` (pass `--windows` for the Python and cmd wrappers: on macOS and Linux a plain `install-wrapper` writes only the `.sh` file), puts a fake `agrouter` first on `PATH` (it prints its argv as JSON and its stdin), and runs the wrapper with a given argv and a prompt on stdin
+- [x] new-session argv for each wrapper: `exec -c model="x y" --json` with the prompt on stdin. Expect the fake to get `exec codex`, the `--doc` set, `--`, then `-c model="x y" --json` unchanged and in order, with the stdin prompt intact.
+- [x] resume argv for each wrapper: `exec -c model="x y" --json resume <uuid> -`. Expect the same, with `resume <uuid> -` last and unchanged.
+- [x] bash wrapper: run with `/bin/bash` (skipped on Windows). Python wrapper: run with `sys.executable`. Cmd wrapper: run the real `.cmd` only on Windows (`skipUnless(os.name == 'nt')`); on other systems check the text of the `.cmd` instead: all three launch lines pass `%*` and `%~dp0codex-agrouter.py`, and the Python payload (the same test as the Python one) shows the behaviour.
+- [x] "only one leading `exec` is dropped": for each wrapper, an argv `exec exec foo` reaches agrouter as `-- exec foo`. An argv with no leading `exec` is unchanged.
+- [x] keep the existing `WrapperInstall` tests; remove an old test only if the new file covers it with equal strength
+- [x] run the project test suite - must pass before task 3
 
 ### Task 3: `doctor` reports old and non-forwarding wrappers
 
