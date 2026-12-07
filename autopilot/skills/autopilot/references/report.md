@@ -38,6 +38,7 @@ flow:
 | `design` | the epic: `path`, `title`, `branch` (`epic/<slug>`), `worktree`, `base`, `pr` (the final pull request) |
 | `steps` | one row per story: `id`, `title`, `state`, `depends_on`, `plan`, `branch`, `pr`, `reason`, `sessions` |
 | `backlog` | the backlog items of the flow: `finding_key`, `file`, `title`, `worth`, `priority`, `step`, `state` |
+| `backlog_pending` | null, or the items that never reached a branch: `folder` (`<flow folder>/backlog/`) and `items` (`finding_key`, `title`, `path`) |
 | `questions` | every relayed question: `qid`, `from`, the question, `answer`, `by` (`user`, `agent` or `auto`), `reason`, `waited_min` |
 
 For a COMPLEX flow the Git summary is `epic/<slug>` against the base
@@ -145,6 +146,9 @@ default". Add the `reason` when it is set. When the list is empty, write
 ## Backlog items added
 One line per item of `backlog`: `- [<title>](<file>) (<worth>, <priority>)`,
 with the story when it has one. When the list is empty, write "None."
+When `backlog_pending` is set, add one line for each of its `items`:
+`- <title>: still pending, not in any branch`. Then give its `folder`
+once. A pending item is in "Open items" too.
 
 ## 3. Open items
 Only items that need the user: failed or skipped tasks, problems that

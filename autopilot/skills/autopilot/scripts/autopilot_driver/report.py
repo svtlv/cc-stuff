@@ -13,7 +13,7 @@ from .events import model_how, model_label, model_setup, selection_model
 from .hooks import iso_epoch
 from .flows import flow_questions, load_flow
 from .timing import NOT_ASKED
-from .backlog import load_record
+from .backlog import load_record, pending_path
 from .routerlog import SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_filter
 
 
@@ -156,7 +156,10 @@ def flow_git(info, repo, metas, decisions):
 
 
 def flow_parts(flow, info, sessions):
-    """The v2 fields: design, steps, backlog items and relayed questions (empty for v1)."""
+    """The v2 fields: design, steps, backlog items and relayed questions (empty for v1).
+
+    backlog_pending names the items that never reached a branch, and their folder; None when
+    there is none."""
     info = info or {}
     found, epic = info.get('design') or {}, info.get('epic') or {}
     design = {'path': found.get('path'), 'title': found.get('title'),
@@ -174,6 +177,11 @@ def flow_parts(flow, info, sessions):
     backlog = [{'finding_key': key, **{k: e.get(k) for k in (
         'file', 'title', 'worth', 'priority', 'step', 'state')}}
         for key, e in sorted(items.items(), key=lambda x: x[1].get('written') or '')]
+    waiting = [{'finding_key': b['finding_key'], 'title': b['title'],
+                'path': str(pending_path(flow, b['file']))}
+               for b in backlog if b['state'] == 'pending']
+    pending = {'folder': str(common.flow_dir(flow) / 'backlog'), 'items': waiting} \
+        if waiting else None
     questions = []
     for q in flow_questions(flow) if valid and info else []:
         a = q.get('answer') or {}
@@ -181,7 +189,8 @@ def flow_parts(flow, info, sessions):
                           'answer': a.get('summary'), 'by': a.get('by'),
                           'reason': a.get('reason') or q.get('stale_reason'),
                           'waited_min': a.get('waited_min')})
-    return {'design': design, 'steps': steps, 'backlog': backlog, 'questions': questions}
+    return {'design': design, 'steps': steps, 'backlog': backlog,
+            'backlog_pending': pending, 'questions': questions}
 
 
 def cmd_report(args):

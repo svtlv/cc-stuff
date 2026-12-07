@@ -42,6 +42,24 @@ priority: P2
 Write the evidence in a file first and pass it with `--evidence-file`.
 Give one `--criterion` per acceptance criterion.
 
+## The Base Checkout
+
+The base checkout of a flow (`repo` in `flow.json`, where the flow
+started) stays clean. `AP backlog add --flow` decides by the place:
+
+| The add runs in | Result |
+|---|---|
+| the epic worktree, a story worktree or the run worktree | the file is written there |
+| the base checkout, before the epic or run worktree exists | the item waits in `<flow folder>/backlog/` as `pending`; the README does not change |
+| the base checkout, after that worktree exists | refused: the error names the worktree; run the command there |
+| the base checkout of a SIMPLE flow that runs in it, after its run starts | the file is written there |
+
+`run --new-worktree` writes the pending items and their README lines into
+the new worktree, in its one commit. The publish of a run writes the
+pending items that are left. `design publish` does that for an epic. An
+item that is still pending at the end is in the report, with its folder. A
+`--flow` without `flow.json` does not change anything of this.
+
 ## The Navigation
 
 `docs/backlog/README.md` links every item under the heading of its
@@ -53,7 +71,7 @@ README skeleton.
 ## The Lifecycle
 
 ```
-finding ─► AP backlog add (file only, no commit)
+finding ─► AP backlog add (file only, no commit; pending in the base checkout)
              │
              ├─ SIMPLE flow ─► publish commits the flow's items before the push
              └─ story       ─► design merge adds the README links on epic/<slug>

@@ -53,6 +53,16 @@ the repository root. It sets the `Implement` field of every worker brief:
 `decide = 0` when the `timeout` of `decide` is 0, else `ask`. A worker
 reads `AP policy` again before it implements, and that value wins.
 
+## Keep the Base Checkout Clean
+
+The base checkout is the folder where the flow started. No backlog item
+and no README line of the flow stays there ("The Base Checkout" in
+`backlog.md`). Add an item with `AP backlog add ... --flow <flow>` only.
+Run it in the epic or run worktree when the flow has one. Before that, the
+item waits in the flow folder as `pending`. Never write an item file by
+hand in the base checkout. Name each item that is still pending in the
+report.
+
 ## Start a Worker
 
 Start each worker as a subagent with the host tool (Claude Code: the

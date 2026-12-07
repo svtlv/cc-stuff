@@ -123,16 +123,16 @@ Test rules (key rules of "Rules for every task"):
 - No Orca, login or network. Fast tests for Ubuntu, Windows and macOS. Python 3.9, standard library only.
 - Use temp repositories only.
 
-- [ ] Record the run worktree in `flow.json` (`run`: path, branch, base) in `run --new-worktree`
-- [ ] `backlog add --flow` in the base checkout (`flow.json` `repo`): refuse when the epic or run worktree exists, and name it in the error
-- [ ] Before that worktree exists, write the item to `<flow folder>/backlog/` with `common.write_text_atomic` and record it as `pending`. Do not change the README. A pending item is never `lost`
-- [ ] A simple flow that runs in this checkout writes there after its run starts, as today. A flow without `flow.json` does not change
-- [ ] `run --new-worktree` writes the pending items and their README lines into the new worktree, inside its one commit
-- [ ] `publish` of a run writes the pending items that are left before its backlog commit
-- [ ] `report` names each item that is still `pending`, and the folder `<flow folder>/backlog/` (a flow that ends with no run, or `publish --mode off`)
-- [ ] Update `backlog.md`, `orchestrator.md` and `worker.md` with the same rule
-- [ ] Tests: each place of the rule, the refusal text, the move of pending items by `run --new-worktree` and `publish`, and the pending items in the report
-- [ ] Run the test suite: it must pass
+- [x] Record the run worktree in `flow.json` (`run`: path, branch, base) in `run --new-worktree`
+- [x] `backlog add --flow` in the base checkout (`flow.json` `repo`): refuse when the epic or run worktree exists, and name it in the error
+- [x] Before that worktree exists, write the item to `<flow folder>/backlog/` with `common.write_text_atomic` and record it as `pending`. Do not change the README. A pending item is never `lost`
+- [x] A simple flow that runs in this checkout writes there after its run starts, as today. A flow without `flow.json` does not change
+- [x] `run --new-worktree` writes the pending items and their README lines into the new worktree, inside its one commit
+- [x] `publish` of a run writes the pending items that are left before its backlog commit
+- [x] `report` names each item that is still `pending`, and the folder `<flow folder>/backlog/` (a flow that ends with no run, or `publish --mode off`)
+- [x] Update `backlog.md`, `orchestrator.md` and `worker.md` with the same rule
+- [x] Tests: each place of the rule, the refusal text, the move of pending items by `run --new-worktree` and `publish`, and the pending items in the report
+- [x] Run the test suite: it must pass
 
 ### Task 4: `design start` moves the flow changes to the epic branch
 

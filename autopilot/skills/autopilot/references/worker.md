@@ -52,7 +52,11 @@ front of every `AP` command, so every worktree uses the same flow state.
    `--option` values and act on the answer yourself.
 8. Write a side finding (a real problem outside the task) as a backlog
    item: `AP backlog add ... --flow <flow> --worker <label>` (`backlog.md`).
-   Do not fix it in this flow.
+   Run it in the epic, story or run worktree when the flow has one: the
+   base checkout of the flow stays clean. Before that worktree exists, the
+   item waits in the flow folder as `pending`. Never write an item file or
+   its README line by hand in the base checkout. Do not fix it in this
+   flow.
 9. Recover the own session per `recovery.md`. Never edit files outside
    the own folder or worktree. A test or smoke test uses its own
    `mktemp -d` folder in a new variable (for example `TMP_STATE`), inside

@@ -318,13 +318,15 @@ def has_local_branch(repo, branch):
 WORKTREE_STEPS = ('worktree', 'copy', 'commit', 'restore')
 
 
-def move_to_worktree(step, repo, branch, data, guard):
+def move_to_worktree(step, repo, branch, data, guard, extra=None):
     """The Git steps of run --new-worktree (WORKTREE_STEPS) on a worktree_plan.
 
     step(name, do, check) runs each step once: Journal.step, so a kill between two steps
     continues at the first open one. guard() is the lock of each Git change.
     Each step is safe to run again: the copy overwrites what differs, the commit check finds
     the commit, the restore takes the stored list (this checkout no longer shows the moves).
+    extra(target) writes more files into a new worktree for the same commit and returns
+    (items, paths); items comes back as `pending` in the result. It must be safe to run again.
     """
     repo, target, rel = Path(repo), Path(data['target']), data['plan_rel']
 
@@ -353,7 +355,9 @@ def move_to_worktree(step, repo, branch, data, guard):
 
     def copy():
         copied, removed = copy_into_worktree(repo, target, data)
-        return {'copied': copied, 'removed': removed, 'plan_rel': rel,
+        items, written = extra(target) if extra and not data['reused'] else ({}, [])
+        copied = list(dict.fromkeys(copied + written))
+        return {'copied': copied, 'removed': removed, 'plan_rel': rel, 'pending': items,
                 'moved': [p for p in data['move'] if p in copied or p in removed],
                 'kept_here': [p for p in data['keep'] if p in copied]}
 
@@ -400,7 +404,7 @@ def move_to_worktree(step, repo, branch, data, guard):
     return {'path': str(target), 'branch': branch, 'base': data['base'], 'plan': str(target / rel),
             'reused': data['reused'], 'copied': files['copied'], 'removed': files['removed'],
             'moved': files['moved'], 'kept_here': files['kept_here'],
-            'restore_problems': restored['problems']}
+            'restore_problems': restored['problems'], 'pending': files.get('pending') or {}}
 
 
 def copy_into_worktree(repo, target, data):
