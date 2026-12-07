@@ -5,7 +5,8 @@ import shlex
 from pathlib import Path
 
 from . import common
-from .place import plan_branch
+from .place import REPO_CONFIGS, plan_branch
+from .worktree import flow_baseline
 
 TASK_RE = re.compile(r'^###\s+(.*)')
 BOX_RE = re.compile(r'^\s*- \[([ xX])\]\s*(.*)')
@@ -119,6 +120,18 @@ def uncommitted_work(plan_path):
     return {'tasks': tasks, 'files': files, 'untracked': untracked, 'dir': top}
 
 
+def foreign_files(meta, plan, found):
+    """The changed files that a commit or discard command must not take: they had changes
+    before the flow started, or they are untracked configs that autopilot copied. The plan
+    holds the ticks, so it is never one of them."""
+    before = flow_baseline(meta.get('flow')) or meta.get('baseline') or {}
+    configs = {f for f in found['untracked']
+               if f in REPO_CONFIGS or f.startswith('.ralphex/scripts/')}
+    own = os.path.relpath(Path(plan).resolve(), Path(found['dir']).resolve())
+    return [f for f in found['files']
+            if f != Path(own).as_posix() and (f in before or f in configs)]
+
+
 def resume_lost(meta, kind):
     """The text for a user step that a resume of this session needs first, or None.
 
@@ -145,9 +158,13 @@ def resume_block(meta):
     if not found:
         return None
     where = shlex.quote(found['dir'])
+    foreign = foreign_files(meta, plan, found)
+    work = [f for f in found['files'] if f not in foreign]
     untracked = set(found['untracked'])
-    tracked = [f for f in found['files'] if f not in untracked]
-    lost = [f for f in found['files'] if f in untracked]
+    tracked = [f for f in work if f not in untracked]
+    lost = [f for f in work if f in untracked]
+    spec = ''.join(' ' + shlex.quote(f':(exclude,literal){f}') for f in foreign)
+    spec = f' -- .{spec}' if foreign else ''
     discard = []
     if tracked:
         discard.append(f"git -C {where} restore --staged --worktree -- "
@@ -158,6 +175,10 @@ def resume_block(meta):
         RESUME_LOST + ', '.join(found['tasks']) + ' has all its boxes ticked but no commit. '
         'The runner skips a task whose boxes are ticked, so this work would be lost.',
         'Changed files in ' + found['dir'] + ': ' + ', '.join(found['files']),
-        'Commit the ticked work: ' + f"git -C {where} add -A && git -C {where} commit",
+        'Commit the ticked work: '
+        + f"git -C {where} add -A{spec} && git -C {where} commit{spec}",
         'Or discard only these files: ' + ' ; '.join(discard),
+        'Check the files before a command: a file can also hold your own changes.',
+        *(['Not in the commands, because they had changes before the flow or are copied '
+           'configs (check each one yourself): ' + ', '.join(foreign)] if foreign else []),
         'Then run AP resume again.'])

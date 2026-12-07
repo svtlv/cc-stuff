@@ -147,7 +147,7 @@ class FlowWatch:
             fresh = events_since(d, st, seen)
             sessions.append((d, meta, st, fresh))
             if st.get('status') in LIVE and st.get('status') != 'starting' \
-                    and not common.pid_alive(st.get('pid')):
+                    and common.owner_gone(st.get('pid'), st.get('pid_token')):
                 if d.name not in (cur.get('lost') or []):
                     lost.append({'session': d.name, 'kind': meta.get('kind'),
                                  'step': meta.get('step'), 'status': st.get('status'),

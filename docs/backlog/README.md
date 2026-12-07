@@ -59,7 +59,6 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
 - [Check the process identity before `AP stop` sends a signal](20261206-autopilot-stop-checks-process-identity.md) (P2).
-- [See a lost session when another process has its supervisor pid](20261206-autopilot-reused-supervisor-pid.md) (P2).
 - [Check a Codex session resume through the wrapper with the real CLIs](20261206-autopilot-codex-resume-real-cli-check.md) (P3).
 - [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.

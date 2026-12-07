@@ -97,9 +97,14 @@ def run_story(args, repo, plan, story, cli_args):
                               data={'cli_args': cli_args})
             run = j.step('reserve', lambda: {'session': sessions.new_session_id('run')})['session']
             extra = {'step': sid, 'design': story['design'], 'op_id': j.op_id}
-            result = j.step('launch', lambda: sessions.launch_reserved(
-                run, 'run', target, j.data['cli_args'], args.max_restarts, flow, extra),
-                check=lambda: sessions.launched(run))
+            try:
+                result = j.step('launch', lambda: sessions.launch_reserved(
+                    run, 'run', target, j.data['cli_args'], args.max_restarts, flow, extra),
+                    check=lambda: sessions.launched(run))
+            except SystemExit:  # the launch was refused
+                if not (state_root() / 'sessions' / run / 'session.json').is_file():
+                    j.finish()  # it made no session: a run of another plan is not blocked
+                raise
 
             def mark_running():
                 try:

@@ -5,8 +5,10 @@ finally block, no lock release). It checks the state folder, runs the same comma
 no kill and compares the end state with a twin run that had no kill. Every test uses its own
 temporary state folder, never the user's.
 """
+import argparse
 import collections
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -2024,6 +2026,22 @@ class StoryOperations(KillCase):
             'alive': True, 'the_story_session': True}])
         self.assertEqual((end['state'], end['plan']), ('running', STORY_PLAN))
         self.assertEqual(end['history'], [('queued', 'planning'), ('planning', 'running')])
+
+    def test_a_refused_story_launch_leaves_no_journal(self):
+        """The launch dies before it makes a session: the journal goes, so a run of the
+        story with another plan is not blocked."""
+        ctx = self.story_fixture(self.dir / 'case')
+        args = argparse.Namespace(flow=ctx.flow, force=True, max_restarts=5)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(ctx.wt)
+        with mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(ctx.state)}), \
+                mock.patch.object(sessions, 'launch_reserved',
+                                  side_effect=lambda *a: common.die('refused')), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            runcmd.run_story(args, str(ctx.wt), Path(STORY_PLAN),
+                             {'step': '1', 'design': DESIGN}, [])
+        self.assertEqual(left_journals(ctx.state, 'run-step'), [])
 
     def test_a_kill_after_set_step_adds_no_second_running_line(self):
         """mark-running checks the flow record: the story is running with the reserved

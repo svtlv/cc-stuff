@@ -135,7 +135,7 @@ def cmd_skip_review(args):
     """Skip the external code review of a run: now if it runs, otherwise when it starts."""
     sdir = session_dir(args.session)
     st = read_json(sdir / 'state.json', {}) or {}
-    if not common.pid_alive(st.get('pid')):
+    if common.owner_gone(st.get('pid'), st.get('pid_token')):
         die('the session is not running')
     common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps(
         {'skip_external': True, 'by': args.by, 'reason': args.reason}))
