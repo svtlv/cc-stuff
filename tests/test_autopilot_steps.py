@@ -661,10 +661,11 @@ class DesignStartMoves(EpicRepo):
 
     def test_a_second_start_after_the_source_file_and_its_folder_are_gone(self):
         flow = self.flow()
+        accepted = (self.repo / DESIGN).read_bytes()  # Windows writes it with CRLF
         designstart.start_epic(flow, self.repo / DESIGN)
         self.assertFalse((self.repo / 'docs').exists())
         self.assertEqual((self.state / 'flows' / flow / designstart.ACCEPTED).read_bytes(),
-                         SMALL.encode())
+                         accepted)
         again = self.ap('design', 'start', DESIGN, '--flow', flow)  # a relative path
         self.assertEqual((again['commit'], again['pushed'], again['moved']), (None, False, []))
         self.assertFalse((self.repo / 'docs').exists())
