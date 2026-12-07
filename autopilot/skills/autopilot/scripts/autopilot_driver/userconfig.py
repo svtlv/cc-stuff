@@ -10,7 +10,7 @@
 
 `planned` gives the new text without a write. `classifier` and `notifications` write only global
 configs: `ini.in_repository` names a file to refuse.
-items reads the active lines as the tool does: `ini.ini_items`, or `ini.ralphex_items`.
+items reads the active lines as the tool does (`ini.reader`).
 """
 import shlex
 import shutil
@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from . import configfile
-from .ini import (config_lines, HEADER_RE, ini_items, quoted_rest, ralphex_items, setting_spans,
+from .ini import (config_lines, HEADER_RE, ini_items, quoted_rest, reader, setting_spans,
                   split_key, unquote)
 from .templates import comment_out_values, config_state
 
@@ -141,7 +141,7 @@ def planned(path, wanted, tool, template, replace=()):
     that template is then the start.
     """
     old = read_text(path)
-    items = ralphex_items if tool == 'ralphex' else ini_items
+    items = reader(tool)
     if old.strip():
         base = old
         in_place = config_state(path, tool) == 'full' and \

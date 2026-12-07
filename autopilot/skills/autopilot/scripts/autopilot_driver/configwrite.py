@@ -14,9 +14,9 @@ from . import (common, configchanges, configfile, configvalid, notify, templater
                userconfig)
 from .common import die, emit, ROUTER
 from .findcli import find_cli
-from .ini import (config_lines, config_lock, in_repository, ini_items, is_private, is_secret_key,
-                  key_as_read, LINE_BREAK, lock_repo, quoted_rest, ralphex_items, redact,
-                  SECRET_ARG, SECRET_KEY, section_name, setting_spans, split_key)
+from .ini import (config_lines, config_lock, in_repository, is_private, is_secret_key,
+                  key_as_read, LINE_BREAK, lock_repo, names_secret, quoted_rest, reader, redact,
+                  SECRET_ARG, section_name, setting_spans, split_key)
 
 SCOPES = ('user', 'repo')  # in the order of the config files of a tool
 
@@ -29,11 +29,6 @@ class Refused(Exception):
         self.fields = {'error': error, **fields}
 
 
-def reader(tool):
-    """The function that reads the lines of a config as tool does."""
-    return ralphex_items if tool == 'ralphex' else ini_items
-
-
 def public_line(line):
     """A line outside an active setting as an output can show it."""
     bare = line.strip()
@@ -43,7 +38,7 @@ def public_line(line):
         pair = split_key(bare.lstrip('#;').strip(), '=:')
         if pair and pair[1] and is_secret_key(pair[0]):
             return f'# {key_as_read(pair[0])} = <set>'
-    elif section_name(bare) is None and SECRET_KEY.search(bare) and not split_key(bare, '=:'):
+    elif section_name(bare) is None and names_secret(bare) and not split_key(bare, '=:'):
         return '<set>'  # a broken line that can hold a secret
     return SECRET_ARG.sub(r'\1<set>', line)
 

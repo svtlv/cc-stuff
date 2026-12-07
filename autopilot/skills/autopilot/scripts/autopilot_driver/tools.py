@@ -13,7 +13,6 @@ from pathlib import Path
 
 from . import capabilities, common, gate, remotes, toolcheck, updates
 from .common import CLI_NAMES, detect_host, ROUTER
-from .ini import cli_config_paths, merged
 
 MAX_ENTRIES = 40
 PYTHON_MIN = '>={}.{}'.format(*gate.PYTHON_MIN)
@@ -128,8 +127,9 @@ def runner_check(host, full):
     names = CLI_NAMES
     if override:
         folder, name = os.path.split(override)
-        if folder:
-            host = replace(host, folders=[os.path.abspath(folder)])
+        if folder:  # the runner starts in the repository root
+            full = os.path.abspath(os.path.join(host.repo or host.cwd, folder))
+            host = replace(host, folders=[full])
         names = (name,)
     for name in names:
         result = check(name, host, full)
@@ -172,7 +172,7 @@ def cli_login(path, hostname, env=None):
     """The login of gh or glab for the host of the remote: True, False or None."""
     argv = [path, 'auth', 'status'] + (['--hostname', hostname] if hostname else [])
     # the output can name a token
-    code, _ = common.run_quiet(argv, timeout=LOGIN_TIMEOUT_S, **capabilities.env_kwargs(env))
+    code, _ = common.run_quiet(argv, timeout=LOGIN_TIMEOUT_S, env=env)
     if code == 0:
         return True
     return None if code is None or detect_host()['network_disabled'] else False
@@ -256,15 +256,15 @@ def repository_row(entry, host, full):
             'login': None, 'note': None, 'link': None}
 
 
-def report(repo, entries=(), env=None, full=True, system=None, cfg=None):
+def report(repo, entries=(), full=True, system=None, cfg=None):
     """{system, package_manager, repo, remote, tools} of the three groups.
 
     entries: the tool list of the chat; without one the repository group is empty. full runs
     each version and login check. Without it the driver only looks up each file and makes
     local Git calls. cfg: the effective runner settings, else the two config files.
     """
-    host = machine(repo, os.environ if env is None else env, system)
-    cfg = merged(cli_config_paths(repo)).get('', {}) if cfg is None else cfg
+    host = machine(repo, os.environ, system)
+    cfg = gate.effective_config(repo) if cfg is None else cfg
     remote = remote_of(repo)
     jobs = autopilot_group(host, full, gate.router_needed(repo, cfg))
     jobs += [lambda name=name: agent_row(name, host, full) for name in AGENTS]

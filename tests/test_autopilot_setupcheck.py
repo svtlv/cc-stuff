@@ -121,7 +121,7 @@ class PathMark(EnvironmentCase):
         self.patch(sessions, 'dirty_snapshot', return_value={})
         self.patch(sessions, 'require_tools', return_value='/fake/ralphex')
         self.patch(sessions, 'review_capability',
-                   return_value={'execution': ok, 'code_review': ok})
+                   return_value={'execution': ok, 'code_review': ok, 'codex_executor': ok})
         self.patch(sessions, 'runner_has_plan_review', return_value=True)
         self.job = self.patch(jobs, 'launch_job')
         self.patch(sessions, 'launch_supervisor', side_effect=self.launch)
@@ -847,6 +847,46 @@ class SetupCheckAgents(CheckCase):
         self.assertEqual(items['agent:codex']['fix'], 'run: codex login')
 
 
+    def test_an_agent_that_is_only_in_the_repository_never_starts(self):
+        self.direct()
+        self.remove('claude', 'codex')
+        for name in ('claude', 'codex'):
+            self.program(self.repo / 'bin' / name)
+        os.environ['PATH'] = os.pathsep.join([str(self.repo / 'bin'), str(self.bin)])
+        report, items = self.check()
+        for name in ('claude', 'codex'):
+            self.assertIsNone(items[f'agent:{name}']['ready'], name)
+            self.assertIn('only inside the repository', items[f'agent:{name}']['text'])
+        self.assertTrue(report['ready'])
+        self.assertEqual([p for p in self.paths() if p.startswith(str(self.repo))], [])
+
+    def test_an_executor_value_that_ralphex_refuses_still_gives_a_report(self):
+        for value, executor in (('"codex"', 'codex'), ('foo', 'claude')):
+            with self.subTest(value=value):
+                self.direct(f'executor = {value}\n')
+                report, items = self.check()
+                self.assertTrue(report['ready'], report)
+                self.assertIs(items[f'agent:{executor}']['required'], True)
+
+    def test_outside_a_repository_no_repository_item_shows(self):
+        self.set_key()
+        self.patch(common, 'git_root', return_value=None)
+        os.chdir(self.home)
+        report, items = self.check()
+        self.assertTrue(report['ready'], report)
+        self.assertIn('agrouter', items)
+        self.assertNotIn('repo_configs', items)
+        self.assertNotIn('git_login', items)
+
+    def test_an_old_python_blocks(self):
+        self.direct()
+        self.patch(tools, 'python_version', return_value='3.8.10')
+        report, items = self.check()
+        self.assertFalse(report['ready'])
+        self.assertEqual((self.state(items, 'python'), items['python']['text']),
+                         ((True, False), 'Python 3.8.10 is older than 3.9'))
+
+
 class SelectedCommands(CheckCase):
     """The commands that the launcher selects count, not any copy on PATH."""
 
@@ -947,6 +987,20 @@ class SelectedCommands(CheckCase):
         report, items = self.check()
         self.assertEqual(self.state(items, 'agent:codex'), (True, False))
         self.assertIn('not executable', items['agent:codex']['text'])
+
+
+class ConfigDirInTheRepository(CheckCase):
+    def test_its_command_never_starts(self):
+        self.direct()
+        self.program(self.bin / 'my-agent')
+        self.write(self.repo / 'ci/config', 'claude_command = my-agent\n')
+        _, items = self.check('--', '--config-dir', 'ci')
+        self.assertNotIn('my-agent', self.started())
+        self.assertIsNone(items['agent:claude']['ready'])
+        # the same file outside the repository is a file of the user: its command starts
+        self.write(self.tmp / 'mine/config', 'claude_command = my-agent\n')
+        self.check('--', '--config-dir', str(self.tmp / 'mine'))
+        self.assertIn('my-agent', self.started())
 
 
 class RunnerFlags(CheckCase):
@@ -1095,6 +1149,16 @@ class RouterDecision(CheckCase):
         self.assertIn('AGROUTER_CLASSIFIER_API_KEY', row['fix'])
         self.assertNotIn('sk-env-secret', json.dumps(report))
         self.assertEqual(self.routes[0][1]['AGROUTER_CLASSIFIER_API_KEY'], 'sk-env-secret')
+
+    def test_a_router_config_that_cannot_be_read_gives_no_decision_and_no_value(self):
+        (self.tmp / 'agrouter/config').write_bytes(
+            b'[classifier.typesafe]\napi_key = sk-hidden-\xff\n')
+        report, row = self.decide()
+        self.assertEqual((row['ready'], row['text']),
+                         (None, 'no router decision: autopilot cannot read or write a router '
+                                'config'))
+        self.assertNotIn('sk-hidden', json.dumps(report))
+        self.assertEqual(self.routes, [])
 
     def test_without_the_flag_no_router_process_starts(self):
         report, items = self.check()

@@ -448,6 +448,17 @@ class DoctorKey(DoctorCase):
                          (True, 'config'))
         self.assertEqual(out['notifications'], ['telegram'])
 
+    def test_config_summary_names_a_response_time_that_it_cannot_read(self):
+        self.routed()
+        self.repo_config('.autopilot/config', '[timeouts]\ndecide = 1 hour\n'
+                                              'draft.remind = soon\nquestion = 5m\n')
+        code, out = self.ap('config-summary')
+        self.assertEqual(code, 0, out)
+        for key in ('decide', 'draft.remind'):
+            self.assertTrue(any(f'[timeouts] {key} cannot be read' in line
+                                for line in out['issues']), out['issues'])
+        self.assertEqual(out['response_times'], {'question': 300})
+
 
 @unittest.skipUnless(POSIX, 'Windows has no POSIX modes')
 class ReadableSecrets(DoctorCase):
@@ -605,6 +616,14 @@ class ClassifierStage(SkillText):
                  'Do not run `AP classifier --provider` now')
         self.has(part(self.KEY_FILE, 'Write the Provider'), 'After Stage 3 installed agrouter',
                  'agrouter_missing')
+
+    def test_the_key_stage_writes_the_provider_when_no_stage_4_did(self):
+        self.has(part(self.KEY_FILE, 'Ask for the Key'),
+                 'Do "Write the Provider" now when `line` is null',
+                 'the `key` argument has no Stage 4')
+        self.has(part('SKILL.md', 'Stage 5 '), 'first write the provider when no Stage 4 did it')
+        self.has(part(self.KEY_FILE, 'Ask for the Classifier'), 'When `repo_provider` is set',
+                 'follow "No Router" in `repo-config.md` at once')
 
     def test_a_provider_change_asks_before_it_changes_the_repository_file(self):
         self.has(part(self.KEY_FILE, 'Change the Provider'), 'The key of the old provider stays',

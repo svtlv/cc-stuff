@@ -15,8 +15,8 @@ import tempfile
 from pathlib import Path
 
 from . import common
-from .ini import (config_lines, ini_active, ini_items, key_as_read, quoted_rest, ralphex_items,
-                  read_config, section_name, SECRET_ARG, SECRET_KEY, is_secret_key, split_key)
+from .ini import (config_lines, ini_active, is_secret_key, key_as_read, names_secret,
+                  quoted_rest, read_config, reader, section_name, SECRET_ARG, split_key)
 from .timing import parse_duration, POLICY
 
 TIMEOUT_S = 30
@@ -40,10 +40,6 @@ class NotRun(Exception):
     setting to load. A later command tries again."""
 
 
-def items_of(tool, text):
-    return (ralphex_items if tool == 'ralphex' else ini_items)(text)
-
-
 def settings(tool, path):
     """{(section, key)} of the active lines of one user file, as the tool reads it; '' is the top
     section. Empty with no file or with one that cannot be read."""
@@ -51,7 +47,7 @@ def settings(tool, path):
         text = read_config(path)
     except (OSError, ValueError):
         return set()
-    return {(section or '', key) for _, _, section, key, _ in items_of(tool, text)
+    return {(section or '', key) for _, _, section, key, _ in reader(tool)(text)
             if key is not None}
 
 
@@ -70,7 +66,7 @@ def safe_copy(tool, text):
     not get."""
     lines = config_lines(text)
     kept, gone = set(), set()
-    for start, stop, _, key, value in items_of(tool, text):
+    for start, stop, _, key, value in reader(tool)(text):
         if key is None:
             continue
         if left_out(tool, key):
@@ -82,8 +78,8 @@ def safe_copy(tool, text):
     for number, line in enumerate(lines):
         bare = line.strip()
         # outside a setting: a comment, or a broken line that can hold a secret
-        loose = number not in kept and (bare.startswith(('#', ';')) or bool(
-            section_name(bare) is None and SECRET_KEY.search(bare)))
+        loose = number not in kept and (bare.startswith(('#', ';')) or (
+            section_name(bare) is None and names_secret(bare)))
         out.append('' if loose or number in gone else SECRET_ARG.sub(r'\1<set>', line))
     return '\n'.join(out)
 
@@ -194,7 +190,7 @@ def check(tool, program, paths):
     """
     texts = copies(tool, paths)
     if not any(key is not None for text in texts.values()
-               for _, _, _, key, _ in items_of(tool, text)):
+               for _, _, _, key, _ in reader(tool)(text)):
         raise NotRun
     if tool == 'ralphex' and any(can_hold(text, BLOCKED) for text in texts.values()):
         raise NotRun

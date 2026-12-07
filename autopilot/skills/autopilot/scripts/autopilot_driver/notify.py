@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import smtplib
 import socket
 import ssl
@@ -23,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import common
+from . import common, toolcheck
 from .ini import cli_config_paths, is_secret_key, ralphex_items, read_config, unquote
 
 # channel: the values without which ralphex does not start
@@ -408,17 +407,6 @@ def script_program(value):
     raise SendError(f'notify_custom_script is not on PATH: {value}')
 
 
-def stop_script(proc):
-    """End the script and the processes that it started."""
-    if common.WINDOWS:
-        common.kill_tree(proc.pid)
-        proc.kill()
-    else:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-    proc.wait()
-
-
 def send_custom(data, text, deadline):
     """As ralphex: no arguments, the JSON of a result on stdin, exit code 0 is a success."""
     program = script_program(data['notify_custom_script'])
@@ -436,7 +424,7 @@ def send_custom(data, text, deadline):
             try:
                 code = proc.wait(timeout=remaining(deadline))
             except subprocess.TimeoutExpired:
-                stop_script(proc)
+                toolcheck.stop_tree(proc)
                 raise SendError('the script did not end in time (notify_timeout_ms)') from None
             if code:
                 output.seek(max(0, output.seek(0, os.SEEK_END) - READ_LIMIT))

@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (capabilities, cli, common, configchanges, configvalid,  # noqa: E402
+                              ini,
                               configwrite, doctor, gate, templaterecord, templates, toolcheck,
                               tools, updates)
 
@@ -39,6 +40,7 @@ VERSIONS = {'ralphex.windows': 'ralphex v1.7.0-windows.5', 'agrouter': 'agrouter
             'codex': 'codex-cli 0.169.0', 'claude': '2.1.0 (Claude Code)', 'git': 'git 2.44.0'}
 NEXT = {'ralphex.windows': 'ralphex v1.7.0-windows.6', 'agrouter': 'agrouter v1.1.0'}
 SECRETS = ('sk-user-classifier-key', '110201543:AAH-user-token', 'model-of-the-user')
+MANIFEST = configchanges.MANIFEST  # of the plugin, read before a test patches it
 # the answers of a tool that loads its config, as the real tools give them
 VALID = {
     'ralphex': ('ralphex v1.7.0-windows.5\n', 'error: must run from repository root (no .git '
@@ -386,14 +388,12 @@ class Detection(ChangesCase):
         self.assertEqual(self.slots(self.changes()), [('autopilot', 'timeouts', 'later', 'new')])
 
     def test_the_manifest_is_the_one_of_the_plugin(self):
-        mock.patch.stopall()
         manifest = ROOT / 'autopilot/.claude-plugin/plugin.json'
-        self.assertEqual(configchanges.MANIFEST, manifest)
+        self.assertEqual(MANIFEST, manifest)
         self.assertTrue(json.loads(manifest.read_text(encoding='utf-8'))['version'])
 
     def test_a_copy_of_the_skill_folders_alone_gives_the_same_version(self):
-        mock.patch.stopall()
-        version = json.loads(configchanges.MANIFEST.read_text(encoding='utf-8'))['version']
+        version = json.loads(MANIFEST.read_text(encoding='utf-8'))['version']
         with mock.patch.object(configchanges, 'MANIFEST', ROOT / 'no-plugin/plugin.json'):
             self.assertEqual(configchanges.autopilot_version(), version)
             with mock.patch.object(configchanges, 'SKILL', ROOT / 'no-plugin/SKILL.md'):
@@ -1214,6 +1214,26 @@ class Writes(WriteCase):
         self.assertEqual(out['diff'], ['+ notify_slack_token = <set>'])
         self.assertIn(f'notify_slack_token = {token}\n', mine.read_text(encoding='utf-8'))
 
+    def test_a_write_waits_for_the_config_lock_of_the_repository(self):
+        mine = self.local('plan_model = opus\n')
+        ident = self.change('new_name', changes=self.after_upgrade())
+        before = mine.read_bytes()
+        with ini.config_lock(str(self.here)), mock.patch.object(common, 'LOCK_WAIT_S', 0.1):
+            code, out = self.ap('config-changes', '--set', ident, '--scope', 'repo',
+                                '--value', 'y', '--write')
+        self.assertEqual(code, 1, out)
+        self.assertIn('still locked', out['error'])
+        self.assertEqual(mine.read_bytes(), before)
+
+    def test_an_empty_value_on_stdin_writes_nothing(self):
+        ident = self.change('new_name', changes=self.after_upgrade())
+        before = self.files()
+        with mock.patch.object(sys, 'stdin', io.StringIO(' \n')):
+            code, out = self.ap('config-changes', '--set', ident, '--scope', 'user',
+                                '--value-stdin', '--write')
+        self.assertEqual((code, out), (1, {'error': 'no value on stdin'}))
+        self.assertEqual(self.files(), before)
+
     def test_a_personal_value_goes_only_to_the_global_file(self):
         self.local('plan_model = opus\n')
         changes = self.after_upgrade('# notify_on_complete = true\n# new_token = x\n')
@@ -1234,10 +1254,10 @@ class Writes(WriteCase):
         self.local('iteration_delay_ms = x\n')
         self.verdicts['ralphex'] = strict_runner(iteration_delay_ms='x')
         ident = self.change('iteration_delay_ms')
-        self.verdicts['ralphex'] = strict_runner(iteration_delay_ms='y')
-        out = self.refused('invalid_value', ident, 'repo', '--value', 'y')
+        self.verdicts['ralphex'] = strict_runner(iteration_delay_ms='zz-refused')
+        out = self.refused('invalid_value', ident, 'repo', '--value', 'zz-refused')
         self.assertEqual(out['key'], 'iteration_delay_ms')
-        self.assertNotIn('y', out.get('diff', ''))
+        self.assertNotIn('zz-refused', json.dumps(out))
         for verdict in (('panic: boom', ''), configvalid.NotRun(), OSError('no space')):
             with self.subTest(verdict=verdict):
                 self.verdicts['ralphex'] = verdict
@@ -1400,6 +1420,29 @@ def table(path, heading):
     rows = (re.split(r'(?<!\\)\|', line.strip().strip('|'))
             for line in section(path, heading).splitlines() if line.startswith('| '))
     return {cells[0].strip(): ' '.join(cell.strip() for cell in cells[1:]) for cells in rows}
+
+
+class ShownLines(unittest.TestCase):
+    def test_a_line_outside_a_setting_shows_no_secret(self):
+        for line, wanted in (
+                ('# notify_slack_token = xoxb-1', '# notify_slack_token = <set>'),
+                ('; api_key: sk-1', '# api_key = <set>'),
+                ('notify_slack_token xoxb-1', '<set>'),
+                ('# run it with --api-key=sk-1', '# run it with --api-key=<set>'),
+                ('# a note\u2028api_key = sk-1', '<set>'),
+                ('# api_key =', '# api_key ='),
+                ('[classifier.typesafe]', '[classifier.typesafe]')):
+            with self.subTest(line=line):
+                self.assertEqual(configwrite.public_line(line), wanted)
+        self.assertEqual(configwrite.shown('ralphex', '# notify_slack_token = xoxb-1\n'),
+                         ['# notify_slack_token = <set>', ''])
+
+    def test_a_rename_replaces_a_quoted_key_and_keeps_the_rest(self):
+        for line, tool, wanted in (('"old_name" = x\n', 'agrouter', 'new = x\n'),
+                                   ('  `a=b` : x', 'ralphex', '  new : x'),
+                                   ('<set>', 'ralphex', 'new = <set>')):
+            with self.subTest(line=line):
+                self.assertEqual(configwrite.renamed(line, 'new', tool), wanted)
 
 
 class UpdateQuestions(unittest.TestCase):

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (capabilities, common, control, flows, runcmd,  # noqa: E402
                               sessions, supervisor)
-from test_autopilot_gate import DoctorCase, GateCase  # noqa: E402
+from test_autopilot_gate import DoctorCase  # noqa: E402
 from test_autopilot_setupcheck import CheckCase, FakeTools, LOGGED_OUT  # noqa: E402
 
 UBUNTU_ERROR = 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted'
@@ -422,8 +422,15 @@ class Launch(Fakes):
         common.write_json(sdir / 'session.json', {
             'flow': FLOW, 'kind': 'run', 'target': 'p.md', 'repo': str(self.repo),
             'argv': ['ralphex.windows', 'p.md'], 'cli_args': [], 'executor': 'codex'})
-        command, decisions = sessions.resumed_command(sdir.name, 'ralphex.windows')
-        self.assertEqual((command['executor'], decisions), ('codex', []))
+        common.write_json(sdir / 'state.json', {'status': 'stopped'})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            control.cmd_resume(argparse.Namespace(session=sdir.name))
+        result = json.loads(out.getvalue().splitlines()[-1])
+        self.assertNotIn('error', result)
+        new = common.read_json(self.state / 'sessions' / result['session'] / 'session.json')
+        self.assertEqual(new['executor'], 'codex')
+        self.supervisor.assert_called_once()
         self.assertEqual(self.checks, [])
 
 

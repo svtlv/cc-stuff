@@ -1104,8 +1104,8 @@ autopilot.py
         flows
         design
         uncommitted
-        timing · place · docsconfig · layout · routerlog · classifier · notify · toolcheck
-        plancheck
+        timing · place · docsconfig · layout · routerlog · classifier · notify
+        plancheck · toolcheck
         ini · configfile · journal · limits · mirror · remotes · updates · wake · worktree · findcli
         sleepguard · templaterecord
         jobs
@@ -1136,15 +1136,15 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `patterns.py` | regular expressions and fixed texts that read the runner output |
 | `timing.py` | durations, the response-time policy, `policy`, `timer`, `ask-timer` |
 | `limits.py` | usage-limit reset times, the limit view of a session |
-| `ini.py` | INI files and config paths, the line readers of agrouter (`ini_items`) and ralphex (`ralphex_items`), all lines of one setting (`setting_spans`), `config-set`, `config-show`, `config-unset` |
+| `ini.py` | INI files and config paths, the line readers of agrouter (`ini_items`) and ralphex (`ralphex_items`), all lines of one setting (`setting_spans`), the reader of a tool (`reader`), the test for a file inside a repository (`in_repository`), `config-set`, `config-show`, `config-unset` |
 | `templates.py` | config templates and states, the readers of the tool templates (they raise `TemplateError`), the parser of a template (`parse_template`: keys, built-in values, comment text), `config-init`, `install-wrapper` |
 | `configfile.py` | the atomic write of a config file of the user (`write_atomic`): it keeps a link, the mode and the ACLs; with `private`, a new or empty file gets mode 0600 and a missing folder mode 0700 |
-| `userconfig.py` | lines in a config of the user: the new text (`planned`: from the template, activated in place or inserted) and its write (`apply`), the line to edit (`line_of`), the editor command and the test for a file inside a repository |
+| `userconfig.py` | lines in a config of the user: the new text (`planned`: from the template, activated in place or inserted) and its write (`apply`), the line to edit (`line_of`) and the editor command |
 | `classifier.py` | the classifier of agrouter: the provider and its source, the key state (never a key value) and the config lines of a provider |
 | `notify.py` | the notification channels of ralphex: the needed values, the effective values of the global and repository files, the channels that are on (never a value), the settings that stop every run (`stoppers`), and the test message of each channel, with every secret and URL removed from its error |
-| `toolcheck.py` | the safe check of one tool entry from a repository (`check`): the rules for untrusted text, a lookup that never starts a file of the repository or the current folder, also not through a link (`repo_only`), `starts`, the installed versions and `fits`, and the install command of the package manager |
+| `toolcheck.py` | the safe check of one tool entry from a repository (`check`): the rules for untrusted text, a lookup that never starts a file of the repository or the current folder, also not through a link (`repo_only`), `starts`, the installed versions and `fits`, the install command of the package manager, and the run of a program with a time limit that ends its whole process tree (`run_bounded`) |
 | `tools.py` | the three tool groups of `tools` (`report`): the autopilot tools, the agents with `gh` or `glab`, and the repository list (`read_list`); which tool is needed, the install commands and the logins; every check goes through `toolcheck` |
-| `gate.py` | the setup gate: the local items that new work needs (`required_items`: runner, router, Git, Python, an agent CLI, the classifier key, the repository configs, the notification settings), each with `item`, `text` and `fix`; it starts no process. The refusal of new work (`require_ready`). The items from the results of a caller (`login_items`, `broken_tool_items`, `repo_tool_items`, `host_cli_items`), the readable secret files and the setup case (`setup_case`). When the router is needed (`router_needed`, `routes_through_router`) and which repository configs exist (`repo_config_states`). The settings of one request (`effective_config`, `config_paths`, `flag_value`) |
+| `gate.py` | the setup gate: the local items that new work needs (`required_items`: runner, router, Git, Python, an agent CLI, the classifier key, the repository configs, the notification settings, the required config changes `config:<id>`), each with `item`, `text` and `fix`; it starts no process. The refusal of new work (`require_ready`). The items from the results of a caller (`login_items`, `broken_tool_items`, `repo_tool_items`, `host_cli_items`), the readable secret files and the setup case (`setup_case`). When the router is needed (`router_needed`, `routes_through_router`) and which repository configs exist (`repo_config_states`). The settings of one request (`effective_config`, `config_paths`, `flag_value`) |
 | `setupcli.py` | the setup commands and their parsers: `classifier`, `notifications`, `tools`, `setup-check`, `config-changes` |
 | `templaterecord.py` | the record `config-templates.json` of the state folder: its read, its change under the lock (`update`) and the cached tool versions; imports only `common` |
 | `configchanges.py` | the comparison of the config templates with the record (`detect`), the validity check of the user files at its time, the open changes (`open_changes`) and the answers, and `config-changes` |

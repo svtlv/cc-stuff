@@ -1,6 +1,6 @@
 ---
 name: autopilot-setup
-description: This skill should be used when the user runs "/autopilot-setup" or "$autopilot-setup", or asks to "set up autopilot", "install the plan runner", "install or upgrade ralphex.windows", "install agrouter", "configure model routing for this repo", "set the classifier API key", "choose models and effort for autopilot", "configure autopilot for this repository", "reconfigure autopilot", "change the models for this repo", "switch this repo to the Codex executor" or "update the routing docs". It guides the user through installing or upgrading the plan runner and model router, storing the classifier key in the global user config, and writing a repository-specific config with the chosen models, efforts or routing.
+description: This skill should be used when the user runs "/autopilot-setup" or "$autopilot-setup", or asks to "set up autopilot", "install the plan runner", "install or upgrade ralphex.windows", "install agrouter", "configure model routing for this repo", "set the classifier API key", "choose models and effort for autopilot", "configure autopilot for this repository", "reconfigure autopilot", "change the models for this repo", "switch this repo to the Codex executor", "update the routing docs", "set up autopilot notifications", "check the autopilot setup" or "ask me about the new settings". It guides the user through installing or upgrading the plan runner and model router, putting the classifier key into the global user config, and writing a repository-specific config with the chosen models, efforts or routing.
 argument-hint: "[tools | key | repo | reconfigure] (default: check the setup, then ask)"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion
 metadata:
@@ -176,7 +176,8 @@ config of this repository or of the user.
 
 ## Stage 5 — Key
 
-Follow "Ask for the Key" in `references/classifier-key.md`: give the file,
+Follow "Ask for the Key" in `references/classifier-key.md`: first write the
+provider when no Stage 4 did it, then give the file,
 the line and the editor command, wait for "done" with no time limit, and
 check `key_set`. While it is false, ask again. Setup never continues without
 the key; a user who wants no key chooses "No router". Then offer `chmod 600`

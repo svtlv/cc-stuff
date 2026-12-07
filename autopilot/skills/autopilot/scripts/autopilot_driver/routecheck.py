@@ -9,7 +9,6 @@ agrouter.
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -73,16 +72,7 @@ def run_router(argv, env, folder):
     """(exit code, stdout, stderr) of the decision; the code is None when agrouter cannot start
     or takes too long."""
     try:
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(
-                argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                start_new_session=not common.WINDOWS, **common.NO_WINDOW)
-            try:
-                code = proc.wait(timeout=PROCESS_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                toolcheck.stop_tree(proc)
-                return None, '', ''
-            return code, toolcheck.read(out), toolcheck.read(err)
+        return toolcheck.run_bounded(argv, env, folder, PROCESS_TIMEOUT_S)
     except OSError:
         return None, '', ''
 

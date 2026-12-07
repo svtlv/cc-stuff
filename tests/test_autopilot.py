@@ -3029,7 +3029,8 @@ class ClaudeAvailability(unittest.TestCase):
                     self.assertEqual(ok, expected is None)
                     if expected:
                         self.assertIn(expected, reason)
-            auth.assert_called_with(['/bin/claude', 'auth', 'status', '--json'], timeout=20)
+            auth.assert_called_with(['/bin/claude', 'auth', 'status', '--json'], timeout=20,
+                                    env=None)
 
     def test_fallback_keeps_routing_and_requires_existing_codex_command(self):
         with tempfile.TemporaryDirectory() as repo, \

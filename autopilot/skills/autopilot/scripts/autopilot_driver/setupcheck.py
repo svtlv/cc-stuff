@@ -12,14 +12,12 @@ import os
 import re
 import secrets
 import shlex
-import subprocess
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 from . import capabilities, common, gate, remotes, routecheck, toolcheck, tools
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
-from .ini import cli_config_paths, merged, redact, router_config_paths
+from .ini import merged, redact, router_config_paths
 
 AGENTS = tools.AGENTS
 LOGINS = {'claude': 'claude auth login', 'codex': 'codex login'}
@@ -149,10 +147,17 @@ def python_row():
 
 
 def from_repository(repo, cli_args, key):
-    """True when the repository file chooses the command: its text is untrusted."""
-    if key == 'claude_command' and gate.flag_value(cli_args, '--claude-command') is not None:
+    """True when a file of the repository chooses the command: its text is untrusted. The file
+    of a `--config-dir` inside the repository is one too."""
+    if not repo or (key == 'claude_command'
+                    and gate.flag_value(cli_args, '--claude-command') is not None):
         return False
-    return bool(repo) and key in merged(cli_config_paths(repo)[1:]).get('', {})
+    shared, own = gate.config_paths(repo, cli_args)
+    files = [own]
+    if gate.flag_value(cli_args, '--config-dir') \
+            and toolcheck.inside(os.path.realpath(shared), repo):
+        files.append(shared)
+    return key in merged(files).get('', {})
 
 
 def router_files(repo):
@@ -344,18 +349,7 @@ def run_push(argv, env, folder):
     """(exit code, output) of the push dry run; the code is None when it cannot start or takes
     too long. A timeout ends the whole process tree."""
     try:
-        # a file, not a pipe: a process that stays behind (an ssh master) cannot hold the check
-        with tempfile.TemporaryFile() as out:
-            proc = subprocess.Popen(
-                argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, start_new_session=not common.WINDOWS,
-                **common.NO_WINDOW)
-            try:
-                code = proc.wait(timeout=PUSH_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                toolcheck.stop_tree(proc)
-                return None, ''
-            return code, toolcheck.read(out)
+        return toolcheck.run_bounded(argv, env, folder, PUSH_TIMEOUT_S, merge=True)[:2]
     except OSError:
         return None, ''
 

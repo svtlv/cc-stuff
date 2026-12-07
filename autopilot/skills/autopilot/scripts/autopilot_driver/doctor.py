@@ -130,18 +130,21 @@ def cmd_config_summary(args):
         source = 'local' if key in local else 'global' if key in glob else 'default'
         return {'value': eff.get(key, default), 'source': source}
 
-    executor = eff.get('executor') or 'claude'
+    executor = capabilities.executor_of(eff)
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
     rlocal = merged([rpaths[1]])
     rall = merged(rpaths)
     classified = classifier.state(repo)
     provider = classified['provider']
-    policy, defaults = load_policy(), {k: v[0] for k, v in POLICY.items()}
+    unreadable = []
+    policy, defaults = load_policy(unreadable), {k: v[0] for k, v in POLICY.items()}
     drift = doc_drift(repo, eff.get('claude_args', ''), eff.get('codex_command')) \
         if ROUTER in eff.get('claude_command', '') else None
     issues = (missing_repo_configs(repo, eff) if cpaths[1].exists() else []) \
         + spec_problems(executor, eff, router_catalog(repo)[0]) \
-        + ([f'doc drift: {drift}'] if drift else [])
+        + ([f'doc drift: {drift}'] if drift else []) \
+        + [f'the response time [timeouts] {key} cannot be read, so the built-in time applies: '
+           'correct the line' for key in unreadable]
     summary = {
         'configured': cpaths[1].exists(),
         'executor': dict(prop('executor', 'claude'), value=executor),

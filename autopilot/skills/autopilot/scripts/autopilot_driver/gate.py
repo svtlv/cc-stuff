@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 
 from . import classifier, common, configchanges, notify
-from .capabilities import base_command, codex_routed, executor_state
+from .capabilities import (base_command, CLAUDE_LOGGED_OUT, CODEX_LOGGED_OUT, codex_routed,
+                           executor_of, executor_state)
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
 from .ini import (cli_config_paths, ini_active, is_secret_key, merged, read_config, redact,
@@ -62,6 +63,8 @@ def effective_config(repo, cli_args=()):
         value = flag_value(cli_args, flag)
         if value is not None:
             cfg[key] = value
+    if cfg.get('executor'):
+        cfg['executor'] = executor_of(cfg)
     if '--codex' in cli_args:
         cfg['executor'] = 'codex'
     return cfg
@@ -142,6 +145,18 @@ def agent_items(repo, cfg, executor, cli_args):
                  f'install Claude Code or Codex; {SETUP}')]
 
 
+def agent_way(name, why):
+    """What the user does for the CLI name that cannot work because of why."""
+    label = {'claude': 'Claude Code', 'codex': 'Codex'}[name]
+    if why == f'{name} is not installed':
+        return f'install {label}'
+    if why in (CLAUDE_LOGGED_OUT, CODEX_LOGGED_OUT, f'{name} is not logged in'):
+        return f"log in with {'claude auth login' if name == 'claude' else 'codex login'}"
+    if 'does not start' in why or 'is older than' in why:
+        return f'reinstall or upgrade {label}'
+    return 'correct the setting'  # the reason names it
+
+
 def login_items(repo, cfg, executor, states, cli_args=(), repair=None):
     """The `agent` item when the logins leave no agent that can do the work.
 
@@ -154,7 +169,7 @@ def login_items(repo, cfg, executor, states, cli_args=(), repair=None):
         works, why = executor_state(repo, cfg, 'codex', states['codex'])
         return [] if works is not False else [
             item('agent', f'the Codex executor cannot work: {why}',
-                 f"{repair or 'log in with codex login'}; {SETUP}")]
+                 f"{repair or agent_way('codex', why)}; {SETUP}")]
     works, why = executor_state(repo, cfg, 'claude', states['claude'])
     if works is not False:
         return []
@@ -163,12 +178,12 @@ def login_items(repo, cfg, executor, states, cli_args=(), repair=None):
     if other is not False:
         return []
     # name no command of a CLI that is not installed: one agent can be the only one here
-    ways = ['install Claude Code' if states['claude'][1] == 'claude is not installed'
-            else 'log in with claude auth login']
+    ways = [agent_way('claude', why)]
+    state, reason = states['codex']
     if repair:
         ways.append(repair)
-    elif states['codex'][1] != 'codex is not installed':
-        ways.append('log in with codex login')
+    elif state is False and reason != 'codex is not installed':
+        ways.append(agent_way('codex', reason))
     return [item('agent', f'{why}, and Codex cannot take over: {blocked}',
                  f"{', or '.join(ways)}; {SETUP}")]
 

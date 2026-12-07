@@ -352,7 +352,7 @@ def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing
     executor = effective.get('executor') or 'claude'
     capabilities = review_capability(repo, dict(effective, executor=executor), existing)
     execution = capabilities['execution']
-    codex = capabilities.get('codex_executor') or {}  # Codex as the one that does the work
+    codex = capabilities['codex_executor']  # Codex as the one that does the work
     fallback, decisions = {}, []
     if not execution['usable']:
         blocker = codex_fallback_blocker(repo, effective, cli_args) \
@@ -362,7 +362,7 @@ def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing
             executor, fallback = 'codex', {'executor_fallback_reason': execution['reason']}
             decisions.append(('switched this session to the Codex executor; phase models reset '
                               'to routing', execution['reason']))
-        elif execution.get('state', False) is None:
+        elif execution['state'] is None:
             decisions.append((f'started the {executor} executor with a login that is not checked',
                               execution['reason'], 'note'))
         elif blocker:

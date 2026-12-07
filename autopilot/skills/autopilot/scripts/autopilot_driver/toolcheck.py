@@ -32,6 +32,7 @@ PATHEXT = ('.COM', '.EXE', '.BAT', '.CMD')
 COMMAND_RE = re.compile(r'[A-Za-z0-9._+][A-Za-z0-9._+-]*')
 # no space, /, : or shell sign: the name goes into a command line
 PACKAGE_RE = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._+@-]*[A-Za-z0-9._+@])?')
+LOOSE_DOT_RE = re.compile(r'(?<![0-9])\.|\.(?![0-9])')
 VERSION_RE = re.compile(r'(?<![0-9.])[0-9]+(?:\.[0-9]+)+')
 WANTED_RE = re.compile(r'(?:(>=|==)\s*([0-9]+(?:\.[0-9]+)*)|([0-9]+(?:\.[0-9]+)*)(?:\.x)?)')
 INSTALL = {
@@ -175,7 +176,7 @@ def child_env(host):
 
 
 def stop_tree(proc):
-    """End a version run that took too long, with the processes that it started."""
+    """End a run that took too long, with the processes that it started."""
     if common.WINDOWS:
         common.kill_tree(proc.pid)
         proc.kill()
@@ -190,6 +191,25 @@ def read(fh):
     return fh.read(READ_LIMIT).decode('utf-8', 'replace')
 
 
+def run_bounded(argv, env, folder, timeout, merge=False):
+    """(exit code, stdout, stderr) of argv with no shell and no input; merge: stderr goes into
+    stdout. The code is None after a timeout, which ends the whole process tree. An OSError says
+    that the program cannot start.
+    """
+    # files, not pipes: a process that stays behind (an ssh master) cannot hold the check
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(
+            argv, shell=False, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=out,
+            stderr=subprocess.STDOUT if merge else err, start_new_session=not common.WINDOWS,
+            **common.NO_WINDOW)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_tree(proc)
+            return None, '', ''
+        return code, read(out), read(err)
+
+
 def run_version(path, arg, host):
     """(exit code, stdout, stderr) of `path arg`; the code is None after a timeout.
 
@@ -197,18 +217,7 @@ def run_version(path, arg, host):
     """
     folder = tempfile.mkdtemp(prefix='ap-tool-')  # no project file changes the run
     try:
-        # files, not pipes: a process that the tool leaves behind cannot hold the check
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(
-                [path, arg], shell=False, cwd=folder, env=child_env(host),
-                stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                start_new_session=not common.WINDOWS, **common.NO_WINDOW)
-            try:
-                code = proc.wait(timeout=TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                stop_tree(proc)
-                return None, '', ''
-            return code, read(out), read(err)
+        return run_bounded([path, arg], child_env(host), folder, TIMEOUT_S)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -274,7 +283,13 @@ def fitting(wanted, versions):
 
 
 def install_command(package, manager):
-    """The command that installs package, or None with no package name or no known manager."""
+    """The command that installs package, or None with no package name or no known manager.
+
+    apt-get reads a name that no package has as a pattern when it holds a `.`. So it gets no
+    command for a `.` that is not between two digits (as in python3.11).
+    """
+    if manager == 'apt-get' and package and LOOSE_DOT_RE.search(package):
+        return None
     form = INSTALL.get(manager)
     return form.format(package) if package and form else None
 

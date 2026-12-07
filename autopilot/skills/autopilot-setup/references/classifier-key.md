@@ -25,6 +25,11 @@ Run `AP classifier`. It only reads, and it never prints a key.
 | OpenAI | the same with an OpenAI key |
 | No router | Claude Code or Codex runs directly with fixed models: no agrouter and no key |
 
+When `repo_provider` is set, this repository names its provider already, and
+its file wins. Name `.agrouter/config` and mark that provider
+"(Recommended)" in place of TypeSafe. For another pick, also do step 2 of
+"Change the Provider".
+
 Only ask, and keep the answer for the later stages. Do not run
 `AP classifier --provider` now: it needs the template of agrouter, and
 Stage 3 installs agrouter. "No router" is a setting of one repository, so
@@ -39,6 +44,9 @@ do not offer it outside a Git repository.
 | Change its key | Stage 5 |
 | Change the provider | "Change the Provider", then Stage 5 |
 | No router | "No Router" in `repo-config.md` |
+
+With the `key` argument there is no Stage 4. So after a "No router" pick,
+follow "No Router" in `repo-config.md` at once.
 
 ## Write the Provider (Stage 4)
 
@@ -67,7 +75,14 @@ and `line` is not null.
 ## Ask for the Key (Stage 5)
 
 Skip this stage after "No router", and when a key is set and the user keeps
-it. Ask in plain text, with the values of `AP classifier`:
+it.
+
+First run `AP classifier`. Do "Write the Provider" now when `line` is null, or
+when the answer of Stage 2 is another provider than `provider`. Stage 4 does
+not always do it: the `key` argument has no Stage 4, and the `new` path skips
+a stage that is done.
+
+Ask in plain text, with the values of `AP classifier`:
 
 ```
 Put your <TypeSafe or OpenAI> key into this file.

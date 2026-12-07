@@ -371,6 +371,48 @@ class SetupGate(DoctorCase):
         self.assertEqual(self.report('--setup')['setup_case'], 'ready')
 
 
+    def test_outside_a_repository_the_full_check_gives_the_logins(self):
+        self.set_key()
+        self.patch(common, 'git_root', return_value=None)
+        os.chdir(self.home)
+        self.assertEqual(self.required(self.report('--setup')), [])
+        self.logins['claude'] = (False, capabilities.CLAUDE_LOGGED_OUT)
+        self.logins['codex'] = (False, capabilities.CODEX_LOGGED_OUT)
+        report = self.report('--setup')
+        self.assertEqual(self.required(report), ['agent'])
+        self.assertIn('log in with claude auth login, or log in with codex login',
+                      report['setup_gate']['required'][0]['fix'])
+
+    def test_an_executor_value_that_ralphex_refuses_still_gives_a_report(self):
+        for value, executor in (('"codex"', 'codex'), ('foo', 'claude')):
+            with self.subTest(value=value):
+                self.direct(f'executor = {value}\n')
+                self.assertEqual(self.report()['cli_config']['executor'], executor)
+
+
+class AgentFixes(GateCase):
+    def fix(self, executor, claude, codex):
+        found, = gate.login_items(str(self.repo), {}, executor,
+                                  {'claude': claude, 'codex': codex})
+        return found['fix']
+
+    def test_a_login_repairs_only_a_logged_out_cli(self):
+        for why, way in ((capabilities.CODEX_LOGGED_OUT, 'log in with codex login'),
+                         ('codex is not installed', 'install Codex'),
+                         ('codex does not start', 'reinstall or upgrade Codex'),
+                         ('codex is older than the runner needs', 'reinstall or upgrade Codex'),
+                         ('codex is disabled for routing', 'correct the setting')):
+            with self.subTest(why=why):
+                self.assertEqual(self.fix('codex', (True, None), (False, why)),
+                                 f'{way}; {gate.SETUP}')
+
+    def test_with_no_usable_agent_each_gets_its_own_way(self):
+        self.assertEqual(
+            self.fix('claude', (False, 'claude does not start'),
+                     (False, capabilities.CODEX_LOGGED_OUT)),
+            f'reinstall or upgrade Claude Code, or log in with codex login; {gate.SETUP}')
+
+
 class NotificationReports(DoctorCase):
     """Each row of the notification settings that stop ralphex, from a repository file only."""
 
@@ -678,7 +720,7 @@ class NewWork(GateCase):
         self.patch(sessions, 'dirty_snapshot', return_value={})
         self.patch(sessions, 'require_tools', return_value='/fake/ralphex')
         self.patch(sessions, 'review_capability',
-                   return_value={'execution': ok, 'code_review': ok})
+                   return_value={'execution': ok, 'code_review': ok, 'codex_executor': ok})
         self.patch(sessions, 'runner_has_plan_review', return_value=True)
         self.supervisor = self.patch(
             sessions, 'launch_supervisor',
@@ -865,6 +907,17 @@ class NewWork(GateCase):
         # that journal is finished: the next run of the plan is new work again
         self.supervisor.reset_mock()
         self.assertIn(NO_CONFIG, self.refused(command))
+
+    def test_a_continued_journal_with_no_runner_changes_nothing(self):
+        command = self.commands()['run --new-worktree']
+        self.move.side_effect = journal.OrphanRunning('worktree add still runs')
+        self.call(command)
+        self.move.reset_mock()
+        self.patch(sessions, 'require_tools', side_effect=lambda *a: common.die('no runner'))
+        out, failed = self.call(command)
+        self.assertEqual((failed, out['error']), (True, 'no runner'))
+        self.move.assert_not_called()
+        self.supervisor.assert_not_called()
 
 
 def section(path, heading=None):

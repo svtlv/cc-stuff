@@ -8,6 +8,7 @@ defaults.
 import argparse
 import base64
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -19,11 +20,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 import urllib.error
 import urllib.parse
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
@@ -742,6 +745,35 @@ class SendRules(SendCase):
             cli.build_parser().parse_args(['notifications', '--on', 'slack', '--test', 'slack'])
 
 
+class Redirects(unittest.TestCase):
+    """The real opener, against a server of this process on the local address."""
+
+    def test_the_request_does_not_follow_a_redirect(self):
+        seen = []
+
+        class Moved(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(302)
+                self.send_header('Location', '/elsewhere')
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Moved)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/first',
+                                         headers={'Authorization': 'Bearer not-a-token'})
+        with mock.patch.dict(os.environ, {'no_proxy': '*', 'NO_PROXY': '*'}), \
+                self.assertRaises(urllib.error.HTTPError) as caught:
+            notify.open_url(request, 5)
+        caught.exception.close()
+        self.assertEqual((caught.exception.code, seen), (302, ['/first']))
+
+
 class SendTelegram(SendCase):
     def test_success(self):
         code, out = self.send('telegram')
@@ -820,6 +852,12 @@ class SendSlack(SendCase):
         self.answers = [ok(channels=[])]
         self.assertIn('no public channel with the name general', self.failed('slack'))
         self.assertEqual(len(self.requests), 1)
+
+    def test_a_channel_list_stops_at_the_time_limit(self):
+        with self.assertRaises(notify.SendError) as caught:
+            notify.slack_channel_id('general', {}, time.monotonic() - 1)
+        self.assertIn('did not end in time', str(caught.exception))
+        self.open_url.assert_not_called()
 
     def test_ok_false_is_a_failure(self):
         self.write(self.glob, self.ID)

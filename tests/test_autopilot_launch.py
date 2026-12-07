@@ -1012,7 +1012,8 @@ class StartResult(unittest.TestCase):
             repo.mkdir()
             subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
             job = FakeJob(Path(tmp), method='systemd-run', manager=True)
-            usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True}}
+            usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True},
+                      'codex_executor': {}}
             cwd = os.getcwd()
             self.addCleanup(os.chdir, cwd)
             os.chdir(repo)
@@ -1410,7 +1411,6 @@ class RunnerSurvives(unittest.TestCase):
         'control.py': ['stop_orphan_runner',  # `resume`: the runner of a lost session, after the identity check
                        'stop_session'],       # the stop request of the user or the flow
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
-        'notify.py': ['stop_script'],         # `notifications --test`: its own timed-out script
         'probe.py': ['end_process'],          # `probe --stop`: the dummy beats, never a runner
         'proberesume.py': ['stop_run'],       # `probe codex-resume`: its own timed-out codex run
         'procinfo.py': ['run_child'],         # a short Git or PR command that timed out, never a runner
@@ -1424,7 +1424,7 @@ class RunnerSurvives(unittest.TestCase):
         'supervisor/survive.py': [
             'SurviveMixin.give_up_state',     # the state folder cannot be written again
             'SurviveMixin.give_up_worktree'],  # the worktree of the run is gone
-        'toolcheck.py': ['stop_tree'],        # its own version run that timed out, never a runner
+        'toolcheck.py': ['stop_tree'],        # a check or test run that timed out, never a runner
     }
 
     def setUp(self):

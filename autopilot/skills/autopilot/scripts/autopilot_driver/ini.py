@@ -181,6 +181,11 @@ def ralphex_items(text):
         yield start, stop, None if section == 'DEFAULT' else section, key, value
 
 
+def reader(tool):
+    """The function that reads the lines of a config as tool does."""
+    return ralphex_items if tool == 'ralphex' else ini_items
+
+
 def quoted_rest(lines, stop, value):
     """The lines that a value in triple quotes or backquotes takes after its first line."""
     for quote in ('"""', '`'):
@@ -246,6 +251,11 @@ def key_as_read(key):
     ralphex also ends a key name at a `:`.
     """
     return re.split('[=:]', key, maxsplit=1)[0].strip().strip('"\'`').strip()
+
+
+def names_secret(line):
+    """True when a word of a broken line names a secret."""
+    return any(map(SECRET_KEY.search, line.split()))
 
 
 def is_secret_key(key):

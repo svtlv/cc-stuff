@@ -324,6 +324,19 @@ class InstallCommands(ToolCase):
         self.assertIsNone(self.command('linux', None))
 
 
+class AptNames(unittest.TestCase):
+    def test_a_name_that_apt_can_read_as_a_pattern_gets_no_command(self):
+        for name in ('a.+', 'lib.', 'l.b', 'python3.x'):
+            with self.subTest(name=name):
+                self.assertIsNone(toolcheck.install_command(name, 'apt-get'))
+        for name in ('python3.11', 'dotnet-sdk-8.0', 'g++'):
+            with self.subTest(name=name):
+                self.assertEqual(toolcheck.install_command(name, 'apt-get'),
+                                 f'sudo apt-get install -y {name}')
+        self.assertEqual(toolcheck.install_command('Git.Git', 'winget'),
+                         'winget install --id Git.Git -e')
+
+
 class Lookup(ToolCase):
     def assert_repo_only(self, host, entry=None):
         result, calls = self.check(entry, host)
@@ -586,6 +599,14 @@ class Groups(ReportCase):
             row = self.report()['tools'][0]
         self.assertEqual((row['command'], row['found']), ('no-such-runner', False))
 
+    def test_a_relative_autopilot_cli_starts_at_the_repository_root(self):
+        other = self.program(self.repo.parent / 'own-runner', 'my-runner')
+        relative = os.path.join('..', 'own-runner', other.name)
+        with mock.patch.dict(os.environ, {'AUTOPILOT_CLI': relative}):
+            row = self.report()['tools'][0]
+        self.assertEqual((row['found'], os.path.realpath(row['path'])),
+                         (True, os.path.realpath(other)))
+
     def test_an_old_codex_does_not_fit(self):
         self.install_all('codex')
         with mock.patch.dict(OUTPUTS, {'codex': 'codex-cli 0.120.0'}):
@@ -730,7 +751,7 @@ class Remotes(ReportCase):
                                  ('git remote origin', False))
                 self.quiet.assert_called_once_with(
                     [str(self.bin / command), 'auth', 'status', '--hostname', hostname],
-                    timeout=tools.LOGIN_TIMEOUT_S)
+                    timeout=tools.LOGIN_TIMEOUT_S, env=None)
 
     def test_the_states_of_a_host_login(self):
         self.install_all('gh')
@@ -790,8 +811,8 @@ class CodexStatus(unittest.TestCase):
                 with self.subTest(code=code):
                     quiet.return_value = (code, '')
                     self.assertEqual(capabilities.codex_status(path='/opt/codex'), expected)
-        info.assert_called_with('/opt/codex')
-        quiet.assert_called_with(['/opt/codex', 'login', 'status'], timeout=20)
+        info.assert_called_with('/opt/codex', None)
+        quiet.assert_called_with(['/opt/codex', 'login', 'status'], timeout=20, env=None)
 
 
 class Needed(ReportCase):

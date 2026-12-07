@@ -1441,7 +1441,8 @@ class ReservedLaunch(KillCase):
         for target, name, value in (
                 (sessions, 'require_tools', mock.Mock(return_value='/fake/ralphex')),
                 (sessions, 'review_capability',
-                 mock.Mock(return_value={'execution': ok, 'code_review': ok})),
+                 mock.Mock(return_value={'execution': ok, 'code_review': ok,
+                                        'codex_executor': ok})),
                 (gate, 'cli_config_paths', mock.Mock(return_value=[])),
                 (sessions, 'launch_supervisor', self.supervisor)):
             patcher = mock.patch.object(target, name, value)

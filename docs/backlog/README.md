@@ -68,3 +68,5 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 
 - [Stop the runner gracefully when SIGINT is ignored by the parent shell](20261206-autopilot-stop-with-ignored-sigint.md) (P3).
 - [Keep the prompt timer and its queue question together](20261207-autopilot-held-prompt-timers.md) (P3).
+- [Simplify the agent rule and the setup lines of doctor](20261208-autopilot-simplify-setup-checks.md) (P3).
+  Four functions hold the agent rule, and doctor keys its setup lines by their text.

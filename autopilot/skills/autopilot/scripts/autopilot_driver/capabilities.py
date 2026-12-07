@@ -57,11 +57,6 @@ def which(command, env=None):
     return shutil.which(command, path=env.get('PATH', ''))
 
 
-def env_kwargs(env):
-    """The env argument of a process run, only when a caller gives an environment."""
-    return {} if env is None else {'env': env}
-
-
 def codex_custom_provider(env=None):
     """The model_provider of ~/.codex/config.toml (CODEX_HOME) when it is not OpenAI, else None.
 
@@ -89,14 +84,14 @@ def codex_status(router_cfg=None, path=None, env=None):
     path = path or which('codex', env)
     if not path:
         return False, 'codex is not installed'
-    info = tool_info(path) if env is None else tool_info(path, env)
+    info = tool_info(path, env)
     version = re.search(r'(\d+)\.(\d+)\.(\d+)', info['version'] or '')
     if version and tuple(map(int, version.groups())) < (0, 130, 0):
         return False, 'codex is older than 0.130.0'
     if is_false((router_cfg or {}).get('cli.codex', {}).get('enabled')):
         return False, 'codex is disabled for routing in the agrouter config'
     if os.environ.get('AUTOPILOT_CODEX_LOGIN_OK') != '1' and not codex_custom_provider(env):
-        code, _ = common.run_quiet([path, 'login', 'status'], timeout=20, **env_kwargs(env))
+        code, _ = common.run_quiet([path, 'login', 'status'], timeout=20, env=env)
         if code != 0:
             return False, CODEX_UNCHECKED if code is None else CODEX_LOGGED_OUT
     return True, None
@@ -113,8 +108,7 @@ def claude_status(router_cfg=None, path=None, env=None):
         return False, 'claude is not installed'
     if is_false((router_cfg or {}).get('cli.claude', {}).get('enabled')):
         return False, 'claude is disabled for routing in the agrouter config'
-    code, output = common.run_quiet([path, 'auth', 'status', '--json'], timeout=20,
-                                    **env_kwargs(env))
+    code, output = common.run_quiet([path, 'auth', 'status', '--json'], timeout=20, env=env)
     try:
         status = json.loads(output)
     except (ValueError, TypeError):
@@ -122,6 +116,12 @@ def claude_status(router_cfg=None, path=None, env=None):
     if code != 0 or not isinstance(status, dict) or status.get('loggedIn') is not True:
         return False, CLAUDE_LOGGED_OUT
     return True, None
+
+
+def executor_of(cfg):
+    """'codex' or 'claude', the executor of the runner settings, read as ralphex reads it. The
+    runner refuses each other value, and the check of the config files names it."""
+    return 'codex' if unquote(cfg.get('executor') or '').strip() == 'codex' else 'claude'
 
 
 def review_tool(cfg):
@@ -154,7 +154,7 @@ def run_sandbox(path, env=None):
     folder = tempfile.mkdtemp(prefix='ap-sandbox-')  # no project file changes the check
     try:
         code, output = common.run_quiet([path, 'sandbox', '--', *command], cwd=folder,
-                                        timeout=SANDBOX_TIMEOUT_S, **env_kwargs(env))
+                                        timeout=SANDBOX_TIMEOUT_S, env=env)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     # None: it cannot start or takes too long. 2: this Codex has no such command
@@ -414,7 +414,7 @@ def review_capability(repo, cfg=None, existing=False):
     """
     cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
     rcfg = merged(router_config_paths(repo))
-    executor = cfg.get('executor') or 'claude'
+    executor = executor_of(cfg)
     # "[cli.X] enabled = false" only matters where X is reached through the router: a direct
     # (No router) codex_command or claude_command runs the CLI without asking agrouter
     codex_ok, codex_why = codex_status(rcfg if codex_routed(repo, cfg) else None)
