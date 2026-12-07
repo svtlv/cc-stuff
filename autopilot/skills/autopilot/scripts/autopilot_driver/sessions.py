@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, common, hostenv, jobs
+from . import account, common, gate, hostenv, jobs
 from .common import (
     die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
@@ -76,11 +76,12 @@ def write_shims(sdir):
 
 
 def require_tools():
-    """Stop before anything starts when the runner or the router is missing."""
+    """Stop before anything starts when the runner, or a router that is needed, is missing."""
     cli = find_cli()
     missing = [] if cli else ['ralphex.windows']
     # AUTOPILOT_NO_ROUTER=1 skips the router check (tests with a fake runner)
-    if not shutil.which(ROUTER) and not os.environ.get('AUTOPILOT_NO_ROUTER'):
+    if not shutil.which(ROUTER) and not os.environ.get('AUTOPILOT_NO_ROUTER') \
+            and gate.router_needed(common.git_root()):
         missing.append(ROUTER)
     if missing:
         die(f"not installed: {', '.join(missing)}; run the autopilot-setup skill first")

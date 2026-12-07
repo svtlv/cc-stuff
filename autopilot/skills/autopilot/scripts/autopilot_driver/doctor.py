@@ -1,4 +1,4 @@
-"""Repository config states and the doctor and config-summary commands."""
+"""The repository config problems and the doctor and config-summary commands."""
 import json
 import os
 import re
@@ -11,13 +11,13 @@ from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, find_cli, ROUTER, state_root, WRAPPER_VERSION
 from .ini import cli_config_paths, ini_active, is_false, merged, redact, router_config_paths
 from .timing import autopilot_config_paths, load_policy, POLICY
-from .templates import CONFIG_DEST, config_state, OBSOLETE_SECTIONS
+from .templates import OBSOLETE_SECTIONS
 from .docsconfig import claude_docs, doc_drift, parse_wrapper
 from .updates import (install_via, latest_versions, pending_updates, runner_version, skip_updates,
                       tool_info)
 from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
-                           routes_through_router, runner_has_plan_review, spec_mode,
-                           spec_problems)
+                           runner_has_plan_review, spec_mode, spec_problems)
+from .gate import repo_config_states, routes_through_router
 from .sessions import list_sessions
 from .layout import detect_layout
 
@@ -175,15 +175,6 @@ def cmd_config_summary(args):
                    (wrapper or {}).get('path') or '.ralphex/scripts/codex-agrouter.sh')},
     }
     emit(summary)
-
-
-def repo_config_states(repo, cfg):
-    """{path: missing|partial|full} for the configs this repository needs."""
-    wanted = {'.ralphex/config': 'ralphex', '.autopilot/config': 'autopilot'}
-    if routes_through_router(repo, cfg):
-        wanted['.agrouter/config'] = 'agrouter'
-    return {path: config_state(Path(repo) / path, tool)
-            for path, tool in sorted(wanted.items(), key=lambda i: list(CONFIG_DEST.values()).index(i[0]))}
 
 
 def missing_repo_configs(repo, cfg):

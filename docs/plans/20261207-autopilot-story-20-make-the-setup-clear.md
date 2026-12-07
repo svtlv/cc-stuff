@@ -568,20 +568,22 @@ Planned module splits. Each task adds its row to the Code Layout table and diagr
 
 Note from Task 6: `capabilities.routes_through_router` (moved from `doctor.py`), `tools.router_needed(repo, cfg)` and `capabilities.CLAUDE_UNCHECKED` exist already. Move or use them; do not add a second copy.
 
-- [ ] move `routes_through_router` and `repo_config_states` to `gate.py`; `doctor.py` imports them
-- [ ] add `router_needed(repo)` (decision 1), and use it in `require_tools`, so a repository without the router needs no agrouter
-- [ ] add the quick local required items, each with `item`, `text` and `fix` (decision 17); take the executor and the CLI flags, and use `codex_fallback_blocker` for the Codex fallback
-- [ ] give the unchecked login state of `claude_status` a named reason, so that the gate reads it as `null`
-- [ ] add the module to `driver.md`
-- [ ] write tests: each required item alone; the Codex fallback is sufficient; a repository without the router needs neither agrouter nor the key
-- [ ] write tests: a partial config and a missing `gh` give no required item; the quick items start no process
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 8
+- [x] move `routes_through_router` and `repo_config_states` to `gate.py`; `doctor.py` imports them
+- [x] add `router_needed(repo)` (decision 1), and use it in `require_tools`, so a repository without the router needs no agrouter
+- [x] add the quick local required items, each with `item`, `text` and `fix` (decision 17); take the executor and the CLI flags, and use `codex_fallback_blocker` for the Codex fallback
+- [x] give the unchecked login state of `claude_status` a named reason, so that the gate reads it as `null`
+- [x] add the module to `driver.md`
+- [x] write tests: each required item alone; the Codex fallback is sufficient; a repository without the router needs neither agrouter nor the key
+- [x] write tests: a partial config and a missing `gh` give no required item; the quick items start no process
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 8
 
 ### Task 8: Make `doctor` report the setup state and the gate
 
 **Files:**
 - Modify: `autopilot_driver/doctor.py`, `cli.py`, `classifier.py`, `gate.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_setup.py`, `test_autopilot_gate.py`
+
+Note from Task 7: `gate.required_items(repo, executor, cli_args)` gives all local required items, and `gate.notification_items(repo)` checks each row of decision 10 already (tests in `test_autopilot_gate.py`). Use them; do not add a second copy.
 
 - [ ] add `doctor --setup` (versions and logins) and the fields `tool_check` and `notify`
 - [ ] add `doctor --setup --repo-tools FILE|-`, so that `setup_case` and `setup_gate` count group 3; refuse `--repo-tools` without `--setup`

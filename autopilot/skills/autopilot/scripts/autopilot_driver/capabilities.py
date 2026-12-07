@@ -91,14 +91,23 @@ def claude_status(router_cfg=None, path=None):
     return True, None
 
 
+def command_found(repo, command):
+    """True when PATH has command, or the repository has it as a file that can start."""
+    if shutil.which(command):
+        return True
+    if not repo:
+        return False
+    path = Path(repo) / command
+    return path.is_file() and (common.WINDOWS or os.access(path, os.X_OK))
+
+
 def codex_command_problem(repo, cfg):
     """Why the configured codex_command cannot run the Codex executor, or None."""
     if cfg.get('codex_sandbox') == 'read-only':
         # unset means danger-full-access for the Codex executor; an explicit value wins
         return 'codex_sandbox is read-only, so Codex cannot write or commit the tasks'
     command = cfg.get('codex_command') or 'codex'
-    path = Path(repo) / command
-    if not shutil.which(command) and not (path.is_file() and (common.WINDOWS or os.access(path, os.X_OK))):
+    if not command_found(repo, command):
         # this text reaches doctor, config-summary and the errors of a start
         return f'codex_command is missing or not executable ({redact("codex_command", command)})'
     return None
@@ -108,11 +117,6 @@ def codex_routed(repo, cfg):
     """True when Codex runs through the router (the agrouter wrapper as codex_command)."""
     wrapper = parse_wrapper(repo, cfg.get('codex_command'))
     return bool(wrapper and wrapper['routes'])
-
-
-def routes_through_router(repo, cfg):
-    return ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
-        codex_routed(repo, cfg)
 
 
 def codex_fallback_blocker(repo, cfg, cli_args=()):

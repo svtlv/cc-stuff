@@ -139,13 +139,21 @@ class SendError(Exception):
     """A send that failed. Its text can still hold a secret: `send` cleans it."""
 
 
+def parse_errors(data):
+    """The keys of data with a value, also an empty one, that ralphex cannot parse."""
+    switch = (SWITCH_ON + SWITCH_OFF).__contains__
+    checks = {'notify_timeout_ms': NUMBER.fullmatch, 'notify_smtp_port': NUMBER.fullmatch,
+              'notify_smtp_starttls': switch, 'notify_on_error': switch,
+              'notify_on_complete': switch}
+    return [key for key, good in checks.items() if key in data and not good(data[key])]
+
+
 def bad_values(data, channel):
     """The keys that a send on channel reads and that ralphex cannot parse; a run stops on each."""
-    checks = {'notify_timeout_ms': NUMBER.fullmatch}
+    reads = ('notify_timeout_ms',)
     if channel == 'email':
-        checks['notify_smtp_port'] = NUMBER.fullmatch
-        checks['notify_smtp_starttls'] = (SWITCH_ON + SWITCH_OFF).__contains__
-    return [key for key, good in checks.items() if key in data and not good(data[key])]
+        reads += ('notify_smtp_port', 'notify_smtp_starttls')
+    return [key for key in parse_errors(data) if key in reads]
 
 
 def secrets_of(data):

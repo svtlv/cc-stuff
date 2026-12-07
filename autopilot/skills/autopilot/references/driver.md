@@ -112,7 +112,8 @@ wrapper pair, Python selection and review-skip recovery.
 `plan` and `run` add `--wait=900s` when no `wait_on_limit` is configured
 (see `limits.md`), and refuse to start when ralphex.windows or agrouter is not
 installed, with an error that names the missing tools and points to
-`autopilot-setup`.
+`autopilot-setup`. A repository with a `.ralphex/config` that does not use
+agrouter needs no agrouter.
 
 Pass extra runner flags after `--`, for example
 `run --plan docs/plans/x.md -- --tasks-only` or `plan --desc "..." -- --plan-model=opus:high`.
@@ -628,6 +629,7 @@ autopilot.py
         runcmd · epicmerge
         sessions · steps
         proberesume · routing · userconfig · tools
+        gate
         capabilities · publish · templates
         readiness
         backlog · chataccount · gitlock · events
@@ -671,13 +673,14 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `notify.py` | the notification channels of ralphex: the needed values, the effective values of the global and repository files, the channels that are on (never a value), and the test message of each channel, with every secret and URL removed from its error |
 | `toolcheck.py` | the safe check of one tool entry from a repository (`check`): the rules for untrusted text, a lookup that never starts a file of the repository or the current folder, also not through a link (`repo_only`), `starts`, the installed versions and `fits`, and the install command of the package manager |
 | `tools.py` | the three tool groups of `tools` (`report`): the autopilot tools, the agents with `gh` or `glab`, and the repository list (`read_list`); which tool is needed, the install commands and the logins; every check goes through `toolcheck` |
+| `gate.py` | the setup gate: the local items that new work needs (`required_items`: runner, router, Git, Python, an agent CLI, the classifier key, the repository configs, the notification settings), each with `item`, `text` and `fix`; it starts no process. When the router is needed (`router_needed`, `routes_through_router`) and which repository configs exist (`repo_config_states`) |
 | `setupcli.py` | the setup commands and their parsers: `classifier`, `notifications`, `tools` |
 | `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs`, `upgrade-wrapper` |
 | `updates.py` | tool versions, release lookup, pending and skipped updates |
 | `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`) |
 | `capabilities.py` | Claude and Codex status, executor fallback, review support, `catalog` |
 | `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the flow cache (`routes.json`) and the `route` decision line |
-| `doctor.py` | repository config states, `doctor` (also the launch method and sleep guard of active sessions), `config-summary` |
+| `doctor.py` | repository config problems, `doctor` (also the launch method and sleep guard of active sessions), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |
 | `layout.py` | the docs folders, context files and the plan context line, `layout` |
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |

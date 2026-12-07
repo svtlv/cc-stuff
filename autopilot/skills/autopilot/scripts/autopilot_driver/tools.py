@@ -11,12 +11,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import capabilities, common, remotes, toolcheck
+from . import capabilities, common, gate, remotes, toolcheck
 from .common import CLI_NAMES, detect_host, ROUTER
 from .ini import cli_config_paths, merged
 
 MAX_ENTRIES = 40
-PYTHON_MIN = '>=3.9'
+PYTHON_MIN = '>={}.{}'.format(*gate.PYTHON_MIN)
 CODEX_MIN = '>=0.130.0'  # the oldest Codex that the runner can use
 LOGIN_TIMEOUT_S = 20
 AGENTS = ('claude', 'codex')
@@ -235,13 +235,6 @@ def needed_agents(agents, repo, cfg):
     return {'claude'} if blocked else {'codex'}
 
 
-def router_needed(repo, cfg):
-    """False only for a repository whose own runner config does not use agrouter."""
-    if not repo or not cli_config_paths(repo)[-1].exists():
-        return True
-    return capabilities.routes_through_router(repo, cfg)
-
-
 def repository_row(entry, host, full):
     result = toolcheck.check(entry, host, run=full)
     return {**result, 'group': 'repository', 'needed': True, 'login': None, 'note': None,
@@ -258,7 +251,7 @@ def report(repo, entries=(), env=None, full=True, system=None):
     host = machine(repo, os.environ if env is None else env, system)
     cfg = merged(cli_config_paths(repo)).get('', {})
     remote = remote_of(repo)
-    jobs = autopilot_group(host, full, router_needed(repo, cfg))
+    jobs = autopilot_group(host, full, gate.router_needed(repo, cfg))
     jobs += [lambda name=name: agent_row(name, host, full) for name in AGENTS]
     if remote[1] in HOST_CLIS:
         jobs.append(lambda: host_row(remote, host, full))
