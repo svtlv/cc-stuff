@@ -1,7 +1,6 @@
 """Flow state: <state>/flows/<flow>/flow.json, worker claims and leases, the step states of a
 design, the flow watcher lease and the flows of a repository."""
 import contextlib
-import hashlib
 import os
 import re
 import secrets
@@ -11,7 +10,9 @@ from pathlib import Path
 
 from . import common
 from .common import FLOW_ID_RE, die, emit, now, read_json, session_active, write_json
-from .design import ACTIVE_STATES, MAX_ACTIVE, check_design, ready, step_brief
+from .design import (
+    ACTIVE_STATES, MAX_ACTIVE, blob_hash, check_design, design_problem, design_rel, ready,
+    step_brief)
 from .wake import host_session_id, own_tab
 from .worktree import dirty_snapshot
 
@@ -36,7 +37,8 @@ SETTABLE = tuple(s for s in MOVES if s not in ('done', 'merging'))  # what `desi
 HISTORY = 50  # state changes kept per step
 # the step fields that flow status shows
 STATUS_STEP_KEYS = ('title', 'state', 'depends_on', 'blocked_by', 'reason', 'plan', 'session',
-                    'pr', 'branch', 'worktree', 'published_sha', 'merged_sha', 'conflicts')
+                    'pr', 'branch', 'worktree', 'published_sha', 'merged_sha', 'conflicts',
+                    'worktree_removed')
 
 
 class FlowError(ValueError):
@@ -55,7 +57,10 @@ def load_flow(flow):
     """The flow.json of a flow, or None for no flow, a bad id or a flow without one (v1)."""
     if not flow or not FLOW_ID_RE.fullmatch(flow):
         return None
-    info = read_json(flow_file(flow))
+    path = flow_file(flow)
+    if not path.exists():
+        common.on_missing(path.parent)  # a lost state folder: the mirror brings it back
+    info = read_json(path)
     return info if isinstance(info, dict) else None
 
 
@@ -77,6 +82,8 @@ def edit_flow(flow):
         raise FlowError(f'bad flow id: {flow!r}')
     folder = common.flow_dir(flow)
     missing = f'unknown flow {flow}: it has no flow.json; start it with flow start'
+    if not (folder / 'flow.json').is_file():
+        common.on_missing(folder)
     if not (folder / 'flow.json').is_file():  # no lock file in the folder of an unknown flow
         raise FlowError(missing)
     with common.file_lock(folder / 'flow.lock'):
@@ -92,11 +99,14 @@ def abs_state_root():
     return Path(os.path.abspath(common.state_root()))
 
 
-def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, path_rule=False):
+def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, record=None,
+               path_rule=False):
     """Make the flow folder and its flow.json; the dirty files of repo become the baseline.
 
-    No kind (or `pending`) starts the flow in triage, and flow kind records the result. plan:
-    the input plan file, for flow recover. path_rule: the PATH mark of its new sessions.
+    No kind (or `pending`) starts the flow in triage: the triage question gets a flow id for
+    the queue, and flow kind records the result. plan: the input plan file, for flow recover.
+    record holds more fields of flow.json (flow rebuild): one write, so no other command sees
+    the flow without them. path_rule: the PATH mark of its new sessions.
     """
     kind = kind or PENDING
     if kind not in KINDS + (PENDING,):
@@ -113,7 +123,8 @@ def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, path_ru
             'state_root': str(root), 'stage': FIRST_STAGE[kind], 'state': 'active',
             'design': None, 'steps': {}, 'path_rule': path_rule,
             'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo),
-            'git_dir': str(common.git_common_dir(repo) or '') or None, 'plan': plan and str(plan)}
+            'git_dir': str(common.git_common_dir(repo) or '') or None, 'plan': plan and str(plan),
+            **(record or {})}
     with common.file_lock(folder / 'flow.lock'):
         if (folder / 'flow.json').exists():
             raise FlowError(f'flow {flow} exists already')
@@ -158,20 +169,6 @@ def launch_problem(flow, info=None):
     return None
 
 
-def blob_hash(data):
-    """The Git blob hash of a file's bytes (what `git hash-object` gives without filters)."""
-    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
-
-
-def design_rel(path, repo):
-    """The path of a design file relative to repo (posix), or its absolute path outside it."""
-    path = Path(path).resolve()
-    try:
-        return path.relative_to(Path(repo).resolve()).as_posix()
-    except ValueError:
-        return path.as_posix()
-
-
 def accept_design(flow, revision, by, qid=None):
     """Record the design revision the user approved (design-review question): path and blob."""
     with edit_flow(flow) as info:
@@ -183,20 +180,6 @@ def accept_design(flow, revision, by, qid=None):
         info['stage'] = 'design-review' if info.get('stage') in ('design', 'design-review') \
             else info.get('stage')
         return dict(info['accepted_design'])
-
-
-def design_problem(info, rel, data):
-    """Why design start must not take these bytes of the file rel, or None."""
-    accepted = info.get('accepted_design') or {}
-    if not accepted.get('blob'):
-        return ('the epic has no accepted revision: ask the design-review question (question '
-                'add --approve-design FILE) and get it approved first')
-    if accepted.get('path') != rel:
-        return f"the accepted epic is {accepted.get('path')}, not {rel}"
-    if blob_hash(data) != accepted['blob']:
-        return (f'the epic {rel} changed after its approval: ask the design-review question '
-                'again for this revision')
-    return None
 
 
 def claim_key(stage, step):
@@ -405,6 +388,7 @@ def session_entry(d, meta):
 
 def flow_sessions(flow):
     """The runner sessions of a flow, oldest first."""
+    common.on_sessions(flow)
     root = common.state_root() / 'sessions'
     out = []
     if not flow or not root.exists():
@@ -448,7 +432,8 @@ def status(flow):
             'claims': [{k: w.get(k) for k in ('worker', 'stage', 'step', 'state', 'restarts',
                                               'claimed_iso')} for w in workers.values()],
             'active_claims': sorted(k for k, w in workers.items() if w.get('state') == 'active'),
-            'restarts': info.get('restarts') or {}, 'epic': info.get('epic'),
+            'restarts': info.get('restarts') or {},
+            'epic': info.get('epic'), 'run': info.get('run'), 'publish': info.get('publish'),
             'steps': {sid: {k: s.get(k) for k in STATUS_STEP_KEYS if s.get(k) not in (None, [])}
                       for sid, s in (info.get('steps') or {}).items()},
             'ready': ready_steps(info) if info.get('steps') else [],

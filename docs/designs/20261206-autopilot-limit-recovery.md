@@ -16,21 +16,21 @@
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
 | 4 | Resume every autopilot process at its exact step | 2 | done | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | [#14](https://github.com/svtlv/cc-stuff/pull/14) |
 | 5 | Record the account and probe the quota | 1 | done | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | [#7](https://github.com/svtlv/cc-stuff/pull/7) |
-| 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
+| 6 | Follow an account switch at any stage | 4, 5 | running | `docs/plans/20261207-autopilot-story-6-follow-an-account-switch-at-any-stage.md` | `feature/autopilot-limit-recovery-6-follow-an-account-switch-at-any-stage` | — |
 | 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
 | 8 | Restart lost supervisors with a watchdog | 1, 4 | queued | — | — | — |
 | 9 | Wake the chat at the reset and continue the flow | 6, 8 | queued | — | — | — |
 | 10 | Count a task as done only with its commit | none | done | `docs/plans/20261206-autopilot-story-10-count-a-task-as-done-only-with-its-commit.md` | `feature/autopilot-limit-recovery-10-count-a-task-as-done-only-with-its-commi` | [#6](https://github.com/svtlv/cc-stuff/pull/6) |
 | 11 | Open a ready pull request when a stopped run finished | 2, 10 | done | `docs/plans/20261206-autopilot-story-11-ready-pr-after-stopped-run.md` | `feature/autopilot-limit-recovery-11-open-a-ready-pull-request-when-a-stopped` | [#13](https://github.com/svtlv/cc-stuff/pull/13) |
 | 12 | Give queued prompts a safety deadline | 2 | done | `docs/plans/20261206-autopilot-story-12-safety-deadline.md` | `feature/autopilot-limit-recovery-12-give-queued-prompts-a-safety-deadline` | [#12](https://github.com/svtlv/cc-stuff/pull/12) |
-| 13 | Start the epic clean and guard story branches | 2 | running | `docs/plans/20261207-autopilot-story-13-clean-epic-start.md` | `feature/autopilot-limit-recovery-13-start-the-epic-clean-and-guard-story-bra` | — |
+| 13 | Start the epic clean and guard story branches | 2 | done | `docs/plans/20261207-autopilot-story-13-clean-epic-start.md` | `feature/autopilot-limit-recovery-13-start-the-epic-clean-and-guard-story-bra` | [#15](https://github.com/svtlv/cc-stuff/pull/15) |
 | 14 | Carry Codex session resumes through the generated wrappers | none | done | `docs/plans/20261206-autopilot-story-14-carry-codex-session-resumes-through-the-generated-wrappers.md` | `feature/autopilot-limit-recovery-14-carry-codex-session-resumes-through-the` | [#8](https://github.com/svtlv/cc-stuff/pull/8) |
 | 15 | Keep the ralphex resume match in configs and restarts | 4, 14 | queued | — | — | — |
 | 16 | Route subagents through agrouter | none | done | `docs/plans/20261206-story-16-route-subagents-through-agrouter.md` | `feature/autopilot-limit-recovery-16-route-subagents-through-agrouter` | [#9](https://github.com/svtlv/cc-stuff/pull/9) |
 | 17 | Clean Windows process launches | 1 | done | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | [#11](https://github.com/svtlv/cc-stuff/pull/11) |
 | 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17, 20 | queued | — | — | — |
 | 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
-| 20 | Make the setup clear for new and existing users | none | planning | — | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | — |
+| 20 | Make the setup clear for new and existing users | none | running | `docs/plans/20261207-autopilot-story-20-make-the-setup-clear.md` | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
@@ -448,8 +448,22 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
   - A standard-library script runs each test file in its own process, with its own temp folder, and prints the full log of a failed file. `.github/workflows/tests.yml` uses it. `python3 -m unittest discover -s tests` stays the local command and still passes.
   - It changes no driver code, weakens or skips no test, and does not raise a time limit in a test to get a pass. Timing tests that fail under load (for example the worker lease test) run alone, after the parallel files.
   - Keep it only with this proof: the parallel and sequential runs have the same number of tests and the same skips on each system, and three CI runs in a row of the same code pass on Ubuntu, macOS and Windows. Without the proof, keep the sequential run, and record the reason in the backlog.
+- Use one style for every report (user, 2026-12-07 17:40 and 17:41). Each report that explains something to the user uses the style of the code-explainer `explain-summarize` skill and ASD-STE100 Simplified Technical English. Only the style changes. The content of each report stays as it is today: for example, the final report keeps all its parts, with the goal, what was done, and who decided what and why:
+
+  | Report | Today | Change |
+  |---|---|---|
+  | Epic (design) and plan explanation | `explain-summarize` | None |
+  | Final report | `summarize` for "what was done" | The style of `explain-summarize`: a short linked Summary, then the explanation with diagrams and Notes. Every part, table and field of `report.md` stays, in the same order; "Decided without you" stays first |
+  | Report of a setup, failure, recovery, limit, plan check or review, and "what did it build?" | Free text, or `explain-summarize` for some | `explain-summarize` |
+  | Status of all stories | Its own short layout in `monitoring.md` | None: it stays short |
+  | Update lines, questions, short answers and the pull request description | Their own formats | None: they are not reports for the user |
+
+  - Put the rule and this table in one place ("Reports for the User" in `report.md`). Every autopilot skill and reference that makes a report links to it, for Claude Code, Codex and other hosts.
+  - Keep "Finding explain-summarize" in `hosts.md`. Without the skill, the built-in fallback has the same layout: a short linked Summary, then an Explanation with diagrams, each with a **Note:**, and tables.
+  - The length follows the size of the subject: a small report has a few bullets and one short explanation. The rule adds no new report: `decide = 0` still skips the plan explanation.
+  - Update the `code-explainer` lines in `autopilot/README.md` and the reason in the `optionalDependencies` of `plugin.json`.
 - Delete `20261202-autopilot-review-test-gaps.md` and `20261206-autopilot-finished-flow-stays-active.md` and their README lines.
-- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated. The full test suite passes with no `ORCA_*` variable and no `orca` command. CI runs the test files in parallel with the proof above, or stays sequential with a backlog item that gives the reason.
+- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated. The full test suite passes with no `ORCA_*` variable and no `orca` command. CI runs the test files in parallel with the proof above, or stays sequential with a backlog item that gives the reason. A layout test shows that each autopilot skill has the ASD-STE100 rule and that each report in the table links to the one report rule; the status layout is unchanged, and the final report keeps every part and field that it has today.
 
 ### Story 19 — Release autopilot 2.1.0
 **Depends on:** 18
@@ -633,3 +647,4 @@ The plan of each story settles the questions of its rows and records the answer.
 | Setup ends with a final check by use, in the environment of the runner, before the design or the plan starts | Check only that the files exist | A flow must not stop later for a setup problem | user, 2026-12-07 11:34; the content of the check: agent |
 | When a new version of a tool changes its config, setup asks the user about the new settings (with or without agrouter, Claude or Codex, and others) | Leave the built-in values silently | The user must know and choose new options | user, 2026-12-07 11:45; ask once for each change: agent |
 | `doctor` proves with `codex sandbox -- true` that Codex works, and setup shows the Ubuntu 24.04 fix, never `danger-full-access` | Check only that `codex` is installed and logged in | Codex was installed but its sandbox did not start on a new host | user, 2026-12-07 12:09 |
+| Every report that explains something to the user (epic, plan, final report and others) uses the style of `explain-summarize` in ASD-STE100; its content stays the same; the status of all stories keeps its own short layout (in Story 18) | `summarize` in the final report and free text in the others; a new content | One readable style for all reports | user, 2026-12-07 17:40 and 17:41 |

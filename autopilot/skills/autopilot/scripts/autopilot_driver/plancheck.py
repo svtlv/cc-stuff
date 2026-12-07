@@ -98,22 +98,26 @@ def older_differences(text):
     return list((current - old).elements()), list((old - current).elements())
 
 
-def check_plan(path, plans_dir='docs/plans'):
-    """Can the runner execute this file well? Mirrors the runner's parser."""
-    path = Path(path)
-    if not path.is_file():
-        return {'verdict': 'redesign', 'problems': [f'file not found: {path}'], 'warnings': [],
-                'tasks': []}
-    text = path.read_text(encoding='utf-8', errors='replace')
-    tasks, task, title, fence = [], None, None, None
-    stray, near, validation = [], [], False
-    for number, line in enumerate(text.splitlines(), 1):
+def scan(lines):
+    """(number, line, in_fence) per line; a fence line itself counts as inside."""
+    fence = None
+    for number, line in enumerate(lines, 1):
         if fence:
             if closes_fence(line, fence):
                 fence = None
+            yield number, line, True
             continue
         fence = opens_fence(line)
-        if fence:
+        yield number, line, bool(fence)
+
+
+def parse_plan(text):
+    """(tasks, title, checkboxes outside a task, near task headers, has validation commands) of
+    a plan text, as the runner reads it."""
+    tasks, task, title = [], None, None
+    stray, near, validation = [], [], False
+    for number, line, fenced in scan(text.splitlines()):
+        if fenced:
             continue
         hm = TASK_HEADER_RE.match(line)
         if hm:
@@ -140,6 +144,17 @@ def check_plan(path, plans_dir='docs/plans'):
             else:
                 stray.append({'line': number, 'checked': cm.group(1) != ' ',
                               'text': cm.group(2)[:60]})
+    return tasks, title, stray, near, validation
+
+
+def check_plan(path, plans_dir='docs/plans'):
+    """Can the runner execute this file well? Mirrors the runner's parser."""
+    path = Path(path)
+    if not path.is_file():
+        return {'verdict': 'redesign', 'problems': [f'file not found: {path}'], 'warnings': [],
+                'tasks': []}
+    text = path.read_text(encoding='utf-8', errors='replace')
+    tasks, title, stray, near, validation = parse_plan(text)
     problems, warnings = [], []
     skips, extras = older_differences(text)
     if skips:

@@ -20,7 +20,8 @@ from .common import die, emit, now, read_json, session_active, write_json
 from .timing import clock, NOT_ASKED
 from .events import event_line
 from .watch import (
-    WAIT_QUIET, before_unsaved_prompt, events_since, lease_live, note_to_post, one_line)
+    WAIT_QUIET, before_unsaved_prompt, events_since, lease_live, note_to_post, one_line,
+    superseded)
 from .wake import host_session_id, own_tab
 from pathlib import Path
 
@@ -39,6 +40,7 @@ LIVE = ('running', 'waiting', 'restarting', 'starting')
 def flow_session_dirs(flow, cache):
     """The session folders of the flow, oldest first; the listing is read again only when the
     sessions folder changes (a new session)."""
+    common.on_sessions(flow)
     root = common.state_root() / 'sessions'
     try:
         stamp = root.stat().st_mtime_ns
@@ -93,6 +95,11 @@ def not_asked(folder):
             if d.get('by') == 'auto' and d.get('reason') == NOT_ASKED and not d.get('qid')]
 
 
+def restores(folder):
+    """The restores from the state mirror (mirror.py) in the flow log."""
+    return [d for d in common.read_jsonl(folder / 'decisions.jsonl') if d.get('restored')]
+
+
 def new_chat(old, cursor, owner):
     """True when this watch starts the lease of a new chat (a replacement chat).
 
@@ -127,6 +134,9 @@ class FlowWatch:
         skipped = not_asked(self.folder)
         if skipped[cur.get('not_asked') or 0:]:
             found['not_asked'] = skipped[cur.get('not_asked') or 0:]
+        restored = restores(self.folder)
+        if restored[cur.get('restored') or 0:]:
+            found['restored'] = restored[cur.get('restored') or 0:]
         questions, head, due = poll_queue(flow)
         if head:
             new = head['qid'] != cur.get('head')
@@ -185,7 +195,7 @@ class FlowWatch:
         if lapsed:
             found['lapsed'] = lapsed
         self.last = {'info': info, 'questions': questions, 'head': head, 'steps': steps,
-                     'state': state, 'not_asked': len(skipped),
+                     'state': state, 'not_asked': len(skipped), 'restored': len(restored),
                      'sessions': sessions, 'quiet_sessions': quiet_sessions}
         return found
 
@@ -196,6 +206,7 @@ class FlowWatch:
             self.flow, [q for q in last['questions'] if unanswered(q)])
         stories = waiting.waiting_stories(last['info'], workers)
         updates = [f"⏩ {d.get('text')} ({NOT_ASKED})" for d in found.get('not_asked') or []]
+        updates += [f"♻ {d.get('text')}" for d in found.get('restored') or []]
         for d, meta, st, fresh in last['sessions']:
             step = step_id(meta.get('step'))
             label = tag(meta, last['info'],
@@ -239,7 +250,7 @@ class FlowWatch:
             # every closed id: the records stay, so a dropped id is news again at each call
             closed=sorted(q['qid'] for q in questions if q['state'] != 'open'),
             lost=sorted(set(cur.get('lost') or []) | {x['session'] for x in out['lost']}),
-            not_asked=last['not_asked'],
+            not_asked=last['not_asked'], restored=last['restored'],
             unwatched={sid: t for sid, t in dict(
                 cur.get('unwatched') or {},
                 **{x['session']: now() for x in out['unwatched']}).items()
@@ -282,11 +293,11 @@ def flow_next(flow, timeout):
         found = watch.check(replay)
         if found or now() >= end:
             break
-        if (read_json(folder / 'watcher.json', {}) or {}).get('pid') != os.getpid():
+        if superseded(folder / 'watcher.json', me, folder / 'watcher.lock'):
             return None
         time.sleep(POLL_S)
     with watch_lock(folder):
-        if (read_json(folder / 'watcher.json', {}) or {}).get('pid') != os.getpid():
+        if (read_json(folder / 'watcher.json') or me).get('pid') != os.getpid():
             if (found.get('question') or {}).get('reminder'):
                 unmark_reminder(flow, found['question']['qid'])
             return None

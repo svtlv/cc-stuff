@@ -203,6 +203,7 @@ each, and commits outside tasks (review fixes) get their own line.
 | `stalled` (no output for 20 min) | `⚠` | Read the last lines of `log` and add one plain sentence on what it is stuck on; recover only when the process is gone |
 | `limit`, `limit-cleared` | `⏸`, `▶` | The reset as a clock time, per `limits.md` |
 | `auto-answered` | `⏱` | None |
+| `state-restored` | `⚠` | None. The run goes on. When the line says that the flow record is lost, see "A Lost State Folder and Mirror" in `recovery.md` |
 | `failed` | `✗` | One or two lines of diagnosis, then recovery (`recovery.md`) |
 | `waiting` | (no line) | Ask the question per "Unattended Defaults" |
 

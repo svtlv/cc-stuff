@@ -10,6 +10,9 @@ import time
 import unittest
 import unittest.mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
@@ -98,7 +101,8 @@ class Repo(unittest.TestCase):
         start = self.drive('plan', *args, '--max-restarts', '0', *flags, env=env)
         meta = json.loads((Path(start['state_dir']) / 'session.json').read_text(encoding='utf-8'))
         deadline = time.time() + 30
-        while not args_file.exists() and time.time() < deadline:
+        # the file exists before the runner writes its text: wait for the text
+        while time.time() < deadline and not (args_file.exists() and args_file.stat().st_size):
             time.sleep(0.1)
         runner = json.loads(args_file.read_text(encoding='utf-8'))
         state = Path(start['state_dir']) / 'state.json'
@@ -245,6 +249,7 @@ class PlanContext(Repo):
         prompt, extra = sessions.plan_prompt('add caching ', str(self.repo))
         self.assertTrue(prompt.startswith('add caching Autopilot context: Side findings:'), prompt)
         self.assertIn('backlog item in docs/backlog/', prompt)
+        self.assertIn('its own new folder from mktemp -d', prompt)
         self.assertEqual(extra, {'context': {'files': [], 'backlog': 'docs/backlog'}})
         self.write('CLAUDE.md')
         self.write('docs/architecture/overview.md')

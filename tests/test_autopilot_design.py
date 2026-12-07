@@ -11,6 +11,9 @@ import tempfile
 import textwrap
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'

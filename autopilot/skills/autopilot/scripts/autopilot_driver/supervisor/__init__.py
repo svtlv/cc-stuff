@@ -8,6 +8,7 @@ The class is composed of mixins, one concern per module:
     prompts    prompts, the inbox, answers and deadlines
     progress   plan progress, task starts and ends, heartbeats, commits
     attention  waking the owner chat, lingering after the end
+    survive    a lost state folder or worktree under a live run
     restore    the state that a new supervisor takes over from a lost one (a base of core)
 """
 import os
@@ -20,12 +21,13 @@ from .limits import LimitMixin
 from .progress import ProgressMixin
 from .prompts import describe_prompt, fallback_answer, PromptMixin
 from .scan import ScanMixin
+from .survive import SurviveMixin
 
 __all__ = ['cmd_supervise', 'describe_prompt', 'fallback_answer', 'ResumeBlocked', 'Supervisor']
 
 
 class Supervisor(SupervisorCore, ScanMixin, LimitMixin, PromptMixin, ProgressMixin,
-                 AttentionMixin):
+                 AttentionMixin, SurviveMixin):
     """Keeps one runner process alive, relays its prompts and records its progress."""
 
 
@@ -111,11 +113,14 @@ def cmd_supervise(args):
                 sup.run()
             finally:
                 guard.release()  # before linger(): a finished run needs no assertion
+                sup.leave_worktree()  # the worktree can be removed while linger waits
             sup.linger()
         except Exception as exc:  # report, never leave a silent dead session
             sup.state['status'] = 'failed'
             sup.event('failed', error=f'supervisor crashed: {exc!r}', category='internal',
                       reason='autopilot helper error')
             raise
+        finally:
+            sup.remove_runner_folder()
     finally:
         jobs.release_job(method, label)  # the last step, also after a crash

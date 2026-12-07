@@ -15,11 +15,15 @@ import unittest.mock
 from contextlib import redirect_stdout
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, control, epicmerge, flowcmd, flows, publish, remotes, runcmd, sessions, steps)
+    backlog, cleanup, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
+    questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -109,6 +113,13 @@ with open(calls, 'a') as f:
     f.write(json.dumps(args) + '\\n')
 if args[:2] == ['auth', 'status']:
     sys.exit(1 if os.environ.get('FAKE_GH_LOGGED_OUT') else 0)
+if args[:2] == ['pr', 'view'] and args[2].startswith('http'):  # the state of one request
+    lookup_fails()
+    for p in prs:
+        if p['url'] == args[2]:
+            print(json.dumps({'state': p['state'].upper(), 'headRefOid': p.get('oid')}))
+            sys.exit(0)
+    sys.exit(1)
 if args[:2] in (['pr', 'list'], ['pr', 'view']):
     lookup_fails()
     head = opt('--head') if args[1] == 'list' else args[2]
@@ -193,11 +204,17 @@ class EpicRepo(FlowRepo):
         git(self.repo, 'push', '-q', 'origin', self.branch)
         self.n = 0
 
+    def untrack_config(self):
+        """For a test that needs a runner config that Git does not track."""
+        git(self.repo, 'rm', '-q', '.ralphex/config')
+        git(self.repo, 'commit', '-q', '--amend', '--no-edit')  # the history keeps one commit
+        git(self.repo, 'push', '-qf', 'origin', self.branch)
+
     def start(self, text=SMALL):
         self.write(DESIGN, text)
         flow = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']
         self.approve(flow)
-        return flow, steps.start_epic(flow, self.repo / DESIGN)
+        return flow, designstart.start_epic(flow, self.repo / DESIGN)
 
     def gh(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] \
@@ -266,10 +283,7 @@ class EpicRepo(FlowRepo):
 class DesignStart(EpicRepo):
 
     def test_design_start_makes_the_epic_and_moves_no_other_dirty_file(self):
-        # this test needs a runner config that Git does not track
-        git(self.repo, 'rm', '-q', '--cached', '.ralphex/config')
-        git(self.repo, 'commit', '-q', '--amend', '--no-edit')  # the history keeps one commit
-        git(self.repo, 'push', '-qf', 'origin', self.branch)
+        self.untrack_config()
         self.write('wip.txt', 'my own work\n')
         self.write('README.md', 'readme, edited\n')
         self.write('.ralphex/config', 'executor = claude\n')
@@ -312,7 +326,7 @@ class DesignStart(EpicRepo):
         wt = Path(out['worktree'])
         self.write(DESIGN, SMALL.replace('Digest setups', 'Digest rules'))
         self.approve(flow)
-        again = steps.start_epic(flow, self.repo / DESIGN)
+        again = designstart.start_epic(flow, self.repo / DESIGN)
         self.assertIn('Digest rules', (wt / DESIGN).read_text(encoding='utf-8'))
         self.assertTrue(again['commit'])
 
@@ -320,14 +334,14 @@ class DesignStart(EpicRepo):
         self.write(DESIGN, SMALL)
         flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
         self.approve(flow)
-        real = steps.publish_access
+        real = designstart.publish_access
 
         def edit_then_check(*args):
             self.write(DESIGN, SMALL.replace('Digest setups', 'Not approved'))
             return real(*args)
 
-        with unittest.mock.patch.object(steps, 'publish_access', side_effect=edit_then_check):
-            out = steps.start_epic(flow, self.repo / DESIGN)
+        with unittest.mock.patch.object(designstart, 'publish_access', side_effect=edit_then_check):
+            out = designstart.start_epic(flow, self.repo / DESIGN)
         text = (Path(out['worktree']) / DESIGN).read_text(encoding='utf-8')
         self.assertIn('Digest setups', text)
         self.assertNotIn('Not approved', text)
@@ -352,20 +366,20 @@ class DesignStart(EpicRepo):
         self.write(DESIGN, SMALL)
         # (the step that the stop comes during, whether the local branch exists after it)
         for during, made in (('publish_access', False), ('check_epic_branch', False),
-                             ('commit_paths', True)):
+                             ('commit_files', True)):
             with self.subTest(during=during):
                 flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
                 self.approve(flow)
-                real, states = getattr(steps, during), []
+                real, states = getattr(designstart, during), []
 
                 def stop_then_go_on(*args):
                     result = real(*args)
                     states.append(flowcmd.stop_flow(flow)['state'])
                     return result
 
-                with unittest.mock.patch.object(steps, during, side_effect=stop_then_go_on):
+                with unittest.mock.patch.object(designstart, during, side_effect=stop_then_go_on):
                     with self.assertRaisesRegex(flows.FlowError, r'\(flow stop\)'):
-                        steps.start_epic(flow, self.repo / DESIGN)
+                        designstart.start_epic(flow, self.repo / DESIGN)
                 # a stop that comes while the command holds the Git lock is not complete yet
                 self.assertEqual(states, ['stopped' if during == 'publish_access'
                                           else 'stopping'])
@@ -382,14 +396,14 @@ class DesignStart(EpicRepo):
         flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
         self.approve(flow, other)
         with self.assertRaisesRegex(flows.FlowError, f'{EPIC} exists already here'):
-            steps.start_epic(flow, self.repo / other)
+            designstart.start_epic(flow, self.repo / other)
         self.assertEqual(self.remote_sha(EPIC), tip)
         self.assertEqual(git(out['worktree'], 'rev-parse', 'HEAD'), tip)
         # the branch of the other epic may be only on the remote
         git(self.repo, 'worktree', 'remove', '--force', out['worktree'])
         git(self.repo, 'branch', '-q', '-D', EPIC)
         with self.assertRaisesRegex(flows.FlowError, f'{EPIC} exists already on origin'):
-            steps.start_epic(flow, self.repo / other)
+            designstart.start_epic(flow, self.repo / other)
 
     def test_an_old_flow_does_not_take_over_an_epic_branch_made_again(self):
         old, out = self.start()
@@ -400,10 +414,10 @@ class DesignStart(EpicRepo):
         self.write(other, SMALL.replace('Digest setups', 'Another epic'))
         new = flows.start_flow('complex', 'y', str(self.repo))['flow']
         self.approve(new, other)
-        steps.start_epic(new, self.repo / other)
+        designstart.start_epic(new, self.repo / other)
         tip = self.remote_sha(EPIC)
         with self.assertRaisesRegex(flows.FlowError, f'{EPIC} exists already here'):
-            steps.start_epic(old, self.repo / DESIGN)
+            designstart.start_epic(old, self.repo / DESIGN)
         for call in (lambda: steps.publish_epic(old), lambda: steps.open_step(old, '1'),
                      lambda: epicmerge.merge_step(old, '1')):
             with self.assertRaisesRegex(flows.FlowError, 'is not the one that flow'):
@@ -423,7 +437,7 @@ class DesignStart(EpicRepo):
 
         def start_second():
             try:
-                steps.start_epic(second, self.repo / other)
+                designstart.start_epic(second, self.repo / other)
             except flows.FlowError as exc:
                 errors.append(str(exc))
 
@@ -436,7 +450,7 @@ class DesignStart(EpicRepo):
             return real(*args)
 
         with unittest.mock.patch.object(steps, 'add_worktree', slow):
-            out = steps.start_epic(first, self.repo / DESIGN)
+            out = designstart.start_epic(first, self.repo / DESIGN)
             thread.join(timeout=60)
         self.assertEqual(len(errors), 1)
         self.assertIn(f'{EPIC} exists already', errors[0])
@@ -446,26 +460,26 @@ class DesignStart(EpicRepo):
         self.write(DESIGN, SMALL.replace('**Depends on:** 1, 2', '**Depends on:** 9'))
         flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
         self.approve(flow)
-        real = steps.check_design
+        real = designstart.check_design
 
         def edit_then_check(path, data):
             self.write(DESIGN, SMALL)  # valid now, but not the approved revision
             return real(path, data)
 
-        with unittest.mock.patch.object(steps, 'check_design', side_effect=edit_then_check):
+        with unittest.mock.patch.object(designstart, 'check_design', side_effect=edit_then_check):
             with self.assertRaisesRegex(flows.FlowError, 'the design is not ready'):
-                steps.start_epic(flow, self.repo / DESIGN)
+                designstart.start_epic(flow, self.repo / DESIGN)
         self.assertIsNone(self.remote_sha(EPIC))
 
     def test_a_retry_after_a_failed_push_keeps_its_own_epic_branch(self):
         self.write(DESIGN, SMALL)
         flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
         self.approve(flow)
-        with unittest.mock.patch.object(steps, 'push_branch',
+        with unittest.mock.patch.object(designstart, 'push_branch',
                                         side_effect=steps.FlowError('git push failed')):
             with self.assertRaisesRegex(flows.FlowError, 'git push failed'):
-                steps.start_epic(flow, self.repo / DESIGN)
-        out = steps.start_epic(flow, self.repo / DESIGN)  # it continues the stopped start
+                designstart.start_epic(flow, self.repo / DESIGN)
+        out = designstart.start_epic(flow, self.repo / DESIGN)  # it continues the stopped start
         self.assertEqual((out['reused'], out['pushed'], out['resumed']), (False, True, True))
 
     def test_a_failed_ownership_write_or_worktree_leaves_a_start_that_can_retry(self):
@@ -483,18 +497,18 @@ class DesignStart(EpicRepo):
             with self.subTest(failing=name):
                 with unittest.mock.patch.object(steps, name, side_effect=fake):
                     with self.assertRaises((flows.FlowError, Interrupted)):
-                        steps.start_epic(flow, self.repo / DESIGN)
+                        designstart.start_epic(flow, self.repo / DESIGN)
                 self.assertIsNone(steps.branch_owner(str(self.repo), EPIC))
                 self.assertNotEqual(subprocess.run(['git', 'rev-parse', '--verify', '-q', EPIC],
                                                    cwd=self.repo).returncode, 0)
-        self.assertEqual(steps.start_epic(flow, self.repo / DESIGN)['epic'], EPIC)
+        self.assertEqual(designstart.start_epic(flow, self.repo / DESIGN)['epic'], EPIC)
         self.assertEqual(steps.branch_owner(str(self.repo), EPIC), flow)
 
     def test_a_worktree_whose_folder_was_deleted_is_made_again(self):
         flow, out = self.start()
         wt = Path(out['worktree'])
         subprocess.run(['rm', '-rf', str(wt)], check=True)
-        again = steps.start_epic(flow, self.repo / DESIGN)
+        again = designstart.start_epic(flow, self.repo / DESIGN)
         self.assertFalse(again['reused'])
         self.assertTrue((Path(again['worktree']) / DESIGN).is_file())
 
@@ -505,18 +519,18 @@ class DesignStart(EpicRepo):
         git(self.repo, 'remote', 'rename', 'origin', 'upstream')
         git(self.repo, 'remote', 'remove', 'upstream')
         with self.assertRaisesRegex(flows.FlowError, 'has no git remote'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         git(self.repo, 'remote', 'add', 'origin', 'https://github.com/o/r.git')
         with unittest.mock.patch.dict(os.environ, {'FAKE_GH_LOGGED_OUT': '1'}):
             with self.assertRaisesRegex(flows.FlowError,
                                         'gh is not logged in to github.com: run "gh auth login"'):
-                steps.start_epic(flow, self.repo / DESIGN)
+                designstart.start_epic(flow, self.repo / DESIGN)
         with unittest.mock.patch.object(steps.shutil, 'which', return_value=None):
             with self.assertRaisesRegex(flows.FlowError, 'gh is not installed'):
-                steps.start_epic(flow, self.repo / DESIGN)
+                designstart.start_epic(flow, self.repo / DESIGN)
         git(self.repo, 'remote', 'set-url', 'origin', 'https://example.com/o/r.git')
         with self.assertRaisesRegex(flows.FlowError, 'no pull request support'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         self.assertEqual(self.gh()[-1], ['auth', 'status', '--hostname', 'github.com'])
         # nothing was made
         self.assertFalse((Path(self.tmp.name) / 'workspaces').exists())
@@ -531,12 +545,243 @@ class DesignStart(EpicRepo):
         self.write(DESIGN, SMALL.replace('**Depends on:** 1, 2', '**Depends on:** 9'))
         simple = flows.start_flow('simple', 'x', str(self.repo))['flow']
         with self.assertRaisesRegex(flows.FlowError, 'is simple: design start needs a complex'):
-            steps.start_epic(simple, self.repo / DESIGN)
+            designstart.start_epic(simple, self.repo / DESIGN)
         flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
         with self.assertRaisesRegex(flows.FlowError, 'not ready: .*depends on 9'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         with self.assertRaisesRegex(flows.FlowError, 'inside the repository'):
-            steps.start_epic(flow, Path(self.tmp.name) / 'none.md')
+            designstart.start_epic(flow, Path(self.tmp.name) / 'none.md')
+
+
+class DesignStartMoves(EpicRepo):
+    """What the flow changed in the source checkout goes to the epic branch."""
+
+    def flow(self, **files):
+        """A flow, then the design and the files that it writes in the source checkout."""
+        flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
+        self.write(DESIGN, SMALL)
+        for name, text in files.items():
+            self.write(name, text)
+        self.approve(flow)
+        return flow
+
+    def commit(self, name, text):
+        self.write(name, text)
+        git(self.repo, 'add', '--', name)
+        git(self.repo, 'commit', '-qm', f'add {name}')
+
+    def status(self, folder=None):
+        return git(folder or self.repo, 'status', '--porcelain',
+                   '--untracked-files=all').splitlines()
+
+    def committed(self):
+        return git(self.repo, 'show', '--name-status', '--format=', EPIC).splitlines()
+
+    def add_item(self, flow, key):
+        return backlog.add_item(self.repo, {
+            'title': f'Item {key}', 'worth': 'yes', 'priority': 'P2', 'finding_key': key,
+            'evidence': 'Evidence.', 'criteria': ['Done'], 'added': '2026-12-01',
+            'name': f'20261201-{key}.md'}, flow=flow)
+
+    def test_the_source_checkout_is_clean_and_pulls_the_final_merge(self):
+        self.commit('old.txt', 'old\n')
+        git(self.repo, 'push', '-q', 'origin', self.branch)
+        flow = self.flow(**{'notes/plan.md': 'notes\n', 'README.md': 'readme, new\n'})
+        (self.repo / 'old.txt').unlink()
+        self.add_item(flow, 'one')
+        with unittest.mock.patch.object(backlog, 'waits_for_worktree', return_value=False):
+            self.add_item(flow, 'two')  # written into this checkout at the design stage
+        out = designstart.start_epic(flow, self.repo / DESIGN)
+        wt = Path(out['worktree'])
+        files = ['docs/backlog/20261201-two.md', 'docs/backlog/README.md', DESIGN,
+                 'notes/plan.md']
+        self.assertEqual(out['moved'], sorted(files + ['README.md']))
+        self.assertEqual((out['removed'], out['kept'], out['stayed']), (['old.txt'], [], []))
+        self.assertEqual(self.committed(), [
+            'M\tREADME.md', 'A\tdocs/backlog/20261201-one.md', 'A\tdocs/backlog/20261201-two.md',
+            'A\tdocs/backlog/README.md', f'A\t{DESIGN}', 'A\tnotes/plan.md', 'D\told.txt'])
+        nav = (wt / 'docs/backlog/README.md').read_text(encoding='utf-8')
+        self.assertIn('(20261201-one.md)', nav)
+        self.assertIn('(20261201-two.md)', nav)
+        self.assertEqual({e['state'] for e in backlog.load_record(flow)['items'].values()},
+                         {'merged'})
+        self.assertEqual(backlog.land_items(flow, wt), [])  # design publish adds none again
+        self.assertEqual(self.status(), [])
+        self.assertEqual(self.status(wt), [])
+        self.assertFalse((self.repo / 'docs').exists())
+        [line] = common.read_jsonl(self.state / 'flows' / flow / 'decisions.jsonl')
+        self.assertEqual({k: line[k] for k in designstart.LISTS},
+                         {k: out[k] for k in designstart.LISTS})
+        git(self.repo, 'push', '-q', 'origin', f'{EPIC}:{self.branch}')  # the final merge
+        git(self.repo, 'pull', '-q', '--ff-only', 'origin', self.branch)
+        self.assertEqual(self.status(), [])
+        self.assertTrue((self.repo / DESIGN).is_file())
+
+    def test_a_file_with_changes_from_before_the_flow_is_copied_and_kept(self):
+        self.write('README.md', 'my edit\n')
+        self.write('wip.txt', 'my own work\n')
+        flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
+        self.write('README.md', 'my edit\nand the flow edit\n')
+        self.write(DESIGN, SMALL)
+        self.approve(flow)
+        out = designstart.start_epic(flow, self.repo / DESIGN)
+        self.assertEqual((out['moved'], out['kept']), ([DESIGN], ['README.md']))
+        self.assertEqual((Path(out['worktree']) / 'README.md').read_text(encoding='utf-8'),
+                         'my edit\nand the flow edit\n')
+        self.assertEqual(self.status(), ['M README.md', '?? wip.txt'])  # git() strips the output
+        self.assertFalse((Path(out['worktree']) / 'wip.txt').exists())
+
+    def test_an_epic_revised_in_its_worktree_starts_with_a_clean_source(self):
+        flow = self.flow()
+        wt = Path(designstart.start_epic(flow, self.repo / DESIGN)['worktree'])
+        revised = (wt / DESIGN).read_text(encoding='utf-8').replace('Digest setups',
+                                                                    'Digest rules')
+        (wt / DESIGN).write_text(revised, encoding='utf-8')
+        review = questions.design_review(flow, flows.require_flow(flow), wt / DESIGN, None)
+        self.assertEqual(review['path'], DESIGN)
+        flows.accept_design(flow, review, 'user')
+        again = designstart.start_epic(flow, wt / DESIGN)
+        self.assertTrue(again['commit'])
+        self.assertIn('Digest rules', git(wt, 'show', f'{EPIC}:{DESIGN}'))
+        self.assertEqual((self.status(), self.status(wt)), ([], []))
+
+    def test_a_committed_revision_with_no_approval_is_not_replaced(self):
+        flow = self.flow()
+        wt = Path(designstart.start_epic(flow, self.repo / DESIGN)['worktree'])
+        text = (wt / DESIGN).read_text(encoding='utf-8')
+        (wt / DESIGN).write_text(text.replace('| queued |', '| done |'), encoding='utf-8')
+        git(wt, 'commit', '-qam', 'the table only')
+        designstart.start_epic(flow, wt / DESIGN)  # the table is output: no new approval
+        (wt / DESIGN).write_text(text.replace('Digest setups', 'Digest rules'), encoding='utf-8')
+        git(wt, 'commit', '-qam', 'a revision')
+        with self.assertRaisesRegex(flows.FlowError, 'changed after its approval'):
+            designstart.start_epic(flow, wt / DESIGN)
+        self.assertIn('Digest rules', git(wt, 'show', f'{EPIC}:{DESIGN}'))
+
+    def test_a_flow_without_a_baseline_moves_only_the_design(self):
+        flow = self.flow(**{'notes.md': 'notes\n'})
+        self.edit_flow_json(flow, baseline=None)
+        out = designstart.start_epic(flow, self.repo / DESIGN)
+        self.assertEqual(self.committed(), [f'A\t{DESIGN}'])
+        self.assertEqual([out[k] for k in designstart.LISTS], [[], [], [], []])
+        self.assertEqual(self.status(), [f'?? {DESIGN}', '?? notes.md'])
+
+    def test_a_second_start_after_the_source_file_and_its_folder_are_gone(self):
+        flow = self.flow()
+        accepted = (self.repo / DESIGN).read_bytes()  # Windows writes it with CRLF
+        designstart.start_epic(flow, self.repo / DESIGN)
+        self.assertFalse((self.repo / 'docs').exists())
+        self.assertEqual((self.state / 'flows' / flow / designstart.ACCEPTED).read_bytes(),
+                         accepted)
+        again = self.ap('design', 'start', DESIGN, '--flow', flow)  # a relative path
+        self.assertEqual((again['commit'], again['pushed'], again['moved']), (None, False, []))
+        self.assertFalse((self.repo / 'docs').exists())
+
+    def test_a_second_start_takes_the_saved_design_when_the_file_is_back_at_head(self):
+        self.commit(DESIGN, 'the old draft\n')
+        flow = self.flow()
+        out = designstart.start_epic(flow, self.repo / DESIGN)
+        self.assertEqual((self.repo / DESIGN).read_text(encoding='utf-8'), 'the old draft\n')
+        again = designstart.start_epic(flow, self.repo / DESIGN)
+        self.assertIsNone(again['commit'])
+        self.assertIn('Digest setups', (Path(out['worktree']) / DESIGN).read_text(
+            encoding='utf-8'))
+
+    def test_a_user_edit_after_the_first_start_stays(self):
+        flow = self.flow()
+        out = designstart.start_epic(flow, self.repo / DESIGN)
+        tip = self.remote_sha(EPIC)
+        self.write('README.md', 'edited later\n')
+        self.write('later.md', 'later\n')
+        again = designstart.start_epic(flow, self.repo / DESIGN)
+        self.assertEqual((again['commit'], again['pushed']), (None, False))
+        self.assertEqual(self.remote_sha(EPIC), tip)
+        self.assertEqual(self.status(), ['M README.md', '?? later.md'])
+        self.assertFalse((Path(out['worktree']) / 'later.md').exists())
+
+    def test_a_new_config_and_the_runner_progress_stay(self):
+        self.untrack_config()
+        flow = self.flow(**{'.ralphex/config': 'executor = claude\n',
+                            '.ralphex/scripts/review.sh': 'exit 0\n',
+                            '.ralphex/progress/progress-x.txt': 'log\n'})
+        out = designstart.start_epic(flow, self.repo / DESIGN)
+        configs = ['.ralphex/config', '.ralphex/scripts/review.sh']
+        self.assertEqual((out['stayed'], out['configs']), (configs, configs))
+        self.assertEqual(self.committed(), [f'A\t{DESIGN}'])
+        self.assertEqual(self.status(), [
+            '?? .ralphex/config', '?? .ralphex/progress/progress-x.txt',
+            '?? .ralphex/scripts/review.sh'])
+        story = Path(steps.open_step(flow, '1')['worktree'])
+        self.assertTrue((story / '.ralphex/config').is_file())
+        self.assertTrue((story / '.ralphex/scripts/review.sh').is_file())
+        self.assertFalse((story / '.ralphex/progress').exists())
+
+    def test_a_different_base_keeps_the_committed_navigation_of_the_epic(self):
+        nav = 'docs/backlog/README.md'
+        base = self.branch
+        self.commit(nav, '# Backlog\n\n## Worth doing\n\n- [Epic line](a.md) (P2).\n')
+        git(self.repo, 'switch', '-q', '-c', 'side', 'HEAD~1')
+        self.commit(nav, '# Backlog\n\n## Worth doing\n\n- [Side line](b.md) (P2).\n')
+        flow = flows.start_flow('complex', 'x', str(self.repo), base_branch=base)['flow']
+        self.write(DESIGN, SMALL)
+        self.write(nav, '# Backlog\n\nchanged by the flow\n')
+        self.add_item(flow, 'one')
+        self.approve(flow)
+        out = designstart.start_epic(flow, self.repo / DESIGN)
+        self.assertEqual((out['stayed'], out['moved']), ([nav], [DESIGN]))
+        text = (Path(out['worktree']) / nav).read_text(encoding='utf-8')
+        self.assertIn('- [Epic line](a.md)', text)
+        self.assertIn('(20261201-one.md)', text)
+        self.assertNotIn('changed by the flow', text)
+        self.assertEqual(self.status(), [f'M {nav}'])
+
+
+    def test_a_source_file_that_changes_after_its_copy_stays(self):
+        flow = self.flow(**{'notes.md': 'notes\n'})
+        real = designstart.commit_files
+
+        def edit_after(wt, files, message):
+            made = real(wt, files, message)
+            self.write('notes.md', 'edited meanwhile\n')
+            return made
+
+        with unittest.mock.patch.object(designstart, 'commit_files', edit_after):
+            out = designstart.start_epic(flow, self.repo / DESIGN)
+        self.assertEqual((out['moved'], out['kept']), ([DESIGN], ['notes.md']))
+        self.assertEqual((self.repo / 'notes.md').read_text(encoding='utf-8'),
+                         'edited meanwhile\n')
+
+    def test_an_unapproved_design_edit_after_the_first_start_is_refused(self):
+        flow = self.flow()
+        designstart.start_epic(flow, self.repo / DESIGN)
+        self.write(DESIGN, SMALL.replace('Digest setups', 'Digest rules'))
+        with self.assertRaisesRegex(flows.FlowError, 'changed after its approval'):
+            designstart.start_epic(flow, self.repo / DESIGN)
+
+    def test_a_file_that_equals_the_epic_version_does_not_stay(self):
+        nav = 'docs/backlog/README.md'
+        base = self.branch
+        epic_text = '# Backlog\n\n- [Epic line](a.md) (P2).\n'
+        self.commit(nav, epic_text)
+        git(self.repo, 'switch', '-q', '-c', 'side', 'HEAD~1')
+        self.commit(nav, '# Backlog\n\n- [Side line](b.md) (P2).\n')
+        flow = flows.start_flow('complex', 'x', str(self.repo), base_branch=base)['flow']
+        self.write(DESIGN, SMALL)
+        self.write(nav, epic_text)
+        self.approve(flow)
+        self.assertEqual(designstart.start_epic(flow, self.repo / DESIGN)['stayed'], [])
+
+    def test_design_publish_keeps_a_pending_item_whose_name_holds_another_item(self):
+        flow = self.flow()
+        item = self.add_item(flow, 'one')
+        self.assertTrue(item['pending'])
+        folder = Path(self.tmp.name) / 'epic-folder'
+        other = folder / item['file']
+        other.parent.mkdir(parents=True)
+        other.write_text('---\nfinding_key: two\n---\n', encoding='utf-8')
+        self.assertEqual(backlog.land_items(flow, folder), [])
+        self.assertEqual(backlog.load_record(flow)['items']['one']['state'], 'pending')
+        self.assertIn('finding_key: two', other.read_text(encoding='utf-8'))
 
 
 class StoryWorktrees(EpicRepo):
@@ -600,6 +845,49 @@ class StoryWorktrees(EpicRepo):
         flows.set_step(flow, '2', 'failed')
         with self.assertRaisesRegex(flows.FlowError, 'story 2 is failed: design worktree takes'):
             steps.open_step(flow, '2')
+
+    def test_a_story_branch_of_another_epic_is_refused(self):
+        flow, _ = self.start()
+        branch = 'feature/digest-1-crawler-catalog'
+        git(self.repo, 'branch', branch)  # left behind: no owner mark
+        before = git(self.repo, 'worktree', 'list')
+        for owner in (None, 'another-flow'):
+            if owner:
+                git(self.repo, 'config', steps.owner_key(branch), owner)
+            with self.assertRaisesRegex(
+                    flows.FlowError, f'the branch {branch} exists already .*git branch -m '
+                                     f'{branch} .*git branch -D {branch}'):
+                steps.open_step(flow, '1')
+            self.assertEqual(steps.branch_owner(self.repo, branch), owner)
+            self.assertEqual(git(self.repo, 'worktree', 'list'), before)
+            self.assertEqual(self.states(flow)['1'], 'queued')
+            self.assertNotIn('branch', self.flow_json(flow)['steps']['1'])
+        self.assertFalse((self.state / 'flows' / flow / 'ops/design-worktree-1.json').exists())
+        # a worktree of that branch does not make it the branch of this flow
+        other = Path(self.tmp.name) / 'left-behind'
+        git(self.repo, 'worktree', 'add', '-q', str(other), branch)
+        with self.assertRaisesRegex(flows.FlowError, 'first remove its worktree .*left-behind'):
+            steps.open_step(flow, '1')
+        self.assertEqual(self.states(flow)['1'], 'queued')
+
+    def test_the_recorded_branch_of_a_story_is_reused_without_an_owner_mark(self):
+        flow, _ = self.start()
+        one = steps.open_step(flow, '1')
+        self.assertEqual(steps.branch_owner(self.repo, one['branch']), flow)
+        git(self.repo, 'config', '--unset', steps.owner_key(one['branch']))  # an older flow
+        self.assertTrue(steps.open_step(flow, '1')['reused'])
+        git(self.repo, 'config', steps.owner_key(one['branch']), 'another-flow')  # made again
+        with self.assertRaisesRegex(flows.FlowError, 'this flow did not make it'):
+            steps.open_step(flow, '1')
+        self.assertEqual(self.states(flow)['1'], 'queued')
+
+    def test_a_failed_create_of_the_branch_leaves_no_owner_mark(self):
+        flow, _ = self.start()
+        with unittest.mock.patch.object(steps, 'add_worktree',
+                                        side_effect=flows.FlowError('git worktree add failed')):
+            with self.assertRaises(flows.FlowError):
+                steps.open_step(flow, '1')
+        self.assertIsNone(steps.branch_owner(self.repo, 'feature/digest-1-crawler-catalog'))
 
     def test_a_stop_while_design_worktree_waits_for_the_git_lock_makes_no_branch(self):
         flow, _ = self.start()
@@ -1041,8 +1329,8 @@ class PublishStory(EpicRepo):
         self.assertTrue(self.during_the_pr_call(
             name, wt, lambda: merged.append(epicmerge.merge_step(flow, '1'))))
         self.assertEqual(merged[0]['published_sha'], head)
-        self.work(wt, {'after.txt': 'a\n'})
-        code, out = self.publish(name, wt, ok=False)
+        self.assertFalse(wt.exists())  # the clean-up of the merge removed it
+        code, out = self.publish(name, self.repo, ok=False)
         self.assertEqual(code, 1)
         self.assertIn('story 1 is done (merged)', out['error'])
         self.assertEqual(self.flow_json(flow)['steps']['1']['published_sha'], head)
@@ -1144,6 +1432,22 @@ class Merge(EpicRepo):
             self.assertTrue((Path(three['worktree']) / name).is_file())
         again = self.ap('design', 'merge', '1', '--flow', flow)
         self.assertEqual((again['already'], again['state']), (True, 'done'))
+
+    def test_a_merge_keeps_an_epic_revision_that_has_no_commit(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        wt = self.epic_wt(flow)
+        head = git(wt, 'rev-parse', 'HEAD')
+        revised = (wt / DESIGN).read_text(encoding='utf-8').replace('Digest setups',
+                                                                    'Digest rules')
+        (wt / DESIGN).write_text(revised, encoding='utf-8')
+        with self.assertRaisesRegex(flows.FlowError, 'has changes with no commit'):
+            epicmerge.merge_step(flow, '1')
+        self.assertEqual((wt / DESIGN).read_text(encoding='utf-8'), revised)
+        self.assertEqual(git(wt, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(self.flow_json(flow)['steps']['1']['state'], 'running')
+        git(wt, 'checkout', '-q', '--', DESIGN)
+        self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
 
     def test_a_conflict_blocks_the_story_until_it_is_published_again(self):
         flow, _ = self.start()
@@ -1408,6 +1712,382 @@ class Merge(EpicRepo):
         self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
 
 
+class MergeCleanup(EpicRepo):
+    """design merge removes the story worktree and branches, and nothing that can hold work."""
+
+    def local(self, branch):
+        return bool(git(self.repo, 'branch', '--list', branch))
+
+    def decisions(self, flow):
+        path = self.state / 'flows' / flow / 'decisions.jsonl'
+        return [d for d in common.read_jsonl(path) if d.get('cleanup')]
+
+    def merged_story(self, files=None):
+        self.untrack_config()
+        flow, _ = self.start()
+        wt, _ = self.story(flow, '1', files or {'a.txt': 'a\n'})
+        return flow, wt, self.flow_json(flow)['steps']['1']['branch']
+
+    def config_copy(self, wt):
+        """An untracked repository config and its copy in wt, as copy_configs makes it (after
+        the story commit: `work` would commit it)."""
+        self.write('.ralphex/config', 'x = 1\n')
+        self.assertEqual(steps.copy_configs(self.repo, wt), ['.ralphex/config'])
+
+    def assert_kept(self, flow, wt, branch, out, reason):
+        self.assertEqual((out['state'], out['cleanup']['removed']), ('done', False))
+        self.assertRegex('; '.join(out['cleanup']['kept']), reason)
+        self.assertTrue(wt.is_dir())
+        self.assertTrue(self.local(branch))
+        self.assertTrue(self.remote_sha(branch))
+        self.assertNotIn('worktree_removed', self.flow_json(flow)['steps']['1'])
+        [line] = self.decisions(flow)
+        self.assertEqual(line['kind'], 'recovery')
+        self.assertRegex(line['text'], reason)
+
+    def test_a_clean_worktree_and_the_merged_branches_are_removed(self):
+        flow, wt, branch = self.merged_story()
+        self.config_copy(wt)
+        out = epicmerge.merge_step(flow, '1')['cleanup']
+        self.assertEqual((out['removed'], out['done'], out['remote_branch'], out['local_branch'],
+                          out['kept']), (True, True, 'deleted', 'deleted', []))
+        self.assertFalse(wt.exists())
+        self.assertFalse(self.local(branch))
+        self.assertIsNone(self.remote_sha(branch))
+        self.assertEqual(sorted(git(self.repo, 'for-each-ref', '--format=%(refname:short)',
+                                    'refs/heads').splitlines()), sorted([EPIC, self.branch]))
+        trees = [line.split(' ', 1)[1] for line in
+                 git(self.repo, 'worktree', 'list', '--porcelain').splitlines()
+                 if line.startswith('worktree ')]
+        self.assertEqual({Path(t).resolve() for t in trees},
+                         {self.repo.resolve(), self.epic_wt(flow).resolve()})
+        self.assertEqual((self.repo / '.ralphex/config').read_text(encoding='utf-8'), 'x = 1\n')
+        self.assertEqual(self.decisions(flow), [])
+        self.assertTrue(self.ap('flow', 'status', '--flow', flow)['steps']['1']['worktree_removed'])
+        [row] = [s for s in self.ap('report', '--flow', flow)['steps'] if s['id'] == '1']
+        self.assertTrue(row['worktree_removed'])
+        again = epicmerge.merge_step(flow, '1')
+        self.assertEqual((again['already'], again['cleanup']['already']), (True, True))
+
+    def test_an_uncommitted_file_keeps_the_worktree_and_a_second_merge_tries_again(self):
+        flow, wt, branch = self.merged_story()
+        self.config_copy(wt)
+        (wt / 'notes.txt').write_text('mine\n', encoding='utf-8')
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, 'changes or untracked files: notes.txt')
+        self.assertTrue((wt / '.ralphex/config').is_file())  # nothing at all is removed
+        epicmerge.merge_step(flow, '1')
+        self.assertEqual(len(self.decisions(flow)), 1)  # the same result is logged once
+        (wt / '.ralphex/config').write_text('x = 2\n', encoding='utf-8')
+        (wt / 'notes.txt').unlink()
+        kept = epicmerge.merge_step(flow, '1')['cleanup']['kept']
+        self.assertIn('.ralphex/config', kept[0])  # a changed copy is work
+        (wt / '.ralphex/config').write_text('x = 1\n', encoding='utf-8')
+        self.assertTrue(epicmerge.merge_step(flow, '1')['cleanup']['done'])
+        self.assertFalse(wt.exists())
+
+    def test_an_unmerged_remote_branch_stays(self):
+        flow, wt, branch = self.merged_story()
+        self.work(wt, {'late.txt': 'late\n'}, 'not published')
+        git(wt, 'push', '-q', 'origin', branch)
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, 'has commits that are not merged')
+
+    def test_a_refused_branch_delete_keeps_the_branch_with_a_note(self):
+        flow, wt, branch = self.merged_story()
+        late = self.work(wt, {'late.txt': 'late\n'}, 'only local')
+        out = epicmerge.merge_step(flow, '1')['cleanup']
+        self.assertEqual((out['removed'], out['done'], out['remote_branch'], out['local_branch']),
+                         (True, False, 'deleted', 'kept'))
+        self.assertEqual(git(self.repo, 'rev-parse', branch), late)
+        [line] = self.decisions(flow)
+        self.assertEqual(line['kind'], 'note')
+        self.assertTrue(self.flow_json(flow)['steps']['1']['worktree_removed'])
+        self.assertEqual(epicmerge.merge_step(flow, '1')['cleanup']['local_branch'], 'kept')
+
+    def test_a_live_session_or_the_command_inside_keeps_the_worktree(self):
+        flow, wt, branch = self.merged_story()
+        name = self.session(flow, '1', wt)
+        sdir = self.state / 'sessions' / name
+        meta = json.loads((sdir / 'session.json').read_text(encoding='utf-8'))
+        meta.update(kind='plan')
+        (sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
+        (sdir / 'state.json').write_text(json.dumps({'status': 'running', 'pid': os.getpid()}),
+                                         encoding='utf-8')
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, f'a live session works in it \\({name}\\)')
+        self.set_status(name, 'done')
+        inside = self.ap('design', 'merge', '1', '--flow', flow, cwd=wt)
+        self.assertRegex(inside['cleanup']['kept'][0], 'this command runs inside it')
+        outside = self.ap('design', 'merge', '1', '--flow', flow, cwd=self.epic_wt(flow))
+        self.assertTrue(outside['cleanup']['done'])
+
+
+    def test_the_router_log_and_the_runner_logs_do_not_block_and_the_report_keeps_models(self):
+        flow, wt, _ = self.merged_story()
+        [name] = [d.name for d in (self.state / 'sessions').iterdir()]
+        files = {'.agrouter/config': '[agrouter]\nlog_dir = .agrouter/logs\n',
+                 '.agrouter/.gitignore': '.gitignore\nlogs/\n'}
+        for folder in (self.repo, wt):
+            for rel, text in files.items():
+                (folder / rel).parent.mkdir(exist_ok=True)
+                (folder / rel).write_text(text, encoding='utf-8')
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 1))
+        line = ('{} pid=7 agrouter: selection: {{"cli":"claude","model":"{}",'
+                '"effort":"high"}}\n')
+        for folder, model in ((wt, 'of-the-story'), (self.repo, 'of-other-work')):
+            (folder / '.agrouter/logs').mkdir()
+            (folder / '.agrouter/logs/agrouter.log').write_text(line.format(stamp, model),
+                                                                encoding='utf-8')
+        (wt / '.ralphex/progress').mkdir(parents=True)  # a repository with no ignore rule
+        (wt / '.ralphex/progress/progress-x.txt').write_text('log\n', encoding='utf-8')
+        self.set_status(name, 'done')
+        self.assertTrue(epicmerge.merge_step(flow, '1')['cleanup']['done'])
+        self.assertFalse(wt.exists())
+        [session] = self.ap('report', '--flow', flow)['sessions']
+        models = [s['model'] for s in session['router_log']['selections']]
+        self.assertEqual(len(models), 1, models)
+        self.assertIn('of-the-story', models[0])
+        (self.state / 'sessions' / name / 'router-kept.log').unlink()
+        [session] = self.ap('report', '--flow', flow)['sessions']
+        self.assertEqual(session['router_log']['selections'], [])  # never the home log
+
+    def test_a_branch_in_the_checkout_of_the_flow_stays_with_its_configs(self):
+        flow, wt, branch = self.merged_story()
+        self.write('.ralphex/config', 'x = 1\n')
+        git(self.repo, 'worktree', 'remove', str(wt))
+        (self.repo / DESIGN).unlink()  # untracked here; the story branch has it
+        git(self.repo, 'switch', '-q', branch)
+        out = epicmerge.merge_step(flow, '1')['cleanup']
+        self.assertIn('it is the checkout of the flow', out['kept'])
+        self.assertTrue((self.repo / '.ralphex/config').is_file())
+        self.assertTrue(self.local(branch))
+        self.assertTrue(self.remote_sha(branch))
+
+    def test_a_story_publish_takes_no_pending_item_and_the_list_finds_a_merged_one(self):
+        flow, _ = self.start()
+        with unittest.mock.patch.object(backlog, 'waits_for_worktree', return_value=True):
+            backlog.add_item(self.repo, {
+                'title': 'Item later', 'worth': 'yes', 'priority': 'P2', 'finding_key': 'later',
+                'evidence': 'Evidence.', 'criteria': ['Done'], 'added': '2026-12-01',
+                'name': '20261201-later.md'}, flow=flow)
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        self.backlog_add(flow, wt, 'own')
+        self.work(wt, {'a.txt': 'a\n'}, 'story 1')
+        name = self.session(flow, '1', wt)
+        flows.set_step(flow, '1', 'running', session=name)
+        self.publish(name, wt)
+        self.assertEqual(backlog.load_record(flow)['items']['later']['state'], 'pending')
+        self.assertTrue(epicmerge.merge_step(flow, '1')['cleanup']['done'])
+        items = {i['finding_key']: i['exists']
+                 for i in self.ap('backlog', 'list', '--flow', flow)['items']}
+        self.assertEqual(items, {'later': True, 'own': True})
+
+    def test_a_branch_that_another_flow_owns_stays(self):
+        flow, wt, branch = self.merged_story()
+        git(self.repo, 'config', worktree.owner_key(branch), 'flow-20261201-000000-beef')
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, 'another flow owns the branch')
+
+    def test_a_tracked_file_with_changes_is_no_config_copy(self):
+        flow, wt, branch = self.merged_story({'.ralphex/config': 'x = 1\n'})
+        self.write('.ralphex/config', 'x = 2\n')
+        (wt / '.ralphex/config').write_text('x = 2\n', encoding='utf-8')
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, r'changes or untracked files: \.ralphex/config')
+
+    def test_a_locked_worktree_is_reported_as_kept(self):
+        flow, wt, branch = self.merged_story()
+        git(self.repo, 'worktree', 'lock', str(wt))
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, 'git worktree remove failed')
+
+    def test_a_refused_remote_delete_keeps_the_branch(self):
+        flow, wt, branch = self.merged_story()
+        hook = self.remote / 'hooks' / 'pre-receive'
+        hook.write_bytes(('#!/bin/sh\nwhile read old new ref; do\n'
+                          f'  [ "$ref" = "refs/heads/{branch}" ] && exit 1\ndone\nexit 0\n'
+                          ).encode())
+        hook.chmod(0o755)
+        out = epicmerge.merge_step(flow, '1')['cleanup']
+        self.assertEqual((out['removed'], out['done'], out['remote_branch']), (True, False, 'kept'))
+        self.assertIn('--delete', out['kept'][0])
+        self.assertTrue(self.local(branch))
+        self.assertTrue(self.remote_sha(branch))
+
+    def test_a_remote_that_cannot_be_read_removes_nothing(self):
+        flow, wt, branch = self.merged_story()
+        with unittest.mock.patch.object(cleanup, 'remote_sha', return_value=None):
+            out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, 'cannot read the branches of origin')
+
+    def test_a_commit_pushed_after_the_check_keeps_the_remote_branch(self):
+        flow, wt, branch = self.merged_story()
+        late = []
+
+        def push_late(point):
+            if point == 'cleanup.removed':
+                tree = git(self.repo, 'rev-parse', f'{branch}^{{tree}}')
+                late.append(git(self.repo, 'commit-tree', tree, '-p', branch, '-m', 'late'))
+                git(self.repo, 'push', '-q', 'origin', f'{late[0]}:refs/heads/{branch}')
+
+        with unittest.mock.patch.object(cleanup.common, 'crash_point', push_late):
+            out = epicmerge.merge_step(flow, '1')['cleanup']
+        self.assertEqual((out['done'], out['remote_branch']), (False, 'kept'))
+        self.assertEqual(self.remote_sha(branch), late[0])
+
+
+class FlowCleanup(EpicRepo):
+    """flow cleanup of a simple flow: the run worktree goes when its pull request is merged."""
+
+    BRANCH = 'feature/cache'
+
+    def setUp(self):
+        super().setUp()
+        self.prs = Path(self.tmp.name) / 'prs.json'
+        for patcher in (unittest.mock.patch.dict(os.environ, {'FAKE_PR_STATE': str(self.prs)}),
+                        unittest.mock.patch.dict(self.env, {'FAKE_PR_STATE': str(self.prs)})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def published(self):
+        """A simple flow with a run worktree, its run done and published."""
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        wt = Path(self.tmp.name).resolve() / 'run-wt'
+        git(self.repo, 'worktree', 'add', '-q', '-b', self.BRANCH, str(wt), self.branch)
+        record = {'path': str(wt), 'branch': self.BRANCH, 'base': self.branch}
+        with flows.edit_flow(flow) as info:
+            info['run'] = record
+        self.work(wt, {'cache.txt': 'c\n'}, 'the cache')
+        name = self.session(flow, None, wt)
+        sdir = self.state / 'sessions' / name
+        meta = json.loads((sdir / 'session.json').read_text(encoding='utf-8'))
+        meta.update(step=None, design=None, worktree=record, source_repo=str(self.repo))
+        (sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
+        url = self.publish(name, wt)['pr']['url']
+        self.assertEqual(self.flow_json(flow)['publish'], {
+            'pr': url, 'branch': self.BRANCH, 'base': self.branch, 'remote': 'origin',
+            'session': name})
+        return flow, wt
+
+    def merge_pr(self, **changes):
+        prs = json.loads(self.prs.read_text())
+        prs[0].update(state='merged', oid=self.remote_sha(self.BRANCH), **changes)
+        self.prs.write_text(json.dumps(prs))
+
+    def squash(self):
+        """The base gets the work as one new commit: the branch is no ancestor of it."""
+        git(self.repo, 'merge', '-q', '--squash', self.BRANCH)
+        git(self.repo, 'commit', '-qm', 'the cache (squashed)')
+        git(self.repo, 'push', '-q', 'origin', self.branch)
+
+    def test_an_open_request_changes_nothing(self):
+        flow, wt = self.published()
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual((out['removed'], out['state']), (False, 'open'))
+        self.assertTrue(wt.is_dir())
+        self.assertTrue(self.remote_sha(self.BRANCH))
+
+    def test_a_merged_request_removes_the_worktree_and_the_branches(self):
+        flow, wt = self.published()
+        git(self.repo, 'merge', '-q', '--no-ff', '-m', 'merge', self.BRANCH)
+        self.merge_pr()
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual((out['removed'], out['done'], out['remote_branch'], out['local_branch']),
+                         (True, True, 'deleted', 'deleted'))
+        self.assertFalse(wt.exists())
+        self.assertIsNone(self.remote_sha(self.BRANCH))
+        self.assertEqual(git(self.repo, 'branch', '--list', self.BRANCH), '')
+        self.assertTrue(self.flow_json(flow)['run']['worktree_removed'])
+        self.assertTrue(self.ap('flow', 'cleanup', '--flow', flow)['already'])
+        report = self.ap('report', '--flow', flow)
+        self.assertTrue(report['git']['worktree_removed'])
+        self.assertNotIn('commits', report['git'])  # the branch is gone: no Git error text
+        [session] = report['sessions']
+        code, out = self.ap('resume', session['session'], ok=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn('is gone', out['error'])
+
+    def test_a_squash_merge_removes_the_worktree_and_keeps_the_local_branch(self):
+        flow, wt = self.published()
+        self.squash()
+        self.merge_pr()
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual((out['removed'], out['remote_branch'], out['local_branch']),
+                         (True, 'deleted', 'kept'))
+        self.assertFalse(wt.exists())
+        self.assertIsNone(self.remote_sha(self.BRANCH))
+
+    def test_a_remote_tip_that_moved_after_the_merge_stays(self):
+        flow, wt = self.published()
+        self.squash()
+        self.merge_pr()
+        late = self.work(wt, {'late.txt': 'late\n'}, 'after the merge')
+        git(wt, 'push', '-q', 'origin', self.BRANCH)
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual(out['removed'], False)
+        self.assertIn('has commits that are not merged', out['kept'][0])
+        self.assertTrue(wt.is_dir())
+        self.assertEqual(self.remote_sha(self.BRANCH), late)
+
+    def test_a_closed_request_changes_nothing(self):
+        flow, wt = self.published()
+        self.merge_pr()
+        prs = json.loads(self.prs.read_text())
+        prs[0]['state'] = 'closed'
+        self.prs.write_text(json.dumps(prs))
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual((out['removed'], out['state']), (False, 'closed'))
+        self.assertTrue(wt.is_dir())
+        self.assertTrue(self.remote_sha(self.BRANCH))
+        self.assertTrue(git(self.repo, 'branch', '--list', self.BRANCH))
+
+    def test_a_merge_that_only_the_remote_base_has_counts(self):
+        flow, wt = self.published()
+        git(self.repo, 'push', '-q', 'origin', f'{self.BRANCH}:{self.branch}')
+        git(self.repo, 'fetch', '-q', 'origin')
+        self.merge_pr()
+        prs = json.loads(self.prs.read_text())
+        prs[0]['oid'] = None  # only the ancestor test is left
+        self.prs.write_text(json.dumps(prs))
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual((out['removed'], out['remote_branch']), (True, 'deleted'))
+
+    def test_a_request_of_another_branch_is_refused(self):
+        flow, wt = self.published()
+        with flows.edit_flow(flow) as info:
+            info['publish']['branch'] = 'feature/other'
+        with self.assertRaisesRegex(flows.FlowError, 'publish the run first'):
+            cleanup.clean_flow(flow)
+        self.assertTrue(wt.is_dir())
+
+
+    def test_flow_cleanup_refuses_what_has_nothing_to_remove(self):
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        with self.assertRaisesRegex(flows.FlowError, 'has no run worktree'):
+            cleanup.clean_flow(flow)
+        with flows.edit_flow(flow) as info:
+            info['run'] = {'path': 'x', 'branch': self.BRANCH, 'base': self.branch}
+        with self.assertRaisesRegex(flows.FlowError, 'publish the run first'):
+            cleanup.clean_flow(flow)
+        other = flows.start_flow('complex', 'an epic', str(self.repo))['flow']
+        with self.assertRaisesRegex(flows.FlowError, 'design merge removes'):
+            cleanup.clean_flow(other)
+
+    def test_the_state_of_a_gitlab_request(self):
+        url = 'https://gitlab.com/o/r/-/merge_requests/11'
+        for answer, wanted in (({'state': 'opened', 'sha': 'a1'}, ('open', 'a1')),
+                               ({'state': 'merged', 'sha': 'b2'}, ('merged', 'b2'))):
+            with unittest.mock.patch.object(common, 'run_quiet',
+                                            return_value=(0, json.dumps(answer))) as run:
+                self.assertEqual(cleanup.pr_state(self.repo, 'gitlab', url), wanted)
+            self.assertEqual(run.call_args[0][0], [
+                'glab', 'mr', 'view', '11', '--repo', 'https://gitlab.com/o/r', '--output', 'json'])
+        with unittest.mock.patch.object(common, 'run_quiet', return_value=(1, '')):
+            with self.assertRaisesRegex(flows.FlowError, 'cannot look up the pull request'):
+                cleanup.pr_state(self.repo, 'gitlab', url)
+
+
 class FinalPullRequest(EpicRepo):
 
     def test_the_final_pr_is_a_draft_until_every_story_is_done(self):
@@ -1459,7 +2139,7 @@ class FinalPullRequest(EpicRepo):
         git(self.repo, 'remote', 'add', 'origin', 'https://github.com/other/fork.git')
         self.story(flow, '1', {'a.txt': 'a\n'})
         epicmerge.merge_step(flow, '1')
-        self.assertFalse(steps.start_epic(flow, self.repo / DESIGN)['pushed'])
+        self.assertFalse(designstart.start_epic(flow, self.repo / DESIGN)['pushed'])
         self.assertEqual(self.flow_json(flow)['epic']['remote'], 'upstream')
         self.assertTrue(steps.publish_epic(flow)['pr'])
         repos = {c[c.index('--repo') + 1] for c in self.gh() if '--repo' in c}

@@ -217,7 +217,8 @@ Ask again after every change. Repeat as often as the user wants.
 2. Run `AP design check <file> --flow <flow> --worker <label>` until the
    verdict is `ready`. A fix that changes the design (scope, stories,
    dependencies) needs a new draft round (Step 4).
-3. Do not commit the file: `design start` commits it on `epic/<slug>`.
+3. Do not commit the file: `design start` commits it on `epic/<slug>`,
+   with the other files that the flow changed.
 4. Explain the epic. The explanation comes before the design-review
    question. Run `explain-summarize` on the accepted epic file ("Finding
    explain-summarize" in `hosts.md`). Write the result to
@@ -245,7 +246,8 @@ Ask again after every change. Repeat as often as the user wants.
 
 3. On `yes`, run `AP design start <file> --flow <flow> --worker <label>`.
    It records the integration branch, its worktree and the `ready`
-   stories.
+   stories. It moves the changes of the flow to that branch: report the
+   `kept` and `stayed` files of its output.
 4. On `no`, the epic stays in `docs/designs/` and no story starts.
 
 Then hand over:

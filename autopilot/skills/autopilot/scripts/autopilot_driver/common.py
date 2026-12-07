@@ -18,6 +18,7 @@ from .patterns import (  # noqa: F401
 from .procinfo import (  # noqa: F401
     alive_by_api as win_pid_alive, detect_host, own_token, powershell_command, process_token,
     run_child)
+from .readers import read_json, read_jsonl  # noqa: F401
 
 try:
     import fcntl
@@ -58,6 +59,18 @@ RELEASE_TRIES = 500  # Windows: the tries, 10 ms apart, to remove the own lock f
 FLOW_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 
 
+def _no_hook(*_args):
+    return None
+
+
+# The hooks of the state mirror: mirror.py puts its functions here when it is imported (cli does
+# that), so common and journal never import it. written(path, bytes) after a state write;
+# appended(path, obj) after a log line, under the log's lock; removed(path) before the driver
+# deletes a journal or a session folder; missing(folder) for a flow or session folder that has no
+# flow.json or session.json; sessions(flow) before the sessions of a flow are listed.
+on_written = on_appended = on_removed = on_missing = on_sessions = _no_hook
+
+
 def emit(obj):
     print(json.dumps(obj, ensure_ascii=False, indent=None))
 
@@ -69,26 +82,6 @@ def die(msg, code=1):
 
 def now():
     return time.time()
-
-
-def read_json(path, default=None):
-    """The JSON in path, or default when it is missing or unreadable.
-
-    A state file that exists but cannot be read is being replaced right now (on Windows the
-    swap briefly denies access; elsewhere a reader can meet a half-written copy from a
-    foreign tool): retry for a short time, so a reader never takes it for an empty state.
-    """
-    path = Path(path)
-    for attempt in range(25):
-        try:
-            return json.loads(path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return default
-        except (OSError, ValueError):
-            if attempt == 24 or not path.exists():
-                return default
-            time.sleep(0.02)
-    return default
 
 
 def crash_point(name):
@@ -177,6 +170,7 @@ def atomic_write(path, data):
         raise
     crash_point('state-write.renamed')
     fsync_dir(path.parent)
+    on_written(path, raw)
 
 
 def write_json(path, data):
@@ -233,28 +227,7 @@ def append_jsonl(path, obj):
         with open(path, 'ab') as fh:
             fh.write(line)
             fsync_file(fh)
-
-
-def read_jsonl(path, tail=None):
-    """Every JSON object of a log, in order. A torn or bad line is skipped, also one cut inside a
-    UTF-8 character. tail: read only about the last tail bytes (the first part line is dropped)."""
-    try:
-        with open(path, 'rb') as fh:
-            start = max(0, fh.seek(0, os.SEEK_END) - tail) if tail else 0
-            fh.seek(start)
-            raw = fh.read()
-    except OSError:
-        return []
-    lines = raw.split(b'\n')
-    out = []
-    for line in lines[1:] if start else lines:
-        try:
-            obj = json.loads(line.decode('utf-8', 'replace'))
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
-    return out
+        on_appended(path, obj)
 
 
 # a detached supervisor has no console: without this flag every console program it starts
@@ -381,6 +354,8 @@ def session_dir(ref):
     if path.is_dir() and (path / 'session.json').exists():
         return path
     candidate = state_root() / 'sessions' / ref
+    if not (candidate / 'session.json').exists():
+        on_missing(candidate)
     if (candidate / 'session.json').exists():
         return candidate
     die(f'unknown session: {ref}')

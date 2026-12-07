@@ -67,7 +67,7 @@ chat can continue.
 | SIMPLE path | One worker plans with ralphex, explains the plan, asks whether to implement (60 min), runs the plan and opens the pull request. With `decide = 0` it skips the explanation and the question. |
 | COMPLEX path | The design worker asks its clarifying questions, shows the epic draft (60 min), writes the file after you accept it, and asks the design-review question. Your yes records that exact revision of the file; a later change needs a new yes. Then the stories run without an implement question: the approved epic is the consent. |
 | Stories in parallel | A story starts only after all the stories it depends on are merged. At most 3 stories are active at a time. Each story has its own worktree, branch and pull request into the integration branch `epic/<slug>`. |
-| A story is finished | The driver merges it into `epic/<slug>` at once and pushes, so dependent stories do not wait for a person. The final pull request from `epic/<slug>` into the base branch is the review gate. |
+| A story is finished | The driver merges it into `epic/<slug>` at once and pushes, so dependent stories do not wait for a person. Then it removes the story worktree and branches. The final pull request from `epic/<slug>` into the base branch is the review gate. |
 | A merge conflict | The story and every story that needs it become `blocked`. Its worker merges `epic/<slug>` into the story branch, resolves the conflict and publishes again; when it cannot, you get a `recovery` question. |
 | A worker is lost | Every worker holds a lease. The chat runs `AP flow recover`, which gives one action and a brief for each lost part. The chat sends the brief to the worker, or starts a new one with it. A live runner session continues, a lost or stopped one resumes, and a finished stage is not repeated. After 3 restarts of one story, you choose: retry, skip the story or stop the flow. |
 | The chat is lost | A new chat finds the flow with `AP flow list --active` and continues with `AP flow next`. The open question comes back with its old deadline. |
@@ -85,6 +85,43 @@ chat can continue.
 **Note:** each story branch starts from the current `epic/<slug>`, so a
 dependent story starts from the merged work of the stories it needs. Only
 the final pull request waits for your review.
+
+## Clean Checkout and Clean-up
+
+```
+ your checkout ──design start──► epic/<slug> worktree ──► story worktrees ──merge──► removed
+  (clean again)                    (flow files)
+```
+**Note:** the files of the flow leave your checkout and go to the epic
+branch. A story worktree lives only until its merge.
+
+| Situation | Behavior |
+|---|---|
+| An epic starts | The first `design start` moves every file that the flow changed into the epic worktree, in one commit. Your checkout gets those files back as committed, so a later `git pull` of the final merge is clean. |
+| Files that do not move | A file that had changes before the flow is copied and kept. The repository configs stay. So does a file whose committed version differs between your checkout and `epic/<slug>`. The output lists the `moved`, `removed`, `kept` and `stayed` files. |
+| A story branch of the same name exists | `design worktree` reuses only a branch of this flow. It refuses a branch of another epic and names it: rename or delete that branch. |
+| A story is merged | `design merge` removes the story worktree, the remote branch and the local branch. It removes nothing that can hold work: changes, untracked files, a live session or an unmerged commit. It logs the reason, and the same command tries again. |
+| A SIMPLE flow is merged | You merge its pull request. Then tell the chat: `AP flow cleanup --flow <flow>` removes the run worktree and its branches, also after a squash or rebase merge. It needs a flow from `flow start` and a pull request from `publish`; for any other run, use `git worktree remove <path>`. |
+| Tests of a plan | Each run adds a safety rules section to the plan. The runner gets a throwaway state folder, so a test cannot delete the live state by its variable. |
+
+## Lost State
+
+```
+ state folder ──each write──► <git common dir>/autopilot-mirror/ ──restore──► state folder
+                                      │ mirror lost too
+                                      └──► AP flow rebuild (from the epic and story branches)
+```
+**Note:** the mirror in the Git folder protects the state. The Git branches
+protect an epic when the mirror is gone too.
+
+| Situation | Behavior |
+|---|---|
+| The state folder is deleted | The next command of the flow restores its records from the mirror. A live run restores them itself and continues. |
+| The state folder and the mirror are deleted | `AP flow rebuild --flow <flow>` writes an epic flow again from its branches. Claims, questions and runner sessions do not come back. A SIMPLE flow needs a new start. |
+| A worktree is removed under a live run | The run stops, reports the loss and does not restart. Committed work stays on the branch. |
+
+"A Lost State Folder" in
+[recovery.md](skills/autopilot/references/recovery.md) has the details.
 
 ## Docs Layout
 
@@ -114,8 +151,11 @@ line in `docs/backlog/README.md`, and refuses a second item with the same
 `finding_key`, also across the worktrees of one flow. It never commits
 while a runner works: `publish` commits a SIMPLE flow's items before the
 push, and `design merge` brings a story's items into `epic/<slug>`. The
-report lists every item added. A later fix removes the file with `git rm`
-in the fixing commit.
+checkout where the flow started stays clean: before the epic or run
+worktree exists, an item waits in the flow folder as `pending`, and
+`design start` or the new run worktree takes it. The report lists every
+item added, and names each one that is still pending. A later fix removes
+the file with `git rm` in the fixing commit.
 
 ## How It Works
 
@@ -270,7 +310,9 @@ Limited" in [limits.md](skills/autopilot/references/limits.md).
 Session state lives in `~/.local/state/autopilot/` (`%LOCALAPPDATA%\autopilot`
 on Windows; `AUTOPILOT_STATE_DIR` overrides), outside the repository. Each
 flow has a folder `flows/<flow>/` there with `flow.json`, the question queue
-and the leases. All worktrees of a repository share one state root.
+and the leases. All worktrees of a repository share one state root. A copy
+of the flow and session records is in `<git common dir>/autopilot-mirror/`
+(see "Lost State" above).
 An unfinished multi-step command keeps a journal in an `ops/` folder
 (`flows/<flow>/ops/`, `sessions/<id>/ops/` or `ops/`). Do not remove these
 files: the same command reads them when you run it again.
@@ -288,6 +330,8 @@ every flag.
 | `flow publish-choice` | Record that the user wants a push only, no push or a draft pull request; `publish` applies it, also after a kill |
 | `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
 | `flow next` | The orchestrator's watch call for the whole flow |
+| `flow cleanup` | Remove the run worktree and branches of a SIMPLE flow after the merge of its pull request |
+| `flow rebuild` | Bring a lost flow back: from the state mirror, else an epic flow from its Git branches |
 | `flow recover` | What continues a flow after a kill: one action (`finish-op`, `watch`, `resume`, `continue`, `new-worker` or `blocked`) and a brief for each lost part. It changes nothing |
 | `resume` | Start a stopped, failed or lost session again, a run or a plan session |
 | `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
@@ -311,15 +355,15 @@ config key for it. See "Which Account Is Limited" in
 
 | Modules | Concern |
 |---|---|
-| `common`, `procinfo`, `journal`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks, durable writes; process start tokens and command lines; step journals of multi-step operations (kill safety); runner output patterns; response times; usage limits; INI configs |
+| `common`, `readers`, `mirror`, `procinfo`, `journal`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks, durable writes; the readers of state files; the state mirror; process start tokens and command lines; step journals of multi-step operations (kill safety); runner output patterns; response times; usage limits; INI configs |
 | `templates`, `configfile`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, atomic writes of config files, routing docs and the wrapper (`set-docs`, `upgrade-wrapper`), tool versions, host capabilities, `doctor` |
 | `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `control` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, stop and resume |
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
-| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `recover`, `questions`, `steps`, `epicmerge`, `gitlock` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design merge`, the Git locks of a flow |
+| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `recover`, `questions`, `steps`, `designstart`, `epicmerge`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
 | `account`, `chataccount`, `quota` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
 | `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check, and the `probe codex-resume` check |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
-| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `restore` (the state of a lost supervisor) |
+| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor) |
 | `cli` | the argparse parser and `main` |
 
 The full module table and the import order are in "Code Layout" in
@@ -464,5 +508,7 @@ other way round.
   hooks or `/autopilot-run` pick it up in the next chat in the repository.
 - Restarts rely on the runner resuming from the first unchecked task. A run
   in a new worktree restarts in place in its folder; the folder is kept
-  after the run until you remove it. A restart also starts the current
-  review round again: ralphex keeps review sessions only in memory.
+  after the run for review, until `AP flow cleanup` removes it after the
+  merge (a standalone run or a run with no pull request: `git worktree
+  remove <path>`). A restart also starts the current review round again: ralphex
+  keeps review sessions only in memory.

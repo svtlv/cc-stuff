@@ -21,6 +21,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (capabilities, cli, common, control, doctor, flowcmd,  # noqa: E402
                               flows, gate, journal, notify, runcmd, sessions, templaterecord,
@@ -687,7 +688,9 @@ class NewWork(GateCase):
         self.patch(runcmd, 'flow_baseline', return_value=None)
         self.patch(runcmd, 'worktree_plan', return_value={'target': 'p.md', 'plan_rel': 'p.md'})
         self.move = self.patch(runcmd, 'move_to_worktree',
-                               return_value={'path': str(self.repo)})
+                               return_value={
+                                   'path': str(self.repo), 'branch': 'feature/x',
+                                   'base': 'main', 'pending': []})
 
     def patch(self, target, name, **kwargs):
         patch = mock.patch.object(target, name, **kwargs)
