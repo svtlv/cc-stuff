@@ -21,7 +21,7 @@ def go_duration(text):
 # How long to wait for the user before taking the recommended answer, and when to remind.
 # None = never auto-answer. Override in ~/.config/autopilot/config [timeouts] (or
 # AUTOPILOT_CONFIG) and with AUTOPILOT_TIMEOUTS="draft=45m,decide=2h,draft.remind=15m";
-# values: 90s, 10m, 1h, never.
+# values: 90s, 10m, 1h, never. `decide = 0` (0s, now) means: do not ask, implement.
 POLICY = {
     'question':  (600, None, 'planner clarifying question'),
     'choice':    (600, None, 'planner multiple choice'),
@@ -29,7 +29,7 @@ POLICY = {
     'draft':     (1800, 600, 'plan draft review'),
     'text':      (None, None, 'free-text prompt without a safe default'),
     'runtime':   (600, None, 'runner prompt during execution (the run is blocked)'),
-    'decide':    (3600, 900, 'implement or stop after the plan explanation'),
+    'decide':    (3600, 900, 'implement or stop after the plan explanation; 0: do not ask'),
     'run_start': (1800, 600, 'start a standalone run'),
     'limit':     (1800, None, 'long rate limit: switch executor or wait'),
     'recovery':  (900, None, 'recovery step that needs a choice'),
@@ -44,11 +44,17 @@ POLICY = {
 }
 
 
+# the reason of an implement decision that `[timeouts] decide = 0` made: nobody was asked
+NOT_ASKED = 'decide = 0'
+
+
 def parse_duration(text):
-    """Seconds for 90s / 10m / 1h / 1h30m / 600; None for never/off/none."""
+    """Seconds for 90s / 10m / 1h / 1h30m / 600; 0 for now; None for never/off/none."""
     text = str(text).strip().lower()
     if text in ('never', 'off', 'none', ''):
         return None
+    if text == 'now':
+        return 0
     if text.isdigit():
         return int(text)
     value = go_duration(text)

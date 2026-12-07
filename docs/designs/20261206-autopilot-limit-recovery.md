@@ -479,7 +479,7 @@ The plan of each story settles the questions of its rows and records the answer.
 | 17 | 8 | How many watchdog restarts of one session without progress before `failed`? | 3. Built-in default, not a config key. |
 | 18 | 9 | Margin after the reset before the wake-up | 2 minutes. Built-in default, not a config key. |
 | 19 | 9 | How often and how many times does the watchdog send the wake-up again when no chat took the flow? | Every 30 minutes, at most 3 times. Built-in default, not a config key. |
-| 20 | 12 | Length of the safety deadline | 3 times the `runtime` timeout (30 minutes). Built-in default, not a config key. |
+| 20 | 12 | Length of the safety deadline | 3 times the `runtime` timeout (30 minutes). Built-in default, not a config key. **Settled in the Story 12 plan:** as proposed. 3 times the `runtime` timeout, built-in, no config key; `runtime = never` gives no safety deadline. |
 | 21 | 14 | Where to fix a wrong agrouter flag place | In the wrapper here; a note for agrouter when only it can fix it. |
 | 22 | 14 | How to test the cmd wrapper on macOS and Linux | Run the cmd tests only on Windows; elsewhere test the Python wrapper and check that the cmd text passes `%*` to it. |
 | 23 | 15 | How does `doctor` detect ralphex session resume? | A minimum version constant, as `PLAN_REVIEW_MIN`, set when the ralphex epic ships; `unknown` when the version cannot be read. |

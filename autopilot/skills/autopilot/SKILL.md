@@ -106,7 +106,7 @@ since this one already ran.
 
 | Argument | Path |
 |---|---|
-| A path to an existing plan file | `AP flow start --kind simple --task "<plan title>"`, then a SIMPLE worker with the plan: it checks the file (`references/plan-check.md`) and continues from the explanation. |
+| A path to an existing plan file | `AP flow start --kind simple --task "<plan title>"`, then a SIMPLE worker with the plan: it checks the file (`references/plan-check.md`) and continues from the explanation (with `decide = 0`: from the run). |
 | Text | The task for Step 2. |
 | Nothing | Ask the user to describe what to build or change, in one open question. |
 
@@ -134,6 +134,11 @@ plans with ralphex, explains the plan, asks the implement-or-stop
 question (`decide`, 60 min) with the explanation as its details file,
 runs the plan and publishes the run. The chosen implement option is the
 consent to run and to open the pull request.
+
+The exception is `[timeouts] decide = 0`. Then the worker skips the
+explanation and the question, and runs the plan right after the plan
+review ("No Implement Question" in `references/worker.md`). The setting
+is the consent to run and to open the pull request.
 
 ## Step 4 — COMPLEX Path
 
@@ -184,7 +189,9 @@ and delete the watchdog cron job, when one exists.
   `references/hosts.md`). Put nothing after it.
 - Ask before starting implementation: the `decide` question of a SIMPLE
   flow, or the design-review question of an epic. Without a reply in
-  time, the recommendation is taken.
+  time, the recommendation is taken. The one exception is `decide = 0`:
+  a SIMPLE flow then starts its run with no question. The design-review
+  question of an epic stays.
 - Keep updates short: the driver's lines as they are, tables for
   summaries.
 

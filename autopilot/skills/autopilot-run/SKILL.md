@@ -27,9 +27,10 @@ brief (`../autopilot/references/worker.md`). In worker mode:
   <plan> --flow <flow> --step <id>` in the story's worktree, then `AP
   publish <session> --step <id> --worker <label>` and `AP design merge
   <id> --flow <flow> --worker <label>`;
-- skip Step 0 and the start question of Step 2 (the decide question or
-  the approved epic is the consent), recover per `recovery.md`, and
-  return the JSON summary of `worker.md` instead of Step 5.
+- skip Step 0 and the start question of Step 2 (the decide question,
+  `decide = 0` or the approved epic is the consent), recover per
+  `recovery.md`, and return the JSON summary of `worker.md` instead of
+  Step 5.
 
 A flow stop (`flow stop`) cancels the open questions of the worker: end
 the stage and return `"state": "stopped"`.
@@ -119,8 +120,25 @@ phases (Codex: no external review), extra flags, and publish (push and
 pull request into the start branch, unless the user asked otherwise in
 the chat). Starting is an outward action (it commits on a branch, may run for
 hours and spends model usage), so ask unless the user already asked to
-start right away or the `autopilot` skill obtained consent. Offer three
-answers: start, **change the plan first** (revision rounds per
+start right away, the `autopilot` skill obtained consent, or `decide` is
+0 (below).
+
+**No start question (`decide = 0`).** This part is not for worker mode: a
+worker logs the decision on the flow only ("No Implement Question" in
+`../autopilot/references/worker.md`). Run `AP policy`. A `timeout` of 0
+for `decide` means that `[timeouts] decide = 0` (`0s`, `now`) is set.
+Then skip the start question and start no `ask-timer`. Start the run
+(Step 3) in the recommended place. Log the decision on the run session:
+
+```
+AP log <session> --kind decision --by auto --question "Implement <plan>?" \
+  --text "Implement <plan> → implement in <place>" --reason "decide = 0"
+```
+
+Then post one line: `⏩ Implement <plan> → implement in <place> (decide = 0)`.
+
+With any other `decide` value, the default too, ask the start question.
+Offer three answers: start, **change the plan first** (revision rounds per
 `plan-revision.md`, then this question again with a fresh timer), or stop.
 Ask in plain text with the start time ("starting at 16:10 unless you say
 stop"). The start question is timed ("Showing a Question" in

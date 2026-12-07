@@ -23,8 +23,6 @@ The linked records contain the requirements, status, and owner decisions. This o
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
 8. [Move design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md) (P2).
    Move all flow changes, not only the design. Keep changes that existed before the flow in the source checkout.
-9. [Give queued prompts a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
-   Cover a worker that never adds its question. Keep the normal queue-head timer after admission.
 10. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
 11. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.

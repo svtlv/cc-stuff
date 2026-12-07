@@ -340,7 +340,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     owner, tab = session_owner(flow)
     # the account of this environment, read once: a resume records the account that resumes it
     record = account.current()
-    # a worker session: its prompts wait for the flow's question queue, with no timer of their own
+    # a worker session: its prompts wait for the flow's question queue, with a safety deadline
     queued = queue_prompts(flow)
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
                                      **({'plan_file': target} if review_only else {})})

@@ -512,6 +512,13 @@ class SupervisorEvents(TempDir):
         self.assertEqual([e['seq'] for e in common.read_jsonl(self.sdir / 'events.jsonl')],
                          [1, 2, 3])
 
+    def test_a_restart_replays_an_event_longer_than_the_log_tail(self):
+        core = self.core()
+        core.event('phase-start')
+        common.append_jsonl(self.sdir / 'events.jsonl',
+                            {'seq': 2, 'kind': 'waiting', 'line': 'x' * 100000})
+        self.assertEqual(self.core().state['seq'], 2)
+
     def test_a_new_session_starts_at_seq_zero_and_counts_on_after_a_restart(self):
         core = self.core()
         core.event('phase-start')

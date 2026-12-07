@@ -315,6 +315,8 @@ def event_line(e):
         return ' · '.join(x for x in (
             f"{line} on {e.get('title') or e.get('section') or 'this step'}",
             model_label(e.get('model'), e.get('how')) + was, e.get('how')) if x)
+    if k == 'needs-input':
+        return f"⚠ Still needs input: {e.get('question')}. No safe answer: reply to it."
     if k == 'auto-answered':
         return f"⏱ No reply: answered \"{e.get('summary')}\". {e.get('reason') or ''}".strip()
     if k == 'reminder':  # the form follows: the chat shows all of it again, then `AP notify`
