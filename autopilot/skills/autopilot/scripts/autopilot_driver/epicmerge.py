@@ -11,6 +11,7 @@ from pathlib import Path
 from . import common, journal
 from .common import now, read_json
 from .backlog import items_merged, mark_merged, readme_template, readme_text, story_items
+from .cleanup import clean_story
 from .design import parse_steps, render_steps
 from .flows import (
     FlowError, add_history, edit_flow, free_dependents, ready_steps, require_flow,
@@ -21,7 +22,7 @@ from .steps import (
     NAV, begin_op, commit_paths, git, git_ok, is_ancestor, push_branch, read_text,
     require_checkout, require_epic, require_step, tail)
 
-MERGE_STEPS = ('begin', 'merge', 'table', 'push', 'done')
+MERGE_STEPS = ('begin', 'merge', 'table', 'push', 'done', 'cleanup')
 TRAILER = 'autopilot-merge'  # the trailer of a table commit: autopilot-merge: <story id>
 
 
@@ -208,7 +209,8 @@ def merge_step(flow, sid):
     story and the published commit), so a rerun after a kill continues at the first open step
     and makes no second merge commit, table commit, push or history line. A retry checks the
     run again (it can be resumed meanwhile). A conflict aborts the merge and blocks the story
-    with the conflicting files. Locks: the operation lock, git_lock, the story publish lock (a
+    with the conflicting files. After `done`, cleanup removes the story worktree and branches
+    (cleanup.clean_story); a second merge of a done story tries that again. Locks: the operation lock, git_lock, the story publish lock (a
     publish of the story in progress ends first). Before it, every other story's unfinished
     merge is rolled forward (settle_pending).
     """
@@ -285,7 +287,7 @@ def merge_locked(flow, sid, ops):
                                 step.get('conflict_sha') == sha)
     if state == 'done' and not resume:
         return dict(result, state='done', already=True, merged_sha=step.get('merged_sha'),
-                    ready=ready_steps(info))
+                    ready=ready_steps(info), cleanup=clean_story(flow, sid))
     require_checkout(wt, branch)  # before the abort: another branch has its own merge
     abort_leftover(wt)
     retry = state == 'merging' and bool(sha) and step.get('merging_sha') == sha
@@ -378,11 +380,13 @@ def merge_locked(flow, sid, ops):
             and now_step.get('published_sha') == sha else None
 
     done = j.step('done', lambda: finish_merge(flow, sid, wt), check=done_already)
+    cleaned = j.step('cleanup', lambda: clean_story(flow, sid))
     resumed = j.resumed
     j.finish()
     return dict(result, merge_commit=merged.get('merge_commit'), table_commit=made['commit'],
                 pushed=pushed, state='done', merged_sha=done['merged_sha'],
                 unblocked=done.get('unblocked', []), ready=ready_steps(require_flow(flow)),
+                cleanup=cleaned,
                 **({'resumed': True} if resumed else {}))
 
 

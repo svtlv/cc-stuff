@@ -194,7 +194,8 @@ gets those files back as in HEAD, so it is clean of the flow's work. Files
 that had changes before the flow started stay here; when the flow changed
 them again, only a copy moves. The current folder never switches branch.
 The run session logs what moved. The worktree is kept after the run
-for review; the report gives its path. The runner's own `--worktree`
+for review; the report gives its path (`AP flow cleanup` removes it after
+the merge of its pull request). The runner's own `--worktree`
 (inside `.ralphex/worktrees/`) is not used.
 
 | This checkout | Recommended | Other option |
@@ -257,9 +258,11 @@ worktree as the place ("No Implement Question" above).
    --flow <flow> --step <id>` in the worktree and watch it to the end.
 4. Run `AP publish <run-session> --step <id> --worker <label>`. The pull
    request goes into `epic/<slug>`.
-5. Run `AP design merge <id> --flow <flow> --worker <label>`. A conflict
-   blocks the story: follow "Flows, Workers and Conflicts" in
-   `recovery.md`.
+5. Run `AP design merge <id> --flow <flow> --worker <label>` from the epic
+   worktree (`epic.worktree` of `AP flow status`), not from the story
+   worktree. A conflict blocks the story: follow "Flows, Workers and
+   Conflicts" in `recovery.md`. A merged story loses its worktree and
+   branches. When `cleanup.kept` gives a reason, put it in the summary.
 6. Release the claim and return the summary.
 
 A failed run that recovery cannot fix: run `AP design step <id> --flow

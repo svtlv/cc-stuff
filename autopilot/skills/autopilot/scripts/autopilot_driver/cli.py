@@ -23,8 +23,8 @@ from .probe import NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .flows import KINDS, STAGES, STEP_STATES
 from .flowcmd import (
-    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_kind, cmd_flow_release,
-    cmd_flow_start, cmd_flow_status, cmd_flow_stop)
+    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_cleanup, cmd_flow_kind,
+    cmd_flow_release, cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
@@ -375,6 +375,10 @@ def build_parser(description=None):
     s.add_argument('--by', default='user')
     s.add_argument('--reason')
     s.set_defaults(fn=cmd_flow_stop)
+    s = flow.add_parser('cleanup', help='simple flow: remove the run worktree and branch after '
+                                        'its pull request is merged')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_flow_cleanup)
     s = flow.add_parser('status', help='stage, claims, restarts, steps and sessions of a flow')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_flow_status)

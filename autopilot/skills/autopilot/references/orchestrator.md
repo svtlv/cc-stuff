@@ -233,6 +233,13 @@ allows at most 3 active stories (planning, running or merging).
 4. When every story is `done`, start one worker for the final pull
    request (`design publish`), then report.
 
+`design merge` removes the story worktree and branches. It keeps a worktree
+that can hold work and logs a `recovery` decision with the reason.
+
+A SIMPLE flow with a run worktree keeps it for review. When the user says
+that the pull request is merged, run `AP flow cleanup --flow <flow>` from the
+base checkout. Do not run it before: an open request changes nothing.
+
 A merge conflict blocks the story (`blocked`, `conflicts`) and every story
 that needs it. Its worker merges `epic/<slug>` into the story branch,
 resolves the conflict, publishes again and runs `design merge` again. When

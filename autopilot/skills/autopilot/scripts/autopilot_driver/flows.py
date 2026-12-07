@@ -37,7 +37,8 @@ SETTABLE = tuple(s for s in MOVES if s not in ('done', 'merging'))  # what `desi
 HISTORY = 50  # state changes kept per step
 # the step fields that flow status shows
 STATUS_STEP_KEYS = ('title', 'state', 'depends_on', 'blocked_by', 'reason', 'plan', 'session',
-                    'pr', 'branch', 'worktree', 'published_sha', 'merged_sha', 'conflicts')
+                    'pr', 'branch', 'worktree', 'published_sha', 'merged_sha', 'conflicts',
+                    'worktree_removed')
 
 
 class FlowError(ValueError):
@@ -423,7 +424,7 @@ def status(flow):
                                               'claimed_iso')} for w in workers.values()],
             'active_claims': sorted(k for k, w in workers.items() if w.get('state') == 'active'),
             'restarts': info.get('restarts') or {},
-            'epic': info.get('epic'),
+            'epic': info.get('epic'), 'run': info.get('run'), 'publish': info.get('publish'),
             'steps': {sid: {k: s.get(k) for k in STATUS_STEP_KEYS if s.get(k) not in (None, [])}
                       for sid, s in (info.get('steps') or {}).items()},
             'ready': ready_steps(info) if info.get('steps') else [],

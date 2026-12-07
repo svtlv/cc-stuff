@@ -22,8 +22,8 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    backlog, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes, runcmd, sessions,
-    steps)
+    backlog, cleanup, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
+    runcmd, sessions, steps)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -113,6 +113,13 @@ with open(calls, 'a') as f:
     f.write(json.dumps(args) + '\\n')
 if args[:2] == ['auth', 'status']:
     sys.exit(1 if os.environ.get('FAKE_GH_LOGGED_OUT') else 0)
+if args[:2] == ['pr', 'view'] and args[2].startswith('http'):  # the state of one request
+    lookup_fails()
+    for p in prs:
+        if p['url'] == args[2]:
+            print(json.dumps({'state': p['state'].upper(), 'headRefOid': p.get('oid')}))
+            sys.exit(0)
+    sys.exit(1)
 if args[:2] in (['pr', 'list'], ['pr', 'view']):
     lookup_fails()
     head = opt('--head') if args[1] == 'list' else args[2]
@@ -1094,8 +1101,8 @@ class PublishStory(EpicRepo):
         self.assertTrue(self.during_the_pr_call(
             name, wt, lambda: merged.append(epicmerge.merge_step(flow, '1'))))
         self.assertEqual(merged[0]['published_sha'], head)
-        self.work(wt, {'after.txt': 'a\n'})
-        code, out = self.publish(name, wt, ok=False)
+        self.assertFalse(wt.exists())  # the clean-up of the merge removed it
+        code, out = self.publish(name, self.repo, ok=False)
         self.assertEqual(code, 1)
         self.assertIn('story 1 is done (merged)', out['error'])
         self.assertEqual(self.flow_json(flow)['steps']['1']['published_sha'], head)
@@ -1459,6 +1466,223 @@ class Merge(EpicRepo):
         self.assertEqual((git(wt, 'rev-parse', 'HEAD'), self.states(flow)['1']), (tip, 'running'))
         git(wt, 'switch', '-q', EPIC)
         self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
+
+
+class MergeCleanup(EpicRepo):
+    """design merge removes the story worktree and branches, and nothing that can hold work."""
+
+    def local(self, branch):
+        return bool(git(self.repo, 'branch', '--list', branch))
+
+    def decisions(self, flow):
+        path = self.state / 'flows' / flow / 'decisions.jsonl'
+        return [d for d in common.read_jsonl(path) if d.get('cleanup')]
+
+    def merged_story(self, files=None):
+        flow, _ = self.start()
+        wt, _ = self.story(flow, '1', files or {'a.txt': 'a\n'})
+        return flow, wt, self.flow_json(flow)['steps']['1']['branch']
+
+    def config_copy(self, wt):
+        """An untracked repository config and its copy in wt, as copy_configs makes it (after
+        the story commit: `work` would commit it)."""
+        self.write('.ralphex/config', 'x = 1\n')
+        self.assertEqual(steps.copy_configs(self.repo, wt), ['.ralphex/config'])
+
+    def assert_kept(self, flow, wt, branch, out, reason):
+        self.assertEqual((out['state'], out['cleanup']['removed']), ('done', False))
+        self.assertRegex('; '.join(out['cleanup']['kept']), reason)
+        self.assertTrue(wt.is_dir())
+        self.assertTrue(self.local(branch))
+        self.assertTrue(self.remote_sha(branch))
+        self.assertNotIn('worktree_removed', self.flow_json(flow)['steps']['1'])
+        [line] = self.decisions(flow)
+        self.assertEqual(line['kind'], 'recovery')
+        self.assertRegex(line['text'], reason)
+
+    def test_a_clean_worktree_and_the_merged_branches_are_removed(self):
+        flow, wt, branch = self.merged_story()
+        self.config_copy(wt)
+        out = epicmerge.merge_step(flow, '1')['cleanup']
+        self.assertEqual((out['removed'], out['done'], out['remote_branch'], out['local_branch'],
+                          out['kept']), (True, True, 'deleted', 'deleted', []))
+        self.assertFalse(wt.exists())
+        self.assertFalse(self.local(branch))
+        self.assertIsNone(self.remote_sha(branch))
+        self.assertEqual((self.repo / '.ralphex/config').read_text(encoding='utf-8'), 'x = 1\n')
+        self.assertEqual(self.decisions(flow), [])
+        self.assertTrue(self.ap('flow', 'status', '--flow', flow)['steps']['1']['worktree_removed'])
+        [row] = [s for s in self.ap('report', '--flow', flow)['steps'] if s['id'] == '1']
+        self.assertTrue(row['worktree_removed'])
+        again = epicmerge.merge_step(flow, '1')
+        self.assertEqual((again['already'], again['cleanup']['already']), (True, True))
+
+    def test_an_uncommitted_file_keeps_the_worktree_and_a_second_merge_tries_again(self):
+        flow, wt, branch = self.merged_story()
+        self.config_copy(wt)
+        (wt / 'notes.txt').write_text('mine\n', encoding='utf-8')
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, 'changes or untracked files: notes.txt')
+        self.assertTrue((wt / '.ralphex/config').is_file())  # nothing at all is removed
+        epicmerge.merge_step(flow, '1')
+        self.assertEqual(len(self.decisions(flow)), 1)  # the same result is logged once
+        (wt / '.ralphex/config').write_text('x = 2\n', encoding='utf-8')
+        (wt / 'notes.txt').unlink()
+        kept = epicmerge.merge_step(flow, '1')['cleanup']['kept']
+        self.assertIn('.ralphex/config', kept[0])  # a changed copy is work
+        (wt / '.ralphex/config').write_text('x = 1\n', encoding='utf-8')
+        self.assertTrue(epicmerge.merge_step(flow, '1')['cleanup']['done'])
+        self.assertFalse(wt.exists())
+
+    def test_an_unmerged_remote_branch_stays(self):
+        flow, wt, branch = self.merged_story()
+        self.work(wt, {'late.txt': 'late\n'}, 'not published')
+        git(wt, 'push', '-q', 'origin', branch)
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, 'has commits that are not merged')
+
+    def test_a_refused_branch_delete_keeps_the_branch_with_a_note(self):
+        flow, wt, branch = self.merged_story()
+        late = self.work(wt, {'late.txt': 'late\n'}, 'only local')
+        out = epicmerge.merge_step(flow, '1')['cleanup']
+        self.assertEqual((out['removed'], out['done'], out['remote_branch'], out['local_branch']),
+                         (True, False, 'deleted', 'kept'))
+        self.assertEqual(git(self.repo, 'rev-parse', branch), late)
+        [line] = self.decisions(flow)
+        self.assertEqual(line['kind'], 'note')
+        self.assertTrue(self.flow_json(flow)['steps']['1']['worktree_removed'])
+        self.assertEqual(epicmerge.merge_step(flow, '1')['cleanup']['local_branch'], 'kept')
+
+    def test_a_live_session_or_the_command_inside_keeps_the_worktree(self):
+        flow, wt, branch = self.merged_story()
+        name = self.session(flow, '1', wt)
+        sdir = self.state / 'sessions' / name
+        meta = json.loads((sdir / 'session.json').read_text(encoding='utf-8'))
+        meta.update(kind='plan')
+        (sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
+        (sdir / 'state.json').write_text(json.dumps({'status': 'running', 'pid': os.getpid()}),
+                                         encoding='utf-8')
+        out = epicmerge.merge_step(flow, '1')
+        self.assert_kept(flow, wt, branch, out, f'a live session works in it \\({name}\\)')
+        self.set_status(name, 'done')
+        inside = self.ap('design', 'merge', '1', '--flow', flow, cwd=wt)
+        self.assertRegex(inside['cleanup']['kept'][0], 'this command runs inside it')
+        outside = self.ap('design', 'merge', '1', '--flow', flow, cwd=self.epic_wt(flow))
+        self.assertTrue(outside['cleanup']['done'])
+
+
+class FlowCleanup(EpicRepo):
+    """flow cleanup of a simple flow: the run worktree goes when its pull request is merged."""
+
+    BRANCH = 'feature/cache'
+
+    def setUp(self):
+        super().setUp()
+        self.prs = Path(self.tmp.name) / 'prs.json'
+        for patcher in (unittest.mock.patch.dict(os.environ, {'FAKE_PR_STATE': str(self.prs)}),
+                        unittest.mock.patch.dict(self.env, {'FAKE_PR_STATE': str(self.prs)})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def published(self):
+        """A simple flow with a run worktree, its run done and published."""
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        wt = Path(self.tmp.name).resolve() / 'run-wt'
+        git(self.repo, 'worktree', 'add', '-q', '-b', self.BRANCH, str(wt), self.branch)
+        record = {'path': str(wt), 'branch': self.BRANCH, 'base': self.branch}
+        with flows.edit_flow(flow) as info:
+            info['run'] = record
+        self.work(wt, {'cache.txt': 'c\n'}, 'the cache')
+        name = self.session(flow, None, wt)
+        sdir = self.state / 'sessions' / name
+        meta = json.loads((sdir / 'session.json').read_text(encoding='utf-8'))
+        meta.update(step=None, design=None, worktree=record, source_repo=str(self.repo))
+        (sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
+        url = self.publish(name, wt)['pr']['url']
+        self.assertEqual(self.flow_json(flow)['publish'], {
+            'pr': url, 'branch': self.BRANCH, 'base': self.branch, 'remote': 'origin',
+            'session': name})
+        return flow, wt
+
+    def merge_pr(self, **changes):
+        prs = json.loads(self.prs.read_text())
+        prs[0].update(state='merged', oid=self.remote_sha(self.BRANCH), **changes)
+        self.prs.write_text(json.dumps(prs))
+
+    def squash(self):
+        """The base gets the work as one new commit: the branch is no ancestor of it."""
+        git(self.repo, 'merge', '-q', '--squash', self.BRANCH)
+        git(self.repo, 'commit', '-qm', 'the cache (squashed)')
+        git(self.repo, 'push', '-q', 'origin', self.branch)
+
+    def test_an_open_request_changes_nothing(self):
+        flow, wt = self.published()
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual((out['removed'], out['state']), (False, 'open'))
+        self.assertTrue(wt.is_dir())
+        self.assertTrue(self.remote_sha(self.BRANCH))
+
+    def test_a_merged_request_removes_the_worktree_and_the_branches(self):
+        flow, wt = self.published()
+        git(self.repo, 'merge', '-q', '--no-ff', '-m', 'merge', self.BRANCH)
+        self.merge_pr()
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual((out['removed'], out['done'], out['remote_branch'], out['local_branch']),
+                         (True, True, 'deleted', 'deleted'))
+        self.assertFalse(wt.exists())
+        self.assertIsNone(self.remote_sha(self.BRANCH))
+        self.assertEqual(git(self.repo, 'branch', '--list', self.BRANCH), '')
+        self.assertTrue(self.flow_json(flow)['run']['worktree_removed'])
+        self.assertTrue(self.ap('flow', 'cleanup', '--flow', flow)['already'])
+        report = self.ap('report', '--flow', flow)
+        self.assertTrue(report['git']['worktree_removed'])
+
+    def test_a_squash_merge_removes_the_worktree_and_keeps_the_local_branch(self):
+        flow, wt = self.published()
+        self.squash()
+        self.merge_pr()
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual((out['removed'], out['remote_branch'], out['local_branch']),
+                         (True, 'deleted', 'kept'))
+        self.assertFalse(wt.exists())
+        self.assertIsNone(self.remote_sha(self.BRANCH))
+
+    def test_a_remote_tip_that_moved_after_the_merge_stays(self):
+        flow, wt = self.published()
+        self.squash()
+        self.merge_pr()
+        late = self.work(wt, {'late.txt': 'late\n'}, 'after the merge')
+        git(wt, 'push', '-q', 'origin', self.BRANCH)
+        out = self.ap('flow', 'cleanup', '--flow', flow)
+        self.assertEqual(out['removed'], False)
+        self.assertIn('has commits that are not merged', out['kept'][0])
+        self.assertTrue(wt.is_dir())
+        self.assertEqual(self.remote_sha(self.BRANCH), late)
+
+    def test_flow_cleanup_refuses_what_has_nothing_to_remove(self):
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        with self.assertRaisesRegex(flows.FlowError, 'has no run worktree'):
+            cleanup.clean_flow(flow)
+        with flows.edit_flow(flow) as info:
+            info['run'] = {'path': 'x', 'branch': self.BRANCH, 'base': self.branch}
+        with self.assertRaisesRegex(flows.FlowError, 'publish the run first'):
+            cleanup.clean_flow(flow)
+        other = flows.start_flow('complex', 'an epic', str(self.repo))['flow']
+        with self.assertRaisesRegex(flows.FlowError, 'design merge removes'):
+            cleanup.clean_flow(other)
+
+    def test_the_state_of_a_gitlab_request(self):
+        url = 'https://gitlab.com/o/r/-/merge_requests/11'
+        for answer, wanted in (({'state': 'opened', 'sha': 'a1'}, ('open', 'a1')),
+                               ({'state': 'merged', 'sha': 'b2'}, ('merged', 'b2'))):
+            with unittest.mock.patch.object(common, 'run_quiet',
+                                            return_value=(0, json.dumps(answer))) as run:
+                self.assertEqual(cleanup.pr_state(self.repo, 'gitlab', url), wanted)
+            self.assertEqual(run.call_args[0][0], [
+                'glab', 'mr', 'view', '11', '--repo', 'https://gitlab.com/o/r', '--output', 'json'])
+        with unittest.mock.patch.object(common, 'run_quiet', return_value=(1, '')):
+            with self.assertRaisesRegex(flows.FlowError, 'cannot look up the pull request'):
+                cleanup.pr_state(self.repo, 'gitlab', url)
 
 
 class FinalPullRequest(EpicRepo):

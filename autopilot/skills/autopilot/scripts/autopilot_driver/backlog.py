@@ -479,11 +479,19 @@ def cmd_backlog_add(args):
             die(str(exc))
 
 
+def item_exists(flow, entry, epic):
+    """True when the file of an item of the flow record is there. The clean-up removes the
+    worktree of a merged story: its item is in the integration worktree epic then."""
+    if entry.get('state') == 'pending':
+        return pending_path(flow, entry['file']).is_file()
+    folders = [entry.get('worktree'), epic if entry.get('state') == 'merged' else None]
+    return any(f and (Path(f) / entry['file']).is_file() for f in folders)
+
+
 def cmd_backlog_list(args):
     if args.flow:
-        items = [{'finding_key': key, 'exists': pending_path(args.flow, e['file']).is_file()
-                  if e.get('state') == 'pending' else
-                  bool(e.get('worktree')) and (Path(e['worktree']) / e['file']).is_file(),
+        epic = ((load_flow(args.flow) or {}).get('epic') or {}).get('worktree')
+        items = [{'finding_key': key, 'exists': item_exists(args.flow, e, epic),
                   **{k: e.get(k) for k in ('file', 'title', 'worth', 'priority', 'step', 'state',
                                            'worktree', 'branch')}}
                  for key, e in sorted(load_record(args.flow)['items'].items())]

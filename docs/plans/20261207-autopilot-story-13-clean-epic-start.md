@@ -247,15 +247,15 @@ Test rules (key rules of "Rules for every task"):
 - A shell command that runs the driver sets `AUTOPILOT_MIRROR_FENCE` to its own temp folder in the same call.
 - Remove only temp worktrees and temp remote branches that the test made.
 
-- [ ] `cleanup.py` removes nothing when the worktree has changes or untracked files, or the remote branch tip is not merged. It reports them and logs a `recovery` decision. A config copy that is equal to the source file does not count: delete that copy first, because `git worktree remove` without `--force` refuses untracked files. It also removes nothing while a live session of the flow works in the worktree
-- [ ] Else: `git worktree remove` (no `--force`), `git push <remote> --delete`, then `git branch -d`. A refused `-d` keeps the branch with a `note` decision and no error
-- [ ] Add the merge step `cleanup` after `done`. A second `design merge` of a done story tries the clean-up again
-- [ ] Record `worktree_removed: true` in the step record and show it in `flow status`. `report` accepts a removed worktree
-- [ ] `publish` of a simple flow records the pull request in `flow.json`. `flow cleanup --flow ID` asks `gh` or `glab` if it is merged, then does the same removal for the run worktree
-- [ ] A squash or rebase merge leaves no ancestor. So `flow cleanup` also counts the remote branch as merged when the pull request is merged and its head SHA equals the remote tip (`headRefOid` of `gh`, `sha` of `glab`)
-- [ ] `worker.md` says: run `design merge` from the epic worktree. `orchestrator.md` says when to run `flow cleanup`
-- [ ] Tests: clean worktree and merged branches removed; refused `-d` kept; uncommitted file keeps the worktree; unmerged remote branch kept; simple flow open and merged; a squash-merged simple flow is removed, and a remote tip that moved after the merge stays; kill matrix with the new step
-- [ ] Run the test suite: it must pass
+- [x] `cleanup.py` removes nothing when the worktree has changes or untracked files, or the remote branch tip is not merged. It reports them and logs a `recovery` decision. A config copy that is equal to the source file does not count: delete that copy first, because `git worktree remove` without `--force` refuses untracked files. It also removes nothing while a live session of the flow works in the worktree
+- [x] Else: `git worktree remove` (no `--force`), `git push <remote> --delete`, then `git branch -d`. A refused `-d` keeps the branch with a `note` decision and no error
+- [x] Add the merge step `cleanup` after `done`. A second `design merge` of a done story tries the clean-up again
+- [x] Record `worktree_removed: true` in the step record and show it in `flow status`. `report` accepts a removed worktree
+- [x] `publish` of a simple flow records the pull request in `flow.json`. `flow cleanup --flow ID` asks `gh` or `glab` if it is merged, then does the same removal for the run worktree
+- [x] A squash or rebase merge leaves no ancestor. So `flow cleanup` also counts the remote branch as merged when the pull request is merged and its head SHA equals the remote tip (`headRefOid` of `gh`, `sha` of `glab`)
+- [x] `worker.md` says: run `design merge` from the epic worktree. `orchestrator.md` says when to run `flow cleanup`
+- [x] Tests: clean worktree and merged branches removed; refused `-d` kept; uncommitted file keeps the worktree; unmerged remote branch kept; simple flow open and merged; a squash-merged simple flow is removed, and a remote tip that moved after the merge stays; kill matrix with the new step
+- [x] Run the test suite: it must pass
 
 ### Task 8: `AP flow rebuild`
 

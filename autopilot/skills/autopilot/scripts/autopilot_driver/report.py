@@ -100,8 +100,12 @@ def read_decisions(path, session):
             if entry.get('kind') != 'sending']
 
 
-def session_report(d):
+def session_report(d, home=None):
+    """(meta, entry) of a session; home: the checkout that stands in for a removed worktree."""
     meta, st = read_json(d / 'session.json', {}), read_json(d / 'state.json', {}) or {}
+    home = meta.get('source_repo') or home
+    if home and meta.get('repo') and not Path(meta['repo']).is_dir():
+        meta = dict(meta, repo=home)  # clean-up removed the worktree: read its configs here
     return meta, {
         'session': d.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
         'status': st.get('status'), 'plan_file': st.get('plan_file'),
@@ -146,13 +150,17 @@ def flow_git(info, repo, metas, decisions):
             git['published'] = f"Opened pull request {epic['pr']}"
         return git
     runs = [m for m in metas if m.get('kind') == 'run' and m.get('repo')]
+    removed = False
     if runs:
         branch, folder, base, _ = run_work(runs[-1])
+        removed = not Path(folder).is_dir()
+        folder = repo if removed else folder
     else:
         base = default_branch(repo)
         folder = repo
         _, branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
-    return git_summary(repo, branch, base, folder, decisions)
+    git = git_summary(repo, branch, base, folder, decisions)
+    return dict(git, worktree_removed=True) if removed else git
 
 
 def flow_parts(flow, info, sessions):
@@ -169,6 +177,7 @@ def flow_parts(flow, info, sessions):
     steps = [{'id': sid, 'title': st.get('title'), 'state': st.get('state'),
               'depends_on': st.get('depends_on') or [], 'plan': st.get('plan'),
               'branch': st.get('branch'), 'pr': st.get('pr'),
+              'worktree_removed': bool(st.get('worktree_removed')),
               'reason': st.get('reason'),
               'sessions': [x['session'] for x in sessions if x['step'] == sid]}
              for sid, st in (info.get('steps') or {}).items()]
@@ -211,7 +220,7 @@ def cmd_report(args):
         die(f'no sessions for flow {flow}')
     sessions, metas, decisions = [], [], []
     for d in dirs:
-        meta, entry = session_report(d)
+        meta, entry = session_report(d, (info or {}).get('repo'))
         metas.append(meta)
         sessions.append(entry)
         decisions.extend(read_decisions(d / 'decisions.jsonl', d.name))

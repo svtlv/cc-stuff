@@ -32,8 +32,8 @@ CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
-    backlog, common, delivery, designstart, epicmerge, flows, gitlock, journal, publish, questions,
-    runcmd, sessions, steps)
+    backlog, cleanup, common, delivery, designstart, epicmerge, flows, gitlock, journal, publish,
+    questions, runcmd, sessions, steps)
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2263,15 +2263,26 @@ class MergeCase(KillCase):
             'items': {k: e.get('state') for k, e in (record.get('items') or {}).items()},
             'decisions': [d.get('text') for d in common.read_jsonl(
                 ctx.state / 'flows' / ctx.flow / 'decisions.jsonl')],
+            'local': git_out(ctx.repo, 'branch', '--format=%(refname:short)').split(),
+            'remote': [line.split('refs/heads/')[1] for line in git_out(
+                ctx.repo, 'ls-remote', '--heads', str(ctx.remote)).splitlines()],
+            'worktrees': {sid: wt.exists() for sid, wt in ctx.wts.items()},
+            'cleaned': {k: (s.get('worktree_removed'), s.get('cleaned'))
+                        for k, s in stories.items() if k in ctx.wts},
         }
 
     def matrix(self, item):
         return Matrix(self, lambda folder: self.fixture(folder, item=item), self.merge,
-                      self.snapshot, {'merge': epicmerge.MERGE_STEPS}, extra=STATE_WRITES)
+                      self.snapshot, {'merge': epicmerge.MERGE_STEPS},
+                      extra=[*STATE_WRITES, *cleanup.CLEANUP_POINTS])
 
     def check_end(self, end):
+        # two pushes: the epic, then the delete of the story branch
         self.assertEqual((end['pushes'], end['remote_is_tip'], end['merge_head'], end['dirty']),
-                         (1, True, False, []))
+                         (2, True, False, []))
+        self.assertEqual((end['worktrees'], end['cleaned']['1']), ({'1': False}, (True, True)))
+        self.assertEqual((sorted(end['local']), sorted(end['remote'])),
+                         ([EPIC, 'master'], [EPIC, 'master']))
         self.assertEqual(end['commits'][:2], ['docs(epic): story 1 done',
                                               'Merge story 1: Crawler catalog '
                                               '(https://github.com/o/r/pull/11)'])
@@ -2338,7 +2349,8 @@ class DesignMerge(MergeCase):
         out = json.loads(res.stdout.strip().splitlines()[-1])
         self.assertEqual((out['state'], out['settled']), ('done', [{'step': '1', 'state': 'done'}]))
         end = self.snapshot(ctx)
-        self.assertEqual((end['pushes'], end['remote_is_tip'], end['dirty']), (2, True, []))
+        self.assertEqual((end['pushes'], end['remote_is_tip'], end['dirty']), (4, True, []))
+        self.assertEqual(end['worktrees'], {'1': False, '2': False})
         self.assertEqual([s for s in end['commits'] if s.startswith('docs(epic)')],
                          ['docs(epic): story 2 done', 'docs(epic): story 1 done'])
         for sid in ('1', '2'):
