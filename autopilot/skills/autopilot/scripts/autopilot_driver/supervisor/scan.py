@@ -45,6 +45,8 @@ class ScanMixin:
             self.scan_line(clean_line(partial), TS_RE.sub('', partial))
 
     def scan_line(self, line, raw=None):
+        if self.switching:
+            return  # the last lines of a runner that a switch stops: no news, and no limit ends
         if self.meta['kind'] == 'plan' and self.scan_review(line, raw if raw is not None else line):
             return
         m = SECTION_RE.match(line)

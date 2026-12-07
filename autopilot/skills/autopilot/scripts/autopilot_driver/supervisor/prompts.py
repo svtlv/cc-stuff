@@ -6,13 +6,17 @@ it), the `answer` line (the receipt), and only then the inbox message is removed
 gap delivers the answer once: a message whose qid has a receipt is removed with no send; one
 with no receipt is settled by the prompt state (closed by this qid: the runner got it, log the
 receipt; still open: send it; closed by anything else: the answer is stale).
+
+A `switch` message (the account of the chat changed) stops the runner and ends this supervisor with
+no end status: a new one continues the session on the new account. From then on no answer goes out.
+It stays in the inbox, the prompt stays open, and the queue question moves to the new session.
 """
 import argparse
 import contextlib
 import re
 from pathlib import Path
 
-from .. import common
+from .. import account, common
 from ..patterns import (
     REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE, REVIEW_PICK_Q, REVIEW_SAME)
 from ..common import (
@@ -227,7 +231,7 @@ class PromptMixin:
             msg = read_json(path, {})
             msg = msg if isinstance(msg, dict) else {}
             if 'send' in msg:  # an answer: its message stays until the receipt is logged
-                if self.take_answer(msg):
+                if not self.switching and self.take_answer(msg):
                     common.crash_point('inbox.receipt')
                     path.unlink(missing_ok=True)
                 continue
@@ -235,6 +239,9 @@ class PromptMixin:
             if msg.get('stop'):
                 self.stop_requested = True
                 self.kill_child()
+                continue
+            if isinstance(msg.get('switch'), dict):
+                self.take_switch(msg['switch'])
                 continue
             if 'stop_after_task' in msg:
                 self.state['stop_after'] = bool(msg['stop_after_task'])
@@ -270,6 +277,21 @@ class PromptMixin:
                                      else 'no auto-answer'), reason=describe_prompt(waiting))
                     self.event('extended', seconds=msg['extend'])
                 continue
+
+    def take_switch(self, switch):
+        """Stop the runner for a switch of the chat account: {id, parts, to}.
+
+        The event is logged before the stop. A user stop wins, and a runner that ended its work
+        with code 0 before the stop is done: both ignore the switch."""
+        if self.switching or self.stop_requested:
+            return
+        if self.proc is not None and self.proc.poll() == 0:
+            return
+        self.switching = True
+        self.event('switch', switch=switch.get('id'), parts=switch.get('parts'),
+                   old=account.describe(self.meta.get('account')),
+                   new=account.describe(switch.get('to')))
+        self.kill_child()
 
     def take_answer(self, msg):
         """Deliver an answer of the inbox. True when its message can go: delivered now or
@@ -358,7 +380,7 @@ class PromptMixin:
 
     def check_deadline(self):
         waiting = self.state.get('waiting')
-        if not waiting:
+        if not waiting or self.switching:
             return
         if waiting.get('remind_at') and not waiting.get('reminded') \
                 and now() >= waiting['remind_at'] and not answer_pending(self.sdir, self.state):

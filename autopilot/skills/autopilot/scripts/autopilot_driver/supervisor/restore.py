@@ -4,8 +4,11 @@ A session is lost when its supervisor died before the session ended. The supervi
 again for it continues with the restart counters, the queued stop, an open limit wait and the
 open prompt. A session that ended (done, failed, stopped) gives nothing: its queued stop would
 stop the new run at once, and its spent restart counter would fail it at once.
+
+A switch of the chat account ends a supervisor with no end status, so its session reads as lost and
+gives the same state. Only its limit does not count any more: it is a limit of the old account.
 """
-from .. import questions
+from .. import account, questions
 from ..answers import prompt_key
 from ..common import log_decision, read_json
 from ..flows import flow_questions, load_flow
@@ -49,6 +52,8 @@ class RestoreMixin:
         for key in RESTORED_KEYS:
             if prior.get(key) is not None:
                 self.state[key] = prior[key]
+        if self.other_account(session, prior.get('limit')):
+            self.state.pop('limit', None)
         waiting = prior.get('waiting')
         prompt = prior.get('restored_prompt')  # not asked again yet when that one was lost too
         if waiting:
@@ -64,6 +69,16 @@ class RestoreMixin:
         if prompt:
             self.state['restored_prompt'] = prompt
         self.restored = session
+
+    def other_account(self, session, limit):
+        """True when this session runs its limited tool on another account than session did. A
+        limit that names no tool can be of each one, so it counts for both."""
+        if not limit:
+            return False
+        old = read_json(self.sdir.parent / session / 'session.json', {}) or {}
+        changed = account.switched(old.get('account'), self.meta.get('account'))
+        tool = limit.get('tool')
+        return tool in changed if tool in account.PARTS else bool(changed)
 
     def report_restored(self):
         """One decision and one event for a restored state."""

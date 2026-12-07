@@ -111,7 +111,9 @@ def cmd_supervise(args):
                 sup.run()
             finally:
                 guard.release()  # before linger(): a finished run needs no assertion
-            sup.linger()
+            # after an account switch a new supervisor takes over: this one must exit at once
+            if not sup.switching or sup.stop_requested:
+                sup.linger()
         except Exception as exc:  # report, never leave a silent dead session
             sup.state['status'] = 'failed'
             sup.event('failed', error=f'supervisor crashed: {exc!r}', category='internal',

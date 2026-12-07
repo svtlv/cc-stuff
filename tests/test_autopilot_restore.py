@@ -1,4 +1,5 @@
-"""A supervisor that starts again for a lost session restores the state of the lost one."""
+"""A supervisor that starts again for a lost session restores the state of the lost one. A
+supervisor that stops for an account switch leaves that state behind."""
 import contextlib
 import functools
 import os
@@ -612,6 +613,345 @@ class RecordedRunner(RestoreCase):
         self.assertIn('restore_from', control.FIRST_START_KEYS)
         self.assertEqual(control.resume_extra({'kind': 'run', 'step': '1', 'restore_from': OLD}),
                          {'step': '1'})
+
+
+def record(claude='default', codex='default', login='unknown'):
+    return {'claude_config_dir': claude, 'codex_home': codex, 'orca_profile': 'default',
+            'account_id': login}
+
+
+class Runner(test_autopilot.FakeProc):
+    """A fake runner that works until kill_child; first() runs at the first look at it."""
+
+    def __init__(self, first=None):
+        super().__init__(rc=None)
+        self.first = first
+
+    def poll(self):
+        first, self.first = self.first, None
+        if first:
+            first()
+        return self.rc
+
+
+class SwitchStop(RestoreCase):
+    """The inbox message of an account switch: the runner stops, the session does not end."""
+
+    SWITCH = {'switch': {'id': 'switch-1', 'parts': ['claude'], 'to': record('/b', login='bbb')}}
+
+    def post(self, sup, name, message):
+        common.write_json(sup.sdir / 'inbox' / f'{name}.json', message)
+
+    def left(self, sup):
+        return sorted(p.name for p in (sup.sdir / 'inbox').glob('*.json'))
+
+    def run_it(self, sup, first=None, at_kill=None, code=-2):
+        """sup.run() with one fake runner; how often it was stopped. No sleep is real."""
+        kills = []
+
+        def spawn():
+            sup.proc = Runner(first)
+
+        def kill_child():
+            kills.append(sup.kind_at_kill)
+            if sup.proc.rc is None:
+                sup.proc.rc = code
+                if at_kill:
+                    at_kill()
+
+        sup.kind_at_kill = None
+        real_event = sup.event
+
+        def event(kind, **data):
+            sup.kind_at_kill = kind
+            real_event(kind, **data)
+
+        with mock.patch.object(sup, 'spawn', spawn), mock.patch.object(sup, 'event', event), \
+                mock.patch.object(sup, 'kill_child', kill_child), \
+                mock.patch.object(sup, 'check_wake') as self.wake, \
+                mock.patch.object(supervisor.core, 'PROGRESS_S', 0), \
+                mock.patch.object(supervisor.core.time, 'sleep'):
+            sup.run()
+        return kills
+
+    def assert_left(self, sup, status):
+        """No end: the session reads as lost when the supervisor exits."""
+        disk = common.read_json(sup.sdir / 'state.json')
+        self.assertEqual(disk['status'], status)
+        self.assertNotIn('ended', disk)
+        self.assertEqual([k for k in self.kinds(sup) if k in sessions.ENDED], [])
+        self.assertEqual(self.kinds(sup).count('switch'), 1)
+        self.assertTrue(sessions.session_lost(dict(disk, pid=self.gone.pid, pid_token=None)))
+        return disk
+
+    @both_ways
+    def test_the_supervisor_leaves_the_state_that_the_next_one_restores(self, start):
+        sup = start(self.lost(attempt=3, restarts=[restart()], stop_after=True),
+                    account=record('/a', login='aaa'))
+
+        def first():
+            sup.handle_prompt(dict(CHOICE))
+            self.post(sup, '1', self.SWITCH)
+        kills = self.run_it(sup, first)
+        self.assertEqual(kills, ['switch'])  # the event comes before the stop
+        disk = self.assert_left(sup, 'waiting')
+        self.assertEqual((disk['attempt'], len(disk['restarts']), disk['stop_after']),
+                         (4, 1, True))
+        self.assertEqual(disk['waiting']['question'], 'Pick a store')
+        self.assertEqual(self.left(sup), [])
+        self.wake.assert_not_called()
+        # the next supervisor
+        third = '20261206-120000-run-0003'
+        common.write_json(sup.sdir / 'state.json', dict(disk, pid=self.gone.pid, pid_token=None))
+        self.write(third, restore_from=NEW)
+        again = self.start(third)
+        self.assertEqual((again.restored, again.state['attempt'], again.state['stop_after']),
+                         (NEW, 4, True))
+        self.assertEqual(again.state['restored_prompt']['prompt_id'], disk['waiting']['id'])
+
+    def test_the_event_names_the_switch_and_both_accounts_in_one_line(self):
+        sup = self.same_folder(None, account=record('/a', login='aaa'))
+        self.run_it(sup, lambda: self.post(sup, '1', self.SWITCH))
+        [event] = [e for e in sup.state['events'] if e['kind'] == 'switch']
+        self.assertEqual((event['switch'], event['parts']), ('switch-1', ['claude']))
+        line = events.event_line(event)
+        self.assertIn('ACCOUNT CHANGED: /a (login aaa) → /b (login bbb)', line)
+        self.assertNotIn('\n', line)
+        self.assertNotIn('switch', watch.WAIT_QUIET)  # it wakes the watch of the chat
+        self.assertNotIn('switch', common.WAKE_EVENTS)  # and types no wake line
+
+    def test_a_message_with_no_data_and_a_session_with_no_account_still_stop(self):
+        sup = self.same_folder(None)
+        self.assertEqual(self.run_it(sup, lambda: self.post(sup, '1', {'switch': {}})),
+                         ['switch'])
+        self.assert_left(sup, 'running')
+        [event] = [e for e in sup.state['events'] if e['kind'] == 'switch']
+        self.assertIn('unknown → unknown', events.event_line(event))
+
+    def test_an_answer_after_the_message_stays_in_the_inbox(self):
+        sup = self.same_folder(None)
+
+        def first():
+            sup.handle_prompt(dict(CHOICE))
+            self.post(sup, '1', self.SWITCH)
+            self.post(sup, 'answer-q1', {'send': '1\n', 'summary': 'SQLite', 'qid': 'q1',
+                                         'prompt_id': sup.state['waiting']['id']})
+        self.run_it(sup, first)
+        self.assertEqual(self.left(sup), ['answer-q1.json'])
+        sup.proc.stdin.write.assert_not_called()
+        self.assertIsNotNone(self.assert_left(sup, 'waiting')['waiting'])
+        self.assertEqual(self.decisions(sup), [])  # no `sending` line and no receipt
+
+    def test_a_deadline_after_the_message_gives_no_answer(self):
+        for switching, sent in ((True, False), (False, True)):  # the control: it answers
+            with self.subTest(switching=switching):
+                sup = self.same_folder(None)
+                sup.proc = Runner()
+                sup.handle_prompt(dict(CHOICE))
+                sup.state['waiting'].update(deadline=1.0, remind_at=1.0)
+                sup.switching = switching
+                sup.check_deadline()
+                self.assertIs(sup.proc.stdin.write.called, sent)
+                self.assertIs('reminder' in self.kinds(sup), sent)
+                self.assertEqual(self.left(sup), [])
+                self.assertIs(sup.state['waiting'] is None, sent)
+
+    def test_the_last_lines_of_the_runner_end_no_limit_and_are_no_error(self):
+        sup = self.same_folder(None)
+        sup.state['limit'] = limit(handled_by='ralphex')
+
+        def at_kill():
+            for line in ('error: context canceled', 'interrupted', '--- review 2 ---'):
+                sup.scan_line(line)
+        self.run_it(sup, lambda: self.post(sup, '1', self.SWITCH), at_kill)
+        disk = self.assert_left(sup, 'running')
+        self.assertEqual(disk['limit'], limit(handled_by='ralphex'))
+        self.assertEqual(self.kinds(sup), ['started', 'switch'])
+        self.assertEqual(self.decisions(sup), [])
+
+    def test_a_prompt_that_the_stopping_runner_prints_is_not_asked(self):
+        sup = self.same_folder(None)
+
+        def first():
+            self.post(sup, '1', self.SWITCH)
+            sup.buf = 'Pick a store\n  1) SQLite\n  2) Files\nEnter number (1-2): '
+        with mock.patch.object(sup, 'handle_prompt') as ask:
+            self.run_it(sup, first)
+        ask.assert_not_called()
+
+    @contextlib.contextmanager
+    def waiting_in(self, sup, message_after):
+        """A patched clock: the sleeps move it, and the switch message comes after some of them."""
+        clock, sleeps = [CLOCK], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+            if len(sleeps) == message_after:
+                self.post(sup, '1', self.SWITCH)
+        if not message_after:
+            self.post(sup, '1', self.SWITCH)
+        with mock.patch.object(supervisor.core.time, 'sleep', sleep), \
+                mock.patch.object(supervisor.core, 'now', lambda: clock[0]), \
+                mock.patch.object(limits, 'now', lambda: clock[0]), \
+                mock.patch.object(sup, 'check_wake') as wake:
+            yield sleeps
+        self.assertEqual(wake.call_count, message_after)
+
+    def test_the_restored_wait_of_a_limit_ends_at_once(self):
+        for after in (0, 3):
+            with self.subTest(after=after):
+                sup = self.resumed(self.lost(status='restarting', limit=limit()))
+                with self.waiting_in(sup, after) as sleeps, \
+                        mock.patch.object(sup, 'attempt') as attempt:
+                    sup.run()
+                attempt.assert_not_called()
+                self.assertEqual(len(sleeps), after)
+                self.assertEqual(self.assert_left(sup, 'restarting')['limit'], limit())
+
+    def test_the_wait_at_a_limit_ends_at_once(self):
+        for after in (0, 3):
+            with self.subTest(after=after):
+                sup = self.same_folder(None)
+                with self.waiting_in(sup, after) as sleeps, \
+                        mock.patch.object(sup, 'attempt', return_value=1) as attempt:
+                    sup.buf = "ERROR: You've hit your limit\n"
+                    sup.run()
+                attempt.assert_called_once_with()
+                self.assertEqual(len(sleeps), after)
+                disk = self.assert_left(sup, 'restarting')
+                self.assertEqual(disk['limit']['handled_by'], 'autopilot')
+                self.assertEqual(disk['restarts'][0]['category'], 'limit')
+
+    def test_the_wait_before_a_restart_ends_at_once(self):
+        for after in (0, 3):
+            with self.subTest(after=after):
+                sup = self.same_folder(None)
+                with self.waiting_in(sup, after) as sleeps, \
+                        mock.patch.dict(os.environ, {'AUTOPILOT_BACKOFF': '30'}), \
+                        mock.patch.object(sup, 'attempt', return_value=1) as attempt:
+                    sup.run()
+                attempt.assert_called_once_with()
+                self.assertEqual(len(sleeps), after)
+                self.assertEqual(len(self.assert_left(sup, 'restarting')['restarts']), 1)
+
+    def test_a_runner_that_ended_with_code_0_before_the_stop_is_done(self):
+        sup = self.same_folder(None)
+
+        def end_after_the_look():
+            # alive when the loop looks, done when the message is read
+            self.post(sup, '1', self.SWITCH)
+            real = sup.process_inbox
+
+            def inbox():
+                sup.proc.rc = sup.proc.returncode = 0
+                real()
+            sup.process_inbox = inbox
+        kills = self.run_it(sup, end_after_the_look)
+        self.assertEqual(kills, [])
+        self.assertEqual(sup.state['status'], 'done')
+        self.assertNotIn('switch', self.kinds(sup))
+        self.assertFalse(sup.switching)  # it lingers, as after each end
+
+    def test_a_runner_that_ends_with_code_0_because_of_the_stop_is_not_done(self):
+        sup = self.same_folder(None)
+        self.run_it(sup, lambda: self.post(sup, '1', self.SWITCH), code=0)
+        self.assert_left(sup, 'running')
+
+    def test_a_user_stop_wins(self):
+        stop = {'stop': True}
+        for name, before, at_kill in (
+                ('the stop first', {'1': stop, '2': self.SWITCH}, {}),
+                ('the switch first', {'1': self.SWITCH, '2': stop}, {}),
+                ('a stop while the runner stops', {'1': self.SWITCH}, {'2': stop})):
+            with self.subTest(name):
+                sup = self.same_folder(None)
+
+                def post(messages, sup=sup):
+                    for key, message in messages.items():
+                        self.post(sup, key, message)
+                self.run_it(sup, lambda: post(before), lambda: post(at_kill))
+                self.assertEqual(sup.state['status'], 'stopped')
+                self.assertEqual(self.kinds(sup)[-1], 'stopped')
+                self.assertTrue(sup.stop_requested)
+                # after the stop, the message is no news
+                self.assertIs('switch' in self.kinds(sup), name != 'the stop first')
+
+    def test_a_user_stop_wins_during_a_wait(self):
+        sup = self.same_folder(None)
+        self.post(sup, '1', self.SWITCH)
+        self.post(sup, '2', {'stop': True})
+        self.assertFalse(sup.sleep_interruptible(60))
+        self.assertEqual(sup.state['status'], 'stopped')
+
+    def test_a_queued_stop_that_comes_due_while_the_runner_stops_wins(self):
+        sup = self.same_folder(None)
+        sup.state['stop_after'] = True
+        self.run_it(sup, lambda: self.post(sup, '1', self.SWITCH),
+                    at_kill=lambda: sup.safe_point('Task 2/5'))
+        self.assertEqual((sup.state['status'], sup.state['events'][-1]['after']),
+                         ('stopped', 'Task 2/5'))
+
+    def test_a_queued_stop_that_comes_while_the_runner_stops_is_kept(self):
+        sup = self.same_folder(None)
+        self.run_it(sup, lambda: self.post(sup, '1', self.SWITCH),
+                    at_kill=lambda: self.post(sup, '2', {'stop_after_task': True}))
+        self.assertIs(self.assert_left(sup, 'running')['stop_after'], True)
+
+    def test_a_second_message_changes_nothing(self):
+        sup = self.same_folder(None)
+
+        def first():
+            self.post(sup, '1', self.SWITCH)
+            self.post(sup, '2', self.SWITCH)
+        self.assertEqual(self.run_it(sup, first), ['switch'])
+        self.assert_left(sup, 'running')
+
+
+class LimitOfTheOldAccount(RestoreCase):
+    """A restored session on another account does not keep the limit of the old account."""
+
+    def restored(self, old, new, **fields):
+        self.cases += 1
+        self.write(OLD, self.lost(status='restarting', restarts=[restart('limit')],
+                                  limit=limit(**fields)), account=old)
+        self.write(NEW, restore_from=OLD, account=new)
+        return self.start()
+
+    def test_only_a_limit_of_a_tool_that_kept_its_account_is_restored(self):
+        a, b = record('/a', '/codex-a', 'aaa'), record('/b', '/codex-a', 'bbb')
+        codex = record('/a', '/codex-b', 'aaa')
+        for name, old, new, tool, kept in (
+                ('another Claude folder', a, b, 'claude', False),
+                ('another Claude folder, a Codex limit', a, b, 'codex', True),
+                ('another Claude folder, a limit with no tool', a, b, None, False),
+                ('another Claude folder, another tool', a, b, 'custom', False),
+                ('another Codex home', a, codex, 'codex', False),
+                ('another Codex home, a Claude limit', a, codex, 'claude', True),
+                ('another Codex home, a limit with no tool', a, codex, None, False),
+                ('a new login', record(login='aaa'), record(login='bbb'), 'claude', False),
+                ('an unknown login', record(login='aaa'), record(), 'claude', True),
+                ('the same account', a, dict(a), 'claude', True),
+                ('the same account, a limit with no tool', a, dict(a), None, True),
+                ('an old session with no account', None, b, 'claude', True),
+                ('a new session with no account', a, None, 'claude', True)):
+            with self.subTest(name):
+                sup = self.restored(old, new, tool=tool)
+                self.assertEqual(bool(sup.state.get('limit')), kept)
+                self.assertEqual(sup.limit_kept, kept)
+                self.assertEqual(len(sup.state['restarts']), 1)  # the counters stay
+
+    def test_the_run_starts_at_once_and_says_nothing_about_the_old_wait(self):
+        sup = self.restored(record('/a'), record('/b'))
+        with self.steps(sup) as order:
+            sup.run()
+        self.assertEqual([what for what, _ in order], ['attempt'])
+        [event] = [e for e in sup.state['events'] if e['kind'] == 'restored']
+        self.assertEqual(event['kept'], ['1 restart'])
+
+    def test_a_start_in_the_own_folder_keeps_the_limit(self):
+        sup = self.same_folder(self.lost(limit=limit()), account=record('/a'))
+        self.assertEqual(sup.state['limit'], limit())
 
 
 if __name__ == '__main__':

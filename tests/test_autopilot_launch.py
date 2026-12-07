@@ -913,6 +913,7 @@ class FakeSupervisor:
         self.sdir = Path(sdir)
         self.meta = common.read_json(self.sdir / 'session.json', {}) or {}
         self.state = {}
+        self.switching = self.stop_requested = False
         self.calls = []
         self.fail = None
         self.events = []
@@ -1138,6 +1139,18 @@ class Supervise(unittest.TestCase):
             supervisor.cmd_supervise(self.args())
         self.assertEqual(order, ['acquire', 'run', 'release', 'linger'])
 
+    def test_a_supervisor_that_stops_for_an_account_switch_does_not_linger(self):
+        for stopped, calls in ((False, ['run']), (True, ['run', 'linger'])):  # a user stop wins
+            with self.subTest(stopped=stopped):
+                def run(sup, stopped=stopped):
+                    sup.calls.append('run')
+                    sup.switching, sup.stop_requested = True, stopped
+
+                with unittest.mock.patch.object(FakeSupervisor, 'run', run):
+                    supervisor.cmd_supervise(self.args())
+                self.assertEqual(FakeSupervisor.made[-1].calls, calls)
+                self.assertEqual(FakeGuard.calls[-1], 'release')
+
     def test_the_guard_is_released_when_the_run_raises(self):
         def run(sup):
             raise RuntimeError('boom')
@@ -1254,7 +1267,8 @@ def kill_sites():
 
 
 class RunnerSurvives(unittest.TestCase):
-    """The runner stops only for a stop request, the stop-after-task point and a restart path.
+    """The runner stops only for a stop request, the stop-after-task point, an account switch and
+    a restart path.
 
     A chat that ends, a limit episode, a change of owner and a wake must never stop it while the
     supervisor lives. A crash of the supervisor is not covered: it closes the runner pipes and
@@ -1278,7 +1292,8 @@ class RunnerSurvives(unittest.TestCase):
             'SupervisorCore.break_external_review',  # restart path: skip the external review
             'SupervisorCore.kill_child',             # the stop itself (os.killpg)
             'SupervisorCore.safe_point'],            # the stop-after-task point
-        'supervisor/prompts.py': ['PromptMixin.process_inbox'],  # the stop message
+        'supervisor/prompts.py': ['PromptMixin.process_inbox',  # the stop message
+                                  'PromptMixin.take_switch'],   # the account switch message
     }
 
     def setUp(self):

@@ -133,15 +133,15 @@ This story gives one detection function and one switch operation. `flow next`, `
 - Modify: `supervisor/prompts.py`, `supervisor/core.py`, `supervisor/restore.py`, `supervisor/__init__.py`, `events.py`
 - Modify: `tests/test_autopilot_restore.py`, `tests/test_autopilot_layout.py`
 
-- [ ] a new inbox message `{"switch": {...}}`: the supervisor logs the event `switch`, stops its runner and exits. It writes NO end status and keeps `waiting`, `stop_after` and the counters, so Story 4 can restore the session
-- [ ] after the message, `process_inbox` and `check_deadline` send no more answers. An unsent answer stays for `questions.rebind`
-- [ ] `sleep_interruptible` ends at once on the message (limit wait, restored wait, backoff). `cmd_supervise` does not linger and sends no wake line
-- [ ] a runner that ended with code 0 before the stop gives `done`. A user stop wins over a switch
-- [ ] `restore_state` drops `limit` when the account of the limit tool differs between the old and the new `session.json` (both parts when the limit names no tool)
-- [ ] `events.event_line` gives one `ACCOUNT CHANGED` line for the `switch` event
-- [ ] add each new supervisor method to `SUPERVISOR_METHODS` in `tests/test_autopilot_layout.py`, under its mixin
-- [ ] write tests (in process) for each case above with a fake process and a patched clock
-- [ ] run project test suite - must pass before task 4
+- [x] a new inbox message `{"switch": {...}}`: the supervisor logs the event `switch`, stops its runner and exits. It writes NO end status and keeps `waiting`, `stop_after` and the counters, so Story 4 can restore the session
+- [x] after the message, `process_inbox` and `check_deadline` send no more answers. An unsent answer stays for `questions.rebind`
+- [x] `sleep_interruptible` ends at once on the message (limit wait, restored wait, backoff). `cmd_supervise` does not linger and sends no wake line
+- [x] a runner that ended with code 0 before the stop gives `done`. A user stop wins over a switch
+- [x] `restore_state` drops `limit` when the account of the limit tool differs between the old and the new `session.json` (both parts when the limit names no tool)
+- [x] `events.event_line` gives one `ACCOUNT CHANGED` line for the `switch` event
+- [x] add each new supervisor method to `SUPERVISOR_METHODS` in `tests/test_autopilot_layout.py`, under its mixin
+- [x] write tests (in process) for each case above with a fake process and a patched clock
+- [x] run project test suite - must pass before task 4
 
 ### Task 4: `resume` takes the account as an argument
 
