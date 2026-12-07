@@ -44,6 +44,7 @@ from .epicmerge import cmd_design_merge
 from .report import cmd_report
 from .supervisor import cmd_supervise
 from .control import cmd_resume, cmd_shim, cmd_stop
+from .watchdog import cmd_watchdog_run, cmd_watchdog_status
 
 
 def build_parser(description=None):
@@ -516,6 +517,14 @@ def build_parser(description=None):
     s.add_argument('--wrapper', help=f'({RESUME_PROBE} only) the Codex wrapper to probe '
                                      '(default: codex_command of the repository)')
     s.set_defaults(fn=cmd_probe)
+    s = sub.add_parser('watchdog')
+    watchdog = s.add_subparsers(dest='watchdog_cmd', required=True, metavar='status')
+    s = watchdog.add_parser('status', help='the watchdog of this state folder: is it running, '
+                                           'its last check, the sessions that it looks after')
+    s.set_defaults(fn=cmd_watchdog_status)
+    s = watchdog.add_parser('run')  # hidden: the watchdog process
+    s.add_argument('--once', action='store_true', help='one check only')
+    s.set_defaults(fn=cmd_watchdog_run)
     s = sub.add_parser('_probe_beat')
     s.add_argument('dir')
     s.add_argument('--env-file', help='the clean environment of a service-manager start')

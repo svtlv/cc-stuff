@@ -1,6 +1,7 @@
 """One check of the watchdog (watchdog.check): the restart of a lost session, the limit wait, the
-budget and the line for the user. No supervisor, no runner and no watchdog starts here: the resume
-child is a fake result or a call in this process, and a new session is a set of files."""
+budget and the line for the user. Then the loop around it (watchdog.run), with a fake clock. No
+supervisor, no runner and no watchdog process starts here: the resume child is a fake result or a
+call in this process, and a new session is a set of files."""
 import argparse
 import contextlib
 import io
@@ -19,7 +20,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, common, control, events, flows, guard, journal, sessions, watchdog)
+    account, cli, common, control, events, flows, guard, journal, sessions, watchdog,
+    watchdogjob)
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_restore as restores  # noqa: E402
 from test_autopilot_guard import FLOW, LOST, NEW, OLD, T  # noqa: E402
@@ -876,6 +878,329 @@ class RestartReport(restores.RestoreCase):
                         side_effect=common.LockTimeout('busy')):
             sup.report_restart()
         self.assertEqual(self.kinds(sup), ['supervisor-restarted'])
+
+
+WORK = {OLD: watchdog.Decision(watchdog.SKIP, 'it is live', True)}
+
+
+class LoopCase(CheckCase):
+    """The loop in this process: a fake clock, and fake checks (self.checks[n] is the result of
+    check n, {} after the last one)."""
+
+    def setUp(self):
+        super().setUp()
+        self.t, self.times, self.checks = T, [], []
+        self.lock = self.state / 'watchdog' / 'run.lock'
+
+    def sleep(self, seconds):
+        self.assertTrue(self.lock.exists())
+        self.assertLess(len(self.times), 99, 'the loop does not end')
+        self.t += seconds
+
+    def fake_check(self, t):
+        self.times.append(t)
+        n = len(self.times)
+        found = self.checks[n - 1] if n <= len(self.checks) else {}
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def run_loop(self, check=None, **kw):
+        kw.setdefault('sleep', self.sleep)
+        with mock.patch.object(watchdog, 'check', check or self.fake_check):
+            return watchdog.run(clock=lambda: self.t, **kw)
+
+    def log_lines(self):
+        return common.read_jsonl(self.state / 'watchdog' / 'watchdog.log')
+
+    def saved(self):
+        return common.read_json(self.state / 'watchdog' / 'state.json')
+
+    def files(self):
+        """{path: its content} of the state folder."""
+        return {p: p.read_bytes() for p in sorted(self.state.rglob('*')) if p.is_file()}
+
+
+class Loop(LoopCase):
+
+    def test_it_checks_each_two_minutes_and_ends_after_30_minutes_without_work(self):
+        self.assertEqual(self.run_loop(), watchdog.IDLE)
+        self.assertEqual(self.times, [T + n * 120 for n in range(16)])
+        self.assertEqual(self.times[-1] - T, 30 * 60)
+        self.assertFalse(self.lock.exists())
+        self.assertEqual([line['text'] for line in self.log_lines()],
+                         ['started', 'ended: no work'])
+
+    def test_work_starts_the_30_minutes_again(self):
+        self.checks = [{}] * 14 + [WORK, {}, WORK]
+        self.assertEqual(self.run_loop(), watchdog.IDLE)
+        last = T + 16 * 120
+        self.assertEqual(self.times[-1], last + 30 * 60)
+        self.assertEqual((self.saved()['started'], self.saved()['last_work']), (T, last))
+
+    def test_a_lost_session_waits_for_its_reset_and_then_goes_on(self):
+        self.session(st=dict(LOST, limit={'tool': 'claude', 'resets_at': T + 500}))
+        restarts = []
+
+        def child(session, env):
+            restarts.append(self.t)
+            self.assertEqual(self.saved()['sessions'][OLD]['action'], watchdog.WAIT)
+            common.write_json(self.folder(OLD) / 'state.json', dict(LOST, status='stopped'))
+            return DONE
+        self.child.side_effect = child
+        self.assertEqual(self.run_loop(check=watchdog.check), watchdog.IDLE)
+        self.assertEqual(restarts, [T + 720])  # the first check after the reset and 2 minutes
+        self.assertEqual(self.t, T + 720 + 30 * 60)
+        self.assertEqual([(line.get('session'), line.get('action')) for line in self.log_lines()],
+                         [(None, None), (OLD, watchdog.WAIT), (OLD, watchdog.RESTARTED),
+                          (None, None)])
+
+    def test_one_check(self):
+        self.checks = [WORK]
+        self.assertEqual(self.run_loop(once=True, sleep=None), watchdog.ONCE)
+        self.assertEqual(self.times, [T])
+        self.assertFalse(self.lock.exists())
+
+    def test_a_check_that_fails_does_not_end_it(self):
+        self.checks = [OSError('no disk')] * 3 + [WORK]
+        self.assertEqual(self.run_loop(), watchdog.IDLE)
+        self.assertEqual(self.times[-1], T + 3 * 120 + 30 * 60)
+        errors = [line for line in self.log_lines() if line.get('action')]
+        self.assertEqual([(e['action'], e['reason']) for e in errors],
+                         [(watchdog.ERROR, 'OSError: no disk')])
+
+    def test_a_session_that_exits_the_process_does_not_end_it(self):
+        self.session()
+        with mock.patch.object(watchdog, 'decide', side_effect=SystemExit(1)):
+            self.assertEqual(self.check()[OLD].action, watchdog.ERROR)
+
+    def test_a_full_disk_does_not_end_it(self):
+        with mock.patch.object(common, 'write_json', side_effect=OSError('full')), \
+                mock.patch.object(common, 'append_jsonl', side_effect=OSError('full')):
+            self.assertEqual(self.run_loop(), watchdog.IDLE)
+
+    def test_the_state_has_the_sessions_that_it_looks_after(self):
+        self.checks = [{OLD: watchdog.Decision(watchdog.SKIP, 'it is done', False),
+                        **{sid: watchdog.Decision(action, 'why', work) for sid, action, work in (
+                            (NEW, watchdog.SKIP, True), ('x', watchdog.USER, False))}}]
+        self.run_loop(once=True)
+        self.assertEqual(self.saved(), {
+            'started': T, 'last_check': T, 'last_work': T, 'sessions': {
+                NEW: {'action': 'skip', 'reason': 'why'},
+                'x': {'action': 'needs the user', 'reason': 'why'}}})
+
+
+class OneWatchdog(LoopCase):
+    """run.lock: one watchdog for each state root."""
+
+    def held_by(self, pid, token):
+        return guards.lock_by(self.lock, pid, token)
+
+    def test_a_second_start_ends_at_once_and_changes_nothing(self):
+        self.held_by(os.getpid(), common.own_token())
+        before = self.files()
+        for once in (False, True):
+            self.assertEqual(self.run_loop(once=once, sleep=None), watchdog.SECOND)
+        self.assertEqual((self.times, self.files()), ([], before))
+
+    def test_the_lock_of_a_dead_process_is_taken(self):
+        for name, pid, token in (('dead', guards.GONE, 'its start'),
+                                 ('a pid that is used again', os.getpid(), 'another start')):
+            with self.subTest(name):
+                self.held_by(pid, token)
+                self.assertEqual(self.run_loop(once=True), watchdog.ONCE)
+                self.assertFalse(self.lock.exists())
+
+    def test_a_state_folder_that_was_emptied_gets_its_lock_again(self):
+        def sleep(seconds):
+            self.t += seconds
+            if len(self.times) == 3:
+                self.lock.unlink()
+        self.assertEqual(self.run_loop(sleep=sleep), watchdog.IDLE)
+        self.assertEqual(len([e for e in self.log_lines() if e.get('text') == 'started']), 2)
+        self.assertFalse(self.lock.exists())
+
+    def test_the_lock_of_a_watchdog_that_came_after_that_stays(self):
+        def sleep(seconds):
+            self.t += seconds
+            self.held_by(os.getppid(), None)
+        self.assertEqual(self.run_loop(sleep=sleep), watchdog.SECOND)
+        self.assertEqual((len(self.times), self.lock.exists()), (1, True))
+
+
+class TheEnd(LoopCase):
+    """The idle end: it gives up the lock, looks at the work again, then ends."""
+
+    LAST = 16  # the check before the end
+
+    def end(self, after_check):
+        """(why the loop ended, what it found after each release of the lock).
+        after_check: {n: what happens after check n read the sessions}."""
+        looked, real = [], watchdog.new_work
+
+        def check(t):
+            found = self.fake_check(t)
+            after_check.get(len(self.times), lambda: None)()
+            return found
+
+        def new_work(*args):
+            self.assertFalse(self.lock.exists())
+            looked.append(real(*args))
+            return looked[-1]
+        with mock.patch.object(watchdog, 'new_work', new_work):
+            return self.run_loop(check=check), looked
+
+    def test_a_session_that_started_at_the_end_keeps_it_running(self):
+        for name, st, age in (('live', LIVE, 3600), ('starts now', {'status': 'starting'}, -1700)):
+            with self.subTest(name):
+                self.t, self.times = T, []
+                found = self.end({
+                    self.LAST: lambda: self.session(st=st, age=age),
+                    self.LAST + 1: lambda: self.session(st={'status': 'done'})})
+                self.assertEqual(found, (watchdog.IDLE, [True, False]))
+                self.assertEqual(len(self.times), 2 * self.LAST)
+
+    def test_another_watchdog_took_the_lock(self):
+        real = watchdog.new_work
+
+        def new_work(*args):
+            guards.lock_by(self.lock, os.getpid(), common.own_token())
+            return real(*args)
+        self.session(st=LIVE)
+        with mock.patch.object(watchdog, 'new_work', new_work):
+            self.assertEqual(self.run_loop(), watchdog.SECOND)
+        self.assertEqual(len(self.times), self.LAST)
+
+    def test_a_session_whose_check_fails_is_no_new_work(self):
+        self.session()
+        self.checks = [{OLD: watchdog.Decision(watchdog.ERROR, 'x', False)}] * 99
+        self.assertEqual(self.run_loop(), watchdog.IDLE)
+        self.assertEqual(len(self.times), self.LAST)
+
+    def test_new_work_changes_nothing(self):
+        self.session()
+        self.session(NEW, target=7)  # damaged
+        before = self.files()
+        self.assertTrue(watchdog.new_work(T, set()))
+        self.assertFalse(watchdog.new_work(T, {OLD}))
+        self.assertEqual(self.files(), before)
+        self.child.assert_not_called()
+
+
+class Log(LoopCase):
+
+    def test_each_action_of_a_session_comes_once(self):
+        def decision(action, reason='why'):
+            return {OLD: watchdog.Decision(action, reason, True)}
+        logged = {}
+        for found in (decision(watchdog.WAIT), decision(watchdog.WAIT), decision(watchdog.SKIP),
+                      decision(watchdog.RETRY), decision(watchdog.RETRY, 'busy'),
+                      decision(watchdog.RETRY, 'busy')):
+            watchdog.log_changes(found, logged)
+        self.assertEqual([(e['session'], e['action'], e['reason']) for e in self.log_lines()],
+                         [(OLD, 'wait', 'why'), (OLD, 'retry', 'why'), (OLD, 'retry', 'busy')])
+
+    def test_a_long_log_starts_again(self):
+        path = self.state / 'watchdog' / 'watchdog.log'
+        watchdog.log(text='x' * 100)
+        with mock.patch.object(watchdog, 'LOG_MAX', 50):
+            watchdog.log(text='next')
+        self.assertEqual([e['text'] for e in self.log_lines()], ['next'])
+        self.assertEqual(len(common.read_jsonl(path.with_name('watchdog.log.1'))), 1)
+
+
+class Commands(LoopCase):
+    """AP watchdog run and AP watchdog status."""
+
+    def ap(self, *args):
+        """The JSON output of a command in this process."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(['watchdog', *args])
+        return json.loads(out.getvalue())
+
+    def test_run_once(self):
+        self.session(st=LIVE, record=False)
+        self.assertEqual(self.ap('run', '--once'), {'ended': watchdog.ONCE})
+        self.assertIsNotNone(self.record())
+        self.assertEqual(Path.cwd().resolve(), (self.state / 'watchdog').resolve())
+
+    def test_run_is_hidden(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cli.main(['watchdog', '--help'])
+        self.assertIn('status', out.getvalue())
+        self.assertNotRegex(out.getvalue(), r'\brun\b')
+
+    def test_no_output_streams(self):
+        self.session(created=1)  # the real clock: T is in the future
+        with mock.patch.multiple(sys, stdin=None, stdout=None, stderr=None):
+            cli.main(['watchdog', 'run', '--once'])
+            with mock.patch.object(watchdog, 'run', side_effect=ValueError('broken')), \
+                    self.assertRaises(ValueError):
+                cli.main(['watchdog', 'run'])
+        lines = self.log_lines()
+        self.assertEqual([e.get('text') or e['action'] for e in lines],
+                         ['started', watchdog.RESTARTED, 'ended: one check',
+                          'ended with an error'])
+        self.assertIn('ValueError: broken', lines[-1]['error'])
+
+    def test_a_test_has_no_watchdog_for_a_state_root_that_is_not_in_a_temp_folder(self):
+        root = os.path.abspath(os.sep + 'ap-no-such-folder')
+        os.environ['AUTOPILOT_STATE_DIR'] = root  # GuardCase puts it back
+        self.assertEqual(os.environ[watchdogjob.SWITCH], 'off')
+        out = io.StringIO()
+        with self.assertRaises(watchdogjob.Fenced):
+            watchdog.check()
+        with mock.patch.object(watchdog, 'check') as check, \
+                mock.patch.object(common, 'make_dirs') as made, \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as end:
+            cli.main(['watchdog', 'run', '--once'])
+        self.assertEqual(end.exception.code, 1)
+        self.assertIn('no watchdog for the state root', out.getvalue())
+        check.assert_not_called()
+        made.assert_not_called()
+        with mock.patch.dict(os.environ):
+            os.environ.pop(watchdogjob.SWITCH)  # it only computes with the name
+            watchdogjob.require_run_allowed(root)
+
+    def test_the_status_of_a_state_root_with_no_watchdog(self):
+        found = self.ap('status')
+        self.assertEqual(found, {
+            'running': False, 'pid': None, 'started': None, 'last_check': None,
+            'last_work': None, 'sessions': {}, 'state_root': str(self.state),
+            'log': str(self.state / 'watchdog' / 'watchdog.log')})
+        self.assertFalse(self.state.exists())  # it reads only
+
+    def test_the_status_of_a_watchdog_that_runs(self):
+        self.checks, seen = [WORK], []
+
+        def sleep(seconds):
+            seen.append(self.ap('status'))
+            self.sleep(seconds)
+        self.run_loop(sleep=sleep)
+        first, last = seen[0], seen[-1]
+        self.assertEqual((first['running'], first['pid']), (True, os.getpid()))
+        self.assertRegex(first['last_check'], r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$')
+        self.assertEqual(first['sessions'], {OLD: {'action': 'skip', 'reason': 'it is live'}})
+        self.assertEqual(last['sessions'], {})
+        for name in ('started', 'last_work'):
+            self.assertEqual(last[name], first[name])
+        self.assertGreater(last['last_check'], first['last_check'])
+
+    def test_the_status_of_a_watchdog_that_is_dead(self):
+        self.run_loop(once=True)
+        guards.lock_by(self.lock, guards.GONE, 'its start')
+        before = self.files()
+        found = self.ap('status')
+        self.assertEqual((found['running'], found['pid']), (False, None))
+        self.assertIsNotNone(found['last_check'])
+        self.assertEqual(self.files(), before)
+
+    def test_the_status_with_a_damaged_file(self):
+        for text in ('[]', '{"sessions": null}', ''):
+            common.atomic_write(self.state / 'watchdog' / 'state.json', text)
+            self.assertEqual(self.ap('status')['sessions'], {})
 
 
 if __name__ == '__main__':

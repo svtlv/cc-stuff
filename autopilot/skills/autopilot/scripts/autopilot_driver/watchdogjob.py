@@ -9,6 +9,9 @@ folder, none with the test-only switch `AUTOPILOT_WATCHDOG=off`, and none on an 
 
 Only the functions here call the job manager for the watchdog, or write or remove its job file.
 Each one calls `require_allowed(root)` first, so no caller can go around the fence.
+
+A watchdog process has its own fence, `require_run_allowed(root)`: with the switch, it works on a
+state root in a temp folder only. So a test can run one, and no test can resume a live session.
 """
 import hashlib
 import os
@@ -64,6 +67,11 @@ def require_allowed(root):
     if not auto_start_allowed(root):
         raise Fenced(f'no watchdog job for the state root {root}: it is in a temp folder, '
                      'or the watchdog is off')
+
+
+def require_run_allowed(root):
+    if os.environ.get(SWITCH) and not in_temp(root):
+        raise Fenced(f'no watchdog for the state root {root}: the watchdog is off')
 
 
 def label(root):

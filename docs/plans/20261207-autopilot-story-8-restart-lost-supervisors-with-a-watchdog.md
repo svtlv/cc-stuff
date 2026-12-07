@@ -270,14 +270,14 @@ The Windows task shows no console window:
 - Modify: `watchdog.py`, `cli.py`
 - Create: `tests/test_autopilot_watchdog_kill.py`
 
-- [ ] Add `AP watchdog run` (hidden, with `--once`) with the single-instance lock (f)
-- [ ] Add the loop: one check each 2 minutes, durable `watchdog/state.json`, `watchdog/watchdog.log`, injected clock and sleep
-- [ ] Add the idle end (b): release the lock, read the work again, then exit with code 0
-- [ ] Add `AP watchdog status` (read only)
-- [ ] Add the crash points `watchdog.restart.decided` and `watchdog.restart.done`
-- [ ] Write in-process tests: second start, idle end, work that arrives at the end, status, no output streams
-- [ ] Write two kill tests with real processes: one new session, and the restart count stays correct
-- [ ] run project test suite - must pass before task 5
+- [x] Add `AP watchdog run` (hidden, with `--once`) with the single-instance lock (f)
+- [x] Add the loop: one check each 2 minutes, durable `watchdog/state.json`, `watchdog/watchdog.log`, injected clock and sleep
+- [x] Add the idle end (b): release the lock, read the work again, then exit with code 0
+- [x] Add `AP watchdog status` (read only)
+- [x] Add the crash points `watchdog.restart.decided` and `watchdog.restart.done`
+- [x] Write in-process tests: second start, idle end, work that arrives at the end, status, no output streams
+- [x] Write two kill tests with real processes: one new session, and the restart count stays correct
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Install and control the user job
 

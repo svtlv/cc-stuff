@@ -17,6 +17,13 @@ ends as one of these:
     retry            a lock was busy, or the child crashed: the next check tries again
     refused          resume refused it, or it crashed too often: no more tries
     budget used      too many restarts with no progress: the session is `failed` now
+
+`run` is the process: a check each CHECK_S, until IDLE_S passed without work. Its files are in
+the folder watchdog/ of the state root:
+
+    run.lock         held while a watchdog runs: one for each state root
+    state.json       the last check, for `AP watchdog status`
+    watchdog.log     JSON lines: the start, the end, and each action of a check once
 """
 import collections
 import contextlib
@@ -24,8 +31,9 @@ import json
 import os
 import sys
 import time
+import traceback
 
-from . import account, common, guard, hostenv
+from . import account, common, guard, hostenv, watchdogjob
 from .events import current_run
 from .flows import load_flow, step_id, STOP_STATES
 from .place import plan_branch
@@ -37,6 +45,9 @@ LIMIT_MARGIN_S = 120  # how long after the reset of its usage limit a session ge
 MAX_RESTARTS = 3  # the restarts of a chain with no progress
 MAX_CRASHES = 3  # the restarts of one session that end with no result
 CHILD_TIMEOUT_S = 20 * 60  # longer than one lock wait of the child (common.LOCK_WAIT_S)
+CHECK_S = 120  # from one check to the next
+IDLE_S = 30 * 60  # the watchdog ends after this time without work
+LOG_MAX = 1_000_000  # bytes: a longer watchdog.log becomes watchdog.log.1
 WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # a story with work left
 # a story in one of these states restarts no session (`design merge` handles a merging story)
 STORY_ENDS = ('done', 'failed', 'blocked', 'merging')
@@ -44,6 +55,9 @@ STORY_ENDS = ('done', 'failed', 'blocked', 'merging')
 RESTART, WAIT, SKIP, USER = 'restart', 'wait', 'skip', 'needs the user'
 RESTARTED, RETRY, REFUSED, SPENT = 'restarted', 'retry', 'refused', 'budget used'
 ERROR = 'error'  # the check of this session failed
+# why the watchdog ended
+IDLE, ONCE, SECOND = 'no work', 'one check', 'another watchdog runs'
+LOCK_LOST = 'lock lost'  # no end: it takes the lock again
 
 Session = collections.namedtuple('Session', 'id dir meta st guard')
 # work: the watchdog stays alive for this session
@@ -240,12 +254,13 @@ def folder_problem(s):
 
 def check(t=None):
     """One pass over all sessions: {session id: Decision}, after it did what it decided."""
+    watchdogjob.require_run_allowed(common.state_root())
     t = common.now() if t is None else t
     everyone, found = load_sessions(), {}
     for s in everyone.values():
         try:
             found[s.id] = check_session(s, everyone, t)
-        except Exception as exc:  # a damaged session never stops the check of the others
+        except (Exception, SystemExit) as exc:  # a damaged session never stops the others
             found[s.id] = Decision(ERROR, f'{type(exc).__name__}: {exc}', False)
     wake_point(found)
     return found
@@ -302,7 +317,10 @@ def resume(s, t):
                              + ', '.join(missing))
         if not count(s):
             return give_up(s, t)
-    return settle(s, *resume_child(s.id, env))
+    common.crash_point('watchdog.restart.decided')
+    result = resume_child(s.id, env)
+    common.crash_point('watchdog.restart.done')
+    return settle(s, *result)
 
 
 def child_env(s):
@@ -413,3 +431,129 @@ def tell(s, text, reason):
             typed = common.run_quiet(wake_argv(tab, line), timeout=20)[0] == 0
     if not typed:
         notify('autopilot', line)
+
+
+# --- the watchdog process
+
+def home():
+    """The folder of the watchdog in the state root."""
+    return common.state_root() / 'watchdog'
+
+
+def run_lock():
+    return home() / 'run.lock'
+
+
+def run(once=False, clock=time.time, sleep=time.sleep):
+    """The watchdog of this state root, or one check of it. Returns why it ended; a second one
+    ends at once."""
+    while True:
+        try:
+            with common.file_lock(run_lock(), wait=0, stale=0):
+                ended, failed = watch(once, clock, sleep)
+        except common.LockTimeout:
+            return SECOND
+        # a session that started before the release saw this watchdog and started none: look
+        # again. A session that starts after it starts a watchdog.
+        if ended == ONCE or ended == IDLE and not new_work(clock(), failed):
+            log(text=f'ended: {ended}')
+            return ended
+
+
+def watch(once, clock, sleep):
+    """The loop, under the run lock: (why it ended, the sessions whose last check failed)."""
+    started = worked = clock()
+    logged = {}  # session: what the log has about it
+    log(text='started', pid=os.getpid())
+    while True:
+        t = clock()
+        try:
+            found = check(t)
+        except Exception as exc:  # the state folder could not be read: the next check tries again
+            found = {'': Decision(ERROR, f'{type(exc).__name__}: {exc}', False)}
+        log_changes(found, logged)
+        if any(d.work for d in found.values()):
+            worked = t
+        save(started, t, worked, found)
+        failed = {sid for sid, d in found.items() if d.action == ERROR}
+        if once:
+            return ONCE, failed
+        if t - worked >= IDLE_S:
+            return IDLE, failed
+        sleep(CHECK_S)
+        owner = common.lock_owner(run_lock())
+        if not owner or owner[1] != os.getpid():  # somebody emptied the state folder
+            return LOCK_LOST, failed
+
+
+def new_work(t, failed):
+    """True when a check would find work now; it changes nothing. failed: the sessions whose last
+    check failed, which are no news."""
+    everyone = load_sessions()
+    for s in everyone.values():
+        with contextlib.suppress(Exception, SystemExit):  # a damaged session is no work
+            if s.id not in failed and (common.session_active(s.st)
+                                       or decide(s, everyone, t).work):
+                return True
+    return False
+
+
+def save(started, t, worked, found):
+    """state.json: the last check, with each session that it did not leave alone."""
+    with contextlib.suppress(OSError):  # a full disk does not end the watchdog
+        common.write_json(home() / 'state.json', {
+            'started': started, 'last_check': t, 'last_work': worked,
+            'sessions': {sid: {'action': d.action, 'reason': d.reason}
+                         for sid, d in found.items() if d.work or d.action != SKIP}})
+
+
+def log_changes(found, logged):
+    """Log each action of a check that the log does not have yet."""
+    for sid, d in found.items():
+        if logged.get(sid) != (d.action, d.reason):
+            logged[sid] = (d.action, d.reason)
+            if d.action != SKIP:
+                log(session=sid, action=d.action, reason=d.reason)
+
+
+def log(**entry):
+    """One line in watchdog.log: the watchdog can have no output stream (pythonw.exe). No error
+    leaves this function."""
+    path = home() / 'watchdog.log'
+    with contextlib.suppress(Exception):
+        if path.exists() and path.stat().st_size > LOG_MAX:
+            os.replace(path, path.with_name(path.name + '.1'))
+    with contextlib.suppress(Exception):
+        common.append_jsonl(path, {'t': time.strftime('%Y-%m-%d %H:%M:%S'), **entry})
+
+
+def status():
+    """What `AP watchdog status` shows. It reads only."""
+    owner = common.lock_owner(run_lock())
+    running = bool(owner) and not common.owner_gone(owner[1], owner[3])
+    st = common.read_json(home() / 'state.json')
+    st = st if isinstance(st, dict) else {}
+    times = {name: time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(st[name]))
+             if st.get(name) else None for name in ('started', 'last_check', 'last_work')}
+    return {'running': running, 'pid': owner[1] if running else None, **times,
+            'sessions': st.get('sessions') or {}, 'state_root': str(common.state_root()),
+            'log': str(home() / 'watchdog.log')}
+
+
+def cmd_watchdog_run(args):
+    """The watchdog process. Hidden: a job or a session start runs it."""
+    try:
+        watchdogjob.require_run_allowed(common.state_root())
+    except watchdogjob.Fenced as exc:
+        common.die(str(exc))
+    os.chdir(common.make_dirs(home()))  # it must not hold the folder that it was started in
+    try:
+        ended = run(args.once)
+    except Exception:
+        log(text='ended with an error', error=traceback.format_exc())
+        raise
+    common.emit({'ended': ended})
+
+
+def cmd_watchdog_status(args):
+    common.emit(status())
