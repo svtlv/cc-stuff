@@ -503,6 +503,107 @@ class RecoveryDocs(unittest.TestCase):
                     self.assertIn(f'| `{name}` |', table)
 
 
+class AccountSwitchDocs(unittest.TestCase):
+    """The references follow a change of the chat account, and never wait for the old reset."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    OUTCOMES = {'moved', 'blocked', 'held', 'failed', 'ended', 'long-limit'}
+
+    def test_each_outcome_of_a_session_is_documented(self):
+        from autopilot_driver import acctswitch as code
+        self.assertEqual(self.OUTCOMES, {code.MOVED, code.BLOCKED, code.HELD, code.FAILED,
+                                         code.ENDED, code.LONG_LIMIT})
+        driver = self.section('driver.md', '### The Account Switch')
+        chat = self.section('orchestrator.md', '## After an Account Change')
+        for outcome in self.OUTCOMES:
+            with self.subTest(outcome=outcome):
+                self.assertIn(f'| `{outcome}` |', driver)
+                self.assertIn(f'| `{outcome.upper()}` |', chat)
+
+    def test_the_stored_keys_and_files_are_documented(self):
+        from autopilot_driver import account, chataccount, switchreport
+        old = {'claude_config_dir': '/a', 'codex_home': 'default', 'orca_profile': 'default',
+               'account_id': 'unknown'}
+        info = {}
+        for record in (old, dict(old, claude_config_dir='/b')):
+            chataccount.note_account(info, record, 'chat')
+        self.assertIn('account_switch', info)
+        record = self.section('driver.md', '## The Account Record')
+        fields = [field for part in account.PARTS.values() for field in part]
+        for name in (*info, *fields, chataccount.CHAT_ACCOUNT):
+            with self.subTest(name=name):
+                self.assertRegex(record, rf'[`{{ ]{re.escape(name)}[`,}}]')
+        switch = self.section('driver.md', '### The Account Switch')
+        for key in (*info['account_switch'], 'settled'):
+            with self.subTest(key=key):
+                self.assertIn(f'| `{key}` |', switch)
+        for name in (chataccount.SWITCH_FILE, chataccount.MOVE_LOCK, switchreport.SEEN):
+            with self.subTest(file=name):
+                self.assertIn(f'{name}`', switch)
+
+    def test_each_crash_point_of_the_switch_is_documented(self):
+        from autopilot_driver import acctswitch, journal
+        body = self.section('driver.md', '### The Account Switch After a Kill')
+        self.assertEqual(re.findall(r'\| `(account-switch\.[^`]+)` \|', body), journal.crash_points(
+            acctswitch.KIND, [f'{step}-<session>' for step in acctswitch.SWITCH_STEPS]))
+
+    def test_a_chat_that_comes_back_checks_the_account_then_the_quota(self):
+        rule = self.section('limits.md', '## Check the Account First')
+        places = [rule.index(text) for text in (
+            '1. **Account:** run `AP flow next --flow <flow> --timeout 0`',
+            '2. **Quota:** run `AP quota-probe`',
+            '3. **Continue:** run `AP flow recover --flow <flow>`')]
+        self.assertEqual(places, sorted(places))
+        for body in (rule, self.section('orchestrator.md', '## Reattach'),
+                     self.section('recovery.md', '## After a Kill')):
+            for part in ('new chat', '"Continue where you left off"', 'wake-up'):
+                self.assertIn(part, body)
+        for name in ('orchestrator.md', 'recovery.md', 'control.md'):
+            with self.subTest(file=name):
+                self.assertIn('"Check the Account First" in `limits.md`',
+                              ' '.join(self.text(name).split()))
+
+    def test_after_a_change_nobody_waits_for_the_old_reset(self):
+        for name in ('orchestrator.md', 'recovery.md', 'worker.md', 'control.md'):
+            body = self.section(name, '## After an Account Change')
+            with self.subTest(file=name):
+                self.assertRegex(body, 'Do not wait for the reset of the old account')
+                if name != 'control.md':  # it sends a long limit to the line of the block
+                    self.assertIn('does not move by itself', body)
+                    self.assertIn('`AP resume <session>`', body)
+        for name in ('recovery.md', 'worker.md', 'control.md'):
+            with self.subTest(file=name):
+                self.assertRegex(self.section(name, '## After an Account Change'),
+                                 'Do not run [^.]*`AP resume`[^.]* that the driver moves')
+        self.assertIn('It does not move by itself. Run `AP resume <session>`',
+                      self.section('limits.md', '## Check the Account First'))
+        self.assertIn('| `ACCOUNT CHANGED: <old> → <new> ...` |',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+
+    def test_the_watcher_of_a_session_follows_its_new_id(self):
+        self.assertIn('AP next <new id> --worker <label> --catch-up',
+                      self.section('worker.md', '## After an Account Change'))
+        self.assertIn('AP next <new id> --catch-up',
+                      self.section('control.md', '## After an Account Change'))
+
+    def test_the_report_has_one_line_for_each_change(self):
+        self.assertIn('`switches`, one entry for each change of the chat account',
+                      self.section('report.md', '## Gather'))
+        line = next(x for x in self.text('report.md').splitlines()
+                    if x.startswith('**Account change:**'))
+        self.assertIn('one line for each entry of `switches`', line)
+
+    def test_the_readme_has_the_change_in_short_form(self):
+        body = self.section(ROOT / 'autopilot/README.md', '### After an Account Change')
+        self.assertIn('`AP resume <session>`', body)
+        self.assertIn('never stores the id, the email or a token', body)
+
+    def test_the_test_rules_name_the_temporary_home(self):
+        rules = self.section(ROOT / 'AGENTS.md', '## Autopilot Test Isolation')
+        self.assertIn('`tests/temp_home.py`', rules)
+        self.assertTrue((ROOT / 'tests/temp_home.py').is_file())
+
+
 class InstallDocWindowsRows(unittest.TestCase):
     """The Windows install rows tell the chat to run PowerShell with `pwsh` first."""
 

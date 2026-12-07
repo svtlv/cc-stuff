@@ -38,6 +38,9 @@ kill ─► work of a flow? ─ yes ─► AP flow recover --flow <flow> ─► 
 **Note:** `flow recover` finds what the kill stopped and changes nothing.
 Work outside a flow (`AP flow list` does not show it) needs only one command.
 
+In a new chat, after "Continue where you left off" or after a wake-up, check
+the account first, then the quota ("Check the Account First" in `limits.md`).
+
 | Action of `flow recover` | Do |
 |---|---|
 | `finish-op` | Run the given command: the one that the kill stopped, with the same arguments. It reads its journal and continues at the first open step. It does not repeat a push, a pull request, a merge or an answer that is already done (`resumed: true` in its output). |
@@ -107,6 +110,31 @@ AP question add --flow <flow> --from <label> --question "<reason> Do the step in
 Outside a flow, show the error of `AP resume` in the chat. Run `AP resume
 <session>` again when the user says that the step is done.
 
+## After an Account Change
+
+When the account of the chat changes, the driver moves the sessions of the old
+account itself ("After an Account Change" in `orchestrator.md`).
+
+- Do not wait for the reset of the old account.
+- Do not run `AP stop` or `AP resume` for a session that the driver moves. Run
+  `AP flow next --flow <flow>` (no flow: `AP next <session> --catch-up`). It
+  completes the move, also after a kill, and stops or resumes nothing twice.
+- A session that failed on a long limit does not move by itself. Run
+  `AP resume <session>`: it starts on the new account.
+- A session on a separate runner account stays there. It is not lost.
+
+`AP flow recover` gives these items after a change:
+
+| Action | Meaning |
+|---|---|
+| `finish-op` with `AP flow next --flow <flow> --timeout 0` | A session must still move, or a kill stopped the move. The chat runs the command, then `flow recover` again. |
+| `blocked` | The session cannot move: ticked work has no commit ("Exact Resume Lost"). |
+| `resume` | The session did not start again on the new account. `why` has the reason. |
+| `continue` for a worker that `was silent since the account change` | The worker can be alive, or gone with the old account. Send it the brief, or start it again under the same label. |
+
+**Note:** each row is one item. A session that the driver still moves has no
+other item.
+
 ## Known Problems
 
 | Signal in `last_error` / `recent_errors` | Fix | Safe without asking |
@@ -131,7 +159,7 @@ Outside a flow, show the error of `AP resume` in the chat. Run `AP resume
 | Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps. Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
 | `Not logged in` for the only usable executor | Needs the user to log in. Stop and say which CLI. | no |
-| Category `limit` (reset far away) | Decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
+| Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
 | `lost` (supervisor died) | Run `AP flow recover --flow <flow>` and do its action, or outside a flow `AP resume <session>`: for a run and for a plan session ("After a Kill"). A worktree run continues in its worktree, as above. | yes, but not after `exact resume lost:` |
 | `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
 | Same task fails 3× (validation/tests fail) | Diagnose (below). | per fix |

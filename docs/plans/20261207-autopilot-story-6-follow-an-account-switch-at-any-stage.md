@@ -280,11 +280,12 @@ This story gives one detection function and one switch operation. `flow next`, `
 - Modify: `docs/designs/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`, `AGENTS.md`
 - Delete: `docs/backlog/20261203-autopilot-account-switch-stalls-flow.md`
 
-- [ ] `limits.md`, `orchestrator.md`, `recovery.md`: a new chat, "Continue where you left off" or a wake-up checks the account first, then the quota probe. After `ACCOUNT CHANGED` it does not wait for the old reset. A session that failed on a long limit does not move by itself: use `AP resume`
-- [ ] `worker.md`, `control.md`: follow the new session id after `ACCOUNT CHANGED`; do not run `AP resume` for a session that the switch moves. `report.md`: one line for each switch
-- [ ] `driver.md`: `account_id`, `account_switch` and its outcomes, `switch.json`, the `account-switch` journal and its crash points. `autopilot/README.md`: the switch in short form
-- [ ] epic: add "**Settled in the Story 6 plan:**" with the answers to rows 11 and 12, when not already there. Do not edit the story table
-- [ ] delete the backlog item and its README lines; remove "the account-switch restart" from the open list of the supervisor item in that README
-- [ ] add one backlog item and README line for each side finding: `CLAUDE_CONFIG_DIR=~/.claude` reads as `default` but the runner reads another `.claude.json`; a new Codex login in the same `CODEX_HOME` is not detected; with no switch record, a manual `AP resume` moves a separate runner session to the account of the command. Add other real findings in the same way
-- [ ] `AGENTS.md`: add the `tests/temp_home.py` rule under "Autopilot Test Isolation"
-- [ ] run project test suite - must pass
+- [x] `limits.md`, `orchestrator.md`, `recovery.md`: a new chat, "Continue where you left off" or a wake-up checks the account first, then the quota probe. After `ACCOUNT CHANGED` it does not wait for the old reset. A session that failed on a long limit does not move by itself: use `AP resume`
+- [x] `worker.md`, `control.md`: follow the new session id after `ACCOUNT CHANGED`; do not run `AP resume` for a session that the switch moves. `report.md`: one line for each switch
+- [x] `driver.md`: `account_id`, `account_switch` and its outcomes, `switch.json`, the `account-switch` journal and its crash points. `autopilot/README.md`: the switch in short form
+- [x] epic: add "**Settled in the Story 6 plan:**" with the answers to rows 11 and 12, when not already there. Do not edit the story table
+- [x] delete the backlog item and its README lines; remove "the account-switch restart" from the open list of the supervisor item in that README
+- [x] add one backlog item and README line for each side finding: `CLAUDE_CONFIG_DIR=~/.claude` reads as `default` but the runner reads another `.claude.json`; a new Codex login in the same `CODEX_HOME` is not detected; with no switch record, a manual `AP resume` moves a separate runner session to the account of the command. Add other real findings in the same way
+- [x] `AGENTS.md`: add the `tests/temp_home.py` rule under "Autopilot Test Isolation"
+- [x] ➕ four more side findings have a backlog item: `AP stop` during a start, the lost owner of a resume, a switch that is not settled, the `session-start` hook. `AccountSwitchDocs` in `tests/test_autopilot_layout.py` checks the documents
+- [x] run project test suite - must pass

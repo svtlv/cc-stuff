@@ -54,7 +54,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `question extend QID (--by 30m \| --never)` | More time from now (a question that is not shown yet gets this time when it is shown), or no auto-answer. |
 | `question list --flow ID` | Every question of the flow, oldest first, with `head` and `open`, `open_block` (the short "Open question" block of the head: question, numbered options, recommendation, clock time of the default; the chat ends every reply with it while a head is open) and `default_in_s` for each question (seconds until the recommendation is taken; null when it never is). Every queue call first checks the queue: an open session question whose prompt is gone becomes `stale`, a kept answer whose prompt is open again is sent, and a shown head past its deadline takes its recommendation (`by auto`, `waited_min` since `shown`, logged). |
 | `probe host-lifetime [--report] [--stop]` | A check of what survives the end of a chat. It is a check only: no other command reads its result and it blocks no code. Without a flag it starts three dummy processes that write a heartbeat every 10 s for up to 24 h: `inherited` (detached start, host variables kept), `clean` (detached start, clean environment) and `job` (the user job, started as the supervisor is). It writes `<state>/probes/host-lifetime.json` and prints the three pids and the next step. End the chat (for Orca: switch the profile), then `--report` prints, per dummy: `method`, `pid`, `alive`, seconds since the last beat, the `host_vars` the dummy saw and `survived` (the pid is alive, its command line still names the probe, and its beat is fresh). A pid that belongs to another program shows `pid reused`, and an unreadable command line shows `identity unknown`: neither is signalled. The report also says whether the chat is the same chat (`same_chat`). `--stop` ends the dummies and releases the job. |
-| `account [--json]` | Print the account of this environment: `claude_config_dir`, `codex_home`, `orca_profile` (each a path or `default`) and the `label` (the Orca profile id, else `claude_config_dir`). It reads only `CLAUDE_CONFIG_DIR` and `CODEX_HOME`; the output holds no token, key or other value of the environment. `--json` is accepted: the output is always JSON. See "The Account Record" below and `limits.md`. |
+| `account [--json]` | Print the account of this environment: `claude_config_dir`, `codex_home`, `orca_profile` (each a path or `default`), `account_id` (a short hash of the Claude account, or `unknown`) and the `label` (the Orca profile id, else `claude_config_dir`). It reads only `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the account uuid of the Claude folder; the output holds no token, key, email or other value of the environment. `--json` is accepted: the output is always JSON. See "The Account Record" below and `limits.md`. |
 | `quota-probe [--cli claude\|codex] [--session ID]` | Is the account of this environment `free`, or `limited` until a reset time? Three steps in order, and a step with no answer goes on to the next: (1) the newest open limit episode of a session with the same account (`--session` reads that session only; an episode with no `account` or no reset time gives no answer): a future reset gives `limited`, a past one `free`, no process starts; (2) the CLI's own rate-limit record on disk, no call and no process (Claude: `rate_limit_info` in the transcripts; Codex: `rate_limits` of the `token_count` events in the rollouts); (3) Claude only: one cheap `claude -p` call (smallest model, low effort, no tools, no saved session, no MCP server, no hook, a fixed prompt, a timeout), at most once in 10 minutes for one account (cache: `<state>/quota/<key>.json`; a cached `free` can hide a limit younger than 10 minutes that has no episode and no disk record). `--cli` defaults to the executor of the repository config, else `claude`. Prints `ok`, `status` (`free` or `limited`), `resets_at`, `resets`, `resets_in_s`, `source` (`limit-episode`, `disk-record` or `model-call`), `model_call`, `account` (the record and its `label`), `cli`, `notes` (why a step gave no answer, never a raw reply) and, for step 3, `cached` and `checked_at`. With no answer (also Codex after steps 1 and 2): `ok` false, `error`, exit code 1. It never raises and never reads a credential file. |
 | `_supervise SDIR [--env-file F] [--launch-method M] [--launch-label L]` | Hidden: the supervisor process, started by `plan`, `plan-review`, `run` and `resume`; never call it by hand. `--env-file` is the clean environment of a service-manager start: the supervisor loads and deletes the file and starts itself again with it (`os.execve`, same pid; POSIX only). A start whose file is gone ends the manager job and exits 0 without a run. `--launch-method` (`launchd`, `launchctl-submit`, `systemd-run`, `job-breakaway`, `popen`) and `--launch-label` say how the launcher started it; the supervisor records them in `session.json` under `launch` with `host_vars` and `kept_account_vars`. The start result of `plan`, `plan-review`, `run` and `resume` has the same method as `launch_method`. |
 | `layout [--create]` | The docs layout: `folders` (`designs` = `docs/designs`, `plans` = the effective `plans_dir`, `completed`, `backlog` = `docs/backlog`, optional `architecture`), `files` (`CLAUDE.md`, `AGENTS.md`, the backlog `README.md`), `context_files` (`CLAUDE.md`, `AGENTS.md`, `docs/architecture/*.md` that exist), `missing` and `problems` (a plans folder that holds `docs/designs`). `--create` makes the missing folders (`.gitkeep` in empty ones) and a backlog `README.md` navigation skeleton, and lists them in `created`. It never makes `docs/architecture` and never makes the designs folder inside the plans folder. |
@@ -132,9 +132,18 @@ written back as an absolute path for the child processes.
 
 A limit belongs to an account. So a session, its limit episode and the chat of a
 flow record the account that their process runs under. The record is
-`{claude_config_dir, codex_home, orca_profile}`. Each value is a path or
-`default`. The record is not a token: it holds no token, key or other value of
-the environment. `AP account` prints it.
+`{claude_config_dir, codex_home, orca_profile, account_id}`. Each of the first
+three values is a path, an id or `default`. The record is not a token: it holds
+no token, key, email or other value of the environment. `AP account` prints it.
+
+`account_id` tells a new `/login` in the same folder. It is the first 12 hex
+characters of the SHA-256 of `oauthAccount.accountUuid`. The source is the
+`.claude.json` of the Claude folder (`~/.claude.json` for `default`). A missing,
+damaged or unreadable file or field gives `unknown`, and an old record with no
+field reads as `unknown`. An `unknown` id never counts as another account.
+
+A record has two parts, and each one can change alone: `claude`
+(`claude_config_dir`, `orca_profile`, `account_id`) and `codex` (`codex_home`).
 
 | Where | Key | Meaning |
 |---|---|---|
@@ -144,6 +153,12 @@ the environment. `AP account` prints it.
 | `flow.json` | `chat_account` | The record of the chat that watches the flow |
 | `flow.json` | `chat_account_owner` | The id of the chat that `chat_account` belongs to |
 | `flow.json` | `chat_account_at` | The time of the last change of the record |
+| `flow.json` | `chat_account_since` | `{claude, codex}`: when the chat came to the folder of that part. The first record has none |
+| `flow.json` | `account_switch` | The last change of the chat account ("The Account Switch" below) |
+
+A session with no flow has the `flow.json` keys in `chat-account.json`, in the
+folder of the first session of its resume chain (`restore_from`). So the holder
+of these keys is a flow or a resume chain, and a resume loses nothing.
 
 The supervisor starts with `account.env_for(record, hostenv.clean_env())`, so the
 supervisor and the runner run under the recorded account on purpose, not by
@@ -152,11 +167,85 @@ removed when it says `default`.
 
 The new-chat rule: the hook writes `chat_account` only for the owner chat. After a
 profile switch the new chat has a new id and is not the owner, so its hooks record
-nothing. Only `flow next` records the account of a new chat, because it makes that
-chat the owner. Until then `chat_account` is the account of the old chat. A reader
-(Story 6) compares `account.current()` of the running chat with `chat_account` only
-when `chat_account_owner` equals the chat id. A different `chat_account_owner`
-means that the stored account is stale.
+nothing. Only `flow next` (with no flow: `next`) records the account of a new chat,
+because it makes that chat the owner. Until then `chat_account` is the account of
+the old chat, and the hooks of the new chat only offer the command.
+
+### The Account Switch
+
+When the account of the chat changes, the driver stops each session on the old
+account and resumes it on the new one. It does not wait for the old reset. Two
+parts do this: `chataccount.observe` records the change, and each poll of a watch
+runs one pass of `acctswitch.switch`.
+
+```
+ flow start · flow next (start) · hooks          next of a flow session, each poll of flow next
+        │ the account of the chat                        │ no account: they only run the pass
+        ▼                                                │
+ observe ─► chat_account + account_switch (one write)    │
+        └────────────────────────┬───────────────────────┘
+                                 ▼
+ pass ─► each session on a left account: stop ─► resume on account_switch.to ─► outcome
+                                 ▼
+ decision of kind `switch` ─► ACCOUNT CHANGED (flow next, next, hooks) · flow recover · report
+```
+**Note:** only the left side reads the account of a process. A pass takes the
+account from the stored record. So an old process with the old environment cannot
+switch back.
+
+Only the owner chat records its account. A runner process (`AUTOPILOT_SESSION`), a
+process with no chat id and any other chat record nothing. A waiting `flow next`
+records only a new login in the folders that are stored. `next` of a session with
+no flow, without `--worker`, records too.
+
+| Key of `account_switch` | Meaning |
+|---|---|
+| `id` | The id of the change. Each new change gets a new id and empty `sessions` |
+| `switched_at` | The time of the change |
+| `to` | The newest account of the chat: the target of each move |
+| `from` | Each value that the chat left, as `{part, value, since, until}`. A second change adds to this list |
+| `sessions` | The outcome of each session, as `{outcome, text, at}` and, when there is one, `new_session` or `step` (what the user must do) |
+| `settled` | The time when no session was left to move. The key `account_switch` itself stays |
+
+A session moves when all of these are true:
+
+- One part of its account has a value that the chat left, and differs from `to`.
+- It uses that part. A Claude executor uses `claude`. A Codex executor or a Codex
+  external review uses `codex`.
+- It started while the chat used that value, or at most 120 s later
+  (`LATE_LAUNCH_S`): a launch from an old process. After a new login in the same
+  folder, the start time does not count. For a session that a switch started,
+  only `follows_chat` counts.
+- It is the newest session of its story and kind, and its flow does not stop.
+- It has not ended.
+
+Each other session stays: above all a separate runner account.
+
+| Outcome | Meaning | Tried again |
+|---|---|---|
+| `moved` | It continues as `new_session` on the new account | no |
+| `blocked` | A resume would lose ticked work with no commit, so it is not stopped | on each pass |
+| `held` | The same, found after the stop. The session is stopped | after a new switch, or `AP resume` of the user |
+| `failed` | It did not stop, or did not start again: `text` has the reason | after a new switch, or `AP resume` of the user |
+| `ended` | It ended by itself, the user stopped it, or the flow stops | no |
+| `long-limit` | It failed on a long limit before (`limit.handled_by` is `agent`). It is not moved, only named with `AP resume` | no |
+
+**Note:** each row is one value of `outcome`. The switch is settled when no
+session is ready, starting, `blocked`, `held` or `failed`.
+
+| File | Holds |
+|---|---|
+| `sessions/<id>/switch.json` | `{switch, parts, target}`: the move of that session. An `AP resume` of the user takes the target from here while `switch` is the newest id |
+| `sessions/<id>/move.lock` | Held from the start of a move to the end of its resume. `AP stop` waits for it, then stops the newest session |
+| `switch-seen.json` (first session of a chain) | How many `switch` decisions the chat of a session with no flow has seen. A flow has this count in its `seen.json` |
+| `<state>/quota/login-<key>.json` | The time of a new login in a Claude folder: `quota-probe` ignores older records of that folder |
+
+A running supervisor gets the message `{"switch": ...}` in its inbox. It logs the
+event `switch`, stops its runner and exits with no end status. It sends no more
+answers. So the session reads as lost, and the new supervisor restores it, without
+the limit of the old account ("Resume and Recovery"). A user stop wins over a
+switch, and a runner that ended with code 0 before the stop is `done`. The journal
+and its crash points are in "The Account Switch After a Kill".
 
 ## The `next` Report
 
@@ -342,7 +431,7 @@ Each multi-step operation keeps a step journal (`journal.py`): the file
 | Folder | Operations |
 |---|---|
 | `flows/<flow>/ops/` | the operations of a flow |
-| `sessions/<id>/ops/` | the publish of a single run, the resume of the session |
+| `sessions/<id>/ops/` | the publish of a single run, the resume of the session, the account switch of a resume chain with no flow |
 | `<state>/ops/` | a `run --new-worktree` without a flow (its session folder does not exist yet) |
 
 The rule: check the side effect, never repeat it. Each step first looks
@@ -466,6 +555,34 @@ plan edit. When a change must come first, the text starts with `exact resume
 lost: ` (`uncommitted.RESUME_LOST`): the refusal of `resume`, the `blocked`
 action of `flow recover`, and the decision of a supervisor that cannot
 continue on the run branch.
+
+### The Account Switch After a Kill
+
+The journal `account-switch.json` has the params `{switch: <id>}` and two steps for
+each session: `stop-<session>` and `resume-<session>`. Its data `moves` has one
+entry for each session, stored before the first side effect of its move. An entry
+with no `outcome` is an open move. Each pass completes the open moves first, also
+when the session is not ready any more.
+
+| Crash point | What the kill leaves | The next pass |
+|---|---|---|
+| `account-switch.begin` | a journal, and a session that still runs | finds the session again and moves it |
+| `account-switch.stop-<session>.before` | an open move, and a session that still runs | stops it |
+| `account-switch.stop-<session>.done` | a supervisor that is gone | finds that, stops nothing and resumes |
+| `account-switch.resume-<session>.before` | the same | resumes on the newest account |
+| `account-switch.resume-<session>.done` | a new session with `restore_from` | finds it, starts nothing and writes the outcome |
+| `account-switch.end` | a journal in which each move has an outcome | deletes it |
+| `account-switch.closed` | no journal | writes `settled` |
+
+**Note:** each row is one point of a kill. No row gives a second stop or a second
+resume, because the check of each step looks for its effect first.
+
+- A resume that a kill stopped has its own journal (`resume.json`). The pass
+  calls `resume_session` again, and that finishes it.
+- A newer switch takes the open moves of the older one over. They end on the
+  newest account.
+- A busy lock is not an outcome: the move stays open for the next pass.
+- A pass writes its outcomes only while its switch id is the stored one.
 
 ### The Question of a Lost Session
 

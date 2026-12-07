@@ -22,13 +22,15 @@ duration, attempts, restarts, errors, `task_log`, `router_fallbacks`,
 during the session: time, `section`, `phase`, `task`, `model`, `how`,
 `fallback`); the full decision log in time order; `without_user`, every
 decision that the user did not make (by `auto`, `agent`, `autopilot`,
-`agrouter` or `ralphex`; user answers, notes and `subagents` entries are
-not in it);
-`timeouts`, the subset taken on a timeout; `subagents`, one entry for each
-worker start that `AP route-agent` decided (`role`, `type`, `host`, `model`,
-`effort`, `source`, `cached`, `reason`); and, on the run's branch, the
-commits and a diffstat against the default branch. Also read the final
-plan file (it may have moved to `<plans_dir>/completed/`).
+`agrouter` or `ralphex`; user answers, notes, account changes and
+`subagents` entries are not in it);
+`timeouts`, the subset taken on a timeout; `switches`, one entry for each
+change of the chat account (`t`, `old`, `new`, `stage`, `story` and, in
+`sessions`, the last `outcome` of each session that it touched);
+`subagents`, one entry for each worker start that `AP route-agent` decided
+(`role`, `type`, `host`, `model`, `effort`, `source`, `cached`, `reason`);
+and, on the run's branch, the commits and a diffstat against the default
+branch. Also read the final plan file (it may have moved to `<plans_dir>/completed/`).
 
 A flow with workers adds four fields; they are empty or null for a SIMPLE
 flow:
@@ -84,6 +86,7 @@ which task stopped and why, at the top.
 **Epic:** <title> · `<design path>` · `epic/<slug>`, only for a COMPLEX flow
 **Pull request:** <link> into <base> (a draft with its reasons, or ready) | pushed only: <reason> | not published: <reason>
 **Worktree:** <path> (kept for review; after the merge: `git worktree remove <path>`), only for a run in a new worktree
+**Account change:** <time> · <old> → <new> · <stage>, <stories> · <N> sessions moved; one line for each entry of `switches`, none when the list is empty
 **Decided without you:** <N> decisions. Review them below.
 
 ## 1. Decided without you
@@ -149,7 +152,8 @@ with the story when it has one. When the list is empty, write "None."
 ## 3. Open items
 Only items that need the user: failed or skipped tasks, problems that
 are not solved, a missing key, tests that do not pass, sessions that are
-still alive. Then one to three next steps (for example: review the
+still alive, sessions that an account change left `blocked`, `held`,
+`failed` or `long-limit` (an entry of `switches`). Then one to three next steps (for example: review the
 branch and open a PR). When nothing is open, write "None." and give the
 one next step.
 ```

@@ -124,6 +124,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 
 - A test that starts a real supervisor sets `AUTOPILOT_LAUNCH_METHOD=popen`. This test-only hook forces the plain start, so no test calls a real `launchctl` or `systemd-run`.
 - A test uses its own temporary state folder. It never sets, changes or deletes the live `AUTOPILOT_STATE_DIR` or `~/.local/state/autopilot`.
+- A test never reads the real home folder, `~/.claude.json` or a login. `tests/temp_home.py` gives the test process and its children a temporary `HOME` and removes `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `AUTOPILOT_SESSION`. Import it before the driver. `tests/test_autopilot.py` imports it already; add the import to a test file that does not import `test_autopilot` and reaches `account.current()` or starts a host CLI.
 
 ## Testing a Plugin Locally
 

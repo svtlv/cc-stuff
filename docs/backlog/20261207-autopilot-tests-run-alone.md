@@ -24,4 +24,4 @@ A run of one class or one file is the fast way to check a change, and a parallel
 
 ## Related work
 
-- [Follow an account switch at any stage (Story 6)](../plans/20261207-autopilot-story-6-follow-an-account-switch-at-any-stage.md): Tasks 1 and 2 found this.
+- [Follow an account switch at any stage (Story 6 of the epic)](../designs/20261206-autopilot-limit-recovery.md): Tasks 1 and 2 of its plan found this.
