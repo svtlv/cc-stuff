@@ -31,10 +31,12 @@ The linked records contain the requirements, status, and owner decisions. This o
     Verify all three wrappers and the real CLI path. Coordinate with persistent ralphex resume; do not pin a model.
 12. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
     Preserve stop, review-break, and restart behavior.
-13. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-14. [Avoid a task-start line after all tasks finish](20261202-autopilot-task-line-after-all-done.md) (P3).
-15. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
-16. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
+13. [Use the ralphex design step to write an epic](20261207-autopilot-use-ralphex-design-step.md) (P2).
+    Needs ralphex.windows v1.7.0-windows.7 or newer. Keep the design check, the epic branch, and the parallel stories in autopilot.
+14. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
+15. [Avoid a task-start line after all tasks finish](20261202-autopilot-task-line-after-all-done.md) (P3).
+16. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
+17. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
 
 ## Value decision open (`worth: later`)
