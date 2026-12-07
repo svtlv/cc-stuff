@@ -147,6 +147,28 @@ Log in with `claude auth login`, `codex login`, `gh auth login` or
 `glab auth login`. A login that opens a browser is a step of the user: use
 the next part.
 
+## The Codex Sandbox
+
+Codex must also work, not only be installed. When it does reviews or does the
+work, `AP doctor` and `AP setup-check` run `codex sandbox -- true` (Windows:
+`codex sandbox -- cmd /c exit 0`). The check makes no model call. A mode with
+no sandbox gets no check.
+
+A failed check shows `codex sandbox:` with the last error line. Its `fix`
+holds the commands when the driver knows them.
+
+| Check failed | Do |
+|---|---|
+| with commands | show each command, in their order, as in "When Setup Cannot Install a Tool". They need `sudo`, so they are a step of the user |
+| with no command | show the error, and ask the user to repair the sandbox of the computer |
+
+Wait for "done", then check again with `AP setup-check`. Never suggest
+`danger-full-access` as a fix: it turns the sandbox off.
+
+The item is required only when no agent can do the work. Else it is optional:
+after a failed review check, runs skip the Codex review. An existing flow and
+a resume never wait for this check.
+
 ## When Setup Cannot Install a Tool
 
 | Case | Examples |

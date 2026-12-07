@@ -6,7 +6,7 @@ check it, which never blocks. A command that a repository file sets never starts
 goes through a routing wrapper or `agrouter exec`: that can send a paid request. The Git remote
 gets one push dry run, which changes nothing and cannot ask for a password. Only with
 `routing` does the router make one paid decision (routecheck). No text holds a config value or
-the output of a tool.
+the output of a tool, but for the last error line of a failed `codex sandbox` check.
 """
 import os
 import re
@@ -199,16 +199,35 @@ def agent_check(name, repo, cfg, cli_args, env, host, chat, offline):
     return state, gate.SETUP
 
 
-def agent_rows(repo, cfg, executor, checks, cli_args, env):
+def sandbox_check(repo, cfg, env, host):
+    """{'review' | 'work': failed sandbox check or None} of the codex that a run starts.
+
+    {} when there is no such file, or when a command of the user takes its place.
+    """
+    if capabilities.custom_command(repo or host.cwd, cfg, 'codex'):
+        return {}
+    path = toolcheck.lookup('codex', host)[0]  # never a file of the repository
+    if not path:
+        return {}
+    return {use: capabilities.sandbox_failure(mode, env, path)
+            for use, mode in zip(('review', 'work'), capabilities.sandbox_modes(cfg))}
+
+
+def agent_rows(repo, cfg, executor, checks, cli_args, env, sandbox=None):
     """The rows of claude and codex.
 
     The executor is required. When Claude cannot work, the Codex fallback is; when neither can,
     both are, and one of the two is sufficient. checks: {name: (state, fix)} of agent_check.
+    sandbox: the result of sandbox_check: a failed one makes Codex not ready for that use.
     """
     folder = repo or os.getcwd()
+    sandbox = sandbox or {}
 
     def judged(name, run_by=None, **options):
         checked = checks[name][0]
+        failed = sandbox.get('work') if name == 'codex' else None
+        if failed and checked[0] is not False:
+            checked = False, failed['reason']
         state = (run_by or capabilities.executor_state)(folder, cfg, name, checked, env=env,
                                                         **options)
         # a command of the user that does not start: the state only knows that it is there
@@ -223,13 +242,17 @@ def agent_rows(repo, cfg, executor, checks, cli_args, env):
             needed = {other} if states[other][0] is not False else set(AGENTS)
     else:  # the second CLI only reviews
         states[other] = judged(other, capabilities.command_state)
+    review = sandbox.get('review')
+    if review and 'codex' not in needed and states['codex'][0] is not False:
+        states['codex'] = False, review['reason']
+    repairs = {f['reason']: capabilities.sandbox_advice(f) for f in sandbox.values() if f}
     rows = []
     for name in AGENTS:
         ready, why = states[name]
         text = f'{name} is installed and logged in' if ready else why
         if ready is False and name == executor and executor not in needed:
             text = f'{why}: runs use the Codex executor'
-        fix = (checks[name][1] or gate.SETUP) if ready is False else None
+        fix = (repairs.get(why) or checks[name][1] or gate.SETUP) if ready is False else None
         rows.append(row(f'agent:{name}', ready, text, fix, name in needed))
     return rows
 
@@ -437,8 +460,12 @@ def report(repo, env, entries=(), cli_args=(), routing=False):
         hosted = [pool.submit(host_cli_row, remote, env, host, chat)] \
             if remote[1] in tools.HOST_CLIS else []
         pushed = pool.submit(push_rows, repo, remote, host, offline)
-    checks = {name: job.result() for name, job in agents.items()}
-    logins = agent_rows(repo, cfg, executor, checks, cli_args, env)
+        checks = {name: job.result() for name, job in agents.items()}
+        # a codex that cannot work gets no sandbox check
+        sandboxed = pool.submit(sandbox_check, repo, cfg, env, host) \
+            if checks['codex'][0][0] is not False else None
+    logins = agent_rows(repo, cfg, executor, checks, cli_args, env,
+                        sandboxed.result() if sandboxed else None)
     items = [runner.result(), *(job.result() for job in named), python_row(), *logins,
              *local_rows(repo, cfg, routed, cli_args, env),
              *(router_rows(repo, env, host, executor, logins) if routing and routed else []),

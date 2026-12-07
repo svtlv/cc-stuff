@@ -1168,7 +1168,8 @@ class DoctorLaunch(unittest.TestCase):
         self.env = dict(os.environ, AUTOPILOT_STATE_DIR=str(self.state), AUTOPILOT_NO_ROUTER='1',
                         AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
                         RALPHEX_CONFIG_DIR=str(base / 'no-runner-config'),
-                        AGROUTER_CONFIG_DIR=str(base / 'no-router-config'), PYTHONUTF8='1')
+                        AGROUTER_CONFIG_DIR=str(base / 'no-router-config'), PYTHONUTF8='1',
+                        **autopilot_ready.NO_SANDBOX_CHECK)
 
     def doctor_json(self):
         res = subprocess.run([sys.executable, str(DRIVER), 'doctor', '--json'], cwd=self.repo,
@@ -1624,7 +1625,8 @@ class Reconfigure(unittest.TestCase):
             'claude_args = exec claude --doc=AGENTS.md --doc=gone.md -- --verbose --output-format stream-json\n'
             'task_model = :\nreview_model = opus:\n')
         self.env = dict(os.environ, RALPHEX_CONFIG_DIR=str(glob), AGROUTER_CONFIG_DIR=str(glob / 'r'),
-                        AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none')
+                        AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none',
+                        **autopilot_ready.NO_SANDBOX_CHECK)
 
     def ap(self, *args):
         res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo, env=self.env,
@@ -2068,8 +2070,9 @@ class PlanReviewPick(unittest.TestCase):
         self.assertEqual(self.pick(revised=1), 'Skip review')
 
     def test_the_external_review_is_recommended_whatever_the_config_says(self):
-        with unittest.mock.patch.object(timing, 'autopilot_config',
-                                        return_value={'plan': 'off'}), \
+        with unittest.mock.patch.dict(os.environ, autopilot_ready.NO_SANDBOX_CHECK), \
+                unittest.mock.patch.object(timing, 'autopilot_config',
+                                           return_value={'plan': 'off'}), \
                 unittest.mock.patch.object(capabilities, 'codex_status', return_value=(True, None)), \
                 unittest.mock.patch.object(capabilities, 'claude_status', return_value=(True, None)):
             plan = capabilities.review_capability('/nonexistent', {})['plan_review']
@@ -3781,7 +3784,8 @@ class ExecutionChecks(unittest.TestCase):
         rdir.mkdir(exist_ok=True)
         (rdir / 'config').write_text(router)
         with unittest.mock.patch.dict(os.environ, {'AGROUTER_CONFIG_DIR': str(rdir),
-                                                   'AUTOPILOT_CODEX_LOGIN_OK': '1'}), \
+                                                   'AUTOPILOT_CODEX_LOGIN_OK': '1',
+                                                   **autopilot_ready.NO_SANDBOX_CHECK}), \
                 unittest.mock.patch.object(capabilities, 'tool_info',
                                            return_value={'version': 'codex-cli 0.169.0'}), \
                 unittest.mock.patch.object(capabilities, 'claude_status', return_value=(True, None)), \

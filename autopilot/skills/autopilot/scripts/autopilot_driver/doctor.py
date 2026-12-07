@@ -18,7 +18,7 @@ from .docsconfig import claude_docs, doc_drift, parse_wrapper
 from .updates import (install_via, latest_versions, pending_updates, runner_version, skip_updates,
                       tool_info)
 from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
-                           runner_has_plan_review, spec_mode, spec_problems)
+                           runner_has_plan_review, sandbox_advice, spec_mode, spec_problems)
 from .gate import repo_config_states, routes_through_router
 from .sessions import list_sessions
 from .layout import detect_layout
@@ -257,31 +257,72 @@ def agent_states(info):
         elif row['fits'] is False:
             states[name] = False, f'{name} is older than the runner needs'
         elif reviews:
-            states[name] = capabilities.agent_state(reviews[name], offline)
+            use = reviews['codex_executor' if name == 'codex' else name]
+            states[name] = capabilities.agent_state(use, offline)
         else:  # outside a repository there are no review checks
             states[name] = row['login'], f'{name} is not logged in'
     return states
 
 
-def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=()):
+def review_lines(reviews, executor):
+    """(lines, fixes, agent_lines, item_names) of setup_incomplete from the review capability.
+
+    A line of a failed Codex sandbox names the error and the commands that repair it; fixes
+    holds those commands as the fix of its item.
+    """
+    lines, fixes, agent_lines, item_names = [], {}, set(), {}
+    execution, work, review = (reviews[key] for key in ('execution', 'codex_executor', 'codex'))
+    # the repair of each use whose sandbox check failed, else None
+    work_repair, review_repair = (sandbox_advice(use) if 'fix' in use else None
+                                  for use in (work, review))
+
+    def say(text, repair=None):
+        lines.append(text)
+        if repair:
+            fixes[text] = repair
+
+    if not execution['usable'] and execution['state'] is not None:  # None: not checked
+        broken = work_repair if executor == 'codex' else None
+        action = broken or ((execution['fallback_blocker'] or 'this run can fall back to Codex')
+                            if execution['fallback'] else 'run autopilot-setup or log in')
+        say(f"{execution['reason']}: {action}", broken)
+        agent_lines.add(lines[-1])
+    code_review = reviews['code_review']
+    if code_review['tool'] == 'codex' and not code_review['usable']:
+        repair = f'{review_repair}; ' if review_repair else ''
+        say(f"external code review uses codex, but {code_review['reason']}: runs will skip it "
+            f'({repair}or set external_review_tool = none)', review_repair)
+        item_names[lines[-1]] = 'review_model'
+    # Codex cannot take over from Claude; one line for each error is enough
+    if work_repair and executor == 'claude' and (
+            not execution['usable'] or code_review['reason'] != work['reason']):
+        say(f"Codex cannot take over from Claude: {work['reason']}: {work_repair}", work_repair)
+        if not execution['usable']:
+            agent_lines.add(lines[-1])
+    return lines, fixes, agent_lines, item_names
+
+
+def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=(), item_fixes=None):
     """setup_gate and setup_case of a doctor report.
 
     The setup_incomplete lines become optional items, but for those that a required item says
     already: the covered lines, and the agent_lines when the `agent` item is open. item_names:
-    {line: item name} for a line that has its own one.
+    {line: item name} for a line that has its own one. item_fixes: {line: fix} in the same way.
     """
     rows = info['tool_check']['tools']
     required = gate.required_items(repo, cli_args=cli_args)
     if not any(entry['item'] == 'agent' for entry in required):
+        work = (info.get('reviews') or {}).get('codex_executor') or {}
         required += gate.login_items(repo, cfg, info['cli_config']['executor'], agent_states(info),
-                                     cli_args)
+                                     cli_args, sandbox_advice(work) if 'fix' in work else None)
     listed = {entry['item'] for entry in required}
     required += [entry for entry in gate.broken_tool_items(rows) if entry['item'] not in listed]
     required += gate.repo_tool_items(rows)
     if any(entry['item'] == 'agent' for entry in required):
         covered = covered | agent_lines
 
-    optional = [gate.item(item_names.get(text, 'advice'), text, gate.SETUP)
+    item_fixes = item_fixes or {}
+    optional = [gate.item(item_names.get(text, 'advice'), text, item_fixes.get(text, gate.SETUP))
                 for text in info['setup_incomplete'] if text not in covered]
     optional += [gate.item(f"update:{update['tool']}", f"{update['tool']} {update['installed']} "
                            f"has a newer release: {update['latest']}",
@@ -390,7 +431,7 @@ def cmd_doctor(args):
         missing.append('model router (agrouter) is not installed')
     incomplete = []
     warnings = []
-    covered, agent_lines, item_names = set(), set(), {}  # for setup_state
+    covered, agent_lines, item_names, item_fixes = set(), set(), {}, {}  # for setup_state
     if cli:
         info['cli']['plan_review'] = runner_has_plan_review(cli)
         if info['cli']['plan_review'] is False:
@@ -436,17 +477,11 @@ def cmd_doctor(args):
                 agent_lines.add(incomplete[-1])
     if repo:
         info['reviews'] = review_capability(repo, cfg)
-        execution = info['reviews']['execution']
-        if not execution['usable'] and execution['state'] is not None:  # None: not checked
-            action = (execution['fallback_blocker'] or 'this run can fall back to Codex') \
-                if execution['fallback'] else 'run autopilot-setup or log in'
-            incomplete.append(f"{execution['reason']}: {action}")
-            agent_lines.add(incomplete[-1])
-        code_review = info['reviews']['code_review']
-        if code_review['tool'] == 'codex' and not code_review['usable']:
-            incomplete.append(f"external code review uses codex, but {code_review['reason']}: "
-                              'runs will skip it (or set external_review_tool = none)')
-            item_names[incomplete[-1]] = 'review_model'
+        lines, fixes, agent, names = review_lines(info['reviews'], executor)
+        incomplete += lines
+        item_fixes.update(fixes)
+        agent_lines.update(agent)
+        item_names.update(names)
     info['missing_tools'] = missing
     info['setup_incomplete'] = incomplete
     info['tool_check'] = tool_check
@@ -455,7 +490,8 @@ def cmd_doctor(args):
     info['warnings'] = warnings + [
         f'{path} holds a secret that other users of this computer can read: run chmod 600 '
         f'{shlex.quote(path)}' for path in info['readable_secret_files']]
-    info.update(setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args))
+    info.update(setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args,
+                            item_fixes))
     sessions = [s for s in list_sessions(repo) if s['alive']] if repo else []
     info['active_sessions'] = sessions
     info['supervisor_launch'] = {'preferred': jobs.preferred_method(), 'note': LAUNCH_NOTE}

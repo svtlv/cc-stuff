@@ -3,7 +3,8 @@
 It only reads files and looks up commands, so it is quick: it starts no login, version or
 template process. A caller that has run such checks gives their results (tool rows and login
 states) as arguments, and the config changes come from the record of the last detection.
-Each open item is {item, text, fix}. A text names a file, a key or a tool, never a value.
+Each open item is {item, text, fix}. A text names a file, a key or a tool, never a value. The
+reason of a failed Codex sandbox check is its last error line.
 """
 import os
 import shutil
@@ -141,17 +142,19 @@ def agent_items(repo, cfg, executor, cli_args):
                  f'install Claude Code or Codex; {SETUP}')]
 
 
-def login_items(repo, cfg, executor, states, cli_args=()):
+def login_items(repo, cfg, executor, states, cli_args=(), repair=None):
     """The `agent` item when the logins leave no agent that can do the work.
 
-    states: {'claude': (True | False | None, reason), 'codex': ...}; None never blocks.
+    states: {'claude': (True | False | None, reason), 'codex': ...}; None never blocks. The
+    codex state is the one of the work. repair: what repairs the Codex sandbox, when its failed
+    check is why Codex cannot work.
     """
     repo = repo or os.getcwd()
     if executor == 'codex':
         works, why = executor_state(repo, cfg, 'codex', states['codex'])
         return [] if works is not False else [
             item('agent', f'the Codex executor cannot work: {why}',
-                 f'log in with codex login; {SETUP}')]
+                 f"{repair or 'log in with codex login'}; {SETUP}")]
     works, why = executor_state(repo, cfg, 'claude', states['claude'])
     if works is not False:
         return []
@@ -159,8 +162,9 @@ def login_items(repo, cfg, executor, states, cli_args=()):
                                     cli_args=cli_args)
     if other is not False:
         return []
-    return [item('agent', f'{why}, and Codex cannot take over: {blocked}',
-                 f'log in with claude auth login or codex login; {SETUP}')]
+    fix = f'log in with claude auth login, or {repair}' if repair \
+        else 'log in with claude auth login or codex login'
+    return [item('agent', f'{why}, and Codex cannot take over: {blocked}', f'{fix}; {SETUP}')]
 
 
 def broken_tool_items(rows):

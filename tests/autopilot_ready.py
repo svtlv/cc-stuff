@@ -18,6 +18,9 @@ CONFIGS = {'.ralphex/config': '# ralphex configuration\n',
 ROUTER_CONFIG = {'.agrouter/config': '# agrouter embedded defaults\n'}
 LOGGED_IN = json.dumps({'loggedIn': True})
 FAKE_KEY = 'sk-test-not-a-key'
+# turns the Codex sandbox check off (as in the runner image, which has no sandbox): a test that
+# keeps the PATH of this computer then never starts the sandbox of a real codex
+NO_SANDBOX_CHECK = {'RALPHEX_DOCKER': '1'}
 _made = {}
 
 

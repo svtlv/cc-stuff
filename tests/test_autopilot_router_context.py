@@ -12,6 +12,8 @@ import unittest.mock
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import doctor  # noqa: E402
 
 SETUP = ROOT / 'autopilot/skills/autopilot-setup'
@@ -42,7 +44,8 @@ class RouterContext(unittest.TestCase):
         self.env = dict(os.environ, RALPHEX_CONFIG_DIR=str(self.glob),
                         AGROUTER_CONFIG_DIR=str(self.glob / 'r'),
                         AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none',
-                        AUTOPILOT_NO_ROUTER='1', AGROUTER_CLASSIFIER_API_KEY='')
+                        AUTOPILOT_NO_ROUTER='1', AGROUTER_CLASSIFIER_API_KEY='',
+                        **autopilot_ready.NO_SANDBOX_CHECK)
 
     def write(self, rel, text):
         path = self.repo / rel

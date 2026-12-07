@@ -47,7 +47,7 @@ class Repo(unittest.TestCase):
                         AGROUTER_CONFIG_DIR=str(base / 'no-router-config'),
                         AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
                         AUTOPILOT_STATE_DIR=str(base / 'state'), PYTHONUTF8='1',
-                        AUTOPILOT_WAKE='off')
+                        AUTOPILOT_WAKE='off', **autopilot_ready.NO_SANDBOX_CHECK)
         patcher = unittest.mock.patch.dict(os.environ, {'RALPHEX_CONFIG_DIR': self.env['RALPHEX_CONFIG_DIR']})
         patcher.start()
         self.addCleanup(patcher.stop)

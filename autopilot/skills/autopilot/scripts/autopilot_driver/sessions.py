@@ -16,7 +16,8 @@ from .common import (
 from .findcli import find_cli
 from .timing import load_policy
 from .capabilities import (
-    codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review)
+    codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review,
+    sandbox_advice)
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
 from .layout import context_block, detect_layout
@@ -336,14 +337,16 @@ def finish_launch(sdir, meta, flow):
     return session_result(sdir, meta, st)
 
 
-def new_command(cli, kind, target, cli_args, repo, prompt, review_only):
+def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing=False):
     """(session.json keys, decisions to log) of a new session: the runner argv with the flags
     that autopilot adds, and the executor that is usable now (none ends the command). A login
-    that the driver cannot check never ends it. A decision is (text, reason[, kind])."""
+    that the driver cannot check never ends it. existing: a session of an existing flow, which
+    a failed Codex sandbox never stops. A decision is (text, reason[, kind])."""
     effective = gate.effective_config(repo, cli_args)
     executor = effective.get('executor') or 'claude'
-    capabilities = review_capability(repo, dict(effective, executor=executor))
+    capabilities = review_capability(repo, dict(effective, executor=executor), existing)
     execution = capabilities['execution']
+    codex = capabilities.get('codex_executor') or {}  # Codex as the one that does the work
     fallback, decisions = {}, []
     if not execution['usable']:
         blocker = codex_fallback_blocker(repo, effective, cli_args) \
@@ -358,8 +361,15 @@ def new_command(cli, kind, target, cli_args, repo, prompt, review_only):
                               execution['reason'], 'note'))
         elif blocker:
             die(f"{execution['reason']}; {blocker}")
+        elif 'fix' in codex:  # the sandbox check failed
+            other = '' if executor == 'codex' else f"; Codex cannot take over: {codex['reason']}"
+            die(f"{execution['reason']}{other}; {sandbox_advice(codex)}")
         else:
             die(f"{execution['reason']}; run autopilot-setup or log in before starting")
+    if executor == 'codex' and codex.get('sandbox'):
+        failed = codex['sandbox']
+        decisions.append(('started the Codex executor although its sandbox check failed',
+                          f"{failed['reason']}; {sandbox_advice(failed)}", 'note'))
     argv = [cli, '--no-color']
     if kind == 'plan':
         argv += ['--plan-review', target] if review_only else ['--plan', prompt or target]
@@ -425,7 +435,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     review_only = (extra or {}).get('mode') == 'review'
     source = (extra or {}).get('restore_from')
     command, decisions = resumed_command(source, cli) if source else new_command(
-        cli, kind, target, cli_args, repo, prompt, review_only)
+        cli, kind, target, cli_args, repo, prompt, review_only, flow_exists(flow, repo))
     stamp = time.strftime('%Y%m%d-%H%M%S')
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid

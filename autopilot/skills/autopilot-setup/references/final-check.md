@@ -131,6 +131,7 @@ build check:
 | Item of a problem | Fix |
 |---|---|
 | `ralphex`, `agrouter`, `git`, `python`, `agent:*`, `repo_tool:*`, `gh`, `glab` | Stage 3 (`tool-check.md`) |
+| `agent:codex` with `codex sandbox:` in its `text` | "The Codex Sandbox" in `tool-check.md`: show the `fix` commands, wait for "done" and check again |
 | `repo_config:<path>` | Stage 4 (`repo-config.md`) |
 | `classifier_key`, `router_decision` with a refused key or no key | Stage 5 (`classifier-key.md`) |
 | `notify:*` | "A Setting That Stops Runs" in `notifications.md` |

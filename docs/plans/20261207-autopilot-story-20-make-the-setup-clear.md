@@ -973,22 +973,24 @@ Note from Task 18: "Fix and Check Again" in `references/final-check.md` maps eac
 
 Note from Task 23: the setup `SKILL.md` has about 1,940 of its 2,000 words, so put the sandbox text into `tool-check.md` and `final-check.md`.
 
-- [ ] add the sandbox check of decision 33 to `capabilities.py`, with the environment as an argument; keep the result for the process, so that one command runs it one time
-- [ ] split the one value `codex_ok` of `review_capability` into a review state (`codex`) and an executor state (`codex_executor`), each with its own effective sandbox (decision 33); skip the check for `danger-full-access`
-- [ ] let `code_review` read the review state; let `execution`, the fallback in `review_capability` and the agent state function read the executor state
-- [ ] in `supervisor/core.py`, make the Claude fallback read `cap['codex_executor']` for `usable` and `reason`, not `cap['codex']`
-- [ ] give exit code 2 the state unknown (decision 33)
-- [ ] for a new session of an existing flow (decision 17), make `new_command()` keep the configured executor and the Codex fallback when only the sandbox check failed, and log a note with the error and the fix
-- [ ] put the error and the fix commands into `reviews.codex`, `setup_incomplete` and the items of `setup_gate` and `AP setup-check`
-- [ ] write the skill text: show the fix commands in order, wait for "done" and check again (the rules of "When setup cannot install a tool"); never suggest `danger-full-access`
-- [ ] document the check in `reviews.md` and `driver.md`
-- [ ] write tests with a fake or patched `codex` only (never the real one): a failed check gives `usable: false` with the error as the reason; the Ubuntu error gives the three commands; another error gives no commands
-- [ ] write tests: `danger-full-access`, set or built in, stays usable and starts no check on a machine where the sandbox fails; the Codex fallback stays usable; `RALPHEX_DOCKER=1` starts no check; `codex_sandbox = workspace-write` in a Codex setup runs it
-- [ ] write a test: in a Claude setup with a failed `read-only` sandbox, `reviews.codex` is not usable, `execution.fallback` is `codex`, and the supervisor fallback switches to Codex
-- [ ] write tests with `--flow` of an existing flow and a failed executor sandbox: `plan`, `plan-review` and `run` start a session and log the note, also through the Codex fallback; with no flow and no other agent, nothing starts
-- [ ] write tests: inside a Codex sandbox, exit code 2 (a Codex version with no such command) and a timeout give unknown, and exit code 1 gives `usable: false`; the Windows command; an existing flow and a resume are not blocked
-- [ ] write a test: no skill text and no driver text gives `danger-full-access` as a fix
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 25
+Note from Task 24: a test that keeps the real `PATH` sets `autopilot_ready.NO_SANDBOX_CHECK` (`RALPHEX_DOCKER=1`), so it never starts the sandbox of a real `codex`. The reason of a failed check is `codex sandbox: <last error line>`.
+
+- [x] add the sandbox check of decision 33 to `capabilities.py`, with the environment as an argument; keep the result for the process, so that one command runs it one time
+- [x] split the one value `codex_ok` of `review_capability` into a review state (`codex`) and an executor state (`codex_executor`), each with its own effective sandbox (decision 33); skip the check for `danger-full-access`
+- [x] let `code_review` read the review state; let `execution`, the fallback in `review_capability` and the agent state function read the executor state
+- [x] in `supervisor/core.py`, make the Claude fallback read `cap['codex_executor']` for `usable` and `reason`, not `cap['codex']`
+- [x] give exit code 2 the state unknown (decision 33)
+- [x] for a new session of an existing flow (decision 17), make `new_command()` keep the configured executor and the Codex fallback when only the sandbox check failed, and log a note with the error and the fix
+- [x] put the error and the fix commands into `reviews.codex`, `setup_incomplete` and the items of `setup_gate` and `AP setup-check`
+- [x] write the skill text: show the fix commands in order, wait for "done" and check again (the rules of "When setup cannot install a tool"); never suggest `danger-full-access`
+- [x] document the check in `reviews.md` and `driver.md`
+- [x] write tests with a fake or patched `codex` only (never the real one): a failed check gives `usable: false` with the error as the reason; the Ubuntu error gives the three commands; another error gives no commands
+- [x] write tests: `danger-full-access`, set or built in, stays usable and starts no check on a machine where the sandbox fails; the Codex fallback stays usable; `RALPHEX_DOCKER=1` starts no check; `codex_sandbox = workspace-write` in a Codex setup runs it
+- [x] write a test: in a Claude setup with a failed `read-only` sandbox, `reviews.codex` is not usable, `execution.fallback` is `codex`, and the supervisor fallback switches to Codex
+- [x] write tests with `--flow` of an existing flow and a failed executor sandbox: `plan`, `plan-review` and `run` start a session and log the note, also through the Codex fallback; with no flow and no other agent, nothing starts
+- [x] write tests: inside a Codex sandbox, exit code 2 (a Codex version with no such command) and a timeout give unknown, and exit code 1 gives `usable: false`; the Windows command; an existing flow and a resume are not blocked
+- [x] write a test: no skill text and no driver text gives `danger-full-access` as a fix
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 25
 
 ### Task 25: Verify acceptance criteria
 

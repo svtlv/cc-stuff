@@ -159,7 +159,7 @@ for a required item.
 | Required `item` | Open when |
 |---|---|
 | `ralphex`, `agrouter`, `git`, `python` | not installed, or with `--setup` it does not start; `agrouter` only when the repository needs it |
-| `agent` | no agent CLI can do the work: not installed, logged out, or with `--setup` it does not start. The Codex fallback of Claude is sufficient |
+| `agent` | no agent CLI can do the work: not installed, logged out, a failed Codex sandbox check, or with `--setup` it does not start. The Codex fallback of Claude is sufficient. For a failed sandbox, `fix` holds its repair commands |
 | `classifier_key` | the router is needed and no key is set |
 | `repo_config:<path>` | a repository config is missing |
 | `notify:<key or channel>`, `notify:unknown_channel` | a notification setting stops every run |
@@ -177,6 +177,11 @@ The optional items are the other `setup_incomplete` lines (`partial_config:<path
 (with `--updates` or `--latest`), `gh` or `glab` (missing, broken or logged out),
 `notifications` (no channel is on), `doc_drift`, `secret_file:<path>` and `config:<id>` (a
 `new`, `default` or `choice` change). An optional config change keeps `setup_case` `ready`.
+
+`doctor` and `config-summary` run the Codex sandbox check ("The Codex Sandbox Check" in
+`reviews.md`). A failed check that does not stop new work is a `setup_incomplete` line with the
+error and the repair commands, and an optional item (`review_model` or `advice`) whose `fix`
+holds those commands.
 
 | `setup_case` | When |
 |---|---|
@@ -206,8 +211,9 @@ is new work. The gate checks the required items of the table above that need onl
 `PATH` lookups: `ralphex`, `agrouter`, `git`, `python`, `agent` (an agent CLI is there),
 `classifier_key`, `repo_config:<path>`, `notify:*` and `config:<id>` (from the record of the
 last detection and the user files; it writes no record). It starts no process, so it has no
-login check: `plan`, `plan-review` and `run` check the login when they build the runner
-command. The runner flags of the command count (see "The Effective Config"). The
+login or sandbox check: `plan`, `plan-review` and `run` check both when they build the runner
+command. For a new session of an existing flow, a failed Codex sandbox changes nothing: the
+session starts and logs a note. The runner flags of the command count (see "The Effective Config"). The
 error is one JSON line, `{"error": "the setup is not complete, ..."}`, with one line for each
 item. No option skips the gate.
 
@@ -243,7 +249,7 @@ run gets. Only `--routing` adds the paid router decision.
 |---|---|---|
 | `ralphex`, `agrouter`, `git` | the command that a run selects starts (`AUTOPILOT_CLI` first for the runner); `agrouter` only when the repository needs it | yes |
 | `python` | the interpreter that starts the supervisor is 3.9 or newer | yes |
-| `agent:claude`, `agent:codex` | the CLI or the configured command starts and is logged in | the executor; when Claude cannot work, the Codex fallback; with neither, both (one is sufficient) |
+| `agent:claude`, `agent:codex` | the CLI or the configured command starts and is logged in; for Codex, its sandbox check passes (the sandbox of the work, or of the reviews when it only reviews) | the executor; when Claude cannot work, the Codex fallback; with neither, both (one is sufficient) |
 | `classifier_key`, `repo_config:<path>`, `notify:*`, `config:<id>` | the local items of the gate; with no open one, one row `classifier_key`, `repo_configs`, `notification_settings` or `config_changes`. `config:<id>` comes from the record: `config-changes` checks a corrected value again | yes |
 | `router_decision` | only with `--routing`: the classifier answers one question with the key | yes |
 | `git_login` | the push dry run shows that the remote accepts the login with no prompt | yes |
@@ -1048,7 +1054,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs`, `upgrade-wrapper` |
 | `updates.py` | tool versions with their cache (`tool_info`), release lookup, pending and skipped updates |
 | `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`), the ssh that Git uses with a given environment (`ssh_choice`) |
-| `capabilities.py` | Claude and Codex status (also in a given environment, with the lookup on its `PATH`), the state of the selected executor for the gate, `setup-check` and the launch (`executor_state`, `command_state`), executor fallback, review support, `catalog` |
+| `capabilities.py` | Claude and Codex status (also in a given environment, with the lookup on its `PATH`), the state of the selected executor for the gate, `setup-check` and the launch (`executor_state`, `command_state`), the Codex sandbox check (`sandbox_modes`, `sandbox_failure`), executor fallback, review support with one Codex state for reviews and one for the work, `catalog` |
 | `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the host default of a repository with no router, the flow cache (`routes.json`) and the `route` decision line |
 | `doctor.py` | repository config problems, `doctor` (also `setup_gate` and `setup_case`, and the launch method and sleep guard of active sessions), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |

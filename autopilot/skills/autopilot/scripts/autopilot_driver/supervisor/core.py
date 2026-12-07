@@ -405,9 +405,9 @@ class SupervisorCore(RestoreMixin):
                     and self.state.get('phase') != 'external review' \
                     and CLAUDE_DOWN_RE.search('\n'.join(clean_line(l) for l in recent.splitlines())):
                 cfg = merged(cli_config_paths(self.meta['repo'])).get('', {})
-                cap = review_capability(self.meta['repo'], cfg)
+                codex = review_capability(self.meta['repo'], cfg)['codex_executor']
                 blocker = codex_fallback_blocker(self.meta['repo'], cfg, self.meta['argv'])
-                if cap['codex']['usable'] and not blocker:
+                if codex['usable'] and not blocker:
                     self.meta['argv'] = codex_fallback_args(self.meta['argv'])
                     self.meta['executor'] = 'codex'
                     write_json(self.sdir / 'session.json', self.meta)
@@ -420,7 +420,7 @@ class SupervisorCore(RestoreMixin):
                     self.event('restart', error=err, category='executor-fallback', delay_s=0,
                                restart=len(self.state['restarts']), executor='codex')
                     continue
-                reason = blocker if cap['codex']['usable'] else cap['codex']['reason']
+                reason = blocker if codex['usable'] else codex['reason']
                 self.state['status'] = 'failed'
                 log_decision(self.sdir, kind='recovery', by='autopilot',
                              text=f'Claude unavailable; Codex fallback unavailable: {reason}', reason=err)

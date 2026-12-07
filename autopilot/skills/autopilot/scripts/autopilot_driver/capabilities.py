@@ -1,8 +1,10 @@
-"""Claude and Codex status, executor fallback, review support and model specs."""
+"""Claude and Codex status, the Codex sandbox check, executor fallback, review support and model
+specs."""
 import json
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
 from . import common
@@ -20,6 +22,19 @@ CLAUDE_UNCHECKED = 'claude authentication could not be checked (run: claude auth
 CLAUDE_LOGGED_OUT = 'claude is not logged in (run: claude auth login)'
 CODEX_LOGGED_OUT = 'codex is not logged in (run: codex login)'
 CODEX_UNCHECKED = 'codex login could not be checked (run: codex login status)'
+
+FULL_ACCESS = 'danger-full-access'  # a Codex mode with no sandbox: there is nothing to check
+SANDBOX_TIMEOUT_S = 10
+UNSUPPORTED_SANDBOX = re.compile(
+    r'not (currently |yet )?(supported|available) on (this|your) (platform|system|operating system)|'
+    r'unsupported (platform|operating system)', re.I)
+# (an error of `codex sandbox`, the commands that fix it, in their order)
+SANDBOX_FIXES = (('bwrap: loopback: Failed RTM_NEWADDR', (  # Ubuntu 24.04: AppArmor stops bwrap
+    'sudo apt install -y bubblewrap apparmor-profiles',
+    'sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict '
+    '/etc/apparmor.d/',
+    'sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict')),)
+SANDBOX_RESULTS = {}  # (codex file, CODEX_HOME): one command runs the check one time
 
 
 def spec_mode(spec):
@@ -107,6 +122,88 @@ def claude_status(router_cfg=None, path=None, env=None):
     if code != 0 or not isinstance(status, dict) or status.get('loggedIn') is not True:
         return False, CLAUDE_LOGGED_OUT
     return True, None
+
+
+def review_tool(cfg):
+    """The external code review tool of the runner settings."""
+    return cfg.get('external_review_tool') or (
+        'none' if cfg.get('codex_enabled') == 'false' else 'codex')
+
+
+def sandbox_modes(cfg):
+    """(review, work): the sandbox of each use of Codex that needs a check, else None.
+
+    `codex_sandbox` replaces both built-in values. In the Codex setup the reviews are part of
+    the work. A read-only work use needs no check: codex_command_problem refuses it.
+    """
+    configured = (cfg.get('codex_sandbox') or '').strip()
+    work = configured or FULL_ACCESS
+    if cfg.get('executor') == 'codex':
+        review = work
+    else:
+        review = (configured or 'read-only') if review_tool(cfg) == 'codex' else None
+    return review, None if work == 'read-only' else work
+
+
+def run_sandbox(path, env=None):
+    """None when `codex sandbox` works or the driver cannot tell, else {reason, fix}.
+
+    reason: the last error line. fix: the commands that repair it, [] when none is known.
+    """
+    command = ['cmd', '/c', 'exit', '0'] if common.WINDOWS else ['true']
+    folder = tempfile.mkdtemp(prefix='ap-sandbox-')  # no project file changes the check
+    try:
+        code, output = common.run_quiet([path, 'sandbox', '--', *command], cwd=folder,
+                                        timeout=SANDBOX_TIMEOUT_S, **env_kwargs(env))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    # None: it cannot start or takes too long. 2: this Codex has no such command
+    if code in (0, 2, None) or UNSUPPORTED_SANDBOX.search(output):
+        return None
+    lines = [line for line in map(common.clean_line, output.splitlines()) if line.strip()]
+    error = lines[-1].strip()[:300] if lines else f'exit code {code}'
+    return {'reason': f'codex sandbox: {error}',
+            'fix': [fix for known, fixes in SANDBOX_FIXES if known in output for fix in fixes]}
+
+
+def sandbox_failure(mode, env=None, path=None):
+    """The failed sandbox check of a Codex use with the sandbox `mode` (run_sandbox), or None.
+
+    env: the environment of the runner, else the one of this process. path: the codex file,
+    else the one on its PATH. No check runs with no sandbox to check: danger-full-access, or
+    RALPHEX_DOCKER=1, with which the runner turns the sandbox off. Inside a Codex sandbox the
+    check shows nothing.
+    """
+    environ = os.environ if env is None else env
+    if mode in (None, FULL_ACCESS) or environ.get('RALPHEX_DOCKER') == '1' \
+            or any(name.startswith('CODEX_SANDBOX') for name in os.environ):
+        return None
+    path = path or which('codex', env)
+    if not path:
+        return None
+    key = (path, environ.get('CODEX_HOME'))
+    if key not in SANDBOX_RESULTS:
+        SANDBOX_RESULTS[key] = run_sandbox(path, env)
+    return SANDBOX_RESULTS[key]
+
+
+def sandbox_advice(failure):
+    """What repairs a failed sandbox check, as one line."""
+    if failure['fix']:
+        return 'run these commands in order: ' + ', then '.join(f'`{c}`' for c in failure['fix'])
+    return 'repair the Codex sandbox of this computer, then check again'
+
+
+def codex_use(status, failure, counts=True):
+    """{usable, reason} of one use of Codex, from its (usable, reason) and its sandbox check.
+
+    A failed check adds `fix` (run_sandbox). With counts=False it does not change the use, and
+    `sandbox` holds it.
+    """
+    if failure and counts:
+        return {'usable': False, **failure}
+    usable, reason = status
+    return {'usable': usable, 'reason': reason, **({'sandbox': failure} if failure else {})}
 
 
 def agent_state(status, offline=False):
@@ -307,8 +404,14 @@ def review_resume(version, cfg, executor='claude'):
     return {'resumes': False, 'reason': f'claude_command runs {name}, not claude or agrouter'}
 
 
-def review_capability(repo, cfg=None):
-    """What can review here: the runner's external code review and autopilot's plan review."""
+def review_capability(repo, cfg=None, existing=False):
+    """What can review and work here: the runner's external code review, its plan review and
+    the executor.
+
+    Codex has one state for each use, so that a failed sandbox of one never changes the other:
+    `codex` for reviews and `codex_executor` for the work. existing: a new session of an
+    existing flow, where a failed sandbox does not change the work.
+    """
     cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
     rcfg = merged(router_config_paths(repo))
     executor = cfg.get('executor') or 'claude'
@@ -316,19 +419,25 @@ def review_capability(repo, cfg=None):
     # (No router) codex_command or claude_command runs the CLI without asking agrouter
     codex_ok, codex_why = codex_status(rcfg if codex_routed(repo, cfg) else None)
     claude_ok, claude_why = claude_status(rcfg if ROUTER in cfg.get('claude_command', '') else None)
-    tool = cfg.get('external_review_tool') or (
-        'none' if cfg.get('codex_enabled') == 'false' else 'codex')
+    # a command of the user may not be Codex at all, and a Codex that cannot work needs no check
+    checked = (codex_ok or codex_why == CODEX_UNCHECKED) \
+        and not custom_command(repo, cfg, 'codex')
+    review_failure, work_failure = (sandbox_failure(mode) if checked else None
+                                    for mode in sandbox_modes(dict(cfg, executor=executor)))
+    review = codex_use((codex_ok, codex_why), review_failure)
+    work = codex_use((codex_ok, codex_why), work_failure, counts=not existing)
+    tool = review_tool(cfg)
     if executor == 'codex':
         code = {'tool': 'none', 'usable': False, 'reason': 'skipped by the Codex executor'}
     elif tool == 'codex':
-        code = {'tool': 'codex', 'usable': codex_ok, 'reason': codex_why}
+        code = {'tool': 'codex', 'usable': review['usable'], 'reason': review['reason']}
     elif tool == 'custom':
         script = cfg.get('custom_review_script', '')
         ok = bool(script) and Path(script).expanduser().exists()
         code = {'tool': 'custom', 'usable': ok, 'reason': None if ok else 'custom script missing'}
     else:
         code = {'tool': 'none', 'usable': False, 'reason': 'external review is off'}
-    usable = {'codex': (codex_ok, codex_why), 'claude': (claude_ok, claude_why)}
+    usable = {'codex': (work['usable'], work['reason']), 'claude': (claude_ok, claude_why)}
     offline = common.detect_host()['network_disabled']
     state, why = executor_state(repo, cfg, executor, agent_state(
         dict(zip(('usable', 'reason'), usable[executor])), offline))
@@ -343,13 +452,13 @@ def review_capability(repo, cfg=None):
     # command, and codex must be able to write (the same checks the Claude fallback uses)
     if state is False and (run_ok or custom_command(repo, cfg, executor)):
         run_ok, run_why = False, why
-    fallback = 'codex' if executor == 'claude' and not run_ok and codex_ok else None
+    fallback = 'codex' if executor == 'claude' and not run_ok and work['usable'] else None
     # usable: the check passed. state: None when the driver cannot tell, which never blocks
     execution = {'configured': executor, 'usable': run_ok, 'state': state,
                  'reason': run_why, 'fallback': fallback,
                  'fallback_blocker': codex_fallback_blocker(repo, cfg) if fallback else None}
     return {'code_review': code, 'plan_review': plan, 'execution': execution,
-            'codex': {'usable': codex_ok, 'reason': codex_why},
+            'codex': review, 'codex_executor': work,
             'claude': {'usable': claude_ok, 'reason': claude_why}}
 
 

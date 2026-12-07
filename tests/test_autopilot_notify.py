@@ -300,6 +300,7 @@ class Reports(NotifyCase):
         self.write(self.tmp / 'agrouter/config', f'[classifier.typesafe]\napi_key = {API_KEY}\n')
         login = {'usable': True, 'reason': None}
         reviews = {'execution': {'usable': True}, 'claude': login, 'codex': login,
+                   'codex_executor': login,
                    'code_review': {'tool': 'none', 'usable': False}}
         self.patch(doctor, 'review_capability', return_value=reviews)
 

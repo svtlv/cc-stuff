@@ -11,6 +11,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import common, configfile, docsconfig, ini, proberesume  # noqa: E402
 from unittest import mock  # noqa: E402
 ASSETS = ROOT / 'autopilot/skills/autopilot-setup/assets'
@@ -219,7 +221,8 @@ class DoctorWrapper(unittest.TestCase):
         (self.repo / 'AGENTS.md').write_text('x', encoding='utf-8')
         self.env = dict(os.environ, RALPHEX_CONFIG_DIR=str(base / 'global'),
                         AGROUTER_CONFIG_DIR=str(base / 'global/r'),
-                        AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none')
+                        AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none',
+                        **autopilot_ready.NO_SANDBOX_CHECK)
 
     def ap(self, *args):
         res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo, env=self.env,
