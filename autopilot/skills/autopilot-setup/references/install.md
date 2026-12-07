@@ -9,8 +9,10 @@ Both tools come from the user's own forks:
 
 Both tools ship ready-made release binaries. Install them only the way the
 operating system expects: Homebrew on macOS, a `.deb` or `.rpm` package on
-Linux, and the PowerShell installer on Windows. Never use `go install`, and
-never ask the user to install Go.
+Linux, and the PowerShell installer on Windows. Never use `go install` for
+ralphex or agrouter, and never ask the user to install Go for them. A
+repository that builds Go code needs Go: that is a repository tool
+(`tool-check.md`).
 
 `doctor --json --latest` reports the installed and the newest versions;
 `doctor --json --updates` adds the `updates` list the other skills offer at
@@ -112,8 +114,8 @@ sudo apt install "$dir/agrouter_1.0.2_linux_amd64.deb"
 
 Without `gh`, use `curl -fsSLO https://github.com/svtlv/<repo>/releases/download/<tag>/<file>`.
 The packages install `/usr/bin/<command>` (`via` = `package`). `sudo` asks
-for a password: run the install in the user's terminal when the host cannot
-answer it, then rerun `doctor`.
+for a password: when the host cannot answer it, follow "When Setup Cannot
+Install a Tool" in `tool-check.md`.
 
 ## Replacing a Go Copy
 
@@ -147,10 +149,20 @@ The router runs `claude` and/or `codex`. Check `doctor.tools`:
 | `claude` | Claude executor, or routing may pick Claude | `claude auth status --json`; log in with `claude auth login` |
 | `codex` | Codex executor, external Codex review, or routing may pick Codex | `codex login status` |
 
-When one CLI is not installed or not wanted, disable it for routing in the
-local router config (`[cli.codex] enabled = false`), so the router never
-picks it. Installing the CLIs themselves is outside this skill; give the
-official install link and continue.
+Setup installs an agent CLI as it installs each tool: show the command, ask,
+run it after a yes and check again ("Install" in `tool-check.md`). `AP tools`
+gives the command of the system:
+
+| System | `claude` | `codex` |
+|---|---|---|
+| macOS (Homebrew) | `brew install --cask claude-code` | `brew install --cask codex` |
+| Windows | `winget install Anthropic.ClaudeCode` | `winget install OpenAI.Codex` |
+| Linux | `curl -fsSL https://claude.ai/install.sh \| bash` | `npm install -g @openai/codex` |
+
+With no command (no Homebrew or no winget), give the official `link` of the
+row. One usable agent is sufficient, so the second CLI is optional. When one
+CLI is not installed or not wanted, disable it for routing in the local
+router config (`[cli.codex] enabled = false`), so the router never picks it.
 
 ## Verifying
 

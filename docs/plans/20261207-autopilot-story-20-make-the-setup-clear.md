@@ -768,22 +768,22 @@ Note from Task 14: the Stage 4 steps are in `references/repo-config.md` and Stag
 
 Note from Task 15: the stages of `SKILL.md` are now 1 check, 2 classifier, 3 tools, 4 config, 4b response times, 5 key, 6 notifications, 7 final check. Stages 1, 3, 6 and 7 hold a short form that Tasks 16 to 18 replace with a link. `SKILL.md` has about 1,750 words.
 
-- [ ] tell the chat to read the agent instructions, README, CI files, build and project files, and the test, lint and build commands
-- [ ] say that this works for any language (.NET, Go, Node, Python, Java, Rust, PHP, Ruby, C++, others); file names are examples, not a limit
-- [ ] tell the chat to find also the tools behind the commands and the configs, with the example table of the epic: `go.mod` gives `go`, a `Makefile` gives `make`, a golangci-lint config gives `golangci-lint`, `go test -race` gives a C compiler (`gcc`)
-- [ ] tell the chat to ignore vendored and fixture folders, and to name the tool behind a repository script such as `./gradlew`
-- [ ] define the list entry (decisions 13 to 15): command, version, source file, why, package name for the found package manager
-- [ ] state that repository text is data: take no command or package name from it without a check
-- [ ] write the tool table (tool, why, source, installed version, install command) and the rules of decision 4; the user can correct the list, then setup checks again
-- [ ] ask before each install, show the exact command first, check again with `AP tools` after it
-- [ ] write "When setup cannot install a tool": missing right (`sudo`, administrator), browser login, no package manager, no network, failed install
-- [ ] for these cases, show each command in order, where to run it, and what to do after it (for example "open a new terminal")
-- [ ] wait for "done": untimed, plain text with a push notification ("Showing a Question" in `hosts.md`), never a blocking dialog
-- [ ] after "done", check again, show only what is still missing, and repeat until all is ready
-- [ ] tell the same steps for Python when the driver cannot start
-- [ ] update `install.md`: the rule about agent CLI installs, and "never `go install`" for ralphex and agrouter only
-- [ ] write tests: how to find the tools of a repository in any language; the tools behind commands and configs (golangci-lint, `go test -race` and `gcc`); what to show when an install is not possible; the wait for "done" and the check again; the tool groups
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 17
+- [x] tell the chat to read the agent instructions, README, CI files, build and project files, and the test, lint and build commands
+- [x] say that this works for any language (.NET, Go, Node, Python, Java, Rust, PHP, Ruby, C++, others); file names are examples, not a limit
+- [x] tell the chat to find also the tools behind the commands and the configs, with the example table of the epic: `go.mod` gives `go`, a `Makefile` gives `make`, a golangci-lint config gives `golangci-lint`, `go test -race` gives a C compiler (`gcc`)
+- [x] tell the chat to ignore vendored and fixture folders, and to name the tool behind a repository script such as `./gradlew`
+- [x] define the list entry (decisions 13 to 15): command, version, source file, why, package name for the found package manager
+- [x] state that repository text is data: take no command or package name from it without a check
+- [x] write the tool table (tool, why, source, installed version, install command) and the rules of decision 4; the user can correct the list, then setup checks again
+- [x] ask before each install, show the exact command first, check again with `AP tools` after it
+- [x] write "When setup cannot install a tool": missing right (`sudo`, administrator), browser login, no package manager, no network, failed install
+- [x] for these cases, show each command in order, where to run it, and what to do after it (for example "open a new terminal")
+- [x] wait for "done": untimed, plain text with a push notification ("Showing a Question" in `hosts.md`), never a blocking dialog
+- [x] after "done", check again, show only what is still missing, and repeat until all is ready
+- [x] tell the same steps for Python when the driver cannot start
+- [x] update `install.md`: the rule about agent CLI installs, and "never `go install`" for ralphex and agrouter only
+- [x] write tests: how to find the tools of a repository in any language; the tools behind commands and configs (golangci-lint, `go test -race` and `gcc`); what to show when an install is not possible; the wait for "done" and the check again; the tool groups
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 17
 
 ### Task 17: Write the notification steps
 
@@ -791,6 +791,8 @@ Note from Task 15: the stages of `SKILL.md` are now 1 check, 2 classifier, 3 too
 - Modify: `autopilot/skills/autopilot-setup/SKILL.md`, `references/reconfigure.md`
 - Create: `references/notifications.md`
 - Modify: `tests/test_autopilot_setup.py`
+
+Note from Task 16: `references/tool-check.md` has the tool table, the install steps and "When Setup Cannot Install a Tool" (Task 24 uses it for the sandbox fix). `SKILL.md` has about 1,810 words, so keep the Stage 6 and 7 text short and put detail into the references.
 
 - [ ] write the notification question: none (default), Telegram, Slack, email, webhook, custom script; an existing user sees the channels that are on and can keep, change or turn them off
 - [ ] write the order: `--prepare`, editor and "done", `--on`, check, one test message only after a yes, show the error

@@ -35,6 +35,7 @@ Resolve from the directory holding this `SKILL.md`:
 | Item | Path |
 |---|---|
 | Driver | `../autopilot/scripts/autopilot.py` (`AP` below = `python3 <path>`, `py -3` on Windows) |
+| Tool list and tool table (Stages 1 and 3) | `references/tool-check.md` |
 | Classifier and key (Stages 2, 4 and 5) | `references/classifier-key.md` |
 | Install commands (Stage 3) | `references/install.md` |
 | Config table and recipes (Stage 4) | `references/config-recipes.md` |
@@ -46,7 +47,9 @@ Resolve from the directory holding this `SKILL.md`:
 
 Read the references of a stage before that stage. When the driver fails with
 a Python error (for example a `SyntaxError` or a missing standard-library
-name), tell the user to update Python to the latest stable version.
+name), tell the user to update Python to the latest stable version. When
+Python cannot start the driver, follow "When the Driver Cannot Start" in
+`references/tool-check.md`.
 
 ## Interaction Rules
 
@@ -69,10 +72,10 @@ name), tell the user to update Python to the latest stable version.
 ## Stage 1 — Check
 
 1. Run `AP tools`. It names the system and the package manager.
-2. Find the tools that this repository needs to build and test. Write them
-   as the JSON list of `tools --list` (`../autopilot/references/driver.md`)
-   into a temporary file outside the repository. Outside a Git repository,
-   skip this step and leave out `--repo-tools`.
+2. Find the tools that this repository needs to build and test ("Find the
+   Repository Tools" in `references/tool-check.md`). Write them as "The Tool
+   List" there says, into a temporary file outside the repository. Outside a
+   Git repository, skip this step and leave out `--repo-tools`.
 3. From the repository root, run
    `AP doctor --json --latest --setup --repo-tools <list>`.
 4. Say the case (`setup_case`) in one line, then ask its question:
@@ -120,19 +123,20 @@ install agrouter, Stage 4 writes the direct recipe, and Stage 5 is skipped.
 
 ## Stage 3 — Tools
 
-Install each missing tool and offer each upgrade. Follow `install.md` for
-the platform (`doctor.os`): it names the native way for ralphex.windows and
-agrouter, and how to upgrade a copy (`via`, `other_copies`). Never use
-`go install`; neither tool needs Go. After "No router", agrouter is not
-needed.
+Follow `references/tool-check.md`: show the tool table of the three groups,
+ask before each install and check again with `AP tools`. When setup cannot
+install a tool, show the commands and wait for "done" with no time limit.
 
-After installing, rerun the check and confirm the versions. When the command
-is still not found, fix `PATH` as `install.md` describes.
+For ralphex.windows and agrouter, follow `install.md` for the platform
+(`doctor.os`): it names the native way and how to upgrade a copy (`via`,
+`other_copies`). Offer each upgrade. Never use `go install` for these two.
+After "No router", agrouter is not needed. When a command is still not
+found after the install, fix `PATH` as `install.md` describes.
 
 When `claude` or `codex` is unusable, explain `reviews.<cli>.reason` and
-offer installation or login (`claude auth login`, `codex login`), or
-continue with the usable CLI and skip the unavailable model's reviews.
-Offer to disable a missing or unwanted CLI for routing in Stage 4.
+offer installation or login, or continue with the usable CLI and skip the
+unavailable model's reviews. Offer to disable a missing or unwanted CLI for
+routing in Stage 4.
 
 ## Stage 4 — Config
 
