@@ -1947,6 +1947,7 @@ class StoryOperations(KillCase):
             'story': {k: no_case(str(story.get(k)), case) for k in (
                 'state', 'branch', 'worktree', 'base')},
             'forked_from_epic': story.get('forked_from') == git_out(ctx.repo, 'rev-parse', EPIC),
+            'owner': steps.branch_owner(str(ctx.repo), STORY_BRANCH) == ctx.flow,
             'history': history(story),
             'stories': {k: s.get('state') for k, s in info['steps'].items()},
             'config': (Path(story['worktree']) / '.ralphex/config').is_file(),
@@ -1992,6 +1993,7 @@ class StoryOperations(KillCase):
         self.assertEqual((end['story']['state'], end['story']['branch'], end['story']['base']),
                          ('planning', STORY_BRANCH, EPIC))
         self.assertTrue(end['forked_from_epic'])
+        self.assertTrue(end['owner'])
         self.assertTrue(end['config'])
         self.assertEqual(end['history'], [('queued', 'planning')])
         self.assertEqual(end['stories'], {'1': 'planning', '2': 'queued', '3': 'queued'})
@@ -2058,6 +2060,24 @@ class StoryOperations(KillCase):
         self.assertEqual((line['event'], line['journal'], line['reconciled']),
                          ('superseded', 'design-start', True))
         self.assertEqual(left_journals(ctx.state), [])
+
+    def test_a_rerun_reuses_the_branch_that_the_killed_design_worktree_made(self):
+        """Killed with the branch made and not recorded in flow.json, and its folder gone: the
+        owner mark alone shows that the branch is of this flow."""
+        ctx = self.started_fixture(self.dir / 'case')
+        self.run_killed(['design', 'worktree', '1', '--flow', ctx.flow],
+                        'design-worktree.worktree.done', state=ctx.state, cwd=ctx.repo,
+                        env=ctx.env)
+        self.assertNotIn('branch', self.info(ctx)['steps']['1'])
+        [record] = left_journals(ctx.state, 'design-worktree')
+        self.assertNotIn('worktree', record['done'])
+        git_out(ctx.repo, 'worktree', 'remove', '--force',
+                steps.worktree_of(str(ctx.repo), STORY_BRANCH))
+        res = self.open(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        self.assertEqual((out['branch'], out['resumed']), (STORY_BRANCH, True))
+        self.assertEqual(self.info(ctx)['steps']['1']['branch'], STORY_BRANCH)
 
     def test_a_failed_create_ends_the_journal_and_queues_the_story(self):
         ctx = self.started_fixture(self.dir / 'case')

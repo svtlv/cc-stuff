@@ -102,11 +102,11 @@ Test rules (key rules of "Rules for every task"):
 - No Orca, login or network. Fast tests for Ubuntu, Windows and macOS. Python 3.9, standard library only.
 - Use temp repositories only.
 
-- [ ] `open_step` sets the owner mark (`owner_key`) on the story branch before it creates the branch, as `own_worktree` does for the epic branch
-- [ ] An existing branch is reused only when its owner is this flow, or `flow.json` records it for this story. Else raise `FlowError` that names the branch and the fix (delete or rename it)
-- [ ] The refusal changes nothing: the story goes back to `queued`
-- [ ] Tests: a branch of another epic is refused; the own branch is reused after a kill between the steps of `design worktree`
-- [ ] Run the test suite: it must pass
+- [x] `open_step` sets the owner mark (`owner_key`) on the story branch before it creates the branch, as `own_worktree` does for the epic branch
+- [x] An existing branch is reused only when its owner is this flow, or `flow.json` records it for this story. Else raise `FlowError` that names the branch and the fix (delete or rename it)
+- [x] The refusal changes nothing: the story goes back to `queued`
+- [x] Tests: a branch of another epic is refused; the own branch is reused after a kill between the steps of `design worktree`
+- [x] Run the test suite: it must pass
 
 ### Task 3: Keep flow files out of the base checkout
 

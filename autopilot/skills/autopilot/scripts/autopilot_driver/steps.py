@@ -270,6 +270,26 @@ def check_epic_branch(flow, repo, remote, branch):
                         'delete the branch when that epic is finished')
 
 
+def check_story_branch(flow, repo, branch, recorded):
+    """FlowError when the story branch exists and is not the one of this flow.
+
+    The branch of this flow has its owner mark, or no mark and a record in flow.json (recorded:
+    the branch of the story there). A new epic with the slug of an earlier one gives the same
+    story branch names, so a branch that was left behind would bring its work into this epic.
+    """
+    if git(repo, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}')[0] != 0:
+        return
+    owner = branch_owner(repo, branch)
+    if owner == flow or (owner is None and recorded == branch):
+        return
+    wt = live_worktree(repo, branch)
+    used = f' (first remove its worktree {wt})' if wt else ''
+    raise FlowError(f'the branch {branch} exists already and this flow did not make it (an epic '
+                    f'with the same slug): rename it (git branch -m {branch} <new-name>), or '
+                    f'delete it when nobody needs its work{used} (git branch -D {branch}), then '
+                    'run design worktree again')
+
+
 def start_epic(flow, design_file, cwd=None):
     """`design start`: the integration branch epic/<slug> and its worktree, with the design.
 
@@ -400,9 +420,10 @@ def open_step(flow, sid):
     One journaled operation (kind design-worktree, key the story id, in the flow's ops/ folder;
     DESIGN_WORKTREE_STEPS). reserve queues the story to planning: it checks the dependencies
     and the slots under the flow lock. worktree makes the branch from the current epic/<slug>
-    under git_lock, and record keeps both in flow.json. A failed create ends the journal and
-    queues the story again. A story in planning gets its worktree again (reused when it
-    exists).
+    under git_lock, with the owner mark of the flow first, and record keeps both in flow.json.
+    An existing branch of another epic is refused (check_story_branch). A refused or failed
+    create ends the journal and queues the story again. A story in planning gets its worktree
+    again (reused when it exists).
     """
     sid = step_id(sid)
     info = require_flow(flow)
@@ -445,8 +466,10 @@ def open_step(flow, sid):
             j.step('reserve', reserve, check=reserved)
             with git_lock(flow):
                 require_launch(flow)
-                made = j.step('worktree', lambda: head(add_worktree(
-                    repo, branch, target, epic['branch'])[0]), check=there)
+                # before the step: its check accepts any worktree of the branch
+                check_story_branch(flow, repo, branch, step.get('branch'))
+                made = j.step('worktree', lambda: head(own_worktree(
+                    flow, repo, branch, target, epic['branch'])[0]), check=there)
                 configs = copy_configs(repo, made['worktree'])
         except Exception as exc:  # the slot is free again: the story waits for a new try
             reserved_here = j.mark('reserve') is not None

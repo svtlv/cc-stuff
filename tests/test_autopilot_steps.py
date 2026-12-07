@@ -597,6 +597,49 @@ class StoryWorktrees(EpicRepo):
         with self.assertRaisesRegex(flows.FlowError, 'story 2 is failed: design worktree takes'):
             steps.open_step(flow, '2')
 
+    def test_a_story_branch_of_another_epic_is_refused(self):
+        flow, _ = self.start()
+        branch = 'feature/digest-1-crawler-catalog'
+        git(self.repo, 'branch', branch)  # left behind: no owner mark
+        before = git(self.repo, 'worktree', 'list')
+        for owner in (None, 'another-flow'):
+            if owner:
+                git(self.repo, 'config', steps.owner_key(branch), owner)
+            with self.assertRaisesRegex(
+                    flows.FlowError, f'the branch {branch} exists already .*git branch -m '
+                                     f'{branch} .*git branch -D {branch}'):
+                steps.open_step(flow, '1')
+            self.assertEqual(steps.branch_owner(self.repo, branch), owner)
+            self.assertEqual(git(self.repo, 'worktree', 'list'), before)
+            self.assertEqual(self.states(flow)['1'], 'queued')
+            self.assertNotIn('branch', self.flow_json(flow)['steps']['1'])
+        self.assertFalse((self.state / 'flows' / flow / 'ops/design-worktree-1.json').exists())
+        # a worktree of that branch does not make it the branch of this flow
+        other = Path(self.tmp.name) / 'left-behind'
+        git(self.repo, 'worktree', 'add', '-q', str(other), branch)
+        with self.assertRaisesRegex(flows.FlowError, 'first remove its worktree .*left-behind'):
+            steps.open_step(flow, '1')
+        self.assertEqual(self.states(flow)['1'], 'queued')
+
+    def test_the_recorded_branch_of_a_story_is_reused_without_an_owner_mark(self):
+        flow, _ = self.start()
+        one = steps.open_step(flow, '1')
+        self.assertEqual(steps.branch_owner(self.repo, one['branch']), flow)
+        git(self.repo, 'config', '--unset', steps.owner_key(one['branch']))  # an older flow
+        self.assertTrue(steps.open_step(flow, '1')['reused'])
+        git(self.repo, 'config', steps.owner_key(one['branch']), 'another-flow')  # made again
+        with self.assertRaisesRegex(flows.FlowError, 'this flow did not make it'):
+            steps.open_step(flow, '1')
+        self.assertEqual(self.states(flow)['1'], 'queued')
+
+    def test_a_failed_create_of_the_branch_leaves_no_owner_mark(self):
+        flow, _ = self.start()
+        with unittest.mock.patch.object(steps, 'add_worktree',
+                                        side_effect=flows.FlowError('git worktree add failed')):
+            with self.assertRaises(flows.FlowError):
+                steps.open_step(flow, '1')
+        self.assertIsNone(steps.branch_owner(self.repo, 'feature/digest-1-crawler-catalog'))
+
     def test_a_stop_while_design_worktree_waits_for_the_git_lock_makes_no_branch(self):
         flow, _ = self.start()
         before = git(self.repo, 'branch', '--list')
