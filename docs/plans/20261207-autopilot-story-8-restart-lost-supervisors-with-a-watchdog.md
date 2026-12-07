@@ -285,21 +285,21 @@ The Windows task shows no console window:
 - Modify: `watchdogjob.py`, `watchdog.py`, `jobs.py`, `sessions.py`, `cli.py`, `doctor.py`
 - Create: `tests/test_autopilot_watchdog_job.py`
 
-- [ ] Build, install, start and remove the job for each system of table (g), with the detached fallback
-- [ ] On Windows, use `pythonw.exe` for the task and `python.exe` with `common.NO_WINDOW` for the resume child
-- [ ] Write `env.json` and `job.json` (h, i); `watchdog run` loads `env.json`
-- [ ] Add the repair and upgrade rule (i), and delete the Windows task only at the idle end
-- [ ] Set the three battery and time limit values of (g) in the task XML
-- [ ] Reuse the breakaway launch of `jobs.py` for `ensure` and for the detached fallback
-- [ ] Add the session start path (j); `ensure` checks that a watchdog holds the lock and tries once more
-- [ ] Add `AP watchdog stop` (k) and the `watchdog` field of `doctor`
-- [ ] Write tests with a fake manager, a temp HOME and a temp root: each system, no secret, repair, upgrade, fallback
-- [ ] In these tests, patch the gate of Task 1 only with the fake manager, a temp HOME and temp `XDG_CONFIG_HOME`
-- [ ] Write tests: the Windows task XML names `pythonw.exe`; a missing `pythonw.exe` gives the fallback
-- [ ] Write tests: the three XML values of (g), and a second start keeps the Windows task
-- [ ] Write a test with a fake `Popen`: on Windows, `ensure` and the fallback use the breakaway flags
-- [ ] Write tests: a start error never fails a session start, and it appears in `doctor` once
-- [ ] run project test suite - must pass before task 6
+- [x] Build, install, start and remove the job for each system of table (g), with the detached fallback
+- [x] On Windows, use `pythonw.exe` for the task and `python.exe` with `common.NO_WINDOW` for the resume child
+- [x] Write `env.json` and `job.json` (h, i); `watchdog run` loads `env.json`
+- [x] Add the repair and upgrade rule (i), and delete the Windows task only at the idle end
+- [x] Set the three battery and time limit values of (g) in the task XML
+- [x] Reuse the breakaway launch of `jobs.py` for `ensure` and for the detached fallback
+- [x] Add the session start path (j); `ensure` checks that a watchdog holds the lock and tries once more
+- [x] Add `AP watchdog stop` (k) and the `watchdog` field of `doctor`
+- [x] Write tests with a fake manager, a temp HOME and a temp root: each system, no secret, repair, upgrade, fallback
+- [x] In these tests, patch the gate of Task 1 only with the fake manager, a temp HOME and temp `XDG_CONFIG_HOME`
+- [x] Write tests: the Windows task XML names `pythonw.exe`; a missing `pythonw.exe` gives the fallback
+- [x] Write tests: the three XML values of (g), and a second start keeps the Windows task
+- [x] Write a test with a fake `Popen`: on Windows, `ensure` and the fallback use the breakaway flags
+- [x] Write tests: a start error never fails a session start, and it appears in `doctor` once
+- [x] run project test suite - must pass before task 6
 
 ### Task 6: Report a lost supervisor and tell the chat to resume
 

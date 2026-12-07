@@ -45,6 +45,7 @@ from .report import cmd_report
 from .supervisor import cmd_supervise
 from .control import cmd_resume, cmd_shim, cmd_stop
 from .watchdog import cmd_watchdog_run, cmd_watchdog_status
+from .watchdogjob import cmd_watchdog_ensure, cmd_watchdog_stop
 
 
 def build_parser(description=None):
@@ -518,13 +519,19 @@ def build_parser(description=None):
                                      '(default: codex_command of the repository)')
     s.set_defaults(fn=cmd_probe)
     s = sub.add_parser('watchdog')
-    watchdog = s.add_subparsers(dest='watchdog_cmd', required=True, metavar='status')
+    watchdog = s.add_subparsers(dest='watchdog_cmd', required=True, metavar='{status,stop}')
     s = watchdog.add_parser('status', help='the watchdog of this state folder: is it running, '
                                            'its last check, the sessions that it looks after')
     s.set_defaults(fn=cmd_watchdog_status)
+    s = watchdog.add_parser('stop', help='stop the watchdog and remove its user job; the '
+                                         'supervisors continue')
+    s.set_defaults(fn=cmd_watchdog_stop)
     s = watchdog.add_parser('run')  # hidden: the watchdog process
     s.add_argument('--once', action='store_true', help='one check only')
+    s.add_argument('--root', help='the state folder (its job has no environment variable for it)')
     s.set_defaults(fn=cmd_watchdog_run)
+    s = watchdog.add_parser('ensure')  # hidden: a session start runs it, detached
+    s.set_defaults(fn=cmd_watchdog_ensure)
     s = sub.add_parser('_probe_beat')
     s.add_argument('dir')
     s.add_argument('--env-file', help='the clean environment of a service-manager start')

@@ -1168,7 +1168,8 @@ class Commands(LoopCase):
         found = self.ap('status')
         self.assertEqual(found, {
             'running': False, 'pid': None, 'started': None, 'last_check': None,
-            'last_work': None, 'sessions': {}, 'state_root': str(self.state),
+            'last_work': None, 'sessions': {}, 'job': None, 'start_error': None,
+            'state_root': str(self.state),
             'log': str(self.state / 'watchdog' / 'watchdog.log')})
         self.assertFalse(self.state.exists())  # it reads only
 

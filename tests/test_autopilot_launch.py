@@ -1421,6 +1421,7 @@ class RunnerSurvives(unittest.TestCase):
         'supervisor/survive.py': [
             'SurviveMixin.give_up_state',     # the state folder cannot be written again
             'SurviveMixin.give_up_worktree'],  # the worktree of the run is gone
+        'watchdogjob.py': ['end_watchdog'],   # the watchdog itself, never a supervisor or a runner
     }
 
     def setUp(self):

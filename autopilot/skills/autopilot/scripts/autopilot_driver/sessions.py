@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, common, guard, hostenv, jobs
+from . import account, common, guard, hostenv, jobs, watchdogjob
 from .common import (
     die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
@@ -201,6 +201,7 @@ def launch_supervisor(sdir, repo, flow):
             write_json(sdir / 'state.json', dict(state, status='failed', last_error=problem))
             die(problem)
         note_launch_attempts(sdir, job)
+    watchdogjob.session_start(sdir)
     return job
 
 

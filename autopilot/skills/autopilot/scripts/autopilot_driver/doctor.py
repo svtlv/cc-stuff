@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import common, jobs, sleepguard
+from . import common, jobs, sleepguard, watchdog
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, find_cli, ROUTER, state_root, WRAPPER_VERSION
 from .ini import cli_config_paths, ini_active, is_false, merged, router_config_paths
@@ -379,6 +379,7 @@ def cmd_doctor(args):
     info['supervisor_launch'] = {'preferred': jobs.preferred_method(), 'note': LAUNCH_NOTE}
     info['sessions'] = active_launches(sessions)
     info['sleep_guard'] = sleep_guard_report(info['sessions'])
+    info['watchdog'] = watchdog.status()
     if args.json:
         emit(info)
         return

@@ -245,9 +245,9 @@ class JobFunctions(unittest.TestCase):
             self.assertEqual(self.files(), [])
 
 
-# a call of one of these in watchdogjob.py starts a process, or writes or removes a file
-FENCED_CALLS = {'run_quiet', 'run', 'Popen', 'spawn', 'atomic_write', 'write_private',
-                'remove_file', 'unlink', 'remove'}
+# a call of one of these in watchdogjob.py starts or ends a process, or writes or removes a file
+FENCED_CALLS = {'run_quiet', 'run', 'Popen', 'spawn', 'spawn_detached', 'kill', 'atomic_write',
+                'write_private', 'remove_file', 'unlink', 'remove'}
 
 
 def call_names(node):
@@ -267,7 +267,8 @@ class TheCode(unittest.TestCase):
             with self.subTest(function=func.name):
                 first = func.body[1 if ast.get_docstring(func) else 0]
                 self.assertEqual(ast.unparse(first), 'require_allowed(root)')
-        self.assertLessEqual({'run_manager', 'write_job_file', 'remove_job_file'}, set(found))
+        self.assertEqual(sorted(found), ['detach', 'end_watchdog', 'ensure', 'remove_job_file',
+                                         'run_manager', 'stop', 'write_job_file'])
 
     def test_no_other_module_makes_a_job_that_stays(self):
         for path in sorted(PACKAGE.rglob('*.py')):

@@ -19,7 +19,7 @@ ends as one of these:
     budget used      too many restarts with no progress: the session is `failed` now
 
 `run` is the process: a check each CHECK_S, until IDLE_S passed without work. Its files are in
-the folder watchdog/ of the state root:
+the folder watchdog/ of the state root (watchdogjob has the files of its start):
 
     run.lock         held while a watchdog runs: one for each state root
     state.json       the last check, for `AP watchdog status`
@@ -29,7 +29,6 @@ import collections
 import contextlib
 import json
 import os
-import sys
 import time
 import traceback
 
@@ -336,7 +335,8 @@ def resume_child(session, env):
     """(exit code, output) of the resume child; the code is None after a timeout, which ends the
     child only and not its process tree. The child goes on when the watchdog is killed."""
     return common.run_quiet(
-        [sys.executable, str(common.SCRIPT), 'resume', session, '--by', guard.WATCHDOG],
+        [watchdogjob.console_python(), str(common.SCRIPT), 'resume', session, '--by',
+         guard.WATCHDOG],
         timeout=CHILD_TIMEOUT_S, cwd=str(common.state_root()), env=env, stderr='on-failure',
         label='resume')
 
@@ -437,11 +437,11 @@ def tell(s, text, reason):
 
 def home():
     """The folder of the watchdog in the state root."""
-    return common.state_root() / 'watchdog'
+    return watchdogjob.home(common.state_root())
 
 
 def run_lock():
-    return home() / 'run.lock'
+    return watchdogjob.run_lock(common.state_root())
 
 
 def run(once=False, clock=time.time, sleep=time.sleep):
@@ -529,26 +529,33 @@ def log(**entry):
 
 def status():
     """What `AP watchdog status` shows. It reads only."""
-    owner = common.lock_owner(run_lock())
-    running = bool(owner) and not common.owner_gone(owner[1], owner[3])
+    root = common.state_root()
+    owner = watchdogjob.owner(root)
     st = common.read_json(home() / 'state.json')
     st = st if isinstance(st, dict) else {}
     times = {name: time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(st[name]))
              if st.get(name) else None for name in ('started', 'last_check', 'last_work')}
-    return {'running': running, 'pid': owner[1] if running else None, **times,
-            'sessions': st.get('sessions') or {}, 'state_root': str(common.state_root()),
+    return {'running': bool(owner), 'pid': owner[0] if owner else None, **times,
+            'sessions': st.get('sessions') or {}, 'job': watchdogjob.read_job(root),
+            'start_error': watchdogjob.last_error(root), 'state_root': str(root),
             'log': str(home() / 'watchdog.log')}
 
 
 def cmd_watchdog_run(args):
-    """The watchdog process. Hidden: a job or a session start runs it."""
+    """The watchdog process. Hidden: its job runs it, or AP watchdog ensure."""
+    if args.root:
+        os.environ['AUTOPILOT_STATE_DIR'] = args.root
+    root = common.state_root()
     try:
-        watchdogjob.require_run_allowed(common.state_root())
+        watchdogjob.require_run_allowed(root)
     except watchdogjob.Fenced as exc:
         common.die(str(exc))
+    watchdogjob.load_env(root)
     os.chdir(common.make_dirs(home()))  # it must not hold the folder that it was started in
     try:
         ended = run(args.once)
+        if ended == IDLE:
+            watchdogjob.idle_end(root)
     except Exception:
         log(text='ended with an error', error=traceback.format_exc())
         raise
