@@ -12,7 +12,7 @@ from . import common, journal
 from .common import now, read_json
 from .backlog import items_merged, mark_merged, readme_template, readme_text, story_items
 from .cleanup import clean_story
-from .design import parse_steps, render_steps
+from .design import parse_steps, render_steps, story_text
 from .flows import (
     FlowError, add_history, edit_flow, free_dependents, ready_steps, require_flow,
     run_flow_command, set_step, step_id, with_lease)
@@ -156,6 +156,24 @@ def epic_texts(flow, sid, wt, items):
     return texts
 
 
+def require_no_revision(flow, sid, wt):
+    """FlowError when the design in wt has an edit with no commit: the table commit writes over
+    the file, so a revision that waits for its approval would be lost.
+
+    An edit of the story table only is output, and the start of the new text is a torn write.
+    """
+    rel = require_flow(flow)['design']['path']
+    path = Path(wt) / rel
+    if not path.is_file():
+        return
+    work, head = read_text(path), committed(wt, rel)
+    new = epic_texts(flow, sid, wt, [])[rel]
+    if new.startswith(work) or story_text(work) == story_text(head):
+        return
+    raise FlowError(f'{rel} has changes with no commit in {wt}: get the revision approved and '
+                    'run design start, or restore the file, then merge again')
+
+
 def update_epic_files(flow, sid, wt, items):
     """Render the story table with sid done and add the README links of its backlog items.
 
@@ -163,6 +181,7 @@ def update_epic_files(flow, sid, wt, items):
     after a kill writes the same text. Returns the paths to commit (only the changed ones are
     committed).
     """
+    require_no_revision(flow, sid, wt)
     texts = epic_texts(flow, sid, wt, items)
     for rel, text in texts.items():
         path = Path(wt) / rel
@@ -300,6 +319,7 @@ def merge_locked(flow, sid, ops):
     retry = state == 'merging' and bool(sha) and step.get('merging_sha') == sha
     if not (ended and resume):
         check_run(flow, sid, step, state, wt, branch, retry)
+        require_no_revision(flow, sid, wt)  # before the merge: nothing is half done then
     j = begin_op(ops, 'merge', sid, params=params, steps=MERGE_STEPS,
                  reconcile=lambda old: settle_older(flow, sid, old))
     result.update(published_sha=sha, retry=retry)

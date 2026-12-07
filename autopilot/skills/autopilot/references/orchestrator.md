@@ -273,7 +273,9 @@ of the accepted revision.
 
 To revise the epic after the first `design start`, edit the file in the
 epic worktree. Give that path to `--approve-design`, then to
-`design start`. The base checkout stays clean.
+`design start`. The base checkout stays clean. From the edit until
+`design start`, `design merge` refuses, so it does not overwrite the
+revision. Merge the waiting stories after `design start`.
 
 ## Inline Mode
 

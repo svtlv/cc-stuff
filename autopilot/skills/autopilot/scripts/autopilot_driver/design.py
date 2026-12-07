@@ -388,6 +388,13 @@ def render_steps(text, steps, states=None):
     return nl.join(lines)
 
 
+def story_text(text):
+    """The design text without what its story table says, with plain line ends: two texts with
+    the same story_text differ only in that output."""
+    text = text.replace('\r\n', '\n')
+    return render_steps(text, parse_steps(text)[0])
+
+
 def split_row(line):
     """The cells of one Markdown table row; an escaped pipe stays in its cell."""
     row = line.strip()

@@ -638,6 +638,19 @@ class DesignStartMoves(EpicRepo):
         self.assertIn('Digest rules', git(wt, 'show', f'{EPIC}:{DESIGN}'))
         self.assertEqual((self.status(), self.status(wt)), ([], []))
 
+    def test_a_committed_revision_with_no_approval_is_not_replaced(self):
+        flow = self.flow()
+        wt = Path(designstart.start_epic(flow, self.repo / DESIGN)['worktree'])
+        text = (wt / DESIGN).read_text(encoding='utf-8')
+        (wt / DESIGN).write_text(text.replace('| queued |', '| done |'), encoding='utf-8')
+        git(wt, 'commit', '-qam', 'the table only')
+        designstart.start_epic(flow, wt / DESIGN)  # the table is output: no new approval
+        (wt / DESIGN).write_text(text.replace('Digest setups', 'Digest rules'), encoding='utf-8')
+        git(wt, 'commit', '-qam', 'a revision')
+        with self.assertRaisesRegex(flows.FlowError, 'changed after its approval'):
+            designstart.start_epic(flow, wt / DESIGN)
+        self.assertIn('Digest rules', git(wt, 'show', f'{EPIC}:{DESIGN}'))
+
     def test_a_flow_without_a_baseline_moves_only_the_design(self):
         flow = self.flow(**{'notes.md': 'notes\n'})
         self.edit_flow_json(flow, baseline=None)
@@ -1267,6 +1280,22 @@ class Merge(EpicRepo):
             self.assertTrue((Path(three['worktree']) / name).is_file())
         again = self.ap('design', 'merge', '1', '--flow', flow)
         self.assertEqual((again['already'], again['state']), (True, 'done'))
+
+    def test_a_merge_keeps_an_epic_revision_that_has_no_commit(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        wt = self.epic_wt(flow)
+        head = git(wt, 'rev-parse', 'HEAD')
+        revised = (wt / DESIGN).read_text(encoding='utf-8').replace('Digest setups',
+                                                                    'Digest rules')
+        (wt / DESIGN).write_text(revised, encoding='utf-8')
+        with self.assertRaisesRegex(flows.FlowError, 'has changes with no commit'):
+            epicmerge.merge_step(flow, '1')
+        self.assertEqual((wt / DESIGN).read_text(encoding='utf-8'), revised)
+        self.assertEqual(git(wt, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(self.flow_json(flow)['steps']['1']['state'], 'running')
+        git(wt, 'checkout', '-q', '--', DESIGN)
+        self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
 
     def test_a_conflict_blocks_the_story_until_it_is_published_again(self):
         flow, _ = self.start()

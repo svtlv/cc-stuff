@@ -9,7 +9,8 @@ from pathlib import Path
 from . import common, journal
 from .backlog import mark_landed, write_pending
 from .common import now
-from .design import blob_hash, check_design, design_problem, design_rel, parse_steps, render_steps
+from .design import (
+    blob_hash, check_design, design_problem, design_rel, parse_steps, render_steps, story_text)
 from .flows import (
     FlowError, edit_flow, ready_steps, require_flow, run_flow_command, set_design, with_lease)
 from .gitlock import git_lock, require_launch
@@ -30,7 +31,9 @@ def design_source(flow, info, design_file, cwd=None):
     """(rel, data) of the design: its path in the repository and the bytes to start with.
 
     The first start moves the file away from the source checkout. So a second start takes the
-    saved accepted bytes when the file is gone or is back at its HEAD version.
+    saved accepted bytes when the file is gone or is back at its HEAD version there. In another
+    checkout (the epic worktree) it takes them only for a file that differs in the story table:
+    a committed revision with no approval is never replaced.
     """
     src = Path(design_file)
     given = src.is_absolute()
@@ -48,14 +51,23 @@ def design_source(flow, info, design_file, cwd=None):
         rel = src.relative_to(Path(root).resolve()).as_posix()
         accepted = (info.get('accepted_design') or {}).get('blob')
         saved = common.flow_dir(flow) / ACCEPTED
-        if accepted and (data is None or blob_hash(data) != accepted) and saved.is_file() \
-                and blob_hash(saved.read_bytes()) == accepted \
-                and (data is None or git(root, 'diff', '--quiet', 'HEAD', '--', rel)[0] == 0
-                     and git(root, 'cat-file', '-e', f'HEAD:{rel}')[0] == 0):
-            data = saved.read_bytes()
+        if accepted and (data is None or blob_hash(data) != accepted) and saved.is_file():
+            kept = saved.read_bytes()
+            if blob_hash(kept) == accepted and (
+                    data is None or stands_for(root, info['repo'], rel, data, kept)):
+                data = kept
     if not root or data is None:
         raise FlowError(f'the design must be a file inside the repository: {design_file}')
     return rel, data
+
+
+def stands_for(root, repo, rel, data, kept):
+    """True when the saved accepted bytes replace the file rel of the checkout root."""
+    if Path(root).resolve() != Path(repo).resolve():
+        text, saved = (b.decode('utf-8', errors='replace') for b in (data, kept))
+        return story_text(text) == story_text(saved)
+    return git(root, 'diff', '--quiet', 'HEAD', '--', rel)[0] == 0 \
+        and git(root, 'cat-file', '-e', f'HEAD:{rel}')[0] == 0
 
 
 def parsed(folder, *argv):
