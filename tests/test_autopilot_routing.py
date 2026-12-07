@@ -19,7 +19,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import cli, common, ini, routing  # noqa: E402
+from autopilot_driver import cli, common, ini, mirror, routing  # noqa: E402
 
 CLAUDE = [
     {'name': 'claude-opus-5-5', 'aliases': 'opus', 'efforts': ['low', 'high', 'max'], 'about': ''},
@@ -48,7 +48,9 @@ class RouteCase(unittest.TestCase):
                 unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state),
                                                       'AGROUTER_CONFIG_DIR': str(self.tmp / 'ar'),
                                                       'RALPHEX_CONFIG_DIR': str(self.tmp / 'rx')}),
-                unittest.mock.patch.object(common, 'git_root', return_value=str(self.tmp))):
+                unittest.mock.patch.object(common, 'git_root', return_value=str(self.tmp)),
+                # the state mirror starts git one time in a process: no test here counts that run
+                unittest.mock.patch.object(mirror, '_checkout', return_value=None)):
             patch.start()
             self.addCleanup(patch.stop)
         self.catalog = unittest.mock.patch.object(routing, 'router_catalog',

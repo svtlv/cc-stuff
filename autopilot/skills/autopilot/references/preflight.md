@@ -69,8 +69,9 @@ AP setup-check --repo-tools <list> -- <runner flags>
 - `--updates` compares the installed ralphex.windows and agrouter with their
   newest GitHub releases. The lookup runs at most once in 24 hours and is
   cached, so most starts send no request.
-- In Codex, run both with access to the network and to the credentials of
-  the user (outside the sandbox, with the approval of the host).
+- In a host with a command sandbox (Codex, for example), run both with
+  access to the network and to the credentials of the user (outside the
+  sandbox, with the approval of the host: "Required" in `hosts.md`).
 
 These fast checks take a few seconds:
 

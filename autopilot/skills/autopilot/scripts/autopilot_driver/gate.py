@@ -162,9 +162,15 @@ def login_items(repo, cfg, executor, states, cli_args=(), repair=None):
                                     cli_args=cli_args)
     if other is not False:
         return []
-    fix = f'log in with claude auth login, or {repair}' if repair \
-        else 'log in with claude auth login or codex login'
-    return [item('agent', f'{why}, and Codex cannot take over: {blocked}', f'{fix}; {SETUP}')]
+    # name no command of a CLI that is not installed: one agent can be the only one here
+    ways = ['install Claude Code' if states['claude'][1] == 'claude is not installed'
+            else 'log in with claude auth login']
+    if repair:
+        ways.append(repair)
+    elif states['codex'][1] != 'codex is not installed':
+        ways.append('log in with codex login')
+    return [item('agent', f'{why}, and Codex cannot take over: {blocked}',
+                 f"{', or '.join(ways)}; {SETUP}")]
 
 
 def broken_tool_items(rows):

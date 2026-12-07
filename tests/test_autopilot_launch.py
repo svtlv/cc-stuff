@@ -1176,7 +1176,8 @@ class Supervise(unittest.TestCase):
         self.assertEqual(FakeSupervisor.made[0].calls, ['run', 'linger'])
 
     def test_the_launch_record_holds_the_method_the_label_and_the_names_only(self):
-        env = {**SESSION_VARS, 'CLAUDE_CODE_OAUTH_TOKEN': 'secret-oauth-token', 'PATH': '/usr/bin'}
+        env = {**SESSION_VARS, 'CLAUDE_CODE_OAUTH_TOKEN': 'secret-oauth-token', 'PATH': '/usr/bin',
+               'AUTOPILOT_STATE_DIR': self.tmp.name}  # without it, the live state folder
         with unittest.mock.patch.dict(os.environ, env, clear=True):
             supervisor.cmd_supervise(self.args(launch_method='launchd', launch_label='l1'))
         text = (self.sdir / 'session.json').read_text()
@@ -1189,7 +1190,8 @@ class Supervise(unittest.TestCase):
         self.assertNotIn('secret-spawn-token', text)
 
     def test_a_clean_process_records_an_empty_host_vars_list(self):
-        with unittest.mock.patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True):
+        env = {'PATH': '/usr/bin', 'AUTOPILOT_STATE_DIR': self.tmp.name}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
             supervisor.cmd_supervise(self.args())
         launch = common.read_json(self.sdir / 'session.json')['launch']
         launch.pop('sleep_guard')  # the guard has its own tests below

@@ -12,6 +12,7 @@ from the cache and a template only when that version is not the recorded one.
 import contextlib
 import hashlib
 import os
+import re
 import shutil
 import sys
 
@@ -28,10 +29,20 @@ REQUIRED = ('removed', 'invalid')
 ANSWERS = ('applied', 'keep')
 NOTHING = {'value': None, 'text': ''}
 MANIFEST = SCRIPT.parents[3] / '.claude-plugin/plugin.json'  # it names the autopilot version
+# the same version for a host that gets only the skill folders, with no plugin manifest (hosts.md)
+SKILL = SCRIPT.parents[1] / 'SKILL.md'
+SKILL_VERSION = re.compile(r'(?m)^metadata:\n(?:  .*\n)*?  version: "([^"]+)"$')
 
 
 def autopilot_version():
-    return common.read_json(MANIFEST, {}).get('version')
+    version = common.read_json(MANIFEST, {}).get('version')
+    if version:
+        return version
+    try:
+        found = SKILL_VERSION.search(SKILL.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return found.group(1) if found else None
 
 
 def installed(tool):

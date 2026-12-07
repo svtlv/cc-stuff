@@ -79,8 +79,9 @@ Run the command in your own terminal, save the file, then reply "done".
 
 - When `editor` is null, give the file and the line for any editor.
 - On Windows, the command opens Notepad. Tell the user the line number.
-- Send a push notification, and end the turn. Wait for "done" with no time
-  limit ("Showing a Question" in `../../autopilot/references/hosts.md`).
+- Send a push notification (`AP notify --text T` with no push tool), and end
+  the turn. Wait for "done" with no time limit ("Showing a Question" in
+  `../../autopilot/references/hosts.md`).
 
 After "done", run `AP doctor --json` and read `router_config.key_set`:
 
@@ -107,7 +108,7 @@ replace or clear it where the runner gets it:
 | Place | Action of the user |
 |---|---|
 | Shell profile (`~/.zshrc`, `~/.bashrc`, `~/.profile`) | change or remove the `export AGROUTER_CLASSIFIER_API_KEY=...` line |
-| App settings (`env` in `~/.claude/settings.json`, `shell_environment_policy` in `~/.codex/config.toml`) | change or remove the entry |
+| App settings of the host (`env` in `~/.claude/settings.json`, `shell_environment_policy` in `~/.codex/config.toml`, or the same setting of another host) | change or remove the entry |
 | Windows user variables | the commands of "PowerShell Setup Commands" in `../../autopilot/references/windows.md` |
 
 Then the user restarts the terminal and the chat, because a running program

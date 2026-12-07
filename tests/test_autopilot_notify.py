@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
-from autopilot_driver import (capabilities, cli, common, doctor, findcli, ini,  # noqa: E402
-                              notify, setupcli, templates, userconfig, wake)
+from autopilot_driver import (capabilities, cli, common, configchanges, doctor,  # noqa: E402
+                              findcli, ini, notify, setupcli, templates, userconfig, wake)
 
 TEMPLATE = (ROOT / 'tests/fixtures/ralphex-template.config').read_text(encoding='utf-8')
 
@@ -321,6 +321,7 @@ class Reports(NotifyCase):
         self.patch(doctor, 'find_cli', return_value=None)
         self.patch(doctor, 'tool_info', return_value={'path': None, 'version': None})
         self.patch(doctor, 'list_sessions', return_value=[])
+        self.patch(configchanges, 'installed', return_value=None)  # no tool of this computer
         for flags in ([], ['--json']):
             with self.subTest(flags=flags):
                 args = argparse.Namespace(latest=False, updates=False, skip_updates=False,

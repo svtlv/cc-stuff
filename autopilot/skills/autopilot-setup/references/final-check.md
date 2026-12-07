@@ -31,10 +31,11 @@ AP setup-check --repo-tools <list> -- <runner flags>
 - The check uses the environment that a run gets, so its `PATH` can differ
   from the `PATH` of the chat. It takes a few seconds. It sends no paid
   request and starts no run.
-- In Codex, run the check with access to the network and to the credentials
-  of the user (outside the sandbox, with the approval of the host). Run the
-  build commands in the same way. A sandbox gives "not checked", or a failure
-  that a run does not have.
+- In a host with a command sandbox (Codex, for example), run the check with
+  access to the network and to the credentials of the user (outside the
+  sandbox, with the approval of the host: "Required" in
+  `../../autopilot/references/hosts.md`). Run the build commands in the same
+  way. A sandbox gives "not checked", or a failure that a run does not have.
 
 It prints `ready`, `runner_path` and `items`. Each item is
 `{item, required, ready, text, fix}`.
@@ -155,11 +156,11 @@ Say "Setup is complete" only when each required item is ready. An item that
 is "not checked" is not a problem: name it. Then:
 
 1. Summarize what was configured in one table (item, value, file).
-2. Add one short note about accounts. Advise a separate Claude account for
-   the chat and for the runner, or Codex for the runner in long runs, so a
-   limit of one does not stop the other ("Which Account Is Limited" in
-   `../../autopilot/references/limits.md`). The user can follow the advice or
-   ignore it. Setup writes no config key for it.
+2. Add one short note about accounts. Advise a separate account for the chat
+   and for the runner, so a limit of one does not stop the other ("Which
+   Account Is Limited" in `../../autopilot/references/limits.md`). When Codex
+   is usable, add that Codex for the runner in long runs does the same. The
+   user can follow the advice or ignore it. Setup writes no config key for it.
 3. Continue with the original request and its arguments. The user does not
    type it again. With no request, point to the next step in the host's form
    ("Naming the Commands" in `../../autopilot/references/hosts.md`): the full

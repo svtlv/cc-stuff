@@ -391,6 +391,14 @@ class Detection(ChangesCase):
         self.assertEqual(configchanges.MANIFEST, manifest)
         self.assertTrue(json.loads(manifest.read_text(encoding='utf-8'))['version'])
 
+    def test_a_copy_of_the_skill_folders_alone_gives_the_same_version(self):
+        mock.patch.stopall()
+        version = json.loads(configchanges.MANIFEST.read_text(encoding='utf-8'))['version']
+        with mock.patch.object(configchanges, 'MANIFEST', ROOT / 'no-plugin/plugin.json'):
+            self.assertEqual(configchanges.autopilot_version(), version)
+            with mock.patch.object(configchanges, 'SKILL', ROOT / 'no-plugin/SKILL.md'):
+                self.assertIsNone(configchanges.autopilot_version())
+
 
 class Record(ChangesCase):
     def user_files(self):

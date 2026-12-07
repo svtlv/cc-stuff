@@ -14,9 +14,14 @@ def section_of(provider):
     return f'classifier.{provider}'
 
 
-def provider_lines(provider):
-    """The (section, key, value) lines that select provider and take its key."""
-    return [('agrouter', 'classifier_provider', provider), (section_of(provider), 'api_key', '')]
+def provider_lines(provider, path):
+    """The (section, key, value) lines that select provider in the router config path and take
+    its key. The built-in provider needs no classifier_provider line, only a change of an active
+    one."""
+    lines = [(section_of(provider), 'api_key', '')]
+    if provider != PROVIDERS[0] or _value(merged([path]), 'agrouter', 'classifier_provider'):
+        lines.insert(0, ('agrouter', 'classifier_provider', provider))
+    return lines
 
 
 def _value(data, section, key):

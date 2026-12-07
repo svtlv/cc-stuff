@@ -170,8 +170,11 @@ router config (`[cli.codex] enabled = false`), so the router never picks it.
 |---|---|---|
 | Runner | `ralphex.windows --version` | `ralphex vX.Y.Z-windows.N` |
 | Router | `agrouter --version` | `vX.Y.Z` |
-| Router key and routing (Unix) | `agrouter --cli claude -p "rename one local variable" < /dev/null` | one JSON line with `cli`, `model`, `effort` and no `reason` |
-| Router key and routing (PowerShell) | `'' \| agrouter --cli codex -p "rename one local variable"` (pick the usable CLI) | one JSON line with `cli`, `model`, `effort` and no `reason` |
+| Router key and routing (Unix) | `agrouter --cli <usable CLI> -p "rename one local variable" < /dev/null` | one JSON line with `cli`, `model`, `effort` and no `reason` |
+| Router key and routing (PowerShell) | `'' \| agrouter --cli <usable CLI> -p "rename one local variable"` | one JSON line with `cli`, `model`, `effort` and no `reason` |
+
+`<usable CLI>` is `claude` or `codex`, the one that is installed and logged
+in.
 
 The routing check makes paid classifier requests; say so before running it.
 A `reason` field in the JSON means that the routing failed, also with exit

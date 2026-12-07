@@ -87,7 +87,7 @@ at step 3.
    it by hand. When `readable_secret_files` lists the global file, follow
    "Protect the Files" in `classifier-key.md`.
 5. Ask: "Send one test message now?" Send it only after a yes, with
-   `AP notifications --test <channel>`. Codex needs network access for it.
+   `AP notifications --test <channel>`. A host with a sandbox needs network access for it.
 
 | Result | Action |
 |---|---|

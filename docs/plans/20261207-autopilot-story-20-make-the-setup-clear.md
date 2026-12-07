@@ -994,19 +994,23 @@ Note from Task 24: a test that keeps the real `PATH` sets `autopilot_ready.NO_SA
 
 ### Task 25: Verify acceptance criteria
 
-- [ ] check that each "Done when" item of Story 20 has a test
-- [ ] check that no new test reads the real home folder, uses the network or needs a login
-- [ ] check that no test of the fast gate starts a router decision
-- [ ] user rule (2026-12-07 23:18): autopilot works in any agent host. Check that setup, preflight, the gate and the final check work the same when a Claude Code chat, a Codex chat or an unknown host runs them: no step needs a tool, hook, variable or folder of one host only; each has a path for other hosts in `hosts.md`, chosen by capability. Fix each problem
-- [ ] check the same with only one of `claude` and `codex` installed (each one alone): the gate passes with the configured or the fallback agent, the other CLI is optional, and no text or command needs the missing one. Add tests for each host (Claude Code, Codex, unknown) and for each CLI alone
-- [ ] run `python3 -m unittest discover -s tests`
-- [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
+Done also, as fixes of the checks: `classifier.py` (TypeSafe writes only the lines of the epic table), `gate.py` (a login fix names no missing CLI), `configchanges.py` (the version of a copy of the skill folders alone), `setupcli.py`, `hosts.md`, `driver.md`, `preflight.md`, the setup `SKILL.md`, `final-check.md`, `install.md`, `notifications.md`, `classifier-key.md`, new `tests/test_autopilot_setup_hosts.py`, and test isolation in `test_autopilot_notify.py`, `test_autopilot_launch.py`, `test_autopilot_routing.py`.
+
+- [x] check that each "Done when" item of Story 20 has a test (one gap: the TypeSafe lines did not match the epic table; fixed)
+- [x] check that no new test reads the real home folder, uses the network or needs a login (traced run; one test started the installed ralphex and agrouter; fixed)
+- [x] check that no test of the fast gate starts a router decision (traced run of the full suite: no decision start)
+- [x] user rule (2026-12-07 23:18): autopilot works in any agent host. Check that setup, preflight, the gate and the final check work the same when a Claude Code chat, a Codex chat or an unknown host runs them: no step needs a tool, hook, variable or folder of one host only; each has a path for other hosts in `hosts.md`, chosen by capability. Fix each problem
+- [x] check the same with only one of `claude` and `codex` installed (each one alone): the gate passes with the configured or the fallback agent, the other CLI is optional, and no text or command needs the missing one. Add tests for each host (Claude Code, Codex, unknown) and for each CLI alone
+- [x] run `python3 -m unittest discover -s tests` (parallel runner: 2382 tests, no failed unit)
+- [x] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
 
 ### Task 26: Update documentation
 
 **Files:**
 - Modify: `autopilot/README.md`, `docs/designs/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`
-- Create: `docs/backlog/20261207-autopilot-runner-log-notification-secrets.md`, `docs/backlog/20261207-autopilot-windows-current-folder-lookup.md`
+- Create: `docs/backlog/20261207-autopilot-runner-log-notification-secrets.md`, `docs/backlog/20261207-autopilot-windows-current-folder-lookup.md`, `docs/backlog/20261207-autopilot-older-tests-read-user-configs.md`
+
+Note from Task 25: a traced run showed that older tests (for example `test_autopilot_restore.py`, `test_autopilot_taskcommit.py`, `test_autopilot_questions.py`, `test_autopilot.py`) open the global configs of the user (`~/.config/ralphex`, `agrouter`, `autopilot`, `~/.codex/config.toml`). So a user config can change their result. The story 20 tests do not. `autopilot/README.md` also says "a separate Claude account for the chat", which assumes a Claude chat, and `proberesume.py` says `run /autopilot-setup`, a form of one host.
 
 Note from Task 19: `autopilot/README.md` still says that only missing tools stop a start, and its "Which model runs each subagent" row does not name "No router" (then the host default applies, with no agrouter call).
 
@@ -1016,6 +1020,8 @@ Note from Task 19: `autopilot/README.md` still says that only missing tools stop
 - [ ] in the final check of "Story 20" in the epic, say that the yes covers one router decision with the retries of agrouter (decision 23)
 - [ ] add the backlog item: a ralphex send error in a run log can hold a webhook URL, and autopilot shows log lines
 - [ ] add the backlog item: on Windows, other driver lookups can start a program from the repository folder
+- [ ] add the backlog item: older autopilot tests read the global configs of the user (note from Task 25)
+- [ ] make the account advice of the README and the setup pointer of `proberesume.py` right for each host (note from Task 25)
 - [ ] run `python3 -m unittest discover -s tests`
 
 ## Post-Completion

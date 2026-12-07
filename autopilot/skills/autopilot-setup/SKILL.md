@@ -193,9 +193,9 @@ The last step of each path. Follow `references/final-check.md`.
 1. Ask whether to set up anything else, also another ralphex setting, with the
    list of Reconfigure Mode. The default is nothing. A pick goes to
    Reconfigure Mode, then ask again.
-2. Run `AP setup-check --repo-tools <list> -- <runner flags>`. In Codex, give
-   it the network and the credentials of the user. In the `ready` case, a
-   required problem turns the case into `problems`.
+2. Run `AP setup-check --repo-tools <list> -- <runner flags>`. In a host
+   with a sandbox, give it the network and the credentials of the user. In the
+   `ready` case, a required problem turns the case into `problems`.
 3. Ask before `--routing`: it is one paid router decision. agrouter can send
    the request again when the service is busy, and the yes covers these
    retries.

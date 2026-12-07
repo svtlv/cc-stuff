@@ -34,7 +34,7 @@ def write_provider(path, provider):
     refuse_repository(path)
     if userconfig.needs_template(path) and not shutil.which(common.ROUTER):
         fail('agrouter_missing', path, fix=ROUTER_FIX)
-    return userconfig.apply(path, classifier.provider_lines(provider), 'agrouter',
+    return userconfig.apply(path, classifier.provider_lines(provider, path), 'agrouter',
                             templates.router_template,
                             replace={('agrouter', 'classifier_provider')})
 

@@ -37,9 +37,10 @@ POSIX = os.name != 'nt'
 
 
 def wanted(provider):
-    """The active lines that `--provider` makes in a file with no active line."""
-    return [('agrouter', 'classifier_provider', provider),
-            (f'classifier.{provider}', 'api_key', '')]
+    """The active lines that `--provider` makes in a file with no active line: those of the
+    table of the epic. typesafe is the built-in provider, so it needs no classifier_provider."""
+    chosen = [] if provider == 'typesafe' else [('agrouter', 'classifier_provider', provider)]
+    return chosen + [(f'classifier.{provider}', 'api_key', '')]
 
 
 def mode(path):
@@ -122,9 +123,10 @@ class NewAndTemplateFiles(SetupCase):
         lines, template = self.text().splitlines(), TEMPLATE.splitlines()
         self.assertEqual(len(lines), len(template))
         changed = [new for new, old in zip(lines, template) if new != old]
-        self.assertEqual(sorted(changed), sorted([
-            '[agrouter]', f'classifier_provider = {provider}', f'[classifier.{provider}]',
-            'api_key =']))
+        chosen = [] if provider == 'typesafe' else [
+            '[agrouter]', f'classifier_provider = {provider}']
+        self.assertEqual(sorted(changed), sorted(
+            [*chosen, f'[classifier.{provider}]', 'api_key =']))
         self.assertEqual(out['section'], f'classifier.{provider}')
         self.assertEqual(lines[out['line'] - 1], 'api_key =')
 
@@ -202,6 +204,7 @@ class FilesWithContent(SetupCase):
                 new = self.text()
                 self.assertTrue(new.startswith(self.CONTENT + '\r\n'), repr(new))
                 self.assertEqual(self.active()[2:], wanted(provider))
+                self.assertEqual(new.count('classifier_provider'), int(provider != 'typesafe'))
                 self.assertEqual(new.split('\n')[out['line'] - 1].strip(), 'api_key =')
                 self.template.assert_not_called()
                 if POSIX:
@@ -247,6 +250,13 @@ class FilesWithContent(SetupCase):
         self.assertEqual((code, out['provider'], out['key_set']), (0, 'typesafe', True))
         self.assertIn(f'api_key = {KEY}\n', self.text())
         self.assertNotIn(KEY, raw)
+
+    def test_a_change_back_to_the_built_in_provider_changes_the_active_line(self):
+        self.ap('--provider', 'openai')
+        code, out, _ = self.ap('--provider', 'typesafe')
+        self.assertEqual((code, out['provider'], out['provider_source']),
+                         (0, 'typesafe', 'global'))
+        self.assertIn(('agrouter', 'classifier_provider', 'typesafe'), self.active())
 
     def test_a_second_run_changes_nothing(self):
         for start in (None, TEMPLATE, self.CONTENT):
@@ -1015,9 +1025,10 @@ class FinalCheckText(SkillText):
         self.has(part('SKILL.md', 'Stage 7 '),
                  'Only when each required item is ready, say "Setup is complete"')
 
-    def test_codex_runs_the_check_with_the_network_and_the_credentials(self):
-        self.has(part(self.FILE, 'Run the Check'), 'In Codex, run the check with access to the '
-                 'network and to the credentials of the user')
+    def test_a_sandboxed_host_runs_the_check_with_the_network_and_the_credentials(self):
+        self.has(part(self.FILE, 'Run the Check'), 'In a host with a command sandbox (Codex, for '
+                 'example), run the check with access to the network and to the credentials of the '
+                 'user')
 
     def test_the_setup_skill_stays_within_the_word_limit(self):
         self.assertLessEqual(len(part('SKILL.md').split()), 2000)
