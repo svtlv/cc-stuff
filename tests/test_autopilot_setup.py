@@ -21,8 +21,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import (cli, ini, setupcli, templates, toolcheck, tools,  # noqa: E402
-                              userconfig)
+from autopilot_driver import (cli, ini, notify, setupcli, templates, toolcheck,  # noqa: E402
+                              tools, userconfig)
 from test_autopilot_gate import DoctorCase, KEY as GATE_KEY, TOKEN  # noqa: E402
 
 SETUP = ROOT / 'autopilot/skills/autopilot-setup'
@@ -829,6 +829,107 @@ class ToolCheckText(SkillText):
         self.assertNotIn('outside this skill', flat(whole))
         self.has(whole, 'Never use `go install` for ralphex or agrouter',
                  'that is a repository tool')
+
+
+def code(cell):
+    """The names in backticks of one table cell."""
+    return re.findall(r'`([^`]+)`', cell)
+
+
+class NotificationText(SkillText):
+    FILE = 'references/notifications.md'
+    SET_UP = 'Set Up a Channel'
+
+    def options(self, text):
+        return [row[0] for row in rows(text) if row[0] != 'Option']
+
+    def test_stage_6_sends_the_chat_to_the_notification_steps(self):
+        self.has(part('SKILL.md', 'Stage 6 '), 'Follow `references/notifications.md`',
+                 'none (default), Telegram, Slack, email, a webhook or a custom script',
+                 'keep, change or turn them off', 'only into the global ralphex config',
+                 'A test message goes out only after a yes')
+
+    def test_the_channel_choices(self):
+        new, existing = part(self.FILE, 'Ask for Notifications').split('**An existing user**')
+        self.assertEqual(self.options(new), ['None (default)', 'Telegram', 'Slack', 'Email',
+                                             'Webhook', 'Custom script'])
+        self.assertEqual(self.options(existing), ['Keep them (default)', 'Change a channel',
+                                                  'Add a channel', 'Turn a channel off'])
+        self.has(existing, 'the channels that are on', 'Never show a value')
+
+    def test_each_channel_names_the_values_of_the_driver(self):
+        table = {code(row[0])[0]: row for row in rows(part(self.FILE, 'What Each Channel Needs'))[1:]}
+        self.assertEqual(set(table), set(notify.CHANNELS))
+        for channel, needed in notify.CHANNELS.items():
+            with self.subTest(channel=channel):
+                self.assertEqual(code(table[channel][1]), list(needed))
+                secret = [key for key in notify.prepare_keys(channel) if ini.is_secret_key(key)]
+                self.assertEqual(code(table[channel][2]), secret)
+
+    def test_the_order_and_the_yes_before_a_test_message(self):
+        text = part(self.FILE, self.SET_UP)
+        self.in_order(text, 'AP notifications --prepare <channel>', '<path>', '<editor>',
+                      'reply "done"', 'Wait for "done" with no time limit',
+                      'AP notifications --on <channel>', 'Check with `AP doctor --json`',
+                      '"Send one test message now?"', 'Send it only after a yes',
+                      'AP notifications --test <channel>')
+        results = {row[0]: row[1] for row in rows(text)}
+        self.has(results['`error: send_failed`'], 'show `detail`', 'turn it off')
+        self.has(text, '`error: missing_values`, name the `missing` keys',
+                 'The test uses only the global file', '`error: ralphex_missing`')
+
+    def test_each_command_of_the_steps_exists(self):
+        flags = re.findall(r'AP notifications (--[a-z]+)', part(self.FILE))
+        self.assertEqual(set(flags), {'--prepare', '--on', '--off', '--test'})
+        for flag in flags:
+            args = cli.build_parser().parse_args(['notifications', flag, 'telegram'])
+            self.assertIs(args.fn, setupcli.cmd_notifications)
+
+    def test_a_secret_goes_in_through_the_editor(self):
+        self.has(part(self.FILE), 'only into the global ralphex config', 'setup never prints them')
+        self.has(part(self.FILE, 'A Pasted Secret'), 'Never offer to paste it',
+                 '--value-stdin --private', 'never print it')
+
+    def test_the_telegram_guide(self):
+        text = part(self.FILE, 'Telegram Token and Chat ID')
+        self.in_order(text, '`@BotFather`', '`/newbot`', 'token', 'send it one message',
+                      '/getUpdates', '`notify_telegram_chat`')
+        self.has(text, 'with no `@`', 'does not paste the token')
+
+    def test_a_setting_that_stops_runs(self):
+        text = part(self.FILE, 'A Setting That Stops Runs')
+        self.has(text, 'it has no skip', 'ask before a change of a file')
+        self.assertEqual([code(row[0])[0] for row in rows(text)[1:]],
+                         ['notify:<channel>', 'notify:unknown_channel', 'notify:<key>'])
+
+    def test_then_another_ralphex_setting_with_the_reconfigure_list(self):
+        self.has(part(self.FILE, 'Another ralphex Setting'), 'change another ralphex setting?',
+                 'The default is nothing', '`AP config-summary`', '`reconfigure.md`',
+                 'Ask it one time')
+        self.has(part('SKILL.md', 'Stage 7 '), 'another ralphex setting', 'Reconfigure Mode')
+        listed = [row for row in rows(part('references/reconfigure.md'))
+                  if row[1] == 'Notifications']
+        self.assertEqual([row[0] for row in listed], ['15', '15'])  # shown, and how to change it
+        self.has(listed[1][2], '`notifications.md`', 'turn off a channel', 'only after a yes')
+
+
+class NotificationFixes(DoctorCase):
+    """The fix commands of "A Setting That Stops Runs" close their items."""
+
+    def fix(self, text, item, *command):
+        path = self.global_ralphex(text)
+        self.assertIn(item, self.required(self.report()))
+        code, out = self.ap(command[0], str(path), *command[1:])
+        self.assertEqual((code, out['ok']), (0, True), out)
+        self.assertNotIn(item, self.required(self.report()))
+
+    def test_an_unknown_channel_name(self):
+        self.fix('notify_channels = pager\n', 'notify:unknown_channel',
+                 'config-set', 'notify_channels', '--value', '')
+
+    def test_a_value_that_ralphex_cannot_read(self):
+        self.fix('notify_timeout_ms = soon\n', 'notify:notify_timeout_ms',
+                 'config-unset', 'notify_timeout_ms')
 
 
 if __name__ == '__main__':

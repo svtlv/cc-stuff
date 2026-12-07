@@ -794,12 +794,12 @@ Note from Task 15: the stages of `SKILL.md` are now 1 check, 2 classifier, 3 too
 
 Note from Task 16: `references/tool-check.md` has the tool table, the install steps and "When Setup Cannot Install a Tool" (Task 24 uses it for the sandbox fix). `SKILL.md` has about 1,810 words, so keep the Stage 6 and 7 text short and put detail into the references.
 
-- [ ] write the notification question: none (default), Telegram, Slack, email, webhook, custom script; an existing user sees the channels that are on and can keep, change or turn them off
-- [ ] write the order: `--prepare`, editor and "done", `--on`, check, one test message only after a yes, show the error
-- [ ] add a short guide for the Telegram bot token and chat id
-- [ ] then ask about another ralphex setting with the reconfigure list; add notifications to `reconfigure.md`
-- [ ] write tests: the channel choices and the yes before a test message
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 18
+- [x] write the notification question: none (default), Telegram, Slack, email, webhook, custom script; an existing user sees the channels that are on and can keep, change or turn them off
+- [x] write the order: `--prepare`, editor and "done", `--on`, check, one test message only after a yes, show the error
+- [x] add a short guide for the Telegram bot token and chat id
+- [x] then ask about another ralphex setting with the reconfigure list; add notifications to `reconfigure.md`
+- [x] write tests: the channel choices and the yes before a test message
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 18
 
 ### Task 18: Write the final check steps
 
@@ -807,6 +807,8 @@ Note from Task 16: `references/tool-check.md` has the tool table, the install st
 - Modify: `autopilot/skills/autopilot-setup/SKILL.md`
 - Create: `references/final-check.md`
 - Modify: `tests/test_autopilot_setup.py`
+
+Note from Task 17: step 1 of Stage 7 in `SKILL.md` is also the "another ralphex setting" question of `references/notifications.md`; keep it one question. `SKILL.md` has about 1,845 words, so put the final check detail into `final-check.md`.
 
 Note from Task 13: `setup-check --routing` adds the item `router_decision`. False is a refused key, no key or a config error, and the text says which. Null is "not checked" and is not a refused key.
 

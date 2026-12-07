@@ -32,6 +32,7 @@ config, applies to every repository), `default` (built in).
 | 12 | Tool versions | installed vs latest (`doctor --latest`) | |
 | 13 | Plan review | recommends external (codex, usable) · changed in the chat | |
 | 14 | Publish | pull request · `gh` logged in · changed in the chat | |
+| 15 | Notifications | telegram on (names only, never a value) | global |
 
 List `issues` above the table with the recommended fix (for example doc
 drift → property 4). For a missing repository config ("this repository
@@ -77,6 +78,7 @@ current value as the first option ("keep").
 | 12 | Tool versions | Setup Stage 3. |
 | 13 | Plan review | Not a setting. Explain that ralphex asks for the reviewer in every flow and the user answers in the chat; the recommendation (`plan_review.recommended`) is External reviewer, else Same agent. To change what is usable, fix the CLIs: login, routing, `external_review_tool` (property 6), or upgrade for `cli.plan_review`. |
 | 14 | Publish | Not a setting. Runs always open a pull request; the user asks for push only, local only or a draft in the chat. Check `gh auth status` (or `glab auth status`). |
+| 15 | Notifications | Setup Stage 6, `notifications.md`: keep, add, change or turn off a channel. The values go only into the global ralphex config, never into the repository. A test message goes out only after a yes. |
 
 Write with `--comment` explaining each new value, as the first setup did.
 Do not touch keys of properties the user did not pick, even when they look

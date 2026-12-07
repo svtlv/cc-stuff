@@ -41,6 +41,7 @@ Resolve from the directory holding this `SKILL.md`:
 | Config table and recipes (Stage 4) | `references/config-recipes.md` |
 | Repository config questions and writes (Stage 4) | `references/repo-config.md` |
 | Response times (Stage 4b) | `references/response-times-setup.md` |
+| Notifications (Stage 6) | `references/notifications.md` |
 | Reconfiguring | `references/reconfigure.md` |
 | Codex wrapper templates (installed by `AP install-wrapper`) | `assets/codex-agrouter.sh`, `assets/codex-agrouter.cmd`, `assets/codex-agrouter.py` |
 | Windows scripts and PowerShell commands | `../autopilot/references/windows.md` |
@@ -169,14 +170,17 @@ for each file of `readable_secret_files`.
 
 ## Stage 6 — Notifications (optional)
 
-Ask whether ralphex sends notifications: none (default), Telegram, Slack,
-email, a webhook or a custom script. `AP notifications` shows the channels
-that are on and writes only the global ralphex config.
+Follow `references/notifications.md`. Ask whether ralphex sends notifications:
+none (default), Telegram, Slack, email, a webhook or a custom script. An
+existing user sees the channels that are on and can keep, change or turn them
+off. The values go only into the global ralphex config. A test message goes
+out only after a yes.
 
 ## Stage 7 — Final Check
 
-1. Ask whether to set up anything else. The default is nothing. A pick goes
-   to Reconfigure Mode, then ask again.
+1. Ask whether to set up anything else, also another ralphex setting, with the
+   list of Reconfigure Mode. The default is nothing. A pick goes to
+   Reconfigure Mode, then ask again.
 2. Run `AP setup-check --repo-tools <list>`. Fix each required item that is
    `false`, then run the check again.
 3. With the user's consent (one paid router decision), run it with
