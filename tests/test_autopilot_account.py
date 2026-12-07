@@ -1,10 +1,11 @@
-"""Story 5: the account record, `AP account` and `AP quota-probe`.
+"""Stories 5 and 6: the account record, `AP account` and `AP quota-probe`.
 
 Every test uses its own temporary folder. No test changes the live state of the flow runner
 (`~/.local/state/autopilot`), and none calls a real model, a real `claude` or a real login.
 """
 import ast
 import contextlib
+import hashlib
 from datetime import datetime, timezone
 import io
 import json
@@ -27,13 +28,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
     account, chataccount, cli, common, control, flows, hooks, jobs, limits, quota, sessions,
     supervisor, timing)
+import temp_home  # noqa: E402
 from test_autopilot import FAKE, python_tool  # noqa: E402
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
 DEFAULT = 'default'
+UNKNOWN = 'unknown'
 FIELDS = ('claude_config_dir', 'codex_home', 'orca_profile')
 SECRETS = {'CLAUDE_CODE_OAUTH_TOKEN': 'sk-ant-oat-SECRET-1', 'ANTHROPIC_API_KEY': 'sk-ant-api-SECRET-2',
            'AGROUTER_CLASSIFIER_API_KEY': 'agr-SECRET-3'}
+UUID_A = '11111111-aaaa-4aaa-8aaa-111111111111'
+UUID_B = '22222222-bbbb-4bbb-8bbb-222222222222'
+
+
+def id_for(uuid):
+    """The `account_id` of an account uuid: 12 hex characters of its SHA-256."""
+    return hashlib.sha256(uuid.encode('utf-8')).hexdigest()[:12]
+
+
+def write_login(folder, uuid):
+    """A fake `.claude.json` in `folder`, with the private values of a real one."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / '.claude.json').write_text(json.dumps({
+        'numStartups': 3, 'primaryApiKey': 'sk-ant-SECRET-4',
+        'oauthAccount': {'accountUuid': uuid, 'emailAddress': 'someone@example.com',
+                         'organizationName': 'Example Org'}}), encoding='utf-8')
 
 
 class TempHome(unittest.TestCase):
@@ -54,7 +74,7 @@ class TempHome(unittest.TestCase):
 class CurrentAccount(TempHome):
     def test_no_variable_gives_default_for_all_three_fields(self):
         self.assertEqual(account.current({}), {'claude_config_dir': DEFAULT, 'codex_home': DEFAULT,
-                                               'orca_profile': DEFAULT})
+                                               'orca_profile': DEFAULT, 'account_id': UNKNOWN})
 
     def test_empty_values_give_default(self):
         record = account.current({'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': '  '})
@@ -68,7 +88,7 @@ class CurrentAccount(TempHome):
         path = self.profile_dir('p1')
         record = account.current({'CLAUDE_CONFIG_DIR': path})
         self.assertEqual(record, {'claude_config_dir': path, 'codex_home': DEFAULT,
-                                  'orca_profile': 'p1'})
+                                  'orca_profile': 'p1', 'account_id': UNKNOWN})
 
     def test_a_plain_path_outside_claude_profiles_has_no_profile(self):
         path = str(self.tmp_home / 'work' / 'claude-home')
@@ -120,10 +140,218 @@ class CurrentAccount(TempHome):
         environ = dict(SECRETS, CLAUDE_CONFIG_DIR=self.profile_dir('p1'),
                        CODEX_HOME=str(self.tmp_home / 'cx'), PATH='/usr/bin', HOME=str(self.tmp_home))
         record = account.current(environ)
-        self.assertEqual(sorted(record), sorted(FIELDS))
+        self.assertEqual(sorted(record), sorted(FIELDS + ('account_id',)))
         text = json.dumps(record)
         for value in SECRETS.values():
             self.assertNotIn(value, text)
+
+
+class AccountId(TempHome):
+    """The short hash of the login of a Claude folder (Story 6)."""
+
+    def test_the_default_account_reads_the_file_of_the_home_folder(self):
+        write_login(self.tmp_home, UUID_A)
+        record = account.current({})
+        self.assertEqual(record['account_id'], id_for(UUID_A))
+        self.assertRegex(record['account_id'], r'\A[0-9a-f]{12}\Z')
+        self.assertEqual(account.current({'CODEX_HOME': str(self.tmp_home / 'cx')})['account_id'],
+                         id_for(UUID_A))  # the Codex home has no part in it
+
+    def test_a_config_folder_reads_its_own_file_and_not_the_one_of_the_home_folder(self):
+        write_login(self.tmp_home, UUID_A)
+        write_login(self.profile_dir('b'), UUID_B)
+        env = {'CLAUDE_CONFIG_DIR': self.profile_dir('b')}
+        self.assertEqual(account.current(env)['account_id'], id_for(UUID_B))
+        env = {'CLAUDE_CONFIG_DIR': self.profile_dir('empty')}
+        self.assertEqual(account.current(env)['account_id'], UNKNOWN)
+
+    def test_a_new_login_in_the_same_folder_gives_another_id(self):
+        write_login(self.tmp_home, UUID_A)
+        before = account.current({})
+        write_login(self.tmp_home, UUID_B)
+        after = account.current({})
+        self.assertNotEqual(before['account_id'], after['account_id'])
+        self.assertFalse(account.same(before, after))
+
+    def test_a_missing_damaged_or_unreadable_file_gives_unknown(self):
+        path = self.tmp_home / '.claude.json'
+        self.assertEqual(account.current({})['account_id'], UNKNOWN)  # no file
+        for text in ('', '{', 'null', '[]', '5', '"x"', '{}', '{"oauthAccount": null}',
+                     '{"oauthAccount": "x"}', '{"oauthAccount": []}', '{"oauthAccount": {}}',
+                     '{"oauthAccount": {"accountUuid": null}}', '{"oauthAccount": {"accountUuid": 5}}',
+                     '{"oauthAccount": {"accountUuid": ""}}', '{"oauthAccount": {"accountUuid": "  "}}',
+                     '{"oauthAccount": {"accountUuid": ["x"]}}',
+                     '{"oauthAccount": {"accountUuid": "\\ud800"}}', '[' * 200000):
+            with self.subTest(text=text[:40]):
+                path.write_text(text, encoding='utf-8')
+                self.assertEqual(account.current({})['account_id'], UNKNOWN)
+        path.write_bytes(b'{"oauthAccount": {"accountUuid": "\xff\xfe"}}')
+        self.assertEqual(account.current({})['account_id'], UNKNOWN)
+        path.unlink()
+        path.mkdir()  # a folder in place of the file
+        self.assertEqual(account.current({})['account_id'], UNKNOWN)
+        with unittest.mock.patch('builtins.open', side_effect=PermissionError('no')):
+            self.assertEqual(account.current({})['account_id'], UNKNOWN)
+
+    def test_no_record_text_or_output_holds_a_private_value(self):
+        write_login(self.tmp_home, UUID_A)
+        record = account.current({})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(['account'])
+        self.assertEqual(json.loads(out.getvalue())['account_id'], id_for(UUID_A))
+        for text in (json.dumps(record), account.describe(record), account.key(record),
+                     account.label(record), out.getvalue()):
+            for value in (UUID_A, 'someone@example.com', 'Example Org', 'sk-ant-SECRET-4'):
+                self.assertNotIn(value, text)
+
+
+class SwitchHelpers(TempHome):
+    """`switched`, `moved`, `describe`, and the id in `same` and `key` (Story 6)."""
+
+    def record(self, name='a', **changes):
+        return dict({'claude_config_dir': self.profile_dir(name), 'codex_home': DEFAULT,
+                     'orca_profile': name, 'account_id': id_for(UUID_A)}, **changes)
+
+    def old(self, record):
+        """The record as Story 5 wrote it: no `account_id`."""
+        return {name: record[name] for name in FIELDS}
+
+    def test_switched_names_each_part_that_differs(self):
+        base = self.record()
+        for other, parts in ((dict(base), []),
+                             (self.record('b'), ['claude']),
+                             (self.record(codex_home='/x/y'), ['codex']),
+                             (self.record('b', codex_home='/x/y'), ['claude', 'codex']),
+                             (self.record(account_id=id_for(UUID_B)), ['claude'])):
+            with self.subTest(other=other):
+                self.assertEqual(account.switched(base, other), parts)
+                self.assertEqual(account.switched(other, base), parts)
+
+    def test_an_unknown_id_is_never_a_switch(self):
+        base = self.record()
+        for other in (self.old(base), self.record(account_id=UNKNOWN), self.record(account_id=''),
+                      self.record(account_id=None), self.record(account_id=7)):
+            with self.subTest(other=other):
+                self.assertEqual(account.switched(base, other), [])
+                self.assertEqual(account.switched(other, base), [])
+                self.assertTrue(account.same(base, other))
+                self.assertTrue(account.same(other, base))
+        # another folder is a switch, also with no known id
+        self.assertEqual(account.switched(self.old(base), self.old(self.record('b'))), ['claude'])
+
+    def test_a_missing_or_damaged_record_is_no_switch(self):
+        base = self.record()
+        for other in (None, {}, 'x', [], {'claude_config_dir': 'a'}, self.record(codex_home=5)):
+            with self.subTest(other=other):
+                self.assertEqual(account.switched(base, other), [])
+                self.assertEqual(account.switched(other, base), [])
+
+    def test_same_is_false_for_two_known_ids_that_differ(self):
+        self.assertTrue(account.same(self.record(), self.record()))
+        self.assertFalse(account.same(self.record(), self.record(account_id=id_for(UUID_B))))
+
+    def test_key_includes_a_known_id_only(self):
+        base = self.record()
+        keys = {account.key(base), account.key(self.record(account_id=id_for(UUID_B))),
+                account.key(self.old(base))}
+        self.assertEqual(len(keys), 3)
+        self.assertEqual(account.key(self.old(base)), account.key(self.record(account_id=UNKNOWN)))
+        for value in keys:
+            self.assertRegex(value, r'\A[0-9a-f]{16}\Z')
+
+    def test_old_records_compare_as_before(self):
+        a, b = self.old(self.record()), self.old(self.record('b'))
+        self.assertTrue(account.same(a, dict(a)))
+        self.assertFalse(account.same(a, b))
+        self.assertEqual(account.key(a), hashlib.sha256(
+            '\n'.join(a[name] for name in FIELDS).encode('utf-8')).hexdigest()[:16])
+        self.assertEqual(account.fields_of(a), account.fields_of(self.record()))
+        self.assertEqual(account.env_for(a, {}), account.env_for(self.record(), {}))
+        self.assertEqual(account.id_of(a), UNKNOWN)
+
+    def test_moved_takes_only_the_given_parts(self):
+        base = self.record(codex_home='/old/codex')
+        to = self.record('b', codex_home='/new/codex', account_id=id_for(UUID_B))
+        self.assertEqual(account.moved(base, to, ['claude']), dict(to, codex_home='/old/codex'))
+        self.assertEqual(account.moved(base, to, ['codex']), dict(base, codex_home='/new/codex'))
+        self.assertEqual(account.moved(base, to, ['claude', 'codex']), to)
+        self.assertEqual(account.moved(base, to, []), base)
+        self.assertEqual(base['codex_home'], '/old/codex')  # the record is not changed
+        for part in account.PARTS:  # the stop rule: a moved part no longer differs
+            self.assertNotIn(part, account.switched(account.moved(base, to, [part]), to))
+
+    def test_moved_never_keeps_the_id_of_the_old_folder(self):
+        to = self.old(self.record('b'))
+        self.assertEqual(account.moved(self.record(), to, ['claude']), dict(to, account_id=UNKNOWN))
+
+    def test_moved_with_a_missing_or_damaged_record(self):
+        base = self.record()
+        for bad in (None, {}, 'x', {'claude_config_dir': 'a'}):
+            with self.subTest(bad=bad):
+                self.assertEqual(account.moved(bad, base, ['codex']), base)
+                got = account.moved(base, bad, ['claude'])
+                self.assertEqual(got, base)
+                self.assertIsNot(got, base)
+        self.assertIsNone(account.moved(None, None, ['claude']))
+
+    def test_describe_tells_two_logins_and_two_codex_homes_apart(self):
+        self.assertEqual(account.describe(self.record()), f'a (login {id_for(UUID_A)})')
+        self.assertEqual(account.describe(self.record(account_id=UNKNOWN)), 'a')
+        self.assertEqual(account.describe(self.old(self.record())), 'a')
+        self.assertEqual(account.describe(self.old(self.record(codex_home='/x/y'))),
+                         'a, Codex home /x/y')
+        self.assertEqual(account.describe(account.current({})), DEFAULT)
+        for bad in (None, {}, 'x'):
+            self.assertEqual(account.describe(bad), UNKNOWN)
+
+
+class TestHome(unittest.TestCase):
+    """`tests/temp_home.py`: no test reads the real home folder."""
+
+    def child(self, environ):
+        """(home, folder exists) of a new process that imports temp_home under `environ`."""
+        code = ('import os, sys; sys.path.insert(0, sys.argv[1]); import temp_home; import json; '
+                'names = ("HOME", "USERPROFILE", "AUTOPILOT_TEST_HOME") + temp_home.REMOVED; '
+                'print(json.dumps([[os.environ.get(n) for n in names], '
+                'os.path.isdir(os.environ["HOME"])]))')
+        res = subprocess.run([sys.executable, '-c', code, str(Path(__file__).resolve().parent)],
+                             env=environ, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    def test_the_test_process_runs_in_the_temporary_home(self):
+        self.assertEqual(os.environ['HOME'], os.environ[temp_home.MARK])
+        self.assertEqual(str(Path.home()), os.environ[temp_home.MARK])
+
+    def test_a_new_process_gets_a_fresh_home_and_removes_it_at_its_end(self):
+        outside = tempfile.mkdtemp(prefix='ap-home-test-')
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        environ = dict(os.environ, HOME=outside, CLAUDE_CONFIG_DIR='/x/c', CODEX_HOME='/x/d',
+                       AUTOPILOT_SESSION='/x/s')
+        (home, profile, mark, *removed), exists = self.child(environ)
+        self.assertEqual((home, profile), (mark, mark))
+        self.assertNotIn(home, (outside, os.environ['HOME']))
+        self.assertTrue(os.path.isdir(outside))  # it removes only the folder that it made
+        self.assertEqual(removed, [None, None, None])
+        self.assertTrue(exists)
+        self.assertFalse(os.path.exists(home))
+
+    def test_a_child_of_a_test_keeps_the_home_and_the_variables_of_the_test(self):
+        environ = dict(os.environ, CLAUDE_CONFIG_DIR='/x/c')
+        (home, _profile, mark, claude, *_rest), exists = self.child(environ)
+        self.assertEqual((home, mark), (os.environ['HOME'], os.environ['HOME']))
+        self.assertEqual(claude, '/x/c')
+        self.assertTrue(exists)
+        self.assertTrue(os.path.isdir(os.environ['HOME']))  # the child did not remove it
+
+    def test_only_the_process_that_made_the_folder_removes_it(self):
+        folder = tempfile.mkdtemp(prefix='ap-home-test-')
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        temp_home.remove(folder, os.getpid() + 1)
+        self.assertTrue(os.path.isdir(folder))
+        temp_home.remove(folder, os.getpid())
+        self.assertFalse(os.path.exists(folder))
 
 
 class RecordHelpers(TempHome):
@@ -219,10 +447,10 @@ class AccountCommand(TempHome):
             cli.main(['account', *argv])
         return out.getvalue()
 
-    def test_the_command_prints_the_three_fields_and_the_label(self):
+    def test_the_command_prints_the_four_fields_and_the_label(self):
         text = self.run_main(CLAUDE_CONFIG_DIR=self.profile_dir('p1'))
         data = json.loads(text)
-        self.assertEqual(sorted(data), sorted(FIELDS + ('label',)))
+        self.assertEqual(sorted(data), sorted(FIELDS + ('account_id', 'label')))
         self.assertEqual(data['orca_profile'], 'p1')
         self.assertEqual(data['claude_config_dir'], self.profile_dir('p1'))
         self.assertEqual(data['label'], 'p1')
@@ -234,7 +462,8 @@ class AccountCommand(TempHome):
             os.environ.pop('CODEX_HOME', None)
             data = json.loads(self.run_main())
         self.assertEqual(data, {'claude_config_dir': DEFAULT, 'codex_home': DEFAULT,
-                                'orca_profile': DEFAULT, 'label': DEFAULT})
+                                'orca_profile': DEFAULT, 'account_id': UNKNOWN,
+                                'label': DEFAULT})
 
     def test_the_json_flag_is_accepted_and_prints_the_same(self):
         env = {'CLAUDE_CONFIG_DIR': self.profile_dir('p1'), 'CODEX_HOME': str(self.tmp_home / 'cx')}
@@ -270,7 +499,8 @@ LIMIT_LINE = ('[26-01-01 10:00:02] rate limit detected: "You\'ve hit your limit"
 # the fields of the record of the profile `A` of the tests
 def profile_record(home, name, codex=DEFAULT):
     path = str(home / 'orca' / 'claude-profiles' / name / 'home')
-    return {'claude_config_dir': path, 'codex_home': codex, 'orca_profile': name}
+    return {'claude_config_dir': path, 'codex_home': codex, 'orca_profile': name,
+            'account_id': UNKNOWN}
 
 
 class EpisodeAccount(TempHome):
@@ -548,14 +778,16 @@ class DriverProcess(TempHome):
     def test_a_session_with_no_variable_records_default(self):
         sid = self.drive('run', '--plan', 'p.md', FAKE_MODE='env')['session']
         self.assertEqual(self.meta(sid)['account'],
-                         {'claude_config_dir': DEFAULT, 'codex_home': DEFAULT, 'orca_profile': DEFAULT})
+                         {'claude_config_dir': DEFAULT, 'codex_home': DEFAULT,
+                          'orca_profile': DEFAULT, 'account_id': UNKNOWN})
         self.until(sid, 'done')
 
     def test_a_session_with_only_codex_home_set(self):
         cx = str(self.tmp_home / 'cx')
         sid = self.drive('run', '--plan', 'p.md', FAKE_MODE='env', CODEX_HOME=cx)['session']
         self.assertEqual(self.meta(sid)['account'],
-                         {'claude_config_dir': DEFAULT, 'codex_home': cx, 'orca_profile': DEFAULT})
+                         {'claude_config_dir': DEFAULT, 'codex_home': cx,
+                          'orca_profile': DEFAULT, 'account_id': UNKNOWN})
         self.until(sid, 'done')
 
     def test_the_decision_log_names_the_account(self):

@@ -23,6 +23,8 @@ import unittest.mock
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_home  # noqa: E402,F401  (before the driver: no test reads the real home)
 from autopilot_driver import (cli, common, control, hostenv, jobs, probe, procinfo, sessions,  # noqa: E402
                               sleepguard, supervisor, watch)
 
