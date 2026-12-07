@@ -68,9 +68,9 @@ def run_process(argv, state, crash=None, cwd=None, env=None, timeout=120):
                           timeout=timeout, stdin=subprocess.DEVNULL)
 
 
-def run_cli(args, state, crash=None, cwd=None, env=None, program=CLI):
+def run_cli(args, state, crash=None, cwd=None, env=None, program=CLI, timeout=120):
     """The real CLI (autopilot.py), or another driver program, in a child process."""
-    return run_process([sys.executable, program, *args], state, crash, cwd, env)
+    return run_process([sys.executable, program, *args], state, crash, cwd, env, timeout)
 
 
 def explain(res):

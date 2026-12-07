@@ -113,8 +113,8 @@ FAKE = textwrap.dedent('''\
     if args == ['--version']:
         print('ralphex v1.7.0-windows.4'); sys.exit(0)
     if os.environ.get('FAKE_STARTS'):
-        # one line for each start: its command, its process, the time, and the runners that
-        # started before it and still live
+        # one line for each start: its command, its account folders, its process, the time, and
+        # the runners that started before it and still live
         import json, time
         from autopilot_driver import common
         log = Path(os.environ['FAKE_STARTS'])
@@ -124,6 +124,7 @@ FAKE = textwrap.dedent('''\
             fh.write(json.dumps({
                 'argv': sys.argv, 'cwd': os.getcwd(), 'pid': os.getpid(),
                 'token': common.own_token(), 'at': time.time(),
+                'account': {k: os.environ.get(k) for k in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME')},
                 'alive': [s['pid'] for s in before
                           if not common.owner_gone(s['pid'], s['token'])]}) + '\\n')
     def out(s, end='\\n'):

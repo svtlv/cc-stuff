@@ -250,20 +250,21 @@ This story gives one detection function and one switch operation. `flow next`, `
 - Create: `tests/test_autopilot_switch_run.py`
 - Modify: `tests/test_autopilot.py` (the fake runner records `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at each start)
 - Modify: `tests/test_autopilot_kill.py` (`run_cli` gets a `timeout` argument; the default stays)
+- Modify: `tests/test_autopilot_resume_kill.py` (the limits `WAIT_S` and `CLI_S` of the fixture; `prompt` and `asks_again` move to `SupervisorKilled`)
 
-- [ ] add the class `StoryDoneWhen`. Reuse `SupervisorKilled` from `tests/test_autopilot_resume_kill.py` (temp state, `AUTOPILOT_LAUNCH_METHOD=popen`, no `orca` command)
-- [ ] override the limits of the fixture: `wait` passes a 15 s deadline (not 60 s) to `kill.wait_until`, and `cli` passes a 30 s subprocess timeout (not 120 s)
-- [ ] remove every `ORCA_*` variable: set each name in `os.environ` with this prefix to `None` in `self.env` (`child_env` filters only a fixed list)
-- [ ] `test_switch_during_task_restarts_same_argv_once`: the old runner is gone first, the new one has the new environment, no autopilot step repeats
-- [ ] `test_switch_during_review_round_restarts_same_argv_once`
-- [ ] `test_switch_during_planning_restarts_same_argv_once`
-- [ ] `test_switch_with_no_limit_moves_sessions`
-- [ ] `test_separate_runner_account_does_not_move`
-- [ ] `test_queue_question_keeps_deadline_across_switch` (same `qid`, deadline and `REPLAY`)
-- [ ] `test_limited_session_of_profile_a_resumes_from_watch_of_profile_b`: free quota for B, `ACCOUNT CHANGED`, no wait
-- [ ] `test_login_in_same_folder_moves_sessions` and `test_unknown_account_id_is_no_switch`
-- [ ] start real processes only where the case needs one; poll with a bounded deadline; add no fixed sleep
-- [ ] run project test suite - must pass before task 9
+- [x] add the class `StoryDoneWhen`. Reuse `SupervisorKilled` from `tests/test_autopilot_resume_kill.py` (temp state, `AUTOPILOT_LAUNCH_METHOD=popen`, no `orca` command)
+- [x] override the limits of the fixture: `wait` passes a 15 s deadline (not 60 s) to `kill.wait_until`, and `cli` passes a 30 s subprocess timeout (not 120 s)
+- [x] remove every `ORCA_*` variable: set each name in `os.environ` with this prefix to `None` in `self.env` (`child_env` filters only a fixed list)
+- [x] `test_switch_during_task_restarts_same_argv_once`: the old runner is gone first, the new one has the new environment, no autopilot step repeats
+- [x] `test_switch_during_review_round_restarts_same_argv_once`
+- [x] `test_switch_during_planning_restarts_same_argv_once`
+- [x] `test_switch_with_no_limit_moves_sessions`
+- [x] `test_separate_runner_account_does_not_move`
+- [x] `test_queue_question_keeps_deadline_across_switch` (same `qid`, deadline and `REPLAY`)
+- [x] `test_limited_session_of_profile_a_resumes_from_watch_of_profile_b`: free quota for B, `ACCOUNT CHANGED`, no wait
+- [x] `test_login_in_same_folder_moves_sessions` and `test_unknown_account_id_is_no_switch`
+- [x] start real processes only where the case needs one; poll with a bounded deadline; add no fixed sleep
+- [x] run project test suite - must pass before task 9
 
 ### Task 9: Verify acceptance criteria
 
