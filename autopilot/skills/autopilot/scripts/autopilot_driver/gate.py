@@ -1,19 +1,21 @@
-"""The setup gate: the local items without which new work cannot start.
+"""The setup gate: the items without which new work cannot start, and the setup case.
 
 It only reads files and looks up commands, so it is quick: it starts no login, version or
-template process. Each open item is {item, text, fix}. A text names a file or a key, never a
-value.
+template process. A caller that has run such checks gives their results (tool rows and login
+states) as arguments. Each open item is {item, text, fix}. A text names a file, a key or a
+tool, never a value.
 """
 import os
 import shutil
 import sys
 from pathlib import Path
 
-from . import classifier, notify
+from . import classifier, common, notify
 from .capabilities import (base_command, codex_command_problem, codex_fallback_blocker,
                            codex_routed, command_found)
-from .common import find_cli, ROUTER
-from .ini import cli_config_paths, merged, redact, router_config_paths
+from .common import CLI_NAMES, find_cli, ROUTER
+from .ini import (cli_config_paths, ini_active, is_secret_key, merged, read_config, redact,
+                  router_config_paths, unquote)
 from .templates import CONFIG_DEST, config_state
 
 PYTHON_MIN = (3, 9)
@@ -54,6 +56,11 @@ def repo_config_states(repo, cfg):
 
 def item(name, text, fix):
     return {'item': name, 'text': text, 'fix': fix}
+
+
+def line(entry):
+    """An open item as one line of text."""
+    return f"{entry['text']}: {entry['fix']}"
 
 
 def tool_items(routed):
@@ -101,6 +108,131 @@ def agent_items(repo, cfg, executor, cli_args):
     name = redact('claude_command', base_command(command))
     return [item('agent', f'{name} is not installed, and Codex cannot take over: {problem}',
                  f'install Claude Code or Codex; {SETUP}')]
+
+
+def custom_command(repo, cfg, name):
+    """True when the config starts another program than the CLI of this name or the router, so
+    the login of that CLI says nothing."""
+    command = (cfg.get(f'{name}_command') or '').strip()
+    if not command or (name == 'codex' and codex_routed(repo, cfg)):
+        return False
+    return '/' in command or '\\' in command or base_command(command) not in (name, ROUTER)
+
+
+def login_items(repo, cfg, executor, states, cli_args=()):
+    """The `agent` item when the logins leave no agent that can do the work.
+
+    states: {'claude': (True | False | None, reason), 'codex': ...}; None never blocks.
+    """
+    repo = repo or os.getcwd()
+
+    def state(name):
+        return (None, None) if custom_command(repo, cfg, name) else states[name]
+
+    if executor == 'codex':
+        works, why = state('codex')
+        return [] if works is not False else [
+            item('agent', f'the Codex executor cannot work: {why}',
+                 f'log in with codex login; {SETUP}')]
+    works, why = state('claude')
+    if works is not False:
+        return []
+    other, other_why = state('codex')
+    blocked = codex_problem(repo, cfg, cli_args) or (other_why if other is False else None)
+    if not blocked:
+        return []
+    return [item('agent', f'{why}, and Codex cannot take over: {blocked}',
+                 f'log in with claude auth login or codex login; {SETUP}')]
+
+
+def broken_tool_items(rows):
+    """A needed autopilot tool that is there and does not start (rows of a full tool check)."""
+    return [item('ralphex' if row['name'] == CLI_NAMES[0] else row['name'],
+                 f"{row['command']} does not start", SETUP)
+            for row in rows
+            if row['group'] == 'autopilot' and row['needed'] and row['starts'] is False]
+
+
+def repo_tool_items(rows):
+    """The tools of the repository list that are missing, do not start or have a wrong version.
+
+    A refused entry, a tool that is only inside the repository and a state that the driver
+    cannot tell (None) never block.
+    """
+    items = []
+    for row in rows:
+        if row['group'] != 'repository' or row.get('error') or row['repo_only']:
+            continue
+        name = row['command']
+        if not row['found']:
+            text = f'{name} is not installed'
+        elif row['starts'] is False:
+            text = f'{name} does not start'
+        elif row['fits'] is False:
+            text = f"{name} {row['wanted']} is needed, found {row['version'] or 'no version'}"
+        else:
+            continue
+        fix = f"run: {row['install']}" if row['install'] else \
+            'install it with autopilot-setup, or correct the entry of the tool list'
+        items.append(item(f'repo_tool:{name}', f'{text} (this repository needs it)', fix))
+    return items
+
+
+def host_cli_items(rows):
+    """gh or glab of the remote when it is missing, broken or logged out. It is optional."""
+    items = []
+    for row in rows:
+        name = row['name']
+        if row['group'] != 'agents' or name in ('claude', 'codex'):
+            continue
+        if not row['found']:
+            state = 'is not installed'
+            fix = f"run: {row['install']}" if row['install'] else SETUP
+        elif row['starts'] is False:
+            state, fix = 'does not start', SETUP
+        elif row['login'] is False:
+            state, fix = 'is not logged in', f'run: {name} auth login'
+        else:
+            continue
+        items.append(item(name, f'{name} {state}: autopilot can push, but it opens no pull '
+                                'request', fix))
+    return items
+
+
+def others_can_read(path):
+    try:
+        return bool(os.stat(path).st_mode & 0o044)
+    except OSError:
+        return False
+
+
+def readable_secret_files(repo):
+    """The configs with a secret that other users of this computer can read; [] on Windows.
+
+    These are a router config with a key and the global runner config with a notification
+    secret.
+    """
+    if common.WINDOWS:
+        return []
+    found = [path for path in router_config_paths(repo) if others_can_read(path) and any(
+        is_secret_key(key) and unquote(value).strip()
+        for _, key, value in ini_active(read_config(path)))]
+    runner = cli_config_paths(repo)[0]
+    if others_can_read(runner) and any(
+            value and is_secret_key(key) for key, value in notify.values(runner).items()):
+        found.append(runner)
+    return [str(path) for path in found]
+
+
+def setup_case(required, configured, problems):
+    """'new', 'problems' or 'ready'; the first match wins.
+
+    configured: a runner config or the global router config exists. problems: there is
+    something to fix that does not stop new work.
+    """
+    if not configured or any(entry['item'] == 'classifier_key' for entry in required):
+        return 'new'
+    return 'problems' if required or problems else 'ready'
 
 
 def key_items(repo, routed):

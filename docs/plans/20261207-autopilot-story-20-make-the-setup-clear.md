@@ -585,21 +585,21 @@ Note from Task 6: `capabilities.routes_through_router` (moved from `doctor.py`),
 
 Note from Task 7: `gate.required_items(repo, executor, cli_args)` gives all local required items, and `gate.notification_items(repo)` checks each row of decision 10 already (tests in `test_autopilot_gate.py`). Use them; do not add a second copy.
 
-- [ ] add `doctor --setup` (versions and logins) and the fields `tool_check` and `notify`
-- [ ] add `doctor --setup --repo-tools FILE|-`, so that `setup_case` and `setup_gate` count group 3; refuse `--repo-tools` without `--setup`
-- [ ] use the key state of `classifier.py` in `doctor` and `config-summary`; add the channel names to `config-summary`
-- [ ] list the missing key in `setup_incomplete` with and without agrouter; name the provider and the path; apply decision 1 also to `missing_tools`
-- [ ] check the effective notification settings, with repository overrides (decision 10); add each problem to `setup_incomplete` and to `setup_gate.required`, names only, and say that runs stop
-- [ ] check `notify_on_error`, `notify_on_complete` and `notify_timeout_ms` in `gate.py`, on each readiness check, also with no channel on (decision 10)
-- [ ] on systems other than Windows, add `readable_secret_files` and a `chmod 600` warning for a readable agrouter key file or a global ralphex config with a notification secret
-- [ ] add `setup_gate` (decisions 4 to 6 and 16): required items, and as optional all other `setup_incomplete` lines, updates, `gh` or `glab` and the second review model
-- [ ] add `setup_case` (decision 3) and document the fields
-- [ ] write tests: the key line with and without agrouter, a repository without the router, both readable file warnings
-- [ ] write tests: each row of decision 10 blocks, also when only a repository file causes it; a complete channel and no channel do not block
-- [ ] write tests: a bad value that comes after a ready check closes the gate; each accepted switch word and a timeout of 0 pass
-- [ ] write tests for `new`, `problems` and `ready`; a missing tool of each group and a wrong version; the plain `doctor` checks no group 3; no output holds a secret
-- [ ] write gate tests: a missing repository tool is required and a removed entry is not; optional items keep `ready` true; a `null` state does not block
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 9
+- [x] add `doctor --setup` (versions and logins) and the fields `tool_check` and `notify`
+- [x] add `doctor --setup --repo-tools FILE|-`, so that `setup_case` and `setup_gate` count group 3; refuse `--repo-tools` without `--setup`
+- [x] use the key state of `classifier.py` in `doctor` and `config-summary`; add the channel names to `config-summary`
+- [x] list the missing key in `setup_incomplete` with and without agrouter; name the provider and the path; apply decision 1 also to `missing_tools`
+- [x] check the effective notification settings, with repository overrides (decision 10); add each problem to `setup_incomplete` and to `setup_gate.required`, names only, and say that runs stop
+- [x] check `notify_on_error`, `notify_on_complete` and `notify_timeout_ms` in `gate.py`, on each readiness check, also with no channel on (decision 10)
+- [x] on systems other than Windows, add `readable_secret_files` and a `chmod 600` warning for a readable agrouter key file or a global ralphex config with a notification secret
+- [x] add `setup_gate` (decisions 4 to 6 and 16): required items, and as optional all other `setup_incomplete` lines, updates, `gh` or `glab` and the second review model
+- [x] add `setup_case` (decision 3) and document the fields
+- [x] write tests: the key line with and without agrouter, a repository without the router, both readable file warnings
+- [x] write tests: each row of decision 10 blocks, also when only a repository file causes it; a complete channel and no channel do not block
+- [x] write tests: a bad value that comes after a ready check closes the gate; each accepted switch word and a timeout of 0 pass
+- [x] write tests for `new`, `problems` and `ready`; a missing tool of each group and a wrong version; the plain `doctor` checks no group 3; no output holds a secret
+- [x] write gate tests: a missing repository tool is required and a removed entry is not; optional items keep `ready` true; a `null` state does not block
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 9
 
 ### Task 9: Refuse new work in the driver
 
@@ -643,6 +643,8 @@ Note from Task 7: `gate.required_items(repo, executor, cli_args)` gives all loca
 - Create: `autopilot_driver/setupcheck.py`, `findcli.py`
 - Modify: `autopilot_driver/setupcli.py`, `capabilities.py`, `common.py`, `templates.py`, `gate.py`, `sessions.py`, `doctor.py`, `flowcmd.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_setupcheck.py`, `test_autopilot_gate.py`
+
+Note from Task 8: `capabilities.agent_state` gives true, false or null for a login. `gate.login_items` and `gate.custom_command` apply decisions 5, 6 and 21 for `doctor`. Use or extend them; do not add a second copy. `doctor` still lists the `execution['reason']` line for an unchecked login.
 
 - [ ] add `AP setup-check [--repo-tools FILE|-] [-- <runner flags>]`: build the environment with `sessions.launch_env(account.current(), path_rule=True)`
 - [ ] output `{ready, runner_path, items: [{item, required, ready, text, fix}]}` (decision 21)

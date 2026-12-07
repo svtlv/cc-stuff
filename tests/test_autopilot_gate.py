@@ -1,4 +1,4 @@
-"""Story 20: the setup gate, the local items that new work needs.
+"""Story 20: the setup gate, the items that new work needs, and how `doctor` reports it.
 
 Every test uses temporary home, config and state folders, and a PATH with placeholder programs
 that nothing starts. No test reads a real config.
@@ -17,7 +17,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import common, gate, notify, sessions  # noqa: E402
+from autopilot_driver import (capabilities, cli, common, doctor, gate, notify,  # noqa: E402
+                              sessions, toolcheck, tools)
 
 TOOLS = ('ralphex.windows', 'agrouter', 'git', 'claude', 'codex')
 # the first line of each template: a file with it is a full config
@@ -107,6 +108,270 @@ class GateCase(unittest.TestCase):
 
     def names(self, **kwargs):
         return [item['item'] for item in self.items(**kwargs)]
+
+
+class DoctorCase(GateCase):
+    """`doctor` in the temporary repository, with each version run and login check patched."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop('CODEX_SANDBOX_NETWORK_DISABLED', None)
+        self.logins = {'claude': (True, None), 'codex': (True, None)}
+        self.probes = {}   # command: (starts, versions) of its version run
+        self.remote = (None, None, None)
+        self.gh_login = True
+        self.patch(common, 'git_root', side_effect=lambda *a: str(self.repo))
+        self.patch(common, 'run_quiet', return_value=(0, ''))  # git status and branch
+        self.patch(capabilities, 'claude_status',
+                   side_effect=lambda *a, **k: self.logins['claude'])
+        self.patch(capabilities, 'codex_status', side_effect=lambda *a, **k: self.logins['codex'])
+        self.runs = self.patch(toolcheck, 'probe', side_effect=self.probe)
+        self.patch(tools, 'remote_of', side_effect=lambda repo: self.remote)
+        self.host_logins = self.patch(tools, 'cli_login', side_effect=lambda *a: self.gh_login)
+        self.patch(doctor, 'tool_info', side_effect=self.tool_info)
+        self.patch(doctor, 'runner_has_plan_review', return_value=True)
+        self.patch(doctor, 'list_sessions', return_value=[])
+
+    def patch(self, target, name, **kwargs):
+        patch = mock.patch.object(target, name, **kwargs)
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def routed(self, text=''):
+        """A routed repository that `doctor` has no advice for."""
+        super().routed(text)
+        self.repo_config('.agrouter/config', '[agrouter]\nclassifier_provider = typesafe\n')
+
+    def set_key(self):
+        super().set_key()
+        (self.tmp / 'agrouter/config').chmod(0o600)
+
+    def probe(self, path, *args):
+        return self.probes.get(Path(path).stem if EXE else Path(path).name, (True, ['9.9.9']))
+
+    def tool_info(self, name):
+        path = shutil.which(name)
+        return {'path': path, 'version': 'v9.9.9' if path else None}
+
+    def ap(self, *argv):
+        """(exit code, output) of one driver command; no output holds a secret."""
+        args = cli.build_parser().parse_args(list(argv))
+        out, code = io.StringIO(), 0
+        with contextlib.redirect_stdout(out):
+            try:
+                args.fn(args)
+            except SystemExit as exc:
+                code = exc.code
+        self.assertNotIn(KEY, out.getvalue())
+        self.assertNotIn('telegram-secret', out.getvalue())
+        return code, json.loads(out.getvalue())
+
+    def report(self, *flags):
+        code, out = self.ap('doctor', '--json', *flags)
+        self.assertEqual(code, 0, out)
+        gate_report = out['setup_gate']
+        self.assertEqual(sorted(gate_report), ['optional', 'ready', 'required'])
+        self.assertEqual(gate_report['ready'], not gate_report['required'])
+        for item in gate_report['required'] + gate_report['optional']:
+            self.assertEqual(sorted(item), ['fix', 'item', 'text'])
+            self.assertTrue(item['text'] and item['fix'], item)
+        return out
+
+    def with_list(self, *entries):
+        """The report of `doctor --setup --repo-tools` with these entries."""
+        path = self.write(self.tmp / 'tools.json', json.dumps(list(entries)))
+        return self.report('--setup', '--repo-tools', str(path))
+
+    def required(self, report):
+        return [item['item'] for item in report['setup_gate']['required']]
+
+    def optional(self, report):
+        return [item['item'] for item in report['setup_gate']['optional']]
+
+
+class RepositoryTools(DoctorCase):
+    def setUp(self):
+        super().setUp()
+        self.direct()
+
+    def test_a_missing_repository_tool_is_required_and_a_removed_entry_is_not(self):
+        report = self.with_list({'command': 'dotnet', 'package': 'dotnet-sdk-8.0'})
+        self.assertEqual(self.required(report), ['repo_tool:dotnet'])
+        self.assertIn('dotnet is not installed', report['setup_gate']['required'][0]['text'])
+        self.assertEqual(report['setup_case'], 'problems')
+        report = self.with_list()
+        self.assertEqual((self.required(report), report['setup_case']), ([], 'ready'))
+
+    def test_a_wrong_version_and_a_tool_that_does_not_start(self):
+        self.program(self.bin / 'go')
+        entry = {'command': 'go', 'version': '>=1.22'}
+        for probe, text in (((True, ['1.20.1']), 'go >=1.22 is needed, found 1.20.1'),
+                            ((False, None), 'go does not start')):
+            with self.subTest(probe=probe):
+                self.probes['go'] = probe
+                report = self.with_list(entry)
+                self.assertEqual(self.required(report), ['repo_tool:go'])
+                self.assertIn(text, report['setup_gate']['required'][0]['text'])
+        self.probes['go'] = (True, ['1.23.0'])
+        self.assertEqual(self.required(self.with_list(entry)), [])
+
+    def test_what_the_driver_cannot_tell_and_a_refused_entry_do_not_block(self):
+        self.program(self.bin / 'go')
+        self.program(self.repo / 'tools/build-tool')  # only the repository has it
+        os.environ['PATH'] = os.pathsep.join([str(self.bin), str(self.repo / 'tools')])
+        entries = ({'command': 'go', 'version': 'a recent one'}, {'command': 'build-tool'},
+                   {'command': './gradlew'}, {'command': 'make', 'version_args': '--help'})
+        for starts in (True, None):  # None: a timeout
+            with self.subTest(starts=starts):
+                self.probes['go'] = (starts, None)
+                report = self.with_list(*entries)
+                self.assertEqual(self.required(report), [])
+                only, = [r for r in report['tool_check']['tools'] if r['name'] == 'build-tool']
+                self.assertTrue(only['repo_only'])
+
+    def test_the_plain_doctor_checks_no_repository_tool_and_starts_no_version_run(self):
+        self.remote = ('origin', 'github', 'github.com')
+        self.program(self.bin / 'gh')
+        report = self.report()
+        rows = report['tool_check']['tools']
+        self.assertNotIn('repository', {row['group'] for row in rows})
+        self.assertEqual({row['starts'] for row in rows if row['name'] != 'python'}, {None})
+        self.runs.assert_not_called()
+        self.host_logins.assert_not_called()
+        code, out = self.ap('doctor', '--json', '--repo-tools', 'tools.json')
+        self.assertEqual((code, out['error']), (1, '--repo-tools needs --setup'))
+
+    def test_a_list_that_the_driver_cannot_read(self):
+        path = self.write(self.tmp / 'tools.json', '{"command": "go"}')
+        code, out = self.ap('doctor', '--json', '--setup', '--repo-tools', str(path))
+        self.assertEqual(code, 1)
+        self.assertIn('cannot read the tool list', out['error'])
+
+
+class SetupGate(DoctorCase):
+    def setUp(self):
+        super().setUp()
+        self.direct()
+
+    def test_optional_items_keep_the_gate_ready(self):
+        self.write(self.repo / '.autopilot/config', '[timeouts]\n')  # partial
+        self.remote = ('origin', 'github', 'github.com')
+        self.logins['codex'] = (False, capabilities.CODEX_LOGGED_OUT)
+        report = self.report()
+        self.assertEqual(self.required(report), [])
+        self.assertTrue(report['setup_gate']['ready'])
+        self.assertEqual(self.optional(report), [
+            'partial_config:.autopilot/config', 'review_model', 'gh', 'notifications'])
+
+    def test_a_newer_release_is_an_optional_item(self):
+        with mock.patch.dict(os.environ, {'AUTOPILOT_LATEST': 'cli=v9.9.10'}):
+            report = self.report('--latest')
+        self.assertEqual(self.optional(report), ['update:ralphex.windows', 'notifications'])
+        self.assertEqual((report['setup_gate']['ready'], report['setup_case']), (True, 'ready'))
+
+    def test_a_logged_out_agent_with_no_fallback_is_required_and_said_once(self):
+        self.logins = {'claude': (False, capabilities.CLAUDE_LOGGED_OUT),
+                       'codex': (False, capabilities.CODEX_LOGGED_OUT)}
+        report = self.report()
+        self.assertEqual(self.required(report), ['agent'])
+        self.assertIn('claude is not logged in', report['setup_gate']['required'][0]['text'])
+        self.assertNotIn('advice', self.optional(report))
+        self.assertEqual(report['setup_case'], 'problems')
+
+    def test_a_logged_out_claude_with_the_codex_fallback_is_optional(self):
+        self.logins['claude'] = (False, capabilities.CLAUDE_LOGGED_OUT)
+        report = self.report()
+        self.assertEqual(self.required(report), [])
+        self.assertIn('advice', self.optional(report))
+
+    def test_a_null_login_state_does_not_block(self):
+        self.remove('codex')
+        self.logins = {'claude': (False, capabilities.CLAUDE_UNCHECKED),
+                       'codex': (False, 'codex is not installed')}
+        self.assertEqual(self.required(self.report()), [])
+        self.logins['claude'] = (False, capabilities.CLAUDE_LOGGED_OUT)
+        self.assertEqual(self.required(self.report()), ['agent'])
+        with mock.patch.dict(os.environ, {'CODEX_SANDBOX_NETWORK_DISABLED': '1'}):
+            self.assertEqual(self.required(self.report()), [])
+
+    def test_the_codex_executor_needs_its_login(self):
+        self.direct('executor = codex\n')
+        self.logins['codex'] = (False, capabilities.CODEX_UNCHECKED)
+        self.assertEqual(self.required(self.report()), [])
+        self.logins['codex'] = (False, capabilities.CODEX_LOGGED_OUT)
+        report = self.report()
+        self.assertEqual(self.required(report), ['agent'])
+        self.assertIn('Codex executor', report['setup_gate']['required'][0]['text'])
+
+    def test_a_command_of_the_user_has_no_login_to_check(self):
+        self.program(self.tmp / 'own/claude')
+        self.direct(f'claude_command = {(self.tmp / "own/claude").as_posix()}{EXE}\n')
+        self.logins['claude'] = (False, capabilities.CLAUDE_LOGGED_OUT)
+        self.logins['codex'] = (False, capabilities.CODEX_LOGGED_OUT)
+        self.assertEqual(self.required(self.report()), [])
+
+    def test_a_missing_tool_of_the_first_two_groups(self):
+        self.routed()
+        self.remove('agrouter', 'claude', 'codex')
+        self.assertEqual(self.required(self.report('--setup')), ['agrouter', 'agent'])
+
+    def test_a_tool_that_does_not_start_is_found_by_the_full_check(self):
+        self.routed()
+        self.probes['agrouter'] = self.probes['claude'] = self.probes['codex'] = (False, None)
+        self.assertEqual(self.required(self.report()), [])
+        report = self.report('--setup')
+        self.assertEqual(self.required(report), ['agent', 'agrouter'])
+        self.assertIn('claude does not start', report['setup_gate']['required'][0]['text'])
+
+    def test_a_host_cli_that_is_logged_out_is_a_problem_and_not_required(self):
+        self.remote = ('origin', 'gitlab', 'gitlab.com')
+        self.program(self.bin / 'glab')
+        report = self.report('--setup')
+        self.assertEqual(report['setup_case'], 'ready')
+        self.assertEqual(self.optional(report), ['notifications'])
+        self.gh_login = False
+        report = self.report('--setup')
+        self.assertEqual((report['setup_case'], self.required(report)), ('problems', []))
+        self.assertIn('glab', self.optional(report))
+        self.gh_login = None  # not checked
+        self.assertEqual(self.report('--setup')['setup_case'], 'ready')
+
+
+class NotificationReports(DoctorCase):
+    """Each row of the notification settings that stop ralphex, from a repository file only."""
+
+    ROWS = (('notify_channels = telegram\n', 'notify:telegram'),
+            ('notify_channels = pager\n', 'notify:unknown_channel'),
+            ('notify_smtp_port =\n', 'notify:notify_smtp_port'),
+            ('notify_smtp_starttls =\n', 'notify:notify_smtp_starttls'),
+            ('notify_on_error = sometimes\n', 'notify:notify_on_error'),
+            ('notify_on_complete =\n', 'notify:notify_on_complete'),
+            ('notify_timeout_ms = -1\n', 'notify:notify_timeout_ms'))
+
+    def test_each_row_blocks(self):
+        for text, name in self.ROWS:
+            with self.subTest(item=name):
+                self.direct(text)
+                report = self.report()
+                self.assertEqual((self.required(report), report['setup_case']),
+                                 ([name], 'problems'))
+                line, = [x for x in report['setup_incomplete'] if 'every run stops' in x]
+                self.assertIn(report['setup_gate']['required'][0]['text'], line)
+                self.assertNotIn('advice', self.optional(report))
+
+    def test_a_complete_channel_does_not_block(self):
+        self.direct()
+        self.global_ralphex(f'notify_channels = telegram\nnotify_telegram_token = {TOKEN}\n'
+                            'notify_telegram_chat = 12345\n').chmod(0o600)
+        report = self.report()
+        self.assertEqual((self.required(report), self.optional(report)), ([], []))
+        self.assertEqual(report['notify']['on'], ['telegram'])
+
+    def test_a_bad_value_after_a_ready_check_closes_the_gate(self):
+        self.direct()
+        self.assertTrue(self.report()['setup_gate']['ready'])
+        self.global_ralphex('notify_timeout_ms = soon\n')
+        self.assertEqual(self.required(self.report()), ['notify:notify_timeout_ms'])
 
 
 class RequiredItems(GateCase):

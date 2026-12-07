@@ -113,8 +113,8 @@ def install_hint(key, host):
 def row(group, key, result, host, why, source='autopilot', needed=True):
     """One tool of the report: the result of toolcheck with what setup says about it."""
     command, note = install_hint(key, host)
-    return {**result, 'group': group, 'why': why, 'source': source, 'needed': needed,
-            'login': None, 'install': command, 'note': note, 'link': LINKS[key]}
+    return {**result, 'name': key, 'group': group, 'why': why, 'source': source,
+            'needed': needed, 'login': None, 'install': command, 'note': note, 'link': LINKS[key]}
 
 
 def check(command, host, full, wanted=None):
@@ -237,8 +237,8 @@ def needed_agents(agents, repo, cfg):
 
 def repository_row(entry, host, full):
     result = toolcheck.check(entry, host, run=full)
-    return {**result, 'group': 'repository', 'needed': True, 'login': None, 'note': None,
-            'link': None}
+    return {**result, 'name': result['command'], 'group': 'repository', 'needed': True,
+            'login': None, 'note': None, 'link': None}
 
 
 def report(repo, entries=(), env=None, full=True, system=None):

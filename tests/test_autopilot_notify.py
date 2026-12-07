@@ -298,7 +298,8 @@ class Reports(NotifyCase):
         self.write(self.glob, f'claude_command = agrouter\nclaude_args = {self.claude_args}\n'
                               + notify)
         self.write(self.tmp / 'agrouter/config', f'[classifier.typesafe]\napi_key = {API_KEY}\n')
-        reviews = {'execution': {'usable': True},
+        login = {'usable': True, 'reason': None}
+        reviews = {'execution': {'usable': True}, 'claude': login, 'codex': login,
                    'code_review': {'tool': 'none', 'usable': False}}
         self.patch(doctor, 'review_capability', return_value=reviews)
 
@@ -320,7 +321,7 @@ class Reports(NotifyCase):
         for flags in ([], ['--json']):
             with self.subTest(flags=flags):
                 args = argparse.Namespace(latest=False, updates=False, skip_updates=False,
-                                          json=bool(flags))
+                                          setup=False, repo_tools=None, json=bool(flags))
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     doctor.cmd_doctor(args)

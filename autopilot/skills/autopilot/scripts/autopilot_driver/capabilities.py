@@ -17,6 +17,7 @@ from .updates import runner_version, tool_info
 
 # reasons that a caller reads: an unchecked login is not a logged-out one
 CLAUDE_UNCHECKED = 'claude authentication could not be checked (run: claude auth status)'
+CLAUDE_LOGGED_OUT = 'claude is not logged in (run: claude auth login)'
 CODEX_LOGGED_OUT = 'codex is not logged in (run: codex login)'
 CODEX_UNCHECKED = 'codex login could not be checked (run: codex login status)'
 
@@ -87,8 +88,20 @@ def claude_status(router_cfg=None, path=None):
     except (ValueError, TypeError):
         return False, CLAUDE_UNCHECKED
     if code != 0 or not isinstance(status, dict) or status.get('loggedIn') is not True:
-        return False, 'claude is not logged in (run: claude auth login)'
+        return False, CLAUDE_LOGGED_OUT
     return True, None
+
+
+def agent_state(status, offline=False):
+    """(True | False | None, reason) of the {usable, reason} of claude_status or codex_status.
+
+    None: the driver cannot check it, for example in a sandbox without network (offline), so
+    it never blocks.
+    """
+    why = status['reason']
+    unchecked = why in (CLAUDE_UNCHECKED, CODEX_UNCHECKED) or (
+        offline and why in (CLAUDE_LOGGED_OUT, CODEX_LOGGED_OUT))
+    return True if status['usable'] else None if unchecked else False, why
 
 
 def command_found(repo, command):

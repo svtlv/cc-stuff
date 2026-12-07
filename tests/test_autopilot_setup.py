@@ -1,4 +1,4 @@
-"""Story 20: the global config helpers and `AP classifier`.
+"""Story 20: the global config helpers, `AP classifier` and the setup state of `doctor`.
 
 Every test uses temporary home, config and state folders. No test reads a real config, starts
 agrouter or needs a key. The template is a copy of the agrouter v1.0.2 defaults.
@@ -19,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import cli, ini, setupcli, templates, userconfig  # noqa: E402
+from test_autopilot_gate import DoctorCase, KEY as GATE_KEY, TOKEN  # noqa: E402
 
 TEMPLATE = (ROOT / 'tests/fixtures/agrouter-template.config').read_text(encoding='utf-8')
 KEY = 'sk-config-secret-123'
@@ -387,6 +388,111 @@ class Refusals(SetupCase):
         # a file with content needs no template, so a write works too
         self.write('[agrouter]\ntimeout = 60s\n')
         self.assertEqual(self.ap('--provider', 'openai')[0], 0)
+
+
+class DoctorKey(DoctorCase):
+    def key_lines(self, report):
+        return [line for line in report['setup_incomplete'] if 'API key' in line]
+
+    def test_the_missing_key_is_listed_with_and_without_agrouter(self):
+        self.routed()
+        config = self.tmp / 'agrouter/config'
+        config.unlink()
+        for installed in (True, False):
+            with self.subTest(installed=installed):
+                if not installed:
+                    self.remove('agrouter')
+                report = self.report()
+                line, = self.key_lines(report)
+                self.assertIn('typesafe', line)
+                self.assertIn(str(config), line)
+                self.assertEqual(bool(report['missing_tools']), not installed)
+                self.assertIn('classifier_key', self.required(report))
+                self.assertEqual(report['setup_case'], 'new')
+                self.assertEqual((report['router_config']['key_set'],
+                                  report['router_config']['provider_source']),
+                                 (False, 'repository'))
+
+    def test_a_repository_without_the_router_needs_no_key_and_no_agrouter(self):
+        self.direct()
+        self.remove('agrouter')
+        report = self.report()
+        self.assertEqual((report['missing_tools'], self.key_lines(report), self.required(report)),
+                         ([], [], []))
+        self.assertEqual(report['setup_case'], 'ready')
+
+    def test_config_summary_has_the_key_state_and_the_channel_names(self):
+        self.routed()
+        self.global_ralphex(f'notify_channels = telegram\nnotify_telegram_token = {TOKEN}\n')
+        code, out = self.ap('config-summary')
+        self.assertEqual(code, 0)
+        self.assertEqual((out['classifier']['key_set'], out['classifier']['key_source']),
+                         (True, 'config'))
+        self.assertEqual(out['notifications'], ['telegram'])
+
+
+@unittest.skipUnless(POSIX, 'Windows has no POSIX modes')
+class ReadableSecrets(DoctorCase):
+    def test_a_readable_key_file_and_a_readable_notification_secret_get_a_warning(self):
+        self.routed()
+        key_file = self.tmp / 'agrouter/config'
+        runner = self.global_ralphex(f'notify_telegram_token = {TOKEN}\n')
+        for path in (key_file, runner):
+            path.chmod(0o644)
+        report = self.report()
+        self.assertEqual(report['readable_secret_files'], [str(key_file), str(runner)])
+        self.assertEqual(len([w for w in report['warnings'] if 'chmod 600' in w]), 2)
+        self.assertEqual((report['setup_case'], report['setup_gate']['ready']), ('problems', True))
+        self.assertIn(f'secret_file:{runner}', self.optional(report))
+        for path in (key_file, runner):
+            path.chmod(0o600)
+        report = self.report()
+        self.assertEqual((report['readable_secret_files'], report['setup_case']), ([], 'ready'))
+
+    def test_a_readable_file_with_no_secret_is_fine(self):
+        self.direct()
+        self.write(self.tmp / 'agrouter/config', '[classifier.typesafe]\napi_key =\n')
+        self.global_ralphex('notify_telegram_chat = 12345\nnotify_smtp_password =\n')
+        self.assertEqual(self.report()['readable_secret_files'], [])
+
+
+class SetupCases(DoctorCase):
+    def case(self, *flags):
+        return self.report(*flags)['setup_case']
+
+    def test_new(self):
+        self.set_key()
+        self.assertEqual(self.case(), 'problems')  # a global router config: not a new user
+        (self.tmp / 'agrouter/config').unlink()
+        self.assertEqual(self.case(), 'new')
+        with mock.patch.dict(os.environ, {'AGROUTER_CLASSIFIER_API_KEY': GATE_KEY}):
+            self.assertEqual(self.case(), 'new')  # no config at all
+            self.global_ralphex('plan_model = opus\n')
+            self.assertEqual(self.case(), 'problems')
+
+    def test_problems(self):
+        self.routed()
+        for name, change in (
+                ('a missing tool', lambda: self.remove('git')),
+                ('a missing repository config',
+                 lambda: (self.repo / '.autopilot/config').unlink()),
+                ('a line of setup_incomplete',
+                 lambda: self.write(self.repo / '.ralphex/config', 'claude_command = agrouter\n')),
+                ('doc drift', lambda: self.routed(
+                    'claude_args = exec claude --doc=gone.md -- --verbose\n'))):
+            with self.subTest(problem=name):
+                self.program(self.bin / 'git')
+                self.routed()
+                self.assertEqual(self.case(), 'ready')
+                change()
+                self.assertEqual(self.case(), 'problems')
+
+    def test_ready(self):
+        self.routed()
+        report = self.report('--setup')
+        self.assertEqual((report['setup_case'], report['setup_incomplete']), ('ready', []))
+        self.assertEqual(self.optional(report), ['notifications'])
+        self.assertIn('9.9.9', [row['version'] for row in report['tool_check']['tools']])
 
 
 if __name__ == '__main__':
