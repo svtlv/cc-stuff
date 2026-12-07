@@ -129,8 +129,8 @@ repository needs attention:
 
 | Hook | Says or does |
 |---|---|
-| `UserPromptSubmit` | Adds context to the user's message: which run is live with no watcher (or ended unreported), how many updates were missed, and whether this chat started it |
-| `Stop` | Only in the owner chat: blocks ending the turn while its live run has no watcher, or its finished run has no report, and names the command to run. It also blocks once when update lines that `AP next` gave the chat are not in the last message of the turn, and lists them: write them as the last message |
+| `UserPromptSubmit` | Adds context to the user's message: which run is live with no watcher (or ended unreported, or lost), how many updates were missed, and whether this chat started it. For a lost run also its last write, its open limit and the command that resumes it |
+| `Stop` | Only in the owner chat: blocks ending the turn while its live run has no watcher, its lost run is not resumed, or its finished run has no report, and names the command to run. It also blocks once when update lines that `AP next` gave the chat are not in the last message of the turn, and lists them: write them as the last message |
 
 `AP next` keeps the update lines it gave the chat in `to-post.json` until
 the `Stop` hook compares them with the last message of the turn

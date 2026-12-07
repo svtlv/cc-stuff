@@ -200,8 +200,8 @@ def end_lost(sdir, why):
     """Mark a lost session as stopped: nothing of its state is restored or asked again."""
     st = read_json(sdir / 'state.json', {}) or {}
     if sessions.session_lost(st):
-        write_json(sdir / 'state.json', dict(st, status='stopped', last_error=why,
-                                             ended=now(), updated=now()))
+        # not `updated`: it stays the last write of the supervisor
+        write_json(sdir / 'state.json', dict(st, status='stopped', last_error=why, ended=now()))
 
 
 def resumed_as(old, begun=None):

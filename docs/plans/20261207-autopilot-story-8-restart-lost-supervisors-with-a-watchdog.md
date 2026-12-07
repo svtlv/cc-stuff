@@ -307,15 +307,15 @@ The Windows task shows no console window:
 - Modify: `watch.py`, `hooks.py`, `guard.py`, `references/worker.md`
 - Create: `tests/test_autopilot_lost_report.py`
 
-- [ ] `next`: give the facts of (l) for a lost session; after a restart, give the new session and `AP next <new>`
-- [ ] `watch-status`: also list each guarded lost session; show `resumed_from` and its last write time on the new session
-- [ ] Hooks: tell a new chat to resume a lost session, then to watch it
-- [ ] Flow hook text (`flows_needing_attention`, `describe_flow`): name each guarded lost session, its last write time and the resume or `flow recover` command
-- [ ] List a flow with a guarded lost session also when it has no other activity and no unseen update
-- [ ] Write a test: a flow with `flow.json` and a lost session gives these facts in the hook text
-- [ ] `worker.md`: run the resume command at once, then watch the session that it returns
-- [ ] Write tests: `next`, `watch-status` and hook texts, with and without a limit, before and after a restart
-- [ ] run project test suite - must pass before task 7
+- [x] `next`: give the facts of (l) for a lost session; after a restart, give the new session and `AP next <new>`
+- [x] `watch-status`: also list each guarded lost session; show `resumed_from` and its last write time on the new session
+- [x] Hooks: tell a new chat to resume a lost session, then to watch it
+- [x] Flow hook text (`flows_needing_attention`, `describe_flow`): name each guarded lost session, its last write time and the resume or `flow recover` command
+- [x] List a flow with a guarded lost session also when it has no other activity and no unseen update
+- [x] Write a test: a flow with `flow.json` and a lost session gives these facts in the hook text
+- [x] `worker.md`: run the resume command at once, then watch the session that it returns
+- [x] Write tests: `next`, `watch-status` and hook texts, with and without a limit, before and after a restart
+- [x] run project test suite - must pass before task 7
 
 ### Task 7: Verify acceptance criteria
 

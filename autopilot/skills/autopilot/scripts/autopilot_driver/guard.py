@@ -17,6 +17,7 @@ A chain is the sessions that `restore_from` links: a resumed session copies `res
 from its source. The four fields below `mark` are there only after a check wrote them.
 """
 import contextlib
+import time
 from pathlib import Path
 
 from . import account, common
@@ -69,6 +70,15 @@ def keep(sdir, meta):
     if record != old:
         write(sdir, record)
     return record
+
+
+def last_write(sdir, st):
+    """When the supervisor of a session wrote last, its state (st) or a line of the runner, as
+    text; None when nothing tells it."""
+    t = st.get('updated') or 0
+    with contextlib.suppress(OSError):
+        t = max(t, (Path(sdir) / 'output.log').stat().st_mtime)
+    return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t)) if t else None
 
 
 # --- the progress mark
@@ -153,6 +163,13 @@ def chain(session, metas):
             found.add(sid)
             todo += [other for other, meta in metas.items() if meta.get('restore_from') == sid]
     return found
+
+
+def resumed_as(session, metas, registered):
+    """The newest session that resumes session, also through others, and whose supervisor
+    registered; None when there is none. A start that a kill stopped does not count."""
+    found = [sid for sid in chain(session, metas) if sid != session and registered(sid)]
+    return max(found, key=lambda sid: age_key(sid, metas[sid]), default=None)
 
 
 def age_key(session, meta):

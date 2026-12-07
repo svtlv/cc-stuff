@@ -394,8 +394,8 @@ def give_up(s, t):
     common.append_jsonl(s.dir / 'events.jsonl', {
         'seq': seq + 1, 't': time.strftime('%H:%M:%S'), 'kind': 'failed', 'error': why,
         'category': 'watchdog'})
-    common.write_json(s.dir / 'state.json', dict(s.st, status='failed', last_error=why, ended=t,
-                                                 updated=t))
+    # not `updated`: it stays the last write of the supervisor
+    common.write_json(s.dir / 'state.json', dict(s.st, status='failed', last_error=why, ended=t))
     tell(s, 'the watchdog restarts this session no more', why)
     return Decision(SPENT, why, False)
 
