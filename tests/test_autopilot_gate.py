@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (capabilities, cli, common, control, doctor, flowcmd,  # noqa: E402
                               flows, gate, journal, notify, runcmd, sessions, toolcheck, tools)
+
+SKILLS = ROOT / 'autopilot/skills'
+PREFLIGHT = SKILLS / 'autopilot/references/preflight.md'
+GATED_SKILLS = ('autopilot', 'autopilot-design', 'autopilot-plan', 'autopilot-run')
 
 TOOLS = ('ralphex.windows', 'agrouter', 'git', 'claude', 'codex')
 # the first line of each template: a file with it is a full config
@@ -831,6 +836,131 @@ class NewWork(GateCase):
         # that journal is finished: the next run of the plan is new work again
         self.supervisor.reset_mock()
         self.assertIn(NO_CONFIG, self.refused(command))
+
+
+def section(path, heading=None):
+    """The text of a document, or of one of its `## ` parts."""
+    text = path.read_text(encoding='utf-8')
+    if heading:
+        text = text.split(f'\n## {heading}\n', 1)[1].split('\n## ', 1)[0]
+    return text
+
+
+def flat(path, heading=None):
+    return ' '.join(section(path, heading).split())
+
+
+class TextCase(unittest.TestCase):
+    def has(self, text, *words):
+        for part in words:
+            with self.subTest(words=part):
+                self.assertIn(part, text)
+
+
+class PreflightText(TextCase):
+    """preflight.md: only new work waits, a required item has no skip, the rest is offered."""
+
+    def test_only_new_work_waits(self):
+        self.has(flat(PREFLIGHT, 'Only New Work'),
+                 'An existing flow or session: continue, resume, reattach, watch or pause it | no',
+                 'A runner restart, a watchdog action, a limit recovery | no',
+                 'A worker, also a story worker, and the inline mode with a flow id | no',
+                 'never waits for the setup')
+
+    def test_the_gate_reads_both_reports_and_sends_no_paid_request(self):
+        self.has(flat(PREFLIGHT, 'Run the Check'),
+                 'AP doctor --json --updates -- <runner flags>',
+                 'AP setup-check --repo-tools <list> -- <runner flags>',
+                 'Give the same flags to `AP flow start`', '`setup_gate.ready`',
+                 'The Git remote login (a push dry run)', 'The agent logins',
+                 'The gate sends no paid request and runs no build.')
+        self.assertNotIn('--routing', flat(PREFLIGHT))
+
+    def test_a_required_item_is_an_untimed_wait_with_no_way_to_continue(self):
+        rows = [line.split('|')[1].strip()
+                for line in section(PREFLIGHT, 'A Required Item').splitlines()
+                if line.startswith('|')]
+        self.assertEqual(rows[2:], ['Run setup now (Recommended)', 'Stop'])
+        self.has(flat(PREFLIGHT, 'A Required Item'), '`setup_gate.required`',
+                 '`required: true` and `ready: false`', 'It is untimed',
+                 'Do not offer to continue: a required item has no skip', 'says "done"',
+                 'run the check again and show only what is still missing')
+
+    def test_an_optional_item_is_a_timed_offer_that_continues_without_a_reply(self):
+        self.has(flat(PREFLIGHT, 'Optional Items'), '`setup_gate.optional`',
+                 '`required: false` and `ready: false`', 'once in a conversation',
+                 'The offer is timed', 'Without a reply within the response time, continue',
+                 '`design start` must push `epic/<slug>`')
+
+    def test_a_new_file_that_can_name_a_tool_makes_the_chat_read_the_repository_again(self):
+        self.has(flat(PREFLIGHT, 'When to Check'),
+                 'Another repository, a changed or removed source, or a new file that can name '
+                 'a tool | as the first row', 'Do not read the repository again',
+                 '`git rev-parse HEAD`', '`git hash-object`',
+                 '`git ls-files --others --exclude-standard`',
+                 '`git diff --name-status <checked commit>`', 'tracked or untracked',
+                 'CI, build, project, version or instruction file',
+                 'In doubt, read the repository again')
+
+    def test_setup_returns_to_the_original_request(self):
+        self.has(flat(PREFLIGHT, 'Running Setup From Another Skill'),
+                 'Keep the original request with its arguments',
+                 'After "Setup is complete", continue with the original request')
+
+
+class RouterSignal(DoctorCase):
+    def test_doctor_marks_agrouter_as_not_needed_with_no_router(self):
+        # the field that orchestrator.md reads to skip route-agent
+        for prepare, needed in ((self.direct, False), (self.routed, True)):
+            prepare()
+            rows = {row['name']: row for row in self.report()['tool_check']['tools']}
+            with self.subTest(needed=needed):
+                self.assertEqual(rows['agrouter']['needed'], needed)
+
+
+class GateInTheSkills(TextCase):
+    def test_each_skill_gates_new_work_only(self):
+        for name, words in (
+                ('autopilot', ('A continued flow has no gate', 'For new work',
+                               'Workers and inline mode skip the gate')),
+                ('autopilot-design', ('Standalone new work only',
+                                      'A worker, the inline chat and an existing flow skip it')),
+                ('autopilot-plan', ('For new work',
+                                    'With a flow id (worker or inline mode), skip it')),
+                ('autopilot-run', ('For a new run', 'Skip it with a flow id (worker or inline '
+                                   'mode), and to resume, watch or reattach'))):
+            with self.subTest(skill=name):
+                self.has(flat(SKILLS / name / 'SKILL.md', 'Step 0 — Setup Gate'),
+                         'preflight.md', *words)
+
+    def test_no_skill_continues_with_a_required_item_open(self):
+        open_item = r'required (setup )?item'
+        wrong = re.compile(rf'(?i)\bcontinue\b[^.,;|]*{open_item}|{open_item}[^.,;|]*\bcontinue\b')
+        self.assertRegex('Continue with a required item open.', wrong)
+        for name in GATED_SKILLS:
+            with self.subTest(skill=name):
+                text = flat(SKILLS / name / 'SKILL.md')
+                self.assertNotRegex(text, wrong)
+                self.assertNotIn('ralphex.windows or agrouter is not installed', text)
+
+    def test_the_question_tables_split_required_and_optional_items(self):
+        for name in GATED_SKILLS:
+            rows = [line for line in section(SKILLS / name / 'SKILL.md').splitlines()
+                    if line.startswith('|')]
+            with self.subTest(skill=name):
+                self.assertRegex(' '.join(r for r in rows if '| Untimed:' in r),
+                                 r'(?i)a required (setup )?item')
+                self.assertRegex(' '.join(r for r in rows if '| Timed:' in r),
+                                 r'optional (setup )?item')
+        self.has(flat(SKILLS / 'autopilot/references/response-times.md'),
+                 'an optional item, doc drift, a newer tool release',
+                 'a required item of the setup gate (`preflight.md`)')
+
+    def test_flow_start_gets_the_runner_flags(self):
+        self.has(flat(SKILLS / 'autopilot/references/orchestrator.md', 'Start the Flow'),
+                 'AP flow start --task "<task in one line>" -- <runner flags>',
+                 '--plan <plan file> -- <runner flags>')
+        self.has(flat(SKILLS / 'autopilot/SKILL.md'), '`flow start` gets all of them, after `--`')
 
 
 if __name__ == '__main__':

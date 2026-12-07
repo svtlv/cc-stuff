@@ -40,7 +40,7 @@ start.
 Every mode uses the flow's queue, so each critical question has a
 recommendation, a response time and a log entry.
 
-This skill has no dialog tool. A worker never asks the user. Inline and
+This skill has no dialog tool. Inline and
 standalone modes show every question in plain text, as "Showing a
 Question" in `../autopilot/references/hosts.md` says: the text is the last
 part of the last message, with a push notification. Nothing follows a
@@ -49,7 +49,8 @@ question.
 | Question | Kind |
 |---|---|
 | A critical clarifying question (`question`), the epic draft (`design`), the design review (`design`) | Timed: through the queue, then plain text with the notification |
-| The task description (standalone, Step 1), a question with no safe default (`--kind question`, no recommendation) | Untimed: plain text, no timer |
+| An optional setup item or update (standalone, Step 0) | Timed: plain text, then the notification |
+| A required setup item (Step 0), the task description (standalone, Step 1), a question with no safe default (`--kind question`, no recommendation) | Untimed: plain text, no timer |
 
 ## Paths
 
@@ -80,8 +81,8 @@ latest stable version.
 
 ## Step 0 — Setup Gate
 
-Standalone only: follow `preflight.md` first. A worker and the inline
-chat skip it, because the orchestrator ran it.
+Standalone new work only: follow `preflight.md` first. A worker, the inline
+chat and an existing flow skip it.
 
 ## Step 1 — Flow and Claim
 
@@ -271,8 +272,6 @@ Then hand over:
   3 at a time.
 - Each "Done when" is a result that someone can check.
 - A worker never talks to the user. The orchestrator owns the chat.
-- Never use a dialog for a question of this skill. Show it as "Showing a
-  Question" says: nothing follows it.
 
 ## Output Language
 

@@ -836,23 +836,23 @@ Note from Task 13: `setup-check --routing` adds the item `router_decision`. Fals
 
 Note from Task 18: `references/final-check.md` of setup has the final check: the runner flags, the paid router decision, the build check, the table and "Setup is complete" with the original request. The gate of preflight is only the fast part: no `--routing` and no build.
 
-- [ ] rewrite the `preflight.md` diagram and steps around `setup_gate` and `AP setup-check`, with a Note under the diagram
-- [ ] list the fast checks of decision 21; state that the gate sends no paid request and runs no build
-- [ ] pass the runner flags of the request to `doctor`, `setup-check` and `flow start`, after `--`
-- [ ] make `route-agent` give the host default and start no agrouter when `router_needed(repo)` is false (decision 1), also with a global key; the `watch` rule stays
-- [ ] in "Route the Worker" of `orchestrator.md`, skip the brief and `route-agent` for a repository with "No router"
-- [ ] make a required item an untimed wait (run setup, or stop), and an optional item a timed offer that continues without a reply
-- [ ] write the check moments of decision 18; the chat keeps the checked commit, the tool list, the source hashes and the untracked files, and reads again when a relevant file appears
-- [ ] state that the gate is only for new work: an existing flow, a resume, a runner restart, a story worker, a watchdog action and a limit recovery never wait
-- [ ] in "Running Setup From Another Skill", keep the original request with its arguments and continue with it after "Setup is complete"
-- [ ] update the gate text of the four skills; a worker and the inline mode with a flow id skip the gate
-- [ ] update the question tables of the skills and `response-times.md`: `preflight` covers an optional item, an update and doc drift; a required item is untimed
-- [ ] keep each of the four `SKILL.md` files at its length before this plan or shorter (compare `wc -w` with the base branch)
-- [ ] change `test_preflight_splits_untimed_and_timed_questions` from the `missing_tools` and `setup_incomplete` steps to the new steps: a required item is untimed (dialog allowed), an update and an optional item use plain text
-- [ ] write tests: preflight has the untimed wait for a required item, the timed offer for an optional item and no `--routing`; no skill says to continue with a required item open
-- [ ] write a test: preflight reads the repository again for a new file that can name a tool, also an untracked one
-- [ ] write tests: with "No router" and a global key, `route-agent` starts no agrouter; the orchestrator text states the skip; update the routing tests that expect a call with a direct repository config
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 20
+- [x] rewrite the `preflight.md` diagram and steps around `setup_gate` and `AP setup-check`, with a Note under the diagram
+- [x] list the fast checks of decision 21; state that the gate sends no paid request and runs no build
+- [x] pass the runner flags of the request to `doctor`, `setup-check` and `flow start`, after `--`
+- [x] make `route-agent` give the host default and start no agrouter when `router_needed(repo)` is false (decision 1), also with a global key; the `watch` rule stays
+- [x] in "Route the Worker" of `orchestrator.md`, skip the brief and `route-agent` for a repository with "No router"
+- [x] make a required item an untimed wait (run setup, or stop), and an optional item a timed offer that continues without a reply
+- [x] write the check moments of decision 18; the chat keeps the checked commit, the tool list, the source hashes and the untracked files, and reads again when a relevant file appears
+- [x] state that the gate is only for new work: an existing flow, a resume, a runner restart, a story worker, a watchdog action and a limit recovery never wait
+- [x] in "Running Setup From Another Skill", keep the original request with its arguments and continue with it after "Setup is complete"
+- [x] update the gate text of the four skills; a worker and the inline mode with a flow id skip the gate
+- [x] update the question tables of the skills and `response-times.md`: `preflight` covers an optional item, an update and doc drift; a required item is untimed
+- [x] keep each of the four `SKILL.md` files at its length before this plan or shorter (compare `wc -w` with the base branch)
+- [x] change `test_preflight_splits_untimed_and_timed_questions` from the `missing_tools` and `setup_incomplete` steps to the new steps: a required item is untimed (dialog allowed), an update and an optional item use plain text
+- [x] write tests: preflight has the untimed wait for a required item, the timed offer for an optional item and no `--routing`; no skill says to continue with a required item open
+- [x] write a test: preflight reads the repository again for a new file that can name a tool, also an untracked one
+- [x] write tests: with "No router" and a global key, `route-agent` starts no agrouter; the orchestrator text states the skip; update the routing tests that expect a call with a direct repository config
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 20
 
 ### Task 20: Record the config templates and find the changes
 
@@ -931,6 +931,8 @@ Note from Task 13: `templates.read_router_template(program, env)` raises `templa
 
 Note from Task 18: the setup `SKILL.md` has about 1,875 words, so put the new detail into `config-updates.md`.
 
+Note from Task 19: the fast check table in "Run the Check" of `preflight.md` has no row for the config changes yet; add it. "Optional Items" there offers each item once in a conversation. The four autopilot `SKILL.md` files have no spare words below their old length (`wc -w`: 1883, 2357, 2693, 2624 are the limits).
+
 - [ ] state when it runs: after an upgrade in setup, and at the next start of new work after a version change
 - [ ] ask one question for each topic in the words of the user: with agrouter or without it, Claude or Codex for the work, the second model for reviews, fixed or routed models, notifications
 - [ ] put related settings into one question; explain a new setting in one sentence
@@ -986,6 +988,8 @@ Note from Task 18: "Fix and Check Again" in `references/final-check.md` maps eac
 **Files:**
 - Modify: `autopilot/README.md`, `docs/designs/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`
 - Create: `docs/backlog/20261207-autopilot-runner-log-notification-secrets.md`, `docs/backlog/20261207-autopilot-windows-current-folder-lookup.md`
+
+Note from Task 19: `autopilot/README.md` still says that only missing tools stop a start, and its "Which model runs each subagent" row does not name "No router" (then the host default applies, with no agrouter call).
 
 - [ ] update the Setup section and the skill table in `autopilot/README.md`: tool check, classifier, key, notifications, final check, the gate for new work, the questions after a new version, and the `PATH` rule of the runner for new work
 - [ ] add "Settled in the Story 20 plan" to open questions 26, 27 and 28 in the epic; for 28, say that the record also holds the comment text (decision 26)

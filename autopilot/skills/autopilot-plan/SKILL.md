@@ -65,10 +65,8 @@ latest stable version.
 
 ## Step 0 — Setup Gate
 
-Before anything else, even before asking for a task, follow
-`preflight.md`. When ralphex.windows or agrouter is not installed, ask to run
-the `autopilot-setup` skill and do not continue until setup succeeds or the
-user stops.
+For new work, follow `preflight.md` before anything else, even before asking
+for a task. With a flow id (worker or inline mode), skip it.
 
 ## Step 1 — Get the Task
 
@@ -291,8 +289,8 @@ follows a question. Never use a blocking dialog for a timed question.
 | Question | Kind |
 |---|---|
 | A critical `question`, `choice`, `yesno` or `draft` prompt of the runner (Step 4) | Timed: plain text, then the notification |
-| Resume or stop an active session (Step 2), "Plan ready. Any changes?" (Step 5) | Timed: plain text, then the notification |
-| The task description (Step 1), missing tools (Step 0), a `text` prompt, which plan to pick | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
+| Resume or stop an active session (Step 2), "Plan ready. Any changes?" (Step 5), an optional setup item or update (Step 0) | Timed: plain text, then the notification |
+| The task description (Step 1), a required setup item (Step 0), a `text` prompt, which plan to pick | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 
 ## Rules
 

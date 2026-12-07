@@ -632,6 +632,66 @@ class WatchRule(RouteCase):
         self.assertEqual(self.log()[0]['by'], 'rule')
 
 
+class NoRouter(RouteCase):
+    """Story 20: a repository with "No router" never reaches agrouter, also with a global key."""
+
+    def setUp(self):
+        super().setUp()
+        self.config('ar', '[classifier.typesafe]\napi_key = sk-test\n')
+        self.config('.ralphex', 'claude_command = claude\n')
+        self.router(decision())
+
+    def config(self, folder, text):
+        (self.tmp / folder).mkdir(exist_ok=True)
+        (self.tmp / folder / 'config').write_text(text, encoding='utf-8')
+
+    def test_a_direct_repository_gets_the_host_default_and_no_call(self):
+        out = self.route()
+        self.assertEqual((out['model'], out['effort'], out['source'], out['cached']),
+                         (None, None, 'host-default', False))
+        self.assertIn('no router', out['reason'])
+        self.assertEqual(self.runs, [])
+        self.assertEqual(self.log()[0]['by'], 'rule')
+
+    def test_the_repository_wins_over_a_routed_global_runner_config(self):
+        self.config('rx', 'claude_command = agrouter\n')
+        self.assertIsNone(self.route()['model'])
+        self.assertEqual(self.runs, [])
+
+    def test_a_codex_repository_with_no_router_wrapper_has_no_router(self):
+        self.config('.ralphex', 'executor = codex\nclaude_command = agrouter\n')
+        self.assertIsNone(self.route(host='codex')['model'])
+        self.assertEqual(self.runs, [])
+
+    def test_the_watch_rule_stays(self):
+        out = self.route(role='watcher', kind='watch')
+        self.assertEqual((out['model'], out['effort'], out['source']), ('haiku', 'low', 'rule'))
+        self.assertEqual(self.runs, [])
+
+    def test_a_cached_route_is_not_used_after_a_switch_to_no_router(self):
+        self.config('.ralphex', 'claude_command = agrouter\n')
+        self.assertEqual(self.route()['model'], 'opus')
+        self.config('.ralphex', 'claude_command = claude\n')
+        out = self.route()
+        self.assertEqual((out['model'], out['cached']), (None, False))
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_runner_config_that_cannot_be_read_still_asks_the_router(self):
+        with unittest.mock.patch.object(routing, 'router_needed', side_effect=OSError('denied')):
+            self.assertEqual(self.route()['model'], 'opus')
+        self.assertEqual(len(self.runs), 1)
+
+    def test_the_orchestrator_skips_the_brief_and_route_agent(self):
+        text = (ROOT / 'autopilot/skills/autopilot/references/orchestrator.md').read_text(
+            encoding='utf-8')
+        part = ' '.join(text.split('### Route the Worker', 1)[1].split('\n## ', 1)[0].split())
+        for words in ('A repository with "No router"', 'skip the brief and `route-agent`',
+                      'the host default', 'type `watch` still uses `route-agent`',
+                      '`needed: false`'):
+            with self.subTest(words=words):
+                self.assertIn(words, part)
+
+
 class RealCatalog(RouteCase):
     def test_the_catalog_of_a_router_config_enables_and_disables_models(self):
         self.catalog.stop()

@@ -19,6 +19,9 @@ Settled answers of Story 16 (built in, no config key):
 - A worker of type `watch` only waits. It skips agrouter: the cheapest model, effort `low`
   (`haiku` for Claude, `gpt-6-luna` for Codex), only when the router catalog enables it. The
   catalog has no prices, so the two names are fixed here.
+- A repository that uses no router (`gate.router_needed`, the "No router" setup) gets the host
+  default with no agrouter call, also when the user has a global classifier key. The check comes
+  after the watch rule and before the cache, so a switch of the router takes effect at once.
 - The agrouter call has a fixed timeout of 20 seconds, so a hung router delays a worker start
   by that time at most, once for each role and type.
 - An effort passes only when the router catalog lists it for that model.
@@ -34,7 +37,7 @@ Settled answers of Story 16 (built in, no config key):
   agrouter sends the doc text to the classifier of the user. Paths of the global config of the
   user may point anywhere (shared docs).
 
-Layer: this module sits above `capabilities`. It imports `capabilities`, `classifier`,
+Layer: this module sits above `gate`. It imports `gate`, `capabilities`, `classifier`,
 `docsconfig`, `ini` and `common`.
 """
 import argparse
@@ -47,6 +50,7 @@ from .capabilities import router_catalog
 # `autopilot-setup` writes one of these providers into the repository
 from .classifier import PROVIDERS as KNOWN_PROVIDERS
 from .docsconfig import claude_docs
+from .gate import router_needed
 from .ini import (cli_config_paths, config_lines, key_name, merged, read_config, section_name,
                   split_key, unquote)
 
@@ -127,6 +131,15 @@ def watch_route(host, catalog):
                             'is not readable)', source='rule', by='rule')
     return {'model': model, 'effort': pick_effort(entry, WATCH_EFFORT), 'source': 'rule',
             'by': 'rule', 'reason': 'watch-only worker: cheapest model, no agrouter call'}
+
+
+def uses_router(repo):
+    """False for a repository with "No router". True when the driver cannot read the runner
+    config: agrouter then decides, as without this check."""
+    try:
+        return router_needed(repo)
+    except (OSError, ValueError):
+        return True
 
 
 def decision_json(text):
@@ -342,6 +355,9 @@ def route_agent(flow, role, kind, brief, host, repo):
     catalog = catalog_or_none(repo)
     if kind == 'watch':
         return watch_route(host, catalog), False
+    if not uses_router(repo):
+        return host_default('this repository uses no router: agrouter was not called',
+                            by='rule'), False
     brief = str(Path(brief).absolute())
     try:
         found = Path(brief).is_file()
