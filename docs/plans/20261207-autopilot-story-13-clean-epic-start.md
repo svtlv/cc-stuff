@@ -313,7 +313,7 @@ Test rules (key rules of "Rules for every task"):
 
 ### Task 10: Update documentation
 
-- [ ] Update `autopilot/README.md`: the clean epic start, the worktree clean-up, the mirror, `flow rebuild` and `flow cleanup`
-- [ ] Check that `driver.md`, `recovery.md`, `orchestrator.md`, `worker.md` and `backlog.md` agree
-- [ ] Update `AGENTS.md` ("Autopilot Test Isolation") with `AUTOPILOT_MIRROR_FENCE`
-- [ ] Run the test suite: it must pass
+- [x] Update `autopilot/README.md`: the clean epic start, the worktree clean-up, the mirror, `flow rebuild` and `flow cleanup`
+- [x] Check that `driver.md`, `recovery.md`, `orchestrator.md`, `worker.md` and `backlog.md` agree
+- [x] Update `AGENTS.md` ("Autopilot Test Isolation") with `AUTOPILOT_MIRROR_FENCE`
+- [x] Run the test suite: it must pass

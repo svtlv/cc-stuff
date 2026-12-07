@@ -48,6 +48,10 @@ Run any command of the flow from the repository (`AP flow status`,
 missing, the command restores it first, with the other lost records. A
 flow brings its sessions too.
 
+`AP flow list` does not show a flow whose folder is deleted. When you do not
+know the flow ID, read the folder names in
+`<git common dir>/autopilot-mirror/flows/`.
+
 - A restore adds only the missing files, and a log that is shorter than
   its copy. It never replaces a file that is there.
 - It logs one `recovery` decision. `flow next` posts it as one update line.
@@ -75,6 +79,9 @@ epic/<slug> ──► design ──► flow.json ──► one state for each st
 ```
 **Note:** the command uses the mirror when it can. Else it reads the epic
 branch, its design and the story branches.
+
+When you do not know the flow ID, read the owner mark of the epic branch:
+`git config branch.epic/<slug>.autopilotflow`.
 
 | What | Where it comes from |
 |---|---|
@@ -201,7 +208,7 @@ the workers themselves:
 | `flow next` reports `LOST session` | The supervisor exited. The new worker runs `AP resume <session>` for a run (the story stays on the session), or starts the plan again with the same `--flow` and `--step`. |
 | `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. Start a new worker with a new label; its claim marks the old one `lost`. |
 | 3 restarts of one stage and story (`restarts` in `flow status`) | Start no new worker. Ask a `recovery` question through the queue ("Showing a Question" in `hosts.md`): retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
-| `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again. |
+| `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again from the epic worktree. |
 | A conflict the worker cannot resolve safely | The worker asks a `recovery` question with the conflicting files in a details file. Never take one side of a conflict without a check. |
 | A failed story | Its dependents are `blocked`. A retry queues it again (`design step <id> --state queued`), which also frees them. |
 

@@ -58,8 +58,9 @@ started) stays clean. `AP backlog add --flow` decides by the place:
 README lines into the new worktree, in their one commit. The publish of a run writes the
 pending items that are left. `design publish` does that for the items of
 an epic that are left. An
-item that is still pending at the end is in the report, with its folder. A
-`--flow` without `flow.json` does not change anything of this.
+item that is still pending at the end is in the report, with its folder.
+These rules need `flow.json`: a `--flow` without it writes the item in the
+folder of the command, as before.
 
 ## The Navigation
 

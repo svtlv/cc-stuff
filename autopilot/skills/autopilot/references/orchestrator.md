@@ -242,8 +242,9 @@ base checkout. Do not run it before: an open request changes nothing.
 
 A merge conflict blocks the story (`blocked`, `conflicts`) and every story
 that needs it. Its worker merges `epic/<slug>` into the story branch,
-resolves the conflict, publishes again and runs `design merge` again. When
-the worker cannot resolve it, it asks a `recovery` question.
+resolves the conflict, publishes again and runs `design merge` again from
+the epic worktree. When the worker cannot resolve it, it asks a `recovery`
+question.
 
 ## The Design-Review Question
 
@@ -315,3 +316,8 @@ A new chat finds the flows of the repository with `AP flow list --active`
 and continues with `AP flow next --flow <flow>`. The head question comes
 back with `REPLAY` and its deadline. The wake line `autopilot: reattach to
 flow <flow> (...)` and the hook text name the same command.
+
+When a flow that must exist is not in the list, its state can be lost.
+Follow "A Lost State Folder" in `recovery.md`: a flow command with its ID
+restores it from the state mirror. When the mirror is lost too, use
+`AP flow rebuild`.
