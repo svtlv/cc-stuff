@@ -375,6 +375,8 @@ class RouteAgentDocs(unittest.TestCase):
 RECOVER_ACTIONS = ('finish-op', 'watch', 'resume', 'continue', 'new-worker', 'blocked')
 RECOVER_WORDS = {'start worker': 'start worker <label> with this brief',
                  'lives: send it this brief': 'worker <label> lives: send it this brief',
+                 'was silent since the account change':
+                 'worker <label> was silent since the account change',
                  'run here': 'run here',
                  'start no new worker': '<N> restarts: start no new worker',
                  'has no work left': 'worker <label> has no work left'}

@@ -4,7 +4,7 @@ import time
 
 from pathlib import Path
 
-from . import common
+from . import chataccount, common, switchreport
 from .common import FLOW_ID_RE, die, emit, now, read_json, session_dir, state_root
 from .ini import router_log_path
 from .place import default_branch, run_work
@@ -221,7 +221,11 @@ def cmd_report(args):
                      'chosen': d.get('answer') or d.get('text'), 'reason': d.get('reason'),
                      'waited_min': d.get('waited_min'), 'recommended': d.get('recommended')}
                     for d in decisions if d.get('by', 'user') != 'user'
-                    and d.get('kind') not in ('note', 'route')]
+                    and d.get('kind') not in ('note', 'route', 'switch')]
+    # every switch of the account of the chat, once, from the log of each flow or resume chain
+    holders = dict.fromkeys([*map(chataccount.holder_of, dirs), *([flow] if info else [])])
+    switches = sorted((x for holder in holders for x in switchreport.all_switches(holder)),
+                      key=lambda x: x['t'] or '')
     # the model and effort of every subagent that AP route-agent chose a start for
     subagents = [{k: d.get(k) for k in ROUTE_KEYS} for d in decisions if d.get('kind') == 'route']
     repo = next((m.get('repo') for m in reversed(metas) if m.get('repo')), None) or \
@@ -229,4 +233,5 @@ def cmd_report(args):
     git = flow_git(info, repo, metas, decisions) if repo else {}
     linked = [{'session': d.name, 'step': m.get('step')} for d, m in zip(dirs, metas)]
     emit({'flow': flow, 'sessions': sessions, 'decisions': decisions, 'timeouts': timeouts,
-          'without_user': without_user, 'subagents': subagents, 'git': git, **flow_parts(flow, info, linked)})
+          'without_user': without_user, 'switches': switches, 'subagents': subagents, 'git': git,
+          **flow_parts(flow, info, linked)})

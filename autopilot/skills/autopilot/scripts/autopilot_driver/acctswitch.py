@@ -199,14 +199,17 @@ def lock_held(path):
     return bool(owner) and not common.owner_gone(owner[1], owner[3])
 
 
+def open_moves(holder):
+    """The sessions whose move is open in the journal of a holder."""
+    record = common.read_json(ops_file(holder, '.json'))
+    moves = ((record.get('data') or {}).get('moves') or {}) if isinstance(record, dict) else {}
+    return [name for name, move in moves.items() if not move.get('outcome')]
+
+
 def in_move(holder, name):
     """True while a switch moves a session, also in another process: its move is open, its move
     lock is held, or a pass runs that comes to it soon."""
-    record = common.read_json(ops_file(holder, '.json'))
-    data = record.get('data') if isinstance(record, dict) else None
-    move = ((data or {}).get('moves') or {}).get(name)
-    if move is not None and not move.get('outcome') or \
-            lock_held(session_folder(name) / chataccount.MOVE_LOCK):
+    if name in open_moves(holder) or lock_held(session_folder(name) / chataccount.MOVE_LOCK):
         return True
     info = chataccount.pending(holder) if lock_held(ops_file(holder, '.lock')) else {}
     return bool(info) and any(s.name == name and outcome_of(info, name) not in NO_RETRY

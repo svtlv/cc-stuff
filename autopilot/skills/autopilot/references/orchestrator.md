@@ -219,6 +219,7 @@ state. The orchestrator only starts or informs the worker.
 |---|---|
 | `start worker <label> with this brief` | Save the brief as `<flow_dir>/briefs/<label>.md`, pick the model ("Route the Worker") and start the worker with it. Its claim marks the old one `lost` and counts one restart. |
 | `worker <label> lives: send it this brief` | Send the brief to that subagent (Claude Code: `SendMessage`, also to one that ended). When the host cannot, start a subagent with the same brief and the same label. |
+| `worker <label> was silent since the account change` | Do the same: the subagent can be alive, or gone with the old account. |
 | `run here` | Run the command in this chat. |
 | `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>` or a journal that cannot be read. Only the user can do the step below it ("Exact Resume Lost" in `recovery.md`). |
 | `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |

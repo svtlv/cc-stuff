@@ -230,17 +230,19 @@ This story gives one detection function and one switch operation. `flow next`, `
 - Modify: `hooks.py`, `recover.py`, `report.py`, `switchreport.py`
 - Modify: `tests/test_autopilot_recover.py`, `tests/test_autopilot_report.py`, `tests/test_autopilot_flowwatch.py`
 
-- [ ] hooks (`prompt`, `session-start`; never `stop`): for owned flows and sessions, `observe` and add an `ACCOUNT CHANGED` line with the action. For another chat, only `detect`, with no write. A hook runs no switch (it has 15 s)
-- [ ] `recover.py` (556 lines) is near the 600-line limit. Put the switch item logic in `switchreport.py`; `recover.py` only calls it
-- [ ] add `account-switch` to `recover.OPS`, which also feeds `JOURNAL_RE`. Keep it out of the ops of each `Part`, as `answer`. Without this entry, an open switch journal reads as "cannot be read" and gives a `blocked` item
-- [ ] `flow recover`: a ready session or an open `account-switch` journal gives one item for the chat (`AP flow next --flow <flow> --timeout 0`). Such a session gives no second item
-- [ ] `flow recover`: `blocked` and `held` give a `blocked` item with the user step. After the commit, `held` gives `AP resume <session>`. `failed` gives `AP resume <session>` with its reason
-- [ ] `flow recover`: a `blocked`, `held` or `failed` source that a newer session resumed gives no item, also before the next pass writes `moved`
-- [ ] `flow recover`: for a lost separate runner, `AP resume <session>` keeps its recorded account (Task 4). Test this through the suggested command
-- [ ] `flow recover`: an active claim with no lease since `switched_at`, and no running command, gets `continue` with a brief (send it to the subagent, else start one with the same label)
-- [ ] `report`: a `switches` list with one entry for each switch id; keep these lines out of `without_user`
-- [ ] write tests for each item above. Include an open `account-switch` journal (no `blocked` item) and a switch with no session, after which the old workers get `continue`
-- [ ] run project test suite - must pass before task 8
+- [x] hooks (`prompt`, `session-start`; never `stop`): for owned flows and sessions, `observe` and add an `ACCOUNT CHANGED` line with the action. For another chat, only `detect`, with no write. A hook runs no switch (it has 15 s)
+- [x] `recover.py` (556 lines) is near the 600-line limit. Put the switch item logic in `switchreport.py`; `recover.py` only calls it
+- [x] add `account-switch` to `recover.OPS`, which also feeds `JOURNAL_RE`. Keep it out of the ops of each `Part`, as `answer`. Without this entry, an open switch journal reads as "cannot be read" and gives a `blocked` item
+- [x] `flow recover`: a ready session or an open `account-switch` journal gives one item for the chat (`AP flow next --flow <flow> --timeout 0`). Such a session gives no second item
+- [x] `flow recover`: `blocked` and `held` give a `blocked` item with the user step. After the commit, `held` gives `AP resume <session>`. `failed` gives `AP resume <session>` with its reason
+- [x] `flow recover`: a `blocked`, `held` or `failed` source that a newer session resumed gives no item, also before the next pass writes `moved`
+- [x] `flow recover`: for a lost separate runner, `AP resume <session>` keeps its recorded account (Task 4). Test this through the suggested command
+- [x] `flow recover`: an active claim with no lease since `switched_at`, and no running command, gets `continue` with a brief (send it to the subagent, else start one with the same label)
+- [x] `report`: a `switches` list with one entry for each switch id; keep these lines out of `without_user`
+- [x] write tests for each item above. Include an open `account-switch` journal (no `blocked` item) and a switch with no session, after which the old workers get `continue`
+- [x] ➕ the hooks say `ACCOUNT CHANGED` to the owner until its watch reports the switch, and only while the flow has work. Another chat gets an offer, and only for work that no chat watches
+- [x] ➕ a worker with no lease since the switch has the field `worker_silent` and its own text in `flow recover`. `orchestrator.md` and `driver.md` have the new texts and fields already (a layout test compares them)
+- [x] run project test suite - must pass before task 8
 
 ### Task 8: "Done when" tests with real processes and the fake runner
 

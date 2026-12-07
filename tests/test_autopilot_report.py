@@ -1,5 +1,8 @@
 """Autopilot 2: the report of a flow (decisions, design, stories, backlog, questions) and the
 agrouter log lines of parallel sessions that share one log."""
+import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -15,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN, FlowRepo  # noqa: E402
 from test_autopilot_steps import EPIC, EpicRepo  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, epicmerge, flows, questions, report, routerlog, steps, supervisor, timing)
+    account, chataccount, common, epicmerge, flows, questions, report, routerlog, steps, supervisor,
+    timing)
 
 NEW_FIELDS = ('design', 'steps', 'backlog', 'questions')
 
@@ -117,6 +121,60 @@ class FlowReport(FlowRepo):
         self.assertEqual([(s['role'], s['model'], s['effort']) for s in out['subagents']],
                          [('runner', 'sonnet', None)])
         self.assertEqual(out['without_user'], [])
+
+    def report(self, **args):
+        """The report, made in this process."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report.cmd_report(argparse.Namespace(**{'flow': None, 'session': None, **args}))
+        return json.loads(out.getvalue())
+
+    def observe(self, holder, *names):
+        """The chat of a holder uses each of the Claude folders; the id of each switch."""
+        ids = []
+        for name in names:
+            self.assertTrue(chataccount.observe(holder, account.current(
+                {'CLAUDE_CONFIG_DIR': str(Path(self.tmp.name) / name)}), 'chat-1'))
+            ids.append((chataccount.load_holder(holder).get('account_switch') or {}).get('id'))
+        return ids[1:]
+
+    def test_the_report_has_one_entry_for_each_account_switch(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        name = self.plan_session(flow).name
+        self.edit_flow_json(flow, owner='chat-1')
+        common.log_decision(self.state / 'flows' / flow, kind='recovery', by='orchestrator',
+                            text='restarted the plan worker')
+        self.assertEqual(self.report(flow=flow)['switches'], [])
+        first, second = self.observe(flow, 'a', 'b', 'c')
+        for outcome, new in (('blocked', None), ('moved', 's2')):  # the newest outcome counts
+            chataccount.log_switch(flow, first, session=name, outcome=outcome, text=outcome,
+                                   at='Task 2: b', new_session=new)
+        out = self.report(flow=flow)
+        a, b = out['switches']
+        self.assertEqual([(x['switch'], Path(x['old']).name, Path(x['new']).name, x['stage'])
+                          for x in (a, b)],
+                         [(first, 'a', 'b', 'plan'), (second, 'b', 'c', 'plan')])
+        self.assertTrue(a['t'])
+        self.assertEqual([(s['session'], s['outcome'], s['at'], s['new_session'], s['kind'])
+                          for s in a['sessions']], [(name, 'moved', 'Task 2: b', 's2', 'plan')])
+        self.assertEqual(b['sessions'], [])
+        # a switch is no decision that was made without the user
+        self.assertEqual([d['kind'] for d in out['without_user']], ['draft', 'recovery'])
+        self.assertEqual(sum(d.get('kind') == 'switch' for d in out['decisions']), 4)
+        self.assertEqual(self.report(session=name)['switches'], out['switches'])
+
+    def test_the_report_of_a_resumed_session_with_no_flow_has_the_switches_of_its_chain(self):
+        root = self.plan_session(None)
+        new = self.plan_session(None, '20261201-110000-plan-0002')
+        common.write_json(new / 'session.json', dict(common.read_json(new / 'session.json'),
+                                                     restore_from=root.name, owner='chat-1'))
+        [switch] = self.observe(root, 'a', 'b')
+        for sdir in (root, new):
+            with self.subTest(sdir.name):
+                out = self.report(session=sdir.name)
+                self.assertEqual([x['session'] for x in out['sessions']], [sdir.name])
+                self.assertEqual([x['switch'] for x in out['switches']], [switch])
+                self.assertEqual([d['kind'] for d in out['without_user']], ['draft'])
 
     def test_a_flow_without_runner_sessions_gives_a_report(self):
         flow = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']

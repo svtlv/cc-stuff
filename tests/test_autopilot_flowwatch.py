@@ -18,7 +18,8 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    chataccount, common, epicmerge, flows, flowwatch, publish, questions, watch)
+    account, acctswitch, chataccount, common, epicmerge, flows, flowwatch, hooks, publish,
+    questions, switchreport, watch)
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot_flows import FlowRepo, git  # noqa: E402
@@ -487,6 +488,210 @@ class AccountSwitch(Clocked):
             info['state'] = 'stopped'
         self.use('b')
         self.assertEqual(len(self.next()['switches']), 1)
+
+
+class AccountHook(Clocked):
+    """The hooks `prompt` and `session-start` tell a chat that its account changed."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())  # a hook changes the folder
+        for name in ('switch', 'stop_supervisor', 'resume'):
+            patcher = unittest.mock.patch.object(acctswitch, name)
+            self.addCleanup(patcher.stop)
+            setattr(self, name, patcher.start())
+        self.ap_command = f'python3 "{common.SCRIPT}"'
+
+    def tearDown(self):
+        for call in (self.stop_supervisor, self.resume):  # a hook never moves a session
+            call.assert_not_called()
+        super().tearDown()
+
+    def folder(self, name):
+        return str(Path(self.tmp.name) / 'profiles' / name)
+
+    def record(self, name):
+        return account.current({'CLAUDE_CONFIG_DIR': self.folder(name)})
+
+    def hook(self, name, event='prompt', chat='chat-1', **env):
+        """What the hook of `chat` says under the account `name`."""
+        data, out = json.dumps({'session_id': chat, 'cwd': str(self.repo)}), io.StringIO()
+        env = dict(env, CLAUDE_CONFIG_DIR=self.folder(name))
+        with unittest.mock.patch.object(sys, 'stdin', io.StringIO(data)), \
+                unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            hooks.cmd_hook(types.SimpleNamespace(event=event))
+        self.switch.assert_not_called()
+        text = out.getvalue().strip()
+        return json.loads(text)['hookSpecificOutput']['additionalContext'] if text else ''
+
+    def changed(self, *args, **kw):
+        """The sentences of the hook text about an account change."""
+        text = self.hook(*args, **kw)
+        return [f'ACCOUNT CHANGED: {x}' for x in text.split('ACCOUNT CHANGED: ')[1:]]
+
+    def head(self, old, new, *more):
+        names = (account.describe(self.record(x)) for x in (old, new))
+        return ' · '.join([f"ACCOUNT CHANGED: {' → '.join(names)}", *more]) + '. '
+
+    def files(self):
+        return {str(path): (path.stat().st_mtime_ns, path.read_bytes())
+                for path in self.state.rglob('*') if path.is_file()}
+
+    def work(self):
+        """The chat watched its flow under account a, and a worker has work."""
+        self.hook('a')
+        flows.claim(self.flow, 'plan-1', 'plan')
+
+    def runner(self, name='20261201-100000-run-aaaa', flow=None, **kw):
+        """A session that started under account a."""
+        return self.make_session(flow or self.flow, name, account=self.record('a'),
+                                 executor='claude', created=self.clock, argv=['ralphex'],
+                                 source_repo=common.git_root(self.repo), **kw)
+
+    def unwatched(self):
+        """No chat watches the flow any more."""
+        self.clock += common.WATCH_GAP_S + 1
+
+    # --- the chat that owns the work
+
+    def test_the_owner_gets_the_action_until_its_watch_reports_the_switch(self):
+        self.work()
+        self.clock += 100
+        for event in ('session-start', 'prompt', 'prompt'):
+            [line] = self.changed('b', event)
+            self.assertTrue(line.startswith(
+                self.head('a', 'b', 'stage plan', f'flow {self.flow}')
+                + f'Start `{self.ap_command} flow next --flow {self.flow}` in the background: it '
+                'moves the work to the account of this chat. Do not wait for the reset of the old '
+                'account.'), line)
+        self.assertEqual(flows.load_flow(self.flow)['chat_account'], self.record('b'))
+        with unittest.mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.folder('b')):
+            self.assertEqual(len(self.next()['switches']), 1)
+        self.switch.reset_mock()
+        self.assertEqual(self.changed('b'), [])
+
+    def test_the_line_names_the_sessions_and_the_hook_moves_none(self):
+        self.work()
+        sdir = self.runner(step='1')
+        with flows.edit_flow(self.flow) as info:
+            info['steps'] = {'1': {'title': 'Catalog', 'state': 'running'}}
+        self.clock += 100
+        [line] = self.changed('b')
+        self.assertTrue(line.startswith(self.head('a', 'b', 'stage plan', 'Story 1', f'flow '
+                                                  f'{self.flow}', f'to move: {sdir.name}')), line)
+        self.assertEqual(list((sdir / 'inbox').iterdir()), [])
+        self.assertFalse((common.flow_dir(self.flow) / 'ops').exists())
+
+    def test_a_watch_that_runs_now_moves_the_work(self):
+        self.work()
+        common.write_json(common.flow_dir(self.flow) / 'watcher.json', {'pid': os.getpid()})
+        self.assertEqual(self.changed('b'), [
+            self.head('a', 'b', 'stage plan', f'flow {self.flow}') + 'The watch that runs now moves '
+            'the work and reports it: start no other one.'])
+
+    def test_the_stop_event_records_and_says_nothing(self):
+        self.work()
+        common.write_json(common.flow_dir(self.flow) / 'watcher.json', {'pid': os.getpid()})
+        before = self.files()
+        self.assertEqual(self.hook('b', 'stop'), '')
+        self.assertEqual(self.files(), before)
+
+    def test_a_flow_with_nothing_to_do_gets_no_line(self):
+        self.hook('a')
+        self.assertEqual(self.hook('b'), '')  # no worker, no session and no question
+        self.assertTrue(chataccount.pending(self.flow))
+        self.runner(pid=dead_pid())  # its session is lost
+        self.assertEqual(len(self.changed('b')), 1)
+        for state in flows.STOP_STATES:
+            with flows.edit_flow(self.flow) as info:
+                info['state'] = state
+            flows.claim(self.flow, 'plan-1', 'plan')
+            self.assertEqual(self.changed('b'), [])
+
+    # --- another chat
+
+    def test_another_chat_gets_an_offer_and_writes_nothing(self):
+        self.work()
+        self.runner()
+        self.unwatched()
+        before = self.files()
+        for event in ('session-start', 'prompt'):
+            [line] = self.changed('b', event, chat='chat-2')
+            self.assertTrue(line.startswith(
+                self.head('a', 'b', 'stage plan', f'flow {self.flow}',
+                          'to move: 20261201-100000-run-aaaa')
+                + 'This chat did not start it: offer the user to continue it here with '
+                f'`{self.ap_command} flow next --flow {self.flow}`'), line)
+        self.assertIn('no chat is watching it', self.hook('a', chat='chat-2'))
+        self.assertEqual(self.changed('a', chat='chat-2'), [])  # the same account
+        self.assertEqual(self.files(), before)
+
+    def test_another_chat_hears_nothing_of_a_flow_that_is_watched_or_stops(self):
+        self.work()
+        with unittest.mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.folder('a')):
+            self.next()
+        self.switch.reset_mock()
+        self.assertEqual(self.changed('b', chat='chat-2'), [])  # between two watches
+        self.unwatched()
+        self.assertEqual(len(self.changed('b', chat='chat-2')), 1)
+        with flows.edit_flow(self.flow) as info:
+            info['state'] = 'stopping'
+        self.assertIn('no chat is watching it', self.hook('b', chat='chat-2'))
+        self.assertEqual(self.changed('b', chat='chat-2'), [])
+
+    def test_another_chat_hears_of_a_stored_switch_only_while_a_session_must_move(self):
+        self.work()
+        self.hook('b')
+        self.unwatched()
+        self.assertEqual(self.changed('b', chat='chat-2'), [])
+        self.clock -= common.WATCH_GAP_S
+        self.runner()
+        self.assertEqual(len(self.changed('b', chat='chat-2')), 1)
+
+    def test_the_chat_of_a_runner_gets_no_line(self):
+        self.work()
+        self.runner()
+        self.unwatched()
+        before = self.files()
+        for chat in ('chat-1', 'chat-2'):
+            self.assertEqual(self.changed('b', chat=chat, AUTOPILOT_SESSION='x'), [])
+        self.assertEqual(self.files(), before)
+
+    # --- a session with no flow
+
+    def test_a_session_with_no_flow(self):
+        old = self.runner(flow='flow-with-no-json', owner='chat-1')
+        new = self.runner('20261201-100001-run-bbbb', flow='flow-with-no-json', owner='chat-1',
+                          restore_from=old.name)
+        common.write_json(old / 'state.json', dict(common.read_json(old / 'state.json'),
+                                                   status='stopped'))
+        common.write_json(old / 'reported.json', {'t': 1})
+        self.hook('a')
+        self.clock += 100
+        head = self.head('a', 'b', 'stage run', f'session {new.name}', f'to move: {new.name}')
+        command = f'`{self.ap_command} next {new.name} --catch-up`'
+        before = self.files()
+        [line] = self.changed('b', chat='chat-2')
+        self.assertTrue(line.startswith(
+            f'{head}This chat did not start it: offer the user to continue it here with {command}'),
+            line)
+        self.assertEqual(self.files(), before)
+        [line] = self.changed('b')
+        self.assertTrue(line.startswith(f'{head}Start {command} in the background'), line)
+        # its `next` reported the line
+        common.write_json(old / switchreport.SEEN, {'lines': 1})
+        self.assertEqual(self.changed('b'), [])
+
+    # --- errors
+
+    def test_an_error_hides_no_other_line(self):
+        self.work()
+        self.unwatched()
+        for name in ('detect', 'stops'):
+            with self.subTest(name), unittest.mock.patch.object(
+                    acctswitch, name, side_effect=RuntimeError('x')):
+                self.assertIn('no chat is watching it', self.hook('b'))
+                self.assertEqual(self.changed('b'), [])
 
 
 class WatchCallbacks(FlowState):
