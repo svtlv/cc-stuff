@@ -1278,6 +1278,7 @@ class RunnerSurvives(unittest.TestCase):
             'SupervisorCore.kill_child',             # the stop itself (os.killpg)
             'SupervisorCore.safe_point'],            # the stop-after-task point
         'supervisor/prompts.py': ['PromptMixin.process_inbox'],  # the stop message
+        'toolcheck.py': ['stop_tree'],        # its own version run that timed out, never a runner
     }
 
     def setUp(self):

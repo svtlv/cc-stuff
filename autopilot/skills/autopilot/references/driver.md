@@ -633,7 +633,7 @@ autopilot.py
         flows
         design
         uncommitted
-        timing · place · plancheck · docsconfig · layout · routerlog · classifier · notify
+        timing · place · plancheck · docsconfig · layout · routerlog · classifier · notify · toolcheck
         ini · configfile · journal · limits · remotes · updates · wake · worktree
         sleepguard
         jobs
@@ -668,6 +668,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `userconfig.py` | lines in a global config of the user (`apply`: from the template, activated in place or inserted), the line to edit (`line_of`), the editor command and the test for a file inside a repository |
 | `classifier.py` | the classifier of agrouter: the provider and its source, the key state (never a key value) and the config lines of a provider |
 | `notify.py` | the notification channels of ralphex: the needed values, the effective values of the global and repository files, the channels that are on (never a value), and the test message of each channel, with every secret and URL removed from its error |
+| `toolcheck.py` | the safe check of one tool entry from a repository (`check`): the rules for untrusted text, a lookup that never starts a file of the repository or the current folder, also not through a link (`repo_only`), `starts`, the installed versions and `fits`, and the install command of the package manager |
 | `setupcli.py` | the setup commands and their parsers: `classifier`, `notifications` |
 | `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs`, `upgrade-wrapper` |
 | `updates.py` | tool versions, release lookup, pending and skipped updates |

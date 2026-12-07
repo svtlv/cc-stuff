@@ -522,23 +522,23 @@ Planned module splits. Each task adds its row to the Code Layout table and diagr
 - Create: `autopilot_driver/toolcheck.py`, `tests/test_autopilot_tools.py`
 - Modify: `autopilot/skills/autopilot/references/driver.md`
 
-- [ ] validate one entry (decisions 13 and 15); a refused entry gets an `error` and no process starts
-- [ ] add the lookup: absolute `PATH` folders only, `PATHEXT` on Windows, skip the repository and the current folder, set `repo_only`
-- [ ] follow the links of the found file; when the real path is in the repository or the current folder, start nothing and set `repo_only` (decision 15)
-- [ ] when the current folder is the home folder or a parent of it, apply the current folder rule only to a file directly in that folder (decision 15)
-- [ ] take the system, `PATH` folders, `PATHEXT`, the environment and the package manager as arguments
-- [ ] run the version with the resolved path, `shell=False` (not `common.command_kwargs`), an empty temporary folder, no stdin, a 5 second timeout
-- [ ] without `version_args`, try `--version`, `-version`, `version` in this order
-- [ ] report `starts` (decision 22)
-- [ ] read the versions (each line for the two `--list-*` arguments) and compare them (decision 14)
-- [ ] build the install command from the package name: `brew install`, `apt-get`, `dnf`, `pacman`, `zypper`, `apk` (with `sudo`), `winget install --id <name> -e`
-- [ ] add the module to `driver.md`
-- [ ] write tests: an unknown tool, a wrong version, each requirement form, a version text with `null`, more than one installed version, each `starts` row
-- [ ] write tests: install commands for macOS, Linux and Windows; no command without a package name
-- [ ] write tests: a bad command name or package name is refused; a repository file with the tool's name is never started, also from the current folder on Windows
-- [ ] write a test: a link in an absolute `PATH` folder that points to a repository file is never started (skip where the system cannot make a link)
-- [ ] write tests with no repository: from the home folder and from its parent, a tool in `<home>/.local/bin` starts and a file directly in the current folder does not
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 6
+- [x] validate one entry (decisions 13 and 15); a refused entry gets an `error` and no process starts
+- [x] add the lookup: absolute `PATH` folders only, `PATHEXT` on Windows, skip the repository and the current folder, set `repo_only`
+- [x] follow the links of the found file; when the real path is in the repository or the current folder, start nothing and set `repo_only` (decision 15)
+- [x] when the current folder is the home folder or a parent of it, apply the current folder rule only to a file directly in that folder (decision 15)
+- [x] take the system, `PATH` folders, `PATHEXT`, the environment and the package manager as arguments
+- [x] run the version with the resolved path, `shell=False` (not `common.command_kwargs`), an empty temporary folder, no stdin, a 5 second timeout
+- [x] without `version_args`, try `--version`, `-version`, `version` in this order
+- [x] report `starts` (decision 22)
+- [x] read the versions (each line for the two `--list-*` arguments) and compare them (decision 14)
+- [x] build the install command from the package name: `brew install`, `apt-get`, `dnf`, `pacman`, `zypper`, `apk` (with `sudo`), `winget install --id <name> -e`
+- [x] add the module to `driver.md`
+- [x] write tests: an unknown tool, a wrong version, each requirement form, a version text with `null`, more than one installed version, each `starts` row
+- [x] write tests: install commands for macOS, Linux and Windows; no command without a package name
+- [x] write tests: a bad command name or package name is refused; a repository file with the tool's name is never started, also from the current folder on Windows
+- [x] write a test: a link in an absolute `PATH` folder that points to a repository file is never started (skip where the system cannot make a link)
+- [x] write tests with no repository: from the home folder and from its parent, a tool in `<home>/.local/bin` starts and a file directly in the current folder does not
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 6
 
 ### Task 6: Check the three tool groups and add `AP tools`
 
