@@ -151,8 +151,8 @@ No config changes these defaults. The user changes the answer in the chat
 (see the end of this section).
 
 1. Relay the reviewer question (`autopilot-plan` Step 4). Register a
-   recommendation with `AP recommend <session> --text "<option>" --reason
-   "..."`. The driver takes it after `review_pick`.
+   recommendation with `AP recommend <session> --prompt <id> --text "<option>"
+   --reason "..."`. The driver takes it after `review_pick`.
 2. Ralphex runs the reviewer. Its section is `plan review round N`. It
    parses only the reviewer's stdout, in the form `CRITICAL|MAJOR|MINOR:
    <section> - <text>` or `NO ISSUES FOUND`.

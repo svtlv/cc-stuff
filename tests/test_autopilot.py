@@ -430,7 +430,7 @@ class AutopilotDriver(unittest.TestCase):
         self.assertIn('question: Which cache backend?', text)
         self.assertIn('  2. In-memory, local', text)
         self.assertIn('recommended: none registered', text)
-        self.assertIn(f'answer: AP answer {sid} --choice N', text)
+        self.assertIn(f'answer: AP answer {sid} --prompt ', text)
         self.assertLess(len(text), 1500)
         # the same prompt does not wake the chat again: only the timeout ends this call
         self.assertIn('NO NEWS', self.next_report(sid, timeout=2))

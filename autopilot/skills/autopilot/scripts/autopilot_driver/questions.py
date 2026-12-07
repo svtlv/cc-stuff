@@ -18,7 +18,7 @@ from pathlib import Path
 from . import common, delivery, qshow
 from .common import OTHER, now, read_json
 from .timing import fmt_duration, load_policy, NOT_ASKED, parse_duration
-from .watch import one_line
+from .watch import one_line, queue_lock
 from .delivery import find_session, flow_log, open_prompt_of, save
 from .qshow import never_expires
 from .flows import (
@@ -43,10 +43,6 @@ def parse_qid(qid):
     if not m:
         raise QuestionError(f'bad question id {qid!r}: it looks like <flow>.q<N>')
     return m['flow'], int(m['n'])
-
-
-def queue_lock(flow):
-    return common.file_lock(common.flow_dir(flow) / 'questions.lock')
 
 
 def prompt_shape(w):
@@ -345,6 +341,10 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
                             '--recommend-text T')
     with queue_lock(flow):
         questions = sweep(flow)
+        if bound:  # again under the lock: the safety deadline can close the prompt meanwhile
+            sdir, why = open_prompt_of({'session': bound[0], 'prompt_id': prompt})
+            if sdir is None:
+                raise QuestionError(f'session {session} has no open prompt {prompt}: {why}')
         n = max((x['seq'] for x in questions), default=0) + 1
         w = bound[1] if bound else {}
         q = {'qid': f'{flow}.q{n}', 'flow': flow, 'seq': n, 'from': sender,
@@ -504,6 +504,15 @@ def poll(flow):
             head['reminded'] = True
             save(head)
     return questions, (view(head, questions) if head else None), due
+
+
+def unmark_reminder(flow, qid):
+    """A `flow next` that reports nothing gives its due reminder back to the next one."""
+    with queue_lock(flow):
+        q = pick(flow_questions(flow), qid)
+        if q['state'] == 'open':
+            q['reminded'] = False
+            save(q)
 
 
 def list_questions(flow):

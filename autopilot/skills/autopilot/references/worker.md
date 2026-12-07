@@ -18,9 +18,11 @@ front of every `AP` command, so every worktree uses the same flow state.
    that waits (`--from <label>`), so the user knows who waits.
 2. Claim the stage first: `AP flow claim --flow <flow> --worker <label>
    --stage <stage> [--step <id>]`.
-3. Run `AP policy` in the folder of the brief. When the `decide` timeout
-   there is 0, or the `Implement` field of the brief says `decide = 0`,
-   follow "No Implement Question" below: add no `decide` question.
+3. Run `AP policy` in the folder of the brief, and run it again right
+   before the implement step. Only its output decides. It wins over the
+   `Implement` field of the brief, which holds the value of the flow
+   start. When the `decide` timeout there is 0, follow "No Implement
+   Question" below: add no `decide` question.
 4. Pass `--worker <label>` to every command that takes it (`question
    wait`, `design ...`, `publish`, `backlog add`). The lease shows that the
    worker is alive.
@@ -31,7 +33,7 @@ front of every `AP` command, so every worktree uses the same flow state.
    never polls in short chunks (`--timeout 60`). It runs on the cheapest
    model, so a long blocking call costs almost nothing.
 6. Answer a trivial prompt at once with its recommendation: `AP answer
-   <session> <answer flags> --by agent --reason "trivial: <why>"`
+   <session> --prompt <id> <answer flags> --by agent --reason "trivial: <why>"`
    ("Critical or Trivial" in `response-times.md`).
 7. Send a critical prompt to the queue with the `relay:` line of `next`:
 
@@ -39,6 +41,10 @@ front of every `AP` command, so every worktree uses the same flow state.
    AP question add --flow <flow> --from <label> --session <session> --prompt <id> \
      --question "<short question>" --recommend <N> --reason "<why>" --decision <key>
    ```
+
+   A free-text prompt has no options. Its `relay:` line has
+   `--recommend-text`. Without a recommendation, drop that flag: the
+   question then has no timer.
 
    Then run `AP question wait <qid> --worker <label>` in a loop until it
    returns `answered`, `stale` or `cancelled`. An answered session question

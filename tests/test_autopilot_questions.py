@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -1038,13 +1039,67 @@ class SafetyDeadline(Queue):
         self.assertRegex(watch.next_text(out, sdir), r'· safety answer at \d\d:\d\d '
                          r'\(in 30 min\), question add replaces it')
         self.assertEqual((self.check(sup, 1799), self.answers(sdir)), ([], []))
-        self.assertEqual(self.check(sup, 1), [b'1\n'])
+        with unittest.mock.patch.object(watch, 'flow_questions',
+                                        wraps=watch.flow_questions) as scans:
+            self.assertEqual(self.check(sup, 1), [b'1\n'])
+        self.assertEqual(scans.call_count, 1)  # one queue read for the deadline answer
         self.assertEqual(self.check(sup, 60), [b'1\n'])
         [entry] = self.answers(sdir)
         self.assertEqual((entry['by'], entry['answer'], entry['recommended'], entry['waited_min']),
                          ('auto', 'A', False, 30.0))
         self.assertEqual(entry['reason'], 'safety deadline, no question add: no reply and no '
                                           'recommendation: took the first option')
+
+    def test_a_report_does_not_pass_a_next_prompt_that_its_state_lacks(self):
+        sdir, sup = self.worker()
+        self.check(sup, 1800)
+        st = common.read_json(sdir / 'state.json')  # what the watch read
+        sup.handle_prompt(dict(self.PROMPT, question='Next'))
+        out = watch.report(sdir, st, 0)
+        self.assertEqual(out['seq'], st['seq'])
+        self.assertLess(out['seq'], sup.state['waiting']['id'])  # it still wakes the next watch
+        self.assertEqual(self.report(sdir)['seq'], sup.state['seq'])
+
+    def test_a_long_unsaved_prompt_is_not_passed_by_a_later_event(self):
+        sdir, sup = self.worker()
+        self.check(sup, 1800)
+        st = common.read_json(sdir / 'state.json')  # what the watch read
+        sup.handle_prompt(dict(self.PROMPT, question='Next ' * 4000))  # more than the log tail
+        sup.event('note')
+        out = watch.report(sdir, st, 0)
+        self.assertEqual(out['seq'], st['seq'])
+        self.assertLess(out['seq'], sup.state['waiting']['id'])
+        self.assertEqual(self.report(sdir)['seq'], sup.state['seq'])
+
+    def test_an_event_of_the_output_reader_cannot_take_the_prompt_id(self):
+        sdir, sup = self.worker()
+        self.check(sup, 1800)
+        real = sup.event
+        reader = threading.Thread(target=real, args=('section',))
+
+        def event(kind, **data):
+            if kind == 'waiting':  # the reader logs just before the prompt event
+                reader.start()
+                reader.join(0.2)
+            real(kind, **data)
+
+        with unittest.mock.patch.object(sup, 'event', event):
+            sup.handle_prompt(dict(self.PROMPT, question='Next'))
+        reader.join(5)
+        [logged] = [e for e in common.read_jsonl(sdir / 'events.jsonl')
+                    if e['kind'] == 'waiting' and e['prompt']['question'] == 'Next']
+        self.assertEqual(logged['seq'], sup.state['waiting']['id'])
+
+    def test_a_long_last_event_makes_no_full_log_read(self):
+        sdir, sup = self.worker()
+        for _ in range(200):
+            sup.event('note', line='x' * 1000)
+        sup.event('note', line='x' * 20000)  # more than the log tail
+        st = common.read_json(sdir / 'state.json')
+        with unittest.mock.patch.object(watch, 'read_jsonl', wraps=watch.read_jsonl) as reads:
+            self.assertEqual(watch.events_since(sdir, st, st['seq']), [])
+        size = (sdir / 'events.jsonl').stat().st_size
+        self.assertTrue(all(0 < c.kwargs.get('tail', 0) < size for c in reads.call_args_list))
 
     def test_the_safety_answer_takes_a_registered_recommendation(self):
         sdir, sup = self.worker()
@@ -1098,6 +1153,171 @@ class SafetyDeadline(Queue):
         self.assertEqual(self.check(sup, prompts.CLAIM_CHECK_S), [b'1\n'])
         [entry] = self.answers(sdir)
         self.assertTrue(entry['reason'].startswith('safety deadline, no question add'))
+
+    def test_a_claim_saved_just_before_the_queue_lock_stops_the_safety_answer(self):
+        sdir, sup = self.worker()
+        real = watch.queue_lock
+
+        def claim_first(flow, wait=None):
+            self.claim(sdir, sup)
+            return real(flow, wait)
+
+        with unittest.mock.patch.object(prompts, 'queue_lock', claim_first):
+            self.assertEqual(self.check(sup, 1800), [])
+        with unittest.mock.patch.object(prompts, 'claimed', wraps=prompts.claimed) as reads:
+            for after in (0.2, 0.2):
+                self.assertEqual(self.check(sup, after), [])
+            self.assertEqual(reads.call_count, 0)  # the queue was read a moment ago
+        self.assertEqual(self.answers(sdir), [])
+        self.assertEqual(self.get(f'{self.flow}.q1')['state'], 'open')
+
+    def test_the_safety_answer_waits_while_a_queue_call_holds_the_lock(self):
+        sdir, sup = self.worker()
+        with watch.queue_lock(self.flow):
+            self.assertEqual(self.check(sup, 1800), [])
+        self.assertEqual(self.check(sup, 0), [b'1\n'])
+
+    def command(self, name, sdir, **args):
+        """Run `AP answer`, `recommend` or `extend` for the session; what it printed."""
+        with unittest.mock.patch.object(answers, 'emit') as emit, \
+                unittest.mock.patch.object(answers, 'die', side_effect=SystemExit) as die, \
+                unittest.mock.patch.object(answers, 'now', lambda: self.clock):
+            try:
+                getattr(answers, f'cmd_{name}')(argparse.Namespace(session=sdir.name, **args))
+            except SystemExit:
+                return die.call_args.args[0]
+        return emit.call_args.args[0]
+
+    def test_a_reply_accepted_while_the_deadline_runs_is_not_replaced(self):
+        replies = {'answer': dict(choice=2, text=None, by='user', reason=None),
+                   'recommend': dict(choice=2, text=None, reason='simpler'),
+                   'extend': dict(never=False, by='10m')}
+        for name, args in replies.items():
+            with self.subTest(name):
+                shutil.rmtree(self.state / 'sessions', ignore_errors=True)
+                sdir, sup = self.worker()
+                sup.save()
+                real, printed = watch.answer_lock, []
+
+                def reply_first(folder, wait=None):
+                    with unittest.mock.patch.object(answers, 'answer_lock', real):
+                        printed.append(self.command(name, sdir, **args))
+                    return real(folder, wait)
+
+                with unittest.mock.patch.object(prompts, 'answer_lock', reply_first):
+                    sent = self.check(sup, 1800)
+                self.assertTrue(printed[0]['ok'])
+                # a recommendation is what the deadline takes; the others stop it
+                self.assertEqual(sent, [b'2\n'] if name == 'recommend' else [])
+                sup.process_inbox()
+                self.assertEqual(self.check(sup, 0), [] if name == 'extend' else [b'2\n'])
+                self.assertNotIn('stale-answer', [e['kind'] for e in sup.state['events']])
+
+    def test_the_runner_gets_the_safety_answer_with_no_lock_held(self):
+        sdir, sup = self.worker()
+        held = []
+        sup.proc.stdin.write.side_effect = lambda data: held.append(common.held_locks())
+        self.assertEqual(self.check(sup, 1800), [b'1\n'])
+        self.assertEqual(held, [[]])
+
+    def test_a_failed_safety_write_is_retried_and_reads_no_queue(self):
+        sdir, sup = self.worker()
+        sup.proc.stdin.write.side_effect = BrokenPipeError('gone')
+        self.check(sup, 1800)
+        with unittest.mock.patch.object(prompts, 'claimed') as read:
+            for _ in range(5):
+                self.check(sup, 3)
+        read.assert_not_called()
+        self.assertEqual(self.answers(sdir), [])
+        self.assertIn('already answered', self.command(
+            'answer', sdir, choice=2, text=None, by='user', reason=None))
+        sup.proc.stdin.write.side_effect = None
+        sup.process_inbox()
+        [entry] = self.answers(sdir)
+        self.assertEqual((entry['by'], entry['answer']), ('auto', 'A'))
+        self.assertIsNone(sup.state['waiting'])
+
+    def test_a_decide_zero_answer_is_not_a_timeout_line_of_the_session(self):
+        sdir, sup = self.worker({'kind': 'yesno', 'question': 'Implement it?'})
+        answers.post_answer(sdir, sup.state['waiting'], 'y\n', 'yes', 'auto', timing.NOT_ASKED)
+        sup.process_inbox()
+        [entry] = self.answers(sdir)
+        self.assertEqual((entry['by'], entry['reason']), ('auto', timing.NOT_ASKED))
+        self.assertEqual([line for line in self.report(sdir)['updates'] if 'yes' in line], [])
+
+    def test_the_deadline_waits_while_a_command_holds_the_answer_lock(self):
+        sdir, sup = self.worker()
+        with watch.answer_lock(sdir):
+            self.assertEqual(self.check(sup, 1800), [])
+        self.assertEqual(self.check(sup, 0), [b'1\n'])
+
+    def test_a_reply_after_the_deadline_answer_is_refused(self):
+        sdir, sup = self.worker()
+        self.assertEqual(self.check(sup, 1800), [b'1\n'])
+        printed = self.command('answer', sdir, choice=2, text=None, by='user', reason=None)
+        self.assertEqual(printed, 'the session is not waiting for input')
+
+    def test_a_late_reply_never_answers_the_next_prompt(self):
+        sdir, sup = self.worker()
+        first = sup.state['waiting']['id']
+        self.assertEqual(self.check(sup, 1800), [b'1\n'])
+        sup.state['seq'] += 1
+        sup.handle_prompt({'kind': 'yesno', 'question': 'Delete the branch?'})
+        sup.save()
+        second = sup.state['waiting']['id']
+        replies = {'answer': dict(yes=True, no=False, text=None, choice=None, by='user',
+                                  reason=None),
+                   'recommend': dict(yes=True, no=False, text=None, choice=None, reason='why'),
+                   'extend': dict(never=False, by='10m')}
+        for name, args in replies.items():
+            with self.subTest(name):
+                self.assertIn(f'a response time answered prompt {first}',
+                              self.command(name, sdir, **args))
+                self.assertIn(f'prompt {first} is closed',
+                              self.command(name, sdir, prompt=first, **args))
+        self.assertEqual(list((sdir / 'inbox').glob('*.json')), [])
+        self.assertFalse((sdir / 'recommend.json').exists())
+        self.assertIn(f'answer: AP answer {sdir.name} --prompt {second} --yes',
+                      watch.next_text(self.report(sdir), sdir))
+        self.assertTrue(self.command('answer', sdir, prompt=second, **replies['answer'])['ok'])
+
+    def test_a_prompt_that_needs_input_reads_no_queue_until_a_recommendation(self):
+        sdir, sup = self.worker({'kind': 'text', 'prompt': 'Name the table'})
+        self.assertEqual(self.check(sup, 1800), [])
+        self.assertTrue(sup.state['waiting']['needs_input'])
+        with unittest.mock.patch.object(prompts, 'claimed') as read:
+            for _ in range(5):
+                self.assertEqual(self.check(sup, 3), [])
+        read.assert_not_called()
+        common.write_json(sdir / 'recommend.json', {
+            'prompt_id': sup.state['waiting']['id'], 'send': 'users\n', 'summary': 'users'})
+        self.assertEqual(self.check(sup, 3), [b'users\n'])
+
+    def test_question_add_refuses_a_prompt_that_closed_before_the_queue_lock(self):
+        sdir, sup = self.worker()
+        sup.save()
+        real = watch.queue_lock
+
+        def close_first(flow, wait=None):
+            if sup.state['waiting']:
+                self.check(sup, 1800)
+            return real(flow, wait)
+
+        with unittest.mock.patch.object(prompts, 'queue_lock', real), \
+                unittest.mock.patch.object(questions, 'queue_lock', close_first):
+            with self.assertRaisesRegex(questions.QuestionError, 'has no open prompt'):
+                self.claim(sdir, sup)
+        self.assertEqual(questions.list_questions(self.flow)['questions'], [])
+
+    def test_the_relay_line_of_a_free_text_prompt_asks_for_a_text(self):
+        sdir, sup = self.worker({'kind': 'text', 'prompt': 'Name the table'})
+        self.check(sup, 1800)
+        text = watch.next_text(self.report(sdir), sdir)
+        self.assertIn('--question "..." --recommend-text "..." --reason', text)
+        self.assertNotIn('--recommend N', text)
+        qid = self.add('Name?', options=None, recommend=None, recommend_text='users',
+                       session=sdir.name, prompt=sup.state['waiting']['id'], decision='text')['qid']
+        self.assertEqual(self.get(qid)['recommended'], 'users')
 
     def test_only_an_open_or_answered_question_of_the_prompt_claims_it(self):
         sdir, sup = self.worker()
@@ -1167,6 +1387,67 @@ class SafetyDeadline(Queue):
         self.assertEqual(self.check(sup, 30 * 86400), [])
         self.assertIn('· no timer of its own: relay it with question add',
                       watch.next_text(self.report(sdir), sdir))
+
+
+class ReplacedWatch(unittest.TestCase):
+    """A `next` or `wait` that a newer one replaced reports nothing and moves no cursor."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.sdir = Path(tmp.name)
+        common.write_json(self.sdir / 'state.json', {
+            'status': 'waiting', 'pid': os.getpid(), 'seq': 2, 'events': [],
+            'waiting': {'id': 2, 'kind': 'yesno', 'question': 'Go on?'}})
+
+    def watch(self, worker=None):
+        return watch.watch(self.sdir, lambda: (0, 0), 0, worker=worker)
+
+    def test_a_watch_replaced_after_it_found_a_prompt_reports_nothing(self):
+        for worker, lease in ((None, 'watcher.json'), ('run-1', 'worker.json')):
+            with self.subTest(lease):
+                @contextlib.contextmanager
+                def newer_takes_over(*args):
+                    yield
+                    common.write_json(self.sdir / lease, {'pid': 1})
+
+                with unittest.mock.patch.object(watch, 'worker_lease', newer_takes_over):
+                    self.assertIsNone(self.watch(worker))
+                self.assertEqual(common.read_json(self.sdir / lease), {'pid': 1})
+                self.assertFalse((self.sdir / watch.seen_file(worker)).exists())
+
+    def test_the_owner_of_the_session_is_written_under_the_takeover_lock(self):
+        common.write_json(self.sdir / 'session.json', {'owner': 'old-chat'})
+        lock, held = self.sdir / 'watcher.lock', []
+        real = watch.write_json
+
+        def write(path, data):
+            if path.name == 'session.json':
+                held.append((lock.exists(), data['owner']))
+            real(path, data)
+
+        with unittest.mock.patch.object(watch, 'write_json', write), \
+                unittest.mock.patch.object(watch, 'host_session_id', lambda: 'new-chat'):
+            self.watch()
+        self.assertEqual(held, [(True, 'new-chat')])
+
+    def test_the_cursor_is_read_under_the_lock_that_covers_the_report(self):
+        lock, held = self.sdir / 'watcher.lock', []
+
+        def cursor():
+            held.append(lock.exists())
+            return 0, 0
+
+        real = watch.report
+
+        def report(*args):
+            held.append(lock.exists())
+            return real(*args)
+
+        with unittest.mock.patch.object(watch, 'report', report):
+            self.assertEqual(watch.watch(self.sdir, cursor, 0)['seq'], 2)
+        self.assertEqual(held, [True, True])
+        self.assertFalse(lock.exists())
 
 
 class Policy(unittest.TestCase):

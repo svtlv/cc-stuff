@@ -159,12 +159,13 @@ limits during planning are handled as in a run ("Planning Sessions" in
 Handle each `PROMPT` in this fixed order, one prompt at a time:
 
 1. Pick one recommended answer (see below) and register it once:
-   `AP recommend <session> ... --reason "..."`. Register again only when the
-   user's words change it.
+   `AP recommend <session> --prompt <id> ... --reason "..."`, with the id
+   from the `PROMPT` line. Register again only when the user's words change
+   it.
 2. Triage it per "Critical or Trivial" in `response-times.md`. A trivial
    prompt (the draft, the plan review questions, a name, a choice the
-   codebase settles) gets the answer now: `AP answer <session> ... --by
-   agent --reason "trivial: <why>"`. Post one `⏩` line and go to step 5.
+   codebase settles) gets the answer now: `AP answer <session> --prompt
+   <id> ... --by agent --reason "trivial: <why>"`. Post one `⏩` line and go to step 5.
 3. Show a critical prompt in plain text with numbered options, the
    recommended one marked, "or answer in your own words", the
    auto-answer clock time from the `PROMPT` line and the worker that waits.
@@ -172,7 +173,8 @@ Handle each `PROMPT` in this fixed order, one prompt at a time:
    is the last part of the last message ("Showing a Question" in
    `../autopilot/references/hosts.md`). Nothing follows it, and the turn
    ends. Start step 5 first, because no tool call can follow the text.
-4. On the user's reply, send `AP answer <session> ...`. Put feedback with
+4. On the user's reply, send `AP answer <session> --prompt <id> ...`, with
+   the id of the prompt the user saw. Put feedback with
    quotes, `$` or backticks in a file and pass `--text-file <file>`.
 5. Keep one `AP next <session>` in flight in the background: start it
    before the text of step 3, or after the answer of step 4. On a

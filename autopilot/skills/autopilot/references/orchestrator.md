@@ -50,7 +50,8 @@ A plan file as the input skips triage: run `AP flow start --kind simple
 
 At the start of each flow, also with a plan file, run `AP policy` from
 the repository root. It sets the `Implement` field of every worker brief:
-`decide = 0` when the `timeout` of `decide` is 0, else `ask`.
+`decide = 0` when the `timeout` of `decide` is 0, else `ask`. A worker
+reads `AP policy` again before it implements, and that value wins.
 
 ## Start a Worker
 

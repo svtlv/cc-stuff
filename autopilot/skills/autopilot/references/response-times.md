@@ -37,9 +37,10 @@ request and the report.
 
 To answer a trivial prompt:
 
-1. Register the recommendation as usual (`AP recommend ...`).
-2. Answer it: `AP answer <session> <answer flags> --by agent --reason
-   "trivial: <why>"`. For an agent-level question, act on it and log it with
+1. Register the recommendation as usual (`AP recommend <session> --prompt
+   <id> ...`).
+2. Answer it: `AP answer <session> --prompt <id> <answer flags> --by agent
+   --reason "trivial: <why>"`. For an agent-level question, act on it and log it with
    `AP log <session> --kind decision --by agent --reason "trivial: <why>"`.
 3. Post one line: `⏩ <question, short> → <answer> (<why>)`. Do not ask
    for a reply. A later wish of the user applies at the next chance ("Late
@@ -221,7 +222,7 @@ tool), use it for every reminder and for the first ask of each question.
 
 | User says | Action |
 |---|---|
-| "wait", "more time", "give me more time", "I'm reading" | A queue question: `AP question answer <qid> --reply "wait"` (30 min more). A runner prompt: `AP extend <session> --by 30m`. An agent timer: `AP ask-timer extend --id ... --by 30m`. Confirm the new time. |
+| "wait", "more time", "give me more time", "I'm reading" | A queue question: `AP question answer <qid> --reply "wait"` (30 min more). A runner prompt: `AP extend <session> --prompt <id> --by 30m`. An agent timer: `AP ask-timer extend --id ... --by 30m`. Confirm the new time. |
 | "never", "no auto-answer", "I'll answer later", "don't decide for me" | `--never`: no auto-answer for this question |
 | "don't wait for me", "decide yourself" | Answer now with the recommendation (`--by agent`), log it |
 | "for this run, wait an hour on everything" | Pass `AUTOPILOT_TIMEOUTS` on the next `plan`/`run`, and use `--seconds` on agent timers |

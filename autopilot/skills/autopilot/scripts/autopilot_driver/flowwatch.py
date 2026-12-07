@@ -19,7 +19,8 @@ from . import chataccount, common, qshow, waiting
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import clock, NOT_ASKED
 from .events import event_line
-from .watch import WAIT_QUIET, events_since, lease_live, note_to_post, one_line
+from .watch import (
+    WAIT_QUIET, before_unsaved_prompt, events_since, lease_live, note_to_post, one_line)
 from .wake import host_session_id, own_tab
 from pathlib import Path
 
@@ -27,12 +28,11 @@ from .flows import (
     FlowError, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow, queue_summary,
     require_flow, run_flow_command, session_entry, step_id, story_label, watcher_state)
 from .flowcmd import settle_stop
-from .questions import poll as poll_queue
+from .questions import poll as poll_queue, unmark_reminder
 
 POLL_S = float(os.environ.get('AUTOPILOT_FLOW_POLL_S', 1))
 CURSOR = 'seen.json'  # the flow cursor, in the flow folder
 LIVE = ('running', 'waiting', 'restarting', 'starting')
-KEEP_CLOSED = 200  # closed question ids the cursor keeps
 
 
 def flow_session_dirs(flow, cache):
@@ -156,7 +156,7 @@ class FlowWatch:
         for d, meta in flow_session_dirs(flow, self.cache):
             st = read_json(d / 'state.json', {}) or {}
             seen = (read_json(d / 'seen.json', {}) or {}).get('seq', 0)
-            fresh = events_since(d, st, seen)
+            fresh = before_unsaved_prompt(st, events_since(d, st, seen))
             sessions.append((d, meta, st, fresh))
             if st.get('status') in LIVE and st.get('status') != 'starting' \
                     and not common.pid_alive(st.get('pid')):
@@ -202,7 +202,9 @@ class FlowWatch:
             lines = [f'{label} {line}' for line in (event_line(e) for e in fresh) if line]
             updates += lines
             if fresh:
-                write_json(d / 'seen.json', {'seq': st.get('seq', 0), 't': now()})
+                # past every event shown here, also one that the state does not hold yet
+                write_json(d / 'seen.json', {'seq': max(
+                    [st.get('seq', 0)] + [e.get('seq', 0) for e in fresh]), 't': now()})
         info, steps = last['info'], last['info'].get('steps') or {}
         states = [s.get('state') for s in steps.values()]
         active = {sid: s.get('state') for sid, s in steps.items()
@@ -233,8 +235,8 @@ class FlowWatch:
                                                           for w in out['lapsed']})
         cur.update(
             head=head['qid'] if head else None, steps=last['steps'], state=last['state'],
-            closed=sorted({q['qid'] for q in questions if q['state'] != 'open'},
-                          key=lambda x: int(x.rsplit('.q', 1)[-1]))[-KEEP_CLOSED:],
+            # every closed id: the records stay, so a dropped id is news again at each call
+            closed=sorted(q['qid'] for q in questions if q['state'] != 'open'),
             lost=sorted(set(cur.get('lost') or []) | {x['session'] for x in out['lost']}),
             not_asked=last['not_asked'],
             unwatched={sid: t for sid, t in dict(
@@ -248,22 +250,30 @@ class FlowWatch:
         return out
 
 
+def watch_lock(folder):
+    """Held while a `flow next` takes over the watch, and while it reports: one report each."""
+    return common.file_lock(folder / 'watcher.lock')
+
+
 def flow_next(flow, timeout):
     """Block until something in the flow needs the chat; the report, or None when superseded."""
-    info = require_flow(flow)
-    watch = FlowWatch(flow)
-    folder = watch.folder
+    require_flow(flow)
+    folder = common.flow_dir(flow)
     owner, tab = host_session_id(), own_tab()
-    old = read_json(folder / 'watcher.json', {}) or {}
-    replay = new_chat(old, watch.cursor, owner)
     me = {'pid': os.getpid(), 'owner': owner, 'started': now()}
-    write_json(folder / 'watcher.json', me)  # a newer flow next replaces this one
-    if (owner and info.get('owner') != owner) or (tab and info.get('tab') != tab):
-        with edit_flow(flow) as fresh:  # the chat that watches now is in charge, in its tab
-            fresh['owner'] = owner or fresh.get('owner')
-            fresh['tab'] = tab or fresh.get('tab')
-    # outside the block above: a flow whose owner is already right still gets its record
-    chataccount.record_chat(flow, owner)
+    with watch_lock(folder):
+        watch = FlowWatch(flow)  # reads the cursor after the report of the older call
+        old = read_json(folder / 'watcher.json', {}) or {}
+        replay = new_chat(old, watch.cursor, owner)
+        write_json(folder / 'watcher.json', me)  # a newer flow next replaces this one
+        # still under the lock: an older call never writes its chat over that of a newer one
+        info = require_flow(flow)
+        if (owner and info.get('owner') != owner) or (tab and info.get('tab') != tab):
+            with edit_flow(flow) as fresh:  # the chat that watches now is in charge, in its tab
+                fresh['owner'] = owner or fresh.get('owner')
+                fresh['tab'] = tab or fresh.get('tab')
+        # outside the block above: a flow whose owner is already right still gets its record
+        chataccount.record_chat(flow, owner)
     if replay:  # a new chat hears about every open problem again
         watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={})
     end = now() + timeout
@@ -274,10 +284,14 @@ def flow_next(flow, timeout):
         if (read_json(folder / 'watcher.json', {}) or {}).get('pid') != os.getpid():
             return None
         time.sleep(POLL_S)
-    if (read_json(folder / 'watcher.json', {}) or {}).get('pid') == os.getpid():
+    with watch_lock(folder):
+        if (read_json(folder / 'watcher.json', {}) or {}).get('pid') != os.getpid():
+            if (found.get('question') or {}).get('reminder'):
+                unmark_reminder(flow, found['question']['qid'])
+            return None
         # the chat starts the next watch in a moment: the hooks must not call that gap unwatched
         write_json(folder / 'watcher.json', {'pid': None, 'owner': owner, 'ended': now()})
-    return watch.report(found)
+        return watch.report(found)
 
 
 def answer_line(q):

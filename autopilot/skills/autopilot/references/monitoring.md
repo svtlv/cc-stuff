@@ -83,10 +83,11 @@ are timed by the driver, so they fire even when the chat is idle:
      requirement from the task missing, a wrong file, no tests): then
      `revise` with that gap as feedback;
    - yes/no: the answer that keeps work safe and moving.
-2. Register it: `AP recommend <session> <answer flags> --reason "<one line why>"`.
+2. Register it: `AP recommend <session> --prompt <id> <answer flags>
+   --reason "<one line why>"`, with the id from the `PROMPT` line.
    Then triage it ("Critical or Trivial" in `response-times.md`): answer a
-   trivial prompt now with `--by agent --reason "trivial: ..."`, post one
-   `⏩` line and skip steps 3–4.
+   trivial prompt now with `--prompt <id> --by agent --reason "trivial: ..."`,
+   post one `⏩` line and skip steps 3–4.
 3. Show a critical prompt as **plain text**, never in a blocking dialog, so the monitor keeps
    running ("Showing a Question" in `hosts.md`): question, numbered options,
    the recommended one marked, the clock time of the auto-answer from the
@@ -98,8 +99,9 @@ are timed by the driver, so they fire even when the chat is idle:
    only once, then `next` blocks until a `reminder`, the reply's effect, or
    an `auto-answered` event. A `reminder` event carries the whole form
    (`text`): show it again as the last part, send `AP notify`, and end the
-   turn. A reply → `AP answer <session> ...` (add `--reason` when the user
-   explained); "more time" → `AP extend`. An `auto-answered` event → tell the
+   turn. A reply → the `answer:` line of that prompt, with its
+   `--prompt <id>` (add `--reason` when the user explained); "more time" →
+   `AP extend` with the same `--prompt`. An `auto-answered` event → tell the
    user what was chosen and why.
 5. Late replies: see `response-times.md`.
 

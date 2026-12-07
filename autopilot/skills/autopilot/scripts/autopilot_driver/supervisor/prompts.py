@@ -8,6 +8,7 @@ with no receipt is settled by the prompt state (closed by this qid: the runner g
 receipt; still open: send it; closed by anything else: the answer is stale).
 """
 import argparse
+import contextlib
 import re
 from pathlib import Path
 
@@ -18,10 +19,10 @@ from ..common import (
     clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, read_jsonl,
     write_text_atomic)
 from ..ini import cli_config_paths, merged
-from ..timing import load_policy
+from ..timing import load_policy, NOT_ASKED
 from ..capabilities import plan_review_pick
-from ..watch import answer_pending, claimed
-from ..answers import build_answer
+from ..watch import answer_lock, answer_pending, claimed, queue_lock
+from ..answers import build_answer, post_answer
 from ..qshow import prompt_form
 
 SAFETY_FACTOR = 3  # a queued prompt nobody claims is answered after 3 x the runtime wait
@@ -141,7 +142,6 @@ class PromptMixin:
                       'review', 'queue', 'needs_input'):
             current.pop(field, None)
         if current != prompt:
-            prompt['id'] = self.state['seq'] + 1
             prompt['asked_at'] = now()
             key = prompt['kind'] if self.meta['kind'] == 'plan' or prompt['kind'] == 'text' \
                 else 'runtime'
@@ -161,9 +161,13 @@ class PromptMixin:
                 self.set_deadline(prompt, None if wait is None else SAFETY_FACTOR * wait)
             else:
                 self.set_deadline(prompt, rule.get('timeout'), rule.get('remind_before'))
-            self.state['waiting'] = prompt
-            self.state['status'] = 'waiting'
-            self.event('waiting', prompt=prompt)
+            # the id is the seq of the prompt's own event: a watch cursor at an earlier event
+            # must stay below it. The lock stops the output reader from taking that seq
+            with self.state_lock:
+                prompt['id'] = self.state['seq'] + 1
+                self.state['waiting'] = prompt
+                self.state['status'] = 'waiting'
+                self.event('waiting', prompt=prompt)
 
     def review_prompt(self, prompt):
         """Context for one of the runner's plan review questions, or None for other prompts.
@@ -333,6 +337,8 @@ class PromptMixin:
         self.state['answered_at'] = now()
         self.state['waiting'] = None
         self.state['status'] = 'running'
+        if by == 'auto':
+            self.state['auto_closed'] = waiting.get('id')  # see answers.open_prompt
         if qid:
             self.state['sent_answer'] = {'qid': qid, 'prompt_id': waiting.get('id')}
         if (waiting.get('review') or {}).get('step') == 'pick':
@@ -340,7 +346,8 @@ class PromptMixin:
         self.save()  # the prompt is closed by qid before the receipt: a kill sends no second
         common.crash_point('inbox.sent')
         log_decision(self.sdir, kind='answer', **entry)  # the receipt
-        self.event('auto-answered' if by == 'auto' else 'answered',
+        # `decide = 0` waited for no reply: `flow next` posts its one line from the question
+        self.event('auto-answered' if by == 'auto' and reason != NOT_ASKED else 'answered',
                    summary=summary, by=by, reason=reason)
         return True
 
@@ -351,15 +358,6 @@ class PromptMixin:
                                if prompt['deadline'] and remind_before else None)
         prompt['reminded'] = False
         prompt.pop('needs_input', None)  # a new deadline starts clean
-
-    def held_by_queue(self, waiting):
-        """True while a question of the flow's queue claims the prompt (watch.claimed). The
-        queue is read at most every CLAIM_CHECK_S seconds."""
-        last = self.claim_read
-        if not last or last[0] != waiting['id'] or now() - last[1] >= CLAIM_CHECK_S:
-            last = self.claim_read = (waiting['id'], now(),
-                                      claimed(self.sdir, self.meta, waiting))
-        return last[2]
 
     def check_deadline(self):
         waiting = self.state.get('waiting')
@@ -379,9 +377,42 @@ class PromptMixin:
         if waiting.get('deadline') is None or now() < waiting['deadline']:
             return
         if answer_pending(self.sdir, self.state):
-            return
-        if waiting.get('queue') and self.held_by_queue(waiting):
-            return  # the deadline stays: it applies again when the question is cancelled
+            return  # an answer is on the way (or its write failed): read no queue for it
+        if waiting.get('needs_input') and (read_json(self.sdir / 'recommend.json', {})
+                                           or {}).get('prompt_id') != waiting['id']:
+            return  # no safe answer: only a late recommendation gives one, so read no queue
+        queued = bool(waiting.get('queue') and self.meta.get('flow'))
+        last = self.claim_read
+        if queued and last and last[0] == waiting['id'] and now() - last[1] < CLAIM_CHECK_S:
+            return  # the queue is read at most every CLAIM_CHECK_S seconds
+        # `question add` saves its record under the queue lock, and checks there that the prompt
+        # is open; `answer`, `recommend` and `extend` do that under the answer lock. Decide
+        # and post under both, so a claim or an answer of the user and this answer never cross.
+        # The write to the runner comes after: a runner that stalls it holds no lock
+        posted = False
+        try:
+            with queue_lock(self.meta['flow'], wait=0) if queued else contextlib.nullcontext(), \
+                    answer_lock(self.sdir, wait=0):
+                if queued:
+                    self.claim_read = (waiting['id'], now())
+                # a claimed prompt keeps its deadline: it applies again after a cancel
+                if not (queued and claimed(self.sdir, self.meta, waiting)):
+                    posted = self.answer_at_deadline(waiting, queued)
+        except common.LockTimeout:
+            pass  # a command holds a lock now: the next poll tries again
+        if posted:
+            self.process_inbox()
+
+    def extend_pending(self, waiting):
+        """True while more time for the prompt sits unprocessed in the inbox."""
+        return any('extend' in msg and msg.get('prompt_id') == waiting['id'] for msg in
+                   (read_json(path, {}) or {} for path in (self.sdir / 'inbox').glob('*.json')))
+
+    def answer_at_deadline(self, waiting, queued):
+        """Put the recommended or the safe answer in the inbox, unless the user came first;
+        True when it is there."""
+        if answer_pending(self.sdir, self.state) or self.extend_pending(waiting):
+            return False
         rec = read_json(self.sdir / 'recommend.json', {}) or {}
         if rec.get('prompt_id') == waiting['id']:
             minutes = round((now() - waiting['asked_at']) / 60)
@@ -396,8 +427,10 @@ class PromptMixin:
             if not waiting.get('needs_input'):
                 waiting['needs_input'] = True
                 self.event('needs-input', question=describe_prompt(waiting))
-            return
+            return False
         reason = choice[2].strip()
-        if waiting.get('queue'):
+        if queued:
             reason = f'safety deadline, no question add: {reason}'
-        self.deliver(waiting, choice[0], choice[1], 'auto', reason, recommended=recommended)
+        post_answer(self.sdir, waiting, choice[0], choice[1], 'auto', reason,
+                    recommended=recommended)
+        return True

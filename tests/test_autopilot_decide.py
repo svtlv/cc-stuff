@@ -282,6 +282,7 @@ class Documents(unittest.TestCase):
     def test_every_worker_reads_the_policy_and_has_the_rule(self):
         rules = section(WORKER, '## Rules for Every Worker', '## SIMPLE Worker')
         self.has(rules, 'Run `AP policy`', '`[timeouts] decide = 0` (also `0s`, `now`)',
+                 'again right before the implement step', 'It wins over the `Implement` field',
                  'Add no `decide` question.', 'Take the place that `AP place` recommends.',
                  'A story worker uses its story worktree.')
         self.has(section(WORKER, '## SIMPLE Worker', '### The Decide Question'),
