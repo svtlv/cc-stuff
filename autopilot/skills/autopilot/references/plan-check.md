@@ -26,7 +26,9 @@ plan.
 | Tasks of at most ~12 steps, plans of at most ~20 tasks | warning: split |
 | Unique task numbers | warning |
 
-Checkboxes inside fenced code blocks are ignored, as the runner does.
+Checkboxes inside fenced code blocks are ignored, as the runner does. A
+runner before v1.7.0-windows.6 reads some of them as work; a warning names
+them.
 `status` is `not started`, `in progress` (the run resumes at the first
 unchecked box) or `complete`.
 
@@ -35,7 +37,7 @@ unchecked box) or `complete`.
 | Verdict | Action |
 |---|---|
 | `ready` | Continue to the run. Mention `in progress` plans resume where they stopped. |
-| `warnings` | List them. Recommend **run as is** when they are minor (stray boxes, missing validation section on a small plan); recommend **redesign** for missing tests on a large plan or oversized tasks. `plan_check` response time. |
+| `warnings` | List them. Recommend **run as is** when they are minor (stray boxes, missing validation section on a small plan); recommend **redesign** for missing tests on a large plan, oversized tasks, or open boxes that an older runner does not wait for. `plan_check` response time. |
 | `redesign` | Explain in one or two lines why the runner cannot use it, then ask: **Redesign with autopilot-plan** (recommended, the default after the `plan_check` time, 15 min) or Stop. Never run a `redesign` plan. |
 | `status: complete` | Offer review only (`-- --review`) or stop; no default run. |
 

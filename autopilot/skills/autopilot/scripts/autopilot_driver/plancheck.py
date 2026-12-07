@@ -2,6 +2,7 @@
 import hashlib
 import re
 import time
+from collections import Counter
 from pathlib import Path
 
 from . import common
@@ -12,12 +13,89 @@ from .ini import cli_config_paths, merged
 # the runner's own plan grammar (pkg/plan/parse.go)
 TASK_HEADER_RE = re.compile(r'^###\s+(?:Task|Iteration)\s+([^:]+?):\s*(.*)$')
 CHECKBOX_RE = re.compile(r'^\s*-\s+\[([ xX])\]\s*(.*)$')
-FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+# an opener has any indent: a fence under "10." or a nested bullet sits 4+ spaces deep
+FENCE_RE = re.compile(r'^([ \t]*)(`{3,}|~{3,})')
+# a closer has no info string (fenceClosePattern): an inner ```python does not end a block
+FENCE_CLOSE_RE = re.compile(r'^([ \t]*)(`{3,}|~{3,})[ \t]*\r?$')
+# a heading of level 1 or 2 ends a task section (sectionHeaderPattern of pkg/plan/parse.go)
+SECTION_END_RE = re.compile(r'^#{1,2}(?:[ \t]|$)')
 # headings that look like tasks but do not match the runner's format
 NEAR_TASK_RE = re.compile(r'(?i)^#{1,6}\s*(?:task|iteration|step|phase|stage|milestone|'
                           r'задача|этап|шаг)\s*[\w.]+\s*[:.)-]?')
 TEST_WORDS_RE = re.compile(r'(?i)\b(test|tests|testing|spec|lint|verify|validation|pytest|'
                            r'go test|npm test|dotnet test|cargo test)\b')
+
+
+def indent_width(prefix):
+    """The width of a leading whitespace run; a tab counts as 4 columns."""
+    return len(prefix) + 3 * prefix.count('\t')
+
+
+def opens_fence(line):
+    """(marker, indent) of a line that opens a code block, or None."""
+    m = FENCE_RE.match(line)
+    return (m.group(2), indent_width(m.group(1))) if m else None
+
+
+def closes_fence(line, fence):
+    """True when line ends the code block of fence, the (marker, indent) of its opener. A
+    closer indented more than 3 beyond the opener is content of the block."""
+    m = FENCE_CLOSE_RE.match(line)
+    marker, indent = fence
+    return bool(m) and m.group(2)[0] == marker[0] and len(m.group(2)) >= len(marker) \
+        and indent_width(m.group(1)) <= indent + 3
+
+
+# The rules of a runner older than v1.7.0-windows.6 (pkg/plan/parse.go of that release).
+# Its only fence lines have at most 3 spaces of indent. A `##` line, and after the title a `#`
+# line, ends a task also with no blank after the marks. An open box whose text shows a box
+# describes the format: it does not keep its task open.
+SHORT_FENCE_RE = re.compile(r' {0,3}[`~]')
+OLD_SECTION_END_RE = re.compile(r'#{1,2}(?!#)')
+FORMAT_BOX_RE = re.compile(r'\[\s*[ xX]?\s*\]', re.ASCII)
+
+
+def plan_boxes(text, older=False):
+    """(task, ticked, text) of every box of the plan, read as the runner reads it.
+
+    A box in a fenced code block is not a box. task is the heading of its task section, or
+    None before the first task and after a level 1 or 2 heading. Another `###` heading is a
+    part of its task. older reads the plan as an older runner does.
+    """
+    task, titled, fence = None, False, None
+    section_end = OLD_SECTION_END_RE if older else SECTION_END_RE
+    for line in text.splitlines():
+        marks = not older or SHORT_FENCE_RE.match(line)
+        if fence:
+            if marks and closes_fence(line, fence):
+                fence = None
+        elif marks and opens_fence(line):
+            fence = opens_fence(line)
+        elif not titled and re.match(r'#\s+', line):
+            titled = True
+        elif TASK_HEADER_RE.match(line):
+            task = line[3:].strip()
+        elif section_end.match(line) and (titled or line.startswith('##')):
+            task = None
+        else:
+            box = CHECKBOX_RE.match(line)
+            if box:
+                ticked = box.group(1) != ' '
+                if ticked or not (older and FORMAT_BOX_RE.search(box.group(2))):
+                    yield task, ticked, box.group(2).strip()
+
+
+def older_differences(text):
+    """(skipped, extra): the (task, box) of the open task boxes that only one runner waits for.
+
+    skipped: only the current runner. An older one can finish the plan and leave the box open.
+    extra: only an older runner. It can try to do an example in a code block.
+    """
+    def waited(older):
+        return Counter((task, box) for task, ticked, box in plan_boxes(text, older)
+                       if task is not None and not ticked)
+    current, old = waited(False), waited(True)
+    return list((current - old).elements()), list((old - current).elements())
 
 
 def check_plan(path, plans_dir='docs/plans'):
@@ -30,13 +108,12 @@ def check_plan(path, plans_dir='docs/plans'):
     tasks, task, title, fence = [], None, None, None
     stray, near, validation = [], [], False
     for number, line in enumerate(text.splitlines(), 1):
-        m = FENCE_RE.match(line)
         if fence:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+            if closes_fence(line, fence):
                 fence = None
             continue
-        if m:
-            fence = m.group(1)
+        fence = opens_fence(line)
+        if fence:
             continue
         hm = TASK_HEADER_RE.match(line)
         if hm:
@@ -44,14 +121,13 @@ def check_plan(path, plans_dir='docs/plans'):
                     'done': 0, 'tests': False, 'line': number}
             tasks.append(task)
             continue
-        if re.match(r'^#\s+', line) and title is None:
+        is_title = title is None and bool(re.match(r'^#\s+', line))
+        if is_title:
             title = line[1:].strip()
         if re.match(r'(?i)^##\s+validation commands', line):
             validation = True
-        is_h2 = line.startswith('##') and not line.startswith('###')
-        is_h1 = line.startswith('#') and not line.startswith('##') and title is not None \
-            and line[1:].strip() != title
-        if task and (is_h2 or is_h1):
+        if task and not is_title and SECTION_END_RE.match(line) \
+                and (title is not None or line.startswith('##')):
             task = None
         if NEAR_TASK_RE.match(line) and not hm:
             near.append({'line': number, 'text': line.strip()[:80]})
@@ -65,6 +141,16 @@ def check_plan(path, plans_dir='docs/plans'):
                 stray.append({'line': number, 'checked': cm.group(1) != ' ',
                               'text': cm.group(2)[:60]})
     problems, warnings = [], []
+    skips, extras = older_differences(text)
+    if skips:
+        warnings.append(f'{len(skips)} open boxes that a runner before v1.7.0-windows.6 does not '
+                        f'wait for ({skips[0][0]}: {skips[0][1][:60]}): it ends a task at a line '
+                        'that starts with "#" or "##" and no blank, reads a code fence only with '
+                        '0-3 spaces of indent, and ignores a box whose text shows a box')
+    if extras:
+        warnings.append(f'{len(extras)} open boxes that only a runner before v1.7.0-windows.6 '
+                        f'waits for ({extras[0][0]}: {extras[0][1][:60]}): it reads a code fence '
+                        'only with 0-3 spaces of indent, so it can read an example as work')
     if not tasks:
         if near:
             problems.append(f'{len(near)} task-like headings do not use the runner\'s format '

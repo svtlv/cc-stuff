@@ -5,10 +5,8 @@ import shutil
 from pathlib import Path
 
 from . import common, journal
-from .common import clean_line, die, emit, log_decision, read_json, read_jsonl, session_dir
-from .events import current_run
-from .patterns import SECTION_RE
-from .uncommitted import changed_files, locate_plan, open_boxes, uncommitted_work
+from .common import die, emit, log_decision, read_json, session_dir
+from .readiness import branch_tip, draft_reasons
 from .worktree import branch_owner, porcelain_paths
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
@@ -129,92 +127,6 @@ def mark_ready(folder, host, url):
     return 'the pull request stays a draft: ' + ((msg or '').splitlines() or ['?'])[-1][:300]
 
 
-def names(items):
-    """At most 5 names, then "(+N more)"."""
-    return ', '.join(items[:5]) + (f' (+{len(items) - 5} more)' if len(items) > 5 else '')
-
-
-def reviews_state(sdir, meta, st, archived):
-    """(finished, detail): whether the review phase of the run finished or was skipped.
-
-    Skipped: `--tasks-only` or `-t` in the runner argv. Finished: ONE of (a) a `finalizing`
-    section in the current run of events, (b) the runner archived the plan in the run folder
-    (`archived`), (c) the whole line `all phases completed successfully` after the last
-    section header of output.log. A `review-skipped` event alone is no finish: the Claude
-    review after it must end too. detail names the last phase when the reviews did not finish.
-    """
-    if {'--tasks-only', '-t'} & set(meta.get('argv') or []):
-        return True, 'the reviews were skipped (--tasks-only)'
-    sections = [e for e in current_run(read_jsonl(sdir / 'events.jsonl')) if e.get('kind') == 'section']
-    if st.get('phase') == 'finalizing' or any(e.get('phase') == 'finalizing' for e in sections):
-        return True, 'the run reached the finalize step'
-    if archived:
-        return True, 'the runner archived the plan'
-    try:
-        lines = (sdir / 'output.log').read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError:
-        lines = []
-    tail = []
-    for line in lines:
-        line = clean_line(line)
-        if SECTION_RE.match(line):
-            tail = []
-        else:
-            tail.append(line)
-    if 'all phases completed successfully' in tail:
-        return True, 'the runner printed that all phases completed'
-    phase = st.get('phase') or next((e.get('phase') for e in reversed(sections) if e.get('phase')), None)
-    return False, f'the reviews did not finish (stopped in {phase})' if phase \
-        else 'the reviews did not finish (no phase was seen)'
-
-
-def draft_reasons(meta, st, sdir, folder, branch):
-    """The reasons of the run why the pull request is a draft: a list, empty when it is ready.
-
-    A `done` run is ready. A `stopped` run is ready when its plan has no open box, every task
-    has its commit, no tracked file of the run folder is changed and the reviews finished or
-    were skipped. A check that cannot read its facts is a reason too. Another status is a
-    draft. `--draft` is the option of one call, so the caller adds it.
-    """
-    status = st.get('status') or 'unknown'
-    if status == 'done':
-        return []
-    if status != 'stopped':
-        return [f'the run is {status}']
-    # the runner removes a worktree of its own (use_worktree = true) when it exits
-    if common.run_quiet(['git', 'branch', '--show-current'], cwd=folder, stderr=False)[1] != branch:
-        return [f'cannot check the run: its folder does not have {branch} checked out']
-    reasons = []
-    plan, archived = locate_plan(meta, meta.get('target'), archived=True)
-    found = None
-    if plan is None:
-        reasons.append('plan not found (also not in completed/)')
-    else:
-        try:
-            todo = open_boxes(plan.read_text(encoding='utf-8', errors='replace'))
-        except OSError:
-            reasons.append('cannot read the plan')
-        else:
-            if todo:
-                reasons.append(f'{len(todo)} open boxes ({names(todo)})')
-            found = uncommitted_work(plan)
-            if found:
-                reasons.append(f"uncommitted work: {names(found['tasks'])} "
-                               f"({names(found['files'])})")
-    if not found:
-        files, untracked = changed_files(folder)
-        if files is None:
-            reasons.append('cannot read the changed files of the run folder')
-        else:
-            tracked = [f for f in files if f not in set(untracked)]
-            if tracked:
-                reasons.append(f'uncommitted changes: {names(tracked)}')
-    finished, detail = reviews_state(sdir, meta, st, archived)
-    if not finished:
-        reasons.append(detail)
-    return reasons
-
-
 def story_target(meta, args):
     """(flow, step id, step, epic branch) of a story run, or None for a run without a step.
 
@@ -287,12 +199,6 @@ class PushFailed(Exception):
     """git push failed: the publish ends with the reason, and a new run starts again."""
 
 
-def branch_tip(folder, branch):
-    code, out = common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
-                                 cwd=folder)
-    return out if code == 0 and out else None
-
-
 def backlog_commit(folder, branch, before):
     """The backlog commit that a publish made on top of before: the data of its backlog step
     ({'backlog', 'tip'}), or None when the branch has not exactly that one commit more."""
@@ -332,7 +238,7 @@ def settle_older(sdir, old):
                        f"(done: {', '.join(old.marked)})"
                        + (f'; it pushed {pushed[:12]}' if pushed else '')
                        + (f'; its pull request: {url}' if url else '')),
-                 reason='the branch tip or the publish options changed after it stopped')
+                 reason='the branch tip, the publish options or the run changed after it stopped')
 
 
 def log_backlog(sdir, op_id, done, branch):
@@ -353,8 +259,8 @@ def push_run(args, sdir, meta, st, story, ops):
     """The publish itself: one journaled operation (kind publish, PUBLISH_STEPS) in ops.
 
     params are the branch, the mode and the base. The branch tip is data: a rerun continues the
-    journal when the tip is the one before or after its backlog commit; any other tip makes a
-    new run (settle_older logs what the older one did). A story holds its publish lock.
+    journal when the tip is the one before or after its backlog commit. Another tip, or a story
+    journal that recorded another run, makes a new run: settle_older logs the older one.
     """
     mode = args.mode or 'pr'
     branch, folder, base, base_why = run_work(meta)
@@ -412,12 +318,16 @@ def push_run(args, sdir, meta, st, story, ops):
                 if d.get('op_id') == j.op_id and 'result' in d]
         return bool(mine) and mine[-1]['result'] == result_id(skipped)
 
-    def finish(skipped=None, **extra):
-        out.update(extra, skipped=skipped)
+    def finish(skipped=None, note=None, **extra):
+        # note shows as skipped, outside result_id: a rerun has none and must find the old line
+        out.update(extra, skipped=skipped or note)
         if j is None:  # stopped before any change: nothing to journal
             record(skipped)
             return emit(out)
+        recorded = j.mark('record')
         j.step('record', lambda: record(skipped))
+        if recorded:  # stopped at the end: the request can be closed or replaced since then
+            record(skipped)
         resumed = j.resumed
         j.finish()
         emit(dict(out, resumed=True) if resumed else out)
@@ -438,12 +348,15 @@ def push_run(args, sdir, meta, st, story, ops):
         return finish(f'the run made no branch {branch}')
     if branch == base:
         return finish(f'the run worked on {base} itself: nothing to compare')
+    decided = [sdir.name, st.get('status'), st.get('ended')]  # the run that decides on a draft
     try:
         j = journal.begin(ops, 'publish', story[1] if story else None,
                           params={'branch': branch, 'mode': mode, 'base': base},
                           steps=PUBLISH_STEPS, data={'tip': tip},
                           reconcile=lambda old: settle_older(sdir, old),
-                          resume=lambda old: known_tip(old, folder, branch, tip))
+                          resume=lambda old: known_tip(old, folder, branch, tip) and (
+                              not (story and old.mark('record'))
+                              or old.data.get('decided') == decided))
     except journal.JournalError as exc:
         die(str(exc))
     done = j.step('backlog', lambda: {'backlog': publish_backlog(meta, branch, folder),
@@ -458,13 +371,11 @@ def push_run(args, sdir, meta, st, story, ops):
         return finish(f'{branch} has no commits ahead of {base}')
     out['uncommitted'] = porcelain_paths(folder)
     if mode == 'pr':
-        # Decided once per journal run, after the backlog commit: a rerun reads the stored list,
-        # so a commit of the user between two runs changes neither the draft nor result_id.
-        # The journal of a story can meet another run of the same tip: that run decides again.
-        # --draft is the option of this call, so it is added live, not stored.
-        decided = [sdir.name, st.get('status'), st.get('ended')]
+        # Decided once per run, after the backlog commit, so a later commit of the user changes
+        # neither the draft nor result_id. --draft is of this call: added live, not stored.
         if j.data.get('decided') != decided:
-            j.store(reasons=draft_reasons(meta, st, sdir, folder, branch), decided=decided)
+            j.store(reasons=draft_reasons(meta, st, sdir, folder, branch, local),
+                    decided=decided)
         reasons = (['--draft was set'] if args.draft else []) + j.data['reasons']
         out['draft_reasons'] = reasons
     # a story goes to the remote of its epic, also when another remote was added later
@@ -480,8 +391,7 @@ def push_run(args, sdir, meta, st, story, ops):
     if not base_sha:
         die(f'the integration branch {base} is not on {remote}: a story pull request goes '
             f'only into it; push it (git push -u {remote} {base}) and publish again')
-    # a story pushes the commit that it records, also when the branch advances meanwhile
-    refspec = f'{local}:refs/heads/{branch}' if story else f'{branch}:{branch}'
+    refspec = f'{local}:refs/heads/{branch}'  # the checked commit, also when the branch advances
 
     def drop_pr():
         # The push can reach the remote and then stop at any point: from here, an older commit
@@ -516,9 +426,9 @@ def push_run(args, sdir, meta, st, story, ops):
         die(str(exc))
 
     def record_push():
+        git('branch', f'--set-upstream-to={remote}/{branch}', branch)  # -u needs a branch name
         if not story:
             return {}
-        git('branch', f'--set-upstream-to={remote}/{branch}', branch)  # -u needs a branch name
         try:  # kept also when the pull request step stops the publish
             record_step(story[0], story[1], published_sha=local, session=sdir.name)
         except (FlowError, common.LockTimeout) as exc:
@@ -553,14 +463,10 @@ def push_run(args, sdir, meta, st, story, ops):
         existing = None if why else open_pr_of(folder, host, branch, url)
         if not existing:
             return None
-        pr, skipped = reuse_pr(existing, branch, base, strict=bool(story)), None
+        pr = reuse_pr(existing, branch, base, strict=bool(story))
         if j.data.get('pr_create'):
-            return {'pr': dict(pr, created=True, draft=bool(existing.get('draft'))),
-                    'skipped': None}
-        if story and not draft and pr.get('draft'):  # opened by an unfinished run
-            skipped = mark_ready(folder, host, pr['url'])
-            pr['draft'] = bool(skipped)
-        return {'pr': pr, 'skipped': skipped}
+            pr = dict(pr, created=True, draft=bool(existing.get('draft')))
+        return {'pr': pr, 'skipped': None}
 
     def create():
         if why:
@@ -569,8 +475,25 @@ def push_run(args, sdir, meta, st, story, ops):
         pr, skipped = create_pr(folder, host, url, branch, base, title, body, draft)
         return {'pr': pr, 'skipped': skipped}
 
+    stored = j.mark('pull-request') is not None
     try:
         made = j.step('pull-request', create, check=find_pr)
-    except (BaseMismatch, PrLookupError) as exc:
+        if stored and made['pr'] and not why:  # it can be closed or have a new base by now
+            first = made['pr']['url']
+            made = find_pr() or {'pr': None,
+                                 'skipped': f'{first} is not open any more: publish again'}
+            if made['pr'] and made['pr']['url'] != first:
+                made['pr']['created'] = False  # a replacement that this publish did not open
+    except BaseMismatch as exc:  # only a story: an older record must not stay mergeable
+        drop_pr()
         die(str(exc))
-    return finish(made['skipped'], pr=made['pr'])
+    except PrLookupError as exc:
+        die(str(exc))
+    pr, skipped, note = made['pr'], made['skipped'], None
+    # after the step: a draft of an older run, also one that the journal stored, becomes ready
+    if story and not draft and pr and pr.get('draft'):
+        skipped = mark_ready(folder, host, pr['url'])
+        pr = dict(pr, draft=bool(skipped))
+    if reasons and pr and pr.get('created') and pr.get('draft'):
+        note = 'opened as a draft: ' + '; '.join(reasons)
+    return finish(skipped, note=note, pr=pr)

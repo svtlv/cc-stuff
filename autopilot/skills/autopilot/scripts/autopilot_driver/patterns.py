@@ -3,6 +3,8 @@ import re
 
 
 SECTION_RE = re.compile(r'^--- (.+) ---$')
+# the line that the supervisor writes into output.log before each attempt of the runner
+ATTEMPT_RE = re.compile(r'^===== autopilot attempt \d+ .*=====$')
 TS_RE = re.compile(r'^\[\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ?')
 # lines the CLI itself prints on trouble; model output mentioning "error" is ignored
 ERROR_RE = re.compile(r"(?i)^(ERROR:|Failed:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"

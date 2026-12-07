@@ -5,17 +5,14 @@ from pathlib import Path
 
 from . import common
 from .place import plan_branch
-from .plancheck import CHECKBOX_RE, FENCE_RE, TASK_HEADER_RE
-
-# a heading of level 1 or 2 ends a task section (sectionHeaderPattern of pkg/plan/parse.go)
-SECTION_END_RE = re.compile(r'^#{1,2}(?:[ \t]|$)')
-
+from .plancheck import plan_boxes
 
 def locate_plan(meta, target, archived=False):
     """The absolute path of the plan that the run ticks, or None.
 
     A worktree run ticks the copy inside its worktree, not the source checkout's plan,
-    so that copy comes first.
+    so that copy comes first. In each folder the plan under its other date prefix (see
+    `other_date_name`) comes right after the plan, as the runner reads it.
 
     archived=True also looks in `completed/` next to the plan, where the runner moves it
     after all its phases, and returns (path, archived). The order is: the plan in the run
@@ -41,7 +38,7 @@ def locate_plan(meta, target, archived=False):
         candidates = [repo / target]
         if rel is not None and wt is not None:
             candidates = [wt / rel] + candidates
-        return next((c for c in candidates if c.exists()), None)
+        return next((c for p in candidates for c in with_other_date(p) if c.exists()), None)
     plan = rel if rel is not None else Path(target)
     done = plan.parent / 'completed' / plan.name
     has_wt = wt is not None and wt.is_dir()
@@ -49,40 +46,32 @@ def locate_plan(meta, target, archived=False):
     if has_wt and rel is not None:
         candidates += [(wt / rel, False), (wt / done, True)]
     candidates += [(repo / target, False), (repo / done, not has_wt)]
-    return next(((c, flag) for c, flag in candidates if c.exists()), (None, False))
+    return next(((c, flag) for p, flag in candidates for c in with_other_date(p) if c.exists()),
+                (None, False))
 
 
-def plan_boxes(text):
-    """(task, ticked, text) of every box of the plan, read as the runner reads it.
+# the two date prefixes of a plan name (pkg/plan/altdate.go of the runner)
+DASHED_DATE_RE = re.compile(r'(\d{4})-(\d{2})-(\d{2})-(.+\.md)', re.ASCII)
+COMPACT_DATE_RE = re.compile(r'(\d{4})(\d{2})(\d{2})-(.+\.md)', re.ASCII)
 
-    A box in a fenced code block is not a box. task is the heading of its task section, or
-    None before the first task and after a level 1 or 2 heading. Another `###` heading is a
-    part of its task.
+
+def with_other_date(path):
+    """[path], then path with its date prefix changed between YYYY-MM-DD and YYYYMMDD.
+
+    A model can rename the plan so during a run, and the runner then follows that name.
+    A name with no date prefix gives [path] only.
     """
-    task, titled, fence = None, False, None
-    for line in text.splitlines():
-        mark = FENCE_RE.match(line)
-        if fence:
-            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
-                fence = None
-        elif mark:
-            fence = mark.group(1)
-        elif not titled and re.match(r'#\s+', line):
-            titled = True
-        elif TASK_HEADER_RE.match(line):
-            task = line[3:].strip()
-        elif SECTION_END_RE.match(line) and (titled or line.startswith('##')):
-            task = None
-        else:
-            box = CHECKBOX_RE.match(line)
-            if box:
-                yield task, box.group(1) != ' ', box.group(2).strip()
+    for pattern, other in ((DASHED_DATE_RE, '{}{}{}-{}'), (COMPACT_DATE_RE, '{}-{}-{}-{}')):
+        m = pattern.fullmatch(path.name)
+        if m:
+            return [path, path.with_name(other.format(*m.groups()))]
+    return [path]
 
 
-def task_boxes(text):
+def task_boxes(text, older=False):
     """{task heading: [ticked, total]} of the tasks that have boxes, in plan order."""
     counts = {}
-    for task, ticked, _ in plan_boxes(text):
+    for task, ticked, _ in plan_boxes(text, older):
         if task is not None:
             count = counts.setdefault(task, [0, 0])
             count[0] += ticked
@@ -90,14 +79,34 @@ def task_boxes(text):
     return counts
 
 
-def finished_tasks(text):
+def finished_tasks(text, older=False):
     """Titles of the task sections whose boxes are all ticked, in plan order."""
-    return [title for title, (ticked, total) in task_boxes(text).items() if ticked == total]
+    return [title for title, (ticked, total) in task_boxes(text, older).items()
+            if ticked == total]
+
+
+def newly_finished(text, committed):
+    """Titles of the tasks that are finished in text but not in committed.
+
+    The runner version is not known (see `open_boxes`). So a task counts when the current or
+    the older rules show it newly finished: that runner skips the task.
+    """
+    found = []
+    for older in (False, True):
+        kept = set(finished_tasks(committed, older))
+        found += [title for title in finished_tasks(text, older) if title not in kept]
+    return list(dict.fromkeys(found))
 
 
 def open_boxes(text):
-    """Titles of the task sections that still have an open box, in plan order."""
-    return [title for title, (ticked, total) in task_boxes(text).items() if ticked < total]
+    """Titles of the task sections that still have an open box.
+
+    The publish does not know which runner version ran the plan. So a box is open when the
+    current or the older rules show it open.
+    """
+    return list(dict.fromkeys(
+        title for older in (False, True)
+        for title, (ticked, total) in task_boxes(text, older).items() if ticked < total))
 
 
 def changed_files(cwd):
@@ -107,12 +116,14 @@ def changed_files(cwd):
 
     Version 2 of the format starts every entry with a letter, so the strip in
     `common.run_quiet` cannot eat the blank of a ` M path` entry. A rename lists both paths.
+    `untracked` holds only the paths with no tracked change: after `git rm --cached` git lists
+    the staged deletion and the untracked file under one path, and that path is tracked.
     """
     code, out = common.run_quiet(['git', 'status', '--porcelain=v2', '-z', '--untracked-files=all'],
                                  cwd=cwd, stderr=False)
     if code != 0:
         return None, None
-    files, untracked = [], []
+    files, untracked, tracked = [], [], set()
     parts = out.split('\0')
     i = 0
     while i < len(parts):
@@ -126,10 +137,12 @@ def changed_files(cwd):
         elif kind in ('1', '2', 'u'):
             path = entry.split(' ', {'1': 8, '2': 9, 'u': 10}[kind])[-1]
             files.append(path)
+            tracked.add(path)
             if kind == '2' and i < len(parts):  # the path before the rename follows
                 files.append(parts[i])
+                tracked.add(parts[i])
                 i += 1
-    return list(dict.fromkeys(files)), list(dict.fromkeys(untracked))
+    return list(dict.fromkeys(files)), [p for p in dict.fromkeys(untracked) if p not in tracked]
 
 
 def uncommitted_work(plan_path):
@@ -148,8 +161,7 @@ def uncommitted_work(plan_path):
         text = plan_path.read_text(encoding='utf-8', errors='replace')
     except OSError:
         return None
-    ticked = finished_tasks(text)
-    if not ticked:
+    if not newly_finished(text, ''):
         return None
     code, committed = common.run_quiet(['git', 'show', f'HEAD:./{plan_path.name}'], cwd=where,
                                        stderr=False)
@@ -160,8 +172,7 @@ def uncommitted_work(plan_path):
         if common.run_quiet(['git', 'check-ignore', '-q', '--', plan_path.name], cwd=where)[0] == 0:
             return None
         committed = ''
-    kept = set(finished_tasks(committed))
-    tasks = [title for title in ticked if title not in kept]
+    tasks = newly_finished(text, committed)
     if not tasks:
         return None
     files, untracked = changed_files(where)

@@ -13,7 +13,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import common, control, events, supervisor, timing, uncommitted  # noqa: E402
+from autopilot_driver import (common, control, events, plancheck, supervisor, timing,  # noqa: E402
+                              uncommitted)
 
 PLAN_REL = 'docs/plans/20261206-sample-plan.md'
 OPEN = """# Sample plan
@@ -101,6 +102,37 @@ class OpenBoxes(unittest.TestCase):
                 text = '# Plan\n\n### Task 1: First\n\n- [x] code\n\n' + tail
                 self.assertEqual(uncommitted.open_boxes(text), [])
                 self.assertEqual(uncommitted.finished_tasks(text), ['Task 1: First'])
+
+    def test_a_fence_with_an_info_string_does_not_close_a_block(self):
+        text = ('### Task 1: First\n\n```\n```python\n- [ ] example\n```\n\n- [ ] more\n')
+        self.assertEqual(uncommitted.open_boxes(text), ['Task 1: First'])
+        self.assertEqual(uncommitted.task_boxes(text), {'Task 1: First': [0, 1]})
+
+    def test_a_closer_up_to_3_deeper_than_its_opener_ends_the_block(self):
+        for opener, closer in (('   ', '    '), ('      ', '   '), ('\t', '       ')):
+            with self.subTest(opener=opener, closer=closer):
+                text = (f'### Task 1: First\n\n{opener}```\n- [ ] example\n{closer}```\n\n'
+                        '- [ ] more\n')
+                self.assertEqual(uncommitted.task_boxes(text), {'Task 1: First': [0, 1]})
+
+    def test_a_closer_more_than_3_deeper_than_its_opener_is_content(self):
+        text = '### Task 1: First\n\n- [x] code\n\n```\n    ```\n- [ ] example\n```\n'
+        self.assertEqual(uncommitted.open_boxes(text), [])
+
+    def test_a_box_that_an_older_runner_sees_is_open(self):
+        # before v1.7.0-windows.6 a line indented 4 or more is not a fence
+        for tail in ('    ```\n- [ ] more\n    ```\n', '\t~~~\n- [ ] more\n',
+                     '```\n- [x] a\n    ```\n```\n\n    ```\n- [ ] more\n'):
+            with self.subTest(tail=tail):
+                text = '### Task 1: First\n\n- [x] code\n\n' + tail
+                self.assertEqual(uncommitted.open_boxes(text), ['Task 1: First'])
+
+    def test_only_a_level_1_or_2_heading_ends_a_task_of_check_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / 'plan.md'
+            plan.write_text('# Plan\n\n### Task 1: First\n\n#12 is the issue\n\n- [ ] more\n\n'
+                            '## After\n\n- [ ] by hand\n', encoding='utf-8')
+            self.assertEqual([t['boxes'] for t in plancheck.check_plan(plan)['tasks']], [1])
 
     def test_a_sub_heading_stays_a_part_of_its_task(self):
         text = '### Task 1: First\n\n- [x] code\n\n### Tests\n\n- [ ] more\n'
@@ -200,6 +232,19 @@ class LocateArchivedPlan(GitCase):
     def test_no_target_gives_nothing(self):
         self.assertEqual(uncommitted.locate_plan(self.meta(), None, archived=True), (None, False))
 
+    def test_a_renamed_active_plan_wins_over_a_stale_done_copy(self):
+        renamed = 'docs/plans/2026-12-06-sample-plan.md'
+        for worktree in (False, True):
+            with self.subTest(worktree=worktree):
+                self.put(self.DONE_REL, TASK1_TICKED, worktree=worktree)
+                active = self.put(renamed, worktree=worktree)
+                self.assertEqual(self.find(), (active, False))
+                self.assertEqual(uncommitted.locate_plan(self.meta(), PLAN_REL), active)
+
+    def test_a_done_copy_under_the_other_date_prefix_is_found(self):
+        done = self.put('docs/plans/completed/2026-12-06-sample-plan.md')
+        self.assertEqual(self.find(), (done, True))
+
     def test_the_completed_folder_is_next_to_the_plan(self):
         done = self.put('plans/team/completed/20261206-sample-plan.md')
         target = 'plans/team/20261206-sample-plan.md'
@@ -227,6 +272,25 @@ class UncommittedWork(GitCase):
         git(self.repo, 'add', '-A')
         git(self.repo, 'commit', '-q', '-m', 'task 1')
         self.assertIsNone(uncommitted.uncommitted_work(plan))
+
+    def test_a_box_that_only_an_older_runner_counts_is_new_work(self):
+        # before v1.7.0-windows.6 a line indented 4 or more is not a fence
+        text = '### Task 1: First\n\n- [x] code\n\n    ```\n- [ ] more\n    ```\n'
+        plan = make_repo(self.repo, plan_text=text)
+        plan.write_text(text.replace('- [ ] more', '- [x] more'), encoding='utf-8')
+        self.assertEqual(uncommitted.uncommitted_work(plan)['tasks'], ['Task 1: First'])
+
+    def test_a_task_that_an_older_runner_ends_early_is_new_work(self):
+        # before v1.7.0-windows.6 `#123` after the title, or `##x`, ends the task, and an
+        # open box that shows a box does not keep the task open
+        for tail in ('#123 is the issue\n\n- [ ] more\n', '##note\n- [ ] more\n',
+                     '- [ ] write `- [ ]` boxes\n'):
+            with self.subTest(tail=tail):
+                repo = Path(tempfile.mkdtemp(dir=self.repo.parent))
+                text = '# Plan\n\n### Task 1: First\n\n- [ ] code\n\n' + tail
+                plan = make_repo(repo, plan_text=text)
+                plan.write_text(text.replace('- [ ] code', '- [x] code'), encoding='utf-8')
+                self.assertEqual(uncommitted.uncommitted_work(plan)['tasks'], ['Task 1: First'])
 
     def test_a_partly_ticked_task_gives_none(self):
         plan = make_repo(self.repo)
