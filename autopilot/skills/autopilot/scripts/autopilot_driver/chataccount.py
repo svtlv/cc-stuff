@@ -32,7 +32,9 @@ chain it is the owner of the newest session. A process with no chat id, a runner
 
 - `flow start`, when it has a chat id.
 - `flow next` (`flowwatch.flow_next`): that chat becomes the owner first, so the account of a new
-  chat is recorded here.
+  chat is recorded here. While it waits, it records only a new login in the same folders.
+- `next` of a session with no flow, without `--worker` (`switchreport.SessionSwitch`): that chat
+  becomes the owner first too.
 - The hooks `session-start` and `prompt` (`hooks.cmd_hook`; `prompt` is the user-prompt-submit
   event of the host), for each flow and chain that the chat owns. The hook never writes on `stop`.
 
@@ -45,8 +47,8 @@ session, and for `resume`, which starts one again (`resume_account`). A part tha
 is a separate runner account and stays. A session that a switch started has the list of its parts
 in `session.json` (`follows_chat`, from `follow_list`).
 
-Layer: this module imports `account`, `common`, `design` and `flows`. `acctswitch`, `control`,
-`flowcmd`, `flowwatch` and `hooks` import it.
+Layer: this module imports `account`, `common` and `flows`. `acctswitch`, `control`, `flowcmd`,
+`flowwatch`, `hooks` and `switchreport` import it.
 """
 import contextlib
 import os
@@ -143,11 +145,13 @@ def owner_of(holder, info):
     return chain(holder)[-1][1].get('owner')
 
 
-def observe(holder, current, chat):
+def observe(holder, current, chat, login_only=False):
     """Record that `chat` runs under the account `current` now; True when that changes the holder.
 
     A chat that is not the owner changes nothing. A holder that does not exist, or a file that
     cannot be written, raises nothing: the record is never a reason to stop a command.
+    login_only: record a new login in the folders of the stored account, and no other folder. A
+    process that waits long has the folders of its start, and the chat can have newer ones.
     """
     if not chat or os.environ.get('AUTOPILOT_SESSION') or account.fields_of(current) is None:
         return False
@@ -155,11 +159,11 @@ def observe(holder, current, chat):
         info = load_holder(holder)
         # no needless scan and no needless write: the hooks call this on every prompt
         if info is None or not note_account(dict(info), current, chat) or \
-                owner_of(holder, info) != chat:
+                not may_record(holder, info, current, chat, login_only):
             return False
         with edit_holder(holder) as fresh:
-            if owner_of(holder, fresh) != chat:
-                raise FlowError('another chat is in charge now')  # no write
+            if not may_record(holder, fresh, current, chat, login_only):
+                raise FlowError('another chat or account is in charge now')  # no write
             if new_login(fresh, current):
                 # before the switch is stored: after a kill the next observation writes both
                 with contextlib.suppress(OSError):
@@ -172,6 +176,13 @@ def observe(holder, current, chat):
         with contextlib.suppress(OSError):  # the next pass of the switch adds a line that is lost
             log_change(holder)
     return changed
+
+
+def may_record(holder, info, current, chat, login_only):
+    """True when `chat` owns the holder and, for login_only, has the folders of its account."""
+    if login_only and account.fields_of(info.get('chat_account')) != account.fields_of(current):
+        return False
+    return owner_of(holder, info) == chat
 
 
 def note_account(info, current, chat):
@@ -355,9 +366,9 @@ def follow_list(meta, target, info, used):
     return [part for part in account.PARTS if part in parts]
 
 
-def record_chat(holder, chat):
+def record_chat(holder, chat, login_only=False):
     """`observe` with the account of this process."""
-    return observe(holder, account.current(), chat)
+    return observe(holder, account.current(), chat, login_only)
 
 
 def flows_of_chat(chat):

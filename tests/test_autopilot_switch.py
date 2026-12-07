@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -19,10 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    account, acctswitch, capabilities, chataccount, common, control, flowcmd, flows, jobs, journal,
-    sessions, uncommitted)
+    account, acctswitch, capabilities, chataccount, cli, common, control, flowcmd, flows,
+    flowwatch, jobs, journal, questions, sessions, switchreport, uncommitted, watch)
 import test_autopilot_account as accounts  # noqa: E402  (modules: their tests do not run twice)
 import test_autopilot_resume as resumes  # noqa: E402
+from test_autopilot_flows import HOST_VARS  # noqa: E402
 
 CHAIN = 'flow-with-no-json'  # the flow id of a session that has no flow.json
 LOST_WORK = (uncommitted.RESUME_LOST + 'Task 1 has all its boxes ticked but no commit.\n'
@@ -168,6 +170,21 @@ class SwitchCase(accounts.SwitchCase):
             self.poll(holder)
         self.assertEqual(self.files(), before)
         self.assertEqual((len(self.stops), len(self.resumes)), calls)
+
+    def ticked(self, text=LOST_WORK):
+        return mock.patch.object(uncommitted, 'resume_lost', return_value=text)
+
+    def manual_resume(self, flow, name='s1'):
+        """AP resume of the user, then the next poll: the outcome is `moved`."""
+        self.errors.clear()
+        new = self.fake_resume(self.folder(name), self.profile('B'))['session']
+        calls = list(self.resumes)
+        self.poll(flow)
+        value = chataccount.load_holder(flow)['account_switch']['sessions'][name]
+        self.assertEqual((value['outcome'], value['new_session']), ('moved', new))
+        self.assertTrue(self.settled(flow))
+        self.assertEqual(self.resumes, calls)
+        self.assert_quiet(flow)
 
     def assert_stays(self, holder, polls=2):
         """No session is stopped or resumed, and the switch is settled."""
@@ -765,9 +782,6 @@ class Detect(SwitchCase):
 class Refused(SwitchCase):
     """blocked, held, failed and ended."""
 
-    def ticked(self, text=LOST_WORK):
-        return mock.patch.object(uncommitted, 'resume_lost', return_value=text)
-
     def test_blocked_session_is_retried_on_every_poll(self):
         flow = self.one('A', 'B')
         with self.ticked() as look:
@@ -829,18 +843,6 @@ class Refused(SwitchCase):
                                                     chataccount.switch_data(sdir)),
                          self.profile('B'))
         self.manual_resume(flow)
-
-    def manual_resume(self, flow, name='s1'):
-        """AP resume of the user, then the next poll: the outcome is `moved`."""
-        self.errors.clear()
-        new = self.fake_resume(self.folder(name), self.profile('B'))['session']
-        calls = list(self.resumes)
-        self.poll(flow)
-        value = chataccount.load_holder(flow)['account_switch']['sessions'][name]
-        self.assertEqual((value['outcome'], value['new_session']), ('moved', new))
-        self.assertTrue(self.settled(flow))
-        self.assertEqual(self.resumes, calls)
-        self.assert_quiet(flow)
 
     def test_a_manual_resume_turns_every_open_outcome_into_moved(self):
         for outcome, error in (('failed', flows.FlowError('no runner')), ('blocked', None)):
@@ -1178,6 +1180,600 @@ class UserStop(SwitchCase):
             stop.join(timeout=20)
         self.assertEqual({s['session'] for s in results[0]['sessions']}, {'s1-1'})
         self.assertEqual(self.state_of('s1-1')['status'], 'stopped')
+
+
+class WatchCase(SwitchCase):
+    """`flow next` and `next` in this process. Each poll moves the clock, and first runs the next
+    call of `polls`: what another process does meanwhile."""
+
+    def setUp(self):
+        super().setUp()
+        for name in HOST_VARS:
+            os.environ.pop(name, None)  # the account SwitchCase puts the environment back
+        self.polls = []
+        fake_time = types.SimpleNamespace(sleep=self.tick)
+        for patch in (*(mock.patch.object(module, 'now', lambda: self.clock)
+                        for module in (flowwatch, flows, questions, watch)),
+                      mock.patch.object(flowwatch, 'time', fake_time),
+                      mock.patch.object(watch, 'time', fake_time)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def tick(self, seconds):
+        self.clock += seconds
+        if self.polls:
+            self.polls.pop(0)()
+
+    def use(self, name, chat='chat-1'):
+        """The environment of a command, some time later: the profile and the chat."""
+        self.clock += 100
+        os.environ['CLAUDE_CONFIG_DIR'] = self.profile_dir(name)
+        os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
+        if chat:
+            os.environ['CLAUDE_CODE_SESSION_ID'] = chat
+
+    def flow_next(self, flow, timeout=0):
+        self.report = flowwatch.flow_next(flow, timeout)
+        return flowwatch.flow_text(self.report) if self.report else None
+
+    def next(self, name, *args, timeout=0):
+        """The text of `AP next`."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(['next', name, '--timeout', str(timeout), *args])
+        return out.getvalue()
+
+    def block(self, text):
+        """The lines of the ACCOUNT CHANGED block."""
+        lines = text.splitlines()
+        start = next(n for n, line in enumerate(lines) if line.startswith('ACCOUNT CHANGED'))
+        end = next(n for n, line in enumerate(lines[start:], start)
+                   if line.startswith(('workers: ', 'next: ', 'seq ')))
+        return lines[start:end + lines[end].startswith('workers: ')]
+
+    def chat_account(self, holder):
+        return Path(chataccount.load_holder(holder)['chat_account']['claude_config_dir']) \
+            .parent.name
+
+    def claims(self, **states):
+        with flows.edit_flow(self.FLOW) as info:
+            info['workers'] = {label.replace('_', '-'): {'state': state, 'claimed': self.clock}
+                               for label, state in states.items()}
+
+
+class FlowNext(WatchCase):
+    """`flow next` observes the account, runs the switch and reports it."""
+
+    def start(self, **fields):
+        """A flow with a session on profile A, which the chat watches under profile A."""
+        flow = self.one('A', **fields)
+        self.use('A')
+        self.assertIn('NO NEWS', self.flow_next(flow))
+        return flow
+
+    def test_the_start_observes_the_account_and_the_first_check_reports_the_move(self):
+        flow = self.start(step='1')
+        self.steps(**{'1': {'title': 'Catalog'}})
+        self.set_state('s1', phase='implementing tasks', tasks={'current_task': 'Task 2: b'})
+        self.use('B', chat='chat-2')
+        text = self.flow_next(flow)
+        self.assertEqual((self.stops, self.resumes, self.account_of('s1-1')),
+                         (['s1'], ['s1'], 'B'))
+        self.assertEqual(self.block(text), [
+            'ACCOUNT CHANGED: A → B · Story 1',
+            '- MOVED (Story 1: Catalog · run, Task 2: b): session s1 continues as s1-1 on B',
+            f'workers: run AP flow recover --flow {flow}'])
+        self.assertNotIn('LOST', text)
+        self.assertFalse(self.report['heartbeat'])
+        switch, = self.report['switches']
+        self.assertTrue(switch['first'])
+        self.assertEqual(switch['sessions'][0]['new_session'], 's1-1')
+        self.assertIn('NO NEWS', self.flow_next(flow))  # the cursor has it
+        self.assertEqual(self.report['switches'], [])
+
+    def test_a_switch_that_a_hook_records_during_the_wait_runs_at_the_next_poll(self):
+        flow = self.start()
+        self.polls = [lambda: None, lambda: self.observe(flow, self.profile('B'))]
+        text = self.flow_next(flow, 60)
+        self.assertEqual((self.stops, self.polls), (['s1'], []))
+        self.assertIn('session s1 continues as s1-1 on B', text)
+
+    def test_a_busy_operation_lock_does_not_end_the_wait(self):
+        flow = self.start()
+        self.live.add(os.getpid())
+        with common.file_lock(journal.ops_dir(flow=flow) / 'account-switch.lock'):
+            self.use('B')
+            text = self.flow_next(flow)
+        self.assertEqual(self.block(text), ['ACCOUNT CHANGED: A → B',
+                                            f'workers: run AP flow recover --flow {flow}'])
+        self.assertEqual(self.stops, [])
+        self.assertIn('session s1 continues as s1-1', self.flow_next(flow))
+        self.assertFalse(self.report['switches'][0]['first'])
+
+    def test_the_block_says_what_happened_to_each_session(self):
+        flow = self.make_flow()
+        names = [f's{n}' for n in range(1, 7)]
+        self.steps(**{str(n): {'state': 'running'} for n in range(1, 7)})
+        for n, name in enumerate(names, 1):
+            self.session(name, self.profile('A'), at=n, step=str(n))
+        self.set_state('s6', status='failed', limit={'handled_by': 'agent'})
+        work = f'{LOST_WORK}\n{uncommitted.RESUME_AGAIN}'
+        self.errors.update(s3=flows.FlowError(work), s4=OSError('no space left'))
+        self.on_stop = lambda name: self.set_state(name, status='done') if name == 's5' else None
+        self.switched('A', holder=flow)
+        self.use('B')
+        with mock.patch.object(uncommitted, 'resume_lost',
+                               lambda meta, kind: work if meta['step'] == '2' else None):
+            text = self.flow_next(flow)
+        why, commit, again = work.splitlines()
+        self.assertEqual(self.block(text), [
+            'ACCOUNT CHANGED: A → B · Story 1, 2, 3, 4, 5, 6',
+            '- MOVED (Story 1: 1 · run): session s1 continues as s1-1 on B',
+            '- BLOCKED (Story 2: 2 · run): session s2 still runs on the old account. Do this '
+            'step, then it moves:', f'  {why}', f'  {commit}',
+            '- HELD (Story 3: 3 · run): session s3 is stopped. Do this step, then run AP resume '
+            's3:', f'  {why}', f'  {commit}', f'  {again}',
+            '- FAILED (Story 4: 4 · run): session s4 did not start again: no space left · run '
+            'AP resume s4',
+            '- ENDED (Story 5: 5 · run): session s5 does not go on: it is done',
+            '- LONG-LIMIT (Story 6: 6 · run): session s6 failed on a long limit before the switch '
+            'and is not moved: run AP resume s6',
+            f'workers: run AP flow recover --flow {flow}'])
+        self.assertNotIn('LOST', text)
+        self.assertEqual(self.report['lost'], [])
+
+    def test_a_later_outcome_is_reported_once_and_alone(self):
+        flow = self.start()
+        self.use('B')
+        with self.ticked():
+            self.assertIn('- BLOCKED (run): session s1', self.flow_next(flow))
+            self.assertIn('NO NEWS', self.flow_next(flow, 5))
+        self.assertEqual(self.block(self.flow_next(flow)), [
+            'ACCOUNT CHANGED: A → B', '- MOVED (run): session s1 continues as s1-1 on B',
+            f'workers: run AP flow recover --flow {flow}'])
+        self.assertFalse(self.report['switches'][0]['first'])
+
+    def test_only_the_newest_outcome_of_a_session_is_in_the_block(self):
+        flow = self.start()
+        self.observe(flow, self.profile('B'))
+        with self.ticked():
+            self.poll(flow)
+        self.poll(flow)
+        self.assertEqual(self.session_lines(flow), [('s1', 'blocked'), ('s1', 'moved')])
+        text = self.flow_next(flow)
+        self.assertNotIn('BLOCKED', text)
+        self.assertIn('- MOVED', text)
+
+    def test_two_switches_give_two_blocks(self):
+        flow = self.start()
+        self.observe(flow, self.profile('B'), 10)
+        self.observe(flow, self.profile('C'), 10)
+        self.use('C')
+        self.assertEqual(self.block(self.flow_next(flow)), [
+            'ACCOUNT CHANGED: A → B', 'ACCOUNT CHANGED: B → C',
+            '- MOVED (run): session s1 continues as s1-1 on C',
+            f'workers: run AP flow recover --flow {flow}'])
+
+    def test_a_new_chat_hears_again_about_a_switch_that_is_not_settled(self):
+        flow = self.start()
+        self.errors['s1'] = flows.FlowError(LOST_WORK)
+        self.use('B')
+        self.flow_next(flow)
+        self.use('B', chat='chat-2')
+        self.assertIn('- HELD (run): session s1', self.flow_next(flow))
+        self.assertIn('NO NEWS', self.flow_next(flow))
+        self.manual_resume(flow)  # settled, with a new line
+        self.assertIn('- MOVED (run): session s1', self.flow_next(flow))
+        self.use('B', chat='chat-3')
+        self.assertNotIn('ACCOUNT CHANGED', self.flow_next(flow))
+
+    def test_a_session_whose_folder_is_gone_has_no_place(self):
+        entry = switchreport.session_entry({'session': 'gone', 'outcome': 'ended', 'text': 'x'})
+        self.assertEqual(switchreport.session_lines(entry), ['- ENDED: x'])
+
+
+class LoginDuringTheWait(WatchCase):
+    """A waiting `flow next` sees a new `/login` in its own folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow = self.make_flow()
+        self.old = self.profile('A', uuid=accounts.UUID_A)
+        self.file = Path(self.profile_dir('A')) / '.claude.json'
+        self.session('s1', self.old)
+        self.use('A')
+        self.flow_next(self.flow)
+
+    def login(self, uuid=accounts.UUID_B, after=10):
+        """A new login, with another file time also where the clock of the files is coarse."""
+        accounts.write_login(self.file.parent, uuid)
+        at = self.file.stat().st_mtime + after
+        os.utime(self.file, (at, at))
+
+    def stored(self):
+        return chataccount.load_holder(self.flow)['chat_account']
+
+    def test_a_new_login_is_a_switch(self):
+        self.polls = [lambda: None, self.login]
+        text = self.flow_next(self.flow, 60)
+        new = self.profile('A')
+        self.assertNotEqual(new, self.old)
+        self.assertEqual((self.stored(), self.meta_of('s1-1')['account']), (new, new))
+        self.assertIn(f'ACCOUNT CHANGED: A (login {accounts.id_for(accounts.UUID_A)}) → '
+                      f'A (login {accounts.id_for(accounts.UUID_B)})', text)
+        self.assertEqual(self.stops, ['s1'])
+
+    def test_the_file_is_read_again_only_when_its_time_changes(self):
+        reads, real = [], account.account_id_of
+
+        def count(folder):
+            reads.append(self.clock)
+            return real(folder)
+        start = self.clock
+        self.polls = [lambda: None, lambda: self.login(accounts.UUID_A), lambda: None]
+        with mock.patch.object(account, 'account_id_of', count):
+            self.assertIn('NO NEWS', self.flow_next(self.flow, 5))
+        self.assertEqual([at - start for at in reads], [0, 2 * flowwatch.POLL_S])
+
+    def test_a_file_that_goes_and_comes_back_is_no_switch(self):
+        self.polls = [self.file.unlink, lambda: self.login(accounts.UUID_A)]
+        self.assertIn('NO NEWS', self.flow_next(self.flow, 5))
+        self.assertEqual(self.stored(), self.old)
+
+    def test_a_login_in_a_folder_that_the_chat_left_changes_nothing(self):
+        def left():
+            self.observe(self.flow, self.profile('B'))  # a hook of the chat
+            self.login()
+        self.polls = [left]
+        self.flow_next(self.flow, 60)
+        self.assertEqual(self.chat_account(self.flow), 'B')
+        self.assertEqual(self.account_of('s1-1'), 'B')
+
+    def test_a_hook_that_comes_just_before_the_write_wins(self):
+        new, real, hook = self.profile('A', uuid=accounts.UUID_B), chataccount.edit_holder, []
+
+        def hook_first(holder):
+            if not hook:
+                hook.append(True)
+                self.observe(holder, self.profile('B'))
+            return real(holder)
+        with mock.patch.object(chataccount, 'edit_holder', hook_first):
+            self.assertFalse(chataccount.observe(self.flow, new, 'chat-1', login_only=True))
+        self.assertEqual(self.chat_account(self.flow), 'B')
+        self.assertTrue(chataccount.observe(self.flow, new, 'chat-1'))  # any other observation
+
+    def test_another_codex_home_is_another_folder(self):
+        record = self.profile('A', uuid=accounts.UUID_B, codex='cx-b')
+        self.assertFalse(chataccount.observe(self.flow, record, 'chat-1', login_only=True))
+        self.assertEqual(self.stored(), self.old)
+
+    def test_a_call_that_lost_the_watch_records_no_login(self):
+        def newer():
+            self.put(self.state / 'flows' / self.flow / 'watcher.json', {'pid': 1})
+            self.login()
+        self.polls = [newer]
+        self.assertIsNone(self.flow_next(self.flow, 60))
+        self.assertEqual((self.stored(), self.stops), (self.old, []))
+
+    def test_the_login_is_recorded_under_the_watch_lock(self):
+        held, real = [], chataccount.record_chat
+
+        def record(flow, chat, login_only=False):
+            held.append((login_only, (self.state / 'flows' / flow / 'watcher.lock').exists()))
+            return real(flow, chat, login_only)
+        self.polls = [self.login]
+        with mock.patch.object(chataccount, 'record_chat', record):
+            self.flow_next(self.flow, 60)
+        self.assertEqual(held, [(False, True), (True, True)])
+
+
+class OldProcesses(WatchCase):
+
+    def test_old_processes_do_not_flip_back(self):
+        flow = self.one('A')
+        self.use('A')
+        self.flow_next(flow)
+        login = Path(self.profile_dir('A')) / '.claude.json'
+
+        def switch():  # a new chat on profile B takes the flow over
+            self.use('B', chat='chat-2')
+            report, waiting = self.flow_next(flow), self.report
+            self.assertIn('session s1 continues as s1-1 on B', report)
+            self.assertEqual(waiting['lost'], [])
+            self.use('A')  # the environment of the old process again
+            accounts.write_login(login.parent, accounts.UUID_B)
+        self.polls = [switch]
+        self.assertIsNone(self.flow_next(flow, 60))  # the old flow next still waited
+        self.assertEqual(self.polls, [])
+
+        def unchanged():
+            self.assertEqual((self.stops, self.resumes), (['s1'], ['s1']))
+            self.assertEqual(self.chat_account(flow), 'B')
+            self.assertEqual(flows.load_flow(flow)['owner'], 'chat-2')
+            self.assertTrue(self.settled(flow))
+        unchanged()
+        self.claims(run_1='active')
+        with flows.edit_flow(flow) as info:
+            before = dict(info['account_switch'])
+        for chat in ('chat-1', 'chat-2', None):  # an old worker of each chat
+            self.use('A', chat)
+            self.assertIn('NO NEWS', self.next('s1-1', '--worker', 'run-1', timeout=3))
+            unchanged()
+        self.use('A')
+        self.assertIn('NO NEWS', self.next('s1-1', timeout=3))  # the old chat itself
+        unchanged()
+        self.assertEqual(chataccount.load_holder(flow)['account_switch'], before)
+
+
+class NoLostReport(WatchCase):
+    """`flow next` gives no LOST line for a session that a switch deals with."""
+
+    def lost(self, flow):
+        self.use('B')
+        self.flow_next(flow)
+        return [s['session'] for s in self.report['lost']]
+
+    def pending(self, **fields):
+        """A lost session on the old account, and a switch that no pass has seen yet."""
+        self.live.add(os.getpid())  # this process holds the locks of "another process"
+        return self.one('A', 'B', lost=True, **fields)
+
+    def test_a_lost_session_of_another_account_is_reported(self):
+        flow = self.make_flow()
+        self.session('s1', self.profile('C'), lost=True)
+        self.assertEqual(self.lost(self.switched('A', 'B', holder=flow)), ['s1'])
+
+    def test_another_process_runs_the_pass(self):
+        flow = self.pending()
+        with common.file_lock(journal.ops_dir(flow=flow) / 'account-switch.lock'):
+            self.assertEqual(self.lost(flow), [])
+        self.live.discard(os.getpid())
+        self.assertFalse(acctswitch.in_move(flow, 's1'))
+
+    def test_another_process_holds_the_move_lock(self):
+        flow = self.pending()
+        with common.file_lock(self.folder('s1') / chataccount.MOVE_LOCK):
+            self.assertEqual(self.lost(flow), [])
+            self.live.discard(os.getpid())  # a kill left the lock
+            self.assertFalse(acctswitch.lock_held(self.folder('s1') / chataccount.MOVE_LOCK))
+
+    def test_an_open_move_waits_for_a_busy_lock(self):
+        flow = self.pending()
+        self.errors['s1'] = common.LockTimeout('busy')
+        self.assertEqual(self.lost(flow), [])
+        self.assertTrue(acctswitch.in_move(flow, 's1'))
+        self.errors.clear()
+        self.assertEqual(self.lost(flow), [])
+        self.assertFalse(acctswitch.in_move(flow, 's1'))
+
+    def test_a_move_that_ends_between_the_two_looks(self):
+        flow = self.pending()
+        self.assertFalse(acctswitch.explains_loss(flow, self.folder('s1')))
+        self.poll(flow)
+        self.assertTrue(acctswitch.explains_loss(flow, self.folder('s1')))
+
+    def test_held_and_failed_sessions(self):
+        for outcome, text in (('held', LOST_WORK), ('failed', 'no runner')):
+            with self.subTest(outcome):
+                flow = self.pending(flow=f'flow-{outcome}', session=outcome)
+                self.errors[outcome] = flows.FlowError(text)
+                self.assertEqual(self.lost(flow), [])
+                self.assertEqual(self.outcomes(flow), {outcome: outcome})
+                self.assertEqual(self.lost(flow), [])
+
+    def test_a_damaged_journal_hides_nothing(self):
+        flow = self.pending()
+        for text in ('{', '[]', '{"data": null}'):
+            (journal.ops_dir(flow=flow) / 'account-switch.json').write_text(text, encoding='utf-8')
+            self.assertFalse(acctswitch.in_move(flow, 's1'))
+        (journal.ops_dir(flow=flow) / 'account-switch.json').write_text('{', encoding='utf-8')
+        self.assertEqual(self.lost(flow), ['s1'])
+
+
+class Next(WatchCase):
+    """`next` of a session of a flow: it observes nothing and runs the stored switch."""
+
+    def open_move(self, flow):
+        """The journal of another process that moves s1 now."""
+        self.put(journal.ops_dir(flow=flow) / 'account-switch.json', {
+            'kind': 'account-switch', 'key': None, 'steps': ['stop-s1', 'resume-s1'], 'done': {},
+            'params': {'switch': chataccount.load_holder(flow)['account_switch']['id']},
+            'data': {'moves': {'s1': {'parts': ['claude']}}}})
+
+    def test_the_owner_chat_gets_the_command_of_the_new_session(self):
+        self.one('A', 'B')
+        self.use('A')
+        text = self.next('s1')
+        self.assertEqual(self.stops, ['s1'])
+        self.assertIn('ACCOUNT CHANGED: session s1 continues as s1-1 on B\n'
+                      'next: run AP next s1-1 --catch-up\n', text)
+        self.assertNotIn('STOPPED', text)
+
+    def test_a_worker_keeps_its_label_and_the_owner_of_the_session(self):
+        flow = self.one('A', 'B')
+        self.claims(run_1='active')
+        self.use('A', chat='worker-chat')
+        text = self.next('s1', '--worker', 'run-1')
+        self.assertIn('next: run AP next s1-1 --worker run-1 --catch-up\n', text)
+        for name in ('s1', 's1-1'):
+            self.assertEqual(self.meta_of(name)['owner'], 'chat-1')
+        self.assertEqual(self.chat_account(flow), 'B')
+        self.assertEqual(flows.load_flow(flow)['owner'], 'chat-1')
+        # the worker follows: the new session is live, and the old id names it again
+        self.assertIn('NO NEWS · run AP next s1-1 --worker run-1 again',
+                      self.next('s1-1', '--worker', 'run-1', '--catch-up'))
+        self.assertIn('next: run AP next s1-1 --worker run-1', self.next('s1', '--worker', 'run-1'))
+
+    def test_the_old_id_names_the_newest_session_after_two_switches(self):
+        flow = self.one('A', 'B')
+        self.poll(flow)
+        self.observe(flow, self.profile('C'), 10)
+        self.poll(flow)
+        self.use('A')
+        self.assertIn('session s1 continues as s1-1-2 on C', self.next('s1'))
+
+    def test_the_json_report(self):
+        self.one('A', 'B')
+        self.use('A')
+        out = json.loads(self.next('s1', '--json'))
+        self.assertEqual((out['account_changed']['new_session'], out['account_changed']['next']),
+                         ('s1-1', 'AP next s1-1 --catch-up'))
+        self.assertFalse(out['heartbeat'])
+
+    def test_a_call_that_may_not_run_the_switch_changes_nothing(self):
+        self.one('A', 'B')
+        self.claims(run_1='active', run_2='released', run_3='lost')
+        for chat, *args in (('chat-9',), (None,), ('chat-9', '--worker', 'run-2'),
+                            (None, '--worker', 'run-3'), ('chat-9', '--worker', 'run-4')):
+            with self.subTest((chat, *args)):
+                self.use('C', chat)
+                self.assertIn('NO NEWS', self.next('s1', *args, timeout=2))
+                self.assertEqual((self.stops, self.chat_account(self.FLOW)), ([], 'B'))
+        self.use('C')
+        os.environ['AUTOPILOT_SESSION'] = str(self.folder('s1'))  # a runner
+        self.assertIn('NO NEWS', self.next('s1', '--worker', 'run-1'))
+        self.assertEqual((self.stops, self.chat_account(self.FLOW)), ([], 'B'))
+        self.assertEqual(flows.load_flow(self.FLOW)['owner'], 'chat-1')
+        del os.environ['AUTOPILOT_SESSION']
+        self.use('C', None)
+        self.assertIn('continues as s1-1 on B', self.next('s1', '--worker', 'run-1'))
+
+    def test_next_of_a_flow_session_observes_nothing(self):
+        flow = self.one('A')
+        self.claims(run_1='active')
+        self.use('B')
+        for args in ((), ('--worker', 'run-1')):
+            self.assertIn('NO NEWS', self.next('s1', *args))
+        self.assertEqual((self.chat_account(flow), self.stops), ('A', []))
+
+    def test_a_switch_during_the_wait(self):
+        flow = self.one('A')
+        self.use('A')
+        self.polls = [lambda: None, lambda: self.observe(flow, self.profile('B'))]
+        self.assertIn('session s1 continues as s1-1 on B', self.next('s1', timeout=60))
+        self.assertEqual(self.polls, [])
+
+    def test_a_session_that_another_process_moves_is_not_lost(self):
+        flow = self.one('A', 'B', lost=True)
+        self.open_move(flow)
+        self.use('A', chat='chat-9')
+        text = self.next('s1')  # at once
+        self.assertIn('session s1 · run · switching\nNO NEWS · run AP next s1 again', text)
+        self.polls = [lambda: None, lambda: acctswitch.switch(flow)]
+        text = self.next('s1', timeout=60)
+        self.assertIn('session s1 continues as s1-1 on B', text)
+        self.assertNotIn('LOST', text)
+        self.assertEqual((self.polls, self.resumes), ([], ['s1']))
+
+    def test_nothing_of_a_session_that_moves_is_news(self):
+        flow = self.one('A', 'B')
+        self.open_move(flow)
+        self.set_state('s1', seq=1, events=[{'seq': 1, 'kind': 'switch', 'old': 'A', 'new': 'B'}])
+        self.use('A', chat='chat-9')
+        self.polls = [lambda: None, lambda: acctswitch.switch(flow)]
+        text = self.next('s1', timeout=60)
+        self.assertIn('↻ ACCOUNT CHANGED: A → B. This session stops', text)
+        self.assertIn('session s1 continues as s1-1 on B', text)
+
+    def test_a_lost_session_that_no_switch_concerns_is_lost(self):
+        flow = self.make_flow()
+        self.session('s1', self.profile('C'), lost=True)
+        self.switched('A', 'B', holder=flow)
+        self.use('A')
+        text = self.next('s1')
+        self.assertIn('LOST', text)
+        self.assertNotIn('ACCOUNT CHANGED', text)
+
+    def test_a_held_session_names_the_step_of_the_user(self):
+        self.one('A', 'B')
+        self.errors['s1'] = flows.FlowError(LOST_WORK)
+        self.use('A')
+        for _ in range(2):
+            text = self.next('s1')
+            self.assertIn('ACCOUNT CHANGED: A → B\n- HELD (run): session s1 is stopped. Do this '
+                          'step, then run AP resume s1:\n  exact resume lost: Task 1', text)
+        self.assertEqual((self.stops, self.resumes), (['s1'], ['s1']))
+
+
+class NextWithNoFlow(WatchCase):
+    """`next` of a session with no flow.json: its chat has no `flow next`."""
+
+    def start(self, **fields):
+        holder = self.session('s1', self.profile('A'), flow=CHAIN, **fields)
+        self.use('A')
+        self.assertIn('NO NEWS', self.next('s1'))
+        self.assertEqual(self.chat_account(holder), 'A')
+        return holder
+
+    def test_a_new_chat_on_a_new_account_is_a_switch(self):
+        holder = self.start()
+        self.use('B', chat='chat-2')
+        text = self.next('s1')
+        self.assertEqual((self.stops, self.account_of('s1-1')), (['s1'], 'B'))
+        self.assertEqual(self.meta_of('s1')['owner'], 'chat-2')
+        self.assertEqual(self.block(text), [
+            'ACCOUNT CHANGED: A → B · stage run',
+            '- MOVED (run): session s1 continues as s1-1 on B'])
+        self.assertIn('next: run AP next s1-1 --catch-up\n', text)
+        self.assertNotIn('flow recover', text)
+        self.assertIn('NO NEWS', self.next('s1-1', '--catch-up'))
+        self.assertTrue(self.settled(holder))
+
+    def test_the_account_is_recorded_after_the_takeover_under_the_watch_lock(self):
+        holder, seen = self.start(), []
+
+        def record(found, chat):
+            seen.append((found, chat, self.meta_of('s1')['owner'],
+                         (self.folder('s1') / 'watcher.lock').exists()))
+        self.use('B', chat='chat-2')
+        with mock.patch.object(chataccount, 'record_chat', record):
+            self.next('s1')
+        self.assertEqual(seen, [(holder, 'chat-2', 'chat-2', True)])
+
+    def test_a_call_with_no_chat_id_or_of_a_worker_changes_nothing(self):
+        holder = self.start()
+        for chat, *args in ((None,), (None, '--worker', 'run-1'), ('chat-2', '--worker', 'run-1'),
+                            ('chat-1', '--worker', 'run-1')):
+            with self.subTest((chat, *args)):
+                self.use('B', chat)
+                self.assertIn('NO NEWS', self.next('s1', *args))
+                self.assertEqual((self.chat_account(holder), self.stops), ('A', []))
+        self.observe(holder, self.profile('B'), 10)  # a hook: now there is a switch to run
+        for chat, *args in ((None,), ('chat-2', '--worker', 'run-1')):
+            self.use('B', chat)
+            self.next('s1', *args)
+        self.assertEqual(self.stops, [])
+
+    def test_a_blocked_session_is_reported_once_and_moves_later(self):
+        self.start()
+        self.use('B')
+        with self.ticked():
+            self.assertIn('- BLOCKED (run): session s1 still runs', self.next('s1'))
+            self.assertIn('NO NEWS', self.next('s1', timeout=3))
+        self.assertIn('- MOVED (run): session s1 continues as s1-1 on B', self.next('s1'))
+
+    def test_a_switch_that_moves_nothing_is_reported_once(self):
+        self.session('s1', self.profile('C'), flow=CHAIN)
+        self.use('A')
+        self.next('s1')
+        self.use('B')
+        self.assertEqual(self.block(self.next('s1')), ['ACCOUNT CHANGED: A → B · stage run'])
+        self.assertIn('NO NEWS', self.next('s1'))
+        self.assertEqual(self.stops, [])
+
+    def test_a_long_limit_session_is_named(self):
+        self.start()
+        self.set_state('s1', status='failed', limit={'handled_by': 'agent'})
+        self.use('B')
+        text = self.next('s1')
+        self.assertIn('- LONG-LIMIT (run): session s1 failed on a long limit', text)
+        self.assertIn('run AP resume s1', text)
+        self.assertIn('FAILED', text)
+
+    def test_the_session_that_moved_is_followed_by_its_path_too(self):
+        self.start()
+        self.use('B')
+        self.assertIn('AP next s1-1', self.next(str(self.folder('s1'))))
 
 
 class RealResume(resumes.ResumeCase):

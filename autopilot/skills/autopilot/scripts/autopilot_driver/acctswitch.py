@@ -35,6 +35,9 @@ pass completes it first, also when its session is not ready any more. The visibl
 checks: the supervisor is gone, and a session with `restore_from` is there. A newer switch takes the
 open moves over, and they end on the newest account. A busy lock is no outcome: the move stays open.
 
+Who runs a pass: `flow next`, and `next` of the owner chat or of a worker with a claim. Each other
+command can ask what a pass does with a session (`in_move`, `explains_loss`); both only read.
+
 Layer: above `control`, below `flowcmd`.
 """
 import collections
@@ -184,6 +187,44 @@ def stopped(sdir):
     return None
 
 
+def ops_file(holder, suffix):
+    """The journal (`.json`) or the operation lock (`.lock`) of a holder."""
+    base = holder if isinstance(holder, Path) else common.flow_dir(holder)
+    return base / 'ops' / f'{KIND}{suffix}'
+
+
+def lock_held(path):
+    """True while a live process holds a lock file."""
+    owner = common.lock_owner(path)
+    return bool(owner) and not common.owner_gone(owner[1], owner[3])
+
+
+def in_move(holder, name):
+    """True while a switch moves a session, also in another process: its move is open, its move
+    lock is held, or a pass runs that comes to it soon."""
+    record = common.read_json(ops_file(holder, '.json'))
+    data = record.get('data') if isinstance(record, dict) else None
+    move = ((data or {}).get('moves') or {}).get(name)
+    if move is not None and not move.get('outcome') or \
+            lock_held(session_folder(name) / chataccount.MOVE_LOCK):
+        return True
+    info = chataccount.pending(holder) if lock_held(ops_file(holder, '.lock')) else {}
+    return bool(info) and any(s.name == name and outcome_of(info, name) not in NO_RETRY
+                              for s in scan(holder, info).ready)
+
+
+def explains_loss(holder, sdir):
+    """True when a session that looks lost is no news, because of a switch: it moves the session
+    now, or it stopped the session and its own line says why there is no new one."""
+    if in_move(holder, sdir.name):
+        return True
+    # only now: a move that ended between the look of the caller and this one shows here
+    if (common.read_json(sdir / 'state.json', {}) or {}).get('status') in sessions.ENDED:
+        return True
+    info = chataccount.pending(holder)
+    return bool(info) and outcome_of(info, sdir.name) in NO_RETRY
+
+
 # --- detect
 
 def detect(holder, current=None):
@@ -323,8 +364,7 @@ def switch(holder, current=None, chat=None):
 
 def has_work(holder, info):
     """False when a pass would do nothing: then it takes no lock. It only reads."""
-    base = holder if isinstance(holder, Path) else common.flow_dir(holder)
-    if (base / 'ops' / f'{KIND}.json').exists():
+    if ops_file(holder, '.json').exists():
         return True
     if stops(info):
         return False

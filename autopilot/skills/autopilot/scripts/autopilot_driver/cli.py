@@ -1,5 +1,6 @@
 """The argparse front end of autopilot.py."""
 import argparse
+import functools
 import sys
 
 from . import common
@@ -26,6 +27,7 @@ from .flowcmd import (
     cmd_flow_release, cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
 from .recover import cmd_flow_recover
+from .switchreport import SessionSwitch
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -100,7 +102,7 @@ def build_parser(description=None):
     s.add_argument('--worker', metavar='LABEL',
                    help='a flow worker watches: worker lease and cursor, no owner change, no '
                         'update lines for the chat')
-    s.set_defaults(fn=cmd_next)
+    s.set_defaults(fn=functools.partial(cmd_next, switch=SessionSwitch))
     s = sub.add_parser('watch-status')
     s.add_argument('session', nargs='?')
     s.set_defaults(fn=cmd_watch_status)

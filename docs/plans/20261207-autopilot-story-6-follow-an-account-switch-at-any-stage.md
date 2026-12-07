@@ -209,18 +209,20 @@ This story gives one detection function and one switch operation. `flow next`, `
 - Modify: `references/driver.md` (Code Layout diagram and table: `switchreport` above `acctswitch`, below `flowwatch`)
 - Modify: `tests/test_autopilot_flowwatch.py`, `tests/test_autopilot_switch.py`
 
-- [ ] `flow next` observes at its start. It runs the pending switch before its first check and on each poll, also one that a hook recorded
-- [ ] during the wait it observes only a new login, under the watch lock, while it holds the watch, and when the stored folders equal its own. It reads `.claude.json` again only when the file time changes
-- [ ] `flowwatch.py` (524 lines) is near the 600-line limit. Put the switch report logic in `switchreport.py`; `flowwatch.py` only calls it
-- [ ] report an `ACCOUNT CHANGED` block from the `switch` lines that the flow cursor did not see. It names the point, each session and its outcome, the full user step of `blocked` and `held`, the reason of `failed`, `AP resume <session>` for each `long-limit` session, and `AP flow recover --flow <flow>`
-- [ ] `FlowWatch.check` reports no `LOST` for a session that a switch moves now (also from another process: an open move or a held `move.lock`), and none for a `held` or `failed` source
-- [ ] the first report of each switch `id` gives the open head question again with `REPLAY`. Its state, answer and deadline do not change
-- [ ] `next` of a flow session observes nothing. It runs the pending switch when the chat is the owner or the worker has an active claim. `next` of a session with no flow, without `--worker`, observes after the owner takeover in `watch()` (a callback of `watch()`), under the rules of point (b). So a new chat id is the owner when it observes
-- [ ] `watch.py` does not import `acctswitch` (a cycle through `control` and `questions`). `watch()` gets an `until` predicate and `cmd_next` gets a switch callback; `cli.py` passes the callback from `acctswitch`
-- [ ] `next` does not report `lost` for a session that a switch moves now. For a moved session it prints `ACCOUNT CHANGED` with `AP next <new> --catch-up`; with `--worker <label>` the command keeps it: `AP next <new> --worker <label> --catch-up`
-- [ ] write the test `test_old_processes_do_not_flip_back`: after a switch A to B, a worker `next` and an old waiting `flow next` with environment A change nothing and stop nothing
-- [ ] write tests: report text and cursor; REPLAY with the same deadline; a non-owner `next` and a `next` with no chat id change nothing; a worker `next` gets the replacement command with `--worker` and does not change the session owner; with no flow, `next` from a new chat id and a new account detects the switch; `flow next` gives no `LOST` for a session that another process moves, or for a `held` or `failed` source; the block names a `long-limit` session with `AP resume`
-- [ ] run project test suite - must pass before task 7
+- [x] `flow next` observes at its start. It runs the pending switch before its first check and on each poll, also one that a hook recorded
+- [x] during the wait it observes only a new login, under the watch lock, while it holds the watch, and when the stored folders equal its own. It reads `.claude.json` again only when the file time changes
+- [x] `flowwatch.py` (524 lines) is near the 600-line limit. Put the switch report logic in `switchreport.py`; `flowwatch.py` only calls it
+- [x] report an `ACCOUNT CHANGED` block from the `switch` lines that the flow cursor did not see. It names the point, each session and its outcome, the full user step of `blocked` and `held`, the reason of `failed`, `AP resume <session>` for each `long-limit` session, and `AP flow recover --flow <flow>`
+- [x] `FlowWatch.check` reports no `LOST` for a session that a switch moves now (also from another process: an open move or a held `move.lock`), and none for a `held` or `failed` source
+- [x] the first report of each switch `id` gives the open head question again with `REPLAY`. Its state, answer and deadline do not change
+- [x] `next` of a flow session observes nothing. It runs the pending switch when the chat is the owner or the worker has an active claim. `next` of a session with no flow, without `--worker`, observes after the owner takeover in `watch()` (a callback of `watch()`), under the rules of point (b). So a new chat id is the owner when it observes
+- [x] `watch.py` does not import `acctswitch` (a cycle through `control` and `questions`). `watch()` gets an `until` predicate and `cmd_next` gets a switch callback; `cli.py` passes the callback (➕ it is `switchreport.SessionSwitch`, because it also makes the report; `acctswitch` has only 6 free lines)
+- [x] `next` does not report `lost` for a session that a switch moves now. For a moved session it prints `ACCOUNT CHANGED` with `AP next <new> --catch-up`; with `--worker <label>` the command keeps it: `AP next <new> --worker <label> --catch-up`
+- [x] write the test `test_old_processes_do_not_flip_back`: after a switch A to B, a worker `next` and an old waiting `flow next` with environment A change nothing and stop nothing
+- [x] write tests: report text and cursor; REPLAY with the same deadline; a non-owner `next` and a `next` with no chat id change nothing; a worker `next` gets the replacement command with `--worker` and does not change the session owner; with no flow, `next` from a new chat id and a new account detects the switch; `flow next` gives no `LOST` for a session that another process moves, or for a `held` or `failed` source; the block names a `long-limit` session with `AP resume`
+- [x] ➕ `chataccount.observe` gets `login_only`: the folder check of a waiting `flow next` runs again under the flow lock. A hook that records a new folder at the same time wins
+- [x] ➕ `next` of a session with no flow prints the full block once (`switch-seen.json`), because its chat has no `flow next`. A new chat hears again about a switch that is not settled
+- [x] run project test suite - must pass before task 7
 
 ### Task 7: Hooks, `flow recover` and the final report
 
