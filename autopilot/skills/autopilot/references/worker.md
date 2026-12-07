@@ -243,12 +243,16 @@ outcome:
    started from: `master` for a worktree run planned on `master`, the
    source branch for a run on a feature branch, or the default branch when
    that branch is not on the remote. An open pull request for the branch
-   is reused. A run that did not finish opens a draft. The title is the
+   is reused. A `done` run opens a ready pull request, and so does a
+   stopped run with all tasks committed, no changed tracked file and
+   finished (or skipped) reviews. Every other run opens a draft with the
+   reasons (`draft_reasons`). A reused draft of a single plan stays a
+   draft: `pr.draft` gives the state of the request. The title is the
    plan title (`Add the user service`). Pass `--title` only when the
    user names a title.
 3. Put the result in the summary (`pr`): the link, or `skipped` with
    its reason (no remote, `gh`/`glab` missing or logged out, push
-   rejected).
+   rejected). For a draft, add the `draft_reasons`.
    A failed push or pull request never stops the report.
    An `error` from `publish` (a failed request lookup, a kill, a child
    of a stopped publish that still runs) leaves its journal: run the same

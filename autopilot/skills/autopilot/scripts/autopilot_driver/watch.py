@@ -11,7 +11,7 @@ from .timing import clock
 from .limits import limit_view
 from .wake import host_session_id, own_tab
 from .sessions import in_repo
-from .events import event_line, model_label
+from .events import current_run, event_line, model_label
 from .flows import flow_questions, load_flow, story_label, watcher_state, worker_lease
 
 
@@ -53,14 +53,6 @@ def report(sdir, st, since):
         'model': st.get('model'), 'executor': meta.get('executor'),
         'activity': activity, 'log': str(log),
     }
-
-
-def current_run(events):
-    """The events after the last place where seq goes back: an older supervisor started seq
-    again at each restart, and only the current run of numbers counts."""
-    seqs = [e.get('seq', 0) for e in events]
-    cut = max((i for i in range(1, len(seqs)) if seqs[i] < seqs[i - 1]), default=0)
-    return events[cut:]
 
 
 def tail_run(path, top):

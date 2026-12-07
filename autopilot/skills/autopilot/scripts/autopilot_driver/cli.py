@@ -204,7 +204,7 @@ def build_parser(description=None):
     s.add_argument('--title')
     s.add_argument('--body-file', help='pull request description (Markdown)')
     s.add_argument('--draft', action='store_true',
-                   help='open as a draft (always when the run did not finish)')
+                   help='open as a draft (also when the run did not finish its tasks or reviews)')
     s.add_argument('--step', help='the story of the run: the PR goes into the integration '
                                   'branch of the epic (default: the step of the session)')
     s.add_argument('--worker', metavar='LABEL',

@@ -20,7 +20,7 @@ from autopilot_driver import common, sessions  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 import test_autopilot_kill as kill  # noqa: E402
 
-PLAN = 'docs/plans/20261206-catalog.md'
+PLAN = 'docs/plans/20261206-catalog-kill.md'
 # each box is the gate of its task (FAKE_MODE=gates)
 PLAN_TEXT = '# Plan: Catalog\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [ ] b\n'
 REVIEWS = ('claude review 1', 'claude review 2')

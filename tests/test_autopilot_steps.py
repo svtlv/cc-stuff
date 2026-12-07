@@ -115,8 +115,8 @@ if args[:2] in (['pr', 'list'], ['pr', 'view']):
     found = [{'url': p['url'], 'state': 'OPEN', 'baseRefName': p['base'], 'isDraft': p['draft'],
               'isCrossRepository': False} for p in open_of(head)]
     if os.environ.get('FAKE_PR_BASE'):
-        found = [{'url': 'https://github.com/o/r/pull/7', 'state': 'OPEN',
-                  'baseRefName': os.environ['FAKE_PR_BASE'],
+        found = [{'url': os.environ.get('FAKE_PR_URL', 'https://github.com/o/r/pull/7'),
+                  'state': 'OPEN', 'baseRefName': os.environ['FAKE_PR_BASE'],
                   'isDraft': bool(os.environ.get('FAKE_PR_DRAFT')), 'isCrossRepository': False}]
     if args[1] == 'list':
         print(json.dumps(found))
@@ -684,6 +684,10 @@ class RunAndResume(EpicRepo):
 
 class PublishStory(EpicRepo):
 
+    def setUp(self):
+        super().setUp()
+        self.env['AUTOPILOT_LOCK_STALE'] = '1'  # a rerun takes the dead run's lock after 1 s, not 60
+
     def test_publish_step_opens_a_pr_into_the_epic_and_records_the_pushed_commit(self):
         flow, _ = self.start()
         wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
@@ -701,6 +705,143 @@ class PublishStory(EpicRepo):
         step = self.flow_json(flow)['steps']['1']
         self.assertEqual((step['pr'], step['published_sha'], step['session']),
                          (out['pr']['url'], out['published_sha'], name))
+
+    STORY_PLAN = 'docs/plans/20261201-story.md'
+    PLAN_DONE = '# Plan\n\n### Task 1: First\n\n- [x] code\n'
+    FINAL_LOG = ('--- claude review 1: critical/major ---\n'
+                 '[26-12-06 12:36:02] all phases completed successfully\n')
+
+    def stopped_story(self, flow, finished):
+        """A story whose run stopped with every box ticked and committed; finished: the
+        reviews ended too (the runner printed its final line)."""
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        self.work(wt, {'a.txt': 'a\n'}, 'story 1')
+        self.work(wt, {self.STORY_PLAN: self.PLAN_DONE}, 'plan')
+        name = self.session(flow, '1', wt, status='stopped')
+        (self.state / 'sessions' / name / 'output.log').write_text(
+            self.FINAL_LOG if finished else '', encoding='utf-8')
+        flows.set_step(flow, '1', 'running', session=name)
+        return wt, name
+
+    def test_a_stopped_story_run_that_finished_gets_a_ready_request(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=True)
+        out = self.publish(name, wt)
+        self.assertEqual(out['draft_reasons'], [])
+        self.assertFalse(out['pr']['draft'])
+        self.assertNotIn('--draft', self.gh()[-1])
+        self.assertEqual(self.flow_json(flow)['steps']['1']['published_status'], 'stopped')
+
+    def test_a_reused_draft_of_a_finished_stopped_story_is_marked_ready(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=True)
+        out = self.publish(name, wt, env={**self.env, 'FAKE_PR_BASE': EPIC, 'FAKE_PR_DRAFT': '1'})
+        self.assertEqual((out['pr']['created'], out['pr']['draft'], out['draft_reasons']),
+                         (False, False, []))
+        self.assertEqual(self.gh()[-1][:2], ['pr', 'ready'])
+
+    def test_a_reused_draft_that_stays_a_draft_keeps_its_body_and_names_the_reason(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=False)
+        out = self.publish(name, wt, env={**self.env, 'FAKE_PR_BASE': EPIC, 'FAKE_PR_DRAFT': '1'})
+        self.assertEqual((out['pr']['created'], out['pr']['draft']), (False, True))
+        self.assertEqual(out['draft_reasons'], ['the reviews did not finish (no phase was seen)'])
+        self.assertFalse([c for c in self.gh() if c[:2] in (['pr', 'ready'], ['pr', 'edit'],
+                                                             ['pr', 'create'])])
+
+    def test_a_retry_of_a_publish_killed_after_the_create_marks_its_draft_ready(self):
+        self.retry_marks_the_draft_ready('publish.pull-request.done')
+
+    def test_a_retry_of_a_publish_with_a_stored_draft_marks_it_ready(self):
+        self.retry_marks_the_draft_ready('publish.record.before')
+
+    def retry_marks_the_draft_ready(self, point):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=False)
+        env = {**self.env, 'FAKE_PR_STATE': str(self.state / 'prs.json')}  # requests persist
+        code, _ = self.publish(name, wt, ok=False,
+                               env={**env, 'AUTOPILOT_CRASH_AT': point})
+        self.assertEqual(code, 137)
+        self.assertIn('--draft', self.gh()[-1])
+        folder = self.state / 'sessions' / name
+        (folder / 'output.log').write_text(self.FINAL_LOG, encoding='utf-8')
+        state = json.loads((folder / 'state.json').read_text(encoding='utf-8'))
+        (folder / 'state.json').write_text(json.dumps(dict(state, ended=1)),
+                                           encoding='utf-8')
+        out = self.publish(name, wt, env=env)
+        self.assertEqual((out['pr']['created'], out['pr']['draft'], out['draft_reasons']),
+                         (True, False, []))
+        self.assertEqual(self.gh()[-1][:2], ['pr', 'ready'])
+
+    def test_a_retry_does_not_record_a_stored_request_that_was_closed(self):
+        self.retry_drops_the_closed_request('publish.record.before')
+
+    def test_a_retry_after_the_record_drops_the_closed_request_from_the_flow(self):
+        self.retry_drops_the_closed_request('publish.end')
+
+    def retry_drops_the_closed_request(self, point):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=True)
+        code, _ = self.publish(name, wt, ok=False,
+                               env={**self.env, 'AUTOPILOT_CRASH_AT': point})
+        self.assertEqual(code, 137)
+        out = self.publish(name, wt)  # the lookup finds no open request now
+        self.assertIsNone(out['pr'])
+        self.assertIn('is not open any more', out['skipped'])
+        self.assertNotIn('pr', self.flow_json(flow)['steps']['1'])
+        again = self.publish(name, wt)
+        self.assertEqual(self.gh()[-1][:2], ['pr', 'create'])
+        self.assertEqual(self.flow_json(flow)['steps']['1']['pr'], again['pr']['url'])
+
+    def test_a_retry_checks_the_base_of_a_stored_draft_before_it_marks_it_ready(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=False)
+        self.publish(name, wt, ok=False,
+                     env={**self.env, 'AUTOPILOT_CRASH_AT': 'publish.record.before'})
+        folder = self.state / 'sessions' / name
+        (folder / 'output.log').write_text(self.FINAL_LOG, encoding='utf-8')
+        state = json.loads((folder / 'state.json').read_text(encoding='utf-8'))
+        (folder / 'state.json').write_text(json.dumps(dict(state, ended=1)), encoding='utf-8')
+        code, out = self.publish(name, wt, ok=False, env={
+            **self.env, 'FAKE_PR_BASE': 'main', 'FAKE_PR_DRAFT': '1'})
+        self.assertNotEqual(code, 0)
+        self.assertIn(f'goes into main, not into {EPIC}', str(out))
+        self.assertFalse([c for c in self.gh() if c[:2] == ['pr', 'ready']])
+
+    def test_a_retry_after_the_record_records_a_replaced_request(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=True)
+        self.publish(name, wt, ok=False, env={**self.env, 'AUTOPILOT_CRASH_AT': 'publish.end'})
+        first = self.flow_json(flow)['steps']['1']['pr']
+        other = 'https://github.com/o/r/pull/99'
+        out = self.publish(name, wt, env={**self.env, 'FAKE_PR_BASE': EPIC, 'FAKE_PR_URL': other})
+        self.assertNotEqual(first, other)
+        self.assertEqual((out['pr']['url'], out['pr']['created']), (other, False))
+        self.assertEqual(self.flow_json(flow)['steps']['1']['pr'], other)
+
+    def test_a_retry_after_the_record_drops_a_request_with_another_base(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=True)
+        self.publish(name, wt, ok=False, env={**self.env, 'AUTOPILOT_CRASH_AT': 'publish.end'})
+        self.assertIn('pr', self.flow_json(flow)['steps']['1'])
+        code, _ = self.publish(name, wt, ok=False, env={**self.env, 'FAKE_PR_BASE': 'main'})
+        self.assertNotEqual(code, 0)
+        self.assertNotIn('pr', self.flow_json(flow)['steps']['1'])
+        self.publish(name, wt, env={**self.env, 'FAKE_PR_BASE': EPIC})  # the base is back
+        self.assertIn('pr', self.flow_json(flow)['steps']['1'])
+
+    def test_a_finished_run_records_itself_after_a_stopped_publish_of_another_run(self):
+        flow, _ = self.start()
+        wt, name = self.stopped_story(flow, finished=False)
+        code, _ = self.publish(name, wt, ok=False,
+                               env={**self.env, 'AUTOPILOT_CRASH_AT': 'publish.end'})
+        self.assertEqual(code, 137)
+        done = self.session(flow, '1', wt, status='done')
+        out = self.publish(done, wt, env={**self.env, 'FAKE_PR_BASE': EPIC, 'FAKE_PR_DRAFT': '1'})
+        self.assertFalse(out['pr']['draft'])
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step['published_session'], step['published_status'], step['pr']),
+                         (done, 'done', out['pr']['url']))
 
     def test_a_later_push_by_another_client_is_not_recorded_as_published(self):
         flow, _ = self.start()
