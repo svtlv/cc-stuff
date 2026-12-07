@@ -21,6 +21,7 @@ SKILLS = ROOT / 'autopilot/skills'
 WORKER = 'autopilot/references/worker.md'
 ORCHESTRATOR = 'autopilot/references/orchestrator.md'
 SETUP = 'autopilot-setup/SKILL.md'
+TIMES = 'autopilot-setup/references/response-times-setup.md'
 RUN = 'autopilot-run/SKILL.md'
 
 
@@ -327,7 +328,9 @@ class Documents(unittest.TestCase):
         self.has(doc('autopilot/references/report.md'), '"autopilot, not asked"')
 
     def test_setup_offers_both_choices_and_checks_the_result(self):
-        stage = section(SETUP, '## Stage 4b', '## Stage 5')
+        self.has(section(SETUP, '## Stage 4b', '## Stage 5'),
+                 'Follow `references/response-times-setup.md`', '(`decide = 0`)')
+        stage = re.sub(r'\s+', ' ', doc(TIMES))
         self.has(stage, '| Ask before each implementation (default', '| Implement without asking |',
                  'AP config-set <file> decide --section timeouts --value 0',
                  'AP config-unset <file> decide --section timeouts', '(only when the file exists)',

@@ -35,11 +35,14 @@ Resolve from the directory holding this `SKILL.md`:
 | Driver | `../autopilot/scripts/autopilot.py` (`AP` below = `python3 <path>`, `py -3` on Windows) |
 | Install commands | `references/install.md` |
 | Config recipes | `references/config-recipes.md` |
+| Repository config questions and writes (Stage 4) | `references/repo-config.md` |
+| Response times (Stage 4b) | `references/response-times-setup.md` |
 | Reconfiguring | `references/reconfigure.md` |
 | Codex wrapper templates (installed by `AP install-wrapper`) | `assets/codex-agrouter.sh`, `assets/codex-agrouter.cmd`, `assets/codex-agrouter.py` |
 | Windows scripts and PowerShell commands | `../autopilot/references/windows.md` |
 
 Read `install.md` before Stage 2 and `config-recipes.md` before Stages 3–4.
+Read `repo-config.md` in Stage 4 and `response-times-setup.md` in Stage 4b.
 When the driver fails with a Python error (for example a `SyntaxError` or a
 missing standard-library name), tell the user to update Python to the latest
 stable version.
@@ -139,175 +142,19 @@ Offer to disable a missing or unwanted CLI for routing in Stage 4.
 
 ## Stage 4 — Repository Config
 
-Skip with a note when not inside a git repository. The target is the
-"Reference Layout" in `config-recipes.md`. When `.ralphex/config` already
-exists, prefer reconfigure mode; in a full `repo` pass, offer each current
-value (from `AP config-summary`) as the "keep" option. Ask, in order:
-
-1. **Executor** — picks the recipe ("Reference Layout" in
-   `config-recipes.md`):
-   - **Claude setup**: Claude Code plans and executes through agrouter,
-     Codex does the external review (Recommended when both are usable);
-   - **Codex setup**: Codex plans and executes every phase through the
-     wrapper and agrouter, no external review (Recommended when only Codex
-     is usable, or the user prefers Codex). Skip Claude plan review when
-     Claude is unavailable; regular Codex code reviews still run.
-   Offer only usable CLIs, based on `reviews.claude` and `reviews.codex`.
-   When neither is usable, offer login or installation before continuing.
-   An existing `executor` line is the current
-   choice. The runner plans and executes through these two protocols whatever agent
-   runs this skill ("The Work Itself" in `../autopilot/references/hosts.md`).
-   For the Codex setup, run the Codex checks from the recipe now (version,
-   `codex login status`, the `~/.codex/AGENTS.md` link offer).
-2. **Model selection** ("Variant: Pinned or Fixed Models"):
-   - Full routing — the classifier picks model and effort per call
-     (Recommended);
-   - Pin the model, route the effort;
-   - Fixed models and efforts for each phase;
-   - No router — run the CLI directly with fixed models.
-3. For pinned or fixed modes, run `AP catalog` and offer only the
-   executor's models (`claude` or `codex` entries) for each phase (plan,
-   task, review) and, for fixed mode, the effort from that model's catalog
-   `efforts` (Codex models may list `max`/`ultra`; a phase spec may use
-   `ultra`, but `max` only works as `codex_reasoning_effort`).
-   Offer sensible pairs first: for Claude `opus:high` / `opus:medium` /
-   `sonnet:medium`; for Codex the strongest catalog model at `high` for
-   planning and the everyday one at `medium` for tasks and reviews.
-4. **Inherited globals**: when `doctor` shows a model key pinned by the
-   global runner config (often `plan_model`), ask whether this repository
-   inherits it or follows the chosen mode.
-5. **Project docs for routing** ("Choosing Docs"): list the agent
-   instructions, `README.md` and architecture/design folders that exist;
-   ask which to pass (multi-select). Folders stay folders: the wrapper
-   globs them.
-6. **Reviews by the other model** — read `reviews` from `AP doctor --json`
-   first and say what is possible for both CLIs (installed, logged in,
-   disabled, or unavailable with the reason) per
-   `../autopilot/references/reviews.md`:
-   - **External code review** (Claude setup only; the Codex setup skips
-     it): Codex through the router (Recommended when `codex.usable`) or
-     none. When Codex is configured but not usable, explain that runs skip
-     it automatically, and offer to fix it (install, `codex login`) or set
-     `none`.
-   - **Plan review**: nothing to configure. Ralphex (v1.7.0-windows.4 or
-     newer) reviews the plan read-only and asks which reviewer to use.
-     Autopilot relays the question and recommends External reviewer (Same
-     agent when ralphex does not offer it); the user picks another in the
-     chat. Say this in one line. When `cli.plan_review` is false, upgrade
-     ralphex.windows first.
-7. **Wait on limits**: wait 15 minutes and retry (Recommended) or stop.
-8. **Publish**: nothing to configure. A run always pushes its branch and
-   opens a pull request into the branch it started from; the user changes
-   that in the chat during a flow. Say what the pull request needs: `gh`
-   (GitHub) or `glab` (GitLab) installed and logged in (`gh auth status`);
-   without it, runs push only.
-
-Then write the files, explaining each change with `--comment`. Write all
-three configs every time, also when a global config already has the values:
-teammates and CI may have no global config.
-
-1. `AP config-init --tool ralphex`, `AP config-init --tool agrouter` and
-   `AP config-init --tool autopilot`: each writes the tool's full commented
-   template (`.ralphex/config`, `.agrouter/config`, `.autopilot/config`)
-   with every value commented out. Never use the runner's `--init`, which
-   also copies `agents/` and `prompts/`. A full file is kept. A partial
-   file (written by hand, `doctor.repo_configs` shows `partial`) is
-   upgraded with `--merge`: the template plus every current value and the
-   comments above it. The old file is backed up in the state directory.
-2. Set the keys of the matching recipe in `config-recipes.md` with
-   `AP config-set .ralphex/config <key> --value <v> --comment "<why>"`.
-   List folder docs file by file in `claude_args`. Use `:` for routed specs,
-   empty values for routed Codex keys. Always write all three phase keys
-   locally, in both setups.
-3. When Codex runs through the router (the Codex setup, or the Claude
-   setup's external review):
-   `AP install-wrapper --docs <files> --doc-dirs <folders>` (adds the
-   Windows pair on Windows), then set `codex_command` to the returned path.
-   When `doctor` reports an old generated wrapper (a line in
-   `setup_incomplete` with `AP upgrade-wrapper`), run `AP upgrade-wrapper`.
-   Setup, reconfigure and `set-docs` write an older generated wrapper
-   again with its doc lists kept. They never overwrite a hand-written
-   wrapper.
-4. Set the router keys from "Recipe: Repository Router Config" in
-   `config-recipes.md`: the classifier provider, the Codex quota prefix,
-   `[cli.<name>] enabled = false` for a missing or unwanted CLI and, for
-   every repository with routing docs and the TypeSafe classifier, the
-   "Long Context" keys: `[classifier.typesafe] long_context = true`,
-   `request_tokens = 128000`, `bytes_per_token = 2.5` and
-   `[agrouter] timeout = 120s`. Without them, long task prompts fail
-   with `request_too_long` and the run falls back to the CLI defaults.
-   Write them by default, whatever the size of the docs. The OpenAI
-   classifier gets none of them. Never a key.
-5. `.autopilot/config` keeps its template defaults. Response times
-   (Stage 4b) go there when the user changes them for this repository.
-   They are the only autopilot setting.
-6. Do not edit the root `.gitignore`. The runner writes
-   `.ralphex/.gitignore` (`progress/`, `worktrees/`) and the router writes
-   `.agrouter/.gitignore` (`logs/`). Commit both.
-7. Show the result with `AP config-show` for each written file, then run
-   `AP doctor --json`: `cli_config.executor` must match the choice,
-   `cli_config.spec_problems` must be empty, `repo_configs` must show
-   `full` for every file, `setup_incomplete` must not list a repository
-   config, and `reviews.execution.usable` must be true
-   (it checks login, `codex_command` and the sandbox); fix any listed key.
-
-Finally recommend committing the files ("Committing"), and explain why: an
-uncommitted config blocks runs on the default branch, and teammates need it.
-Keeping them local is the alternative.
-
-8. Run `AP layout`. When `missing` lists folders, offer `AP layout
-   --create` (Recommended): it makes `docs/designs/`, the plans folder,
-   `docs/backlog/` and the backlog README skeleton
-   (`../autopilot/references/docs-layout.md`). It changes no other file.
-   Show each `problems` entry with its fix: a `plans_dir` that holds
-   `docs/designs/` must move beside it.
+Skip with a note when not inside a git repository. Follow
+`references/repo-config.md`. It asks, one at a time: executor, model
+selection, pinned or fixed models, inherited globals, routing docs, reviews
+by the other model, limit waits and publish. It then writes all three
+configs, sets the keys of the recipe, checks them with `AP doctor --json`,
+recommends a commit and offers the docs folders (`AP layout --create`).
 
 ## Stage 4b — Response Times (optional)
 
-First ask how autopilot starts an implementation:
-
-| Choice | Effect |
-|---|---|
-| Ask before each implementation (default, Recommended) | The implement question waits for the user, 60 min by default |
-| Implement without asking | `decide = 0`: the run starts right after the plan review |
-
-Then show `AP policy` as a short table (decision, wait, reminder) and ask:
-keep the other times (Recommended), or change some. When a value changes,
-also for the implement choice, ask where it applies:
-
-| Option | File |
-|---|---|
-| This repository, committed (Recommended) | `.autopilot/config` |
-| Only this user, every repository | `~/.config/autopilot/config` |
-
-```
-AP config-set .autopilot/config decide --section timeouts --value 2h
-```
-
-For the implement choice, `<file>` is the chosen file of that table:
-
-- **Implement without asking:** run
-  `AP config-set <file> decide --section timeouts --value 0`.
-- **Ask before each implementation:** when `<file>` sets `decide` to 0, run
-  `AP config-unset <file> decide --section timeouts` (only when the file
-  exists). Keep a wait such as `2h`: it asks already.
-
-After the implement choice, read `AP policy`. For "Implement without
-asking", a `decide` timeout that is not 0 means that the repository file
-or `AUTOPILOT_TIMEOUTS` wins over `<file>`. Name that source. Set 0 in
-the repository file when the user agrees, or tell the user to change the
-variable.
-
-For "Ask before each implementation", when the
-`decide` timeout is still 0 (the global config sets it), run
-`AP config-set .autopilot/config decide --section timeouts --value 1h`
-and read `AP policy` again. When it is still 0, `AUTOPILOT_TIMEOUTS`
-sets it: tell the user to change that variable.
-
-The repository file wins over the user's file. Values: `90s`, `10m`, `1h`,
-`never` (and `0` for `decide`); `<key>.remind` sets the reminder (details in
-`../autopilot/references/response-times.md`). The template from
-`config-init --tool autopilot` lists every key with its default.
+Follow `references/response-times-setup.md`. It asks how autopilot starts an
+implementation: ask before each one (default), or implement without asking
+(`decide = 0`). It then offers to change the other response times, in the
+config of this repository or of the user.
 
 ## Stage 5 — Verify
 

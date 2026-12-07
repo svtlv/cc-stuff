@@ -161,7 +161,8 @@ def named_commands():
     `AP commands` (a label in a diagram of control.md) is no command.
     """
     docs = sorted(SKILLS.glob('*/SKILL.md')) + sorted(SKILLS.glob('autopilot/references/*.md')) \
-        + sorted(SKILLS.glob('autopilot-design/references/*.md'))
+        + sorted(SKILLS.glob('autopilot-design/references/*.md')) \
+        + sorted(SKILLS.glob('autopilot-setup/references/*.md'))
     for path in docs:
         for m in re.finditer(r'\bAP ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?',
                              path.read_text(encoding='utf-8')):
@@ -211,6 +212,15 @@ class DocsMatchTheDriver(unittest.TestCase):
             for rel in paths:
                 with self.subTest(skill=skill.parent.name, path=rel):
                     self.assertTrue((skill.parent / rel).exists(), f'{skill}: {rel}')
+
+    def test_every_relative_path_a_setup_reference_names_exists(self):
+        found = [(path, rel) for path in sorted(SKILLS.glob('autopilot-setup/references/*.md'))
+                 for rel in SKILL_PATH_RE.findall(path.read_text(encoding='utf-8'))
+                 if rel.startswith('../')]
+        self.assertIn('repo-config.md', {path.name for path, _ in found})
+        for path, rel in found:  # a reference starts a path at its own folder
+            with self.subTest(reference=path.name, path=rel):
+                self.assertTrue((path.parent / rel).exists(), f'{path.name}: {rel}')
 
     def test_the_orchestrator_skill_links_its_new_references(self):
         text = (SKILLS / 'autopilot/SKILL.md').read_text(encoding='utf-8')

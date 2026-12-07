@@ -36,8 +36,8 @@ config, applies to every repository), `default` (built in).
 List `issues` above the table with the recommended fix (for example doc
 drift → property 4). For a missing repository config ("this repository
 has no router config" or "no autopilot config"), recommend writing it:
-`AP config-init --tool agrouter|autopilot`, then the keys from setup
-Stage 4 steps 4–5. For a partial one ("is partial"), recommend
+`AP config-init --tool agrouter|autopilot`, then the keys of write steps 4–5
+in `repo-config.md`. For a partial one ("is partial"), recommend
 `AP config-init --tool <tool> --merge`: it keeps every current value and
 its comments, and backs up the old file. A missing
 `[agrouter] classifier_provider` or a wrong Codex quota
@@ -72,7 +72,7 @@ current value as the first option ("keep").
 | 8 | Long-context routing | Set the four "Long Context" keys of `config-recipes.md` in `.agrouter/config` (`AP config-set .agrouter/config long_context --section classifier.typesafe --value true`, and the same for `request_tokens`, `bytes_per_token` and `[agrouter] timeout`). They are the default for a repository with routing docs and the TypeSafe classifier; unset them (`config-unset`) only when the user asks. The OpenAI classifier has no long-context flag. Never an API key there. |
 | 9 | CLIs for routing | Disable: `[cli.<name>] enabled = false` in `.agrouter/config`. Re-enable: unset the local key when only this repository disabled it; when the global router config disables it (`router_local.disabled_clis` lists it, the local file does not), write `enabled = true` locally, since unsetting falls back to the global `false`. Keep the executor's CLI enabled when it is routed. These switches affect routed calls only; a CLI run directly (No router) ignores them. |
 | 10 | Classifier and key | Setup Stage 3. |
-| 11 | Response times | Setup Stage 4b (this repository's `.autopilot/config`, or the user's global file). It starts with "Ask before each implementation" (default) or "Implement without asking" (`decide = 0`). Read the current choice from `AP policy`: a `decide` timeout of 0 implements without asking. |
+| 11 | Response times | Setup Stage 4b, `response-times-setup.md` (this repository's `.autopilot/config`, or the user's global file). It starts with "Ask before each implementation" (default) or "Implement without asking" (`decide = 0`). Read the current choice from `AP policy`: a `decide` timeout of 0 implements without asking. |
 | 12 | Tool versions | Setup Stage 2. |
 | 13 | Plan review | Not a setting. Explain that ralphex asks for the reviewer in every flow and the user answers in the chat; the recommendation (`plan_review.recommended`) is External reviewer, else Same agent. To change what is usable, fix the CLIs: login, routing, `external_review_tool` (property 6), or upgrade for `cli.plan_review`. |
 | 14 | Publish | Not a setting. Runs always open a pull request; the user asks for push only, local only or a draft in the chat. Check `gh auth status` (or `glab auth status`). |

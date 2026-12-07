@@ -721,12 +721,13 @@ Note from Task 12: `setupcheck.run_push` ends the process tree after its timeout
 - Modify: `autopilot/skills/autopilot-setup/SKILL.md`, `references/reconfigure.md`
 - Create: `references/repo-config.md`, `references/response-times-setup.md`
 - Modify: `tests/test_autopilot_decide.py`, `test_autopilot_router_context.py`
+- Done also: `references/config-recipes.md` (one pointer), `tests/test_autopilot_layout.py` (the setup references join the command check; their relative paths must exist)
 
-- [ ] move the Stage 4 questions and write steps to `repo-config.md`
-- [ ] move the Stage 4b detail to `response-times-setup.md`
-- [ ] keep the stage headings with a short summary and a link; change no rule
-- [ ] point the tests that read the moved text at the new files
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 15
+- [x] move the Stage 4 questions and write steps to `repo-config.md`
+- [x] move the Stage 4b detail to `response-times-setup.md`
+- [x] keep the stage headings with a short summary and a link; change no rule
+- [x] point the tests that read the moved text at the new files
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 15
 
 ### Task 15: Write the three-case setup flow and the key steps
 
@@ -734,6 +735,8 @@ Note from Task 12: `setupcheck.run_push` ends the process tree after its timeout
 - Modify: `autopilot/skills/autopilot-setup/SKILL.md`, `references/config-recipes.md`, `reconfigure.md`, `repo-config.md`
 - Create: `references/classifier-key.md`
 - Modify: `autopilot/skills/autopilot/references/windows.md`, `tests/test_autopilot_setup.py`
+
+Note from Task 14: the Stage 4 steps are in `references/repo-config.md` and Stage 4b is in `references/response-times-setup.md`. `SKILL.md` has about 1,690 words; Task 18 allows 2,000, so put new detail into references. A `../` path in a setup reference starts at the folder of that file (`../../autopilot/...`).
 
 - [ ] start `SKILL.md` with the check: `AP tools`, the repository tool list, then `doctor --setup --repo-tools`
 - [ ] say the case in one line, then ask the question of that case; nothing that works changes without a pick

@@ -2,7 +2,7 @@
 
 ## Reference Layout
 
-Two setups, chosen by the executor (setup Stage 4, question 1):
+Two setups, chosen by the executor (question 1 in `repo-config.md`):
 
 | Setup | Planning and tasks go through | External review | Recipe |
 |---|---|---|---|
