@@ -19,7 +19,7 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, control, epicmerge, flowcmd, flows, publish, remotes, runcmd, sessions, steps)
+    account, common, control, epicmerge, flowcmd, flows, publish, remotes, runcmd, sessions, steps)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -674,7 +674,7 @@ class RunAndResume(EpicRepo):
         args, kwargs = start.call_args
         self.assertEqual(args[4], flow)
         self.assertEqual(args[5], {'step': '1', 'design': DESIGN, 'context': {'files': []},
-                                   'restore_from': name})
+                                   'restore_from': name, 'account': account.current()})
         self.assertEqual(Path(os.getcwd()).resolve(), wt.resolve())
         result = json.loads(out.getvalue())
         self.assertEqual((result['step'], result['session']), ('1', kwargs['sid']))

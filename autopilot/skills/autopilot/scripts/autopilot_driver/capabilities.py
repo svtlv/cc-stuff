@@ -212,6 +212,34 @@ def review_resume(version, cfg, executor='claude'):
     return {'resumes': False, 'reason': f'claude_command runs {name}, not claude or agrouter'}
 
 
+def external_tool(cfg):
+    """The external review tool of an effective runner config: codex, custom or none."""
+    return cfg.get('external_review_tool') or (
+        'none' if cfg.get('codex_enabled') == 'false' else 'codex')
+
+
+def tools_used(meta):
+    """The CLIs whose account a session (its session.json) uses, as a list of `claude` and `codex`.
+
+    Its executor, and Codex when that is the external review tool of a Claude run. The tool in the
+    runner argv wins over the config of the repository; a config that cannot be read counts as one
+    that sets nothing.
+    """
+    if meta.get('executor') == 'codex':
+        return ['codex']  # the Codex executor runs no external review
+    argv, tool = [str(arg) for arg in meta.get('argv') or []], None
+    for arg, after in zip(argv, [*argv[1:], None]):
+        flag, _, value = arg.partition('=')
+        if flag == '--external-review-tool':
+            tool = value or after
+    if tool is None:
+        try:
+            tool = external_tool(merged(cli_config_paths(meta.get('repo'))).get('', {}))
+        except (OSError, ValueError):
+            tool = external_tool({})
+    return ['claude', 'codex'] if tool == 'codex' else ['claude']
+
+
 def review_capability(repo, cfg=None):
     """What can review here: the runner's external code review and autopilot's plan review."""
     cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
@@ -221,8 +249,7 @@ def review_capability(repo, cfg=None):
     # (No router) codex_command or claude_command runs the CLI without asking agrouter
     codex_ok, codex_why = codex_status(rcfg if codex_routed(repo, cfg) else None)
     claude_ok, claude_why = claude_status(rcfg if ROUTER in cfg.get('claude_command', '') else None)
-    tool = cfg.get('external_review_tool') or (
-        'none' if cfg.get('codex_enabled') == 'false' else 'codex')
+    tool = external_tool(cfg)
     if executor == 'codex':
         code = {'tool': 'none', 'usable': False, 'reason': 'skipped by the Codex executor'}
     elif tool == 'codex':

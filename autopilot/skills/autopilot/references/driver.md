@@ -138,7 +138,8 @@ the environment. `AP account` prints it.
 
 | Where | Key | Meaning |
 |---|---|---|
-| `session.json` | `account` | The account of the launcher (`account.current()`). `resume` records the account of the chat that resumes, not the old one (`account` is in `SESSION_KEYS`). The launcher logs `account: <label>` as a `note` decision |
+| `session.json` | `account` | The account of the launcher (`account.current()`). `resume` does not copy the old one (`account` is in `SESSION_KEYS`): it records the account that its caller gives, else the one that the switch of the chat gives (`chataccount.resume_account`), else the account of the chat that resumes. The launcher logs `account: <label>` as a `note` decision |
+| `session.json` | `follows_chat` | Only in a session that an account switch started, and in each later resume of it: the parts (`claude`, `codex`) that follow the chat |
 | the limit episode (`state.json` `limit`) | `account` | The account of the supervisor environment. `limit_view` shows its label as `account`; an episode with no key (an old session) shows `unknown` |
 | `flow.json` | `chat_account` | The record of the chat that watches the flow |
 | `flow.json` | `chat_account_owner` | The id of the chat that `chat_account` belongs to |
@@ -651,7 +652,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`, `read_jsonl`), the test-only crash hook (`crash_point`) and the labelled children of `run_quiet` (`CHILD_WATCH`) |
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`) and of all processes (`process_list`), a child that outlives a killed parent (`run_child`) |
-| `account.py` | the account record (`current`, `label`, `same`, `switched`, `moved`, `key`, `env_for`), the time of a new login in a Claude folder (`record_login`, `login_time`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/limits`, `chataccount`, `quota`, `quotadisk` and `cli` import it |
+| `account.py` | the account record (`current`, `label`, `same`, `switched`, `moved`, `key`, `env_for`), the time of a new login in a Claude folder (`record_login`, `login_time`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/`, `chataccount`, `control`, `quota`, `quotadisk` and `cli` import it |
 | `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `load_env_file` |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job` |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
@@ -666,7 +667,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs`, `upgrade-wrapper` |
 | `updates.py` | tool versions, release lookup, pending and skipped updates |
 | `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`) |
-| `capabilities.py` | Claude and Codex status, executor fallback, review support, `catalog` |
+| `capabilities.py` | Claude and Codex status, executor fallback, review support, the CLIs whose account a session uses (`tools_used`), `catalog` |
 | `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the flow cache (`routes.json`) and the `route` decision line |
 | `doctor.py` | repository config states, `doctor` (also the launch method and sleep guard of active sessions), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |
@@ -674,7 +675,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
 | `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
-| `chataccount.py` | the account of the chat and the pending switch (`account_switch`): `observe` (one write, only on a change, only for the owner chat), the holder of a session (`holder_of`: its flow, else the first session of its resume chain with `chat-account.json`), `flows_of_chat` and `chains_of_chat` (the light owner scans of the hooks); imports `account`, `common` and `flows`; `flowcmd`, `flowwatch` and `hooks` import it |
+| `chataccount.py` | the account of the chat and the pending switch (`account_switch`): `observe` (one write, only on a change, only for the owner chat), the holder of a session (`holder_of`: its flow, else the first session of its resume chain with `chat-account.json`), `flows_of_chat` and `chains_of_chat` (the light owner scans of the hooks); the parts of a session that follow the chat (`following`, `follow_list`) and the account of a resume (`resume_account`); imports `account`, `common` and `flows`; `control`, `flowcmd`, `flowwatch` and `hooks` import it |
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini`, `common` and `quotadisk`; only `cli` imports it |
 | `quotadisk.py` | the `disk-record` step of `quota-probe` (`disk_step`) and the answer helpers of all steps; imports only `account`; only `quota` imports it |
 | `sessions.py` | `list`, shims, tool checks, the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv, executor and policy), `plan` (with `--step`), `plan-review`; the owner of a flow session |
@@ -702,7 +703,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flowcmd.py` | `flow start`, `flow kind`, `flow publish-choice`, `flow status`, `flow claim`, `flow release`, `flow stop` (`stop_flow`, `settle_stop`), `design check` (with the lease), `design step` |
 | `routerlog.py` | the agrouter pids of a session's runner process tree, and the lines of a shared agrouter log that belong to one session |
 | `report.py` | the final report: sessions, steps, router selections, Git |
-| `control.py` | `stop`, `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
+| `control.py` | `stop`, `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session, and its caller can give the account), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
 | `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |

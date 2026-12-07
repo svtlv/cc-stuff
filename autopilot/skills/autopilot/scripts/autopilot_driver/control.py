@@ -7,7 +7,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import common, jobs, journal, procinfo, questions, sessions, uncommitted
+from . import (
+    account, capabilities, chataccount, common, jobs, journal, procinfo, questions, sessions,
+    uncommitted)
 from .common import (
     die, emit, log_decision, now, read_json, session_active, session_dir, state_root, write_json)
 from .flows import FlowError, load_flow, record_step, step_id
@@ -81,9 +83,13 @@ def cmd_resume(args):
         die(str(exc))
 
 
-def resume_session(sdir, meta):
+def resume_session(sdir, meta, account_record=None):
     """resume as one journaled operation (journal kind resume, in the ops/ folder of the old
     session sdir); returns the start result of the new session.
+
+    account_record: the account that the new session runs under. Without it, the account that the
+    switch of the chat gives (chataccount.resume_account); with no switch, the one of this process.
+    The journal keeps the first two. Until the new session exists, a newer account replaces it.
 
     The session id is reserved when the journal begins. stop-orphan ends the runner that a lost
     supervisor left, launch starts the reserved session once, rebind moves the open questions
@@ -93,6 +99,8 @@ def resume_session(sdir, meta):
     """
     old, flow, folder = sdir.name, meta.get('flow'), journal.ops_dir(sdir=sdir)
     with journal.op_lock(folder, 'resume'):
+        switch = chataccount.switch_data(sdir)
+        wanted = account_record or chataccount.resume_account(sdir, meta, switch)
         begun = ((read_json(folder / 'resume.json', {}) or {}).get('data') or {}).get('session')
         if not (begun and sessions.launched(begun)):  # no runner of this resume yet
             newer = resumed_as(old, begun)
@@ -101,8 +109,12 @@ def resume_session(sdir, meta):
             check_resume(sdir, meta)  # before any change: a refused resume starts nothing
         os.chdir(meta['repo'])
         j = journal.begin(folder, 'resume', params={'session': old}, steps=RESUME_STEPS,
-                          data={'session': sessions.new_session_id(meta['kind'])})
+                          data={'session': sessions.new_session_id(meta['kind']),
+                                'account': wanted})
         new = j.data['session']
+        made = (state_root() / 'sessions' / new / 'session.json').is_file()
+        if wanted and not made and j.data.get('account') != wanted:
+            j.store(account=wanted)
         try:
             j.step('stop-orphan', lambda: {'pid': stop_orphan_runner(sdir, meta)})
             if not sessions.launched(new):  # again: the runner could tick a task until its stop
@@ -110,7 +122,13 @@ def resume_session(sdir, meta):
         except FlowError:
             j.finish()  # nothing has started: the next resume begins again
             raise
-        extra = dict(resume_extra(meta), restore_from=old)
+        target = j.data.get('account') or account.current()
+        # Story 7 adds the carry of the session files here, before the runner can start: from the
+        # old account meta['account'] to the new account target
+        extra = dict(resume_extra(meta), restore_from=old, account=target)
+        if switch and (account_record or chataccount.moved_parts(meta, target)):
+            extra['follows_chat'] = chataccount.follow_list(
+                meta, target, switch, capabilities.tools_used(meta))
         try:
             result = j.step('launch', lambda: sessions.launch_reserved(
                 new, meta['kind'], meta['target'], meta.get('cli_args', []),

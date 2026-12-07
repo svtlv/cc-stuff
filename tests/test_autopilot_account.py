@@ -1485,6 +1485,131 @@ class SwitchOwner(SwitchCase):
         self.assertEqual(self.left(root), [('claude', 'A', UNKNOWN, None, 60.0)])
 
 
+class FollowRule(SwitchCase):
+    """`following`: the parts of a session that follow the chat."""
+
+    def follows(self, flow, record, at=10, **meta):
+        """The parts of a session that started under `record`, `at` seconds after START."""
+        return chataccount.following({'account': record, 'created': self.START + at, **meta},
+                                     chataccount.load_holder(flow))
+
+    def test_a_session_follows_when_it_started_while_the_chat_was_there(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        self.observe(flow, self.profile('B'), 1000)
+        both = ['claude', 'codex']
+        late = 1000 + chataccount.LATE_LAUNCH_S
+        for name, at, expected in (
+                ('A', 10, both), ('A', -99, both),          # the chat was on A from the start
+                ('A', late, both), ('A', late + 1, ['codex']),  # an old process, and a choice
+                ('B', 10, ['codex']), ('B', 1001, both),    # before and after the chat came to B
+                ('C', 10, ['codex']), ('C', 1001, ['codex'])):
+            with self.subTest(name=name, at=at):
+                self.assertEqual(self.follows(flow, self.profile(name), at), expected)
+
+    def test_a_session_of_a_left_account_stays_separate_when_the_chat_comes_back(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        self.observe(flow, self.profile('B'), 1000)
+        self.observe(flow, self.profile('A'), 1000)
+        self.observe(flow, self.profile('C'), 1000)
+        a = self.profile('A')
+        for at, expected in ((500, True), (1500, False), (2500, True), (3200, False)):
+            with self.subTest(at=at):
+                self.assertEqual('claude' in self.follows(flow, a, at), expected)
+
+    def test_each_part_counts_alone(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A', codex='cx-a'))
+        self.observe(flow, self.profile('A', codex='cx-b'), 1000)
+        for name, codex, expected in (('A', 'cx-a', ['claude', 'codex']), ('A', 'cx-z', ['claude']),
+                                      ('Z', 'cx-a', ['codex']), ('Z', 'cx-z', [])):
+            with self.subTest(name=name, codex=codex):
+                self.assertEqual(self.follows(flow, self.profile(name, codex=codex)), expected)
+
+    def test_a_new_login_in_the_same_folder_counts_for_each_session_with_the_old_one(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('Z'))
+        old = self.profile('A', uuid=UUID_A)
+        self.observe(flow, old, 1000)
+        self.observe(flow, self.profile('A', uuid=UUID_B), 1000)
+        unknown, other = dict(old, account_id=UNKNOWN), dict(old, account_id='f' * 12)
+        for record, at, expected in (
+                (old, 10, True), (old, 1500, True), (old, 2900, True),  # no since check
+                (unknown, 10, False),                                  # an unknown login: as a folder
+                (other, 10, False), (other, 1500, False)):             # the chat never had it
+            with self.subTest(record=record['account_id'], at=at):
+                self.assertEqual('claude' in self.follows(flow, record, at), expected)
+        self.assertIn('claude', self.follows(flow, old, follows_chat=['codex']))
+
+    def test_an_old_login_is_a_left_account_after_a_folder_change(self):
+        flow = self.make_flow()
+        old = self.profile('A', uuid=UUID_A)
+        self.observe(flow, old)
+        self.observe(flow, self.profile('A', uuid=UUID_B), 1000)
+        self.observe(flow, self.profile('B'), 1000)
+        self.assertIn('claude', self.follows(flow, old, 10))
+        self.assertNotIn('claude', self.follows(flow, old, 1500))
+
+    def test_only_the_list_counts_for_a_session_that_a_switch_started(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        self.observe(flow, self.profile('B'), 1000)
+        for listed, expected in ((['claude'], ['claude']), (['codex', 'claude'],
+                                                            ['claude', 'codex']), ([], [])):
+            for name in ('A', 'B', 'C'):
+                with self.subTest(listed=listed, name=name):
+                    self.assertEqual(self.follows(flow, self.profile(name), 5000,
+                                                  follows_chat=listed), expected)
+
+    def test_the_list_of_the_next_session_never_loses_a_part(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        self.observe(flow, self.profile('B'), 1000)
+        info, target = chataccount.load_holder(flow), self.profile('B')
+        meta = {'account': self.profile('A'), 'created': self.START, 'follows_chat': ['codex']}
+        for used in ([], ['claude'], ['claude', 'codex']):  # a part that is not used now stays
+            self.assertEqual(chataccount.follow_list(meta, target, info, used),
+                             ['claude', 'codex'])
+        meta['account'] = target  # nothing moves: no new part
+        self.assertEqual(chataccount.follow_list(meta, target, info, ['claude', 'codex']),
+                         ['codex'])
+
+    def test_a_session_with_no_account_or_no_start_time(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        self.observe(flow, self.profile('B'), 1000)
+        for record in (None, {}, {'codex_home': 'x'}):
+            self.assertEqual(self.follows(flow, record), [])
+        self.assertIn('claude', self.follows(flow, self.profile('A'), created=None))
+        self.assertNotIn('claude', self.follows(flow, self.profile('B'), created=None))
+
+    def test_a_damaged_value_of_the_switch_matches_nothing(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        self.observe(flow, self.profile('B'), 1000)
+        for value in (None, 'A', {}, {'orca_profile': 'C'}):
+            with chataccount.edit_holder(flow) as info:
+                info['account_switch']['from'] = [{'part': 'claude', 'value': value}]
+            self.assertEqual(self.follows(flow, self.profile('C')), ['codex'])
+
+    def test_switch_data_is_the_switch_of_the_holder(self):
+        flow = self.make_flow()
+        sdir = self.session('s1', flow=flow)
+        self.observe(flow, self.profile('A'))
+        self.assertEqual(chataccount.switch_data(sdir), {})  # no switch yet
+        self.observe(flow, self.profile('B'), 100)
+        self.assertEqual(chataccount.switch_data(sdir), chataccount.load_holder(flow))
+        with chataccount.edit_holder(flow) as info:
+            info['account_switch']['to'] = {}
+        self.assertEqual(chataccount.switch_data(sdir), {})
+        chain = self.session('s2')
+        self.observe(chain, self.profile('A'))
+        self.observe(chain, self.profile('B'), 100)
+        newer = self.session('s3', restore_from='s2')
+        self.assertEqual(chataccount.switch_data(newer)['account_switch']['to'], self.profile('B'))
+
+
 class LoginTime(SwitchCase):
     """The time of a new login in a Claude folder: `<state>/quota/login-<key>.json`."""
 

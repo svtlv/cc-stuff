@@ -149,13 +149,13 @@ This story gives one detection function and one switch operation. `flow next`, `
 - Modify: `control.py`, `sessions.py`
 - Modify: `tests/test_autopilot_resume.py`
 
-- [ ] `resume_session(sdir, meta, account_record=None)`: use the argument; else the target in `<sdir>/switch.json` when its switch id is the current one; else, with an `account_switch` in the holder (`holder_of`), build the target part by part: a part that follows the chat takes `to`, a part that does not keeps `meta['account']`; else `account.current()`. The rule for "follows" is point (c), in `chataccount.py`, so `resume` and `detect` share it
-- [ ] keep the target in the resume journal data. Until the launch exists, a new argument replaces the stored target (`j.store`). After the launch, the stored target stays
-- [ ] `launch_session` records `extra['account']` when present, in `session.json`, in the `account:` decision line and for the supervisor environment
-- [ ] a session that a switch started gets `follows_chat`: the list of parts that follow the chat. It holds the parts of the source, the moved parts, and each other used part whose source value matched the chat account before the switch, also an unchanged part. Later resumes keep it
-- [ ] mark one point in `resume_session`, after `check_work` and before the `launch` step, with a comment: Story 7 adds the session-file carry there (old `meta['account']`, new `target`)
-- [ ] write tests: the target wins over the environment; a manual `AP resume` of a half-switched session uses `switch.json`; a separate lost runner keeps its account after a switch; the argv is the same; a Claude session with Codex review that a Claude switch moves keeps `codex` in `follows_chat`
-- [ ] run project test suite - must pass before task 5
+- [x] `resume_session(sdir, meta, account_record=None)`: use the argument; else the target in `<sdir>/switch.json` when its switch id is the current one; else, with an `account_switch` in the holder (`holder_of`), build the target part by part: a part that follows the chat takes `to`, a part that does not keeps `meta['account']`; else `account.current()`. The rule for "follows" is point (c), in `chataccount.py`, so `resume` and `detect` share it
+- [x] keep the target in the resume journal data. Until the launch exists, a new argument replaces the stored target (`j.store`). After the launch, the stored target stays
+- [x] `launch_session` records `extra['account']` when present, in `session.json`, in the `account:` decision line and for the supervisor environment
+- [x] a session that a switch started gets `follows_chat`: the list of parts that follow the chat. It holds the parts of the source, the moved parts, and each other used part whose source value matched the chat account before the switch, also an unchanged part. Later resumes keep it
+- [x] mark one point in `resume_session`, after `check_work` and before the `launch` step, with a comment: Story 7 adds the session-file carry there (old `meta['account']`, new `target`)
+- [x] write tests: the target wins over the environment; a manual `AP resume` of a half-switched session uses `switch.json`; a separate lost runner keeps its account after a switch; the argv is the same; a Claude session with Codex review that a Claude switch moves keeps `codex` in `follows_chat`
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Detection and the journaled switch operation
 

@@ -39,8 +39,13 @@ The new-chat rule: after a profile switch the new chat has a new id and is not t
 hooks record nothing. Until its `flow next`, `chat_account` is the account of the old chat, and a
 `chat_account_owner` that differs from the chat id means "the stored account is stale".
 
-Layer: this module imports `account`, `common` and `flows`. `flowcmd`, `flowwatch` and `hooks`
-import it.
+Which parts of a session follow the chat (`following`): the one rule for the switch, which moves a
+session, and for `resume`, which starts one again (`resume_account`). A part that does not follow
+is a separate runner account and stays. A session that a switch started has the list of its parts
+in `session.json` (`follows_chat`, from `follow_list`).
+
+Layer: this module imports `account`, `common` and `flows`. `control`, `flowcmd`, `flowwatch` and
+`hooks` import it.
 """
 import contextlib
 import os
@@ -54,6 +59,11 @@ from .flows import FlowError, edit_flow, load_flow
 RECENT_FLOWS = 20  # the hooks look at the newest flows only: they run on every prompt
 RECENT_SESSIONS = 40  # and at the newest sessions
 CHAT_ACCOUNT = 'chat-account.json'  # the file of a chain, in the folder of its first session
+# the move of one session, in its folder: {switch: the id, parts, target: the account record}
+SWITCH_FILE = 'switch.json'
+# a session that starts on a left account up to this long after the chat left it still follows:
+# an old process launched it
+LATE_LAUNCH_S = 120
 
 
 def holder_of(sdir):
@@ -181,6 +191,91 @@ def new_login(info, current):
     return any(isinstance(old, dict) and account.other_login(old, current)
                and old.get('claude_config_dir') == current['claude_config_dir']
                for old in [info.get('chat_account'), *left])
+
+
+def switch_data(sdir):
+    """The data of the holder of session folder `sdir` when it has an account switch, else {}."""
+    info = load_holder(holder_of(sdir)) or {}
+    switch = info.get('account_switch')
+    if not isinstance(switch, dict) or account.fields_of(switch.get('to')) is None:
+        return {}
+    return info
+
+
+def holds(record, part, value):
+    """True when the part of a good account record has `value`: the same folder and no other
+    login."""
+    folder = account.PARTS[part][0]
+    return isinstance(value, dict) and value.get(folder) == record[folder] \
+        and not account.other_login(record, value)
+
+
+def following(meta, info):
+    """The parts of a session (its session.json) that follow the chat; `info` has a switch.
+
+    - A session that a switch started: the parts of its `follows_chat`.
+    - Else a part with a value that the chat left, or has now, when the session started while the
+      chat was there: not before `since` (None: from the start) and not more than `LATE_LAUNCH_S`
+      after `until`. Else another process chose that account: a separate runner account.
+    - A new login in the same folder: that folder has no other login any more, so a session with
+      the old one follows, whenever it started.
+    """
+    record, switch = meta.get('account'), info['account_switch']
+    if account.fields_of(record) is None:
+        return []
+    to, since = switch['to'], info.get('chat_account_since') or {}
+    values = [*(switch.get('from') or []),
+              *({'part': part, 'value': account.part_of(to, part), 'since': since.get(part)}
+                for part in account.PARTS)]
+    listed, created, out = meta.get('follows_chat'), meta.get('created') or 0, []
+    for part in account.PARTS:
+        mine = [x for x in values if x.get('part') == part and holds(record, part, x.get('value'))]
+        if isinstance(listed, list):
+            follows = part in listed
+        else:
+            follows = any((x.get('since') is None or created >= x['since'])
+                          and (x.get('until') is None or created <= x['until'] + LATE_LAUNCH_S)
+                          for x in mine)
+        login = part == 'claude' and bool(mine) and account.other_login(record, to) \
+            and record['claude_config_dir'] == to['claude_config_dir']
+        if follows or login:
+            out.append(part)
+    return out
+
+
+def resume_account(sdir, meta, info):
+    """The account record that session `sdir` starts again under, from the switch in `info`
+    (`switch_data`); None with no switch.
+
+    The target of its half-done move when that is of the newest switch, else its own account with
+    the newest one of the chat for each part that follows the chat.
+    """
+    if not info:
+        return None
+    switch, move = info['account_switch'], common.read_json(Path(sdir) / SWITCH_FILE)
+    if isinstance(move, dict) and move.get('switch') == switch.get('id') \
+            and account.fields_of(move.get('target')) is not None:
+        return move['target']
+    return account.moved(meta.get('account'), switch['to'], following(meta, info))
+
+
+def moved_parts(meta, target):
+    """The parts that change when a session goes to the account `target`. A session with no
+    record (an old one) takes the whole target."""
+    if account.fields_of(meta.get('account')) is None:
+        return list(account.PARTS)
+    return account.switched(meta['account'], target)
+
+
+def follow_list(meta, target, info, used):
+    """`follows_chat` of the session that a switch starts for a session, on the account `target`.
+
+    The parts of the source, the moved parts, and each other part that it uses (`used`) and that
+    followed the chat, also one that this switch did not change.
+    """
+    parts = {*(meta.get('follows_chat') or ()), *moved_parts(meta, target),
+             *(part for part in following(meta, info) if part in used)}
+    return [part for part in account.PARTS if part in parts]
 
 
 def record_chat(holder, chat):

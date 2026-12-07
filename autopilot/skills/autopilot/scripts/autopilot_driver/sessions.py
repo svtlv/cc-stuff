@@ -379,8 +379,9 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     # a session of a flow with flow.json belongs to the flow's owner chat and tab (the
     # orchestrator), not to the worker that starts it
     owner, tab = session_owner(flow)
-    # the account of this environment, read once: a resume records the account that resumes it
-    record = account.current()
+    # the account that a resume passes, else the one of this environment: read once, and the
+    # supervisor and its runner run under it (start_job)
+    record = (extra or {}).get('account') or account.current()
     # a worker session: its prompts wait for the flow's question queue, with a safety deadline
     queued = queue_prompts(flow)
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
