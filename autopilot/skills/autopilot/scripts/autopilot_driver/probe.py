@@ -158,11 +158,11 @@ def process_command(pid):
     if pid <= 0:
         return None
     if common.WINDOWS:
-        argv = ['powershell', '-NoProfile', '-NonInteractive', '-Command',
-                f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine']
+        argv, env = common.powershell_command(
+            f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine')
     else:
-        argv = ['ps', '-p', str(pid), '-ww', '-o', 'command=']
-    code, out = common.run_quiet(argv, stderr=False)
+        argv, env = ['ps', '-p', str(pid), '-ww', '-o', 'command='], None
+    code, out = common.run_quiet(argv, stderr=False, env=env)
     if code != 0 or not (out or '').strip():
         return None
     return out.strip()

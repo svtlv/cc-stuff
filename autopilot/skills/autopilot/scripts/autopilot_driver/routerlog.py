@@ -24,10 +24,10 @@ WINDOWS_PROCESSES = ('Get-CimInstance Win32_Process | ForEach-Object '
 def process_table():
     """{pid: parent pid} of every process, or {} when the table cannot be read."""
     if common.WINDOWS:
-        argv = ['powershell', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESSES]
+        argv, env = common.powershell_command(WINDOWS_PROCESSES)
     else:
-        argv = ['ps', '-A', '-o', 'pid=,ppid=']
-    code, out = common.run_quiet(argv, timeout=20)
+        argv, env = ['ps', '-A', '-o', 'pid=,ppid='], None
+    code, out = common.run_quiet(argv, timeout=20, env=env)
     if code != 0:
         return {}
     table = {}

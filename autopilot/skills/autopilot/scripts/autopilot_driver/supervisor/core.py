@@ -10,15 +10,15 @@ from pathlib import Path
 from .. import common, hostenv
 from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
 from ..common import (
-    append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json, read_jsonl,
+    append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
     write_json)
 from ..ini import cli_config_paths, merged
 from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
 from ..place import plan_branch
-from ..events import current_run, model_setup
+from ..events import model_setup
 from ..flows import launch_problem
 from ..sessions import register_lock
-from ..watch import WAIT_QUIET
+from ..watch import tail_run, WAIT_QUIET
 from .prompts import describe_prompt
 
 
@@ -46,6 +46,7 @@ class SupervisorCore:
         self.stop_requested = False
         self.restart_now = False
         self.failed_sends = set()  # (prompt id, qid) of answers whose write failed, logged once
+        self.claim_read = None  # (prompt id, time): the last queue read of a prompt
         self.proc = None
         self.last_draft = None  # output offset of the draft whose copies were last written
         self.log = open(self.sdir / 'output.log', 'a', encoding='utf-8')
@@ -93,7 +94,7 @@ class SupervisorCore:
     def replay_events(self):
         """Put back the events that a kill left only in events.jsonl (logged, state not saved):
         into the 40-entry buffer, with seq and last_seq at the newest of them."""
-        logged = current_run(read_jsonl(self.sdir / 'events.jsonl', tail=65536))
+        logged = tail_run(self.sdir / 'events.jsonl', self.state['seq'])
         missing = [e for e in logged if isinstance(e.get('seq'), int)
                    and e['seq'] > self.state['seq']]
         if missing:
@@ -193,7 +194,8 @@ class SupervisorCore:
         env['AUTOPILOT_PYTHON'] = sys.executable
         kwargs = {} if common.WINDOWS else {'start_new_session': True}
         if common.WINDOWS:
-            kwargs['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
+            # no console window: a closed window would stop the run; the children share the hidden console
+            kwargs['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP | common.CREATE_NO_WINDOW
         cwd, argv = self.launch()
         if self.state.get('skip_external'):
             # Replace explicit flags too: Windows resumes without the review after a stop.

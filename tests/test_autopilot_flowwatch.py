@@ -100,6 +100,21 @@ class Clocked(FlowState):
 
 class FlowNext(Clocked):
 
+    def test_a_closed_question_is_news_once_however_many_close_later(self):
+        closed = [{'qid': f'{self.flow}.q{n}', 'state': 'stale', 'question': 'Pick'}
+                  for n in range(1, 302)]
+        with unittest.mock.patch.object(flowwatch, 'poll_queue',
+                                        return_value=(closed, None, False)):
+            self.assertEqual(len(self.next()['closed']), 301)
+            self.assertTrue(self.next()['heartbeat'])
+
+    def test_an_event_that_the_state_lacks_is_posted_once(self):
+        sdir = self.make_session(self.flow, '20261201-120000-run-a')
+        (sdir / 'events.jsonl').write_text(json.dumps(
+            {'seq': 1, 't': '12:00:00', 'kind': 'error', 'line': 'boom'}) + '\n')
+        self.assertEqual(len(self.next()['updates']), 1)
+        self.assertEqual(self.next()['updates'], [])
+
     def test_a_new_head_once_then_no_news(self):
         qid = self.add()
         out = self.next()
@@ -286,6 +301,45 @@ class FlowNext(Clocked):
         with unittest.mock.patch.object(flowwatch, 'time',
                                         types.SimpleNamespace(sleep=other_watch)):
             self.assertIsNone(self.next(timeout=30))
+
+
+    def test_a_replaced_flow_next_reports_nothing_and_keeps_its_findings(self):
+        qid = self.add('Accept the epic?', kind='draft', options=None, decision='design')
+        self.next()
+        questions.shown(qid)
+        folder = self.state / 'flows' / self.flow
+        cursor = common.read_json(folder / 'seen.json')
+        self.clock += 2700  # the reminder is due: the first check of the call finds it
+        check = flowwatch.FlowWatch.check
+
+        def replaced(watch_, replay):
+            found = check(watch_, replay)
+            common.write_json(folder / 'watcher.json', {'pid': 1})
+            return found
+
+        with unittest.mock.patch.object(flowwatch.FlowWatch, 'check', replaced):
+            self.assertIsNone(self.next())
+        self.assertEqual(common.read_json(folder / 'seen.json'), cursor)
+        out = self.next()
+        self.assertEqual((out['question']['qid'], out['question']['reminder']), (qid, True))
+
+    def test_the_owner_of_the_flow_is_written_under_the_takeover_lock(self):
+        lock, held = self.state / 'flows' / self.flow / 'watcher.lock', []
+        edit = flowwatch.edit_flow
+
+        def edit_flow(flow):
+            held.append(lock.exists())
+            return edit(flow)
+
+        def record_chat(flow, chat):
+            held.append(lock.exists())
+
+        with unittest.mock.patch.object(flowwatch, 'edit_flow', edit_flow), \
+                unittest.mock.patch.object(flowwatch.chataccount, 'record_chat', record_chat), \
+                unittest.mock.patch.object(flowwatch, 'host_session_id', lambda: 'new-chat'):
+            self.next()
+        self.assertEqual(held[:2], [True, True])
+        self.assertEqual(flows.load_flow(self.flow)['owner'], 'new-chat')
 
 
 class Replay(Clocked):

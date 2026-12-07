@@ -28,7 +28,7 @@ config, applies to every repository), `default` (built in).
 | 8 | Long-context routing | long context, 128000 tokens, 2.5 bytes/token, 120s | `.agrouter/config` |
 | 9 | CLIs the router may pick | all enabled | |
 | 10 | Classifier and key | typesafe, key set | global |
-| 11 | Response times | defaults | global |
+| 11 | Response times | defaults · asks before each implementation | global |
 | 12 | Tool versions | installed vs latest (`doctor --latest`) | |
 | 13 | Plan review | recommends external (codex, usable) · changed in the chat | |
 | 14 | Publish | pull request · `gh` logged in · changed in the chat | |
@@ -72,7 +72,7 @@ current value as the first option ("keep").
 | 8 | Long-context routing | Set the four "Long Context" keys of `config-recipes.md` in `.agrouter/config` (`AP config-set .agrouter/config long_context --section classifier.typesafe --value true`, and the same for `request_tokens`, `bytes_per_token` and `[agrouter] timeout`). They are the default for a repository with routing docs and the TypeSafe classifier; unset them (`config-unset`) only when the user asks. The OpenAI classifier has no long-context flag. Never an API key there. |
 | 9 | CLIs for routing | Disable: `[cli.<name>] enabled = false` in `.agrouter/config`. Re-enable: unset the local key when only this repository disabled it; when the global router config disables it (`router_local.disabled_clis` lists it, the local file does not), write `enabled = true` locally, since unsetting falls back to the global `false`. Keep the executor's CLI enabled when it is routed. These switches affect routed calls only; a CLI run directly (No router) ignores them. |
 | 10 | Classifier and key | Setup Stage 3. |
-| 11 | Response times | Setup Stage 4b (this repository's `.autopilot/config`, or the user's global file). |
+| 11 | Response times | Setup Stage 4b (this repository's `.autopilot/config`, or the user's global file). It starts with "Ask before each implementation" (default) or "Implement without asking" (`decide = 0`). Read the current choice from `AP policy`: a `decide` timeout of 0 implements without asking. |
 | 12 | Tool versions | Setup Stage 2. |
 | 13 | Plan review | Not a setting. Explain that ralphex asks for the reviewer in every flow and the user answers in the chat; the recommendation (`plan_review.recommended`) is External reviewer, else Same agent. To change what is usable, fix the CLIs: login, routing, `external_review_tool` (property 6), or upgrade for `cli.plan_review`. |
 | 14 | Publish | Not a setting. Runs always open a pull request; the user asks for push only, local only or a draft in the chat. Check `gh auth status` (or `glab auth status`). |

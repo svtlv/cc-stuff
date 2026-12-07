@@ -15,13 +15,14 @@ The supervisor logs a session answer when it sends it: the answer line with the 
 receipt (supervisor/prompts.py).
 """
 import argparse
+import contextlib
 from pathlib import Path
 
 from . import common, journal
 from .common import log_decision, now, read_json, read_jsonl, write_json
 from .answers import build_answer, post_answer
 from .flows import accept_design, FlowError, load_flow
-from .watch import answer_pending
+from .watch import answer_lock, answer_pending
 
 ANSWER_STEPS = ('post', 'log', 'accept', 'save')
 
@@ -168,12 +169,15 @@ def deliver(q, j, t):
 
 def post(q, stored):
     """Put the stored answer in the session inbox once, under the name answer-<qid>.json."""
-    sdir, w = open_prompt_of(q)
-    if sdir is None:  # the supervisor took the message meanwhile, or the prompt is gone
-        return posted_before(q, stored, inbox=False) or {'stale': w}
-    post_answer(sdir, w, stored['send'], stored['sent'], stored['by'], stored['reason'],
-                qid=q['qid'], **stored['auto'])
-    return {'session': sdir.name, 'prompt_id': w.get('id'), 'sent': stored['sent']}
+    folder = find_session(q['session'])
+    with answer_lock(folder) if folder else contextlib.nullcontext():
+        sdir, w = open_prompt_of(q)
+        if sdir is not None:
+            post_answer(sdir, w, stored['send'], stored['sent'], stored['by'], stored['reason'],
+                        qid=q['qid'], **stored['auto'])
+            return {'session': sdir.name, 'prompt_id': w.get('id'), 'sent': stored['sent']}
+    # the supervisor took the message meanwhile, or the prompt is gone
+    return posted_before(q, stored, inbox=False) or {'stale': w}
 
 
 def posted_before(q, stored, inbox=True):

@@ -89,7 +89,8 @@ which task stopped and why, at the top.
 ## 1. Decided without you
 | When | Decision | Made by | Why | How to change it |
 Every entry of `without_user`, none skipped, oldest first. "Made by":
-"autopilot, no reply in <N> min" for `auto` (from `waited_min`), "agent,
+"autopilot, not asked" for `auto` with the reason `decide = 0`,
+"autopilot, no reply in <N> min" for another `auto` (from `waited_min`), "agent,
 trivial" for a prompt answered at once (its reason starts with `trivial:`),
 "agent" for the agent's other choices and fixes, "autopilot" for supervisor
 choices, "model router" for `agrouter` fallbacks, "plan runner" for

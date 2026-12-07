@@ -106,7 +106,7 @@ since this one already ran.
 
 | Argument | Path |
 |---|---|
-| A path to an existing plan file | `AP flow start --kind simple --task "<plan title>"`, then a SIMPLE worker with the plan: it checks the file (`references/plan-check.md`) and continues from the explanation. |
+| A path to an existing plan file | `AP flow start --kind simple --task "<plan title>"`, then a SIMPLE worker with the plan: it checks the file (`references/plan-check.md`) and continues from the explanation (with `decide = 0`: from the run). |
 | Text | The task for Step 2. |
 | Nothing | Ask the user to describe what to build or change, in one open question. |
 
@@ -135,6 +135,11 @@ question (`decide`, 60 min) with the explanation as its details file,
 runs the plan and publishes the run. The chosen implement option is the
 consent to run and to open the pull request.
 
+The exception is `[timeouts] decide = 0`. Then the worker skips the
+explanation and the question, and runs the plan right after the plan
+review ("No Implement Question" in `references/worker.md`). The setting
+is the consent to run and to open the pull request.
+
 ## Step 4 — COMPLEX Path
 
 1. Start the design worker ("Design Worker" in `references/worker.md`).
@@ -157,6 +162,8 @@ are, relay the head question as "Showing Questions" says, restart lost
 workers and start the next ready stories (`references/orchestrator.md`). The user can ask about the
 flow or have it changed at any time: "stop" gives `AP flow stop`, a
 request about one story goes to its session (`references/control.md`).
+Answer a status request in the layout of "The Status of All Stories" in
+`references/monitoring.md`.
 
 Without subagents, use inline mode: this chat takes both roles, one story
 at a time, and never blocks in `question wait` ("Inline Mode" in
@@ -182,7 +189,9 @@ and delete the watchdog cron job, when one exists.
   `references/hosts.md`). Put nothing after it.
 - Ask before starting implementation: the `decide` question of a SIMPLE
   flow, or the design-review question of an epic. Without a reply in
-  time, the recommendation is taken.
+  time, the recommendation is taken. The one exception is `decide = 0`:
+  a SIMPLE flow then starts its run with no question. The design-review
+  question of an epic stays.
 - Keep updates short: the driver's lines as they are, tables for
   summaries.
 

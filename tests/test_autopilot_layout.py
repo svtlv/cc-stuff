@@ -35,7 +35,8 @@ SUPERVISOR_METHODS = {
     'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
                 'review_plan_file', 'process_inbox', 'take_answer', 'queue_answer_line',
-                'deliver', 'set_deadline', 'check_deadline'],
+                'deliver', 'set_deadline', 'check_deadline', 'extend_pending',
+                'answer_at_deadline'],
     'progress': ['plan_progress', 'task_position', 'announce_step', 'agent_activity_age',
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
                  'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
@@ -364,6 +365,60 @@ class RouteAgentDocs(unittest.TestCase):
         driver = self.text('driver.md')
         self.assertIn('`haiku`', driver)
         self.assertIn('gpt-6-luna', driver)
+
+
+class InstallDocWindowsRows(unittest.TestCase):
+    """The Windows install rows tell the chat to run PowerShell with `pwsh` first."""
+
+    TOKENS = ('pwsh', 'powershell.exe', 'PSModulePath')
+
+    def setUp(self):
+        path = SKILLS / 'autopilot-setup/references/install.md'
+        self.text = path.read_text(encoding='utf-8')
+
+    def windows_rows(self):
+        rows = [line for line in self.text.splitlines()
+                if line.startswith('| Windows (PowerShell)')]
+        self.assertEqual(len(rows), 2)
+        return rows
+
+    def test_both_windows_rows_name_the_shell_order_and_the_variable(self):
+        rows = self.windows_rows()
+        self.assertIn('ralphex', rows[0])
+        self.assertIn('agrouter', rows[1])
+        for row in rows:
+            for token in self.TOKENS:
+                with self.subTest(row=row[:40], token=token):
+                    self.assertIn(token, row)
+
+    def test_the_note_under_the_tables_has_the_shared_explanation_and_examples(self):
+        head = '## Windows PowerShell Commands'
+        self.assertEqual(self.text.count(head), 1)
+        note = self.text.split(head, 1)[1].split('\n## ', 1)[0]
+        for token in self.TOKENS:
+            with self.subTest(token=token):
+                self.assertIn(token, note)
+        self.assertIn('# Git Bash', note)
+        self.assertIn('```powershell', note)
+        for row in self.windows_rows():
+            self.assertIn('Windows PowerShell Commands', row)
+
+
+class BacklogLinks(unittest.TestCase):
+    """Every relative link in the backlog points to a file."""
+    BACKLOG = ROOT / 'docs/backlog'
+    LINK_RE = re.compile(r'\]\(([^)#\s]+\.md)\)')
+
+    def test_every_relative_link_in_the_backlog_resolves(self):
+        for path in sorted(self.BACKLOG.glob('*.md')):
+            for link in self.LINK_RE.findall(path.read_text(encoding='utf-8')):
+                if link.startswith('http'):
+                    continue
+                with self.subTest(file=path.name, link=link):
+                    target = path.parent / link
+                    # the runner moves a finished plan to completed/ after the last test run
+                    moved = target.parent / 'completed' / target.name
+                    self.assertTrue(target.exists() or moved.exists())
 
 
 if __name__ == '__main__':

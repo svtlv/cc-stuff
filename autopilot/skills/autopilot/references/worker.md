@@ -18,45 +18,89 @@ front of every `AP` command, so every worktree uses the same flow state.
    that waits (`--from <label>`), so the user knows who waits.
 2. Claim the stage first: `AP flow claim --flow <flow> --worker <label>
    --stage <stage> [--step <id>]`.
-3. Pass `--worker <label>` to every command that takes it (`question
+3. Run `AP policy` in the folder of the brief, and run it again right
+   before the implement step. Only its output decides. It wins over the
+   `Implement` field of the brief, which holds the value of the flow
+   start. When the `decide` timeout there is 0, follow "No Implement
+   Question" below: add no `decide` question.
+4. Pass `--worker <label>` to every command that takes it (`question
    wait`, `design ...`, `publish`, `backlog add`). The lease shows that the
    worker is alive.
-4. Watch a runner session with `AP next <session> --worker <label>` in a
+5. Watch a runner session with `AP next <session> --worker <label>` in a
    loop. It holds a worker lease, keeps the owner chat and posts nothing.
    A worker of type `watch` (its brief says so) only watches. It blocks in
    `AP next <session> --worker <label>` with the default long timeout and
    never polls in short chunks (`--timeout 60`). It runs on the cheapest
    model, so a long blocking call costs almost nothing.
-5. Answer a trivial prompt at once with its recommendation: `AP answer
-   <session> <answer flags> --by agent --reason "trivial: <why>"`
+6. Answer a trivial prompt at once with its recommendation: `AP answer
+   <session> --prompt <id> <answer flags> --by agent --reason "trivial: <why>"`
    ("Critical or Trivial" in `response-times.md`).
-6. Send a critical prompt to the queue with the `relay:` line of `next`:
+7. Send a critical prompt to the queue with the `relay:` line of `next`:
 
    ```
    AP question add --flow <flow> --from <label> --session <session> --prompt <id> \
      --question "<short question>" --recommend <N> --reason "<why>" --decision <key>
    ```
 
+   A free-text prompt has no options. Its `relay:` line has
+   `--recommend-text`. Without a recommendation, drop that flag: the
+   question then has no timer.
+
    Then run `AP question wait <qid> --worker <label>` in a loop until it
    returns `answered`, `stale` or `cancelled`. An answered session question
    is already sent to the runner. For a question without a session, use
    `--option` values and act on the answer yourself.
-7. Write a side finding (a real problem outside the task) as a backlog
+8. Write a side finding (a real problem outside the task) as a backlog
    item: `AP backlog add ... --flow <flow> --worker <label>` (`backlog.md`).
    Do not fix it in this flow.
-8. Recover the own session per `recovery.md`. Never edit files outside
+9. Recover the own session per `recovery.md`. Never edit files outside
    the own folder or worktree.
-9. When the stage ends, run `AP flow release --flow <flow> --worker
-   <label>` and return one short JSON object as the last message:
+10. When the stage ends, run `AP flow release --flow <flow> --worker
+    <label>` and return one short JSON object as the last message:
 
-   ```json
-   {"worker": "story-3", "stage": "run", "step": "3", "state": "done",
-    "session": "<id>", "plan": "docs/plans/<file>.md", "pr": "<url>",
-    "questions": ["<qid>"], "backlog": ["docs/backlog/<file>.md"], "notes": "<one line>"}
-   ```
+    ```json
+    {"worker": "story-3", "stage": "run", "step": "3", "state": "done",
+     "session": "<id>", "plan": "docs/plans/<file>.md", "pr": "<url>",
+     "questions": ["<qid>"], "backlog": ["docs/backlog/<file>.md"], "notes": "<one line>"}
+    ```
 
 A cancelled question means the flow stops (`flow stop`): end the stage,
 release the claim and return the summary with `"state": "stopped"`.
+
+### No Implement Question (`decide = 0`)
+
+`[timeouts] decide = 0` (also `0s`, `now`) is the consent of the user to
+each implementation, and to publish its run. `AP policy` shows it as
+`"timeout": 0` of `decide` (`null` still asks). Before `AP run`:
+
+1. Add no `decide` question.
+2. Take the place that `AP place` recommends. A story worker uses its
+   story worktree.
+3. Log the decision:
+
+   ```
+   AP log --flow <flow> --kind decision --by auto --question "Implement <story or plan>?" \
+     --text "Implement <story or plan> → implement in <place>" --reason "decide = 0"
+   ```
+
+`flow next` posts this line to the chat once: `⏩ Implement <story or
+plan> → implement in <place> (decide = 0)`. The run, the publish and the
+merge do not change. A restarted worker that watches a run session does
+not log the decision again.
+
+With `recommended: null` from `AP place` there is no place to take. Do
+not add a `decide` question. Add a recovery question with no
+recommendation, so it has no timer:
+
+```
+AP question add --flow <flow> --from <label> --kind question \
+  --question "No place for the run: <why>. Fix it, then reply." \
+  --reason "<why>" --decision recovery
+```
+
+After the reply, run `AP place` again. With a place, go on without a
+question. With `null`, ask again. On a "stop" reply, release the claim
+and return `"state": "stopped"`.
 
 ## SIMPLE Worker
 
@@ -67,6 +111,11 @@ question to the user.
 1. Claim the stage `plan`. Run `AP plan --desc "<task>" --flow <flow>`
    and watch it. Relay the critical planner questions. The plan draft and
    the plan review questions are trivial: answer them at once.
+
+   With `decide = 0`, go from the plan review (for a plan file as the
+   input: from the plan check) to step 4. Skip steps 2 and 3: no
+   explanation and no question. Run `AP place --plan <plan> --flow
+   <flow>` and log the decision ("No Implement Question" above).
 2. Explain the plan with `explain-summarize` ("Finding explain-summarize"
    in `hosts.md`). Write the result to a details file in the flow folder.
 3. Run `AP place --plan <plan> --flow <flow>`. Ask the implement-or-stop
@@ -81,7 +130,8 @@ question to the user.
    ```
 
 4. Claim the stage `run`. Run `AP run --plan <plan> --flow <flow>` with
-   the `run_args` of the chosen place, and watch it to the end.
+   the `run_args` of the chosen place (with `decide = 0`: of the
+   recommended place), and watch it to the end.
 5. Run `AP publish <run-session> --worker <label> --body-file <file>`.
 6. Release the claim and return the summary.
 
@@ -190,6 +240,8 @@ decides otherwise in the chat, and the orchestrator puts it in the brief:
 One worker runs one story of an epic: plan, run, publish and merge. The
 approved epic is the consent: a story plan has no implement-or-stop
 question.
+With `decide = 0`, log the decision before step 3, with the story
+worktree as the place ("No Implement Question" above).
 
 1. Claim the stage `plan` with `--step <id>`. Run `AP design worktree
    <id> --flow <flow> --worker <label>` and go to the returned worktree.

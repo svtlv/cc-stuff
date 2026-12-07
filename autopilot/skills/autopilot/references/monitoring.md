@@ -83,10 +83,11 @@ are timed by the driver, so they fire even when the chat is idle:
      requirement from the task missing, a wrong file, no tests): then
      `revise` with that gap as feedback;
    - yes/no: the answer that keeps work safe and moving.
-2. Register it: `AP recommend <session> <answer flags> --reason "<one line why>"`.
+2. Register it: `AP recommend <session> --prompt <id> <answer flags>
+   --reason "<one line why>"`, with the id from the `PROMPT` line.
    Then triage it ("Critical or Trivial" in `response-times.md`): answer a
-   trivial prompt now with `--by agent --reason "trivial: ..."`, post one
-   `⏩` line and skip steps 3–4.
+   trivial prompt now with `--prompt <id> --by agent --reason "trivial: ..."`,
+   post one `⏩` line and skip steps 3–4.
 3. Show a critical prompt as **plain text**, never in a blocking dialog, so the monitor keeps
    running ("Showing a Question" in `hosts.md`): question, numbered options,
    the recommended one marked, the clock time of the auto-answer from the
@@ -98,8 +99,9 @@ are timed by the driver, so they fire even when the chat is idle:
    only once, then `next` blocks until a `reminder`, the reply's effect, or
    an `auto-answered` event. A `reminder` event carries the whole form
    (`text`): show it again as the last part, send `AP notify`, and end the
-   turn. A reply → `AP answer <session> ...` (add `--reason` when the user
-   explained); "more time" → `AP extend`. An `auto-answered` event → tell the
+   turn. A reply → the `answer:` line of that prompt, with its
+   `--prompt <id>` (add `--reason` when the user explained); "more time" →
+   `AP extend` with the same `--prompt`. An `auto-answered` event → tell the
    user what was chosen and why.
 5. Late replies: see `response-times.md`.
 
@@ -259,3 +261,39 @@ own session with `AP next <session> --worker <label>`. The `next` text of
 a story session names the story too: `session <id> · Story 3: UserService
 · run · running` and `[Story 3: UserService] ...` lines. The worker posts
 nothing: only the orchestrator writes to the user.
+
+### The Status of All Stories
+
+When the user asks for the status ("status of all stories", "how far is
+it?"), read `AP flow status --flow <flow>` and the plan of each running
+story. Answer always in this layout, also after a context compaction or in
+a new chat. Do not design another one.
+
+````markdown
+2 of the 6 stories are done, and 2 are running. There are no open questions.
+
+| # | Story | State | Now |
+|---|---|---|---|
+| 1 | Add the user table | ✅ done | PR #5 |
+| 2 | Add the login page | ✅ done | PR #6 |
+| 3 | Send the welcome mail | ▶ running | Task 3/8 |
+| 4 | Show the profile | ▶ running | PR #8, waits for CI |
+| 5 | Export the data | 🟢 ready | starts when a place opens |
+| 6 | Release | ⏳ waiting | needs 3, 4, 5 |
+
+```
+3, 4, 5 ──▶ 6
+```
+
+**Note:** Each arrow points to a story that waits for the story before it.
+Story 3 is the main blocker.
+````
+
+| Part | Rule |
+|---|---|
+| First line | The number of done and running stories, and the open questions. |
+| `#`, `Story` | Every story of the epic, in the order of its number. |
+| `State` | ✅ done, ▶ running (planning, running, merging), 🟢 ready, ⏳ waiting, ⛔ blocked, ❌ failed. |
+| `Now` | A few words: the pull request, `Task 3/8`, the review round, or the open dependencies (`needs 4`). |
+| Diagram | Only the stories that are left and their dependencies. Leave it out when one story is left. |
+| **Note:** | What the arrows mean, the main blocker and what starts next. |

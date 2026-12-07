@@ -7,7 +7,7 @@ import ctypes
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import plistlib
 import shutil
 import signal
@@ -424,7 +424,7 @@ class LinuxLaunch(LaunchBase):
 
     def test_systemd_run_keeps_a_dollar_and_a_percent_literal(self):
         self.argv = [*SUPERVISE, '/state/${HOME}/s%h/session-1']
-        self.log = Path('/state/${HOME}/s%h/supervisor.log')
+        self.log = PurePosixPath('/state/${HOME}/s%h/supervisor.log')  # also when run on Windows
         self.launch('linux')
         call = self.tools.calls[0]
         self.assertIn('/state/$${HOME}/s%%h/session-1', call)
@@ -896,6 +896,7 @@ class StartResult(unittest.TestCase):
                     unittest.mock.patch.object(sessions, 'launch_supervisor', return_value=job):
                 result = sessions.start_session('plan', 'x', [], 1, None, prompt='x',
                                                 report=False)
+            os.chdir(cwd)  # Windows cannot remove the current folder of a process
         self.assertEqual((result['launch_method'], result['supervisor_pid']),
                          ('systemd-run', 4242))
 
@@ -1297,7 +1298,8 @@ class RunnerSurvives(unittest.TestCase):
         for patch in (
                 unittest.mock.patch.object(os, 'kill', kill),
                 unittest.mock.patch.object(os, 'killpg',
-                                           lambda *a: self.stopped.append(('killpg',) + a)),
+                                           lambda *a: self.stopped.append(('killpg',) + a),
+                                           create=True),  # Windows has no os.killpg
                 unittest.mock.patch.object(common, 'kill_tree',
                                            lambda *a, **k: self.stopped.append(('kill_tree',) + a)),
                 unittest.mock.patch.object(supervisor.Supervisor, 'kill_child',
@@ -2380,6 +2382,37 @@ class ProbeRealProcess(ProbeBase):
             self.assertEqual(facts['status'], 'ended')
 
 
+class PowerShellCommand(unittest.TestCase):
+    ENV = {'PSModulePath': 'C:\\pwsh7', 'psmodulepath': 'C:\\lower', 'PATH': 'C:\\bin', 'KEEP': '1'}
+
+    def build(self, pwsh):
+        which = unittest.mock.patch.object(common.shutil, 'which',
+                                           return_value='C:\\pwsh.exe' if pwsh else None)
+        env = unittest.mock.patch.dict(os.environ, self.ENV, clear=True)
+        with which as found, env:
+            result = common.powershell_command('Get-Date')
+        found.assert_called_once_with('pwsh')
+        return result
+
+    def test_pwsh_runs_the_script_and_the_environment_stays(self):
+        argv, env = self.build(pwsh=True)
+        self.assertEqual(argv, ['pwsh', '-NoProfile', '-NonInteractive', '-Command', 'Get-Date'])
+        self.assertIsNone(env)
+
+    def test_windows_powershell_runs_it_without_psmodulepath(self):
+        argv, env = self.build(pwsh=False)
+        self.assertEqual(argv,
+                         ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Get-Date'])
+        self.assertEqual(env, {'PATH': 'C:\\bin', 'KEEP': '1'})  # both key cases are gone
+
+    def test_the_process_environment_is_not_changed(self):
+        with unittest.mock.patch.object(common.shutil, 'which', return_value=None), \
+                unittest.mock.patch.dict(os.environ, self.ENV, clear=True):
+            before = dict(os.environ)  # on Windows the two key cases are one variable
+            common.powershell_command('x')
+            self.assertEqual(dict(os.environ), before)
+
+
 class ProbeIdentity(unittest.TestCase):
     def ps(self, code=0, out='python autopilot.py _probe_beat /state/job'):
         return unittest.mock.patch.object(common, 'run_quiet', return_value=(code, out))
@@ -2392,14 +2425,30 @@ class ProbeIdentity(unittest.TestCase):
         self.assertIs(run.call_args.kwargs['stderr'], False)
 
     def test_the_windows_command_is_a_win32_process_query(self):
-        with unittest.mock.patch.object(common, 'WINDOWS', True), self.ps() as run:
+        with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                unittest.mock.patch.object(common.shutil, 'which', return_value=None), \
+                self.ps() as run:
             probe.process_command(4321)
         argv = run.call_args.args[0]
         self.assertEqual(argv[0], 'powershell')
+        self.assertNotIn('PSModulePath', run.call_args.kwargs['env'])
         self.assertIn('-NoProfile', argv)
         self.assertIn('Win32_Process', argv[-1])
         self.assertIn('ProcessId=4321', argv[-1])
         self.assertIn('.CommandLine', argv[-1])
+
+    def test_the_windows_command_uses_pwsh_and_keeps_the_environment_when_it_exists(self):
+        with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                unittest.mock.patch.object(common.shutil, 'which', return_value='pwsh.exe'), \
+                self.ps() as run:
+            probe.process_command(4321)
+        self.assertEqual(run.call_args.args[0][0], 'pwsh')
+        self.assertIsNone(run.call_args.kwargs['env'])
+
+    def test_the_posix_command_keeps_the_environment(self):
+        with unittest.mock.patch.object(common, 'WINDOWS', False), self.ps() as run:
+            probe.process_command(4321)
+        self.assertIsNone(run.call_args.kwargs['env'])
 
     def test_an_unreadable_command_line_is_none(self):
         for code, out in ((1, ''), (0, ''), (0, '  \n'), (None, 'no ps')):

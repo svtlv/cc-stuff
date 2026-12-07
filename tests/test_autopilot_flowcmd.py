@@ -107,6 +107,11 @@ class DesignApproval(EpicRepo):
         with self.assertRaisesRegex(questions.QuestionError, 'epic file not found'):
             questions.add(flow, 'design-1', 'Start?', 'ready', 'design', recommend=1,
                           approve_design=str(self.repo / 'none.md'))
+        # `decide = 0` answers a decide question unasked: it must never approve an epic
+        with self.assertRaisesRegex(questions.QuestionError, 'takes --decision design'):
+            questions.add(flow, 'design-1', 'Start?', 'ready', 'decide', recommend=1,
+                          approve_design=str(self.repo / DESIGN))
+        self.assertEqual(questions.list_questions(flow)['open'], 0)
 
 
 def git(cwd, *args):
@@ -475,7 +480,8 @@ class WithRunner(unittest.TestCase):
                                        'runner')
 
     def test_flow_stop_after_the_task_keeps_the_queue_until_the_run_stops(self):
-        env = self.milestone_env()
+        gate = Path(self.tmp.name) / 'gate'  # task 1 ends only after the stop request
+        env = dict(self.milestone_env(), FAKE_GATE=str(gate))
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'add caching',
                           env=env)['flow']
         self.drive('flow', 'claim', '--flow', flow, '--worker', 'simple-1', '--stage', 'run',
@@ -498,6 +504,7 @@ class WithRunner(unittest.TestCase):
         # the worker can still answer what its runner needs before the task boundary
         self.assertEqual(self.drive('question', 'answer', q['qid'], '--choice', '1', '--by',
                                     'user', env=env)['state'], 'answered')
+        gate.write_text('go')
         deadline = time.time() + 30
         while rep['status'] not in ('stopped', 'done', 'failed') and time.time() < deadline:
             rep = self.wait(sid, rep['seq'])
