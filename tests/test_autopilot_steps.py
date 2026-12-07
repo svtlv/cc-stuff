@@ -682,6 +682,10 @@ class RunAndResume(EpicRepo):
 
 class PublishStory(EpicRepo):
 
+    def setUp(self):
+        super().setUp()
+        self.env['AUTOPILOT_LOCK_STALE'] = '1'  # a rerun takes the dead run's lock after 1 s, not 60
+
     def test_publish_step_opens_a_pr_into_the_epic_and_records_the_pushed_commit(self):
         flow, _ = self.start()
         wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)

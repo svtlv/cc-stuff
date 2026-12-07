@@ -2373,7 +2373,9 @@ class Publish(unittest.TestCase):
             '''))
         self.env = dict(os.environ, PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}",
                         AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none',
-                        RALPHEX_CONFIG_DIR=str(base / 'none'))
+                        RALPHEX_CONFIG_DIR=str(base / 'none'),
+                        GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t',  # a CI machine has no identity
+                        GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
         self.n = 0
 
     def session(self, start_branch, status='done', plan='docs/plans/20261116-add-cache.md'):
