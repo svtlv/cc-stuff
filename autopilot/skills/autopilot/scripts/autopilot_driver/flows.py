@@ -99,11 +99,12 @@ def abs_state_root():
     return Path(os.path.abspath(common.state_root()))
 
 
-def start_flow(kind, task, repo, base_branch=None, flow=None):
+def start_flow(kind, task, repo, base_branch=None, flow=None, record=None):
     """Make the flow folder and its flow.json; the dirty files of repo become the baseline.
 
     No kind (or `pending`) starts the flow in triage: the triage question gets a flow id for
-    the queue, and flow kind records the result.
+    the queue, and flow kind records the result. record holds more fields of flow.json (flow
+    rebuild): one write, so no other command sees the flow without them.
     """
     kind = kind or PENDING
     if kind not in KINDS + (PENDING,):
@@ -120,7 +121,7 @@ def start_flow(kind, task, repo, base_branch=None, flow=None):
             'state_root': str(root), 'stage': FIRST_STAGE[kind], 'state': 'active',
             'design': None, 'steps': {},
             'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo),
-            'git_dir': str(common.git_common_dir(repo) or '') or None}
+            'git_dir': str(common.git_common_dir(repo) or '') or None, **(record or {})}
     with common.file_lock(folder / 'flow.lock'):
         if (folder / 'flow.json').exists():
             raise FlowError(f'flow {flow} exists already')

@@ -273,20 +273,20 @@ Test rules (key rules of "Rules for every task"):
 - A shell command that runs the driver sets `AUTOPILOT_MIRROR_FENCE` to its own temp folder in the same call.
 - Delete only the temp state root and temp mirror that the test made.
 
-- [ ] `flow rebuild --flow ID` restores from the mirror first, and stops when that works
-- [ ] Else find the `epic/<slug>` branch (owner mark, or `--epic`), refuse a branch of another live flow, take the owner mark and reuse or make the epic worktree
-- [ ] The base branch is `--base B`, else the branch of the main checkout. Refuse no branch or an `epic/` branch
-- [ ] Find the design on the epic branch: the file in `docs/designs/` with the slug of the branch that `<base>..epic/<slug>` changes
-- [ ] Start the flow with the same ID. Write `kind: complex`, `base_branch`, `design` and the steps (`set_design`), `stage: steps` and the `epic` record (`started`, `branch`, `slug`, `worktree`, `base`, `path`, `remote`, `host`, `title`; `remote` and `host` from `publish_access`). `require_epic`, `design merge` and `design publish` need them
-- [ ] Record the approval of the committed epic blob, and write its bytes to `accepted-design.md`. This blob holds the story table, so it differs from the first approved blob: say this in the `recovery` decision
-- [ ] Mark each story: `done` for a `Merge story N:` commit (`worktree_removed` when no worktree); `running` for a branch with a plan with ticked boxes; `planning` for a branch without them; else `queued`
-- [ ] Search the merge commits only in `git log --first-parent <base>..epic/<slug>`, so a merge of an earlier epic does not count
-- [ ] Look only at the plans that the story branch adds or changes since its fork from the epic branch, and at the uncommitted plans of its worktree. Include `docs/plans/completed/`
-- [ ] Reuse the story worktrees, set their owner marks and log one `recovery` decision with an update line
-- [ ] Document the command in `recovery.md`
-- [ ] Tests: state and mirror lost, the flow comes back from the branches; a merged story with deleted branches is `done`; a branch of another flow is refused
-- [ ] Tests: `design merge` and `design publish` work after a rebuild; a `Merge story 1:` commit of an earlier epic and an inherited completed plan do not change a story state
-- [ ] Run the test suite: it must pass
+- [x] `flow rebuild --flow ID` restores from the mirror first, and stops when that works
+- [x] Else find the `epic/<slug>` branch (owner mark, or `--epic`), refuse a branch of another live flow, take the owner mark and reuse or make the epic worktree
+- [x] The base branch is `--base B`, else the branch of the main checkout. Refuse no branch or an `epic/` branch
+- [x] Find the design on the epic branch: the file in `docs/designs/` with the slug of the branch that `<base>..epic/<slug>` changes
+- [x] Start the flow with the same ID. Write `kind: complex`, `base_branch`, `design` and the steps (`set_design`), `stage: steps` and the `epic` record (`started`, `branch`, `slug`, `worktree`, `base`, `path`, `remote`, `host`, `title`; `remote` and `host` from `publish_access`). `require_epic`, `design merge` and `design publish` need them
+- [x] Record the approval of the committed epic blob, and write its bytes to `accepted-design.md`. This blob holds the story table, so it differs from the first approved blob: say this in the `recovery` decision
+- [x] Mark each story: `done` for a `Merge story N:` commit (`worktree_removed` when no worktree); `running` for a branch with a plan with ticked boxes; `planning` for a branch without them; else `queued`
+- [x] Search the merge commits only in `git log --first-parent <base>..epic/<slug>`, so a merge of an earlier epic does not count
+- [x] Look only at the plans that the story branch adds or changes since its fork from the epic branch, and at the uncommitted plans of its worktree. Include `docs/plans/completed/`
+- [x] Reuse the story worktrees, set their owner marks and log one `recovery` decision with an update line
+- [x] Document the command in `recovery.md`
+- [x] Tests: state and mirror lost, the flow comes back from the branches; a merged story with deleted branches is `done`; a branch of another flow is refused
+- [x] Tests: `design merge` and `design publish` work after a rebuild; a `Merge story 1:` commit of an earlier epic and an inherited completed plan do not change a story state
+- [x] Run the test suite: it must pass
 
 ### Task 9: Verify acceptance criteria
 

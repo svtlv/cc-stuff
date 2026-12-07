@@ -111,21 +111,27 @@ def merge_commit(wt, sha, message):
 def committed(wt, rel):
     """The text of rel in HEAD of wt, or None when HEAD has no such file.
 
-    The verified baseline of a rewrite: a killed write can leave the working file torn. The
-    bytes come as Git stores them (run_quiet would strip the last newline).
+    The verified baseline of a rewrite: a killed write can leave the working file torn.
     """
-    if git(wt, 'cat-file', '-e', f'HEAD:{rel}')[0] != 0:
+    data = committed_bytes(wt, rel)
+    return None if data is None else data.decode('utf-8', errors='replace')
+
+
+def committed_bytes(wt, rel, ref='HEAD'):
+    """The bytes of rel in ref as Git stores them (run_quiet would strip the last newline), or
+    None when ref has no such file."""
+    if git(wt, 'cat-file', '-e', f'{ref}:{rel}')[0] != 0:
         return None
     try:
-        res = subprocess.run(['git', 'cat-file', 'blob', f'HEAD:{rel}'], cwd=str(wt),
+        res = subprocess.run(['git', 'cat-file', 'blob', f'{ref}:{rel}'], cwd=str(wt),
                              capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
                              **common.NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise FlowError(f'cannot read {rel} of HEAD in {wt}: {exc}')
+        raise FlowError(f'cannot read {rel} of {ref} in {wt}: {exc}')
     if res.returncode != 0:
-        raise FlowError(f'cannot read {rel} of HEAD in {wt}: '
+        raise FlowError(f'cannot read {rel} of {ref} in {wt}: '
                         f"{tail(res.stderr.decode('utf-8', errors='replace'))}")
-    return res.stdout.decode('utf-8', errors='replace')
+    return res.stdout
 
 
 def epic_texts(flow, sid, wt, items):

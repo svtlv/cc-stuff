@@ -18,10 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 import test_autopilot  # noqa: E402  (the fake runner; a name import would run its tests)
-from test_autopilot_flows import DRIVER, FlowRepo, git  # noqa: E402
+from test_autopilot_flows import DESIGN, DRIVER, FlowRepo, git  # noqa: E402
+from test_autopilot_steps import EPIC, FLAT, PLAN, EpicRepo  # noqa: E402
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
-    common, events, flows, journal, mirror, supervisor, worktree)
+    common, epicmerge, events, flows, journal, mirror, rebuild, steps, supervisor, worktree)
 
 
 class MirrorRepo(FlowRepo):
@@ -167,6 +168,13 @@ class Restore(MirrorRepo):
         self.assertEqual(self.texts(sdir), ['before session.json'])
         self.ap('flow', 'status', '--flow', flow)
         self.assertEqual(len(self.recoveries(flow)), 1)
+
+    def test_flow_rebuild_takes_the_mirror_when_it_can(self):
+        flow, _, before = self.lost_flow()
+        out = self.ap('flow', 'rebuild', '--flow', flow)
+        self.assertEqual((out['source'], out['rebuilt']), ('mirror', False))
+        self.assertEqual(self.flow_json(flow), before)
+        self.assertEqual(self.ap('flow', 'rebuild', '--flow', flow)['source'], 'state')
 
     def test_flow_next_posts_one_update_line_once(self):
         flow, _, _ = self.lost_flow()
@@ -435,6 +443,139 @@ class LiveLoss(unittest.TestCase):
         self.assertEqual((state['attempt'], state['restarts']), (1, []))
         self.assertFalse(tree.exists())
         self.wait_for('the runner to stop', lambda: not common.pid_alive(state['child_pid']))
+
+
+class Rebuild(EpicRepo):
+    """flow rebuild with the state folder and the mirror lost: the mirror is off in this class,
+    so the branches are all that is left."""
+
+    TICKED = PLAN.replace('- [ ] add the table', '- [x] add the table')
+
+    def lose_state(self):
+        self.assertIn(Path(self.tmp.name).resolve(), self.state.resolve().parents)
+        shutil.rmtree(self.state)
+
+    def rebuild(self, flow, **kwargs):
+        return rebuild.rebuild_flow(flow, cwd=str(self.repo), **kwargs)
+
+    def open(self, flow, sid):
+        return Path(steps.open_step(flow, sid)['worktree'])
+
+    def merged(self, flow, sid='1'):
+        self.story(flow, sid, {f'{sid}.txt': 'x\n'})
+        epicmerge.merge_step(flow, sid)
+
+    def recoveries(self, flow):
+        path = self.state / 'flows' / flow / 'decisions.jsonl'
+        return [d for d in common.read_jsonl(path) if d.get('rebuilt')]
+
+    def test_the_flow_comes_back_from_the_branches(self):
+        flow, _ = self.start(FLAT)
+        self.merged(flow)
+        done = self.flow_json(flow)['steps']['1']
+        wt2 = self.open(flow, '2')
+        self.work(wt2, {'docs/plans/completed/20261201-two.md': self.TICKED})
+        wt3 = self.open(flow, '3')
+        self.work(wt3, {'docs/plans/20261201-three.md': PLAN})
+        wt4 = self.open(flow, '4')
+        (wt4 / 'docs/plans').mkdir(parents=True, exist_ok=True)
+        (wt4 / 'docs/plans/20261201-four.md').write_text(self.TICKED, encoding='utf-8')
+        before = self.flow_json(flow)
+        git(self.repo, 'config', '--unset', worktree.owner_key(before['steps']['2']['branch']))
+        self.lose_state()
+        out = self.rebuild(flow)
+        self.assertEqual((out['source'], out['epic'], out['base'], out['design']),
+                         ('branches', EPIC, self.branch, DESIGN))
+        self.assertEqual([out['steps'][k] for k in '12345'],
+                         ['done', 'running', 'planning', 'running', 'queued'])
+        info = self.flow_json(flow)
+        for key in ('kind', 'stage', 'base_branch', 'design'):
+            self.assertEqual(info[key], before[key], key)
+        for key in ('branch', 'slug', 'worktree', 'base', 'path', 'remote', 'host', 'title'):
+            self.assertEqual(info['epic'][key], before['epic'][key], key)
+        one = info['steps']['1']  # its branches are gone: done with no worktree
+        self.assertEqual((one['pr'], one['published_sha'], one['merged_sha'],
+                          one['worktree_removed']),
+                         (done['pr'], done['published_sha'], done['merged_sha'], True))
+        for sid, wt in (('2', wt2), ('3', wt3), ('4', wt4)):
+            step = info['steps'][sid]
+            self.assertEqual(Path(step['worktree']).resolve(), wt.resolve())
+            self.assertEqual(worktree.branch_owner(self.repo, step['branch']), flow)
+        self.assertEqual(info['steps']['2']['plan'], 'docs/plans/completed/20261201-two.md')
+        accepted = (self.state / 'flows' / flow / 'accepted-design.md').read_bytes()
+        self.assertEqual(accepted, (Path(info['epic']['worktree']) / DESIGN).read_bytes())
+        self.assertNotEqual(info['accepted_design']['blob'], before['accepted_design']['blob'])
+        [decision] = self.recoveries(flow)
+        self.assertEqual((decision['kind'], decision['restored']), ('recovery', True))
+        self.assertIn('story table', decision['reason'])
+        updates = self.ap('flow', 'next', '--flow', flow, '--timeout', '0', '--json')['updates']
+        self.assertEqual(len([u for u in updates if 'from the branches' in u]), 1, updates)
+        self.assertEqual(self.rebuild(flow)['source'], 'state')
+        self.assertEqual(len(self.recoveries(flow)), 1)
+
+    def test_design_merge_and_design_publish_work_after_a_rebuild(self):
+        flow, _ = self.start()
+        wt = self.open(flow, '2')
+        self.work(wt, {'docs/plans/20261201-two.md': self.TICKED, 'b.txt': 'b\n'})
+        flows.set_step(flow, '2', 'running')
+        epic_wt = self.epic_wt(flow)
+        git(self.repo, 'worktree', 'remove', str(epic_wt))
+        self.lose_state()
+        out = self.rebuild(flow)
+        self.assertEqual(out['steps'], {'1': 'queued', '2': 'running', '3': 'queued'})
+        self.assertTrue((Path(out['worktree']) / DESIGN).is_file())  # made again
+        self.publish(self.session(flow, '2', wt), wt)
+        self.assertEqual(epicmerge.merge_step(flow, '2')['state'], 'done')
+        final = steps.publish_epic(flow)
+        self.assertEqual((final['base'], final['not_done']), (self.branch, ['1', '3']))
+        self.assertTrue(final['pr']['url'])
+
+    def test_an_earlier_epic_and_an_inherited_plan_change_no_story(self):
+        git(self.repo, 'checkout', '-q', '-b', 'old-story')
+        self.work(self.repo, {'docs/plans/completed/20261101-old.md': self.TICKED})
+        git(self.repo, 'checkout', '-q', self.branch)
+        git(self.repo, 'merge', '-q', '--no-ff', '-m', 'Merge story 1: Old catalog', 'old-story')
+        git(self.repo, 'push', '-q', 'origin', self.branch)
+        flow, _ = self.start()
+        self.open(flow, '2')
+        self.lose_state()
+        self.assertEqual(self.rebuild(flow)['steps'],
+                         {'1': 'queued', '2': 'planning', '3': 'queued'})
+
+    def test_a_story_branch_that_does_not_start_from_the_epic_stays_queued(self):
+        flow, _ = self.start()
+        info = self.flow_json(flow)
+        branch = steps.step_names(info, '1')[0]
+        git(self.repo, 'branch', branch, self.branch)
+        self.lose_state()
+        out = self.rebuild(flow)
+        self.assertEqual(out['steps']['1'], 'queued')
+        self.assertIn(branch, out['notes'][0])
+        self.assertIsNone(worktree.branch_owner(self.repo, branch))
+
+    def test_a_branch_of_another_flow_is_refused(self):
+        flow, _ = self.start()
+        other = 'flow-20261201-000000-beef'
+        with self.assertRaisesRegex(flows.FlowError, f'belongs to the flow {flow}'):
+            self.rebuild(other, epic=EPIC)
+        self.assertEqual(worktree.branch_owner(self.repo, EPIC), flow)
+        self.assertIsNone(flows.load_flow(other))
+
+    def test_the_epic_and_the_base_must_be_clear(self):
+        flow, _ = self.start()
+        self.lose_state()
+        git(self.repo, 'config', '--unset', worktree.owner_key(EPIC))
+        with self.assertRaisesRegex(flows.FlowError, '--epic'):
+            self.rebuild(flow)
+        with self.assertRaisesRegex(flows.FlowError, '--base'):
+            self.rebuild(flow, epic=EPIC, base=EPIC)
+        git(self.repo, 'checkout', '-q', '--detach')
+        with self.assertRaisesRegex(flows.FlowError, '--base'):
+            self.rebuild(flow, epic=EPIC)
+        self.assertIsNone(worktree.branch_owner(self.repo, EPIC))
+        out = self.ap('flow', 'rebuild', '--flow', flow, '--epic', EPIC, '--base', self.branch)
+        self.assertEqual((out['source'], out['base']), ('branches', self.branch))
+        self.assertEqual(worktree.branch_owner(self.repo, EPIC), flow)
 
 
 if __name__ == '__main__':

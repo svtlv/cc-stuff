@@ -35,6 +35,7 @@ from .questions import (
 from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
 from .wake import cmd_notify
 from .publish import cmd_publish
+from .rebuild import cmd_flow_rebuild
 from .steps import cmd_design_publish, cmd_design_worktree
 from .designstart import cmd_design_start
 from .epicmerge import cmd_design_merge
@@ -379,6 +380,13 @@ def build_parser(description=None):
                                         'its pull request is merged')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_flow_cleanup)
+    s = flow.add_parser('rebuild', help='bring a lost flow back: from the state mirror, else '
+                                        'a complex flow from its Git branches')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--epic', help='the epic/<slug> branch (default: the one with the owner mark '
+                                  'of the flow)')
+    s.add_argument('--base', help='the base branch (default: the branch of the main checkout)')
+    s.set_defaults(fn=cmd_flow_rebuild)
     s = flow.add_parser('status', help='stage, claims, restarts, steps and sessions of a flow')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_flow_status)

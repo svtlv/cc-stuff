@@ -58,6 +58,44 @@ posts one update line ("A Loss Under a Live Run" in `driver.md`). When the
 mirror is lost too, the supervisor writes its session records from memory.
 The line then says when the flow record is lost.
 
+## A Lost State Folder and Mirror
+
+When the state folder and the mirror are both gone, the Git branches still
+hold the flow. Run this in the repository:
+
+```
+AP flow rebuild --flow ID [--epic epic/<slug>] [--base B]
+```
+
+```
+mirror ──yes──► restore it, stop
+   │ no
+   ▼
+epic/<slug> ──► design ──► flow.json ──► one state for each story
+```
+**Note:** the command uses the mirror when it can. Else it reads the epic
+branch, its design and the story branches.
+
+| What | Where it comes from |
+|---|---|
+| epic branch | the owner mark of the flow, else `--epic` |
+| base branch | `--base`, else the branch of the main checkout |
+| design | the file in `docs/designs/` with the slug of the branch that the epic changes |
+| story `done` | a `Merge story N:` commit of the epic |
+| story `running` | a story branch with a plan that has ticked boxes |
+| story `planning` | a story branch with no ticked box |
+| story `queued` | no story branch |
+
+- It reuses the epic and story worktrees and sets the owner marks. It makes
+  only the epic worktree when that one is gone.
+- The accepted design is now the committed one. It holds the story table, so
+  it differs from the first approved revision.
+- It logs one `recovery` decision. `flow next` posts it as one update line.
+- Claims, questions and runner sessions do not come back. Claim a new worker
+  for each story that is not done. Before `design merge`, run and publish the
+  story again: the runner skips the ticked tasks.
+- A SIMPLE flow has no epic branch. Start a new flow for it.
+
 ## Known Problems
 
 | Signal in `last_error` / `recent_errors` | Fix | Safe without asking |
