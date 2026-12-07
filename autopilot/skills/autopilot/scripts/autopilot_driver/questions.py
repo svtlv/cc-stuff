@@ -285,6 +285,8 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
     info = require_flow(flow)
     review = design_review(flow, info, approve_design, kind) if approve_design else None
     if review:
+        if decision == 'decide':  # `decide = 0` answers it unasked: never approve an epic so
+            raise QuestionError('--approve-design takes --decision design, not decide')
         kind = 'yesno'
     sender, question, reason = (one_line(x) for x in (sender, question, reason))
     for value, flag in ((sender, '--from'), (question, '--question'), (reason, '--reason')):

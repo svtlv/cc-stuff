@@ -107,6 +107,11 @@ class DesignApproval(EpicRepo):
         with self.assertRaisesRegex(questions.QuestionError, 'epic file not found'):
             questions.add(flow, 'design-1', 'Start?', 'ready', 'design', recommend=1,
                           approve_design=str(self.repo / 'none.md'))
+        # `decide = 0` answers a decide question unasked: it must never approve an epic
+        with self.assertRaisesRegex(questions.QuestionError, 'takes --decision design'):
+            questions.add(flow, 'design-1', 'Start?', 'ready', 'decide', recommend=1,
+                          approve_design=str(self.repo / DESIGN))
+        self.assertEqual(questions.list_questions(flow)['open'], 0)
 
 
 def git(cwd, *args):
