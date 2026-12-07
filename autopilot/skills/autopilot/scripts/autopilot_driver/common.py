@@ -55,6 +55,7 @@ WATCH_GAP_S = float(os.environ.get('AUTOPILOT_WATCH_GAP_S', 180))
 # owner is taken over (the lock of a live owner is never taken over)
 LOCK_WAIT_S = float(os.environ.get('AUTOPILOT_LOCK_WAIT_S', 900))
 LOCK_STALE_S = float(os.environ.get('AUTOPILOT_LOCK_STALE_S', 60))
+EMPTY_LOCK_S = 1  # an empty lock file that is younger: its owner writes it right now
 RELEASE_TRIES = 500  # Windows: the tries, 10 ms apart, to remove the own lock file
 FLOW_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 
@@ -552,7 +553,8 @@ def file_lock(path, wait=None, stale=None, poll=0.05):
             owner = lock_owner(path)
             if owner:
                 raw, pid, started, proc = owner
-                if time.time() - started > stale and time.monotonic() >= next_check:
+                age = stale if pid else max(stale, EMPTY_LOCK_S)
+                if time.time() - started > age and time.monotonic() >= next_check:
                     next_check = time.monotonic() + 1  # owner_gone starts ps: not at each poll
                     if owner_gone(pid, proc) and _take_over(path, raw):
                         continue

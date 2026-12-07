@@ -593,7 +593,7 @@ The driver copies the records of each flow and session into
 | Folder | Mirrored |
 |---|---|
 | `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/` |
-| `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `ops/` |
+| `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `guard.json`, `ops/` |
 
 Leases and locks are not mirrored. `cli` imports `mirror`, which puts its
 functions into the hooks of `common`: `on_written` (after `atomic_write`),
@@ -718,7 +718,7 @@ autopilot.py
         delivery
         answers
         watch · doctor · probe
-        quota
+        quota · watchdog
         rebuild
         runcmd · epicmerge · designstart
         cleanup
@@ -726,7 +726,7 @@ autopilot.py
         proberesume · routing
         capabilities · publish · templates
         readiness
-        backlog · chataccount · gitlock · events
+        backlog · chataccount · gitlock · events · guard
         flows
         design
         uncommitted
@@ -758,6 +758,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job` |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
 | `watchdogjob.py` | the user job of the watchdog behind its fence: `auto_start_allowed` (no job for a state root in a temp folder, with the test-only switch, or on an error), and the only functions that call the job manager for it or write or remove its job file |
+| `guard.py` | the guard record of a session (`guard.json`: `start` at the session start, `keep` for a check of the watchdog), the run folder and its branch, the chain of resumed sessions (`newest`), the name of the move lock |
+| `watchdog.py` | the watchdog: which lost session gets a restart (`decide`: `restart`, `skip` or `needs the user`, with a reason) |
 | `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` |
 | `proberesume.py` | `probe codex-resume`: the same-session check of a Codex resume through the wrapper |
 | `patterns.py` | regular expressions and fixed texts that read the runner output |

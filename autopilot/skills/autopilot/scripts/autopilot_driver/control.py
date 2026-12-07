@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import common, jobs, journal, procinfo, questions, sessions, uncommitted
+from . import common, guard, jobs, journal, procinfo, questions, sessions, uncommitted
 from .common import (
     die, emit, log_decision, now, read_json, session_active, session_dir, state_root, write_json)
 from .flows import FlowError, load_flow, record_step, step_id
@@ -29,11 +29,21 @@ SHOWN_GAP = r'(?:\\[0-7]{3}|\\[nrt]|M-(?:\^.|[^^])|\^[A-Z]|[^A-Za-z0-9_./-])+?'
 
 
 def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
-    """The v1 stop of one session: at once, or queued after the current task (or cancelled).
+    """The stop of one session: at once, or queued after the current task (or cancelled).
 
     Returns the result that `stop` prints; a queued stop of a session that does not run
-    raises FlowError.
+    raises FlowError. It holds the move lock of the session, so the watchdog does not resume a
+    session that the user stops.
     """
+    try:
+        with common.file_lock(Path(sdir) / guard.MOVE_LOCK, stale=0):
+            return stop_here(sdir, after_task, cancel, by, reason)
+    except common.LockTimeout as exc:
+        raise FlowError(f'another command moves session {sdir.name} now: {exc}') from exc
+
+
+def stop_here(sdir, after_task, cancel, by, reason):
+    """stop_session, under the move lock of the session."""
     st = read_json(sdir / 'state.json', {}) or {}
     if after_task or cancel:
         if not session_active(st):

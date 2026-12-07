@@ -226,20 +226,20 @@ The Windows task shows no console window:
 - Create: `guard.py`, `watchdog.py`, `tests/test_autopilot_guard.py`
 - Modify: `sessions.py`, `control.py`, `mirror.py`, `references/driver.md`
 
-- [ ] Add `guard.py`: read and write `guard.json`, record `follows_chat`, and find the newest session of a chain
-- [ ] Call the guard from `sessions.launch_session`; a resumed session copies the count and mark of its source
-- [ ] In `launch_session`, a resume with no chat environment keeps the owner and tab of its source
-- [ ] Add `guard.json` to `mirror.MIRRORED`
-- [ ] Add rules (a) to `watchdog.py`; the result is `restart`, `skip` or `needs the user` with a reason
-- [ ] Add the two skips of (a): a session younger than 2 minutes, and a live owner of `ops/resume.lock` or `move.lock`
-- [ ] In `control.stop_session`, take `<session>/move.lock` (`stale=0`); if Story 6 is merged, keep its one lock
-- [ ] Check the branches of rules 8 and 9 in the run folder, also for a `--worktree` run
-- [ ] Add the open-journal exception to rules 3 and 7
-- [ ] Add both new modules to `driver.md`
-- [ ] Write tests: one for each rule of (a), a session that starts now, a session in a stop, an unguarded old session, the copy, the owner and tab
-- [ ] Write tests: a draft `epic.pr` with work left, a `merging` story, a `--worktree` run after a branch change in the source checkout
-- [ ] Write tests: a killed resume after `launch` (story and no story), and rule 7 for sessions with no story
-- [ ] run project test suite - must pass before task 3
+- [x] Add `guard.py`: read and write `guard.json`, record `follows_chat`, and find the newest session of a chain
+- [x] Call the guard from `sessions.launch_session`; a resumed session copies the count and mark of its source
+- [x] In `launch_session`, a resume with no chat environment keeps the owner and tab of its source
+- [x] Add `guard.json` to `mirror.MIRRORED`
+- [x] Add rules (a) to `watchdog.py`; the result is `restart`, `skip` or `needs the user` with a reason
+- [x] Add the two skips of (a): a session younger than 2 minutes, and a live owner of `ops/resume.lock` or `move.lock`
+- [x] In `control.stop_session`, take `<session>/move.lock` (`stale=0`); if Story 6 is merged, keep its one lock
+- [x] Check the branches of rules 8 and 9 in the run folder, also for a `--worktree` run
+- [x] Add the open-journal exception to rules 3 and 7
+- [x] Add both new modules to `driver.md`
+- [x] Write tests: one for each rule of (a), a session that starts now, a session in a stop, an unguarded old session, the copy, the owner and tab
+- [x] Write tests: a draft `epic.pr` with work left, a `merging` story, a `--worktree` run after a branch change in the source checkout
+- [x] Write tests: a killed resume after `launch` (story and no story), and rule 7 for sessions with no story
+- [x] run project test suite - must pass before task 3
 
 ### Task 3: Restart lost sessions in one check
 

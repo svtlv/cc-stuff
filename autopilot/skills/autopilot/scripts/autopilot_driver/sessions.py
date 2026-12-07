@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, common, hostenv, jobs
+from . import account, common, guard, hostenv, jobs
 from .common import (
     die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
@@ -387,6 +387,10 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     # a session of a flow with flow.json belongs to the flow's owner chat and tab (the
     # orchestrator), not to the worker that starts it
     owner, tab = session_owner(flow)
+    chat, chat_tab = host_session_id(), own_tab()
+    if source and not chat:  # no chat resumes it: it stays with the chat of its source
+        old = read_json(state_root() / 'sessions' / source / 'session.json', {}) or {}
+        chat, chat_tab = old.get('owner'), old.get('tab')
     # the account of this environment, read once: a resume records the account that resumes it
     record = account.current()
     # a worker session: its prompts wait for the flow's question queue, with a safety deadline
@@ -417,17 +421,19 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         log_decision(sdir, kind='decision', by='autopilot',
                      text=f"copied but kept in the source checkout: {', '.join(wt['kept_here'][:8])}",
                      reason='these files had changes before the flow started; only a copy moved')
-    # the last file of the folder: from here a rerun of a journal only starts the supervisor
-    write_json(sdir / 'session.json', {
+    meta = {
         'start_branch': start_branch or None,
         'kind': kind, 'target': target, 'repo': repo, **command,
-        'owner': owner or host_session_id(), 'tab': tab or own_tab(), 'account': record,
+        'owner': owner or chat, 'tab': tab or chat_tab, 'account': record,
         'max_restarts': max_restarts, 'created': now(),
         'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}',
         'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
         **({'baseline': baseline} if baseline is not None else {}),
-        **({'queue_prompts': True} if queued else {}), **(extra or {})})
+        **({'queue_prompts': True} if queued else {}), **(extra or {})}
+    guard.start(sdir, meta)
+    # the last file of the folder: from here a rerun of a journal only starts the supervisor
+    write_json(sdir / 'session.json', meta)
     job = launch_supervisor(sdir, repo, flow)
     return session_result(sdir, read_json(sdir / 'session.json'), {'pid': job.pid}, job.method)
 
