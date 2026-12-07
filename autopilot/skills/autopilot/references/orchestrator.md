@@ -67,6 +67,7 @@ Agent tool, in the background; Codex: a subagent). Give it a brief with:
 | Input | the task, the plan path, or the epic file and the story ID |
 | Implement | `ask` or `decide = 0`, from `AP policy` ("No Implement Question" in `worker.md`) |
 | Rules | read `references/worker.md` and follow the part for its role |
+| Safety | a test or smoke test uses its own `mktemp -d` folder in a new variable, inside one shell call; never delete or write the live state folder, a flow file, the state mirror or another story's worktree; never `rm` the worktree, the state root or the mirror |
 | Resume | for a restart: what the last worker finished (`flow status`, the session) |
 
 The worker claims its stage first (`AP flow claim --flow <flow> --worker

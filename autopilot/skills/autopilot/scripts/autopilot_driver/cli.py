@@ -507,6 +507,7 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_timer_nudge)
     s = sub.add_parser('_shim')
     s.add_argument('name')
+    s.add_argument('sdir')
     s.add_argument('rest', nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_shim)
     return p

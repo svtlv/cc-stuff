@@ -4,12 +4,23 @@ from pathlib import Path
 from . import common
 from .common import die, emit
 from .ini import cli_config_paths, merged
+from .plancheck import FENCE_RE, TASK_HEADER_RE
 
 DESIGNS_DIR = 'docs/designs'
 BACKLOG_DIR = 'docs/backlog'
 ARCHITECTURE_DIR = 'docs/architecture'
 DEFAULT_PLANS_DIR = 'docs/plans'
 ROOT_CONTEXT = ('CLAUDE.md', 'AGENTS.md')
+# the section that every run adds to its plan: it holds no checkbox, so it is no task
+SAFETY_HEADING = '## Safety rules for every task (autopilot)'
+SAFETY_RULES = (
+    'Run each test or smoke test with your own folder: make it with `mktemp -d`, keep it in a '
+    'variable with a new name (for example `TMP_STATE`) and use it inside one shell call.',
+    'Never delete or write the live autopilot state folder (`~/.local/state/autopilot`), a '
+    'flow file, the state mirror or the worktree of another story.',
+    'Never run `rm` on this worktree, the state root or the mirror, or on `AUTOPILOT_STATE_DIR` '
+    'or another variable that the runner set.',
+)
 # the backlog README groups the item links under one heading per `worth` value
 BACKLOG_HEADINGS = {
     'yes': '## Actionable (`worth: yes`)',
@@ -111,6 +122,47 @@ def create_layout(repo):
     return dict(detect_layout(repo), created=created)
 
 
+def ensure_safety_rules(plan):
+    """Put the safety section into the plan, before its first task, once. True when it did.
+
+    A `##` heading right above the first task (`## Implementation Steps`) stays with its
+    tasks: the section goes above it. The line ends of the file stay as they are.
+    """
+    plan = Path(plan)
+    if not plan.is_file():
+        return False
+    lines = plan.read_bytes().decode('utf-8', 'surrogateescape').splitlines(keepends=True)
+    if any(line.rstrip() == SAFETY_HEADING for line in lines):
+        return False
+    end = '\r\n' if lines and lines[0].endswith('\r\n') else '\n'
+    at, fence = len(lines), None
+    for number, line in enumerate(lines):
+        mark = FENCE_RE.match(line)
+        if fence:
+            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
+                fence = None
+        elif mark:
+            fence = mark.group(1)
+        elif TASK_HEADER_RE.match(line.rstrip('\r\n')):
+            at = number
+            break
+    above = at - 1
+    while above >= 0 and not lines[above].strip():
+        above -= 1
+    if at < len(lines) and above >= 0 and lines[above].startswith('## '):
+        at = above
+    head = ''.join(lines[:at])
+    if head and not head.endswith('\n'):
+        head += end
+    if head and not head.endswith(end + end):
+        head += end
+    section = end.join([SAFETY_HEADING, '', *(f'- {rule}' for rule in SAFETY_RULES)]) + end
+    tail = ''.join(lines[at:])
+    text = head + section + (end + tail if tail else '')
+    common.write_text_atomic(plan, text.encode('utf-8', 'surrogateescape'))
+    return True
+
+
 def context_block(layout):
     """The text `plan` adds to the description: context files and the side-finding rule."""
     parts = ['Autopilot context:']
@@ -119,6 +171,9 @@ def context_block(layout):
     parts.append('Side findings: fix a small issue inside the scope of this plan now; record '
                  f"any other real issue as a backlog item in {layout['folders']['backlog']['path']}/ "
                  '(one file per item) and do not fix it in this plan.')
+    parts.append('Give the plan this rule for every task: a test uses its own new folder from '
+                 'mktemp -d and never deletes or writes the autopilot state folder, a flow file '
+                 'or another worktree.')
     return ' '.join(parts)
 
 

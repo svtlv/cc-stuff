@@ -78,15 +78,15 @@ Test rules (key rules of "Rules for every task"):
 - No Orca, login or network. Fast tests for Ubuntu, Windows and macOS. Python 3.9, standard library only.
 - Use temp folders only.
 
-- [ ] In `layout.py`, add the fixed section `## Safety rules for every task (autopilot)` and `ensure_safety_rules(plan)`. The text says: own `mktemp -d` folder, new variable name, one shell call; never delete or write the live state folder, a flow file, the mirror or another story's worktree; never `rm` the worktree, the state root or the mirror
-- [ ] The function puts the section before the first task header, with no checkboxes. It keeps the line ends and adds the section only once
-- [ ] Call it in `launch_session` for each `run` session (also on `resume`). Add one sentence to `context_block` that asks the planner for the rule
-- [ ] In `spawn`, make a new per-session temp folder. Set `AUTOPILOT_STATE_DIR` to its `state/` folder and remove `AUTOPILOT_SESSION`. Remove the temp folder when the supervisor ends
-- [ ] `spawn` writes the shims into `<temp folder>/bin` and puts that folder on `PATH`, not `<sdir>/bin`. Remove the `write_shims` call of the launch
-- [ ] `write_shims` writes the session folder into the `fzf` and `autopilot-editor` shims, and `cmd_shim` reads it from its argument
-- [ ] Put the same rule into the orchestrator brief and the worker brief
-- [ ] Tests: no value of the runner environment, also not `PATH`, holds the real state root or session folder (update the old `AUTOPILOT_SESSION` and `PATH` assertions); the shims work without those variables; the plan gets the section once and `check-plan` still accepts it; both briefs and the context line carry the rule
-- [ ] Run the test suite: it must pass
+- [x] In `layout.py`, add the fixed section `## Safety rules for every task (autopilot)` and `ensure_safety_rules(plan)`. The text says: own `mktemp -d` folder, new variable name, one shell call; never delete or write the live state folder, a flow file, the mirror or another story's worktree; never `rm` the worktree, the state root or the mirror
+- [x] The function puts the section before the first task header, with no checkboxes. It keeps the line ends and adds the section only once
+- [x] Call it in `launch_session` for each `run` session (also on `resume`). Add one sentence to `context_block` that asks the planner for the rule
+- [x] In `spawn`, make a new per-session temp folder. Set `AUTOPILOT_STATE_DIR` to its `state/` folder and remove `AUTOPILOT_SESSION`. Remove the temp folder when the supervisor ends
+- [x] `spawn` writes the shims into `<temp folder>/bin` and puts that folder on `PATH`, not `<sdir>/bin`. Remove the `write_shims` call of the launch
+- [x] `write_shims` writes the session folder into the `fzf` and `autopilot-editor` shims, and `cmd_shim` reads it from its argument
+- [x] Put the same rule into the orchestrator brief and the worker brief
+- [x] Tests: no value of the runner environment, also not `PATH`, holds the real state root or session folder (update the old `AUTOPILOT_SESSION` and `PATH` assertions); the shims work without those variables; the plan gets the section once and `check-plan` still accepts it; both briefs and the context line carry the rule
+- [x] Run the test suite: it must pass
 
 ### Task 2: Refuse a story branch of another epic
 

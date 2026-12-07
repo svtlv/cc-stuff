@@ -116,5 +116,7 @@ def cmd_supervise(args):
             sup.event('failed', error=f'supervisor crashed: {exc!r}', category='internal',
                       reason='autopilot helper error')
             raise
+        finally:
+            sup.remove_runner_folder()
     finally:
         jobs.release_job(method, label)  # the last step, also after a crash

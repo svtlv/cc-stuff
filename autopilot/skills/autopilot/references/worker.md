@@ -54,7 +54,11 @@ front of every `AP` command, so every worktree uses the same flow state.
    item: `AP backlog add ... --flow <flow> --worker <label>` (`backlog.md`).
    Do not fix it in this flow.
 9. Recover the own session per `recovery.md`. Never edit files outside
-   the own folder or worktree.
+   the own folder or worktree. A test or smoke test uses its own
+   `mktemp -d` folder in a new variable (for example `TMP_STATE`), inside
+   one shell call. Never delete or write the live state folder, a flow
+   file, the state mirror or another story's worktree. Never `rm` the
+   worktree, the state root or the mirror.
 10. When the stage ends, run `AP flow release --flow <flow> --worker
     <label>` and return one short JSON object as the last message:
 

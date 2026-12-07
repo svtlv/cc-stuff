@@ -25,6 +25,7 @@ from autopilot_driver import (  # noqa: E402
     capabilities, common, docsconfig, doctor, events, hooks, ini, jobs, patterns, place, plancheck,
     report, runcmd, sessions, sleepguard, supervisor, templates, timing, updates, wake, watch,
     worktree)
+from autopilot_driver.layout import SAFETY_HEADING  # noqa: E402
 
 
 def prepare_worktree(repo, plan, cli_args, path=None, baseline=None):
@@ -572,6 +573,8 @@ class AutopilotDriver(unittest.TestCase):
         kinds = [e['kind'] for e in st['events']]
         self.assertIn('error', kinds)
         self.assertIn('restart', kinds)
+        # the launch put the safety rules into the plan of the run
+        self.assertEqual(plan.read_text(encoding='utf-8').count(SAFETY_HEADING), 1)
 
     def test_missing_tools_point_to_setup(self):
         env = {k: v for k, v in self.env.items()
@@ -735,7 +738,11 @@ class AutopilotDriver(unittest.TestCase):
         self.assertTrue(updates[1].startswith('✓ Task 1/2 done'), updates)
         self.assertEqual(updates[-1], '■ Stopped after Task 1/2. Say "resume" to continue from the next one.')
         self.assertIn('- [ ] c', (self.repo / 'p.md').read_text())  # task 2 untouched
+        plan = self.repo / 'p.md'  # a plan of an earlier driver has no safety rules
+        plan.write_text(plan.read_text(encoding='utf-8').replace(SAFETY_HEADING, '## Old'),
+                        encoding='utf-8')
         resumed = self.drive('resume', sid, env=env)
+        self.assertEqual(plan.read_text(encoding='utf-8').count(SAFETY_HEADING), 1)
         self.assertEqual(resumed['flow'], start['flow'])
         self.assertNotEqual(resumed['session'], sid)
         self.drive('stop', resumed['session'], env=env)
@@ -1376,7 +1383,7 @@ class HostPortability(unittest.TestCase):
     def test_windows_shims_quote_interpreter_and_use_valid_crlf(self):
         with tempfile.TemporaryDirectory(prefix='autopilot with spaces ') as tmp:
             with unittest.mock.patch.object(common, 'WINDOWS', True):
-                bindir = sessions.write_shims(Path(tmp))
+                bindir = sessions.write_shims(Path(tmp), Path(tmp) / 'bin')
             for name in ('fzf', 'autopilot-editor'):
                 text = (bindir / f'{name}.cmd').read_bytes()
                 self.assertIn(f'"{sys.executable}" -X utf8'.encode('utf-8'), text)

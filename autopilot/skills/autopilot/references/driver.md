@@ -259,13 +259,33 @@ execution by itself.
 
 The CLI asks questions through `fzf` when it is on `PATH` and through a
 numbered list otherwise. The supervisor puts a `fzf` shim first on the CLI's
-`PATH`: it records the question and options, then exits as "no match", and
+`PATH` (in the temp folder of the runner, "The Runner Environment" below): it records the question and options, then exits as "no match", and
 the CLI reads the typed answer from stdin. On Windows the shim is
 `fzf.cmd`; the runner finds it through `PATHEXT` and Windows starts batch
 files through `cmd.exe` on its own. The CI test launches it the same way
 (resolved path, no shell). Draft review always uses the numbered list. `VISUAL`/`EDITOR` point at a shim that copies
 `draft-edited.md` into the CLI's temporary file, which makes "Interactive
 review" work without a terminal.
+
+## The Runner Environment
+
+A task of a plan runs shell commands, so the runner never gets a path of
+the live state.
+
+| Variable | Value for the runner |
+|---|---|
+| `AUTOPILOT_STATE_DIR` | `state/` in a new temp folder of the supervisor (unset would give the live default) |
+| `AUTOPILOT_SESSION` | removed |
+| `PATH` | `bin/` of the same temp folder first: the `fzf` and `autopilot-editor` shims |
+
+Each shim holds the session folder in its own text and passes it to
+`_shim`. The supervisor writes the shims again for each attempt and
+removes the temp folder when it ends.
+
+Each `run` launch (also `resume`) puts the section `## Safety rules for
+every task (autopilot)` into the plan, above its first task, once. It
+holds no checkbox. The plan context line of `plan` asks the planner for
+the same rule.
 
 ## Restart Policy
 
@@ -530,7 +550,8 @@ autopilot.py
         flows
         design
         uncommitted
-        timing · place · plancheck · docsconfig · layout · routerlog
+        timing · place · docsconfig · layout · routerlog
+        plancheck
         ini · configfile · journal · limits · remotes · updates · wake · worktree
         sleepguard
         jobs
@@ -569,7 +590,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the flow cache (`routes.json`) and the `route` decision line |
 | `doctor.py` | repository config states, `doctor` (also the launch method and sleep guard of active sessions), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |
-| `layout.py` | the docs folders, context files and the plan context line, `layout` |
+| `layout.py` | the docs folders, context files and the plan context line, the safety section of a run plan (`ensure_safety_rules`), `layout` |
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
 | `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
@@ -601,7 +622,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `control.py` | `stop`, `resume` (keeps the story of the session), `_shim` |
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
-| `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |
+| `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner environment and its temp folder, the runner process, the restart loop, `ResumeBlocked` |
 | `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections |
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
 | `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (for a `queue_prompts` session, `queue: true`: a safety deadline of 3 x `runtime` that a queue question holds, and the supervisor decides an answer at it under the queue lock `questions.lock`, where `question add` checks that the prompt is open; it decides every answer at a deadline under the session lock `answer.lock`, where `answer`, `recommend`, `extend` and the queue delivery check the prompt and write, so a reply that one of them accepted is never replaced; under those locks it only puts the answer in the inbox, and it writes to the runner after it releases them), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |

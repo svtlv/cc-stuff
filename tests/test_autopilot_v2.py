@@ -242,6 +242,7 @@ class PlanContext(Repo):
         prompt, extra = sessions.plan_prompt('add caching ', str(self.repo))
         self.assertTrue(prompt.startswith('add caching Autopilot context: Side findings:'), prompt)
         self.assertIn('backlog item in docs/backlog/', prompt)
+        self.assertIn('its own new folder from mktemp -d', prompt)
         self.assertEqual(extra, {'context': {'files': [], 'backlog': 'docs/backlog'}})
         self.write('CLAUDE.md')
         self.write('docs/architecture/overview.md')

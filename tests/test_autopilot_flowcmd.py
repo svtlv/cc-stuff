@@ -307,8 +307,11 @@ class StopDuringALaunch(FlowState):
 
     def test_a_stop_before_the_launch_starts_no_runner(self):
         popen = unittest.mock.Mock()
-        with unittest.mock.patch.object(sessions, 'write_shims',
-                                        lambda sdir: flowcmd.stop_flow(self.flow)), \
+        def stop_in_the_launch(flow):  # a step of the launch before the flow lock
+            flowcmd.stop_flow(self.flow)
+            return False
+
+        with unittest.mock.patch.object(sessions, 'queue_prompts', stop_in_the_launch), \
                 self.fake_processes(popen), \
                 unittest.mock.patch.object(common, 'emit') as emit, \
                 unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:
