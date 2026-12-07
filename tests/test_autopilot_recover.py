@@ -507,6 +507,8 @@ class SimpleFlow(Recover):
         item = self.one(self.flow)
         self.check(item, stage='run', command=f'AP run --plan {PLAN} --flow {self.flow}')
         self.assertIn('Implement here', item['why'])
+        self.assertIn(f'AP place --plan {PLAN} --flow {self.flow}', item['brief']['text'])
+        self.assertIn('run_args', item['brief']['text'])
 
     def test_the_answers_stop_and_revise_of_the_decide_question(self):
         self.claim(self.flow, 'simple-1', 'decide')
@@ -535,6 +537,14 @@ class SimpleFlow(Recover):
         self.assertEqual((out['items'], out['why']), (
             [], 'it is finished: Opened pull request https://github.com/o/r/pull/7'))
         self.assertIn('worker simple-1 has no work left', out['notes'][0])
+
+    def test_the_claim_of_the_next_stage_replaces_the_lost_claim(self):
+        self.claim(self.flow, 'simple-1', 'run')
+        self.add_session(self.flow, status='done')
+        self.check(self.one(self.flow), stage='publish', replaces=['simple-1'])
+        out = flows.claim(self.flow, 'simple-1-r1', 'publish')
+        self.assertEqual((out['replaced'], out['restarts']), (['simple-1'], 1))
+        self.assertEqual(self.flow_json(self.flow)['workers']['simple-1']['state'], 'lost')
 
     def test_a_released_worker_is_not_replaced_but_a_new_one_starts(self):
         self.claim(self.flow, 'simple-1', 'run', lost=False)
@@ -738,8 +748,9 @@ class Stories(Recover):
         first = self.add_session(self.flow, step='1')
         self.add_op(self.flow, 'run-step', '1', {'plan': PLAN}, data={'session': first})
         self.story(self.flow, '2', 'running', worktree=str(self.repo), plan=PLAN)
-        self.claim(self.flow, 'story-2', 'run', '2')
+        self.claim(self.flow, 'story-2', 'run', '2', lost=False)  # two claims, both lost later
         self.claim(self.flow, 'story-2b', 'publish', '2')
+        self.lose(self.flow, 'story-2')
         second = self.add_session(self.flow, step='2')
         self.add_op(self.flow, 'design-start', params={'design': DESIGN, 'blob': 'x'})
         qid = self.ask(self.flow, 'story-2b', 'choice')

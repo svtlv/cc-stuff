@@ -269,6 +269,10 @@ def push_run(args, sdir, meta, st, story, ops):
     journal when the tip is the one before or after its backlog commit; any other tip makes a
     new run (settle_older logs what the older one did). A story holds its publish lock.
     """
+    if not story and meta.get('flow'):  # what the user chose in the chat: flow publish-choice
+        choice = (load_flow(meta['flow']) or {}).get('publish_choice') or {}
+        args.mode = args.mode or choice.get('mode')
+        args.draft = args.draft or bool(choice.get('draft'))
     mode = args.mode or 'pr'
     branch, folder, base, base_why = run_work(meta)
     if story:

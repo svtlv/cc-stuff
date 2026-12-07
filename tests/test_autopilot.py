@@ -2387,6 +2387,27 @@ class Publish(unittest.TestCase):
         self.assertEqual((rgit['branch'], len(rgit['commits'])), ('add-cache', 1))
         self.assertIn('Opened pull request', rgit['published'])
 
+    def test_the_recorded_choice_of_the_user_holds_without_the_flags(self):
+        self.work('add-cache')
+
+        def ap(*args):
+            res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo,
+                                 env=self.env, capture_output=True, text=True)
+            return json.loads(res.stdout.strip().splitlines()[-1])
+        flow = ap('flow', 'start', '--kind', 'simple', '--task', 'add a cache')['flow']
+
+        def run():
+            sid = self.session('master')
+            path = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid / 'session.json'
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), flow=flow)))
+            return sid
+        ap('flow', 'publish-choice', '--flow', flow, '--mode', 'off')
+        out = self.publish(run())
+        self.assertEqual((out['mode'], out['pushed']), ('off', False), out)
+        ap('flow', 'publish-choice', '--flow', flow, '--draft')
+        out = self.publish(run())
+        self.assertEqual((out['mode'], out['pr']['draft']), ('pr', True), out)
+
     def test_feature_worktree_targets_the_branch_it_was_created_from(self):
         git(self.repo, 'branch', 'develop')
         git(self.repo, 'push', '-q', 'origin', 'develop')

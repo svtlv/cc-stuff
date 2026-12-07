@@ -75,7 +75,7 @@ a lost one. Use its lines in this order:
 | `at`, `done`, `draft`, `why` | Where the work stopped, and what is done. Do nothing of this again. |
 | `first` | Run this claim first. |
 | `folder` | Go to this folder. |
-| `run` | Run this command, then go on with the next step of the role. |
+| `run` | Run this command, then go on with the next step of the role. When `why` asks for the `run_args` of a place, add them to this command. |
 | `open questions` | Questions that still wait for the user. Do not ask them again. After `run`, wait for each one with `AP question wait <qid> --worker <label>`. |
 
 **Note:** the table shows the order of the work. The `run` command comes
@@ -207,8 +207,9 @@ outcome:
 A run always opens a pull request; no config changes this. The user
 decides otherwise in the chat, and the orchestrator puts it in the brief:
 "push only" gives `--mode push`, "don't push" or "keep it local" gives
-`--mode off`, and "open it as a draft" adds `--draft`. Log the choice with
-`AP log --flow <flow> --by user` and put it in the summary.
+`--mode off`, and "open it as a draft" adds `--draft`. Record the choice with
+`AP flow publish-choice --flow <flow>` and the same options, and put it in the
+summary. `publish` reads the record, so the choice also holds after a kill.
 
 ## Story Worker
 

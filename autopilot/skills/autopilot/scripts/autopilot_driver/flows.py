@@ -206,9 +206,9 @@ def claim_key(stage, step):
 def claim(flow, worker, stage, step=None):
     """Record that worker works on stage (and step) of the flow, before any runner starts.
 
-    An active claim of another worker for the same stage and step belongs to a lost worker:
-    it becomes `lost` and the restart count of that stage and step goes up by one. A claim of
-    the same worker for the same stage and step only renews it.
+    An active claim of another worker for the same step belongs to a lost worker when it has
+    the same stage or its lease lapsed: it becomes `lost` and the restart count of this stage
+    and step goes up by one. A claim of the same worker for the same stage and step renews it.
     """
     if stage not in STAGES:
         raise FlowError(f"bad stage {stage!r}: use {', '.join(STAGES)}")
@@ -222,10 +222,10 @@ def claim(flow, worker, stage, step=None):
         workers = info.setdefault('workers', {})
         restarts = info.setdefault('restarts', {})
         key = claim_key(stage, step)
-        replaced = []
+        replaced, gone = [], {w['worker'] for w in lapsed_workers(flow, info)}
         for label, other in workers.items():
-            if label != worker and other.get('state') == 'active' and \
-                    other.get('stage') == stage and other.get('step') == step:
+            if label != worker and other.get('state') == 'active' and other.get('step') == step \
+                    and (other.get('stage') == stage or label in gone):
                 other.update(state='lost', ended=now(), replaced_by=worker)
                 replaced.append(label)
         if replaced:

@@ -284,6 +284,7 @@ every flag.
 | Command | Purpose |
 |---|---|
 | `flow start`, `flow kind`, `flow status`, `flow list`, `flow stop` | Start a flow (in triage without `--kind`), record the triage result, show the state for a new chat, find the flows of a repository, stop a whole flow |
+| `flow publish-choice` | Record that the user wants a push only, no push or a draft pull request; `publish` applies it, also after a kill |
 | `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
 | `flow next` | The orchestrator's watch call for the whole flow |
 | `flow recover` | What continues a flow after a kill: one action (`finish-op`, `watch`, `resume`, `continue`, `new-worker` or `blocked`) and a brief for each lost part. It changes nothing |

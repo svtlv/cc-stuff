@@ -78,7 +78,7 @@ def open_prompt_of(q):
         return STALE, None, (f"the session now waits on prompt {w['id']}"
                              if w.get('id') is not None
                              else 'the session prompt was answered, dropped or ended')
-    if st.get('pid') and not common.pid_alive(st['pid']):  # lost: a resume asks it again
+    if session_lost(st):  # a resume asks it again
         return PENDING, sdir, w
     if answer_pending(sdir, st):
         return STALE, None, 'the session prompt was answered outside the queue'

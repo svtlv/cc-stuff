@@ -141,6 +141,8 @@ class ResumeCase(kill.KillCase):
             ctx.qid = questions.add(ctx.flow, 'worker-1', 'Pick a store', 'fewer services',
                                     'choice', recommend=2, session=OLD, prompt=7)['qid']
             questions.shown(ctx.qid)
+        if state.get('pid') == os.getpid():  # a live supervisor has its start token too
+            state.setdefault('pid_token', common.process_token(os.getpid()))
         self.edit_state(ctx.old, **state)  # an ended session takes no question
         ctx.asked = self.question(ctx)
         return ctx
@@ -931,8 +933,11 @@ class GapBeforeTheResume(GapCase):
             with self.in_case(ctx):
                 return delivery.open_prompt_of(self.question(ctx))
         self.assertEqual(stands(), (delivery.PENDING, ctx.old, PROMPT))
-        self.edit_state(ctx.old, pid=os.getpid())
+        self.edit_state(ctx.old, pid=os.getpid(), pid_token=common.process_token(os.getpid()))
         self.assertEqual(stands(), (delivery.OPEN, ctx.old, PROMPT))
+        if common.process_token(os.getpid()):  # a live process with the pid of the supervisor
+            self.edit_state(ctx.old, pid_token='another start')
+            self.assertEqual(stands(), (delivery.PENDING, ctx.old, PROMPT))
         self.edit_state(ctx.old, pid=GONE)
         folder = self.new_session(ctx)
         self.rebind(ctx)

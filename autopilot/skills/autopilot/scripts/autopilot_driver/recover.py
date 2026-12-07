@@ -357,8 +357,10 @@ class Part:
         if answer and answer.lower().startswith('revise'):
             return Step('plan', f"{q['qid']}: revise the plan {plan} ({answer}), then ask again")
         if answer or claimed == 'run':
-            return Step('run', f"{q['qid']}: {answer} (add the run_args of this place)" if answer
-                        else f'the plan {plan} is ready', self.run_command(plan), repo)
+            why = f"{q['qid']}: {answer}" if answer else f'the plan {plan} is ready'
+            return Step('run', f'{why}; first run AP place --plan {quote(plan)} --flow {flow} and '
+                        'add the run_args of the chosen place to the run command',
+                        self.run_command(plan), repo)
         return Step('explain', f'the plan {plan} is ready: explain it, then ask the decide question',
                     f'AP place --plan {quote(plan)} --flow {flow}', repo)
 

@@ -39,6 +39,15 @@ def set_kind(flow, kind, reason=None):
     return {'flow': flow, 'kind': kind, 'stage': FIRST_STAGE[kind]}
 
 
+def set_publish_choice(flow, mode, draft=False):
+    """Record what the user chose in the chat for the publish of a single run: `publish` reads it
+    from flow.json, so a worker that continues the flow after a kill keeps the choice."""
+    with edit_flow(flow) as info:
+        info['publish_choice'] = {'mode': mode, 'draft': draft}
+    flow_note(flow, f'publish choice: mode {mode}' + (', draft' if draft else ''), by='user')
+    return {'flow': flow, 'publish_choice': {'mode': mode, 'draft': draft}}
+
+
 def live_steps(flow):
     """The story ids (None for a session without a story) of the live runner sessions."""
     return {step_id(s['step']) for s in flow_sessions(flow) if s['alive']}
@@ -146,6 +155,10 @@ def cmd_flow_start(args):
 
 def cmd_flow_kind(args):
     run_flow_command(set_kind, args.flow, args.kind, args.reason)
+
+
+def cmd_flow_publish_choice(args):
+    run_flow_command(set_publish_choice, args.flow, args.mode, args.draft)
 
 
 def cmd_flow_status(args):

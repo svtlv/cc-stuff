@@ -217,6 +217,11 @@ state. The orchestrator only starts or informs the worker.
 | `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |
 | `worker <label> has no work left` | Run the `flow release` command of the line. |
 
+When the user says how to publish a single plan ("push only", "keep it
+local", "open it as a draft"), record it at once with `AP flow publish-choice
+--flow <flow>` ("Publish" in `worker.md`). `publish` reads this record, so a
+restarted worker keeps the choice.
+
 ## Parallel Stories
 
 Each story starts only after all its dependencies are merged. The driver
