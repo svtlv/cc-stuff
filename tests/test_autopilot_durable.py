@@ -587,7 +587,7 @@ ALLOWED_RAW_WRITES = {
     ('steps.py', 'write_text'): 'the helper for files that Git tracks in a worktree',
     ('steps.py', 'write_files'): 'the design file in the integration worktree',
     ('supervisor/core.py', '__init__'): 'output.log: the output stream of the runner',
-    ('templates.py', 'router_template'): 'a temporary folder',
+    ('templates.py', 'read_router_template'): 'a temporary folder',
     ('templates.py', 'write_config_init'): 'config files and their backups',
     ('templates.py', 'write_wrapper'): 'the routing wrapper scripts',
 }

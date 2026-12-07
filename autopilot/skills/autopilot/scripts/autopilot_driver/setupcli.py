@@ -139,7 +139,7 @@ def cmd_setup_check(args):
     # the environment of the launch of new work, so a check sees what a run gets
     env = sessions.launch_env(account.current(), path_rule=True)
     common.emit({'ok': True, **setupcheck.report(common.git_root(), env, entries,
-                                                 getattr(args, 'cli_args', ()))})
+                                                 getattr(args, 'cli_args', ()), args.routing)})
 
 
 def add_parsers(sub):
@@ -176,8 +176,13 @@ def add_parsers(sub):
 
     s = sub.add_parser('setup-check', description=(
         'The final check of setup, in the environment of a run: the tools and the commands that '
-        'a run starts, the agent logins, the setup items of the repository and the gh or glab '
-        'login. Give the runner flags of the request after `--`. It sends no paid request.'))
+        'a run starts, the agent logins, the setup items of the repository, one push dry run and '
+        'the gh or glab login. Give the runner flags of the request after `--`. Without '
+        '--routing it sends no paid request.'))
     s.add_argument('--repo-tools', metavar='FILE|-',
                    help='the tool list of this repository (JSON, as `tools --list`)')
+    s.add_argument('--routing', action='store_true', help=(
+        'also make one paid router decision with the classifier key, when the repository uses '
+        'the router: agrouter can send the question again after an overload answer, until its '
+        'short timeout'))
     s.set_defaults(fn=cmd_setup_check)

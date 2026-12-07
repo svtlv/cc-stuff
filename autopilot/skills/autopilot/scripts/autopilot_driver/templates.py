@@ -79,22 +79,26 @@ def runner_template():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def router_template():
+class TemplateError(Exception):
+    """A tool gave no config template; the text says why."""
+
+
+def read_router_template(program=ROUTER, env=None):
     """The router's commented embedded defaults, as it writes them for a new global config.
 
     agrouter installs that template on its first run into an empty AGROUTER_CONFIG_DIR. Run it
     there, from an empty directory and with no key, so it reads no user config, sends no
     classifier request (it fails with classifier_no_key) and never touches the real global file.
+    program and env: the router and the environment of the caller, else those of this process.
     """
-    if not shutil.which(ROUTER):
-        die('not installed: agrouter; run the autopilot-setup skill first')
     tmp = state_root() / f'router-{secrets.token_hex(4)}'
     (tmp / 'cwd').mkdir(parents=True)
-    env = {k: v for k, v in os.environ.items() if k != 'AGROUTER_CLASSIFIER_API_KEY'}
+    env = {k: v for k, v in (os.environ if env is None else env).items()
+           if k != 'AGROUTER_CLASSIFIER_API_KEY'}
     env['AGROUTER_CONFIG_DIR'] = str(tmp / 'global')
     try:
         try:
-            res = subprocess.run(**command_kwargs([ROUTER, '--api-key=', '-p', 'template']),
+            res = subprocess.run(**command_kwargs([program, '--api-key=', '-p', 'template']),
                                  capture_output=True, text=True, encoding='utf-8',
                                  errors='replace', timeout=60, cwd=tmp / 'cwd', env=env,
                                  stdin=subprocess.DEVNULL)
@@ -103,12 +107,23 @@ def router_template():
             out = str(exc)
         src = tmp / 'global' / 'config'
         if not src.exists():
-            die(f'agrouter wrote no config template (upgrade agrouter): {out[-300:]}')
+            raise TemplateError(
+                f'agrouter wrote no config template (upgrade agrouter): {out[-300:]}')
         text = src.read_text(encoding='utf-8')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # a template holds no secret; clear any key value anyway before it reaches a repository
     return re.sub(r'(?m)^(\s*[#;]?\s*api_key\s*=).*$', r'\1', text)
+
+
+def router_template():
+    """read_router_template for a command: an error ends it."""
+    if not shutil.which(ROUTER):
+        die('not installed: agrouter; run the autopilot-setup skill first')
+    try:
+        return read_router_template()
+    except TemplateError as exc:
+        die(str(exc))
 
 
 def autopilot_template():

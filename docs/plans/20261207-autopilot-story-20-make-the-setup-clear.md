@@ -698,21 +698,22 @@ Note from Task 11: `setupcheck.report(repo, env, entries, cli_args)` builds the 
 **Files:**
 - Modify: `autopilot_driver/setupcheck.py`, `setupcli.py`, `autopilot/skills/autopilot/references/driver.md`, `autopilot/skills/autopilot-setup/references/install.md`
 - Modify: `tests/test_autopilot_setupcheck.py`
+- Done also: new `autopilot_driver/routecheck.py` (the router check, so `setupcheck.py` stays small); `templates.py`, `capabilities.py`, `tests/test_autopilot_durable.py`
 
 Note from Task 12: `setupcheck.run_push` ends the process tree after its timeout, but it joins stderr into stdout; the router check needs the two apart. `FakeTools` in the tests patches it, so give the router run its own patched function.
 
-- [ ] add `--routing`: run one decision only with this flag and only when the router is needed and a key is set
-- [ ] call `routing.repo_classifier_keys` first; start no agrouter when it finds a key or fails
-- [ ] write the temporary `.agrouter/config` of decision 23, so that only one stage can ask; remove the folder after the run
-- [ ] describe `--routing` in its help and in `driver.md` as one paid decision, which agrouter can send again after an overload answer, until the short timeout
-- [ ] sort the result as in decision 23; read the JSON of stdout, with its stages, and only the HTTP status of stderr
-- [ ] without the flag, leave the router item out
-- [ ] correct "Verifying" in `install.md`: a `reason` field means that the routing failed, also with exit code 0
-- [ ] write tests with a patched runner: success, 401, 403, no key, config error, network failure, service failure, no classifier request
-- [ ] write tests: without `--routing` no router process starts; no key and no stderr text in the output
-- [ ] write tests: a repository `url`, `api_key`, unknown provider or unreadable config starts no agrouter
-- [ ] write tests: the temporary config leaves one model with two or more efforts and the effective provider; ready needs exactly one asked stage; no usable model starts no agrouter
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 14
+- [x] add `--routing`: run one decision only with this flag and only when the router is needed and a key is set
+- [x] call `routing.repo_classifier_keys` first; start no agrouter when it finds a key or fails
+- [x] write the temporary `.agrouter/config` of decision 23, so that only one stage can ask; remove the folder after the run
+- [x] describe `--routing` in its help and in `driver.md` as one paid decision, which agrouter can send again after an overload answer, until the short timeout
+- [x] sort the result as in decision 23; read the JSON of stdout, with its stages, and only the HTTP status of stderr
+- [x] without the flag, leave the router item out
+- [x] correct "Verifying" in `install.md`: a `reason` field means that the routing failed, also with exit code 0
+- [x] write tests with a patched runner: success, 401, 403, no key, config error, network failure, service failure, no classifier request
+- [x] write tests: without `--routing` no router process starts; no key and no stderr text in the output
+- [x] write tests: a repository `url`, `api_key`, unknown provider or unreadable config starts no agrouter
+- [x] write tests: the temporary config leaves one model with two or more efforts and the effective provider; ready needs exactly one asked stage; no usable model starts no agrouter
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 14
 
 ### Task 14: Move setup detail from `SKILL.md` to references
 
@@ -800,6 +801,8 @@ Note from Task 12: `setupcheck.run_push` ends the process tree after its timeout
 - Create: `references/final-check.md`
 - Modify: `tests/test_autopilot_setup.py`
 
+Note from Task 13: `setup-check --routing` adds the item `router_decision`. False is a refused key, no key or a config error, and the text says which. Null is "not checked" and is not a refused key.
+
 - [ ] make the final check the last step of each path: `AP setup-check --repo-tools <list>`
 - [ ] pass the runner flags of the original request to `doctor` and `setup-check`, after `--`
 - [ ] when the original request is an epic and the remote is read-only, say before it starts that `design start` needs push access
@@ -845,6 +848,8 @@ Note from Task 12: `setupcheck.run_push` ends the process tree after its timeout
 **Files:**
 - Create: `autopilot_driver/templaterecord.py`, `configchanges.py`, `tests/test_autopilot_changes.py`, template fixtures for an old and a new version in `tests/fixtures/`
 - Modify: `autopilot_driver/templates.py`, `updates.py`, `capabilities.py`, `doctor.py`, `tools.py`, `setupcheck.py`, `setupcli.py`, `autopilot/skills/autopilot/references/driver.md`
+
+Note from Task 13: `templates.read_router_template(program, env)` raises `templates.TemplateError` already, and `router_template()` still ends the command. Do the same for `runner_template`. `capabilities.router_settings(text, paths)` merges a router template with config files.
 
 - [ ] let `runner_template` and `router_template` raise an error that a caller can catch; `config-init` keeps its messages
 - [ ] in `templates.py`, read a template into key names, built-in values and comment text, per section and key; read active and commented key lines, not prose

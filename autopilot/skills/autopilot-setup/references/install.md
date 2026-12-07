@@ -158,9 +158,11 @@ official install link and continue.
 |---|---|---|
 | Runner | `ralphex.windows --version` | `ralphex vX.Y.Z-windows.N` |
 | Router | `agrouter --version` | `vX.Y.Z` |
-| Router key and routing (Unix) | `agrouter --cli claude -p "rename one local variable" < /dev/null` | one JSON line with `cli`, `model`, `effort` |
-| Router key and routing (PowerShell) | `'' \| agrouter --cli codex -p "rename one local variable"` (pick the usable CLI) | one JSON line with `cli`, `model`, `effort` |
+| Router key and routing (Unix) | `agrouter --cli claude -p "rename one local variable" < /dev/null` | one JSON line with `cli`, `model`, `effort` and no `reason` |
+| Router key and routing (PowerShell) | `'' \| agrouter --cli codex -p "rename one local variable"` (pick the usable CLI) | one JSON line with `cli`, `model`, `effort` and no `reason` |
 
-The routing check makes one paid classifier request; say so before running
-it. Exit `2` with a config message means a config error; an authentication
-error means a wrong key.
+The routing check makes paid classifier requests; say so before running it.
+A `reason` field in the JSON means that the routing failed, also with exit
+code `0`: `--cli` leaves the CLI known, so agrouter does not stop. The code
+`classifier_unauthorized` means a wrong key. Exit `2` with a config message
+means a config error.

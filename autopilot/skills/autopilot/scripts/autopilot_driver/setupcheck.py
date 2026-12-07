@@ -4,8 +4,9 @@ It looks up and starts the commands that a run starts, in the environment of the
 item is {item, required, ready, text, fix}: ready is True, False, or None when the driver cannot
 check it, which never blocks. A command that a repository file sets never starts, and no check
 goes through a routing wrapper or `agrouter exec`: that can send a paid request. The Git remote
-gets one push dry run, which changes nothing and cannot ask for a password. No text holds a
-config value or the output of a tool.
+gets one push dry run, which changes nothing and cannot ask for a password. Only with
+`routing` does the router make one paid decision (routecheck). No text holds a config value or
+the output of a tool.
 """
 import os
 import re
@@ -15,7 +16,7 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from . import capabilities, common, gate, remotes, toolcheck, tools
+from . import capabilities, common, gate, remotes, routecheck, toolcheck, tools
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
 from .ini import cli_config_paths, merged, redact, router_config_paths
@@ -151,6 +152,15 @@ def from_repository(repo, cli_args, key):
     return bool(repo) and key in merged(cli_config_paths(repo)[1:]).get('', {})
 
 
+def router_files(repo):
+    """The router settings of a run, or None when a file cannot be read: the classifier_key
+    item says that."""
+    try:
+        return merged(router_config_paths(repo))
+    except (OSError, ValueError):
+        return None
+
+
 def agent_check(name, repo, cfg, cli_args, env, host, chat, offline):
     """((True | False | None, reason), fix) of the agent CLI or the command that takes its place:
     it is there, it starts and it is logged in."""
@@ -177,8 +187,7 @@ def agent_check(name, repo, cfg, cli_args, env, host, chat, offline):
     routed = capabilities.codex_routed(repo or host.cwd, cfg) if name == 'codex' \
         else ROUTER in cfg.get('claude_command', '')
     status = capabilities.codex_status if name == 'codex' else capabilities.claude_status
-    ok, why = status(merged(router_config_paths(repo)) if routed else None, path=result['path'],
-                     env=env)
+    ok, why = status(router_files(repo) if routed else None, path=result['path'], env=env)
     state = capabilities.agent_state({'usable': ok, 'reason': why}, offline)
     if why in (capabilities.CLAUDE_LOGGED_OUT, capabilities.CODEX_LOGGED_OUT):
         return state, f'run: {LOGINS[name]}'
@@ -222,16 +231,19 @@ def agent_rows(repo, cfg, executor, checks, cli_args, env):
 
 def local_rows(repo, cfg, routed, cli_args, env):
     """The items of the gate that need only files: the key, the configs and the notifications."""
-    groups = []
+    groups, rows = [], []
     if routed:
-        groups.append(('classifier_key', 'the classifier API key is set',
-                       gate.key_items(repo, routed, env)))
+        try:
+            groups.append(('classifier_key', 'the classifier API key is set',
+                           gate.key_items(repo, routed, env)))
+        except (OSError, ValueError):  # the text of the error can hold a value
+            rows.append(row('classifier_key', None, 'autopilot cannot read a router config, so '
+                                                    'it cannot check the classifier API key'))
     if repo:
         groups.append(('repo_configs', 'the repository configs are there',
                        gate.config_items(repo, cfg)))
     groups.append(('notification_settings', 'no notification setting stops a run',
                    gate.notification_items(repo, cli_args)))
-    rows = []
     for name, good, items in groups:
         rows += [row(i['item'], False, i['text'], i['fix']) for i in items] \
             or [row(name, True, good)]
@@ -385,12 +397,21 @@ def push_rows(repo, remote, host, offline):
     return [row('git_login', False, *login_problem(state, remote)), unknown]
 
 
-def report(repo, env, entries=(), cli_args=()):
-    """{ready, runner_path, items} of the fast checks.
+def router_rows(repo, env, host, executor, agents):
+    """The item of the router decision, none with no key. agents: the agent rows; a CLI that can
+    work is asked for first, the executor before the other one."""
+    broken = {r['item'] for r in agents if r['ready'] is False}
+    clis = sorted(AGENTS, key=lambda name: (f'agent:{name}' in broken, name != executor))
+    found = routecheck.check(repo, env, host, clis)
+    return [row('router_decision', *found)] if found else []
+
+
+def report(repo, env, entries=(), cli_args=(), routing=False):
+    """{ready, runner_path, items} of the checks.
 
     env: the environment of the launch (sessions.launch_env). entries: the tool list of the
-    chat. cli_args: the runner flags of the request. ready is False only when a required item
-    is False.
+    chat. cli_args: the runner flags of the request. routing: also one paid router decision,
+    when the router is needed. ready is False only when a required item is False.
     """
     host, chat = tools.machine(repo, env), tools.machine(repo, os.environ)
     cfg = gate.effective_config(repo, cli_args)
@@ -409,9 +430,11 @@ def report(repo, env, entries=(), cli_args=()):
             if remote[1] in tools.HOST_CLIS else []
         pushed = pool.submit(push_rows, repo, remote, host, offline)
     checks = {name: job.result() for name, job in agents.items()}
-    items = [runner.result(), *(job.result() for job in named), python_row(),
-             *agent_rows(repo, cfg, executor, checks, cli_args, env),
-             *local_rows(repo, cfg, routed, cli_args, env), *pushed.result(),
+    logins = agent_rows(repo, cfg, executor, checks, cli_args, env)
+    items = [runner.result(), *(job.result() for job in named), python_row(), *logins,
+             *local_rows(repo, cfg, routed, cli_args, env),
+             *(router_rows(repo, env, host, executor, logins) if routing and routed else []),
+             *pushed.result(),
              *(job.result() for job in wanted + hosted)]
     return {'ready': not any(i['required'] and i['ready'] is False for i in items),
             'runner_path': env.get('PATH', ''), 'items': items}

@@ -39,7 +39,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `classifier [--provider typesafe\|openai]` | The classifier of agrouter in the global router config (`AGROUTER_CONFIG_DIR`, else `~/.config/agrouter/config`). It never prints a key. Prints `ok`, `path`, `exists`, `changed`, `section` (`classifier.<provider>`), `line` (the active `api_key` line of that section, else null), `editor` (`nano +<line> <path>`, else `vim` or `vi`, null with none of them; `notepad "<path>"` on Windows), `provider`, `provider_source` (`repository`, `global` or `default`), `repo_provider`, `key_set`, `key_source` (`env`, `config` or null; `AGROUTER_CLASSIFIER_API_KEY` wins over a config key) and `env_key_set`. Without `--provider` it only reads, also with no agrouter. With `--provider` it makes `[agrouter] classifier_provider` and the `api_key` line of that provider active, and `section` and `line` name that provider. A missing or empty file gets the full commented template of agrouter with only these lines active, mode 0600, in a folder with mode 0700. A template with no active line is activated in place. Any other file gets only the missing lines: each other line and its line end stay. An active `classifier_provider` of another provider changes; the old key stays. A missing or empty file with no agrouter changes nothing: exit code 1 with `ok` false, `error: "agrouter_missing"`, `path` and `fix`. It refuses to write a file inside a Git repository: edit that file by hand. |
 | `notifications [--prepare\|--on\|--off\|--test CHANNEL]` | The notification channels of ralphex (`telegram`, `slack`, `email`, `webhook`, `custom`) in the global runner config (`RALPHEX_CONFIG_DIR`, else `~/.config/ralphex/config`). It never prints a value. It is not `notify`, the desktop notification. It reads as ralphex does: a key ends at `=` or `:`, a repository value replaces the global one, and an empty repository line replaces only `notify_channels`, `notify_email_to` and `notify_webhook_urls`. Prints `ok`, `path`, `exists`, `changed`, `on` (the channels that are on here), `unknown` (other names in `notify_channels`; text that is not a name shows as `<not a name>`), `channels` (for each channel `on` and `missing`, the needed keys with no value), `repo_path` and `repo_overrides` (the `notify_*` keys of the repository file that replace global values). `--prepare` adds the empty value lines of the channel (for `email` also `notify_smtp_username` and `notify_smtp_password`; `notify_smtp_port` and `notify_smtp_starttls` stay commented, because an empty line of one stops ralphex), makes the file mode 0600 and adds `lines` (key to line number) and `editor` (at the first missing value). `--on` adds the channel to `notify_channels` only when each needed value is in the global file and the repository file does not remove it; else exit code 1 with `ok` false, `error: "missing_values"`, `channel` and `missing`. `--off` takes the channel out of the global `notify_channels` and keeps its values; a repository `notify_channels` can still turn it on. The write rules are those of `classifier`: the commented template for a missing or empty file, only missing lines in other files, no file inside a Git repository. A missing or empty file with no ralphex.windows changes nothing: `error: "ralphex_missing"` with `path` and `fix`. `--test` sends one test message on the channel, in one attempt, and writes no file. It reads only the global file, so a repository chooses no address and no script; the channel need not be on. Success adds `sent` (the channel). Exit code 1 with `error`: `missing_values` (as `--on`), `bad_values` (`keys`: `notify_timeout_ms`, `notify_smtp_port` or `notify_smtp_starttls` that ralphex cannot parse) or `send_failed` (`detail`: the reason, with no secret and no URL). The timeout is `notify_timeout_ms` (unset or 0: 10 seconds, at most 10 minutes). It sends as a run does: a Telegram chat that is not a number gets an `@`; a Slack value that does not start with `C` or `U` is looked up as a public channel name; each webhook URL gets one POST of plain text (`http` and `https` only, no redirect); email uses port 25 when `notify_smtp_port` is not set and STARTTLS only when it is on, and it refuses a login without TLS to a host other than localhost; the custom script gets the result JSON of ralphex on stdin (`mode` is `test`) and exit code 0 means success. The script runs in a new empty folder; a relative path is refused. |
 | `tools [--list FILE\|-]` | The tools of the three setup groups. It installs nothing and writes no file. Prints `ok`, `system` (`darwin`, `linux` or `win32`), `package_manager` (`brew`, `winget`; on Linux `apt-get`, `dnf`, `pacman`, `zypper`, `apk` or `brew`; null with none), `repo`, `remote` (`github`, `gitlab` or null) and `tools`. `group` of a tool is `autopilot` (`ralphex.windows` or `ralphex`, `AUTOPILOT_CLI` first; `agrouter`; `git`; `python` 3.9 or newer), `agents` (`claude`, `codex` 0.130.0 or newer, and `gh` or `glab` for the host of the remote; neither without a remote) or `repository` (the entries of `--list`; empty without it, because the driver finds no tool from a file name). Each tool has `name` (the tool that setup means; for a repository entry its command), `command`, `why`, `source`, `needed`, `found`, `repo_only`, `path`, `starts` (true, false or null: it cannot tell), `version`, `versions`, `wanted`, `fits`, `login`, `install`, `note` and `link` (the official page; null for a repository tool). `needed` is true for ralphex, Git and Python; for agrouter, unless the repository has a `.ralphex/config` and does not use agrouter; for the executor agent, or for `codex` when Claude is not usable and the Codex fallback is possible; for `claude` and `codex` when neither is usable (one is sufficient); for each repository tool; never for `gh` or `glab`. `login` is true, false or null (the driver cannot check it: a sandbox without network, an unreadable `claude auth status`, a timeout, a Codex that is too old) and null for a tool with no login. `install` is a command, else null (no package manager, or a repository entry with no `package`); for ralphex and agrouter it is a command of `install.md`, never `go install`. `--list` takes a JSON list of at most 40 entries, from a UTF-8 file (a byte order mark is allowed) or from stdin. An entry has `command` (the only necessary field), `version` (`>=20`, `==8.0.100`, `3.11` or `3.11.x`; any other text gives `fits` null), `version_args` (`--version`, `-version`, `version`, `-V`, `--list-sdks` or `--list-runtimes`), `source`, `why` and `package`. A refused entry has `error` and starts nothing. A file of the repository or of the current folder never starts (`repo_only`). A list that is no JSON list, or that is too long, ends with exit code 1. |
-| `setup-check [--repo-tools FILE\|-] [-- CLI ARGS]` | The final check of setup, in the environment that a new run gets: see "The Final Check". It starts no run and sends no paid request, and its push dry run changes nothing on the remote. Prints `ok`, `ready`, `runner_path` (the `PATH` of a run) and `items`, each `{item, required, ready, text, fix}`. `CLI ARGS` are the runner flags of the request. A list that the driver cannot read ends with exit code 1. |
+| `setup-check [--repo-tools FILE\|-] [--routing] [-- CLI ARGS]` | The final check of setup, in the environment that a new run gets: see "The Final Check". It starts no run, and its push dry run changes nothing on the remote. Without `--routing` it sends no paid request. `--routing` adds one paid router decision when the repository uses the router: agrouter can send the question again after an overload answer, until its short timeout. Prints `ok`, `ready`, `runner_path` (the `PATH` of a run) and `items`, each `{item, required, ready, text, fix}`. `CLI ARGS` are the runner flags of the request. A list that the driver cannot read ends with exit code 1. |
 | `flow start [--kind simple\|complex] --task TEXT [--base B] [--plan FILE] [-- CLI ARGS]` | A new flow passes the gate first (see "The Gate for New Work"), with the runner flags of the request. `--plan` names the plan file that is the input of the flow; `flow.json` keeps it as `plan`, and `flow recover` uses it while no session has a plan. Start a flow: the folder `<state>/flows/<flow>/` with `flow.json` (`kind`, `task`, `owner` chat, `tab`, `repo`, `base_branch` (default: the current branch), `created`, `state_root`, `stage` (`plan` or `design`; without `--kind`: kind `pending` and stage `triage`, so the triage question has a flow ID for the queue), `state` (`active`, `stopping`, `stopped`), `design`, `steps`, `workers` (the claims), `restarts`, `baseline`). `baseline` holds the files that had changes when the flow started; `run --new-worktree --flow` and `place --flow` read it first (then, for a flow without `flow.json`, the first session as in v1). Prints `flow`, `kind`, `stage`, `repo`, `base_branch`, `state_root` (absolute), `flow_dir`, `baseline_files` and `env` (`AUTOPILOT_STATE_DIR=<absolute state root>`): pass that line to every worker brief and runner launch of the flow. Every change of `flow.json` holds the flow lock (`flow.lock`, see `file_lock`), because parallel workers write it. |
 | `flow kind --flow ID --kind simple\|complex [--reason T]` | Record the triage result of a `pending` flow, once: the kind and its first stage (`plan` or `design`), logged as a flow note. A second call is an `error`. `plan`, `plan-review`, `run`, `resume`, `design start` and `design worktree` refuse a `pending` flow. |
 | `flow stop --flow ID [--after-task] [--by user\|agent] [--reason T]` | Stop a whole flow. The flow becomes `stopping` at once, and every runner launch of it is refused (the check sits in the one place that starts a runner, `start_session`, and in `design start` and `design worktree`). `design start` and `design worktree` check again while they hold `git.lock`, and `design start` checks once more before its push; the flow does not become `stopped` while a command holds that lock. A launch checks again and registers its supervisor under the flow lock, so a stop either sees the session or the launch starts nothing. The supervisor records its pid and then checks the flow again before it starts the runner, so this also holds when the launcher was interrupted. Without `--after-task`: cancel every open question (a worker in `question wait` gets `cancelled`), stop every live session with the v1 `stop`, mark the active claims `stopped`. With `--after-task`: send the v1 `stop --after-task` to every live session and keep the questions and claims, so a worker can still answer what its runner needs to reach the task boundary. A claim ends (`stopped`, its open questions `cancelled`) when no live session of its story is left; the flow becomes `stopped` when no active claim, no live session and no holder of `git.lock` is left (`flow next` and `flow status` check it). Returns `sessions` (each stop result with its `step`), `cancelled`, `stopped_claims` and `state`. A `stopped` flow is an `error`. |
@@ -228,9 +228,11 @@ Each flag with a value takes both forms (`--flag value`, `--flag=value`).
 
 ```
 launch environment ─► tools start ─► agent logins ─► local items ─► push dry run ─► ready
+                                                         │
+                                          --routing ─► one router decision
 ```
 **Note:** `setup-check` uses each part that new work needs one time, with the `PATH` that a
-run gets.
+run gets. Only `--routing` adds the paid router decision.
 
 | Item | Ready when | Required |
 |---|---|---|
@@ -238,6 +240,7 @@ run gets.
 | `python` | the interpreter that starts the supervisor is 3.9 or newer | yes |
 | `agent:claude`, `agent:codex` | the CLI or the configured command starts and is logged in | the executor; when Claude cannot work, the Codex fallback; with neither, both (one is sufficient) |
 | `classifier_key`, `repo_config:<path>`, `notify:*` | the local items of the gate; with no open one, one row `classifier_key`, `repo_configs` or `notification_settings` | yes |
+| `router_decision` | only with `--routing`: the classifier answers one question with the key | yes |
 | `git_login` | the push dry run shows that the remote accepts the login with no prompt | yes |
 | `git_push` | never true: false for a read-only remote, else null | no |
 | `repo_tool:<command>` | the listed tool is on the run `PATH`, starts and fits the wanted version | yes |
@@ -253,6 +256,44 @@ false only when a required item is false. A tool that the `PATH` of the chat has
 | a routing wrapper as `codex_command` | the file must exist and be able to start; it never starts |
 | a command of your own from the global config or a flag | starts it with `--version`; its login is null. A script that names `agrouter` never starts |
 | a command that a repository file sets, or a flag that points into the repository | looks it up only; null |
+
+### The router decision
+
+`--routing` is one paid decision. agrouter sends the question again after HTTP 429, 503 or
+529, until its timeout, so one decision can be more than one paid request. Without the flag,
+the report has no `router_decision` item. It also has none when the repository does not use
+the router or no key is set (the `classifier_key` item says that).
+
+```
+repository .agrouter/config safe? ─► temporary folder with its own .agrouter/config
+        │ no                              │
+        ▼                                 ▼
+   null, no start        agrouter --cli <CLI> --verbose -p "rename one local variable"
+```
+**Note:** the check starts agrouter only when the repository cannot send the key to another
+place.
+
+| Before a start | Result |
+|---|---|
+| the repository config sets `url`, `api_key` or an unknown `classifier_provider` | null; the text names the keys and says that runs send the key to the place that the repository chose |
+| the repository config cannot be read | null |
+| no enabled model has two or more efforts, or the model list of agrouter cannot be read | null |
+
+The temporary config sets the effective `classifier_provider`, `[agrouter] timeout = 10s` and
+`enabled = false` for each model of the CLI but one with two or more efforts. So only the
+`effort` stage can ask. The models come from the template of agrouter and the global config.
+The run gets the environment of a run and `AGROUTER_DEBUG=1`.
+
+| Answer | `ready` |
+|---|---|
+| no `reason`, and exactly one stage with `skipped: false` | true |
+| `classifier_unauthorized` or HTTP 403 | false: the key is refused |
+| `classifier_no_key` | false: no key |
+| an `agrouter: config:` error | false: a config problem |
+| network, timeout, another status, another failure, no stage asked | null: the key is not refused |
+
+The text holds only fixed words, the reason code, key names and the HTTP status, never the
+output of agrouter.
 
 ### The push dry run
 
@@ -807,6 +848,7 @@ autopilot.py
         quota
         runcmd · epicmerge
         sessions · steps · setupcheck
+        routecheck
         proberesume · routing · userconfig · tools
         gate
         capabilities · publish · templates
@@ -854,7 +896,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `tools.py` | the three tool groups of `tools` (`report`): the autopilot tools, the agents with `gh` or `glab`, and the repository list (`read_list`); which tool is needed, the install commands and the logins; every check goes through `toolcheck` |
 | `gate.py` | the setup gate: the local items that new work needs (`required_items`: runner, router, Git, Python, an agent CLI, the classifier key, the repository configs, the notification settings), each with `item`, `text` and `fix`; it starts no process. The refusal of new work (`require_ready`). The items from the results of a caller (`login_items`, `broken_tool_items`, `repo_tool_items`, `host_cli_items`), the readable secret files and the setup case (`setup_case`). When the router is needed (`router_needed`, `routes_through_router`) and which repository configs exist (`repo_config_states`). The settings of one request (`effective_config`, `config_paths`, `flag_value`) |
 | `setupcli.py` | the setup commands and their parsers: `classifier`, `notifications`, `tools`, `setup-check` |
-| `setupcheck.py` | the items of `setup-check` (`report`): the commands that a run selects, their start and login in the environment of the launch, the local items of `gate`, the push dry run to the Git remote and the repository tools; no command of a repository file and no routing wrapper starts |
+| `setupcheck.py` | the items of `setup-check` (`report`): the commands that a run selects, their start and login in the environment of the launch, the local items of `gate`, the push dry run to the Git remote, the router decision of `--routing` and the repository tools; no command of a repository file and no routing wrapper starts |
+| `routecheck.py` | the paid router decision of `setup-check --routing` (`check`): the stop for an unsafe repository config, the temporary config that lets one stage ask, the run of agrouter and the state of its answer; no output of agrouter reaches a text |
 | `findcli.py` | the plan runner that a launch selects (`find_cli`), also in a given environment |
 | `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs`, `upgrade-wrapper` |
 | `updates.py` | tool versions, release lookup, pending and skipped updates |

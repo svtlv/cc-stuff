@@ -398,23 +398,30 @@ def effort_problem(key, value, model, effort, catalog):
             f'(router catalog), not "{effort}"']
 
 
+def router_settings(defaults, paths):
+    """{section: {key: value}} as agrouter merges them.
+
+    defaults: a commented copy of the embedded defaults (a template), whose uncommented text is
+    the lowest layer. The active lines of paths then override per section and key, so a partial
+    override (one model disabled, one effort list changed) keeps every other model.
+    """
+    text = '\n'.join(re.sub(r'^\s*[#;]\s?', '', l) for l in config_lines(defaults))
+    data = {}
+    for section, key, value in ini_active(text):
+        data.setdefault(section or '', {})[key] = unquote(value)
+    for section, values in merged(paths).items():
+        data.setdefault(section, {}).update({k: unquote(v) for k, v in values.items()})
+    return data
+
+
 def router_catalog(repo):
     """Models per CLI as agrouter merges them: embedded defaults, then global, then local.
 
     The embedded defaults are not exposed by the router; the installed global config is a
-    commented copy of them, so its uncommented text stands in for that layer. Active global
-    and local keys then override per section and key, so a partial override (one model
-    disabled, one effort list changed) keeps every other model.
+    commented copy of them, so it stands in for that layer.
     """
     paths = router_config_paths(repo)
-    data = {}
-    if paths[0].exists():
-        text = '\n'.join(re.sub(r'^\s*[#;]\s?', '', l)
-                         for l in config_lines(read_config(paths[0])))
-        for section, key, value in ini_active(text):
-            data.setdefault(section or '', {})[key] = unquote(value)
-    for section, values in merged(paths).items():
-        data.setdefault(section, {}).update({k: unquote(v) for k, v in values.items()})
+    data = router_settings(read_config(paths[0]) if paths[0].exists() else '', paths)
     models = {}
     for section, values in data.items():
         if not section.startswith('model.') or is_false(values.get('enabled')):
