@@ -1272,6 +1272,24 @@ class RunNewWorktree(KillCase):
                          out['session'])
         self.assertEqual(len(list((ctx.state / 'sessions').iterdir())), 1)
 
+    def test_the_rerun_keeps_the_edits_made_here_after_the_kill(self):
+        ctx = self.fixture(self.dir / 'case')
+        self.addCleanup(self.cleanup, ctx)
+        self.assertEqual(self.command(ctx, 'new-worktree.commit.done').returncode, KILLED)
+        edits = {'README.md': 'edited after the kill\n', 'gone.txt': 'back again\n',
+                 'src/new.py': 'print(2)\n'}
+        for name, text in edits.items():
+            (ctx.repo / name).write_text(text, encoding='utf-8')
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        meta = common.read_json(ctx.state / 'sessions' / out['session'] / 'session.json')
+        for name, text in edits.items():
+            self.assertEqual((ctx.repo / name).read_text(encoding='utf-8'), text, name)
+        self.assertFalse((ctx.repo / PLAN_REL).exists())  # not edited: it moved
+        self.assertEqual(meta['worktree']['restore_problems'],
+                         [f'{name}: changed after the copy, so it stays here' for name in edits])
+
     def test_a_run_of_the_plan_with_other_names_waits_for_the_unfinished_one(self):
         ctx = self.fixture(self.dir / 'case')
         self.addCleanup(self.cleanup, ctx)
