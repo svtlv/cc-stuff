@@ -38,10 +38,14 @@ The terms are the same in every skill, question, update line and report:
 | Epic | `/autopilot:autopilot-design [task \| --convert file]` | `$autopilot-design` | Writes an epic the way the runner's plan mode writes a plan: clarifying questions one at a time, a draft (accept, revise, edit, reject), then `docs/designs/<YYYYMMDD>-<slug>.md` with one story per future plan, checked with `design check`. `--convert` turns an svtlv design into an epic. |
 | Plan only | `/autopilot:autopilot-plan [task \| --redesign file]` | `$autopilot-plan` | Starts the runner's interactive planning and relays every question and draft (accept, revise, edit, reject). Ends with `docs/plans/<name>.md`. `--redesign` turns a design doc or an unsuitable plan into a runnable plan, leaving the original untouched. |
 | Run only | `/autopilot:autopilot-run <plan.md> [-- flags]` | `$autopilot-run` | Checks the plan against the runner's format (tasks, checkboxes, tests); an unsuitable one is redesigned with autopilot-plan first. Executes it, reports phase, task and current activity every few minutes, quotes every error and restarts failed attempts automatically. |
-| Setup | `/autopilot:autopilot-setup [tools\|key\|repo]` | `$autopilot-setup` | Installs or upgrades both tools, stores the classifier key globally, writes this repository's config with routed, pinned or fixed models, and offers the docs folders (`AP layout --create`). |
+| Setup | `/autopilot:autopilot-setup [tools\|key\|repo\|reconfigure]` | `$autopilot-setup` | Checks first. Then it guides you through the tools, the classifier and its key, this repository's configs, ralphex notifications and a final check by use. After a new tool version, it asks about each changed setting one time. See [Setup](#setup). |
+
+In another agent host, name the skill in your request, for example
+"use the autopilot-run skill on docs/plans/cache.md".
 
 Flags after `--` go to the runner unchanged, for example
-`/autopilot:autopilot-run docs/plans/cache.md -- --tasks-only`. `-- --worktree`
+`/autopilot:autopilot-run docs/plans/cache.md -- --tasks-only` (Codex:
+`$autopilot-run docs/plans/cache.md -- --tasks-only`). `-- --worktree`
 means a new worktree, which autopilot makes in `<parent>/workspaces/<repo>/<Summary>`.
 The plan and run skills also work as workers of the orchestrator: then
 they send their critical questions to the flow's question queue and post
@@ -196,12 +200,12 @@ changes and lost workers.
 | A session is lost (its supervisor was killed) | `AP resume <session>` starts it again, a run or a plan session: the same runner arguments, folder, flow and story. A runner that the dead supervisor left behind is stopped first, so two runners never work on one plan. See "After a Kill" below. |
 | Codex can't do the external code review (not installed, logged out) | Setup tells you up front; runs skip the review automatically and say why. If Codex fails mid-review, the run restarts without it, keeping finished tasks. |
 | You want to skip the external review | Say so: before the run it starts without it; during the run it ends the review at once (ralphex's manual break) or as soon as the review starts. |
-| Plan review | ralphex reviews the plan itself after it writes it (ralphex.windows v1.7.0-windows.4 or newer). It asks which reviewer to use: External reviewer (Codex in the Claude setup), Same agent (read-only), or Skip review. Autopilot relays the question with a recommendation (External reviewer by default, Same agent when ralphex does not offer it) and takes it after 10 minutes without a reply. You see each finding with an assessment and pick which to apply (after 15 minutes: the critical and major ones). The ralphex planner then edits the plan. Drafts are not reviewed by another model, so planning stays one question at a time. `/autopilot-plan --review <file>` reviews an existing plan the same way. |
+| Plan review | ralphex reviews the plan itself after it writes it (ralphex.windows v1.7.0-windows.4 or newer). It asks which reviewer to use: External reviewer (Codex in the Claude setup), Same agent (read-only), or Skip review. Autopilot relays the question with a recommendation (External reviewer by default, Same agent when ralphex does not offer it) and takes it after 10 minutes without a reply. You see each finding with an assessment and pick which to apply (after 15 minutes: the critical and major ones). The ralphex planner then edits the plan. Drafts are not reviewed by another model, so planning stays one question at a time. The `autopilot-plan` skill with `--review <file>` reviews an existing plan the same way. |
 | Where the implementation runs | Autopilot checks the checkout first. When you planned on the default branch, it recommends a new worktree in the shared workspaces folder (`~/Projects/workspaces/<repo>/<Summary>`, named after the plan title; an existing worktree for the branch is reused, whatever tool made it), so your checkout never switches branch and stays free for more planning. The plan, the repository configs and every file changed during the flow move there in one commit, and your checkout gets those files back as committed. Files you changed before the flow stay in your checkout. When you are already in a worktree or on a feature branch, it recommends staying there, because ralphex makes worktrees only from the default branch. No reply in 60 minutes means the recommended place; `decide = 0` takes it at once. A plans folder in `.gitignore` stops the run with a message: plans are committed with the run. |
 | Implement without asking | Set `decide = 0` (also `0s`, `now`) under `[timeouts]`, or choose "Implement without asking" in setup. The run starts right after the plan review, in the recommended place. The chat posts one line, `⏩ Implement <story or plan> → implement in <place> (decide = 0)`, and the report lists it with the decisions made without you. `autopilot-run` then asks no start question. The design-review question of an epic stays. The default asks. |
 | Which model runs each step | Every task and review line names the model, the effort and who chose them: agrouter, a config key (for example `review_model = :high in .ralphex/config`), a run flag, or the CLI default. The model and effort come from agrouter's log (`.agrouter/logs/agrouter.log`) for every step; ralphex's output is only a fallback. agrouter v1.0.0 or newer says who set each field, and autopilot uses that before the config. The final report has the same data per step. |
-| Which model runs each subagent | The orchestrator runs `AP route-agent` before each worker start. agrouter picks the model for the worker task, and the Agent tool gets it as the alias `sonnet`, `opus`, `haiku` or `fable`. If agrouter or the key is missing, the worker uses the host default. The final report shows the routed model of each subagent. |
-| A review round is retried | ralphex.windows v1.7.0-windows.5 or newer keeps one session per review round. After a rate-limit wait, a transient API error or a session timeout, the round continues that session and does not repeat its research. This works for `claude`, `agrouter exec claude` and plain `codex`. A Codex review through the router wrapper, and a restarted ralphex, start the round again. `/autopilot-setup` shows which applies to your repository. |
+| Which model runs each subagent | The orchestrator runs `AP route-agent` before each worker start. agrouter picks the model for the worker task, and the Agent tool gets it as the alias `sonnet`, `opus`, `haiku` or `fable`. If agrouter or the key is missing, the worker uses the host default. A repository with "No router" gets the host default too, with no agrouter call. The final report shows the routed model of each subagent. |
+| A review round is retried | ralphex.windows v1.7.0-windows.5 or newer keeps one session per review round. After a rate-limit wait, a transient API error or a session timeout, the round continues that session and does not repeat its research. This works for `claude`, `agrouter exec claude` and plain `codex`. A Codex review through the router wrapper, and a restarted ralphex, start the round again. Setup shows which applies to your repository. |
 | Branch, folder and pull request names | Autopilot follows a convention and never asks for a ticket. The branch is `{type}/{slug}`: `feature/user-service`, or `bugfix/login-timeout` when the plan names a fix. The pull request title is the plan title, for example `Add the user service`. The convention is fixed. To use one specific name for a run, say it in the chat. Autopilot shows the names in the decide question. |
 | A long step | Every 30 minutes without news, a step gets a "still running" line with the time since the last output and since the agent last wrote its transcript. A run is stalled only when both are old. |
 | Only Codex is available | Setup recommends Codex. Under the Codex executor, ralphex offers no External reviewer, so the plan review is a same-agent review. Claude availability includes login and router checks. A Claude-configured session can fall back to Codex when its sandbox and routing support execution; otherwise setup explains what to change. |
@@ -338,13 +342,15 @@ every flag.
 | `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
 | `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
+| `tools`, `classifier`, `notifications`, `setup-check`, `config-changes` | The file work and the checks of [Setup](#setup): check the tools, write the classifier lines, set up ralphex notifications, check the setup by use, and handle the changed settings of a new version. They print no secret |
 | `backlog add`, `backlog list` | Write a backlog item, list the items |
 | `account`, `quota-probe` | Show the account of this environment (the Claude folder, the Codex home and the Orca profile, never a token). Ask if that account is free or limited until a reset time: the probe reads the limit episode and the CLI's own record on disk first, and makes one cheap `claude -p` call (at most once in 10 minutes) only when nothing else answers |
 
-A limit belongs to an account. Use a separate Claude account for the chat
-and for the runner, or Codex for the runner in long runs, so a limit of one
-does not stop the other. Setup shows this advice at its end and writes no
-config key for it. See "Which Account Is Limited" in
+A limit belongs to an account. Use a separate account for the chat and for
+the runner, so a limit of one does not stop the other. In long runs, a runner
+on the other agent does the same: Codex under a Claude chat, Claude under a
+Codex chat. Setup shows this advice at its end and writes no config key for
+it. See "Which Account Is Limited" in
 [limits.md](skills/autopilot/references/limits.md).
 
 ### Code Layout
@@ -357,6 +363,8 @@ config key for it. See "Which Account Is Limited" in
 |---|---|
 | `common`, `readers`, `mirror`, `procinfo`, `journal`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks, durable writes; the readers of state files; the state mirror; process start tokens and command lines; step journals of multi-step operations (kill safety); runner output patterns; response times; usage limits; INI configs |
 | `templates`, `configfile`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, atomic writes of config files, routing docs and the wrapper (`set-docs`, `upgrade-wrapper`), tool versions, host capabilities, `doctor` |
+| `setupcli`, `userconfig`, `classifier`, `notify`, `findcli`, `toolcheck`, `tools`, `gate`, `setupcheck` | the setup commands: the global configs, the classifier key lines, ralphex notifications, the runner lookup, the tool checks, the gate for new work and the final check |
+| `templaterecord`, `configvalid`, `configchanges`, `configwrite` | the questions after a new version: the record of the config templates, the validity check, the open changes and the write of one change |
 | `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `control` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, stop and resume |
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
 | `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `recover`, `questions`, `steps`, `designstart`, `epicmerge`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
@@ -371,32 +379,48 @@ The full module table and the import order are in "Code Layout" in
 
 ## Setup
 
-The other skills check for ralphex.windows and agrouter first. When
-either is missing, they ask to run setup and continue your original request
-afterwards; nothing starts without both tools. A missing key or repository
-config gets an offer to run setup, with the option to continue anyway.
-A newer ralphex.windows or agrouter release gets an offer to upgrade (setup
-`tools`), continue, or skip that version. The lookup runs at most once a
-day.
+Start setup in the form of your host:
 
-Run `/autopilot:autopilot-setup` (or `$autopilot-setup`) directly. It walks through:
+| Host | Start setup |
+|---|---|
+| Claude Code | `/autopilot:autopilot-setup` |
+| Codex | `$autopilot-setup` |
+| Other hosts | "use the autopilot-setup skill" |
 
-1. **Check** — installed and latest versions, configs, key presence.
-2. **Install or upgrade** — `ralphex.windows` and `agrouter` the native
-   way of the operating system: the Homebrew cask on macOS, the `.deb` or
-   `.rpm` release package on Linux, the PowerShell installer on Windows
-   (run with `pwsh` first, else `powershell.exe` without `PSModulePath`;
-   the install script as a fallback). No Go is needed; an old
-   `go install` copy is replaced.
-3. **Classifier and key** — TypeSafe (default) or OpenAI. The key goes
-   into `~/.config/agrouter/config` with user-only permissions, never into
-   the repository.
+Setup always checks first. Then it follows one of three paths:
+
+```
+check ─┬─ new ──────► classifier ─► tools ─► config ─► key ─► notifications ─┐
+       ├─ ready ────► start (default), or update something ──────────────────┤
+       └─ problems ─► fix them (recommended), or update something ───────────┤
+                      original request ◄─ final check ◄─ anything else? ◄───┘
+```
+**Note:** setup changes nothing that works unless you pick it. It keeps your
+first request and continues with it after the final check.
+
+1. **Check** — installed and latest versions, configs, key and logins. The
+   chat reads the repository and lists the tools that its build, tests and
+   linters use, in any language, with the file where it found each need.
+2. **Classifier** — TypeSafe (recommended), OpenAI, or "No router" (Claude
+   Code or Codex runs directly with fixed models: no agrouter and no key).
+3. **Tools** — one table of three groups: autopilot (`ralphex.windows`,
+   `agrouter`, Git, Python), agents and publishing (`claude` or `codex`, `gh`
+   or `glab`) and this repository. Setup asks before each install. When it
+   cannot install a tool, it shows you the commands, waits for "done" and
+   checks again. When Codex does reviews or the work, setup also checks that
+   its sandbox starts.
+
+   `ralphex.windows` and `agrouter` install the native way of the operating
+   system: the Homebrew cask on macOS, the `.deb` or `.rpm` release package on
+   Linux, the PowerShell installer on Windows (run with `pwsh` first, else
+   `powershell.exe` without `PSModulePath`; the install script as a fallback).
+   No Go is needed; an old `go install` copy is replaced.
 4. **Repository config** — executor (Claude Code or Codex), model selection
    (full routing, pinned model with routed effort, fixed models, or no
    router), project docs for routing, external review and limit waiting.
    The plan review and publishing are not settings: you steer them in the
-   chat. Setup always writes full configs for all three tools, so
-   a clone works for a user with no global config:
+   chat. Setup writes full configs, so a clone works for a user with no
+   global config:
 
    ```
    .ralphex/config                     runner template, routed keys explained
@@ -406,7 +430,8 @@ Run `/autopilot:autopilot-setup` (or `$autopilot-setup`) directly. It walks thro
    .autopilot/config                   autopilot template: response times only
    ```
    **Note:** on Windows the wrapper is `codex-agrouter.cmd` plus
-   `codex-agrouter.py`. These files are safe to commit; the classifier key
+   `codex-agrouter.py`. With "No router" there is no wrapper and no
+   `.agrouter/config`. These files are safe to commit; the classifier key
    stays in your global config or environment, and setup refuses to write
    it into the repository. Setup recommends committing them, because
    teammates need them and ralphex will not start on the default branch
@@ -419,21 +444,94 @@ Run `/autopilot:autopilot-setup` (or `$autopilot-setup`) directly. It walks thro
    the CLI defaults. `doctor` and reconfigure mode flag a repository that
    lacks these keys. Your global config keeps the short context for manual
    console use.
-5. **Docs folders** — `AP layout --create` makes the missing
-   `docs/designs/`, plans folder and `docs/backlog/` (with its `README.md`
-   skeleton). It changes no other file. See "Docs Layout" above.
-6. **Verify** — one routing request to confirm the key and config.
 
-On a repository that is already set up, setup switches to **reconfigure
-mode**: it shows every property with its current value and where it comes
-from (this repository, your global config, or built in), lists issues such
-as doc drift or missing long-context keys, and changes only the properties
-you pick — executor, phase models, routing docs, router on/off, external
-review, limits, long-context routing, routable CLIs, classifier and key,
-response times (also whether to ask before each implementation), tool versions.
-A missing `.agrouter/config` or `.autopilot/config` is listed as an
-issue and offered first. An older generated Codex wrapper is an issue too (`AP upgrade-wrapper` fixes it). It then shows the diff and offers to commit or undo. Hand-written wrapper
-scripts are never overwritten without asking.
+   Then setup asks about the response times and offers the docs folders
+   (`AP layout --create`, see "Docs Layout" above).
+5. **Key** — setup gives the file, the line and the editor command, and waits
+   for "done". The key goes into `~/.config/agrouter/config` with user-only
+   permissions, never into the repository. Setup does not ask you to paste it
+   into the chat. `AGROUTER_CLASSIFIER_API_KEY` is the other way.
+6. **Notifications** (optional) — none (default), Telegram, Slack, email, a
+   webhook or a custom script. The values go only into your global ralphex
+   config. A test message goes out only after a yes.
+7. **Final check** — setup uses each part one time, with the `PATH` that a run
+   gets:
+
+   | Part | Check |
+   |---|---|
+   | Tools | each required tool starts |
+   | Logins | the agents, the Git remote (a push dry run), `gh` or `glab` |
+   | Router | one paid router decision, only after a yes. The yes covers the retries of agrouter |
+   | Build | the dependencies and the shortest build or check, one time |
+
+   Setup says "Setup is complete" only when each required item is ready. A
+   failure of your project's own code does not block.
+
+On a repository that is already set up, **reconfigure mode** shows every
+property with its current value and where it comes from (this repository, your
+global config, or built in). It lists issues such as doc drift or missing
+long-context keys, and changes only the properties you pick: executor, phase
+models, routing docs, router on/off, external review, limits, long-context
+routing, routable CLIs, classifier and key, response times (also whether to
+ask before each implementation), tool versions and notifications. A missing
+`.agrouter/config` or `.autopilot/config` is listed as an issue and offered
+first. An older generated Codex wrapper is an issue too
+(`AP upgrade-wrapper` fixes it). Then it shows the diff and offers to commit
+or undo. Hand-written wrapper scripts are never overwritten without asking.
+
+### The Gate for New Work
+
+The other skills check the setup before new work. New work waits for each
+required item:
+
+```
+new work ─► required items ready? ─ yes ─► offer the optional items ─► start
+                      └─ no ──► setup ─► your steps ─► "done" ─► check again
+existing flow, resume, runner restart, story worker, recovery ─► no gate
+```
+**Note:** only new work waits. Work that exists already never waits.
+
+| Item | Effect on new work |
+|---|---|
+| `ralphex.windows`, Git, Python, a usable agent with a login; `agrouter` and the classifier key (not with "No router"); the repository configs; the repository tools; a Git login with no prompt (with a remote); a removed or not valid setting; a notification setting that stops ralphex | Waits, with no time limit |
+| A newer version, a push right, `gh` or `glab`, the second review model, notifications that are off, a new setting | Offered; you can skip it |
+
+The driver also refuses to start new work (`flow start`, or `plan`,
+`plan-review` or `run` with no existing flow) while a quick local item is
+open, and names the fix. A repository with a missing repository config now
+waits for setup, also when its runs worked without it. A newer
+`ralphex.windows` or `agrouter` release gets an offer to upgrade (setup
+`tools`), continue, or skip that version. The lookup runs at most once a day.
+
+### After a New Version
+
+A new version of `ralphex.windows`, `agrouter` or autopilot can change its
+settings. Setup, or the next start of new work, compares the new config
+templates with the ones that you set up last. The same version costs nothing.
+
+| Change | What happens |
+|---|---|
+| A new setting, a new choice, a changed built-in value | A timed offer, one question for each topic. Without a reply, no file changes |
+| A removed or renamed setting, or a value that is not valid | Required: setup shows the fix and asks before it changes the file |
+
+Setup shows the diff before it writes, keeps every other line and asks where a
+value goes: this repository or only you. An answered change does not come
+back.
+
+### The `PATH` of a Run
+
+New work starts the runner with the `PATH` of the chat, without the folders
+that end with a chat session:
+
+| Folder | Belongs to |
+|---|---|
+| `bin` beside a `session.json` | an older autopilot session |
+| below `CODEX_HOME/tmp` (default `~/.codex/tmp`) | one Codex session |
+| below `CLAUDE_CONFIG_DIR/plugins` (default `~/.claude/plugins`) | Claude Code plugins |
+
+A tool that is only in such a folder is a problem of the final check, and the
+fix names the folder. A flow or a session of an older version keeps its `PATH`
+as it was.
 
 ## Requirements
 
@@ -505,7 +603,7 @@ other way round.
 - Waking by typing needs a terminal that can be typed into from outside
   (Orca, tmux, WezTerm, kitty or iTerm2); elsewhere you get a desktop notification on macOS
   and Linux, none on Windows. A closed terminal leaves the run going; the
-  hooks or `/autopilot-run` pick it up in the next chat in the repository.
+  hooks or the `autopilot-run` skill pick it up in the next chat in the repository.
 - Restarts rely on the runner resuming from the first unchecked task. A run
   in a new worktree restarts in place in its folder; the folder is kept
   after the run for review, until `AP flow cleanup` removes it after the

@@ -1006,6 +1006,8 @@ Done also, as fixes of the checks: `classifier.py` (TypeSafe writes only the lin
 
 ### Task 26: Update documentation
 
+Done also: the same account advice in `limits.md` and `final-check.md`, the new setup modules and commands in the README, the command forms of one host in three other README places, and tests for these texts in `tests/test_autopilot_setup_hosts.py`.
+
 **Files:**
 - Modify: `autopilot/README.md`, `docs/designs/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`
 - Create: `docs/backlog/20261207-autopilot-runner-log-notification-secrets.md`, `docs/backlog/20261207-autopilot-windows-current-folder-lookup.md`, `docs/backlog/20261207-autopilot-older-tests-read-user-configs.md`
@@ -1014,15 +1016,15 @@ Note from Task 25: a traced run showed that older tests (for example `test_autop
 
 Note from Task 19: `autopilot/README.md` still says that only missing tools stop a start, and its "Which model runs each subagent" row does not name "No router" (then the host default applies, with no agrouter call).
 
-- [ ] update the Setup section and the skill table in `autopilot/README.md`: tool check, classifier, key, notifications, final check, the gate for new work, the questions after a new version, and the `PATH` rule of the runner for new work
-- [ ] give the commands for each host (Claude Code, Codex, other hosts) in the README and in the setup skill texts: how to start setup, how to run a skill ("Naming the Commands" in `hosts.md`)
-- [ ] add "Settled in the Story 20 plan" to open questions 26, 27 and 28 in the epic; for 28, say that the record also holds the comment text (decision 26)
-- [ ] in the final check of "Story 20" in the epic, say that the yes covers one router decision with the retries of agrouter (decision 23)
-- [ ] add the backlog item: a ralphex send error in a run log can hold a webhook URL, and autopilot shows log lines
-- [ ] add the backlog item: on Windows, other driver lookups can start a program from the repository folder
-- [ ] add the backlog item: older autopilot tests read the global configs of the user (note from Task 25)
-- [ ] make the account advice of the README and the setup pointer of `proberesume.py` right for each host (note from Task 25)
-- [ ] run `python3 -m unittest discover -s tests`
+- [x] update the Setup section and the skill table in `autopilot/README.md`: tool check, classifier, key, notifications, final check, the gate for new work, the questions after a new version, and the `PATH` rule of the runner for new work
+- [x] give the commands for each host (Claude Code, Codex, other hosts) in the README and in the setup skill texts: how to start setup, how to run a skill ("Naming the Commands" in `hosts.md`)
+- [x] add "Settled in the Story 20 plan" to open questions 26, 27 and 28 in the epic; for 28, say that the record also holds the comment text (decision 26)
+- [x] in the final check of "Story 20" in the epic, say that the yes covers one router decision with the retries of agrouter (decision 23)
+- [x] add the backlog item: a ralphex send error in a run log can hold a webhook URL, and autopilot shows log lines
+- [x] add the backlog item: on Windows, other driver lookups can start a program from the repository folder
+- [x] add the backlog item: older autopilot tests read the global configs of the user (note from Task 25)
+- [x] make the account advice of the README and the setup pointer of `proberesume.py` right for each host (note from Task 25)
+- [x] run `python3 -m unittest discover -s tests` (parallel runner: 2389 tests, no failed unit)
 
 ## Post-Completion
 - Run setup on a new Linux host and count the messages until the key is in place.

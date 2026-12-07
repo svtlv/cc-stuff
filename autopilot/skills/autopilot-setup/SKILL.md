@@ -18,6 +18,10 @@ The repository gets full configs for its tools: `.ralphex/config`,
 committed, so a clone runs the same way for a user with no global config.
 Only the classifier key stays outside the repository.
 
+Start setup with `/autopilot:autopilot-setup` (Claude Code),
+`$autopilot-setup` (Codex) or "use the autopilot-setup skill" (other
+hosts). Stage 7 gives the commands that run each skill.
+
 ```
 1 check ─┬─ new ──────► 2 classifier ─► 3 tools ─► 4 config ─► 5 key ─► 6 notifications ─┐
          ├─ ready ────► start (default), or update something ────────────────────────────┤

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
-from autopilot_driver import capabilities, gate, procinfo, sessions  # noqa: E402
+from autopilot_driver import capabilities, gate, hostenv, procinfo, sessions  # noqa: E402
 from test_autopilot_gate import DoctorCase  # noqa: E402
 from test_autopilot_setupcheck import CheckCase  # noqa: E402
 
@@ -35,6 +35,13 @@ SETUP_TEXTS = [SKILLS / 'autopilot-setup/SKILL.md',
                SKILLS / 'autopilot/references/preflight.md']
 HOST_TOOLS = re.compile(r'\b(AskUserQuestion|PushNotification|SendMessage|CronCreate|'
                         r'ScheduleWakeup|run_in_background)\b')
+README = ROOT / 'autopilot/README.md'
+FINAL_CHECK = SKILLS / 'autopilot-setup/references/final-check.md'
+LIMITS = SKILLS / 'autopilot/references/limits.md'
+DRIVER = SKILLS / 'autopilot/scripts/autopilot_driver'
+# a command as only one host types it: `/autopilot-setup`, `/autopilot:autopilot`, `$autopilot-run`
+ONE_HOST_COMMAND = re.compile(r'''(?<![^\s'"`(])(?:/autopilot:autopilot|[/$]autopilot)'''
+                              r'''(?:-(?:setup|run|plan|design))?(?![\w/:-])''')
 
 
 def become(case, host):
@@ -208,7 +215,79 @@ class TextsForEachHost(unittest.TestCase):
         self.assertNotRegex(install, r'agrouter --cli (claude|codex)\b')
         final = self.body(SKILLS / 'autopilot-setup/references/final-check.md')
         self.assertIn('Advise a separate account for the chat and for the runner', final)
-        self.assertIn('When Codex is usable', final)
+        self.assertIn('When the other agent is usable', final)
+
+    def test_the_account_advice_fits_a_chat_of_either_agent(self):
+        for path in (README, LIMITS, FINAL_CHECK):
+            with self.subTest(file=path.name):
+                text = self.body(path)
+                self.assertRegex(text, r'(?i)a separate account for the chat and for the runner')
+                self.assertIn('Codex under a Claude chat, Claude under a Codex chat', text)
+                self.assertNotRegex(text, r'separate Claude account|[Uu]se Codex for the runner')
+
+    def test_no_driver_text_gives_the_command_form_of_one_host(self):
+        for form in ('run /autopilot-setup, or', 'type `$autopilot-run`', '/autopilot:autopilot'):
+            self.assertRegex(form, ONE_HOST_COMMAND)
+        for path in sorted(DRIVER.rglob('*.py')):
+            with self.subTest(module=path.name):
+                self.assertEqual(ONE_HOST_COMMAND.findall(path.read_text(encoding='utf-8')), [])
+
+    def test_setup_gives_the_commands_of_each_host(self):
+        starts = ('`/autopilot:autopilot-setup`', '`$autopilot-setup`',
+                  '"use the autopilot-setup skill"')
+        for path in (README, SKILLS / 'autopilot-setup/SKILL.md', FINAL_CHECK):
+            for start in starts:
+                with self.subTest(file=path.name, start=start):
+                    self.assertIn(start, self.body(path))
+        hosts = HOSTS_MD.read_text(encoding='utf-8').split('## Naming the Commands')[1]
+        final = FINAL_CHECK.read_text(encoding='utf-8')
+        for host in ('Claude Code (plugin)', 'Codex'):
+            named = next(line for line in hosts.splitlines() if line.startswith(f'| {host} |'))
+            row = next(line for line in final.splitlines() if line.startswith(f'| {host} |'))
+            full, _, plan, run, setup = re.findall(r'`([^`]+)`', named)
+            for command in (setup, f'{full} <task>', f'{plan} <task>', f'{run} <plan.md>'):
+                with self.subTest(host=host, command=command):
+                    self.assertIn(f'`{command}`', row)
+        self.assertIn('"use the autopilot-run skill on <plan.md>"', self.body(FINAL_CHECK))
+        self.assertIn('"use the autopilot-run skill on docs/plans/cache.md"', self.body(README))
+
+
+class ReadmeSetup(unittest.TestCase):
+    def section(self, heading):
+        text = README.read_text(encoding='utf-8')
+        body = text.split(f'\n{heading}\n', 1)[1]
+        level = heading.split()[0]
+        return ' '.join(re.split(rf'(?m)^#{{1,{len(level)}}} ', body)[0].split())
+
+    def test_the_setup_section_has_each_part(self):
+        setup = self.section('## Setup')
+        for words in ('Setup always checks first', '**Classifier**', '"No router"', '**Tools**',
+                      '**Key**', '**Notifications**', '**Final check**',
+                      'one paid router decision', '"Setup is complete"',
+                      '### The Gate for New Work', '### After a New Version',
+                      '### The `PATH` of a Run'):
+            with self.subTest(words=words):
+                self.assertIn(words, setup)
+        self.assertNotIn('with the option to continue anyway', setup)
+
+    def test_only_new_work_waits(self):
+        gate_text = self.section('### The Gate for New Work')
+        self.assertIn('existing flow, resume, runner restart, story worker, recovery ─► no gate',
+                      gate_text)
+        self.assertIn('Waits, with no time limit', gate_text)
+        self.assertIn('Offered; you can skip it', gate_text)
+
+    def test_the_path_rule_names_the_folders_of_the_driver(self):
+        rule = self.section('### The `PATH` of a Run')
+        for name, home, sub in hostenv.SESSION_ROOTS:
+            with self.subTest(folder=name):
+                self.assertIn(f'below `{name}/{sub}` (default `~/{home}/{sub}`)', rule)
+        self.assertIn('`bin` beside a `session.json`', rule)
+
+    def test_a_repository_with_no_router_gets_the_host_default_for_a_subagent(self):
+        row = next(line for line in README.read_text(encoding='utf-8').splitlines()
+                   if line.startswith('| Which model runs each subagent |'))
+        self.assertIn('"No router" gets the host default too, with no agrouter call', row)
 
 
 if __name__ == '__main__':

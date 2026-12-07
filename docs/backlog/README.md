@@ -57,6 +57,12 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).
 - [Isolate the resume tests from test runs of other checkouts](20261207-autopilot-resume-tests-match-other-checkouts.md) (P3).
   A fixed plan path lets a runner of another worktree match, so the resume is refused.
+- [Keep notification secrets of a run log out of the chat](20261207-autopilot-runner-log-notification-secrets.md) (P2).
+  A ralphex send error can hold a webhook URL, and autopilot shows log lines.
+- [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).
+  Only the check of the repository tools skips the current folder today.
+- [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
+  A user config can change their results.
 
 ## Later (`worth: later`)
 

@@ -158,10 +158,17 @@ is "not checked" is not a problem: name it. Then:
 1. Summarize what was configured in one table (item, value, file).
 2. Add one short note about accounts. Advise a separate account for the chat
    and for the runner, so a limit of one does not stop the other ("Which
-   Account Is Limited" in `../../autopilot/references/limits.md`). When Codex
-   is usable, add that Codex for the runner in long runs does the same. The
-   user can follow the advice or ignore it. Setup writes no config key for it.
+   Account Is Limited" in `../../autopilot/references/limits.md`). When the
+   other agent is usable (Codex under a Claude chat, Claude under a Codex
+   chat), add that a runner on that agent in long runs does the same. The user
+   can follow the advice or ignore it. Setup writes no config key for it.
 3. Continue with the original request and its arguments. The user does not
    type it again. With no request, point to the next step in the host's form
    ("Naming the Commands" in `../../autopilot/references/hosts.md`): the full
    run, or plan only.
+
+| Host | Start setup again | Full run | Plan only | Run a plan |
+|---|---|---|---|---|
+| Claude Code (plugin) | `/autopilot:autopilot-setup` | `/autopilot:autopilot <task>` | `/autopilot:autopilot-plan <task>` | `/autopilot:autopilot-run <plan.md>` |
+| Codex | `$autopilot-setup` | `$autopilot <task>` | `$autopilot-plan <task>` | `$autopilot-run <plan.md>` |
+| Other hosts | "use the autopilot-setup skill" | "use the autopilot skill to <task>" | "use the autopilot-plan skill to <task>" | "use the autopilot-run skill on <plan.md>" |
