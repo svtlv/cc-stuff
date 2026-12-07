@@ -10,7 +10,10 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -19,13 +22,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (capabilities, cli, common, control, flowcmd, flows,  # noqa: E402
-                              gate, hostenv, jobs, journal, remotes, runcmd, sessions, toolcheck,
-                              tools)
+                              gate, hostenv, jobs, journal, remotes, runcmd, sessions, setupcheck,
+                              toolcheck, tools)
 from test_autopilot_gate import EXE, GateCase, KEY, ROUTED, TOKEN, WRAPPER  # noqa: E402
 
 FLOW = 'flow-20261207-120000-abcd'
 OLD = '20261207-120000-plan-abcd'
 NEWER = '20261207-130000-run-abcd'
+REAL_PATH = os.environ.get('PATH', '')  # for the tests with the real Git
 
 
 class EnvironmentCase(GateCase):
@@ -339,17 +343,25 @@ class FakeTools(GateCase):
         self.claude, self.codex_code, self.gh_code = LOGGED_IN, 0, 0
         self.probes = {}   # file name: (starts, versions)
         self.probed, self.runs = [], []
+        self.push, self.pushes = (0, ''), []  # the answer of each dry run; (argv, env, folder)
+        self.commit = 0    # the exit code of `git rev-parse HEAD`
+        self.git_settings = {}  # key: value of `git config --get`
         self.remote = (None, None, None)
         self.patch(common, 'git_root', side_effect=lambda *a: str(self.repo))
         self.patch(common, 'run_quiet', side_effect=self.run_tool)
         self.patch(toolcheck, 'probe', side_effect=self.probe)
         self.patch(tools, 'remote_of', side_effect=lambda repo: self.remote)
+        self.patch(setupcheck, 'run_push', side_effect=self.dry_run)
         os.chdir(self.repo)
 
     def patch(self, target, name, **kwargs):
         patch = mock.patch.object(target, name, **kwargs)
         self.addCleanup(patch.stop)
         return patch.start()
+
+    def dry_run(self, argv, env, folder):
+        self.pushes.append((argv, env, folder))
+        return self.push
 
     def probe(self, path, host, version_args=None, known=False):
         self.probed.append((str(path), version_args))
@@ -366,6 +378,11 @@ class FakeTools(GateCase):
             return self.codex_code, ''
         if argv[1:3] == ['auth', 'status']:  # gh or glab
             return self.gh_code, ''
+        if argv[1:2] == ['rev-parse']:
+            return self.commit, ''
+        if argv[1:3] == ['config', '--get']:
+            value = self.git_settings.get(argv[3])
+            return (0, value) if value else (1, '')
         return 0, ''
 
 
@@ -380,6 +397,7 @@ class CheckCase(FakeTools):
         """(report, {item: row}) of `setup-check`; no output holds a secret."""
         self.probed.clear()
         self.runs.clear()
+        self.pushes.clear()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             cli.main(['setup-check', *argv])
@@ -528,6 +546,232 @@ class SetupCheckItems(CheckCase):
             self.assertEqual(env['PATH'], str(self.bin))
             self.assertNotIn('CLAUDECODE', env)
             self.assertNotIn('CLAUDE_CODE_SESSION_ID', env)
+
+
+PASSWORD = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+DENIED = 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote'
+# (answer of Git, a part of the fix)
+REFUSED_LOGINS = (
+    (PASSWORD, 'gh auth setup-git'),
+    ('fatal: unable to get password from user', 'gh auth setup-git'),  # Git 2.47 or newer
+    ('fatal: Cannot prompt because user interaction has been disabled.', 'gh auth setup-git'),
+    ("remote: Invalid username or token.\nfatal: Authentication failed for 'x'", 'gh auth login'),
+    ('fatal: unable to access: The requested URL returned error: 401', 'git push --dry-run origin'),
+    (DENIED, 'ssh-add'),
+    ('Host key verification failed.\nfatal: Could not read from remote', 'fingerprint'),
+    ('ERROR: Repository not found.\nfatal: Could not read from remote', 'git remote -v'),
+    ("remote: Repository not found.\nfatal: repository 'x' not found", 'git remote -v'),
+)
+READ_ONLY_ANSWERS = (
+    'fatal: unable to access: The requested URL returned error: 403',
+    'remote: Permission to owner/repo.git denied to someone.\nfatal: unable to access',
+    'ERROR: Permission to owner/repo.git denied to deploy key',
+    'ERROR: The key you are authenticating with has been marked as read only.',
+    'remote: You are not allowed to push code to this project.',
+    'remote: You are not allowed to upload code for this project.',
+    'remote: This deploy key does not have write access to this project.',
+)
+UNKNOWN_ANSWERS = (
+    (128, 'fatal: unable to access: Could not resolve host: github.com'),
+    (128, 'ssh: connect to host github.com port 22: Operation timed out\n'
+          'fatal: Could not read from remote repository.'),
+    (1, 'something new'),
+    (None, ''),  # a timeout
+)
+
+
+class PushCheck(CheckCase):
+    def setUp(self):
+        super().setUp()
+        self.direct()
+        self.program(self.bin / 'gh')
+        self.remote = ('origin', 'github', 'github.com')
+
+    def rows(self, items):
+        return self.state(items, 'git_login'), self.state(items, 'git_push')
+
+    def test_a_dry_run_that_passes(self):
+        report, items = self.check()
+        self.assertTrue(report['ready'])
+        self.assertEqual(self.rows(items), ((True, True), (False, None)))
+        self.assertIn('push access not verified', items['git_push']['text'])
+        ((argv, _, folder),) = self.pushes
+        self.assertEqual(tool_name(argv[0]), 'git')
+        self.assertEqual(os.path.dirname(argv[0]), str(self.bin))
+        self.assertEqual(argv[1:-1], [
+            '-c', 'credential.interactive=false', 'push', '--dry-run', '--no-verify',
+            '--no-signed', '--no-follow-tags', '--recurse-submodules=no', '--porcelain',
+            'origin'])
+        self.assertRegex(argv[-1], r'^HEAD:refs/heads/autopilot-setup-check-[0-9a-f]{8}$')
+        self.assertEqual(folder, str(self.repo))
+
+    def test_a_login_that_does_not_work_is_required(self):
+        for answer, fix in REFUSED_LOGINS:
+            with self.subTest(answer=answer):
+                self.push = (128, answer)
+                report, items = self.check()
+                self.assertFalse(report['ready'])
+                self.assertEqual(self.rows(items), ((True, False), (False, None)))
+                self.assertIn(fix, items['git_login']['fix'])
+                self.assertIn('origin', items['git_login']['text'])
+
+    def test_the_fix_of_a_password_follows_the_host(self):
+        self.push = (128, PASSWORD)
+        for service, fix in (('gitlab', 'glab auth login'), (None, 'credential.helper')):
+            with self.subTest(service=service):
+                self.remote = ('origin', service, 'example.com')
+                _, items = self.check()
+                self.assertIn(fix, items['git_login']['fix'])
+
+    def test_a_refused_push_right_is_optional(self):
+        for answer in READ_ONLY_ANSWERS:
+            with self.subTest(answer=answer):
+                self.push = (128, answer)
+                report, items = self.check()
+                self.assertTrue(report['ready'])
+                self.assertEqual(self.rows(items), ((True, True), (False, False)))
+
+    def test_a_read_only_remote_names_the_epic_and_the_access(self):
+        self.push = (128, READ_ONLY_ANSWERS[0])
+        _, items = self.check()
+        for part in ('commits local', 'design start', 'epic/<slug>'):
+            self.assertIn(part, items['git_push']['text'])
+        self.assertIn('write access', items['git_push']['fix'])
+
+    def test_an_answer_that_shows_nothing_does_not_block(self):
+        for answer in UNKNOWN_ANSWERS:
+            with self.subTest(answer=answer):
+                self.push = answer
+                report, items = self.check()
+                self.assertTrue(report['ready'])
+                self.assertEqual(self.rows(items), ((True, None), (False, None)))
+
+    def test_a_sandbox_with_no_network_cannot_check_the_login(self):
+        os.environ['CODEX_SANDBOX_NETWORK_DISABLED'] = '1'
+        self.push = (128, PASSWORD)
+        _, items = self.check()
+        self.assertEqual(self.rows(items), ((True, None), (False, None)))
+
+    def test_no_remote_no_commit_or_no_git_skips_the_check(self):
+        for case in ('remote', 'commit', 'git'):
+            with self.subTest(missing=case):
+                self.remote = (None, None, None) if case == 'remote' \
+                    else ('origin', 'github', 'github.com')
+                self.commit = 1 if case == 'commit' else 0
+                if case == 'git':
+                    self.remove('git')
+                _, items = self.check()
+                self.assertEqual([n for n in items if n.startswith('git_')], [])
+                self.assertEqual(self.pushes, [])
+
+    def test_no_source_can_ask_for_a_password(self):
+        os.environ.update(GIT_ASKPASS='/opt/askpass', GIT_TERMINAL_PROMPT='1',
+                          SSH_ASKPASS_REQUIRE='force', GCM_INTERACTIVE='always', CLAUDECODE='1')
+        self.check()
+        ((argv, env, _),) = self.pushes
+        expected = {
+            'GIT_TERMINAL_PROMPT': '0', 'GIT_ASKPASS': '', 'SSH_ASKPASS_REQUIRE': 'never',
+            'GCM_INTERACTIVE': 'never', 'LC_ALL': 'C', 'PATH': str(self.bin),
+            'GIT_SSH_COMMAND': 'ssh -o BatchMode=yes -o ConnectTimeout=8'}
+        self.assertEqual({name: env[name] for name in expected}, expected)
+        self.assertIn('credential.interactive=false', argv)
+        self.assertNotIn('CLAUDECODE', env)  # the environment of a run
+
+    def test_the_ssh_command_of_the_user_stays(self):
+        options = '-o BatchMode=yes -o ConnectTimeout=8'
+        tortoise = '"C:/Program Files/TortoiseGit/TortoisePlink.exe"'
+        cases = (
+            ({'GIT_SSH_COMMAND': 'ssh -i key'}, {}, f'ssh -i key {options}'),
+            ({}, {'core.sshCommand': 'ssh -F cfg'}, f'ssh -F cfg {options}'),
+            ({'GIT_SSH': '/opt/my tools/ssh'}, {}, f"'/opt/my tools/ssh' {options}"),
+            ({'GIT_SSH': '/opt/putty/plink'}, {}, '/opt/putty/plink -batch'),
+            ({'GIT_SSH_COMMAND': tortoise}, {}, f'{tortoise} -batch'),
+            ({'GIT_SSH': '/opt/wrap'}, {'ssh.variant': 'plink'}, '/opt/wrap -batch'),
+            ({'GIT_SSH': '/opt/wrap', 'GIT_SSH_VARIANT': 'simple'}, {}, '/opt/wrap'),
+        )
+        for environ, settings, command in cases:
+            with self.subTest(command=command), mock.patch.dict(os.environ, environ):
+                self.git_settings = settings
+                self.check()
+                self.assertEqual(self.pushes[0][1]['GIT_SSH_COMMAND'], command)
+
+    def test_no_url_or_password_in_the_output(self):
+        url = 'https://someone:hunter2@github.com/owner/repo.git'
+        for answer in (f"fatal: Authentication failed for '{url}'",
+                       f'remote: Permission to owner/repo.git denied.\nTo {url}',
+                       f'fatal: unable to access {url}'):
+            with self.subTest(answer=answer):
+                self.push = (128, answer)
+                report, _ = self.check()
+                for part in ('hunter2', 'someone', 'owner/repo'):
+                    self.assertNotIn(part, json.dumps(report))
+
+
+class PushProcess(GateCase):
+    """The process of the dry run, with a Python script in the place of Git."""
+
+    def test_no_stdin_and_a_session_of_its_own(self):
+        with mock.patch.object(subprocess, 'Popen') as popen:
+            popen.return_value.wait.return_value = 0
+            self.assertEqual(setupcheck.run_push(['git'], {}, str(self.repo)), (0, ''))
+        kwargs = popen.call_args[1]
+        self.assertIs(kwargs['stdin'], subprocess.DEVNULL)
+        self.assertIs(kwargs['start_new_session'], not common.WINDOWS)
+        popen.return_value.wait.assert_called_once_with(timeout=15)
+
+    def test_a_program_that_cannot_start(self):
+        missing = str(self.tmp / 'no-git')
+        self.assertEqual(setupcheck.run_push([missing], {}, str(self.repo)), (None, ''))
+
+    def test_a_timeout_ends_the_whole_tree(self):
+        record = self.tmp / 'child.pid'
+        script = ('import pathlib, subprocess, sys, time\n'
+                  'sleep = [sys.executable, "-c", "import time; time.sleep(60)"]\n'
+                  'pathlib.Path(sys.argv[1]).write_text(str(subprocess.Popen(sleep).pid))\n'
+                  'time.sleep(60)\n')
+        env = {**os.environ, 'PATH': REAL_PATH}
+        with mock.patch.object(setupcheck, 'PUSH_TIMEOUT_S', 3):
+            found = setupcheck.run_push([sys.executable, '-c', script, str(record)], env,
+                                        str(self.repo))
+        self.assertEqual(found, (None, ''))
+        child = int(record.read_text())
+        deadline = time.time() + 10
+        while common.pid_alive(child) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(common.pid_alive(child))
+
+
+@unittest.skipUnless(shutil.which('git'), 'needs Git')
+class RealRemote(GateCase):
+    """One real push dry run to a local bare repository."""
+
+    def setUp(self):
+        super().setUp()
+        for name in [name for name in os.environ if name.startswith('GIT_')]:
+            del os.environ[name]  # patch.dict restores them
+        os.environ.update(PATH=REAL_PATH, GIT_CONFIG_NOSYSTEM='1',
+                          GIT_CONFIG_GLOBAL=str(self.tmp / 'gitconfig'),
+                          XDG_CONFIG_HOME=str(self.tmp / 'xdg'))
+        self.bare = self.tmp / 'remote.git'
+        self.git('init', '--quiet', '--bare', str(self.bare))
+        self.git('init', '--quiet', str(self.repo))
+        self.git('-C', str(self.repo), 'remote', 'add', 'origin', str(self.bare))
+
+    def git(self, *argv):
+        return subprocess.run(['git', *argv], check=True, capture_output=True, text=True).stdout
+
+    def rows(self):
+        repo = str(self.repo)
+        host = tools.machine(repo, dict(os.environ))
+        return {r['item']: (r['required'], r['ready'])
+                for r in setupcheck.push_rows(repo, tools.remote_of(repo), host, False)}
+
+    def test_the_login_is_ready_and_the_remote_does_not_change(self):
+        self.assertEqual(self.rows(), {})  # no commit yet
+        self.git('-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com',
+                 'commit', '--quiet', '--allow-empty', '-m', 'one')
+        self.assertEqual(self.rows(), {'git_login': (True, True), 'git_push': (False, None)})
+        self.assertEqual(self.git('-C', str(self.bare), 'for-each-ref'), '')
 
 
 class SetupCheckAgents(CheckCase):

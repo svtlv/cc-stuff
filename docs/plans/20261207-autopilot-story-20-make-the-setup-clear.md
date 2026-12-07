@@ -680,24 +680,26 @@ Note from Task 8: `capabilities.agent_state` gives true, false or null for a log
 
 Note from Task 11: `setupcheck.report(repo, env, entries, cli_args)` builds the items; add the push row there with `setupcheck.row()` and run it in its thread pool. `tools.remote_of(repo)` gives the remote. A test of the check uses the `FakeTools` and `CheckCase` classes of `tests/test_autopilot_setupcheck.py`.
 
-- [ ] add the push dry run with the settings of decision 24, in the runner environment
-- [ ] end the whole process tree after the timeout
-- [ ] sort the result into ready, required problem, optional problem or `null` (decision 24)
-- [ ] after a success, report the login as ready and the push access as `null`, "not verified"
-- [ ] give each required problem a fix (credential helper, `gh auth setup-git`, `ssh-add`, one manual push for a new host key)
-- [ ] for a read-only remote, say that runs keep their commits local, that an epic stops at `design start` (it must push `epic/<slug>`), and how to get push access
-- [ ] skip the check with no remote or no commit
-- [ ] write one test with a real local bare remote: the login is ready, push access is not verified, and the remote has no new ref
-- [ ] write tests with a patched runner: a remote that asks for a password (required), a refused push right (optional, does not block), a network error and a timeout (`null`)
-- [ ] write a test: the text of a read-only remote names `design start` and the push access that it needs
-- [ ] write tests: the settings of each prompt source; the SSH command of the user stays; no URL or password in the output
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 13
+- [x] add the push dry run with the settings of decision 24, in the runner environment
+- [x] end the whole process tree after the timeout
+- [x] sort the result into ready, required problem, optional problem or `null` (decision 24)
+- [x] after a success, report the login as ready and the push access as `null`, "not verified"
+- [x] give each required problem a fix (credential helper, `gh auth setup-git`, `ssh-add`, one manual push for a new host key)
+- [x] for a read-only remote, say that runs keep their commits local, that an epic stops at `design start` (it must push `epic/<slug>`), and how to get push access
+- [x] skip the check with no remote or no commit
+- [x] write one test with a real local bare remote: the login is ready, push access is not verified, and the remote has no new ref
+- [x] write tests with a patched runner: a remote that asks for a password (required), a refused push right (optional, does not block), a network error and a timeout (`null`)
+- [x] write a test: the text of a read-only remote names `design start` and the push access that it needs
+- [x] write tests: the settings of each prompt source; the SSH command of the user stays; no URL or password in the output
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 13
 
 ### Task 13: Check one router decision
 
 **Files:**
 - Modify: `autopilot_driver/setupcheck.py`, `setupcli.py`, `autopilot/skills/autopilot/references/driver.md`, `autopilot/skills/autopilot-setup/references/install.md`
 - Modify: `tests/test_autopilot_setupcheck.py`
+
+Note from Task 12: `setupcheck.run_push` ends the process tree after its timeout, but it joins stderr into stdout; the router check needs the two apart. `FakeTools` in the tests patches it, so give the router run its own patched function.
 
 - [ ] add `--routing`: run one decision only with this flag and only when the router is needed and a key is set
 - [ ] call `routing.repo_classifier_keys` first; start no agrouter when it finds a key or fails

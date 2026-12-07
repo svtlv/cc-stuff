@@ -3,13 +3,19 @@
 It looks up and starts the commands that a run starts, in the environment of the launch. Each
 item is {item, required, ready, text, fix}: ready is True, False, or None when the driver cannot
 check it, which never blocks. A command that a repository file sets never starts, and no check
-goes through a routing wrapper or `agrouter exec`: that can send a paid request. No text holds a
+goes through a routing wrapper or `agrouter exec`: that can send a paid request. The Git remote
+gets one push dry run, which changes nothing and cannot ask for a password. No text holds a
 config value or the output of a tool.
 """
 import os
+import re
+import secrets
+import shlex
+import subprocess
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from . import capabilities, common, gate, toolcheck, tools
+from . import capabilities, common, gate, remotes, toolcheck, tools
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
 from .ini import cli_config_paths, merged, redact, router_config_paths
@@ -17,6 +23,31 @@ from .ini import cli_config_paths, merged, redact, router_config_paths
 AGENTS = tools.AGENTS
 LOGINS = {'claude': 'claude auth login', 'codex': 'codex login'}
 SCRIPT_HEAD = 65536  # the part of a command of the user that is read for the router
+PUSH_TIMEOUT_S = 15
+# the options stop the local push hook and each push that the config adds
+PUSH = ('push', '--dry-run', '--no-verify', '--no-signed', '--no-follow-tags',
+        '--recurse-submodules=no', '--porcelain')
+# no terminal prompt, askpass program or credential manager window; the answers are English
+NO_PROMPT = {'GIT_TERMINAL_PROMPT': '0', 'GIT_ASKPASS': '', 'SSH_ASKPASS_REQUIRE': 'never',
+             'GCM_INTERACTIVE': 'never', 'LC_ALL': 'C'}
+SSH_NO_PROMPT = '-o BatchMode=yes -o ConnectTimeout=8'
+# the answers of a login that works and cannot push
+READ_ONLY = re.compile(
+    r'returned error: 403|HTTP 403|Permission to \S+ denied|marked as read.only|'
+    r'does not have write access|not allowed to (push|upload) code', re.I)
+# (kind, the answers of Git or ssh) of a login that does not work
+LOGIN_ERRORS = tuple((kind, re.compile(answers, re.I)) for kind, answers in (
+    ('host_key', r'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|'
+                 r'host key is not cached|Cannot confirm a host key'),
+    ('ssh_key', r'Permission denied \((publickey|password|keyboard-interactive|gssapi)|'
+                r'No supported authentication methods'),
+    # `unable to get password`: Git with credential.interactive=false
+    ('password', r'unable to get password from user|terminal prompts disabled|'
+                 r'could not read (Username|Password)|user interaction has been disabled|'
+                 r'Authentication failed|returned error: 401|HTTP 401|Invalid username or'),
+    ('not_found', r"Repository not found|repository '[^']*' not found|"
+                  r'project you were looking for could not be found'),
+))
 
 
 def row(name, ready, text, fix=None, required=True):
@@ -246,6 +277,114 @@ def host_cli_row(remote, env, host, chat):
                f'autopilot cannot check the login of {name}', required=False)
 
 
+def push_ssh(env, repo):
+    """GIT_SSH_COMMAND of the dry run: the ssh of the user, with the options that stop a prompt."""
+    command, shell = remotes.ssh_choice(env, repo)
+    if not shell:
+        command = shlex.quote(command)
+    variant = env.get('GIT_SSH_VARIANT')
+    if not variant:
+        code, out = common.run_quiet(['git', 'config', '--get', 'ssh.variant'], cwd=repo, env=env,
+                                     stderr=False)
+        variant = out if code == 0 else ''
+    variant = variant.lower()
+    if variant in ('', 'auto'):  # as Git does: by the name of the program
+        word = re.match(r'\s*("[^"]*"|\'[^\']*\'|\S*)', command).group(1).strip('"\'')
+        variant = re.split(r'[\\/]', word)[-1].lower().removesuffix('.exe')
+    if variant == 'simple':  # it takes no option
+        return command
+    plink = variant == 'putty' or variant.endswith('plink')
+    return f"{command} {'-batch' if plink else SSH_NO_PROMPT}"
+
+
+def run_push(argv, env, folder):
+    """(exit code, output) of the push dry run; the code is None when it cannot start or takes
+    too long. A timeout ends the whole process tree."""
+    try:
+        # a file, not a pipe: a process that stays behind (an ssh master) cannot hold the check
+        with tempfile.TemporaryFile() as out:
+            proc = subprocess.Popen(
+                argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                stderr=subprocess.STDOUT, start_new_session=not common.WINDOWS,
+                **common.NO_WINDOW)
+            try:
+                code = proc.wait(timeout=PUSH_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                toolcheck.stop_tree(proc)
+                return None, ''
+            return code, toolcheck.read(out)
+    except OSError:
+        return None, ''
+
+
+def push_state(code, output, offline):
+    """'ready', 'read_only', a kind of LOGIN_ERRORS, or None when the answer shows nothing."""
+    if code == 0:
+        return 'ready'
+    if code is None or offline:
+        return None
+    if READ_ONLY.search(output):
+        return 'read_only'
+    return next((kind for kind, answers in LOGIN_ERRORS if answers.search(output)), None)
+
+
+def login_problem(kind, remote):
+    """(text, fix) of a login of the remote that does not work."""
+    name, service, _ = remote
+    by_hand = f'`git push --dry-run {name} HEAD` one time in a terminal'
+    if kind == 'ssh_key':
+        return (f'SSH refuses the key for the remote {name}',
+                'load the key into the SSH agent with `ssh-add <key file>`, and add its public '
+                'key to your account')
+    if kind == 'host_key':
+        return (f'SSH does not accept the host key of the remote {name}',
+                f'check the fingerprint of the server, then run {by_hand} and accept the key '
+                '(for a changed key, first remove its old line from known_hosts)')
+    if kind == 'not_found':
+        return (f'the remote {name} reports no such repository, or this login has no access to it',
+                'check the URL with `git remote -v`, and log in with an account that has access')
+    helper = {
+        'github': 'run `gh auth login`, then `gh auth setup-git`',
+        'gitlab': 'run `glab auth login`, and keep the token in a Git credential helper',
+    }.get(service, 'set up a credential helper (`git config --global credential.helper <name>`)')
+    return (f'Git cannot log in to the remote {name} with no prompt',
+            f'{helper}; then run {by_hand}')
+
+
+def push_rows(repo, remote, host, offline):
+    """The login of the remote (required) and the push right (optional), from one push dry run.
+
+    No row without a remote, a commit or a Git that a run finds. No text holds the output of
+    Git: it can show a URL with a password.
+    """
+    name = remote[0]
+    git = toolcheck.lookup('git', host)[0] if name else None
+    if not git or common.run_quiet([git, 'rev-parse', '--verify', '--quiet', 'HEAD'], cwd=repo,
+                                   env=host.env)[0] != 0:
+        return []
+    env = {**toolcheck.child_env(host), **NO_PROMPT, 'GIT_SSH_COMMAND': push_ssh(host.env, repo)}
+    argv = [git, '-c', 'credential.interactive=false', *PUSH, name,
+            f'HEAD:refs/heads/autopilot-setup-check-{secrets.token_hex(4)}']
+    state = push_state(*run_push(argv, env, repo), offline)
+    works = row('git_login', True, f'Git logs in to the remote {name} with no prompt')
+    unknown = row('git_push', None, 'push access not verified: the server can still refuse a push',
+                  required=False)
+    if state == 'ready':
+        return [works, unknown]
+    if state == 'read_only':
+        return [works, row(
+            'git_push', False,
+            f'this login cannot push to the remote {name} (read only): runs keep their commits '
+            'local, and an epic stops at `design start`, which must push epic/<slug>',
+            'get write access (the push right from the owner, or a key or token that can '
+            'write), or use a fork that you can push to', required=False)]
+    if state is None:
+        return [row('git_login', None,
+                    f'autopilot cannot check the login of the remote {name}: no network, no '
+                    'answer in time or an unknown error'), unknown]
+    return [row('git_login', False, *login_problem(state, remote)), unknown]
+
+
 def report(repo, env, entries=(), cli_args=()):
     """{ready, runner_path, items} of the fast checks.
 
@@ -268,10 +407,11 @@ def report(repo, env, entries=(), cli_args=()):
         wanted = [pool.submit(repository_row, entry, host, chat) for entry in entries]
         hosted = [pool.submit(host_cli_row, remote, env, host, chat)] \
             if remote[1] in tools.HOST_CLIS else []
+        pushed = pool.submit(push_rows, repo, remote, host, offline)
     checks = {name: job.result() for name, job in agents.items()}
     items = [runner.result(), *(job.result() for job in named), python_row(),
              *agent_rows(repo, cfg, executor, checks, cli_args, env),
-             *local_rows(repo, cfg, routed, cli_args, env),
+             *local_rows(repo, cfg, routed, cli_args, env), *pushed.result(),
              *(job.result() for job in wanted + hosted)]
     return {'ready': not any(i['required'] and i['ready'] is False for i in items),
             'runner_path': env.get('PATH', ''), 'items': items}
