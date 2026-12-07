@@ -50,6 +50,8 @@ class TempHome(unittest.TestCase):
                                                       'USERPROFILE': str(self.tmp_home)})
         patch.start()
         self.addCleanup(patch.stop)
+        for name in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):  # the account of the caller
+            os.environ.pop(name, None)  # patch.dict restores them
 
     def profile_dir(self, name):
         return str(self.tmp_home / 'orca' / 'claude-profiles' / name / 'home')
