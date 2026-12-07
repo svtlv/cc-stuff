@@ -892,7 +892,7 @@ class SwitchedAccount(ResumeCase):
     def test_the_stored_target_stays_after_the_launch(self):
         ctx = self.lost()
         with mock.patch.object(sessions, 'launch_supervisor', side_effect=common.LockTimeout('x')), \
-                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                self.assertRaises(common.LockTimeout):
             self.resume_to(ctx, self.record('B'))  # session.json is there, no supervisor yet
         new = self.new_sessions(ctx)[0].name
         with mock.patch.object(control, 'record_step', side_effect=common.LockTimeout('busy')):

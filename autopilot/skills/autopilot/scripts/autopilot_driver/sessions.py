@@ -213,7 +213,11 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
         with story_launch(flow, step):
             result = launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt,
                                     sid)
-    except (FlowError, common.LockTimeout) as exc:
+    except common.LockTimeout as exc:
+        if sid:  # a busy lock is no refusal: the journal of the caller stays open
+            raise
+        die(str(exc))
+    except FlowError as exc:
         die(str(exc))
     if report:
         emit(result)
@@ -230,7 +234,7 @@ def launch_reserved(sid, kind, target, cli_args, max_restarts, flow=None, extra=
 
     A journal step stores sid before the launch, so a rerun after a kill starts no second
     runner: launched(sid) finds a registered supervisor, and a session.json with no registered
-    supervisor (an incomplete launch) gets only its supervisor.
+    supervisor (an incomplete launch) gets only its supervisor. A busy lock raises LockTimeout.
     """
     return start_session(kind, target, cli_args, max_restarts, flow, extra, prompt=prompt,
                          report=False, sid=sid)

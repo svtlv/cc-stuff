@@ -32,8 +32,9 @@ from .uncommitted import resume_lost
 from .watch import lease_live, one_line
 
 # the journaled operations, the first to finish first; the stage of each (None: of its session)
-OPS = {'answer': None, 'resume': None, 'design-start': 'plan', 'design-worktree': 'plan',
-       'run-step': 'run', 'new-worktree': 'run', 'publish': 'publish', 'merge': 'merge'}
+OPS = {'answer': None, 'resume': None, 'account-switch': None, 'design-start': 'plan',
+       'design-worktree': 'plan', 'run-step': 'run', 'new-worktree': 'run', 'publish': 'publish',
+       'merge': 'merge'}
 STORY_OPS = ('design-worktree', 'run-step', 'publish', 'merge')  # the key is the story id
 JOURNAL_RE = re.compile(f"({'|'.join(OPS)})(?:-(.+))?")  # <kind>[-<key>], a journal file name
 ORCHESTRATOR = 'orchestrator'  # the chat itself: no worker runs the command
@@ -117,7 +118,9 @@ class Part:
         # the newest one carries on every older one (a resume makes a new session)
         self.session = last(self.sessions)
         self.questions = [q for q in data.questions if data.story_of(q) == sid]
-        self.ops = [op for op in data.ops if op['step'] == sid and op['kind'] != 'answer']
+        # a poll of the chat finishes an account switch: only a damaged journal of it counts
+        self.ops = [op for op in data.ops if op['step'] == sid and op['kind'] != 'answer'
+                    and (op['kind'] != 'account-switch' or op.get('error'))]
         self.role = (f'story {sid}' if sid is not None else 'simple' if self.kind == 'simple'
                      else 'final' if self.info.get('epic') else 'design')
         self.lives = bool(alive)

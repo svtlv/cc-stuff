@@ -1278,10 +1278,11 @@ class RunnerSurvives(unittest.TestCase):
     # the audit of the call sites that can end a process (Story 1, Task 3). A new site must
     # be added here with a reason, so the next reader checks it against the rule above.
     SITES = {
+        'acctswitch.py': ['stop_supervisor'],  # the account switch: a supervisor that stays, after the token check
         'common.py': ['kill_tree',            # the helper itself (os.killpg)
                       'pid_alive'],           # signal 0 only: it asks, it never stops
-        'control.py': ['stop_orphan_runner',  # `resume`: the runner of a lost session, after the identity check
-                       'stop_session'],       # the stop request of the user or the flow
+        'control.py': ['stop_here',            # the stop request of the user or the flow
+                       'stop_orphan_runner'],  # `resume`: the runner of a lost session, after the identity check
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
         'probe.py': ['end_process'],          # `probe --stop`: the dummy beats, never a runner
         'proberesume.py': ['stop_run'],       # `probe codex-resume`: its own timed-out codex run

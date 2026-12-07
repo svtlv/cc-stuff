@@ -381,6 +381,7 @@ two.
 | `design merge` | `flows/<flow>/ops/merge-<sid>.lock` | `git_lock` and the story publish lock |
 | queue answer | `flows/<flow>/ops/answer-<qid>.lock`, inside the queue lock `questions.lock` | none |
 | `resume` | `sessions/<old id>/ops/resume.lock` | `git_lock` for the launch of a story run; the queue lock for `rebind` |
+| account switch | `account-switch.lock` in `flows/<flow>/ops/`, else in the `ops/` folder of the first session of the resume chain; it never waits | `sessions/<id>/move.lock` for each session that it moves, and the locks of `resume` inside it. `stop` takes `move.lock` too |
 
 **Note:** the table shows which lock each operation takes first. Every
 operation takes the other locks inside its operation lock, never before it.
@@ -397,10 +398,13 @@ operation takes the other locks inside its operation lock, never before it.
 | `design merge` | `merge-<sid>.json` | `begin`, `merge`, `table`, `push`, `done` |
 | queue answer | `answer-<qid>.json` | `post`, `log`, `accept`, `save` |
 | `resume` | `resume.json` in the folder of the old session | `stop-orphan`, `launch`, `rebind`, `record-step` |
+| account switch | `account-switch.json` | `stop`, `resume` |
 
 **Note:** each row is one operation. A rerun of the same command skips the
 marked steps and continues at the first open step. `design publish` has no
-journal: its push and its pull request check the remote state.
+journal: its push and its pull request check the remote state. The account
+switch has its two steps for each session that it moves (`stop-<session>` and
+`resume-<session>`), and each poll is a rerun.
 
 ### The Runner Receipt
 
@@ -614,6 +618,7 @@ autopilot.py
         hooks · recover
         flowwatch
         flowcmd
+        acctswitch
         qnudge · control
         questions
         waiting
@@ -652,7 +657,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`, `read_jsonl`), the test-only crash hook (`crash_point`) and the labelled children of `run_quiet` (`CHILD_WATCH`) |
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`) and of all processes (`process_list`), a child that outlives a killed parent (`run_child`) |
-| `account.py` | the account record (`current`, `label`, `same`, `switched`, `moved`, `key`, `env_for`), the time of a new login in a Claude folder (`record_login`, `login_time`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/`, `chataccount`, `control`, `quota`, `quotadisk` and `cli` import it |
+| `account.py` | the account record (`current`, `label`, `same`, `switched`, `moved`, `key`, `env_for`), the time of a new login in a Claude folder (`record_login`, `login_time`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/`, `chataccount`, `control`, `acctswitch`, `quota`, `quotadisk` and `cli` import it |
 | `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `load_env_file` |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job` |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
@@ -675,7 +680,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
 | `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
-| `chataccount.py` | the account of the chat and the pending switch (`account_switch`): `observe` (one write, only on a change, only for the owner chat), the holder of a session (`holder_of`: its flow, else the first session of its resume chain with `chat-account.json`), `flows_of_chat` and `chains_of_chat` (the light owner scans of the hooks); the parts of a session that follow the chat (`following`, `follow_list`) and the account of a resume (`resume_account`); imports `account`, `common` and `flows`; `control`, `flowcmd`, `flowwatch` and `hooks` import it |
+| `chataccount.py` | the account of the chat and the pending switch (`account_switch`): `observe` (one write, only on a change, only for the owner chat), the holder of a session (`holder_of`: its flow, else the first session of its resume chain with `chat-account.json`), the sessions of a resume chain (`chain`), `flows_of_chat` and `chains_of_chat` (the light owner scans of the hooks); the parts of a session that follow the chat (`following`, `follow_list`) and the account of a resume (`resume_account`); the `switch` decisions (`log_change`, `log_switch`); imports `account`, `common` and `flows`; `acctswitch`, `control`, `flowcmd`, `flowwatch` and `hooks` import it |
+| `acctswitch.py` | the account switch: `detect` (reads only: the switch, its point and the sessions to move), `switch` (one pass: stop and resume each session on the old account, with the `account-switch` journal and the outcome of each session) |
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini`, `common` and `quotadisk`; only `cli` imports it |
 | `quotadisk.py` | the `disk-record` step of `quota-probe` (`disk_step`) and the answer helpers of all steps; imports only `account`; only `quota` imports it |
 | `sessions.py` | `list`, shims, tool checks, the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv, executor and policy), `plan` (with `--step`), `plan-review`; the owner of a flow session |
@@ -703,7 +709,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flowcmd.py` | `flow start`, `flow kind`, `flow publish-choice`, `flow status`, `flow claim`, `flow release`, `flow stop` (`stop_flow`, `settle_stop`), `design check` (with the lease), `design step` |
 | `routerlog.py` | the agrouter pids of a session's runner process tree, and the lines of a shared agrouter log that belong to one session |
 | `report.py` | the final report: sessions, steps, router selections, Git |
-| `control.py` | `stop`, `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session, and its caller can give the account), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
+| `control.py` | `stop` (it waits for an account switch that moves the session, then stops the newest one), `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session, and its caller can give the account), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
 | `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner process, the restart loop, `ResumeBlocked` |

@@ -882,6 +882,12 @@ class Journals(Recover):
         lock.write_text(json.dumps({'pid': self.dead, 'started': 1}), encoding='utf-8')
         self.check(self.one(self.flow), action='finish-op', stage='merge')
 
+    def test_a_stopped_account_switch_blocks_no_part(self):
+        self.story(self.flow, '1', 'done')
+        self.add_op(self.flow, 'account-switch', params={'switch': 'x'})
+        self.assertNotIn('blocked', [i['action'] for i in self.recover(self.flow)['items']])
+        self.assertEqual([i for i in self.recover(self.flow)['items'] if i['step'] == '1'], [])
+
     def test_a_stopped_answer_is_one_item_of_the_chat(self):
         self.story(self.flow, '1', 'done')
         qids = [self.ask(self.flow, 'story-1', 'choice') for _ in range(2)]
@@ -893,7 +899,7 @@ class Journals(Recover):
         self.assertIn(f"a kill stopped the answer of {', '.join(qids)}", item['why'])
 
     def test_an_unreadable_journal_is_blocked_and_kept(self):
-        for name in ('merge-1.json', 'other.json', 'answer-q1.json'):
+        for name in ('merge-1.json', 'other.json', 'answer-q1.json', 'account-switch.json'):
             with self.subTest(name):
                 path = journal.ops_dir(flow=self.flow) / name
                 path.write_text('{', encoding='utf-8')

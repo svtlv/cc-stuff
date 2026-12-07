@@ -31,12 +31,44 @@ SHOWN_GAP = r'(?:\\[0-7]{3}|\\[nrt]|M-(?:\^.|[^^])|\^[A-Z]|[^A-Za-z0-9_./-])+?'
 
 
 def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
-    """The v1 stop of one session: at once, or queued after the current task (or cancelled).
+    """The stop of one session: at once, or queued after the current task (or cancelled).
 
     Returns the result that `stop` prints; a queued stop of a session that does not run
-    raises FlowError.
+    raises FlowError. An account switch can move the session: the stop waits for the end of the
+    move and then stops the newest session that resumed it. So no runner goes on.
     """
+    sdir, moved = Path(sdir), False
+    while True:
+        try:
+            with common.file_lock(sdir / chataccount.MOVE_LOCK):
+                newer = switched_to(sdir)
+                if newer is None:
+                    return stop_here(sdir, moved, after_task, cancel, by, reason)
+        except common.LockTimeout as exc:
+            raise FlowError(f'an account switch moves session {sdir.name} now: {exc}') from exc
+        sdir, moved = newer, True
+
+
+def switched_to(sdir):
+    """The newest session that resumed a session which an account switch moved, else None."""
+    if not (sdir / chataccount.SWITCH_FILE).is_file():
+        return None
+    newest = chataccount.chain(sdir)[-1][0]
+    return newest if newest.name != Path(os.path.abspath(sdir)).name else None
+
+
+def stop_here(sdir, moved, after_task, cancel, by, reason):
+    """stop_session for this session. moved: a switch started it, maybe a moment ago, so wait
+    until its supervisor registers; one that does not in time finds the stop in its inbox."""
     st = read_json(sdir / 'state.json', {}) or {}
+    deadline = time.monotonic() + sessions.REGISTER_WAIT_S
+    while moved and st.get('status') == 'starting' and not st.get('pid'):
+        if time.monotonic() >= deadline:
+            common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
+                                json.dumps({'stop': True}))
+            return {'ok': True, 'session': sdir.name, 'status': 'stop queued'}
+        time.sleep(0.1)
+        st = read_json(sdir / 'state.json', {}) or {}
     if after_task or cancel:
         if not session_active(st):
             raise FlowError('the session is not running')

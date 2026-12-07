@@ -16,14 +16,15 @@ the same holder, and a resume loses nothing.
   chat. `from` collects each value that the chat left, as `{part, value, since, until}`: `value`
   holds the fields of the part (`account.PARTS`), `since` is the time when the chat came to its
   folder (None: from the start) and `until` the time when the chat left the value. `sessions` (and
-  `settled`) is the result of the switch, and each new switch starts with an empty one. It stays
-  after the switch.
+  `settled`) is the result of the switch (`acctswitch` writes it), and each new switch starts with
+  an empty one. It stays after the switch.
 
 `observe` is the only writer of the first four keys and makes each `account_switch`, all in one
 write under the lock of the holder. It writes only on a change, so a steady chat does no write.
 The first observation records the account with no switch. An unknown login (`account_id`) is no
 switch: it never replaces a known one of the same folder, and a login that becomes known is only
 stored. The record of `session.json` is the account of the runner, so it is never read here.
+Each switch gives one decision of kind `switch` in the log of the holder (`log_change`).
 
 Who is the chat: only the owner chat records. For a flow it is the owner of `flow.json`; for a
 chain it is the owner of the newest session. A process with no chat id, a runner process
@@ -44,8 +45,8 @@ session, and for `resume`, which starts one again (`resume_account`). A part tha
 is a separate runner account and stays. A session that a switch started has the list of its parts
 in `session.json` (`follows_chat`, from `follow_list`).
 
-Layer: this module imports `account`, `common` and `flows`. `control`, `flowcmd`, `flowwatch` and
-`hooks` import it.
+Layer: this module imports `account`, `common`, `design` and `flows`. `acctswitch`, `control`,
+`flowcmd`, `flowwatch` and `hooks` import it.
 """
 import contextlib
 import os
@@ -54,13 +55,17 @@ import secrets
 import time
 
 from . import account, common
-from .flows import FlowError, edit_flow, load_flow
+from .flows import ACTIVE_STATES, FlowError, edit_flow, load_flow
 
 RECENT_FLOWS = 20  # the hooks look at the newest flows only: they run on every prompt
 RECENT_SESSIONS = 40  # and at the newest sessions
 CHAT_ACCOUNT = 'chat-account.json'  # the file of a chain, in the folder of its first session
 # the move of one session, in its folder: {switch: the id, parts, target: the account record}
 SWITCH_FILE = 'switch.json'
+# held while a switch moves one session, in its folder: from the store of the move to the end of
+# the resume. A stop of the session waits for it
+MOVE_LOCK = 'move.lock'
+LOG_WAIT_S = 5  # the longest wait for the lock of the switch lines
 # a session that starts on a left account up to this long after the chat left it still follows:
 # an old process launched it
 LATE_LAUNCH_S = 120
@@ -109,23 +114,33 @@ def edit_holder(holder):
         common.write_json(holder / CHAT_ACCOUNT, info)
 
 
+def chain(sdir):
+    """The resume chain that starts at session folder `sdir`, as (folder, session.json), oldest
+    first. One session can be resumed more than once: every branch counts."""
+    sdir = Path(os.path.abspath(sdir))
+    resumes = {}  # session id: the sessions that resumed it
+    for path in sdir.parent.glob('*/session.json'):
+        meta = common.read_json(path)
+        if isinstance(meta, dict) and meta.get('restore_from'):
+            resumes.setdefault(meta['restore_from'], []).append((path.parent, meta))
+    found, todo = [], [(sdir, common.read_json(sdir / 'session.json', {}) or {})]
+    while todo:
+        found.append(todo.pop())
+        todo += resumes.pop(found[-1][0].name, ())
+    return sorted(found, key=by_age)
+
+
+def by_age(entry):
+    """The sort key of (folder, session.json): the oldest session first."""
+    return entry[1].get('created') or 0, entry[0].name
+
+
 def owner_of(holder, info):
     """The id of the chat that owns a holder: the owner of the flow, or of the newest session of
     the chain that starts at the folder `holder`."""
     if not isinstance(holder, Path):
         return info.get('owner')
-    resumes = {}  # session id: the sessions that resumed it
-    for path in holder.parent.glob('*/session.json'):
-        meta = common.read_json(path)
-        if isinstance(meta, dict) and meta.get('restore_from'):
-            resumes.setdefault(meta['restore_from'], []).append((path.parent.name, meta))
-    newest, todo = None, [(holder.name, common.read_json(holder / 'session.json', {}) or {})]
-    while todo:  # one session can be resumed more than once: every branch counts
-        name, meta = todo.pop()
-        if newest is None or (meta.get('created') or 0, name) > newest[0]:
-            newest = ((meta.get('created') or 0, name), meta)
-        todo += resumes.pop(name, ())
-    return newest[1].get('owner')
+    return chain(holder)[-1][1].get('owner')
 
 
 def observe(holder, current, chat):
@@ -149,9 +164,14 @@ def observe(holder, current, chat):
                 # before the switch is stored: after a kill the next observation writes both
                 with contextlib.suppress(OSError):
                     account.record_login(current, common.now())
-            return note_account(fresh, current, chat)
+            before = fresh.get('account_switch')
+            changed = note_account(fresh, current, chat)
     except (FlowError, OSError):
         return False
+    if fresh.get('account_switch') != before:
+        with contextlib.suppress(OSError):  # the next pass of the switch adds a line that is lost
+            log_change(holder)
+    return changed
 
 
 def note_account(info, current, chat):
@@ -193,13 +213,70 @@ def new_login(info, current):
                for old in [info.get('chat_account'), *left])
 
 
+def has_switch(info):
+    """True when the data of a holder has a usable account switch."""
+    switch = (info or {}).get('account_switch')
+    return isinstance(switch, dict) and account.fields_of(switch.get('to')) is not None
+
+
+def pending(holder):
+    """The data of a holder that has an account switch, else {}."""
+    info = load_holder(holder)
+    return info if has_switch(info) else {}
+
+
 def switch_data(sdir):
     """The data of the holder of session folder `sdir` when it has an account switch, else {}."""
-    info = load_holder(holder_of(sdir)) or {}
-    switch = info.get('account_switch')
-    if not isinstance(switch, dict) or account.fields_of(switch.get('to')) is None:
-        return {}
-    return info
+    return pending(holder_of(sdir))
+
+
+def profiles(switch):
+    """(old, new): the two accounts of a switch, each one as a short text."""
+    old = dict(switch['to'])
+    for left in switch.get('from') or []:
+        if left.get('until') == switch.get('switched_at') and isinstance(left.get('value'), dict):
+            old.update(left['value'])
+    return account.describe(old), account.describe(switch['to'])
+
+
+def point_of(holder, info):
+    """{stage, story}: where the work of a holder is. `story`: the ids of the active stories."""
+    if isinstance(holder, Path):
+        return {'stage': chain(holder)[-1][1].get('kind'), 'story': None}
+    active = [sid for sid, step in (info.get('steps') or {}).items()
+              if (step or {}).get('state') in ACTIVE_STATES]
+    return {'stage': info.get('stage'), 'story': ', '.join(active) or None}
+
+
+def log_change(holder):
+    """One decision for the newest switch of a holder: the two accounts, the stage, the story."""
+    info = pending(holder)
+    if info:
+        switch = info['account_switch']
+        old, new = profiles(switch)
+        log_switch(holder, switch['id'], text=f'ACCOUNT CHANGED: {old} → {new}',
+                   reason='the account of the chat changed', old=old, new=new,
+                   switched_at=switch.get('switched_at'), **point_of(holder, info))
+
+
+def log_switch(holder, switch, session=None, **entry):
+    """Append a decision of kind `switch` to the log of a holder: about the switch `switch`
+    itself, or about one `session` of it. A line about a session that says the same as its last
+    one (outcome, new session and text), or a second line about the switch, is left out. So a
+    repeated call after a kill, or of two processes, logs once."""
+    folder = holder if isinstance(holder, Path) else common.flow_dir(holder)
+    same = ('outcome', 'new_session', 'text') if session else ()
+
+    def logged():
+        lines = [d for d in common.read_jsonl(folder / 'decisions.jsonl')
+                 if (d.get('kind'), d.get('switch'), d.get('session')) == ('switch', switch, session)]
+        return bool(lines) and all(lines[-1].get(key) == entry.get(key) for key in same)
+    if logged():  # no lock file at each poll
+        return
+    with common.file_lock(folder / 'switch-log.lock', wait=LOG_WAIT_S):
+        if not logged():
+            common.log_decision(folder, kind='switch', by='autopilot', switch=switch,
+                                **({'session': session} if session else {}), **entry)
 
 
 def holds(record, part, value):
