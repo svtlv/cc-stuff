@@ -63,9 +63,14 @@ def parse_duration(text):
     return value
 
 
+def global_autopilot_config():
+    """The autopilot config of the user."""
+    return Path(os.environ.get('AUTOPILOT_CONFIG') or Path.home() / '.config/autopilot/config')
+
+
 def autopilot_config_paths(repo=None):
     """Global then repository autopilot config; the repository file wins."""
-    paths = [Path(os.environ.get('AUTOPILOT_CONFIG') or Path.home() / '.config/autopilot/config')]
+    paths = [global_autopilot_config()]
     repo = repo or common.git_root()
     if repo:
         paths.append(Path(repo) / '.autopilot/config')

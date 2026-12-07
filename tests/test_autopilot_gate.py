@@ -23,7 +23,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (capabilities, cli, common, control, doctor, flowcmd,  # noqa: E402
-                              flows, gate, journal, notify, runcmd, sessions, toolcheck, tools)
+                              flows, gate, journal, notify, runcmd, sessions, templaterecord,
+                              toolcheck, tools)
 
 SKILLS = ROOT / 'autopilot/skills'
 PREFLIGHT = SKILLS / 'autopilot/references/preflight.md'
@@ -823,6 +824,31 @@ class NewWork(GateCase):
         self.assertFalse(failed, out)
         self.assertEqual(len(self.made()), before + 1)
         self.supervisor.assert_called_once()
+
+    def removed_setting(self):
+        """A record with a removed key that the repository config sets."""
+        common.write_json(templaterecord.record_path(), {'templates': {'ralphex': {
+            'version': 'v2', 'template': {}, 'removed': {'': {'old_name': {
+                'value': 'x', 'text': '', 'version': 'v2', 'candidates': []}}}}}})
+        self.write(self.repo / '.ralphex/config', HEADS['.ralphex/config'] + 'old_name = 1\n')
+
+    def test_a_required_config_change_blocks_new_work(self):
+        self.removed_setting()
+        for name, command in self.commands().items():
+            with self.subTest(name):
+                self.assertIn('ralphex v2 removed the setting old_name', self.refused(command))
+
+    def test_a_required_config_change_stops_no_existing_flow_and_no_resume(self):
+        sdir = self.session(FLOW, repo=str(self.repo), argv=['/fake/ralphex', '--plan', 'x'],
+                            cli_args=[], executor='claude')
+        self.removed_setting()
+        for name, command in self.commands(FLOW).items():
+            with self.subTest(name):
+                self.started(name, command)
+        self.patch(control, 'check_resume')
+        self.patch(control, 'check_work')
+        out, failed = self.call((control.cmd_resume, argparse.Namespace(session=str(sdir))))
+        self.assertFalse(failed, out)
 
     def test_a_rerun_that_continues_a_new_worktree_journal_is_not_blocked(self):
         command = self.commands()['run --new-worktree']

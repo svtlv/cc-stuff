@@ -6,7 +6,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import capabilities, classifier, common, gate, jobs, notify, sleepguard, tools
+from . import (capabilities, classifier, common, configchanges, gate, jobs, notify, sleepguard,
+               tools)
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
 from .findcli import find_cli
@@ -286,6 +287,7 @@ def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=()):
                            f"has a newer release: {update['latest']}",
                            'upgrade it with autopilot-setup tools')
                  for update in info.get('updates', [])]
+    optional += gate.change_items(repo, gate.router_needed(repo, cfg), cli_args)[1]
     host_clis = gate.host_cli_items(rows)
     optional += host_clis
     if not info['notify']['on'] and not info['notify']['unknown']:
@@ -379,6 +381,8 @@ def cmd_doctor(args):
             info['updates'] = [u for u in updates if skipped.get(u['tool']) != u['latest']]
             info['updates_skipped'] = [u for u in updates if skipped.get(u['tool']) == u['latest']]
     routed = gate.router_needed(repo, cfg)
+    # the config changes of a new tool version; the gate below reads them from the record
+    configchanges.detect(repo, routed, configchanges.config_files(repo, cpaths))
     missing = []
     if not cli:
         missing.append('plan runner (ralphex.windows) is not installed')

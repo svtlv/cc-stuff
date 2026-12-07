@@ -2,9 +2,10 @@
 versions.
 
 The record holds what the driver saw last of each config template (key names, built-in values,
-comment text), the open changes, the answers and the version line of each tool file. It never
-holds a value of the user, a secret or the text of a tool error. A sandbox that moves the state
-folder into .git gives that repository its own record.
+comment text), the open changes, the answers, the version line of each tool file and, for each
+repository, the last validity check of its config files (version, file times and sizes, the keys
+that are not valid). It never holds a value of the user, a secret or the text of a tool error. A
+sandbox that moves the state folder into .git gives that repository its own record.
 """
 import contextlib
 import json

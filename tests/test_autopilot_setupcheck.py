@@ -456,7 +456,7 @@ class SetupCheckItems(CheckCase):
         self.assertTrue(report['ok'] and report['ready'])
         self.assertEqual(list(items), [
             'ralphex', 'git', 'python', 'agent:claude', 'agent:codex', 'repo_configs',
-            'notification_settings'])
+            'notification_settings', 'config_changes'])
         self.assertEqual({i['ready'] for i in items.values()}, {True})
         self.assertEqual(report['runner_path'], str(self.bin))
         self.assertEqual(self.state(items, 'agent:claude'), (True, True))

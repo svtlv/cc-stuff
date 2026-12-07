@@ -7,8 +7,8 @@ import os
 import shutil
 import sys
 
-from . import (account, classifier, common, configchanges, findcli, notify, sessions, setupcheck,
-               templates, tools, userconfig)
+from . import (account, classifier, common, configchanges, findcli, gate, notify, sessions,
+               setupcheck, templates, tools, userconfig)
 from .ini import cli_config_paths, in_repository, ralphex_items, router_config_paths
 
 ROUTER_FIX = ('install agrouter with the autopilot-setup skill (references/install.md), then run '
@@ -142,6 +142,13 @@ def cmd_setup_check(args):
                                                  getattr(args, 'cli_args', ()), args.routing)})
 
 
+def cmd_config_changes(args):
+    repo = common.git_root()
+    # a repository with no router needs no check and no change of agrouter
+    configchanges.cmd_config_changes(args, repo,
+                                     gate.router_needed(repo, gate.effective_config(repo)))
+
+
 def add_parsers(sub):
     s = sub.add_parser('classifier', description=(
         'The classifier of agrouter in the global config: the provider, whether a key is set, '
@@ -189,8 +196,9 @@ def add_parsers(sub):
 
     s = sub.add_parser('config-changes', description=(
         'The settings that a new version of ralphex, agrouter or autopilot changed in its config '
-        'template: new keys, other built-in values and other comment text. It writes no config '
-        'file and shows no value of one. --answer closes a change, so it does not come back.'))
+        'template (new keys, other built-in values, other comment text), and the settings of the '
+        'user files that are removed or not valid. It writes no config file and shows no value of '
+        'one. --answer answers a change, so it does not come back.'))
     s.add_argument('--answer', action='append', metavar='ID=applied|keep',
                    help='remember the answer of one change; give it again for each change')
-    s.set_defaults(fn=configchanges.cmd_config_changes)
+    s.set_defaults(fn=cmd_config_changes)

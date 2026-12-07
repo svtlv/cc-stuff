@@ -886,24 +886,25 @@ Note from Task 13: `templates.read_router_template(program, env)` raises `templa
 - Create: `autopilot_driver/configvalid.py`
 - Modify: `autopilot_driver/configchanges.py`, `doctor.py`, `gate.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_changes.py`
+- Done also: `setupcli.py`, `setupcheck.py` (the `config_changes` rows), `timing.py`, `templaterecord.py` (docstring), `autopilot-setup/references/final-check.md` (one fix row), `tests/test_autopilot_gate.py`, `test_autopilot_setupcheck.py`
 
 Note from Task 20: `configchanges.detect()` brings the record up to date. `configchanges.open_changes()` lists the open `new`, `default` and `choice` changes, not yet filtered by user files. The removed list is `templaterecord.read()['templates'][tool]['removed']`: `{section: {key: {value, text, version, candidates}}}`. `templaterecord.update()` is not reentrant, so read no tool version inside it. `ChangesCase` in `tests/test_autopilot_changes.py` patches the version runs and template reads.
 
 Note from Task 20: `KilledInsideSpawn` in `test_autopilot_resume.py` fails while another worktree runs its tests (backlog item `20261207-autopilot-resume-tests-match-other-checkouts.md`). It passes with another value of `PLAN`.
 
-- [ ] filter the changes with the active lines of the global and repository files (decision 27)
-- [ ] report `removed` for each file that sets the key, also in a repository that comes after the upgrade
-- [ ] add `configvalid.py` with the validity check of decision 29 on a copy with no secret, no `vcs_command` and no `notify_channels`, without `AGROUTER_CLASSIFIER_API_KEY`
-- [ ] run it one time for each repository and tool version, and again only as decision 29 says
-- [ ] check the autopilot response times in the same process
-- [ ] call the detection from `doctor`; it uses the cached versions of the record (decisions 7 and 26); add `removed` and `invalid` to `setup_gate.required` and the other kinds to `optional`
-- [ ] make `require_ready` read only the record and the user files; it starts no process and writes nothing
-- [ ] add `configvalid.py` to `driver.md`
-- [ ] write tests: a removed setting gives a required question one time; another repository with it is found; `keep` stays for that file only
-- [ ] write tests: a proven bad value is required; an error that names no user key is `null`; no record gives no question for a valid setup
-- [ ] write tests: no `vcs_command` or `notify_channels` of a user file reaches the copy; a form that the driver cannot remove starts no ralphex
-- [ ] write tests: a required change blocks new work and not an existing flow or a resume; no output holds a user value or a secret
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 22
+- [x] filter the changes with the active lines of the global and repository files (decision 27)
+- [x] report `removed` for each file that sets the key, also in a repository that comes after the upgrade
+- [x] add `configvalid.py` with the validity check of decision 29 on a copy with no secret, no `vcs_command` and no `notify_channels`, without `AGROUTER_CLASSIFIER_API_KEY`
+- [x] run it one time for each repository and tool version, and again only as decision 29 says
+- [x] check the autopilot response times in the same process
+- [x] call the detection from `doctor`; it uses the cached versions of the record (decisions 7 and 26); add `removed` and `invalid` to `setup_gate.required` and the other kinds to `optional`
+- [x] make `require_ready` read only the record and the user files; it starts no process and writes nothing
+- [x] add `configvalid.py` to `driver.md`
+- [x] write tests: a removed setting gives a required question one time; another repository with it is found; `keep` stays for that file only
+- [x] write tests: a proven bad value is required; an error that names no user key is `null`; no record gives no question for a valid setup
+- [x] write tests: no `vcs_command` or `notify_channels` of a user file reaches the copy; a form that the driver cannot remove starts no ralphex
+- [x] write tests: a required change blocks new work and not an existing flow or a resume; no output holds a user value or a secret
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 22
 
 ### Task 22: Show the diff and write a config change
 
@@ -911,6 +912,8 @@ Note from Task 20: `KilledInsideSpawn` in `test_autopilot_resume.py` fails while
 - Create: `autopilot_driver/configwrite.py`
 - Modify: `autopilot_driver/configchanges.py`, `userconfig.py`, `setupcli.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_changes.py`
+
+Note from Task 21: `configchanges.open_changes(repo, routed, files)` gives the rows with `id`, `file` and `candidates`; `config_files(repo)` gives the files. `configvalid.check(tool, program, paths)` takes the global and the repository file, so it can check temporary files with a proposed line; it raises `NotRun` when nothing ran. After a write, `configchanges.detect(repo, routed, files)` runs the check again by itself while a value is not valid. `setupcli.cmd_config_changes` gives `routed`. `configchanges.py` has about 350 lines. `UserCase` in `tests/test_autopilot_changes.py` patches the config loads (`self.verdicts`, `self.loads`).
 
 - [ ] add `AP config-changes --set <id> --scope user|repo` with `--value`, `--value-stdin`, `--comment-out` or `--rename <key>`; put the diff and the write in `configwrite.py`, and add it to `driver.md`
 - [ ] without `--write`, print only the changed lines with secret values redacted (decision 32)
@@ -934,6 +937,8 @@ Note from Task 20: `KilledInsideSpawn` in `test_autopilot_resume.py` fails while
 - Modify: `tests/test_autopilot_changes.py`, `test_autopilot_question_rules.py`
 
 Note from Task 18: the setup `SKILL.md` has about 1,875 words, so put the new detail into `config-updates.md`.
+
+Note from Task 21: a change item of `doctor` and `setup-check` has the name `config:<id>`. `doctor` and `config-changes` run the detection; `setup-check` only reads the record, so run `config-changes` after a fix. `--answer <id>=keep` on an `invalid` change gives `answer_not_allowed`. The fix table of `final-check.md` has a `config:<id>` row that can point to `config-updates.md`.
 
 Note from Task 19: the fast check table in "Run the Check" of `preflight.md` has no row for the config changes yet; add it. "Optional Items" there offers each item once in a conversation. The four autopilot `SKILL.md` files have no spare words below their old length (`wc -w`: 1883, 2357, 2693, 2624 are the limits).
 

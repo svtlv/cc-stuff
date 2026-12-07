@@ -235,7 +235,8 @@ def agent_rows(repo, cfg, executor, checks, cli_args, env):
 
 
 def local_rows(repo, cfg, routed, cli_args, env):
-    """The items of the gate that need only files: the key, the configs and the notifications."""
+    """The items of the gate that need only files: the key, the configs, the notifications and
+    the config changes."""
     groups, rows = [], []
     if routed:
         try:
@@ -249,6 +250,8 @@ def local_rows(repo, cfg, routed, cli_args, env):
                        gate.config_items(repo, cfg)))
     groups.append(('notification_settings', 'no notification setting stops a run',
                    gate.notification_items(repo, cli_args)))
+    groups.append(('config_changes', 'no config file has a removed or invalid setting',
+                   gate.change_items(repo, routed, cli_args)[0]))
     for name, good, items in groups:
         rows += [row(i['item'], False, i['text'], i['fix']) for i in items] \
             or [row(name, True, good)]

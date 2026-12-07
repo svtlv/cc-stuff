@@ -2,15 +2,15 @@
 
 It only reads files and looks up commands, so it is quick: it starts no login, version or
 template process. A caller that has run such checks gives their results (tool rows and login
-states) as arguments. Each open item is {item, text, fix}. A text names a file, a key or a
-tool, never a value.
+states) as arguments, and the config changes come from the record of the last detection.
+Each open item is {item, text, fix}. A text names a file, a key or a tool, never a value.
 """
 import os
 import shutil
 import sys
 from pathlib import Path
 
-from . import classifier, common, notify
+from . import classifier, common, configchanges, notify
 from .capabilities import base_command, codex_routed, executor_state
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
@@ -20,6 +20,9 @@ from .templates import CONFIG_DEST, config_state
 
 PYTHON_MIN = (3, 9)
 SETUP = 'run the autopilot-setup skill'
+# how an optional config change reads
+CHANGED = {'new': 'has a new setting', 'default': 'has another built-in value for',
+           'choice': 'describes in a new way'}
 # what makes a value of a notification setting readable for ralphex again
 NOTIFY_FIXES = {
     'notify_timeout_ms': 'set a whole number of 0 or more',
@@ -300,6 +303,35 @@ def notification_items(repo, cli_args=()):
     return items
 
 
+def change_item(change):
+    """The item of one open config change; its id is the one that `config-changes` takes."""
+    name, tool, section = f"config:{change['id']}", change['tool'], change['section']
+    key = change['key']
+    key = f'[{section}] {key}' if section and key else key or f'section [{section}]'
+    if change['kind'] == 'invalid':
+        return item(name, f"{tool} cannot read {key} in {change['file']}: the value or the key is "
+                          'not valid', 'correct the line or comment it out, then run the '
+                                       'autopilot-setup skill, which checks it again')
+    if change['kind'] == 'removed':
+        return item(name, f"{tool} {change['version']} removed the setting {key}, and "
+                          f"{change['file']} sets it",
+                    'comment the line out, or keep it with config-changes --answer '
+                    f"{change['id']}=keep; {SETUP}")
+    return item(name, f"{tool} {change['version']} {CHANGED[change['kind']]} {key}",
+                f'{SETUP}, or keep the built-in value')
+
+
+def change_items(repo, routed, cli_args=()):
+    """(required, optional) items of the open config changes. A removed setting that a user file
+    sets and a value that is not valid are required. It starts no process and writes nothing."""
+    files = configchanges.config_files(repo, config_paths(repo, cli_args))
+    required, optional = [], []
+    for change in configchanges.open_changes(repo, routed, files):
+        bucket = required if change['kind'] in configchanges.REQUIRED else optional
+        bucket.append(change_item(change))
+    return required, optional
+
+
 def required_items(repo, executor=None, cli_args=()):
     """The open required items of the local checks; [] means that new work can start.
 
@@ -311,7 +343,7 @@ def required_items(repo, executor=None, cli_args=()):
     routed = router_needed(repo, cfg)
     return (tool_items(routed) + agent_items(repo, cfg, executor, cli_args)
             + key_items(repo, routed) + config_items(repo, cfg)
-            + notification_items(repo, cli_args))
+            + notification_items(repo, cli_args) + change_items(repo, routed, cli_args)[0])
 
 
 def require_ready(repo, cli_args=()):

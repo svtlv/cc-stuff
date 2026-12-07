@@ -40,7 +40,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `notifications [--prepare\|--on\|--off\|--test CHANNEL]` | The notification channels of ralphex (`telegram`, `slack`, `email`, `webhook`, `custom`) in the global runner config (`RALPHEX_CONFIG_DIR`, else `~/.config/ralphex/config`). It never prints a value. It is not `notify`, the desktop notification. It reads as ralphex does: a key ends at `=` or `:`, a repository value replaces the global one, and an empty repository line replaces only `notify_channels`, `notify_email_to` and `notify_webhook_urls`. Prints `ok`, `path`, `exists`, `changed`, `on` (the channels that are on here), `unknown` (other names in `notify_channels`; text that is not a name shows as `<not a name>`), `channels` (for each channel `on` and `missing`, the needed keys with no value), `repo_path` and `repo_overrides` (the `notify_*` keys of the repository file that replace global values). `--prepare` adds the empty value lines of the channel (for `email` also `notify_smtp_username` and `notify_smtp_password`; `notify_smtp_port` and `notify_smtp_starttls` stay commented, because an empty line of one stops ralphex), makes the file mode 0600 and adds `lines` (key to line number) and `editor` (at the first missing value). `--on` adds the channel to `notify_channels` only when each needed value is in the global file and the repository file does not remove it; else exit code 1 with `ok` false, `error: "missing_values"`, `channel` and `missing`. `--off` takes the channel out of the global `notify_channels` and keeps its values; a repository `notify_channels` can still turn it on. The write rules are those of `classifier`: the commented template for a missing or empty file, only missing lines in other files, no file inside a Git repository. A missing or empty file with no ralphex.windows changes nothing: `error: "ralphex_missing"` with `path` and `fix`. `--test` sends one test message on the channel, in one attempt, and writes no file. It reads only the global file, so a repository chooses no address and no script; the channel need not be on. Success adds `sent` (the channel). Exit code 1 with `error`: `missing_values` (as `--on`), `bad_values` (`keys`: `notify_timeout_ms`, `notify_smtp_port` or `notify_smtp_starttls` that ralphex cannot parse) or `send_failed` (`detail`: the reason, with no secret and no URL). The timeout is `notify_timeout_ms` (unset or 0: 10 seconds, at most 10 minutes). It sends as a run does: a Telegram chat that is not a number gets an `@`; a Slack value that does not start with `C` or `U` is looked up as a public channel name; each webhook URL gets one POST of plain text (`http` and `https` only, no redirect); email uses port 25 when `notify_smtp_port` is not set and STARTTLS only when it is on, and it refuses a login without TLS to a host other than localhost; the custom script gets the result JSON of ralphex on stdin (`mode` is `test`) and exit code 0 means success. The script runs in a new empty folder; a relative path is refused. |
 | `tools [--list FILE\|-]` | The tools of the three setup groups. It installs nothing and writes no config file; it reads the versions of the runner, the router and Codex again into the cache. Prints `ok`, `system` (`darwin`, `linux` or `win32`), `package_manager` (`brew`, `winget`; on Linux `apt-get`, `dnf`, `pacman`, `zypper`, `apk` or `brew`; null with none), `repo`, `remote` (`github`, `gitlab` or null) and `tools`. `group` of a tool is `autopilot` (`ralphex.windows` or `ralphex`, `AUTOPILOT_CLI` first; `agrouter`; `git`; `python` 3.9 or newer), `agents` (`claude`, `codex` 0.130.0 or newer, and `gh` or `glab` for the host of the remote; neither without a remote) or `repository` (the entries of `--list`; empty without it, because the driver finds no tool from a file name). Each tool has `name` (the tool that setup means; for a repository entry its command), `command`, `why`, `source`, `needed`, `found`, `repo_only`, `path`, `starts` (true, false or null: it cannot tell), `version`, `versions`, `wanted`, `fits`, `login`, `install`, `note` and `link` (the official page; null for a repository tool). `needed` is true for ralphex, Git and Python; for agrouter, unless the repository has a `.ralphex/config` and does not use agrouter; for the executor agent, or for `codex` when Claude is not usable and the Codex fallback is possible; for `claude` and `codex` when neither is usable (one is sufficient); for each repository tool; never for `gh` or `glab`. `login` is true, false or null (the driver cannot check it: a sandbox without network, an unreadable `claude auth status`, a timeout, a Codex that is too old) and null for a tool with no login. `install` is a command, else null (no package manager, or a repository entry with no `package`); for ralphex and agrouter it is a command of `install.md`, never `go install`. `--list` takes a JSON list of at most 40 entries, from a UTF-8 file (a byte order mark is allowed) or from stdin. An entry has `command` (the only necessary field), `version` (`>=20`, `==8.0.100`, `3.11` or `3.11.x`; any other text gives `fits` null), `version_args` (`--version`, `-version`, `version`, `-V`, `--list-sdks` or `--list-runtimes`), `source`, `why` and `package`. A refused entry has `error` and starts nothing. A file of the repository or of the current folder never starts (`repo_only`). A list that is no JSON list, or that is too long, ends with exit code 1. |
 | `setup-check [--repo-tools FILE\|-] [--routing] [-- CLI ARGS]` | The final check of setup, in the environment that a new run gets: see "The Final Check". It starts no run, and its push dry run changes nothing on the remote. Without `--routing` it sends no paid request. `--routing` adds one paid router decision when the repository uses the router: agrouter can send the question again after an overload answer, until its short timeout. Prints `ok`, `ready`, `runner_path` (the `PATH` of a run) and `items`, each `{item, required, ready, text, fix}`. `CLI ARGS` are the runner flags of the request. A list that the driver cannot read ends with exit code 1. It also reads the versions of the runner, the router and Codex again into the cache. |
-| `config-changes [--answer ID=applied\|keep]` | The settings that a new tool version changed in its config template: see "The Config Changes". It writes no config file. Prints `ok`, `versions` (`ralphex`, `agrouter` and `autopilot`; null: not installed or no version to read), `answered` (the ids of this call) and `changes`, each `id`, `tool`, `kind` (`new`, `default` or `choice`), `section` (empty for a top key), `key` (null for the text of a section), `file` (the global config of the tool), `version`, `old_value`, `new_value` (the built-in values), `old_text` and `new_text` (the comment text of the template). `--answer` can come more than one time. An id that is neither open nor answered stores nothing: exit code 1 with `ok` false, `error: "unknown_change"` and `ids`. |
+| `config-changes [--answer ID=applied\|keep]` | The settings that a new tool version changed in its config template, and the settings of the user files that are removed or not valid: see "The Config Changes". It writes no config file. Prints `ok`, `versions` (`ralphex`, `agrouter` and `autopilot`; null: not installed, no version to read, or `agrouter` in a repository with no router), `answered` (the ids of this call) and `changes`, each `id`, `tool`, `kind` (`new`, `default`, `choice`, `removed` or `invalid`), `section` (empty for a top key), `key` (null for the text of a section), `file` (the user file of a `removed` or `invalid` change, else the global config of the tool), `version`, `old_value`, `new_value` (the built-in values), `old_text`, `new_text` (the comment text of the template) and `candidates` (the new keys that can replace a removed one). No field holds a value of a user file. `--answer` can come more than one time. An id that the call cannot answer stores nothing: exit code 1 with `ok` false, `ids` and `error`: `unknown_change`, or `answer_not_allowed` for `keep` on an `invalid` change. |
 | `flow start [--kind simple\|complex] --task TEXT [--base B] [--plan FILE] [-- CLI ARGS]` | A new flow passes the gate first (see "The Gate for New Work"), with the runner flags of the request. `--plan` names the plan file that is the input of the flow; `flow.json` keeps it as `plan`, and `flow recover` uses it while no session has a plan. Start a flow: the folder `<state>/flows/<flow>/` with `flow.json` (`kind`, `task`, `owner` chat, `tab`, `repo`, `base_branch` (default: the current branch), `created`, `state_root`, `stage` (`plan` or `design`; without `--kind`: kind `pending` and stage `triage`, so the triage question has a flow ID for the queue), `state` (`active`, `stopping`, `stopped`), `design`, `steps`, `workers` (the claims), `restarts`, `baseline`). `baseline` holds the files that had changes when the flow started; `run --new-worktree --flow` and `place --flow` read it first (then, for a flow without `flow.json`, the first session as in v1). Prints `flow`, `kind`, `stage`, `repo`, `base_branch`, `state_root` (absolute), `flow_dir`, `baseline_files` and `env` (`AUTOPILOT_STATE_DIR=<absolute state root>`): pass that line to every worker brief and runner launch of the flow. Every change of `flow.json` holds the flow lock (`flow.lock`, see `file_lock`), because parallel workers write it. |
 | `flow kind --flow ID --kind simple\|complex [--reason T]` | Record the triage result of a `pending` flow, once: the kind and its first stage (`plan` or `design`), logged as a flow note. A second call is an `error`. `plan`, `plan-review`, `run`, `resume`, `design start` and `design worktree` refuse a `pending` flow. |
 | `flow stop --flow ID [--after-task] [--by user\|agent] [--reason T]` | Stop a whole flow. The flow becomes `stopping` at once, and every runner launch of it is refused (the check sits in the one place that starts a runner, `start_session`, and in `design start` and `design worktree`). `design start` and `design worktree` check again while they hold `git.lock`, and `design start` checks once more before its push; the flow does not become `stopped` while a command holds that lock. A launch checks again and registers its supervisor under the flow lock, so a stop either sees the session or the launch starts nothing. The supervisor records its pid and then checks the flow again before it starts the runner, so this also holds when the launcher was interrupted. Without `--after-task`: cancel every open question (a worker in `question wait` gets `cancelled`), stop every live session with the v1 `stop`, mark the active claims `stopped`. With `--after-task`: send the v1 `stop --after-task` to every live session and keep the questions and claims, so a worker can still answer what its runner needs to reach the task boundary. A claim ends (`stopped`, its open questions `cancelled`) when no live session of its story is left; the flow becomes `stopped` when no active claim, no live session and no holder of `git.lock` is left (`flow next` and `flow status` check it). Returns `sessions` (each stop result with its `step`), `cancelled`, `stopped_claims` and `state`. A `stopped` flow is an `error`. |
@@ -163,6 +163,7 @@ for a required item.
 | `repo_config:<path>` | a repository config is missing |
 | `notify:<key or channel>`, `notify:unknown_channel` | a notification setting stops every run |
 | `repo_tool:<command>` | with `--repo-tools`: a listed tool is missing, does not start or has a wrong version |
+| `config:<id>` | a user file sets a removed setting, or holds a value that is not valid (see "The Config Changes") |
 
 A login that the driver cannot check never blocks: an unreadable `claude auth status`, a
 timeout, or a sandbox without network. Such a login also adds no `setup_incomplete` line for
@@ -173,7 +174,8 @@ never block.
 The optional items are the other `setup_incomplete` lines (`partial_config:<path>`,
 `review_model` for the external code review with Codex, else `advice`), `update:<tool>`
 (with `--updates` or `--latest`), `gh` or `glab` (missing, broken or logged out),
-`notifications` (no channel is on), `doc_drift` and `secret_file:<path>`.
+`notifications` (no channel is on), `doc_drift`, `secret_file:<path>` and `config:<id>` (a
+`new`, `default` or `choice` change). An optional config change keeps `setup_case` `ready`.
 
 | `setup_case` | When |
 |---|---|
@@ -201,7 +203,8 @@ A flow exists when it has a `flow.json`, or when a `session.json` of this reposi
 its ID (a standalone flow: a later command passes the ID that the driver made). Any other ID
 is new work. The gate checks the required items of the table above that need only files and
 `PATH` lookups: `ralphex`, `agrouter`, `git`, `python`, `agent` (an agent CLI is there),
-`classifier_key`, `repo_config:<path>` and `notify:*`. It starts no process, so it has no
+`classifier_key`, `repo_config:<path>`, `notify:*` and `config:<id>` (from the record of the
+last detection and the user files; it writes no record). It starts no process, so it has no
 login check: `plan`, `plan-review` and `run` check the login when they build the runner
 command. The runner flags of the command count (see "The Effective Config"). The
 error is one JSON line, `{"error": "the setup is not complete, ..."}`, with one line for each
@@ -240,7 +243,7 @@ run gets. Only `--routing` adds the paid router decision.
 | `ralphex`, `agrouter`, `git` | the command that a run selects starts (`AUTOPILOT_CLI` first for the runner); `agrouter` only when the repository needs it | yes |
 | `python` | the interpreter that starts the supervisor is 3.9 or newer | yes |
 | `agent:claude`, `agent:codex` | the CLI or the configured command starts and is logged in | the executor; when Claude cannot work, the Codex fallback; with neither, both (one is sufficient) |
-| `classifier_key`, `repo_config:<path>`, `notify:*` | the local items of the gate; with no open one, one row `classifier_key`, `repo_configs` or `notification_settings` | yes |
+| `classifier_key`, `repo_config:<path>`, `notify:*`, `config:<id>` | the local items of the gate; with no open one, one row `classifier_key`, `repo_configs`, `notification_settings` or `config_changes`. `config:<id>` comes from the record: `config-changes` checks a corrected value again | yes |
 | `router_decision` | only with `--routing`: the classifier answers one question with the key | yes |
 | `git_login` | the push dry run shows that the remote accepts the login with no prompt | yes |
 | `git_push` | never true: false for a read-only remote, else null | no |
@@ -336,7 +339,7 @@ tool file changed? ── no ──► version from the cache (no process)
                                   `config-changes --answer` ◄──────────┘
 ```
 **Note:** a version process starts only for a new tool file. A template is read only for a new
-version.
+version. `doctor` and `config-changes` run this detection.
 
 The record is `config-templates.json` in the state folder. Writes take its lock. When a sandbox
 moves the state folder into `.git`, that repository has its own record.
@@ -347,6 +350,7 @@ moves the state folder into `.git`, that repository has its own record.
 | the removed list | each key that left its template, with the new keys of its section |
 | open changes and answers | by the id of the change |
 | the version cache | for each tool file: where its links end, size, times, version line |
+| the check of each repository | for each tool: the checked version, times and sizes of the user files, the keys that are not valid |
 
 It never holds a value of a user file, a secret or the error text of a tool.
 
@@ -363,18 +367,52 @@ A template line counts when it is a key line, active or commented out. Prose doe
 first line of a key gives its built-in value. From the first repeated key to the next section
 header, the lines are an example: only comment text.
 
-| Kind | Reported when |
-|---|---|
-| `new` | the new template has a key that the record does not have |
-| `default` | the built-in value of a key changed |
-| `choice` | the comment text of a key or a section changed (not only its line breaks) |
+| Kind | Reported when | Gate | Answers |
+|---|---|---|---|
+| `new` | the new template has a key that the record does not have, and no user file sets it | optional | `applied`, `keep` |
+| `default` | the built-in value of a key changed, and no user file sets the key | optional | `applied`, `keep` |
+| `choice` | the comment text of a key or a section changed (not only its line breaks) | optional | `applied`, `keep` |
+| `removed` | the key left the template, and an active line of a user file sets it | required | `applied`, `keep` |
+| `invalid` | the tool, or the driver for a response time, proves that a key or a value is not valid | required | `applied` |
+
+The user files are the global and the repository config of the tool. A repository that does not
+use the router has no change of agrouter, and no agrouter starts there.
 
 - With no record, the driver records the installed version and reports no change.
 - A template that cannot be read changes no record and blocks nothing.
 - A second upgrade keeps each open change, with the old side that the user knew. A change that
   goes back to that side closes. A key that left drops its open changes.
 - A key that comes back leaves the removed list.
-- The id is `tool:section:key:kind:digest`. An answered change does not come back.
+- The id is `tool:section:key:kind:digest`. An answered change does not come back. The digest
+  of a `removed` or `invalid` change names its file.
+- A `removed` change is read from the record and the user files. So it also shows for each
+  repository that comes after the upgrade. It closes when the line is gone, or with `keep`,
+  for that file only. A `removed` key that is also `invalid` shows only as `invalid`.
+- An `invalid` change closes when its line is gone, or when a new check passes or no longer
+  names its key. `applied` alone does not close it.
+
+### The Validity Check
+
+```
+user files ─► safe copy in a temporary folder ─► the tool loads it ─► key in its error?
+                                                                      yes ─► invalid
+                                                       config loads ─► valid
+                                                          all other ─► unknown
+```
+**Note:** the check never runs a run. It uses no key and sends no request.
+
+| Tool | Command in the temporary folder | Proof |
+|---|---|---|
+| `ralphex` | the runner with a plan file that does not exist, in a folder with no Git repository | `error: load config:` that names a key of a user line |
+| `agrouter` | `--api-key= -p <text>`, without `AGROUTER_CLASSIFIER_API_KEY` | `agrouter: config:` that names a section and key of a user line |
+| autopilot | none: the driver parses the response times each time | a value of `[timeouts]` that it cannot parse |
+
+- The copy has no comment, no secret, no `vcs_command`, no `notify_*` key and no `log_dir`.
+  When a line can still set `vcs_command` or `notify_channels`, ralphex does not start.
+- The check of a tool runs one time for each repository and tool version. It runs again only
+  while a value is not valid and a user file changed.
+- An answer that proves nothing blocks nothing, and it closes nothing. When no tool ran (no
+  setting in the files, a timeout), nothing is recorded, so a later command tries again.
 
 ## The Account Record
 
@@ -907,7 +945,7 @@ autopilot.py
         proberesume · routing · userconfig · tools
         gate
         configchanges
-        capabilities · publish · templates
+        capabilities · publish · templates · configvalid
         readiness
         backlog · chataccount · gitlock · events
         flows
@@ -953,7 +991,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `gate.py` | the setup gate: the local items that new work needs (`required_items`: runner, router, Git, Python, an agent CLI, the classifier key, the repository configs, the notification settings), each with `item`, `text` and `fix`; it starts no process. The refusal of new work (`require_ready`). The items from the results of a caller (`login_items`, `broken_tool_items`, `repo_tool_items`, `host_cli_items`), the readable secret files and the setup case (`setup_case`). When the router is needed (`router_needed`, `routes_through_router`) and which repository configs exist (`repo_config_states`). The settings of one request (`effective_config`, `config_paths`, `flag_value`) |
 | `setupcli.py` | the setup commands and their parsers: `classifier`, `notifications`, `tools`, `setup-check`, `config-changes` |
 | `templaterecord.py` | the record `config-templates.json` of the state folder: its read, its change under the lock (`update`) and the cached tool versions; imports only `common` |
-| `configchanges.py` | the comparison of the config templates with the record (`detect`), the open changes and the answers, and `config-changes` |
+| `configchanges.py` | the comparison of the config templates with the record (`detect`), the validity check of the user files at its time, the open changes (`open_changes`) and the answers, and `config-changes` |
+| `configvalid.py` | what ralphex, agrouter and the response times prove to be not valid: the safe copy of the user files, the load by the tool and the key that its error names |
 | `setupcheck.py` | the items of `setup-check` (`report`): the commands that a run selects, their start and login in the environment of the launch, the local items of `gate`, the push dry run to the Git remote, the router decision of `--routing` and the repository tools; no command of a repository file and no routing wrapper starts |
 | `routecheck.py` | the paid router decision of `setup-check --routing` (`check`): the stop for an unsafe repository config, the temporary config that lets one stage ask, the run of agrouter and the state of its answer; no output of agrouter reaches a text |
 | `findcli.py` | the plan runner that a launch selects (`find_cli`), also in a given environment |
