@@ -1,6 +1,7 @@
-"""Design steps in Git: the integration branch epic/<slug>, step worktrees, the final PR.
+"""Design steps in Git: step worktrees, the final PR and the helpers of the epic branch.
 
-The merge of a story (`design merge`) is in epicmerge, which takes its helpers from here.
+`design start` (designstart) and the merge of a story (`design merge`, epicmerge) take their
+helpers from here.
 """
 import re
 import shutil
@@ -9,10 +10,9 @@ from pathlib import Path
 from . import common, journal
 from .common import now
 from .backlog import README, land_items
-from .design import check_design, parse_steps, render_steps
 from .flows import (
-    FlowError, blob_hash, design_problem, design_rel, edit_flow, ready_steps, record_step,
-    require_flow, run_flow_command, set_design, set_step, step_id, with_lease)
+    FlowError, edit_flow, record_step, require_flow, run_flow_command, set_step, step_id,
+    with_lease)
 from .gitlock import git_lock, require_launch
 from .layout import BACKLOG_DIR
 from .place import REPO_CONFIGS, change_type, sibling_path
@@ -21,7 +21,6 @@ from .remotes import git_remote, remote_host, remote_sha, repo_url, safe_url, ur
 from .worktree import branch_owner, owner_key, porcelain_paths, worktree_of
 
 EPIC_PREFIX = 'epic/'
-DESIGN_START_STEPS = ('branch', 'files', 'commit', 'push', 'record')
 DESIGN_WORKTREE_STEPS = ('reserve', 'worktree', 'record')
 DESIGN_PUBLISH_POINTS = ('design-publish.pushed', 'design-publish.opened')  # test-only
 SLUG_LIMIT = 40  # characters of a story title in its branch name
@@ -290,122 +289,6 @@ def check_story_branch(flow, repo, branch, recorded):
                     'run design worktree again')
 
 
-def start_epic(flow, design_file, cwd=None):
-    """`design start`: the integration branch epic/<slug> and its worktree, with the design.
-
-    The design is copied (with the story table) and committed alone; the untracked configs
-    are copied, not committed. No other file of the checkout moves. The branch is pushed and
-    every story is queued. One journaled operation (kind design-start in the flow's ops/
-    folder, params the accepted revision, DESIGN_START_STEPS) under its operation lock, then
-    git_lock: a rerun after a kill continues at the first open step and commits and pushes
-    once. The record step (the epic in flow.json) is the marker that the epic started.
-    """
-    info = require_flow(flow)
-    require_launch(flow, info)
-    if info.get('kind') != 'complex':
-        raise FlowError(f"flow {flow} is {info.get('kind')}: design start needs a complex flow")
-    src = Path(design_file)
-    src = (src if src.is_absolute() else Path(cwd or Path.cwd()) / src).resolve()
-    root = common.git_root(str(src.parent)) if src.parent.is_dir() else None
-    if not src.is_file() or not root:
-        raise FlowError(f'the design must be a file inside the repository: {design_file}')
-    rel = src.relative_to(Path(root)).as_posix()
-    data = src.read_bytes()  # one read: the bytes that were approved are the committed ones
-    check = check_design(src, data)
-    if check['verdict'] != 'ready':
-        raise FlowError('the design is not ready: ' + '; '.join(check['problems']))
-    problem = design_problem(info, design_rel(src, root), data)
-    if problem:  # the user approves one revision of the epic: that revision starts
-        raise FlowError(problem)
-    repo = Path(info['repo'])
-    access = publish_access(repo, (info.get('epic') or {}).get('remote'))
-    base = info.get('base_branch')
-    if not base or git(repo, 'rev-parse', '--verify', '-q', f'refs/heads/{base}')[0] != 0:
-        raise FlowError(f'the base branch {base} of the flow is not a local branch: start the '
-                        'flow on the branch the epic goes into (flow start --base B)')
-    slug = design_slug(rel)
-    branch, title = EPIC_PREFIX + slug, check['title'] or slug
-    message, remote = f'docs(design): add the epic {title}', access['remote']
-    ops = journal.ops_dir(flow=flow)
-    with journal.op_lock(ops, 'design-start'), git_lock(flow):
-        require_launch(flow)
-        j = begin_op(ops, 'design-start', params={'design': rel, 'blob': blob_hash(data)},
-                     steps=DESIGN_START_STEPS, data={'reused': bool(live_worktree(repo, branch))},
-                     reconcile=lambda old: settle_start(flow, old))
-
-        def make_branch():
-            with epic_lock(repo):
-                check_epic_branch(flow, repo, remote, branch)
-                require_launch(flow)  # a stop can come during the network check
-                target = sibling_path(str(repo), branch, {'summary': title})
-                return {'worktree': own_worktree(flow, repo, branch, target, base)[0]}
-
-        wt = Path(j.step('branch', make_branch)['worktree'])
-        dst = wt / rel
-
-        def write_files():
-            text = data.decode('utf-8', errors='replace')
-            steps, _ = parse_steps(text)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            write_text(dst, render_steps(text, steps, info.get('steps') or {}))
-            return {'configs': copy_configs(repo, wt)}
-
-        configs = j.step('files', write_files)['configs']
-
-        def commit():
-            j.store(commit_from=git(wt, 'rev-parse', 'HEAD')[1])  # the check finds the commit
-            return {'commit': commit_paths(wt, [rel], message)}
-
-        made = j.step('commit', commit,
-                      check=lambda: commit_on(wt, j.data.get('commit_from'), message))
-
-        def push():
-            require_launch(flow)
-            j.store(pushing=True)  # a rerun that finds the branch there knows it pushed it
-            return {'pushed': push_branch(wt, remote, branch)}
-
-        def on_remote():
-            there = remote_sha(wt, remote, branch)
-            if there is None:  # unclear: never push again blindly
-                raise FlowError(f'cannot read the branches of {remote}: check the network and '
-                                'the login, then start again')
-            local = git_ok(wt, 'rev-parse', f'refs/heads/{branch}')
-            return {'pushed': bool(j.data.get('pushing'))} if there == local else None
-
-        pushed = j.step('push', push, check=on_remote)['pushed']
-
-        def record():
-            set_design(flow, dst, wt)
-            with edit_flow(flow) as now_info:
-                epic = now_info.get('epic') or {'started': now()}
-                epic.update(branch=branch, slug=slug, worktree=str(wt), base=base, path=rel,
-                            remote=remote, host=access['host'], title=title)
-                now_info['epic'], now_info['stage'] = epic, 'steps'
-            return {}
-
-        j.step('record', record)
-        resumed = j.resumed
-        j.finish()
-    info = require_flow(flow)
-    return {'flow': flow, 'epic': branch, 'worktree': str(wt), 'base': base, 'design': rel,
-            'reused': j.data['reused'], 'commit': made['commit'], 'pushed': pushed,
-            'configs': configs, 'steps': {k: s.get('state') for k, s in info['steps'].items()},
-            'ready': ready_steps(info), **({'resumed': True} if resumed else {})}
-
-
-def settle_start(flow, old):
-    """reconcile of design start: another accepted revision replaces a stopped start. The new
-    run reuses its branch and worktree and commits, pushes and records the new revision; the
-    flow log keeps what the stopped one did."""
-    commit = ((old.mark('commit') or {}).get('data') or {}).get('commit')
-    common.log_decision(
-        common.flow_dir(flow), kind='decision', by='autopilot', op_id=old.op_id,
-        superseded=old.marked,
-        text=(f"A stopped design start of {(old.params or {}).get('design')} is replaced (done: "
-              f"{', '.join(old.marked)})" + (f'; it committed {commit[:12]}' if commit else '')),
-        reason='another revision of the epic was accepted after it stopped')
-
-
 def step_names(info, sid):
     """(branch, worktree folder) of a story: {type}/<slug>-<id>-<title> in <Design-title>-<id>."""
     epic, step = info['epic'], info['steps'][sid]
@@ -558,11 +441,6 @@ def publish_epic(flow, body=None, title=None):
             'skipped': skipped, 'not_done': waiting,
             'draft': bool(pr.get('draft')) if pr else bool(waiting),
             'backlog': {'items': landed, 'commit': backlog}}
-
-
-def cmd_design_start(args):
-    with with_lease(args, args.flow, 'design start'):
-        run_flow_command(start_epic, args.flow, args.file)
 
 
 def cmd_design_worktree(args):

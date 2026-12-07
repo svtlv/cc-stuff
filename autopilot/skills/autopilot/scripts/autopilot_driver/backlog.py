@@ -301,12 +301,14 @@ def add_item(repo, fields, flow=None, step=None):
                     readme=readme)
 
 
-def write_pending(flow, folder):
+def write_pending(flow, folder, source=None):
     """Write the pending items of the flow and their README lines into folder.
 
     (items, paths): items is {finding_key: file} of what folder has now, paths the files to
     commit. It records nothing (mark_written does), so a rerun after a kill gives the same
-    result. An item whose file name holds another text stays pending.
+    result. An item whose file name holds another text stays pending. source (design start):
+    also the items without a story that were written into that checkout; a file that folder
+    has already, with their finding_key, stays as it is.
     """
     folder = Path(folder)
     items, paths = {}, []
@@ -314,7 +316,10 @@ def write_pending(flow, folder):
         return items, paths
     with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
         for key, entry in load_record(flow)['items'].items():
-            if entry.get('state') != 'pending':
+            pending = entry.get('state') == 'pending'
+            if not pending and not (entry.get('state') != 'merged' and entry.get('step') is None
+                                    and entry.get('file')
+                                    and same_path(entry.get('worktree'), source)):
                 continue
             path, raw = folder / entry['file'], entry['text'].encode('utf-8')
             if not path.is_file():
@@ -323,7 +328,8 @@ def write_pending(flow, folder):
                     items[key] = other
                     continue
                 common.write_text_atomic(path, entry['text'])
-            elif path.read_bytes() != raw:
+            elif path.read_bytes() != raw and \
+                    (pending or parse_item(path).get('finding_key') != key):
                 continue
             readme_add(folder, entry['worth'], entry['title'], path.name, entry['priority'])
             items[key] = entry['file']
@@ -344,6 +350,22 @@ def mark_written(flow, items, folder, branch):
         for key in changed:
             record['items'][key].update(state='written', file=items[key], worktree=str(folder),
                                         branch=branch)
+        if changed:
+            write_json(record_path(flow), record)
+
+
+def mark_landed(flow, items, folder, branch):
+    """Record the items of items ({finding_key: file}) as merged: the commit of design start
+    in folder holds them."""
+    if not items:
+        return
+    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
+        record = load_record(flow)
+        changed = [key for key in items
+                   if (record['items'].get(key) or {}).get('state', 'merged') != 'merged']
+        for key in changed:
+            record['items'][key].update(state='merged', file=items[key], worktree=str(folder),
+                                        branch=branch, merged=time.strftime('%Y-%m-%d %H:%M:%S'))
         if changed:
             write_json(record_path(flow), record)
 

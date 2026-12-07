@@ -63,6 +63,11 @@ item waits in the flow folder as `pending`. Never write an item file by
 hand in the base checkout. Name each item that is still pending in the
 report.
 
+The first `design start` moves the files that the flow changed there to
+the epic branch, and the base checkout gets them back as committed. Tell
+the user the `kept` and `stayed` files of its output. Do not copy, commit
+or delete them by hand.
+
 ## Start a Worker
 
 Start each worker as a subagent with the host tool (Claude Code: the
@@ -254,7 +259,9 @@ shows it in short form, with the file path, before the question.
 
 A yes records the Git blob hash of the file as the accepted revision.
 `design start` takes only that revision. A file changed after the yes
-needs a new design-review question.
+needs a new design-review question. The first `design start` moves the
+file away from the base checkout. A second one then uses the saved copy
+of the accepted revision.
 
 ## Inline Mode
 

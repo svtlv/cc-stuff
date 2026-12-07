@@ -150,24 +150,24 @@ Test rules (key rules of "Rules for every task"):
 - No Orca, login or network. Fast tests for Ubuntu, Windows and macOS. Python 3.9, standard library only.
 - Use temp repositories and temp remotes only.
 
-- [ ] Move `blob_hash`, `design_rel` and `design_problem` to `design.py`, and import them in `flows.py`
-- [ ] Add the journal step `restore` after `commit`. Compute the move list once with `session_changes` and the flow `baseline`, and store it in the journal
-- [ ] When `flow.json` holds the epic already (the `record` step ran), compute no move list. A second `design start` then commits and pushes only the accepted design, as today. It commits, pushes and removes no other file of the source checkout
-- [ ] Take `REPO_CONFIGS` and `.ralphex/scripts/` out of the move and keep lists. They stay in the source checkout, `copy_configs` copies them as today, and the output lists them as `stayed`
-- [ ] `session_changes` skips `.ralphex/progress/`, so `design start` and `run --new-worktree` never move or commit it, also with no `.ralphex/.gitignore`
-- [ ] Different base: before the first copy, compare the committed version of each listed file in the source HEAD and in the epic branch HEAD. When they differ, and the epic version is not equal to the working file, do not copy or restore the file: list it as `stayed`. Store this result in the journal
-- [ ] For a `docs/backlog/README.md` that stays, add only the item lines with `readme_add`, so the epic branch loses no committed line
-- [ ] Use `copy_into_worktree` (also deletions), then render the design table, then write the pending and design-stage backlog items with their README lines
-- [ ] Make one commit with the epic. Run `git add` only on the copied and written files, as `move_to_worktree` does. `git rm` staged the deletions already, and `git add` of such a path fails (so `commit_paths` does not fit). Make no commit when nothing is staged. Then mark those items `merged` in the flow record
-- [ ] After the commit, `restore_paths` gives the source checkout the moved files as in HEAD. Files that had changes before the flow are copied and kept. No baseline (an old flow): move only the design, as today
-- [ ] Save the accepted bytes to `<flow folder>/accepted-design.md`. A second `design start` uses them when the source file is gone, or is back at its HEAD version
-- [ ] `restore_paths` also removes an empty `docs/designs/` folder. So resolve a missing design path against the flow `repo`, and do not stop at `src.parent.is_dir()`
-- [ ] The output and the flow decision log list `moved`, `removed`, `kept` and `stayed`
-- [ ] Tests: a clean source checkout; a kept file with changes from before the flow; a deleted file; a clean `git pull` after the final merge; the kill matrix with the new step
-- [ ] Tests: a second `design start` after the source file and its folder are gone; a user edit made after the first start stays, with no commit or push of it
-- [ ] Tests: a config that is new since the baseline stays, is not committed, and a later story worktree gets it; a `.ralphex/progress/` file with no `.gitignore` stays and is not committed
-- [ ] Tests: a different base keeps the committed `docs/backlog/README.md` lines of the epic branch, gets the new item lines and lists the file as `stayed`
-- [ ] Run the test suite: it must pass
+- [x] Move `blob_hash`, `design_rel` and `design_problem` to `design.py`, and import them in `flows.py`
+- [x] Add the journal step `restore` after `commit`. Compute the move list once with `session_changes` and the flow `baseline`, and store it in the journal
+- [x] When `flow.json` holds the epic already (the `record` step ran), compute no move list. A second `design start` then commits and pushes only the accepted design, as today. It commits, pushes and removes no other file of the source checkout
+- [x] Take `REPO_CONFIGS` and `.ralphex/scripts/` out of the move and keep lists. They stay in the source checkout, `copy_configs` copies them as today, and the output lists them as `stayed`
+- [x] `session_changes` skips `.ralphex/progress/`, so `design start` and `run --new-worktree` never move or commit it, also with no `.ralphex/.gitignore`
+- [x] Different base: before the first copy, compare the committed version of each listed file in the source HEAD and in the epic branch HEAD. When they differ, and the epic version is not equal to the working file, do not copy or restore the file: list it as `stayed`. Store this result in the journal
+- [x] For a `docs/backlog/README.md` that stays, add only the item lines with `readme_add`, so the epic branch loses no committed line
+- [x] Use `copy_into_worktree` (also deletions), then render the design table, then write the pending and design-stage backlog items with their README lines
+- [x] Make one commit with the epic. Run `git add` only on the copied and written files, as `move_to_worktree` does. `git rm` staged the deletions already, and `git add` of such a path fails (so `commit_paths` does not fit). Make no commit when nothing is staged. Then mark those items `merged` in the flow record
+- [x] After the commit, `restore_paths` gives the source checkout the moved files as in HEAD. Files that had changes before the flow are copied and kept. No baseline (an old flow): move only the design, as today
+- [x] Save the accepted bytes to `<flow folder>/accepted-design.md`. A second `design start` uses them when the source file is gone, or is back at its HEAD version
+- [x] `restore_paths` also removes an empty `docs/designs/` folder. So resolve a missing design path against the flow `repo`, and do not stop at `src.parent.is_dir()`
+- [x] The output and the flow decision log list `moved`, `removed`, `kept` and `stayed`
+- [x] Tests: a clean source checkout; a kept file with changes from before the flow; a deleted file; a clean `git pull` after the final merge; the kill matrix with the new step
+- [x] Tests: a second `design start` after the source file and its folder are gone; a user edit made after the first start stays, with no commit or push of it
+- [x] Tests: a config that is new since the baseline stays, is not committed, and a later story worktree gets it; a `.ralphex/progress/` file with no `.gitignore` stays and is not committed
+- [x] Tests: a different base keeps the committed `docs/backlog/README.md` lines of the epic branch, gets the new item lines and lists the file as `stayed`
+- [x] Run the test suite: it must pass
 
 ### Task 5: Mirror the state in the Git folder and restore it
 

@@ -54,9 +54,10 @@ started) stays clean. `AP backlog add --flow` decides by the place:
 | the base checkout, after that worktree exists | refused: the error names the worktree; run the command there |
 | the base checkout of a SIMPLE flow that runs in it, after its run starts | the file is written there |
 
-`run --new-worktree` writes the pending items and their README lines into
-the new worktree, in its one commit. The publish of a run writes the
-pending items that are left. `design publish` does that for an epic. An
+`design start` and `run --new-worktree` write the pending items and their
+README lines into the new worktree, in their one commit. The publish of a run writes the
+pending items that are left. `design publish` does that for the items of
+an epic that are left. An
 item that is still pending at the end is in the report, with its folder. A
 `--flow` without `flow.json` does not change anything of this.
 

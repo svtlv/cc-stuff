@@ -29,8 +29,8 @@ CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
-    backlog, common, delivery, epicmerge, flows, gitlock, journal, publish, questions, runcmd,
-    sessions, steps)
+    backlog, common, delivery, designstart, epicmerge, flows, gitlock, journal, publish, questions,
+    runcmd, sessions, steps)
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1590,7 +1590,7 @@ class Publish(KillCase):
             flow = flows.start_flow('complex', 'build the digest platform', str(repo))['flow']
             flows.accept_design(flow, {'path': flows.design_rel(path, repo),
                                        'blob': flows.blob_hash(path.read_bytes())}, 'user')
-            steps.start_epic(flow, path)
+            designstart.start_epic(flow, path)
             wt = Path(steps.open_step(flow, '1')['worktree'])
             (wt / 'a.txt').write_text('a\n', encoding='utf-8')
             git_out(wt, 'add', '.')
@@ -1847,21 +1847,38 @@ class StoryOperations(KillCase):
             flows.accept_design(ctx.flow, {'path': DESIGN, 'blob': flows.blob_hash(
                 (ctx.repo / DESIGN).read_bytes())}, 'user')
 
-    def flow_fixture(self, folder):
+    def flow_fixture(self, folder, moves=False):
         """A repository with a remote, an untracked runner config and a complex flow whose
-        design revision is accepted; the push and request logs start empty."""
+        design revision is accepted; the push and request logs start empty. moves: the flow
+        starts before the design is written, and it also adds a file, deletes one and adds a
+        backlog item, so design start has changes to move."""
         folder.mkdir(parents=True, exist_ok=True)
         env, remote = remote_tools(folder)
         repo = remote_repo(folder, env, 'github')
         (repo / '.ralphex').mkdir()
         (repo / '.ralphex/config').write_text('executor = claude\n', encoding='utf-8')
-        (repo / DESIGN).parent.mkdir(parents=True)
-        (repo / DESIGN).write_text(SMALL, encoding='utf-8')
         ctx = types.SimpleNamespace(folder=folder, state=folder / 'state', env=env,
                                     remote=remote, repo=repo, wt=None)
-        with self.in_case(ctx):
-            ctx.flow = flows.start_flow('complex', 'build the digest platform',
-                                        str(repo))['flow']
+
+        def start():
+            with self.in_case(ctx):
+                ctx.flow = flows.start_flow('complex', 'build the digest platform',
+                                            str(repo))['flow']
+
+        if moves:
+            start()
+        (repo / DESIGN).parent.mkdir(parents=True)
+        (repo / DESIGN).write_text(SMALL, encoding='utf-8')
+        if moves:
+            (repo / 'notes.md').write_text('notes\n', encoding='utf-8')
+            (repo / 'README.md').unlink()
+            with self.in_case(ctx):
+                backlog.add_item(repo, {
+                    'title': 'Item', 'worth': 'yes', 'priority': 'P2', 'finding_key': 'k1',
+                    'evidence': 'Evidence.', 'criteria': ['Done'], 'added': '2026-12-01',
+                    'name': '20261201-item.md'}, flow=ctx.flow)
+        else:
+            start()
         self.accept(ctx)
         clear_logs(folder)
         return ctx
@@ -1870,7 +1887,7 @@ class StoryOperations(KillCase):
         """flow_fixture after design start."""
         ctx = self.flow_fixture(folder)
         with self.in_case(ctx):
-            steps.start_epic(ctx.flow, ctx.repo / DESIGN)
+            designstart.start_epic(ctx.flow, ctx.repo / DESIGN)
         clear_logs(folder)
         return ctx
 
@@ -1935,6 +1952,10 @@ class StoryOperations(KillCase):
             'stories': {k: s.get('state') for k, s in info['steps'].items()},
             'decisions': [d.get('text') for d in common.read_jsonl(
                 ctx.state / 'flows' / ctx.flow / 'decisions.jsonl')],
+            'source': sorted(porcelain_paths(str(ctx.repo))),
+            'items': [e.get('state') for e in (common.read_json(
+                ctx.state / 'flows' / ctx.flow / 'backlog.json') or {'items': {}})['items']
+                .values()],
         }
 
     def worktree_snapshot(self, ctx):
@@ -1968,20 +1989,26 @@ class StoryOperations(KillCase):
                 'history': history(story)}
 
     def test_design_start(self):
-        matrix = Matrix(self, self.flow_fixture, self.start, self.epic_snapshot,
-                        {'design-start': steps.DESIGN_START_STEPS}, extra=STATE_WRITES)
-        self.assertIn('design-start.push.done', matrix.points())
+        matrix = Matrix(self, lambda folder: self.flow_fixture(folder, moves=True), self.start,
+                        self.epic_snapshot,
+                        {'design-start': designstart.DESIGN_START_STEPS}, extra=STATE_WRITES)
+        self.assertIn('design-start.restore.done', matrix.points())
         matrix.run()
         end = matrix.expected
         self.assertEqual((end['pushes'], end['remote_is_tip'], end['owner']), (1, True, True))
         [commit] = end['commits']
         self.assertTrue(commit.startswith('docs(design): add the epic '), commit)
-        self.assertEqual((end['committed'], end['dirty']), ([DESIGN], ['.ralphex/config']))
+        self.assertEqual((end['committed'], end['dirty']), (
+            ['README.md', 'docs/backlog/20261201-item.md', 'docs/backlog/README.md', DESIGN,
+             'notes.md'], ['.ralphex/config']))
+        self.assertEqual((end['source'], end['items']), (['.ralphex/config'], ['merged']))
         self.assertEqual([b for _, b in end['worktrees']], ['master', EPIC])
         self.assertEqual((end['stage'], end['design'], end['epic']['branch']),
                          ('steps', DESIGN, EPIC))
         self.assertEqual(end['stories'], {'1': 'queued', '2': 'queued', '3': 'queued'})
-        self.assertEqual(end['decisions'], [])
+        self.assertEqual(end['decisions'], [
+            f'design start took the changes of the flow to {EPIC} (moved: {DESIGN}, notes.md; '
+            'removed: README.md)'])
 
     def test_design_worktree(self):
         matrix = Matrix(self, self.started_fixture, self.open, self.worktree_snapshot,
@@ -2054,8 +2081,9 @@ class StoryOperations(KillCase):
         self.assertEqual((end['pushes'], end['remote_is_tip']), (1, True))
         self.assertIn('Digest presets', git_out(ctx.repo, 'show', f'{EPIC}:{DESIGN}'))
         self.assertEqual(end['decisions'], [
-            f'A stopped design start of {DESIGN} is replaced (done: branch, files, commit); '
-            f'it committed {first[:12]}'])
+            f'A stopped design start of {DESIGN} is replaced (done: branch, files, commit, '
+            f'restore); it committed {first[:12]}',
+            f'design start took the changes of the flow to {EPIC} (kept: {DESIGN})'])
         [line] = common.read_jsonl(ctx.state / 'flows' / ctx.flow / 'ops' / journal.OPS_LOG)
         self.assertEqual((line['event'], line['journal'], line['reconciled']),
                          ('superseded', 'design-start', True))
@@ -2163,7 +2191,7 @@ class MergeCase(KillCase):
                                         str(repo))['flow']
             flows.accept_design(ctx.flow, {'path': DESIGN, 'blob': flows.blob_hash(
                 (repo / DESIGN).read_bytes())}, 'user')
-            ctx.epic = Path(steps.start_epic(ctx.flow, repo / DESIGN)['worktree'])
+            ctx.epic = Path(designstart.start_epic(ctx.flow, repo / DESIGN)['worktree'])
             for sid in stories:
                 wt = ctx.wts[sid] = Path(steps.open_step(ctx.flow, sid)['worktree'])
                 for name, text in ((files or {}).get(sid) or {f'{sid}.txt': f'{sid}\n'}).items():

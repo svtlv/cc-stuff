@@ -16,7 +16,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, flowcmd, flows, jobs, questions, sessions, steps, supervisor)
+    common, designstart, flowcmd, flows, jobs, questions, sessions, steps, supervisor)
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
@@ -74,7 +74,7 @@ class DesignApproval(EpicRepo):
             questions.add(simple, 'design-1', 'Start the stories?', 'ready', 'design',
                           recommend=1, approve_design=str(self.repo / DESIGN))
         with self.assertRaisesRegex(flows.FlowError, 'the epic has no accepted revision'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         ask = ('design-1', 'Start the stories of this epic?', 'the design is ready', 'design')
         first = questions.add(flow, *ask, recommend=1, approve_design=str(self.repo / DESIGN))
         self.assertEqual((first['kind'], first['options']), ('yesno', ['yes', 'no']))
@@ -94,9 +94,9 @@ class DesignApproval(EpicRepo):
         # a change after the approval needs a new design-review question
         self.write(DESIGN, SMALL + '\nOne more line.\n')
         with self.assertRaisesRegex(flows.FlowError, 'changed after its approval'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         self.write(DESIGN, SMALL)  # the approved bytes again
-        self.assertEqual(steps.start_epic(flow, self.repo / DESIGN)['epic'], 'epic/digest')
+        self.assertEqual(designstart.start_epic(flow, self.repo / DESIGN)['epic'], 'epic/digest')
 
     def test_an_approval_question_must_be_yes_or_no(self):
         self.write(DESIGN, SMALL)

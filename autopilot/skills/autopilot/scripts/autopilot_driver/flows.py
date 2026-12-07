@@ -1,7 +1,6 @@
 """Flow state: <state>/flows/<flow>/flow.json, worker claims and leases, the step states of a
 design, the flow watcher lease and the flows of a repository."""
 import contextlib
-import hashlib
 import os
 import re
 import secrets
@@ -11,7 +10,9 @@ from pathlib import Path
 
 from . import common
 from .common import FLOW_ID_RE, die, emit, now, read_json, session_active, write_json
-from .design import ACTIVE_STATES, MAX_ACTIVE, check_design, ready, step_brief
+from .design import (
+    ACTIVE_STATES, MAX_ACTIVE, blob_hash, check_design, design_problem, design_rel, ready,
+    step_brief)
 from .wake import host_session_id, own_tab
 from .worktree import dirty_snapshot
 
@@ -158,20 +159,6 @@ def launch_problem(flow, info=None):
     return None
 
 
-def blob_hash(data):
-    """The Git blob hash of a file's bytes (what `git hash-object` gives without filters)."""
-    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
-
-
-def design_rel(path, repo):
-    """The path of a design file relative to repo (posix), or its absolute path outside it."""
-    path = Path(path).resolve()
-    try:
-        return path.relative_to(Path(repo).resolve()).as_posix()
-    except ValueError:
-        return path.as_posix()
-
-
 def accept_design(flow, revision, by, qid=None):
     """Record the design revision the user approved (design-review question): path and blob."""
     with edit_flow(flow) as info:
@@ -183,20 +170,6 @@ def accept_design(flow, revision, by, qid=None):
         info['stage'] = 'design-review' if info.get('stage') in ('design', 'design-review') \
             else info.get('stage')
         return dict(info['accepted_design'])
-
-
-def design_problem(info, rel, data):
-    """Why design start must not take these bytes of the file rel, or None."""
-    accepted = info.get('accepted_design') or {}
-    if not accepted.get('blob'):
-        return ('the epic has no accepted revision: ask the design-review question (question '
-                'add --approve-design FILE) and get it approved first')
-    if accepted.get('path') != rel:
-        return f"the accepted epic is {accepted.get('path')}, not {rel}"
-    if blob_hash(data) != accepted['blob']:
-        return (f'the epic {rel} changed after its approval: ask the design-review question '
-                'again for this revision')
-    return None
 
 
 def claim_key(stage, step):

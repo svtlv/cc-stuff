@@ -226,8 +226,8 @@ class DocsMatchTheDriver(unittest.TestCase):
                                     f'{module} imports {dep} from its own line or above')
 
     def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
-        from autopilot_driver import delivery, epicmerge, publish, runcmd, steps
-        code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, steps.DESIGN_START_STEPS,
+        from autopilot_driver import delivery, designstart, epicmerge, publish, runcmd, steps
+        code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, designstart.DESIGN_START_STEPS,
                 steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
                 delivery.ANSWER_STEPS}
         text = DRIVER_DOC.read_text(encoding='utf-8')

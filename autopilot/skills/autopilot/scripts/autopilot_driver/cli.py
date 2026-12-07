@@ -34,7 +34,8 @@ from .questions import (
 from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
 from .wake import cmd_notify
 from .publish import cmd_publish
-from .steps import cmd_design_publish, cmd_design_start, cmd_design_worktree
+from .steps import cmd_design_publish, cmd_design_worktree
+from .designstart import cmd_design_start
 from .epicmerge import cmd_design_merge
 from .report import cmd_report
 from .supervisor import cmd_supervise
