@@ -16,21 +16,21 @@
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
 | 4 | Resume every autopilot process at its exact step | 2 | done | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | [#14](https://github.com/svtlv/cc-stuff/pull/14) |
 | 5 | Record the account and probe the quota | 1 | done | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | [#7](https://github.com/svtlv/cc-stuff/pull/7) |
-| 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
+| 6 | Follow an account switch at any stage | 4, 5 | running | `docs/plans/20261207-autopilot-story-6-follow-an-account-switch-at-any-stage.md` | `feature/autopilot-limit-recovery-6-follow-an-account-switch-at-any-stage` | — |
 | 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
 | 8 | Restart lost supervisors with a watchdog | 1, 4 | queued | — | — | — |
 | 9 | Wake the chat at the reset and continue the flow | 6, 8 | queued | — | — | — |
 | 10 | Count a task as done only with its commit | none | done | `docs/plans/20261206-autopilot-story-10-count-a-task-as-done-only-with-its-commit.md` | `feature/autopilot-limit-recovery-10-count-a-task-as-done-only-with-its-commi` | [#6](https://github.com/svtlv/cc-stuff/pull/6) |
 | 11 | Open a ready pull request when a stopped run finished | 2, 10 | done | `docs/plans/20261206-autopilot-story-11-ready-pr-after-stopped-run.md` | `feature/autopilot-limit-recovery-11-open-a-ready-pull-request-when-a-stopped` | [#13](https://github.com/svtlv/cc-stuff/pull/13) |
 | 12 | Give queued prompts a safety deadline | 2 | done | `docs/plans/20261206-autopilot-story-12-safety-deadline.md` | `feature/autopilot-limit-recovery-12-give-queued-prompts-a-safety-deadline` | [#12](https://github.com/svtlv/cc-stuff/pull/12) |
-| 13 | Start the epic clean and guard story branches | 2 | running | `docs/plans/20261207-autopilot-story-13-clean-epic-start.md` | `feature/autopilot-limit-recovery-13-start-the-epic-clean-and-guard-story-bra` | — |
+| 13 | Start the epic clean and guard story branches | 2 | done | `docs/plans/20261207-autopilot-story-13-clean-epic-start.md` | `feature/autopilot-limit-recovery-13-start-the-epic-clean-and-guard-story-bra` | [#15](https://github.com/svtlv/cc-stuff/pull/15) |
 | 14 | Carry Codex session resumes through the generated wrappers | none | done | `docs/plans/20261206-autopilot-story-14-carry-codex-session-resumes-through-the-generated-wrappers.md` | `feature/autopilot-limit-recovery-14-carry-codex-session-resumes-through-the` | [#8](https://github.com/svtlv/cc-stuff/pull/8) |
 | 15 | Keep the ralphex resume match in configs and restarts | 4, 14 | queued | — | — | — |
 | 16 | Route subagents through agrouter | none | done | `docs/plans/20261206-story-16-route-subagents-through-agrouter.md` | `feature/autopilot-limit-recovery-16-route-subagents-through-agrouter` | [#9](https://github.com/svtlv/cc-stuff/pull/9) |
 | 17 | Clean Windows process launches | 1 | done | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | [#11](https://github.com/svtlv/cc-stuff/pull/11) |
 | 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17, 20 | queued | — | — | — |
 | 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
-| 20 | Make the setup clear for new and existing users | none | planning | — | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | — |
+| 20 | Make the setup clear for new and existing users | none | running | `docs/plans/20261207-autopilot-story-20-make-the-setup-clear.md` | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
