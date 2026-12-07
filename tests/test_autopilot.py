@@ -2358,7 +2358,7 @@ class Publish(unittest.TestCase):
         self.addCleanup(patcher.stop)
         git(self.repo, 'push', '-q', 'origin', 'master')
         self.calls = base / 'gh.jsonl'
-        python_tool(fakebin / 'gh', textwrap.dedent(f'''\
+        gh = textwrap.dedent(f'''\
             import json, os, sys
             with open({str(self.calls)!r}, 'a') as f:
                 f.write(json.dumps(sys.argv[1:]) + '\\n')
@@ -2370,12 +2370,17 @@ class Publish(unittest.TestCase):
                 print(json.dumps(found))
                 sys.exit(0)
             print('https://github.com/o/r/pull/8')
-            '''))
+            ''')
         self.env = dict(os.environ, PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}",
                         AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none',
                         RALPHEX_CONFIG_DIR=str(base / 'none'),
                         GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t',  # a CI machine has no identity
                         GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
+        if os.name == 'nt':  # cmd.exe cuts %* at a newline of --body: run gh.py without CMD
+            (fakebin / 'gh.py').write_text(gh, encoding='utf-8')
+            self.env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
+        else:
+            python_tool(fakebin / 'gh', gh)
         self.n = 0
 
     def session(self, start_branch, status='done', plan='docs/plans/20261116-add-cache.md'):
