@@ -9,7 +9,7 @@ from pathlib import Path
 from . import common, jobs, sleepguard
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, find_cli, ROUTER, state_root, WRAPPER_VERSION
-from .ini import cli_config_paths, ini_active, is_false, merged, router_config_paths
+from .ini import cli_config_paths, ini_active, is_false, merged, redact, router_config_paths
 from .timing import autopilot_config_paths, load_policy, POLICY
 from .templates import CONFIG_DEST, config_state, OBSOLETE_SECTIONS
 from .docsconfig import claude_docs, doc_drift, parse_wrapper
@@ -278,7 +278,7 @@ def cmd_doctor(args):
         'global': str(cpaths[0]), 'global_exists': cpaths[0].exists(),
         'local': str(cpaths[1]) if repo else None,
         'local_exists': bool(repo) and cpaths[1].exists(),
-        'effective': {k: cfg[k] for k in (
+        'effective': {k: redact(k, cfg[k]) for k in (
             'claude_command', 'claude_args', 'executor', 'codex_command', 'plan_model',
             'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
             'external_review_tool', 'wait_on_limit', 'idle_timeout', 'plans_dir') if k in cfg},

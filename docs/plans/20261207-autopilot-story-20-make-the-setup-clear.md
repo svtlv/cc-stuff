@@ -472,14 +472,14 @@ Planned module splits. Each task adds its row to the Code Layout table and diagr
 - Modify: `autopilot_driver/ini.py`, `templates.py`
 - Create: `tests/test_autopilot_notify.py`
 
-- [ ] make `SECRET_KEY` cover `notify_webhook_urls`
-- [ ] make `config-set` refuse every `notify_*` key for a file in a repository, also with an empty value
-- [ ] make `config-set` refuse a line break in a key, section or value, so a value cannot add a second line
-- [ ] make `config-init --merge` refuse a repository file whose kept keys are `notify_*` or secrets; name the keys only
-- [ ] write `config-init --merge` backups with mode 0600 in a folder with mode 0700
-- [ ] check the other places that print or copy a config value (`config-show`, `config-summary`, `doctor`, `docsconfig.py`, error texts) and redact each one that can hold a secret
-- [ ] write tests: no output holds a token, a password or a webhook URL; no repository file gets a `notify_*` key; the backup mode is correct
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 3
+- [x] make `SECRET_KEY` cover `notify_webhook_urls`
+- [x] make `config-set` refuse every `notify_*` key for a file in a repository, also with an empty value
+- [x] make `config-set` refuse a line break in a key, section or value, so a value cannot add a second line
+- [x] make `config-init --merge` refuse a repository file whose kept keys are `notify_*` or secrets; name the keys only
+- [x] write `config-init --merge` backups with mode 0600 in a folder with mode 0700
+- [x] check the other places that print or copy a config value (`config-show`, `config-summary`, `doctor`, `docsconfig.py`, error texts) and redact each one that can hold a secret
+- [x] write tests: no output holds a token, a password or a webhook URL; no repository file gets a `notify_*` key; the backup mode is correct
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 3
 
 ### Task 3: Add the `AP notifications` command
 

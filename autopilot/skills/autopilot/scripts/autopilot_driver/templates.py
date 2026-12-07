@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import common, configfile
 from .common import command_kwargs, die, emit, find_cli, ROUTER, SCRIPT, state_root
-from .ini import HEADER_RE, LINE_BREAK, LOCK_HELD_ENV, config_lock, ini_set, lock_repo
+from .ini import (HEADER_RE, LINE_BREAK, LOCK_HELD_ENV, config_lock, in_repository, ini_set,
+                  is_private, key_as_read, lock_repo)
 from .timing import fmt_duration, POLICY
 
 
@@ -134,7 +135,8 @@ def cmd_config_init(args):
     """Write a tool's full commented default config into the repository (nothing active yet).
 
     --merge upgrades a partial (hand-written) file: the template is written and every active
-    key of the old file is set again in it, with the comment lines that stood above it.
+    key of the old file is set again in it, with the comment lines that stood above it. It
+    refuses a repository file that holds a secret or a notify_* key.
     """
     dest = Path(args.dest or CONFIG_DEST[args.tool])
     repo = lock_repo(dest)
@@ -157,6 +159,12 @@ def write_config_init(args, dest):
     kept = [item for item in active_with_comments(dest.read_text(encoding='utf-8'))
             if not (args.tool == 'autopilot' and item[0] in OBSOLETE_SECTIONS)] \
         if state == 'partial' and args.merge else []
+    private = [f'[{sec}] {key_as_read(k)}' if sec else key_as_read(k)
+               for sec, k, value, _ in kept if is_private(k, value)]
+    if private and in_repository(dest):
+        die(f'refusing to merge {dest}: it holds {", ".join(private)}, and repository configs '
+            'are committed; move each of these lines to the global config, then run the same '
+            'command again')
     text = comment_out_values({'ralphex': runner_template, 'agrouter': router_template,
                                'autopilot': autopilot_template}[args.tool]())
     for section, key, value, comment in kept:
@@ -165,12 +173,16 @@ def write_config_init(args, dest):
         # outside the repository, so the old file is never committed by accident
         backup = state_root() / 'config-backups' / \
             f'{dest.parent.name}-{dest.name}-{time.strftime("%Y%m%d-%H%M%S")}'
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(dest, backup)
+        # the old file can hold a secret: only the owner reads the backups
+        configfile.make_private_folder(backup.parent)
+        if not common.WINDOWS:
+            os.chmod(backup.parent, 0o700)  # an older version made it with the default mode
+        configfile.write_atomic(backup, dest.read_bytes(), private=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
     configfile.write_atomic(dest, text)
-    emit({'ok': True, 'tool': args.tool, 'file': str(dest), 'created': True,
-          'state': 'full', 'merged': [f'[{sec}] {k}' if sec else k for sec, k, _, _ in kept],
+    emit({'ok': True, 'tool': args.tool, 'file': str(dest), 'created': True, 'state': 'full',
+          'merged': [f'[{sec}] {key_as_read(k)}' if sec else key_as_read(k)
+                     for sec, k, _, _ in kept],
           'backup': str(backup) if kept else None})
 
 

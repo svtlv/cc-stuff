@@ -6,14 +6,14 @@ import shutil
 import sys
 
 from . import classifier, common, templates, userconfig
-from .ini import router_config_paths
+from .ini import in_repository, router_config_paths
 
 ROUTER_FIX = ('install agrouter with the autopilot-setup skill (references/install.md), then run '
               'the same command again')
 
 
 def refuse_repository(path):
-    if userconfig.in_repository(path):
+    if in_repository(path):
         common.die(f'{path} is inside a Git repository, so autopilot does not write it: '
                    'edit the file by hand')
 

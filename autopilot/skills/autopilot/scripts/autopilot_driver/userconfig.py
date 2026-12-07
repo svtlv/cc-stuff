@@ -8,7 +8,7 @@
 | Template with no active key | the same lines are activated in place |
 | Any other file | only the missing lines are inserted; each other line and its line end stay |
 
-The commands that use it write only global configs: `in_repository` names a file to refuse.
+The commands that use it write only global configs: `ini.in_repository` names a file to refuse.
 """
 import shlex
 import shutil
@@ -16,16 +16,10 @@ import sys
 from pathlib import Path
 
 from . import configfile
-from .ini import HEADER_RE, file_repo, ini_items, split_key, unquote
+from .ini import HEADER_RE, ini_items, split_key, unquote
 from .templates import comment_out_values, config_state
 
 EDITORS = ('nano', 'vim', 'vi')  # outside Windows, the first one found
-
-
-def in_repository(path):
-    """True when path, with its links followed, is a file inside a Git repository."""
-    repo = file_repo(path)
-    return bool(repo) and Path(path).expanduser().resolve().is_relative_to(Path(repo).resolve())
 
 
 def read_text(path):

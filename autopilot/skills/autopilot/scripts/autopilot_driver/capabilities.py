@@ -9,8 +9,8 @@ from . import common
 from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
-from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config, router_config_paths,
-                  unquote)
+from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config, redact,
+                  router_config_paths, unquote)
 from .docsconfig import parse_wrapper
 from .updates import runner_version, tool_info
 
@@ -87,7 +87,8 @@ def codex_command_problem(repo, cfg):
     command = cfg.get('codex_command') or 'codex'
     path = Path(repo) / command
     if not shutil.which(command) and not (path.is_file() and (common.WINDOWS or os.access(path, os.X_OK))):
-        return f'codex_command is missing or not executable ({command})'
+        # this text reaches doctor, config-summary and the errors of a start
+        return f'codex_command is missing or not executable ({redact("codex_command", command)})'
     return None
 
 

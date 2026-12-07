@@ -12,8 +12,12 @@ from .common import die, emit
 LINE_BREAK = re.compile(r'[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
 
 
-# secret keys: api_key, *_token (not bytes_per_token), *secret*, *password*
-SECRET_KEY = re.compile(r'(?i)(api_key|(?<!_per)_token$|^token$|secret|password|passwd)')
+# secret keys: api_key, *_token (not bytes_per_token), *secret*, *password*, *webhook_urls
+SECRET_KEY = re.compile(
+    r'(?i)(api_key|(?<!_per)_token$|^token$|secret|password|passwd|webhook_urls)')
+# a secret in an argument line, such as the `--api-key=<key>` of agrouter in claude_args
+SECRET_ARG = re.compile(
+    r'''(?i)(--api[-_]?key(?:=|\s+))("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+)''')
 
 HEADER_RE = re.compile(r'^\s*([#;]\s*)?\[([^\]]+)\]\s*$')
 
@@ -202,8 +206,41 @@ def is_false(value):
     return unquote(value) in GO_FALSE
 
 
+def key_as_read(key):
+    """The name that a tool reads from key: no quotes, and no text from a `=` or a `:` on.
+
+    ralphex also ends a key name at a `:`.
+    """
+    return re.split('[=:]', key, maxsplit=1)[0].strip().strip('"\'`').strip()
+
+
+def is_secret_key(key):
+    return bool(SECRET_KEY.search(key) or SECRET_KEY.search(key_as_read(key)))
+
+
 def redact(key, value):
-    return '<set>' if value and SECRET_KEY.search(key) else value
+    """value as an output can show it: a secret value and a secret argument read `<set>`."""
+    if not value:
+        return value
+    return '<set>' if is_secret_key(key) else SECRET_ARG.sub(r'\1<set>', value)
+
+
+def shown_line(key, value):
+    """The `key = value` line of config-show, with no secret.
+
+    A `name: value` line of ralphex with a `=` in its value reaches the driver with the start of
+    the value inside the key, so a secret one shows only its name.
+    """
+    if ':' in key and is_secret_key(key):
+        return f'{key_as_read(key)} = <set>'
+    return f'{key} = {redact(key, value)}'
+
+
+def is_private(key, value):
+    """True for a line that no repository file gets: a notify_* key (also empty) or a secret."""
+    if key_as_read(key).lower().startswith('notify_'):
+        return True
+    return bool(value) and (is_secret_key(key) or bool(SECRET_ARG.search(value)))
 
 
 LOCK_HELD_ENV = 'AUTOPILOT_CONFIG_LOCK_HELD'
@@ -218,6 +255,12 @@ def _repo_above(folder):
 def file_repo(path):
     """The git root of the repository that holds path, found from the file and not from the cwd."""
     return _repo_above(Path(path).expanduser().resolve().parent)
+
+
+def in_repository(path):
+    """True when path, with its links followed, is a file inside a Git repository."""
+    repo = file_repo(path)
+    return bool(repo) and Path(path).expanduser().resolve().is_relative_to(Path(repo).resolve())
 
 
 def lock_repo(path):
@@ -265,11 +308,14 @@ def config_set(args):
         value = args.value if args.value is not None else ''
     if args.value_stdin and not value:
         die('no value on stdin')
-    repo = file_repo(path)
-    if value and SECRET_KEY.search(args.key) and repo and \
-            path.resolve().is_relative_to(Path(repo).resolve()):
-        die(f'refusing to write the secret {args.key} into {path}: repository configs are '
-            'committed; store it in the global config or the environment')
+    # the messages name the argument only: its text can be a secret
+    for name, text in (('key', args.key), ('section', args.section), ('value', value)):
+        if text and LINE_BREAK.search(text):
+            die(f'refusing a line break in the {name}: it would add a second line to {path}')
+    if is_private(args.key, value) and in_repository(path):
+        die(f'refusing to write {key_as_read(args.key)} into {path}: repository configs are '
+            'committed, and a secret or a notify_* setting is personal; store it in the global '
+            'config (edit that file by hand when it is in a repository) or the environment')
     text = path.read_text(encoding='utf-8') if path.exists() else ''
     path.parent.mkdir(parents=True, exist_ok=True)
     if args.private and not common.WINDOWS:
@@ -292,7 +338,7 @@ def cmd_config_show(args):
         if section != last and section:
             out.append(f'[{section}]')
         last = section
-        out.append(f'{key} = {redact(key, value)}')
+        out.append(shown_line(key, value))
     print('\n'.join(out) if out else '(no active settings: template only)')
 
 
