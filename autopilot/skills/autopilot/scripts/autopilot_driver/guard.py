@@ -8,9 +8,13 @@ it. A check of the watchdog writes it for a live session that has none (an older
     branches       the branches that the checks saw in the run folder
     restarts       the watchdog restarts without progress, along the chain
     mark           the progress mark, along the chain
+    counted        `restarts` has the restart of this session: a second try does not count again
+    crashes        the restarts of this session that ended with no result
+    refused        why the watchdog tries no restart of this session any more
+    told           why this session needs the user: the chat got its line
 
 A chain is the sessions that `restore_from` links: a resumed session copies `restarts` and `mark`
-from its source.
+from its source. The four fields below `mark` are there only after a check wrote them.
 """
 import contextlib
 from pathlib import Path
@@ -22,6 +26,8 @@ from .place import plan_branch
 GUARD_FILE = 'guard.json'
 # the lock of a session that a stop, a watchdog restart or an account switch holds
 MOVE_LOCK = 'move.lock'
+WATCHDOG = 'watchdog'  # `restart_by` of a session that the watchdog started
+BUSY = 75  # EX_TEMPFAIL, the exit code of `resume --by watchdog`: try again at the next check
 
 
 def read(sdir):
@@ -63,6 +69,45 @@ def keep(sdir, meta):
     if record != old:
         write(sdir, record)
     return record
+
+
+# --- the progress mark
+
+def measure(sdir, meta, st):
+    """What a session reached, as a mark: counts and lists of items.
+
+    A phase is finished when a step of another phase follows it. A log line is no progress.
+    """
+    phases = [x.get('phase') for x in st.get('steps') or () if isinstance(x, dict)]
+    found = {'phases': unique(a for a, b in zip(phases, phases[1:]) if a and a != b)}
+    if meta.get('kind') == 'run':
+        code, head = common.run_quiet(['git', 'rev-parse', 'HEAD'], cwd=run_folder(meta),
+                                      stderr=False)
+        return dict(found, done=(st.get('tasks') or {}).get('done') or 0,
+                    commits=[head] if code == 0 else [])
+    return dict(found, plan=int(bool(st.get('plan_file'))), rounds=st.get('review_rounds') or 0,
+                revised=st.get('review_revised') or 0,
+                answered=unique(d.get('question') for d in
+                                common.read_jsonl(Path(sdir) / 'decisions.jsonl')
+                                if d.get('kind') == 'answer'))
+
+
+def unique(items):
+    return list(dict.fromkeys(x for x in items if x))
+
+
+def advance(mark, found):
+    """(mark with what was found, True for progress). The mark keeps the largest counts and all
+    earlier items, so a repeated phase or question is no progress."""
+    new, progress = dict(mark), False
+    for name, value in found.items():
+        if isinstance(value, list):
+            new[name] = unique([*(mark.get(name) or []), *value])
+            progress |= len(new[name]) > len(mark.get(name) or [])
+        else:
+            new[name] = max(mark.get(name) or 0, value)
+            progress |= value > (mark.get(name) or 0)
+    return new, progress
 
 
 # --- the folder of the runner

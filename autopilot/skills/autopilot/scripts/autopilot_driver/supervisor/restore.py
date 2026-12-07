@@ -5,10 +5,13 @@ again for it continues with the restart counters, the queued stop, an open limit
 open prompt. A session that ended (done, failed, stopped) gives nothing: its queued stop would
 stop the new run at once, and its spent restart counter would fail it at once.
 """
+import contextlib
+
 from .. import questions
 from ..answers import prompt_key
-from ..common import log_decision, read_json
+from ..common import flow_dir, log_decision, read_json, read_jsonl
 from ..flows import flow_questions, load_flow
+from ..guard import WATCHDOG
 from ..sessions import ENDED, session_lost
 
 # the keys of state.json that a new supervisor takes over
@@ -65,8 +68,23 @@ class RestoreMixin:
             self.state['restored_prompt'] = prompt
         self.restored = session
 
+    def report_restart(self):
+        """One event, and one line in the decision log of the flow, for a watchdog restart."""
+        if self.meta.get('restart_by') != WATCHDOG or any(
+                e.get('kind') == 'supervisor-restarted'
+                for e in read_jsonl(self.sdir / 'events.jsonl')):
+            return
+        old, flow = self.meta.get('restore_from'), self.meta.get('flow')
+        if load_flow(flow) is not None:
+            with contextlib.suppress(OSError):  # a busy log of the flow never stops a run
+                log_decision(flow_dir(flow), kind='recovery', by='autopilot',
+                             text=f'the watchdog restarted session {old} as {self.sdir.name}',
+                             reason='its supervisor was lost')
+        self.event('supervisor-restarted', old=old, new=self.sdir.name)
+
     def report_restored(self):
         """One decision and one event for a restored state."""
+        self.report_restart()
         if not self.restored:
             return
         kept = []

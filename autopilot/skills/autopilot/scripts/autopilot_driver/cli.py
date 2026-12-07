@@ -113,6 +113,9 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_mark_reported)
     s = sub.add_parser('resume')
     s.add_argument('session')
+    s.add_argument('--by', choices=['watchdog'],
+                   help='the watchdog starts it: no wait for another resume, and exit code 75 '
+                        'when a lock is busy (try again later)')
     s.set_defaults(fn=cmd_resume)
     s = sub.add_parser('hook')
     s.add_argument('event', choices=['session-start', 'prompt', 'stop'])

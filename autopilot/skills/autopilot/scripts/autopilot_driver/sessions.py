@@ -220,6 +220,8 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
             result = launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt,
                                     sid)
     except (FlowError, common.LockTimeout) as exc:
+        if isinstance(exc, common.LockTimeout) and (extra or {}).get('restart_by'):
+            raise  # the watchdog tries again: resume gives its exit code
         die(str(exc))
     if report:
         emit(result)

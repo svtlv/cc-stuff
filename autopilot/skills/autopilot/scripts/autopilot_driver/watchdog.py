@@ -5,24 +5,45 @@ It is a plain process. It calls no model and spends no tokens: a check reads fil
 `decide` selects what a check does with one session:
 
     restart          a lost session that is allowed, or a resume that a kill left open
+    wait             a lost session whose usage limit has not reset
     skip             nothing to do now, and why
     needs the user   a lost session that the watchdog must not touch: its folder or its branch
                      is gone, or the folder is on another branch
+
+`check` does it for all sessions. A restart is the child `AP resume <session> --by watchdog`. It
+ends as one of these:
+
+    restarted        another session goes on
+    retry            a lock was busy, or the child crashed: the next check tries again
+    refused          resume refused it, or it crashed too often: no more tries
+    budget used      too many restarts with no progress: the session is `failed` now
 """
 import collections
+import contextlib
+import json
 import os
+import sys
+import time
 
-from . import common, guard
+from . import account, common, guard, hostenv
+from .events import current_run
 from .flows import load_flow, step_id, STOP_STATES
 from .place import plan_branch
-from .sessions import ENDED, session_lost
+from .sessions import ENDED, launched, session_lost
+from .wake import notify, wake_argv, wake_mode
 
 START_GRACE_S = 120  # a younger session starts now: it is not lost
+LIMIT_MARGIN_S = 120  # how long after the reset of its usage limit a session gets a restart
+MAX_RESTARTS = 3  # the restarts of a chain with no progress
+MAX_CRASHES = 3  # the restarts of one session that end with no result
+CHILD_TIMEOUT_S = 20 * 60  # longer than one lock wait of the child (common.LOCK_WAIT_S)
 WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # a story with work left
 # a story in one of these states restarts no session (`design merge` handles a merging story)
 STORY_ENDS = ('done', 'failed', 'blocked', 'merging')
 
-RESTART, SKIP, USER = 'restart', 'skip', 'needs the user'
+RESTART, WAIT, SKIP, USER = 'restart', 'wait', 'skip', 'needs the user'
+RESTARTED, RETRY, REFUSED, SPENT = 'restarted', 'retry', 'refused', 'budget used'
+ERROR = 'error'  # the check of this session failed
 
 Session = collections.namedtuple('Session', 'id dir meta st guard')
 # work: the watchdog stays alive for this session
@@ -65,12 +86,16 @@ def decide(s, everyone, t=None):
         return Decision(SKIP, f'another command holds its {lock.name}', True)
     if not moved and not session_lost(s.st):
         return Decision(SKIP, 'no supervisor registered it', False)
+    if s.guard.get('refused'):
+        return Decision(SKIP, f"its restart was refused: {s.guard['refused']}", False)
     reason = not_allowed(s, everyone, resuming)
     if reason:
         return Decision(SKIP, reason, False)
     problem = folder_problem(s)
     if problem:
         return Decision(USER, problem, False)
+    if starts_runner(s) and t < limit_end(s.st):
+        return Decision(WAIT, 'its usage limit has not reset', True)
     return Decision(RESTART, f'its resume as {resuming} is not finished' if resuming
                     else 'its supervisor is lost', True)
 
@@ -81,6 +106,18 @@ def open_resume(s):
     data = record.get('data') if isinstance(record, dict) else None
     reserved = data.get('session') if isinstance(data, dict) else None
     return reserved if isinstance(reserved, str) else None
+
+
+def starts_runner(s):
+    """False when a restart only finishes a resume whose new session runs already."""
+    reserved = open_resume(s)
+    return not (reserved and launched(reserved))
+
+
+def limit_end(st):
+    """When a restart may start the runner of a session with this state: 0 for now."""
+    resets_at = (st.get('limit') or {}).get('resets_at')
+    return resets_at + LIMIT_MARGIN_S if resets_at else 0
 
 
 def busy_lock(s):
@@ -197,3 +234,182 @@ def folder_problem(s):
         return (f"its folder {folder} is on {found or 'no branch'}, not on "
                 + ' or '.join(dict.fromkeys(b or 'no branch' for b in wanted)))
     return None
+
+
+# --- one check
+
+def check(t=None):
+    """One pass over all sessions: {session id: Decision}, after it did what it decided."""
+    t = common.now() if t is None else t
+    everyone, found = load_sessions(), {}
+    for s in everyone.values():
+        try:
+            found[s.id] = check_session(s, everyone, t)
+        except Exception as exc:  # a damaged session never stops the check of the others
+            found[s.id] = Decision(ERROR, f'{type(exc).__name__}: {exc}', False)
+    wake_point(found)
+    return found
+
+
+def check_session(s, everyone, t):
+    account_point(s)
+    if common.session_active(s.st):
+        with contextlib.suppress(Exception):  # a live session is work, with or without a record
+            guard.keep(s.dir, s.meta)
+        return Decision(SKIP, 'it is live', True)
+    found = decide(s, everyone, t)
+    if found.action == RESTART:
+        found = restart(s, t)
+    if found.action == USER and not s.guard.get('told'):
+        note(s, told=found.reason)  # first: an error after it never repeats the line
+        tell(s, 'the watchdog did not restart this session: it needs the user', found.reason)
+    return found
+
+
+def account_point(s):
+    """Empty. Story 6 puts the account switch of a live session here: each check calls it for
+    each session, so a run can follow the account of its chat."""
+
+
+def wake_point(found):
+    """Empty. Story 9 puts the wake-up of an idle chat at the reset of its limit here: each check
+    calls it last, with the decisions of the check."""
+
+
+def restart(s, t):
+    """Resume the lost session s, under its move lock from the decision to the end of the child.
+    A stop takes the same lock, so no stop gets lost between the two."""
+    try:
+        with common.file_lock(s.dir / guard.MOVE_LOCK, wait=0, stale=0):
+            everyone = load_sessions()  # again: a stop or a resume can have come first
+            if s.id not in everyone:
+                return Decision(SKIP, 'it is gone', False)
+            found = decide(everyone[s.id], everyone, t)
+            return resume(everyone[s.id], t) if found.action == RESTART else found
+    except common.LockTimeout as exc:
+        return Decision(SKIP, str(exc), True)
+
+
+def resume(s, t):
+    """Start the resume child of s, unless its account or its budget is in the way."""
+    env = child_env(s)
+    if starts_runner(s):
+        launch = s.meta.get('launch')
+        names = launch.get('kept_account_vars') if isinstance(launch, dict) else None
+        missing = [name for name in names or () if name not in env]
+        if missing:
+            return refuse(s, 'the watchdog does not have a setting of its account: '
+                             + ', '.join(missing))
+        if not count(s):
+            return give_up(s, t)
+    return settle(s, *resume_child(s.id, env))
+
+
+def child_env(s):
+    """The environment of the resume child: the account of the chat when s followed it at its
+    start, else the account of s."""
+    chat = (load_flow(s.meta.get('flow')) or {}).get('chat_account') \
+        if s.guard.get('follows_chat') else None
+    return dict(account.env_for(chat or s.meta.get('account'), hostenv.clean_env()),
+                AUTOPILOT_STATE_DIR=str(common.state_root()))
+
+
+def resume_child(session, env):
+    """(exit code, output) of the resume child; the code is None after a timeout, which ends the
+    child only and not its process tree. The child goes on when the watchdog is killed."""
+    return common.run_quiet(
+        [sys.executable, str(common.SCRIPT), 'resume', session, '--by', guard.WATCHDOG],
+        timeout=CHILD_TIMEOUT_S, cwd=str(common.state_root()), env=env, stderr='on-failure',
+        label='resume')
+
+
+def settle(s, code, out):
+    """What the result of the resume child means."""
+    result = last_json(out)
+    if code == guard.BUSY:
+        return Decision(RETRY, result.get('busy') or result.get('step_error') or 'busy', True)
+    if result.get('session') and not result.get('step_error'):
+        return Decision(RESTARTED, f"it goes on as {result['session']}", True)
+    if result.get('error'):
+        return refuse(s, str(result['error']))
+    crashes = (guard.read(s.dir).get('crashes') or 0) + 1
+    note(s, crashes=crashes)
+    why = f"its resume gave no result (exit code {code}): {(out.splitlines() or [''])[-1]}"
+    if crashes >= MAX_CRASHES:
+        return refuse(s, why)
+    return Decision(RETRY, why, True)
+
+
+def last_json(out):
+    """The last JSON object of an output, {} for none."""
+    for line in reversed(out.splitlines()):
+        with contextlib.suppress(ValueError):
+            found = json.loads(line)
+            if isinstance(found, dict):
+                return found
+    return {}
+
+
+# --- the budget, and what the user must know
+
+def count(s):
+    """Count the restart of s in its guard record, before the child starts; False when the
+    budget of its chain is used. Progress since the last restart starts the count again."""
+    if s.guard.get('counted'):
+        return True  # a second try of the same restart
+    mark, progress = guard.advance(s.guard.get('mark') or {},
+                                   guard.measure(s.dir, s.meta, s.st))
+    restarts = 0 if progress else s.guard.get('restarts') or 0
+    if restarts >= MAX_RESTARTS:
+        return False
+    note(s, restarts=restarts + 1, mark=mark, counted=True)
+    return True
+
+
+def give_up(s, t):
+    """The budget is used: s, the newest session of its chain, becomes `failed`."""
+    why = (f'the watchdog restarted this work {MAX_RESTARTS} times with no progress. Read '
+           f"{s.dir / 'output.log'}, then run AP resume {s.id}")
+    # in the log only: a state with no event can still miss one that the supervisor logged
+    logged = current_run(common.read_jsonl(s.dir / 'events.jsonl'))
+    seq = max([s.st.get('seq') or 0] + [e.get('seq') or 0 for e in logged])
+    common.append_jsonl(s.dir / 'events.jsonl', {
+        'seq': seq + 1, 't': time.strftime('%H:%M:%S'), 'kind': 'failed', 'error': why,
+        'category': 'watchdog'})
+    common.write_json(s.dir / 'state.json', dict(s.st, status='failed', last_error=why, ended=t,
+                                                 updated=t))
+    tell(s, 'the watchdog restarts this session no more', why)
+    return Decision(SPENT, why, False)
+
+
+def refuse(s, why):
+    """No more restarts of s: the user, or a worker, must resume it."""
+    why = why.partition('\n')[0][:300]
+    note(s, refused=why)
+    tell(s, 'the watchdog could not restart this session', why)
+    return Decision(REFUSED, why, False)
+
+
+def note(s, **fields):
+    """Write fields into the guard record of s."""
+    guard.write(s.dir, {**(guard.read(s.dir) or {}), **fields})
+
+
+def tell(s, text, reason):
+    """One line in the decision log of s, and one wake line in the chat."""
+    common.log_decision(s.dir, kind='recovery', by='autopilot', text=text, reason=reason)
+    if (s.meta.get('wake') or wake_mode()) == 'off':
+        return
+    flow = s.meta.get('flow') or ''
+    if not common.FLOW_ID_RE.fullmatch(flow):
+        flow = ''
+    info = load_flow(flow)
+    # fixed text and the flow id only: the chat reads the line as a message of the user
+    what = f'flow recover --flow {flow}, then flow next --flow {flow}' if info else 'watch-status'
+    line = f'autopilot: reattach to flow {flow} (a lost run needs you): run {what}'
+    tab, typed = (info or s.meta).get('tab'), False
+    if tab:
+        with contextlib.suppress(LookupError, StopIteration, TypeError):  # a damaged record
+            typed = common.run_quiet(wake_argv(tab, line), timeout=20)[0] == 0
+    if not typed:
+        notify('autopilot', line)

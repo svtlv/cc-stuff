@@ -18,8 +18,8 @@ SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'o
                 'repo_hash', 'plan_review', 'baseline', 'launch', 'account',
                 'executor_fallback_reason')
 # extras that belong to one start only (op_id: the run --step that started it, restore_from: the
-# session that it resumed)
-FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from')
+# session that it resumed, restart_by: the watchdog did that)
+FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from', 'restart_by')
 RESUME_STEPS = ('stop-orphan', 'launch', 'rebind', 'record-step')
 ORPHAN_GONE_S = 10  # how long a stopped orphan runner may still be there
 PLAIN = '[A-Za-z0-9_./-]'  # what ps and Windows show as it is
@@ -33,18 +33,38 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
 
     Returns the result that `stop` prints; a queued stop of a session that does not run
     raises FlowError. It holds the move lock of the session, so the watchdog does not resume a
-    session that the user stops.
+    session that the user stops. After a watchdog restart, also one that came during the wait
+    for the lock, it stops the session that goes on: the user may not know that one.
     """
-    try:
-        with common.file_lock(Path(sdir) / guard.MOVE_LOCK, stale=0):
-            return stop_here(sdir, after_task, cancel, by, reason)
-    except common.LockTimeout as exc:
-        raise FlowError(f'another command moves session {sdir.name} now: {exc}') from exc
+    sdir = Path(os.path.abspath(sdir))
+    while True:
+        try:
+            with common.file_lock(sdir / guard.MOVE_LOCK, stale=0):
+                newer = restarted_as(sdir)
+                ended = (read_json(sdir / 'state.json', {}) or {}).get('status') in sessions.ENDED
+                if newer is None or not (ended or after_task or cancel):
+                    result = stop_here(sdir, after_task, cancel, by, reason)
+        except common.LockTimeout as exc:
+            raise FlowError(f'another command moves session {sdir.name} now: {exc}') from exc
+        if newer is None:
+            return result
+        sdir = newer
+
+
+def restarted_as(sdir):
+    """The folder of the session that goes on for sdir after a watchdog restart, or None."""
+    metas = guard.session_metas()
+    newest = sdir.with_name(guard.newest(sdir.name, metas))
+    if newest == sdir or metas[newest.name].get('restart_by') != guard.WATCHDOG or \
+            (read_json(newest / 'state.json', {}) or {}).get('status') in sessions.ENDED:
+        return None
+    return newest
 
 
 def stop_here(sdir, after_task, cancel, by, reason):
     """stop_session, under the move lock of the session."""
     st = read_json(sdir / 'state.json', {}) or {}
+    meta = read_json(sdir / 'session.json', {}) or {}
     if after_task or cancel:
         if not session_active(st):
             raise FlowError('the session is not running')
@@ -59,11 +79,14 @@ def stop_here(sdir, after_task, cancel, by, reason):
                 break
             time.sleep(0.2)
         common.kill_tree(st.get('pid'), graceful=False)
+    elif meta.get('restart_by') and st.get('status') == 'starting':
+        # the supervisor of a restart can still register: it finds the stop then
+        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps({'stop': True}))
     if common.pid_alive(st.get('child_pid')):
         common.kill_tree(st.get('child_pid'))
     end_lost(sdir, f'stopped by {by}')  # a supervisor that was killed wrote no end
     # a supervisor that was killed could not remove its own job from the service manager
-    launch = (read_json(sdir / 'session.json', {}) or {}).get('launch')
+    launch = meta.get('launch')
     if not isinstance(launch, dict):
         launch = {}
     jobs.release_job(launch.get('method'), launch.get('label'))
@@ -80,20 +103,33 @@ def cmd_stop(args):
 
 def cmd_resume(args):
     """Start a stopped, failed or lost session (a run or a plan) again: the same runner command,
-    folder, flow and story."""
+    folder, flow and story.
+
+    --by watchdog: a busy lock, a child of a killed resume that still runs, and a story that
+    could not be recorded give the exit code guard.BUSY and no error. The watchdog tries again.
+    """
     sdir = session_dir(args.session).resolve()  # resume changes the folder
     meta = read_json(sdir / 'session.json', {}) or {}
+    by = getattr(args, 'by', None)
     if session_active(read_json(sdir / 'state.json', {}) or {}):
         die(f'the session is still running: stop it first with AP stop {sdir.name}')
     try:
-        emit(resume_session(sdir, meta))
+        result = resume_session(sdir, meta, by)
     except (FlowError, journal.JournalError, common.LockTimeout) as exc:
-        die(str(exc))
+        if not (by and isinstance(exc, (common.LockTimeout, journal.OrphanRunning))):
+            die(str(exc))
+        result = {'busy': str(exc)}
+    emit(result)
+    if by and ('busy' in result or 'step_error' in result):
+        sys.exit(guard.BUSY)
 
 
-def resume_session(sdir, meta):
+def resume_session(sdir, meta, by=None):
     """resume as one journaled operation (journal kind resume, in the ops/ folder of the old
     session sdir); returns the start result of the new session.
+
+    by: guard.WATCHDOG for a watchdog restart, which waits for no other resume; the new session
+    records it as restart_by.
 
     The session id is reserved when the journal begins. stop-orphan ends the runner that a lost
     supervisor left, launch starts the reserved session once, rebind moves the open questions
@@ -102,7 +138,7 @@ def resume_session(sdir, meta):
     session that resumed sdir and starts no second runner.
     """
     old, flow, folder = sdir.name, meta.get('flow'), journal.ops_dir(sdir=sdir)
-    with journal.op_lock(folder, 'resume'):
+    with journal.op_lock(folder, 'resume', wait=0 if by else None):
         begun = ((read_json(folder / 'resume.json', {}) or {}).get('data') or {}).get('session')
         if not (begun and sessions.launched(begun)):  # no runner of this resume yet
             newer = resumed_as(old, begun)
@@ -120,7 +156,7 @@ def resume_session(sdir, meta):
         except FlowError:
             j.finish()  # nothing has started: the next resume begins again
             raise
-        extra = dict(resume_extra(meta), restore_from=old)
+        extra = dict(resume_extra(meta), restore_from=old, **({'restart_by': by} if by else {}))
         try:
             result = j.step('launch', lambda: sessions.launch_reserved(
                 new, meta['kind'], meta['target'], meta.get('cli_args', []),

@@ -758,8 +758,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job` |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
 | `watchdogjob.py` | the user job of the watchdog behind its fence: `auto_start_allowed` (no job for a state root in a temp folder, with the test-only switch, or on an error), and the only functions that call the job manager for it or write or remove its job file |
-| `guard.py` | the guard record of a session (`guard.json`: `start` at the session start, `keep` for a check of the watchdog), the run folder and its branch, the chain of resumed sessions (`newest`), the name of the move lock |
-| `watchdog.py` | the watchdog: which lost session gets a restart (`decide`: `restart`, `skip` or `needs the user`, with a reason) |
+| `guard.py` | the guard record of a session (`guard.json`: `start` at the session start, `keep` for a check of the watchdog), the run folder and its branch, the progress mark (`measure`, `advance`), the chain of resumed sessions (`newest`), the name of the move lock |
+| `watchdog.py` | the watchdog: which lost session gets a restart (`decide`: `restart`, `wait`, `skip` or `needs the user`, with a reason), one pass over all sessions (`check`), the resume child and its result, the budget, the line for the chat |
 | `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` |
 | `proberesume.py` | `probe codex-resume`: the same-session check of a Codex resume through the wrapper |
 | `patterns.py` | regular expressions and fixed texts that read the runner output |
@@ -809,7 +809,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flowcmd.py` | `flow start`, `flow kind`, `flow publish-choice`, `flow status`, `flow claim`, `flow release`, `flow stop` (`stop_flow`, `settle_stop`), `flow cleanup`, `design check` (with the lease), `design step` |
 | `routerlog.py` | the agrouter pids of a session's runner process tree, and the lines of a shared agrouter log that belong to one session |
 | `report.py` | the final report: sessions, steps, router selections, Git |
-| `control.py` | `stop`, `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
+| `control.py` | `stop` (after a watchdog restart it stops the session that goes on), `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session; `--by watchdog` gives exit code 75 for a busy lock), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
 | `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner environment and its temp folder, the runner process, the restart loop, `ResumeBlocked` |
@@ -819,7 +819,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed, waking it (the flow's chat and one wake line per flow for a flow session), lingering after the end, a later session of the same flow and step |
 | `supervisor/survive.py` | the loss checks of a live run: lost state records (restore, else write them from memory) and a lost worktree (report, stop, no restart); `leave_worktree` |
-| `supervisor/restore.py` | the state that a new supervisor takes over from a lost one (restart counters, queued stop, limit wait, open prompt); a session that ended gives nothing; the queue check at the first prompt of the new runner |
+| `supervisor/restore.py` | the state that a new supervisor takes over from a lost one (restart counters, queued stop, limit wait, open prompt); a session that ended gives nothing; the event of a watchdog restart; the queue check at the first prompt of the new runner |
 
 `tests/test_autopilot_layout.py` keeps this layout: every package module has
 600 lines or fewer, `autopilot.py` has 40 lines or fewer, every module parses

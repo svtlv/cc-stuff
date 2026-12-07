@@ -300,6 +300,8 @@ def event_line(e):
         kept = ', '.join(e.get('kept') or [])
         return (f"↻ The supervisor of {e.get('session')} was lost. A new one continues the work"
                 + (f'; kept: {kept}.' if kept else '.'))
+    if k == 'supervisor-restarted':
+        return f"↻ The watchdog restarted the lost session {e.get('old')} as {e.get('new')}."
     if k == 'stopped':
         if e.get('uncommitted'):
             return uncommitted_stop_line(e)

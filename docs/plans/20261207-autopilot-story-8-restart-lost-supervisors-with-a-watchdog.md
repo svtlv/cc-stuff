@@ -247,22 +247,22 @@ The Windows task shows no console window:
 - Modify: `watchdog.py`, `control.py`, `sessions.py`, `cli.py`, `supervisor/restore.py`, `events.py`
 - Create: `tests/test_autopilot_watchdog.py`
 
-- [ ] Add the check: guard live sessions, apply the limit wait (e), and start the resume child (c) with an injected clock
-- [ ] Hold `move.lock` (`wait=0`, `stale=0`) around the restart, and read the status again under it
-- [ ] Add the budget (d) with the mark sources of its table, the `failed` end and the one wake line with fixed text and the flow id only
-- [ ] Send the wake line to the tab of the flow or session, else notify; obey `AUTOPILOT_WAKE=off`
-- [ ] Add `resume --by watchdog` (session record `restart_by`) with the lock handling and exit code 75 of (c)
-- [ ] Add `restart_by` to `control.FIRST_START_KEYS`, so `resume_extra` does not copy it to a later resume
-- [ ] Set the child timeout of (c)
-- [ ] Emit `supervisor-restarted` and the flow decision (m); add its update line in `events.py`
-- [ ] Add two empty functions with comments: `account_point` (Story 6) and `wake_point` (Story 9)
-- [ ] Write tests: same flow and step, reset wait, budget, one refusal log and wake, no `claude` or `codex` process
-- [ ] Write tests: one new session for worker plus watchdog, and a `stop` before or during a restart leaves no live session that the user did not get stopped
-- [ ] Write tests for each row of the child result table: success, code 75, refusal, three crashes or timeouts, a missing kept account variable
-- [ ] Write tests: a busy resume, flow or Git lock, `OrphanRunning` and `step_error` give code 75 with no long wait
-- [ ] Write a test: a worker or user resume after a watchdog restart has no `restart_by` and no `supervisor-restarted` event
-- [ ] Write tests: progress for a run and for a plan session, and a repeated phase or question is not progress
-- [ ] run project test suite - must pass before task 4
+- [x] Add the check: guard live sessions, apply the limit wait (e), and start the resume child (c) with an injected clock
+- [x] Hold `move.lock` (`wait=0`, `stale=0`) around the restart, and read the status again under it
+- [x] Add the budget (d) with the mark sources of its table, the `failed` end and the one wake line with fixed text and the flow id only
+- [x] Send the wake line to the tab of the flow or session, else notify; obey `AUTOPILOT_WAKE=off`
+- [x] Add `resume --by watchdog` (session record `restart_by`) with the lock handling and exit code 75 of (c)
+- [x] Add `restart_by` to `control.FIRST_START_KEYS`, so `resume_extra` does not copy it to a later resume
+- [x] Set the child timeout of (c)
+- [x] Emit `supervisor-restarted` and the flow decision (m); add its update line in `events.py`
+- [x] Add two empty functions with comments: `account_point` (Story 6) and `wake_point` (Story 9)
+- [x] Write tests: same flow and step, reset wait, budget, one refusal log and wake, no `claude` or `codex` process
+- [x] Write tests: one new session for worker plus watchdog, and a `stop` before or during a restart leaves no live session that the user did not get stopped
+- [x] Write tests for each row of the child result table: success, code 75, refusal, three crashes or timeouts, a missing kept account variable
+- [x] Write tests: a busy resume, flow or Git lock, `OrphanRunning` and `step_error` give code 75 with no long wait
+- [x] Write a test: a worker or user resume after a watchdog restart has no `restart_by` and no `supervisor-restarted` event
+- [x] Write tests: progress for a run and for a plan session, and a repeated phase or question is not progress
+- [x] run project test suite - must pass before task 4
 
 ### Task 4: Run the check loop safely
 
