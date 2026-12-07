@@ -101,6 +101,10 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 - Claims, questions and runner sessions do not come back. Claim a new worker
   for each story that is not done. Before `design merge`, run and publish the
   story again: the runner skips the ticked tasks.
+- A `running` story takes no `design worktree`. Its new worker claims `run`
+  and starts `AP run --plan <plan> --flow <flow> --step <id>` in the story
+  worktree. With no worktree, first run `design step <id> --state failed`,
+  then `--state queued`, then `design worktree <id>`.
 - A SIMPLE flow has no epic branch. Start a new flow for it.
 
 ## Known Problems

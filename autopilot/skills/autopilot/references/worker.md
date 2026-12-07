@@ -195,7 +195,8 @@ that had changes before the flow started stay here; when the flow changed
 them again, only a copy moves. The current folder never switches branch.
 The run session logs what moved. The worktree is kept after the run
 for review; the report gives its path (`AP flow cleanup` removes it after
-the merge of its pull request). The runner's own `--worktree`
+the merge of its pull request; with no flow or no pull request, use
+`git worktree remove <path>`). The runner's own `--worktree`
 (inside `.ralphex/worktrees/`) is not used.
 
 | This checkout | Recommended | Other option |

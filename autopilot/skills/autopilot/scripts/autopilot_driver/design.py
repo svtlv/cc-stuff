@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from .common import emit
-from .plancheck import FENCE_RE
+from .plancheck import scan
 
 # at most this many steps plan, run or merge at the same time (rate limits; not a setting)
 MAX_ACTIVE = 3
@@ -36,23 +36,6 @@ SECTIONS = (
     ('Open questions', r'open questions\b'),
     ('Decision log', r'decision log\b'),
 )
-
-
-def scan(lines):
-    """(number, line, in_fence) per line; a fence line itself counts as inside."""
-    fence = None
-    for number, line in enumerate(lines, 1):
-        m = FENCE_RE.match(line)
-        if fence:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
-                fence = None
-            yield number, line, True
-            continue
-        if m:
-            fence = m.group(1)
-            yield number, line, True
-            continue
-        yield number, line, False
 
 
 def headings(lines):

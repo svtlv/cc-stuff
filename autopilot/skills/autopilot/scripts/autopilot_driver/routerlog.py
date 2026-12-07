@@ -14,6 +14,7 @@ from .common import now, read_json, state_root, write_json
 from .ini import router_log_path
 
 PIDS_FILE = 'router-pids.json'
+KEPT_LOG = 'router-kept.log'  # the log of a worktree that the clean-up removed
 MAX_PIDS = 5000  # pids kept per session
 SELECTION_LINE_RE = re.compile(r'^(\S+) pid=(\d+) agrouter: selection: (\{.*\})\s*$')
 LINE_PID_RE = re.compile(r'\bpid=(\d+) agrouter: selection: ')

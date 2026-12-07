@@ -118,6 +118,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Give the package a name that differs from the entry file. A package named `autopilot` would hide `autopilot.py` on `import autopilot`.
 - Split the package by concern into small modules without import cycles. Keep the standard library only.
 - In `autopilot_driver/`, add each new module to the Code Layout diagram and table in `autopilot/skills/autopilot/references/driver.md` at its import level; a layout test checks them against the imports. Write state files only through `common.atomic_write`, `write_json`, `append_jsonl` and `make_dirs`; a test fails on a raw state write outside `common`.
+- In `autopilot_driver/`, add each new flow or session record that must survive a lost state folder to `mirror.MIRRORED`. Call `common.on_removed(path)` before the driver deletes a mirrored file or a session folder. Call `common.on_missing(folder)` before the driver treats a missing `flow.json` or `session.json` as unknown.
 - Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
 
 ## Autopilot Test Isolation

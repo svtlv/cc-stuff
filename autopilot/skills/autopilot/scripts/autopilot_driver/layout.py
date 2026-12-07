@@ -4,7 +4,7 @@ from pathlib import Path
 from . import common
 from .common import die, emit
 from .ini import cli_config_paths, merged
-from .plancheck import FENCE_RE, TASK_HEADER_RE
+from .plancheck import TASK_HEADER_RE, scan
 
 DESIGNS_DIR = 'docs/designs'
 BACKLOG_DIR = 'docs/backlog'
@@ -135,17 +135,8 @@ def ensure_safety_rules(plan):
     if any(line.rstrip() == SAFETY_HEADING for line in lines):
         return False
     end = '\r\n' if lines and lines[0].endswith('\r\n') else '\n'
-    at, fence = len(lines), None
-    for number, line in enumerate(lines):
-        mark = FENCE_RE.match(line)
-        if fence:
-            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
-                fence = None
-        elif mark:
-            fence = mark.group(1)
-        elif TASK_HEADER_RE.match(line.rstrip('\r\n')):
-            at = number
-            break
+    at = next((number - 1 for number, line, fenced in scan(lines)
+               if not fenced and TASK_HEADER_RE.match(line.rstrip('\r\n'))), len(lines))
     above = at - 1
     while above >= 0 and not lines[above].strip():
         above -= 1

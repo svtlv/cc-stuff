@@ -14,21 +14,20 @@ from . import common
 from .backlog import same_path
 from .flows import FlowError, edit_flow, flow_sessions, record_step, require_flow
 from .gitlock import git_lock
+from .ini import router_log_path
+from .layout import inside
 from .publish import pr_tool
 from .remotes import git_remote, remote_sha
+from .routerlog import KEPT_LOG
 from .steps import git, is_ancestor, require_step, tail, untracked_configs
-from .worktree import branch_owner, porcelain_paths, worktree_of
+from .worktree import RUNNER_PROGRESS, branch_owner, porcelain_paths, worktree_of
 
 SHOWN = 5  # paths named in a reason
 CLEANUP_POINTS = ('cleanup.removed', 'cleanup.pushed')  # test-only
 
 
-def inside(path, folder):
-    """True when path is folder or a path below it."""
-    if not path:
-        return False
-    path, folder = Path(path).resolve(), Path(folder).resolve()
-    return path == folder or folder in path.parents
+def untracked(folder, name):
+    return git(folder, 'ls-files', '--error-unmatch', '--', name)[0] != 0
 
 
 def config_copies(source, folder, dirty):
@@ -38,38 +37,46 @@ def config_copies(source, folder, dirty):
     found = []
     for name in dirty:
         copy, original = Path(folder) / name, Path(source) / name
-        if name in configs and git(folder, 'ls-files', '--error-unmatch', '--', name)[0] != 0 \
-                and copy.is_file() and copy.read_bytes() == original.read_bytes():
+        if name in configs and untracked(folder, name) and copy.is_file() and copy.read_bytes() == original.read_bytes():
             found.append(name)
     return found
 
 
-def live_sessions(flow, folder):
-    """The live sessions of the flow that work in folder."""
-    found = []
+def sessions_in(flow, folder):
+    """(entry of flow_sessions, session folder, its repo) of each session that works in folder."""
     for s in flow_sessions(flow):
-        if s['alive']:
-            meta = common.read_json(common.state_root() / 'sessions' / s['session']
-                                    / 'session.json', {}) or {}
-            if inside(meta.get('repo'), folder):
-                found.append(s['session'])
-    return found
+        sdir = common.state_root() / 'sessions' / s['session']
+        repo = (common.read_json(sdir / 'session.json', {}) or {}).get('repo')
+        if repo and inside(repo, folder):
+            yield s, sdir, repo
+
+
+def keep_router_logs(flow, folder):
+    """Copy the router log that lies inside folder to each session that wrote it: the removal of
+    the worktree deletes the ignored log, and the report reads the models from it."""
+    for _, sdir, repo in sessions_in(flow, folder):
+        log = router_log_path(repo)
+        if log and log.is_file() and inside(log, folder):
+            common.atomic_write(sdir / KEPT_LOG, log.read_bytes())
 
 
 def folder_blockers(flow, repo, folder):
-    """(reasons to keep the worktree folder, its config copies to delete before the removal)."""
+    """(reasons to keep the worktree folder, the files to delete before the removal: config
+    copies and untracked runner logs)."""
     reasons = []
-    alive = live_sessions(flow, folder)
+    alive = [s['session'] for s, _, _ in sessions_in(flow, folder) if s['alive']]
     if alive:
         reasons.append(f"a live session works in it ({', '.join(alive)})")
     try:
         here = os.getcwd()
     except OSError:
         here = None
-    if inside(here, folder):
+    if here and inside(here, folder):
         reasons.append('this command runs inside it: run it from another folder')
     dirty = porcelain_paths(str(folder))
     copies = config_copies(repo, folder, dirty)
+    # a repository with no ignore rule for the runner logs: they are no work of the story
+    copies += [p for p in dirty if p.startswith(RUNNER_PROGRESS) and untracked(folder, p)]
     left = [p for p in dirty if p not in copies]
     if left:
         more = f' and {len(left) - SHOWN} more' if len(left) > SHOWN else ''
@@ -131,6 +138,7 @@ def remove_work(flow, repo, branch, recorded, remote, merged, home, label):
     if reasons:
         return keep()
     if registered:
+        keep_router_logs(flow, folder)
         for name in copies:  # git worktree remove refuses untracked files
             (Path(folder) / name).unlink()
         code, msg = git(repo, 'worktree', 'remove', registered, timeout=120)

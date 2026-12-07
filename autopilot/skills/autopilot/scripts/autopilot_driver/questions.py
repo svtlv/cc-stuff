@@ -484,6 +484,7 @@ def wait(qid, timeout=240):
     require_flow(flow)
     end = time.monotonic() + max(0, timeout)
     while True:
+        require_flow(flow)  # a state folder lost during the wait comes back from the mirror
         with queue_lock(flow):
             questions = sweep(flow)
             q = pick(questions, qid)

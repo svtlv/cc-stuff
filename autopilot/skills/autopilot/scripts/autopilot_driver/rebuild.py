@@ -11,14 +11,14 @@ from pathlib import Path
 
 from . import common
 from .common import now
-from .design import blob_hash, check_design, scan
+from .design import blob_hash, check_design
 from .designstart import ACCEPTED, parsed
 from .epicmerge import committed_bytes, trailer_commit
 from .flows import (
     FlowError, flow_file, load_flow, ready_steps, require_flow, run_flow_command, start_flow)
 from .layout import DESIGNS_DIR, plans_dir
 from .place import sibling_path
-from .plancheck import CHECKBOX_RE, TASK_HEADER_RE
+from .plancheck import parse_plan
 from .steps import (
     EPIC_PREFIX, copy_configs, design_slug, epic_lock, git, git_ok, is_ancestor, live_worktree,
     own_worktree, publish_access, step_names)
@@ -105,17 +105,7 @@ def merge_commits(repo, base, branch):
 
 def ticked(text):
     """True when a task section of the plan has a ticked box."""
-    in_task = False
-    for _, line, fenced in scan(text.replace('\r\n', '\n').split('\n')):
-        if fenced:
-            continue
-        if re.match(r'^#{1,3}\s', line):
-            in_task = bool(TASK_HEADER_RE.match(line))
-            continue
-        box = CHECKBOX_RE.match(line)
-        if in_task and box and box.group(1) != ' ':
-            return True
-    return False
+    return any(task['done'] for task in parse_plan(text)[0])
 
 
 def story_plan(repo, epic, branch, wt):

@@ -68,6 +68,9 @@ def cmd_resume(args):
         die('only run sessions can be resumed; start planning again with plan')
     if session_active(st):
         die('the session is still running')
+    if not os.path.isdir(meta['repo']):
+        die(f"the folder of the session is gone: {meta['repo']} (the clean-up removes the "
+            'worktree of merged work), so the run cannot resume')
     blocked = uncommitted.resume_block(meta)  # before any change: a refused resume leaves no trace
     if blocked:
         die(blocked)

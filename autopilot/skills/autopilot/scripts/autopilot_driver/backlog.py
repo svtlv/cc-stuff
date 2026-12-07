@@ -339,35 +339,38 @@ def write_pending(flow, folder, source=None):
     return items, paths
 
 
-def mark_written(flow, items, folder, branch):
-    """Record the pending items of items ({finding_key: file}) as written in folder."""
-    if not items:
-        return
+def update_items(flow, keys, wanted, fields):
+    """Under the backlog lock: update each item of keys that wanted(entry) takes with
+    fields(key). Writes the flow record only when an item changed."""
     with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
         record = load_record(flow)
-        changed = [key for key in items
-                   if (record['items'].get(key) or {}).get('state') == 'pending']
+        changed = [key for key in keys if key in record['items'] and wanted(record['items'][key])]
         for key in changed:
-            record['items'][key].update(state='written', file=items[key], worktree=str(folder),
-                                        branch=branch)
+            record['items'][key].update(fields(key))
         if changed:
             write_json(record_path(flow), record)
+
+
+def not_merged(entry):
+    return entry.get('state') != 'merged'
+
+
+def mark_written(flow, items, folder, branch):
+    """Record the pending items of items ({finding_key: file}) as written in folder."""
+    if items:
+        update_items(flow, items, lambda e: e.get('state') == 'pending',
+                     lambda key: {'state': 'written', 'file': items[key], 'worktree': str(folder),
+                                  'branch': branch})
 
 
 def mark_landed(flow, items, folder, branch):
     """Record the items of items ({finding_key: file}) as merged: the commit of design start
     in folder holds them."""
-    if not items:
-        return
-    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
-        record = load_record(flow)
-        changed = [key for key in items
-                   if (record['items'].get(key) or {}).get('state', 'merged') != 'merged']
-        for key in changed:
-            record['items'][key].update(state='merged', file=items[key], worktree=str(folder),
-                                        branch=branch, merged=time.strftime('%Y-%m-%d %H:%M:%S'))
-        if changed:
-            write_json(record_path(flow), record)
+    if items:
+        update_items(flow, items, not_merged,
+                     lambda key: {'state': 'merged', 'file': items[key], 'worktree': str(folder),
+                                  'branch': branch,
+                                  'merged': time.strftime('%Y-%m-%d %H:%M:%S')})
 
 
 def land_items(flow, folder, steps=None):
@@ -396,6 +399,8 @@ def land_items(flow, folder, steps=None):
                 with open(path, 'w', encoding='utf-8', newline='') as fh:
                     fh.write(entry['text'])
                 written = True
+            elif entry.get('state') == 'pending' and parse_item(path).get('finding_key') != key:
+                continue  # the name holds another item: this one stays pending, not lost
             readme = readme_add(folder, entry['worth'], entry['title'], Path(entry['file']).name,
                                 entry['priority'])
             entry.update(state='merged', merged=time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -428,15 +433,8 @@ def items_merged(flow, keys):
 
 def mark_merged(flow, keys):
     """Set the items of keys `merged` in the flow record; an item merged already stays."""
-    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
-        record = load_record(flow)
-        changed = [key for key in keys if key in record['items']
-                   and record['items'][key].get('state') != 'merged']
-        for key in changed:
-            record['items'][key].update(state='merged',
-                                        merged=time.strftime('%Y-%m-%d %H:%M:%S'))
-        if changed:
-            write_json(record_path(flow), record)
+    update_items(flow, keys, not_merged,
+                 lambda key: {'state': 'merged', 'merged': time.strftime('%Y-%m-%d %H:%M:%S')})
 
 
 def check_fields(args):

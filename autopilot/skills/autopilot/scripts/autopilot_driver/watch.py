@@ -212,6 +212,19 @@ def seen_file(worker):
     return 'worker-seen.json' if worker else 'seen.json'
 
 
+def superseded(path, me, lock):
+    """True when a newer watch holds the lease at path. A lease that is gone went with the
+    state folder (leases are not mirrored): this watch writes it again and goes on."""
+    held = read_json(path)
+    if held is None:
+        with common.file_lock(lock):
+            held = read_json(path)
+            if held is None:
+                write_json(path, me)
+                return False
+    return held.get('pid') != me['pid']
+
+
 def watch(sdir, cursor, timeout, any_event=False, worker=None):
     """Block until something needs the agent; return the report, or None when superseded.
 
@@ -246,6 +259,8 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None):
             write_json(sdir / 'session.json', meta)
     with worker_lease(meta.get('flow'), worker, 'watch'):
         while True:
+            if not (sdir / 'state.json').exists():
+                common.on_missing(sdir)  # a lost state folder: the mirror brings it back
             st = read_json(sdir / 'state.json', {}) or {}
             fresh = [e for e in st.get('events', []) if e['seq'] > since]
             prompt = st.get('waiting') or {}
@@ -261,11 +276,11 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None):
                 break
             if now() >= end:
                 break
-            if (read_json(sdir / lease, {}) or {}).get('pid') != os.getpid():
+            if superseded(sdir / lease, me, lock):
                 return None
             time.sleep(1)
     with common.file_lock(lock):
-        if (read_json(sdir / lease, {}) or {}).get('pid') != os.getpid():
+        if (read_json(sdir / lease) or me).get('pid') != os.getpid():
             return None
         # keep when the watch ended: the chat starts the next one in a moment, and the hooks
         # must not call that normal gap "no chat is watching"

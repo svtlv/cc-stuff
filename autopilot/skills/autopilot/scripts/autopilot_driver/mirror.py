@@ -196,15 +196,8 @@ def removed(path):
 
 def _source(kind, folder):
     """The mirror folder to restore folder from, or None when no mirror holds it."""
-    target = _mirrors.get(str(folder))
-    if target is None:
-        git_dir = _checkout()
-        if git_dir is None:
-            return None
-        target = git_dir / MIRROR_DIR / kind / folder.name
-    if not _allowed(target.parents[2]) or not (target / MIRRORED[kind][0]).is_file():
-        return None
-    return target
+    target = mirror_of(kind, folder)
+    return target if target and (target / MIRRORED[kind][0]).is_file() else None
 
 
 def _restore_files(kind, source, folder):

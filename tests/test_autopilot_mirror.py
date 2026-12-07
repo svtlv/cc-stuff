@@ -22,7 +22,8 @@ from test_autopilot_flows import DESIGN, DRIVER, FlowRepo, git  # noqa: E402
 from test_autopilot_steps import EPIC, FLAT, PLAN, EpicRepo  # noqa: E402
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
-    common, epicmerge, events, flows, journal, mirror, rebuild, steps, supervisor, worktree)
+    common, epicmerge, events, flows, journal, mirror, rebuild, sessions, steps,
+    supervisor, watch, worktree)
 
 
 class MirrorRepo(FlowRepo):
@@ -106,6 +107,15 @@ class WhatIsMirrored(MirrorRepo):
         self.assertFalse((self.mirror / 'sessions' / sdir.name).exists())
         with self.assertRaises(SystemExit), unittest.mock.patch.object(common, 'emit'):
             common.session_dir(sdir.name)
+
+    def test_a_refused_launch_takes_its_session_folder_out_of_the_mirror(self):
+        flow = self.new_flow()
+        sdir = self.new_session(flow)
+        with unittest.mock.patch.object(sessions, 'launch_problem', return_value='stopped'), \
+                unittest.mock.patch.object(common, 'emit'), self.assertRaises(SystemExit):
+            sessions.launch_supervisor(sdir, str(self.repo), flow)
+        self.assertFalse(sdir.exists())
+        self.assertFalse((self.mirror / 'sessions' / sdir.name).exists())
 
     def test_a_mirror_error_never_fails_the_state_write(self):
         flow = self.new_flow()
@@ -235,6 +245,94 @@ class Restore(MirrorRepo):
         self.assertEqual(sorted(p.name for p in folder.glob('*.json')), ['open.json'])
 
 
+    def test_a_report_as_the_first_command_after_a_loss_has_the_sessions(self):
+        flow = self.new_flow()
+        sdir = self.new_session(flow)
+        common.write_json(sdir / 'session.json', {'kind': 'run', 'flow': flow,
+                                                  'repo': str(self.repo), 'target': 'p.md'})
+        self.lose_state()
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual([s['session'] for s in out['sessions']], [sdir.name])
+
+    def test_a_restore_that_stops_half_way_runs_again(self):
+        flow = self.new_flow()
+        folder = self.state / 'flows' / flow
+        common.write_json(folder / 'backlog.json', {'n': 1})
+        self.lose_state()
+        real = common.atomic_write
+
+        def stop_at_backlog(path, data):
+            if Path(path).name == 'backlog.json':
+                raise OSError('stopped')
+            real(path, data)
+
+        with unittest.mock.patch.object(common, 'atomic_write', stop_at_backlog):
+            self.assertIsNone(flows.load_flow(flow))
+        self.assertFalse((folder / 'flow.json').exists())  # the identity file comes last
+        self.assertIsNotNone(flows.load_flow(flow))
+        self.assertEqual(common.read_json(folder / 'backlog.json'), {'n': 1})
+
+    def test_a_session_that_is_lost_alone_logs_its_restore_to_the_flow(self):
+        flow = self.new_flow()
+        sdir = self.new_session(flow)
+        self.assertIn(self.fence, sdir.resolve().parents)  # the test's own folder
+        shutil.rmtree(sdir)
+        self.assertEqual(common.session_dir(sdir.name), sdir)
+        [line] = self.recoveries(flow)
+        self.assertIn(f'session {sdir.name}', line['text'])
+
+    def wait_through_a_loss(self, args, lease, then=None):
+        """Start the blocked command, delete the state folder under it and return its output."""
+        proc = subprocess.Popen([sys.executable, str(DRIVER), *args], cwd=self.repo,
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding='utf-8')
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        end = time.time() + 20
+        while not lease.is_file() and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue(lease.is_file())
+        time.sleep(0.5)
+        self.assertIn(self.fence, self.state.resolve().parents)  # the test's own folder
+        trash = self.fence / 'trash'
+        os.rename(self.state, trash)
+        shutil.rmtree(trash)
+        if then:
+            then()
+        out, err = proc.communicate(timeout=40)
+        self.assertEqual(proc.returncode, 0, out + err)
+        return out
+
+    def test_a_blocked_flow_next_goes_on_after_a_state_loss(self):
+        flow = self.new_flow()
+        self.env['AUTOPILOT_FLOW_POLL_S'] = '0.1'
+        out = self.wait_through_a_loss(('flow', 'next', '--flow', flow, '--timeout', '8'),
+                                       self.state / 'flows' / flow / 'watcher.json')
+        self.assertNotIn('newer watch', out)
+        self.assertIn('state mirror', out)
+
+    def test_a_blocked_question_wait_goes_on_after_a_state_loss(self):
+        flow = self.new_flow()
+        qid = self.ap('question', 'add', '--flow', flow, '--from', 'w1', '--question', 'Go?',
+                      '--reason', 'r', '--decision', 'preflight', '--option', 'yes', '--option',
+                      'no', '--recommend', '1')['qid']
+        lease = self.state / 'flows' / flow / 'leases' / 'w1.json'
+        lease.unlink(missing_ok=True)
+        out = self.wait_through_a_loss(
+            ('question', 'wait', qid, '--timeout', '15', '--worker', 'w1'), lease,
+            then=lambda: (time.sleep(1.5),
+                          self.ap('question', 'answer', qid, '--choice', '1', '--by', 'user')))
+        self.assertNotIn('unknown question', out)
+
+    def test_a_watch_lease_that_is_gone_is_written_again(self):
+        path = self.fence / 'lease' / 'watcher.json'
+        me = {'pid': os.getpid()}
+        self.assertFalse(watch.superseded(path, me, path.with_suffix('.lock')))
+        self.assertEqual(common.read_json(path), me)
+        for other in (1, None):  # a newer watch, running or ended
+            common.write_json(path, {'pid': other})
+            self.assertTrue(watch.superseded(path, me, path.with_suffix('.lock')))
+
+
 class LossCheck(MirrorRepo):
     """The loss check on a supervisor with no live runner: it runs on every system."""
 
@@ -348,6 +446,28 @@ class LossCheck(MirrorRepo):
         self.assertIn(str(tree), events.event_line(failed))
         self.assertEqual(len(self.recoveries(sup.sdir)), 1)
         self.assertEqual(Path.cwd().resolve(), self.mirror.parent)  # the common Git folder
+
+
+    def test_a_checkout_that_lost_only_its_git_file_is_gone(self):
+        tree = self.fence / 'story-tree'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'story', str(tree))
+        sup = self.supervisor(repo=tree, flow=False)
+        self.assertIsNone(sup.worktree_gone())
+        self.assertIn(self.fence, tree.resolve().parents)
+        (tree / '.git').unlink()
+        self.assertEqual(sup.worktree_gone(), str(tree))
+
+    def test_a_loss_during_a_restart_delay_ends_the_delay(self):
+        tree = self.fence / 'story-tree'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'story', str(tree))
+        sup = self.supervisor(repo=tree, flow=False)
+        self.assertIn(self.fence, tree.resolve().parents)
+        shutil.rmtree(tree)
+        sup.loss_checked -= 2
+        start = time.monotonic()
+        self.assertFalse(sup.sleep_interruptible(30))
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(sup.state['status'], 'failed')
 
 
 @unittest.skipIf(os.name == 'nt', 'Windows refuses to delete a folder that a live run holds')
@@ -576,6 +696,66 @@ class Rebuild(EpicRepo):
         out = self.ap('flow', 'rebuild', '--flow', flow, '--epic', EPIC, '--base', self.branch)
         self.assertEqual((out['source'], out['base']), ('branches', self.branch))
         self.assertEqual(worktree.branch_owner(self.repo, EPIC), flow)
+
+
+    def lose_flow(self, flow):
+        folder = self.state / 'flows' / flow
+        self.assertIn(Path(self.tmp.name).resolve(), folder.resolve().parents)
+        shutil.rmtree(folder)
+
+    def test_a_story_branch_of_another_live_flow_is_not_taken(self):
+        flow, _ = self.start(FLAT)
+        self.merged(flow)
+        info = self.flow_json(flow)
+        self.open(flow, '2')
+        one = steps.step_names(info, '1')[0]
+        two = self.flow_json(flow)['steps']['2']['branch']
+        git(self.repo, 'branch', one, EPIC)  # the name of the merged story is used again
+        other = flows.start_flow('simple', 'other work', str(self.repo))['flow']
+        for branch in (one, two):
+            git(self.repo, 'config', worktree.owner_key(branch), other)
+        self.lose_flow(flow)
+        out = self.rebuild(flow)
+        self.assertEqual((out['steps']['1'], out['steps']['2']), ('done', 'queued'))
+        steps_now = self.flow_json(flow)['steps']
+        self.assertTrue(steps_now['1']['worktree_removed'])
+        self.assertNotIn('branch', steps_now['1'])
+        for branch in (one, two):
+            self.assertEqual(worktree.branch_owner(self.repo, branch), other)
+
+    def test_a_stopped_owner_does_not_hold_the_epic(self):
+        flow, _ = self.start()
+        new = 'flow-20261201-000000-beef'
+        self.edit_flow_json(flow, state='stopped')
+        self.assertEqual(self.rebuild(new, epic=EPIC)['source'], 'branches')
+        self.assertEqual(worktree.branch_owner(self.repo, EPIC), new)
+
+    def test_an_epic_in_the_main_checkout_is_refused(self):
+        flow, _ = self.start()
+        git(self.repo, 'worktree', 'remove', str(self.epic_wt(flow)))
+        (self.repo / DESIGN).unlink()  # untracked here; the epic branch has it
+        git(self.repo, 'switch', '-q', EPIC)
+        self.lose_state()
+        with self.assertRaisesRegex(flows.FlowError, 'checked out in the main checkout'):
+            self.rebuild(flow, base=self.branch)
+        self.assertIsNone(flows.load_flow(flow))
+
+    def test_two_owned_epics_or_two_designs_are_not_guessed(self):
+        flow, _ = self.start()
+        wt = self.epic_wt(flow)
+        self.lose_state()
+        git(self.repo, 'branch', 'epic/second', self.branch)
+        git(self.repo, 'config', worktree.owner_key('epic/second'), flow)
+        with self.assertRaisesRegex(flows.FlowError, 'epic/second.*--epic'):
+            self.rebuild(flow)
+        self.work(wt, {'docs/designs/20270101-digest.md': 'a second design\n'})
+        with self.assertRaisesRegex(flows.FlowError, 'changes 2 design files'):
+            self.rebuild(flow, epic=EPIC)
+
+    def test_a_ticked_box_counts_as_check_plan_counts_it(self):
+        notes = PLAN + '\n### Notes\n\n- [x] a box below a third level heading\n'
+        self.assertTrue(rebuild.ticked(notes))
+        self.assertFalse(rebuild.ticked(PLAN + '\n## Notes\n\n- [x] outside a task\n'))
 
 
 if __name__ == '__main__':

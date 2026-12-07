@@ -20,7 +20,8 @@ from .common import die, emit, now, read_json, session_active, write_json
 from .timing import clock, NOT_ASKED
 from .events import event_line
 from .watch import (
-    WAIT_QUIET, before_unsaved_prompt, events_since, lease_live, note_to_post, one_line)
+    WAIT_QUIET, before_unsaved_prompt, events_since, lease_live, note_to_post, one_line,
+    superseded)
 from .wake import host_session_id, own_tab
 from pathlib import Path
 
@@ -290,11 +291,11 @@ def flow_next(flow, timeout):
         found = watch.check(replay)
         if found or now() >= end:
             break
-        if (read_json(folder / 'watcher.json', {}) or {}).get('pid') != os.getpid():
+        if superseded(folder / 'watcher.json', me, folder / 'watcher.lock'):
             return None
         time.sleep(POLL_S)
     with watch_lock(folder):
-        if (read_json(folder / 'watcher.json', {}) or {}).get('pid') != os.getpid():
+        if (read_json(folder / 'watcher.json') or me).get('pid') != os.getpid():
             if (found.get('question') or {}).get('reminder'):
                 unmark_reminder(flow, found['question']['qid'])
             return None
