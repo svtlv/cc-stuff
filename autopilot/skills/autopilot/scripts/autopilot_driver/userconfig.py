@@ -8,7 +8,8 @@
 | Template with no active key | the same lines are activated in place |
 | Any other file | only the missing lines are inserted; each other line and its line end stay |
 
-The commands that use it write only global configs: `ini.in_repository` names a file to refuse.
+`planned` gives the new text without a write. `classifier` and `notifications` write only global
+configs: `ini.in_repository` names a file to refuse.
 items reads the active lines as the tool does: `ini.ini_items`, or `ini.ralphex_items`.
 """
 import shlex
@@ -17,7 +18,8 @@ import sys
 from pathlib import Path
 
 from . import configfile
-from .ini import HEADER_RE, ini_items, ralphex_items, split_key, unquote
+from .ini import (config_lines, HEADER_RE, ini_items, quoted_rest, ralphex_items, setting_spans,
+                  split_key, unquote)
 from .templates import comment_out_values, config_state
 
 EDITORS = ('nano', 'vim', 'vi')  # outside Windows, the first one found
@@ -96,10 +98,13 @@ def insert_at(lines, at, block, eol):
 
 def insert(lines, section, new, eol, items=ini_items):
     """Add the line new to section: after its last active line, else in a new section at the end."""
-    found = list(items(''.join(lines)))
-    stops = [stop for _, stop, sec, _, _ in found if sec == section]
+    text = ''.join(lines)
+    raw, found = config_lines(text), list(items(text))
+    # never inside a quoted value that runs over more lines
+    stops = [max(stop, quoted_rest(raw, stop, value or '').stop)
+             for _, stop, sec, _, value in found if sec == section]
     if stops:
-        insert_at(lines, min(stops[-1], len(lines)), [new], eol)
+        insert_at(lines, min(max(stops), len(lines)), [new], eol)
     elif section is None:
         first = next((start for start, _, _, name, _ in found if name is None), len(lines))
         insert_at(lines, first, [new], eol)
@@ -118,24 +123,22 @@ def add_lines(text, wanted, in_place=False, replace=(), items=ini_items):
     eol = '\r\n' if '\r\n' in text else '\n'
     for section, key, value in wanted:
         new = f'{key} = {value}'.rstrip()
-        found = [(start, stop, old) for start, stop, sec, name, old in items(''.join(lines))
-                 if (sec, name) == (section, key)]
+        found = setting_spans(''.join(lines), section, key, items)
         if found:
-            for start, stop, old in reversed(found):
+            for start, end, old in reversed(found):
                 if (section, key) in replace and unquote(old) != value:
-                    stop = min(stop, len(lines))
-                    while stop > start + 1 and not lines[stop - 1].strip():
-                        stop -= 1
-                    lines[start:stop] = [new + line_end(lines[stop - 1])]
+                    lines[start:end] = [new + line_end(lines[end - 1])]
         elif not (in_place and activate(lines, section, key, value, eol)):
             insert(lines, section, new, eol, items)
     return ''.join(lines)
 
 
-def apply(path, wanted, tool, template, replace=()):
-    """Make each wanted line active in the user config path; True when the file changed.
+def planned(path, wanted, tool, template, replace=()):
+    """(the text of path, the text that the change starts from, that text with each wanted line
+    active). It writes nothing.
 
-    template() gives the full template of tool. It runs only for a missing or empty file.
+    template() gives the full template of tool. It runs only for a missing or empty file, and
+    that template is then the start.
     """
     old = read_text(path)
     items = ralphex_items if tool == 'ralphex' else ini_items
@@ -145,7 +148,13 @@ def apply(path, wanted, tool, template, replace=()):
             all(key is None for _, _, _, key, _ in items(old))
     else:
         base, in_place = comment_out_values(template()), True
-    new = add_lines(base, wanted, in_place, replace, items)
+    return old, base, add_lines(base, wanted, in_place, replace, items)
+
+
+def apply(path, wanted, tool, template, replace=()):
+    """Make each wanted line active in the user config path (see planned); True when the file
+    changed."""
+    old, _, new = planned(path, wanted, tool, template, replace)
     if new == old:
         return False
     configfile.write_atomic(path, new.encode('utf-8'), private=True)

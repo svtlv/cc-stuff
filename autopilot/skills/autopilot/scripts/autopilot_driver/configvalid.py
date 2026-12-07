@@ -15,8 +15,8 @@ import tempfile
 from pathlib import Path
 
 from . import common
-from .ini import (config_lines, ini_active, ini_items, key_as_read, ralphex_items, read_config,
-                  section_name, SECRET_ARG, SECRET_KEY, is_secret_key, split_key)
+from .ini import (config_lines, ini_active, ini_items, key_as_read, quoted_rest, ralphex_items,
+                  read_config, section_name, SECRET_ARG, SECRET_KEY, is_secret_key, split_key)
 from .timing import parse_duration, POLICY
 
 TIMEOUT_S = 30
@@ -63,15 +63,6 @@ def left_out(tool, key):
     if tool == 'agrouter':
         return name == 'log_dir'  # it can point out of the temporary folder
     return name == 'vcs_command' or name.startswith('notify_')
-
-
-def quoted_rest(lines, stop, value):
-    """The lines that a value in triple quotes or backquotes takes after its first line."""
-    for quote in ('"""', '`'):
-        if value.startswith(quote) and quote not in value[len(quote):]:
-            end = next((i for i in range(stop, len(lines)) if quote in lines[i]), len(lines))
-            return range(stop, end + 1)
-    return range(0)
 
 
 def safe_copy(tool, text):
@@ -218,6 +209,45 @@ def check(tool, program, paths):
     return [{'section': section, 'key': key, 'file': setters[-1]}] if setters else None
 
 
+def unchecked(tool, key):
+    """True for a setting that no check may load alone: a secret, a command that ralphex runs,
+    the channels that it starts and the log folder that agrouter writes."""
+    name = key_as_read(key).lower()
+    return is_secret_key(key) or name in (BLOCKED if tool == 'ralphex' else
+                                          ('log_dir',) if tool == 'agrouter' else ())
+
+
+def unreadable_time(section, key, value):
+    """True for a response time that the driver cannot parse."""
+    if section != 'timeouts' or key.removesuffix('.remind') not in POLICY:
+        return False
+    try:
+        parse_duration(value)
+    except ValueError:
+        return True
+    return False
+
+
+def check_setting(tool, program, section, key, lines):
+    """Whether tool loads a config that holds only this setting: True, False when it names the
+    key, or None when its answer proves neither. NotRun: no answer.
+
+    section is '' for a top key, and lines are the lines of the setting. So another bad line of
+    a user file cannot hide a bad setting.
+    """
+    head = [f'[{section}]'] if section else []
+    text = '\n'.join(head + [SECRET_ARG.sub(r'\1<set>', line) for line in lines]) + '\n'
+    if tool == 'autopilot':
+        return not any(unreadable_time(*found) for found in ini_active(text))
+    if not program or tool == 'ralphex' and can_hold(text, BLOCKED):
+        raise NotRun
+    out, err = load(tool, program, {'global': text})
+    found = (runner_findings if tool == 'ralphex' else router_findings)(out, err)
+    if not found:
+        return None if found is None else True
+    return False if found[0][1:] == (section, key) else None
+
+
 def response_times(paths):
     """[{section, key, file}] of the response times that the driver cannot parse.
 
@@ -232,10 +262,6 @@ def response_times(paths):
         for section, key, value in ini_active(text):
             if section == 'timeouts' and key.removesuffix('.remind') in POLICY:
                 effective[key] = value, str(path)
-    found = []
-    for key, (value, path) in effective.items():
-        try:
-            parse_duration(value)
-        except ValueError:
-            found.append({'section': 'timeouts', 'key': key, 'file': path})
-    return found
+    return [{'section': 'timeouts', 'key': key, 'file': path}
+            for key, (value, path) in effective.items()
+            if unreadable_time('timeouts', key, value)]

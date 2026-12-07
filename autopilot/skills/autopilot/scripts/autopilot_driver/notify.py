@@ -61,13 +61,16 @@ ERROR_LIMIT = 600  # of the whole reason; PART_LIMIT of one answer or output ins
 PART_LIMIT = 200
 
 
-def values(path):
-    """{key: value} of the active notify_* lines of one ralphex config; {} with no file."""
-    if not path.exists():
-        return {}
+def values_in(text):
+    """{key: value} of the active notify_* lines of the text of a ralphex config."""
     return {key: unquote(value).strip()
-            for _, _, section, key, value in ralphex_items(read_config(path))
+            for _, _, section, key, value in ralphex_items(text)
             if section is None and key and key.startswith('notify_')}
+
+
+def values(path):
+    """values_in of one ralphex config file; {} with no file."""
+    return values_in(read_config(path)) if path.exists() else {}
 
 
 def overrides(local):
@@ -123,16 +126,37 @@ def switched(path, channel, on):
     return None, CHANNELS_KEY, ', '.join(others + [channel] if on else others)
 
 
+def unknown_names(data):
+    """The names of notify_channels that are no channel, as an output can show them."""
+    return [name if NAME.fullmatch(name) else '<not a name>'
+            for name in entries(data.get(CHANNELS_KEY)) if name.lower() not in CHANNELS]
+
+
+def stoppers(datas):
+    """The notification settings that stop every run of ralphex: [(kind, key, detail)].
+
+    datas: the notify_* values of the global file and, in a repository, of the repository file.
+    ralphex reads each file on its own, so `parse` (detail: the number of the file) counts for
+    each one. `missing` (detail: the channel that is on) and `unknown` (detail: the name) count
+    as ralphex merges the two files.
+    """
+    found = [('parse', key, number) for number, data in enumerate(datas)
+             for key in parse_errors(data)]
+    merged = {**datas[0], **(overrides(datas[1]) if len(datas) > 1 else {})}
+    active = named(merged)
+    found += [('missing', key, channel) for channel in CHANNELS if channel in active
+              for key in missing(merged, channel)]
+    return found + [('unknown', CHANNELS_KEY, name) for name in unknown_names(merged)]
+
+
 def state(repo, paths=None):
     """{on, unknown, channels, repo_path, repo_overrides}, as ralphex merges the two files."""
     paths = paths or cli_config_paths(repo)
     own, local = read(repo, paths)
     data = {**own, **local}
     active = named(data)
-    unknown = [name if NAME.fullmatch(name) else '<not a name>'
-               for name in entries(data.get(CHANNELS_KEY)) if name.lower() not in CHANNELS]
     return {'on': [channel for channel in CHANNELS if channel in active],
-            'unknown': unknown,
+            'unknown': unknown_names(data),
             'channels': {channel: {'on': channel in active, 'missing': missing(data, channel)}
                          for channel in CHANNELS},
             'repo_path': str(paths[1]) if repo else None,

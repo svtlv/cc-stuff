@@ -7,8 +7,8 @@ import os
 import shutil
 import sys
 
-from . import (account, classifier, common, configchanges, findcli, gate, notify, sessions,
-               setupcheck, templates, tools, userconfig)
+from . import (account, classifier, common, configchanges, configwrite, findcli, gate, notify,
+               sessions, setupcheck, templates, tools, userconfig)
 from .ini import cli_config_paths, in_repository, ralphex_items, router_config_paths
 
 ROUTER_FIX = ('install agrouter with the autopilot-setup skill (references/install.md), then run '
@@ -143,10 +143,19 @@ def cmd_setup_check(args):
 
 
 def cmd_config_changes(args):
+    operation = args.value is not None or args.value_stdin or args.comment_out \
+        or args.rename is not None
+    if args.set is not None:
+        if not (args.scope and operation):
+            common.die('--set needs --scope and one of --value, --value-stdin, --comment-out or '
+                       '--rename')
+    elif args.scope or args.write or operation:
+        common.die('--scope, --value, --value-stdin, --comment-out, --rename and --write need '
+                   '--set <id>')
     repo = common.git_root()
     # a repository with no router needs no check and no change of agrouter
-    configchanges.cmd_config_changes(args, repo,
-                                     gate.router_needed(repo, gate.effective_config(repo)))
+    run = configwrite.cmd_set if args.set is not None else configchanges.cmd_config_changes
+    run(args, repo, gate.router_needed(repo, gate.effective_config(repo)))
 
 
 def add_parsers(sub):
@@ -197,8 +206,23 @@ def add_parsers(sub):
     s = sub.add_parser('config-changes', description=(
         'The settings that a new version of ralphex, agrouter or autopilot changed in its config '
         'template (new keys, other built-in values, other comment text), and the settings of the '
-        'user files that are removed or not valid. It writes no config file and shows no value of '
-        'one. --answer answers a change, so it does not come back.'))
-    s.add_argument('--answer', action='append', metavar='ID=applied|keep',
-                   help='remember the answer of one change; give it again for each change')
+        'user files that are removed or not valid. The list shows no value of a user file. '
+        '--answer answers a change, so it does not come back. --set shows the lines that one '
+        'change would write, with no secret; it writes only with --write.'))
+    what = s.add_mutually_exclusive_group()
+    what.add_argument('--answer', action='append', metavar='ID=applied|keep',
+                      help='remember the answer of one change; give it again for each change')
+    what.add_argument('--set', metavar='ID', help='the change to put into a config file')
+    s.add_argument('--scope', choices=configwrite.SCOPES,
+                   help='with --set: the global file of the tool (user) or the repository file')
+    how = s.add_mutually_exclusive_group()
+    how.add_argument('--value', help='with --set: the value of the key')
+    how.add_argument('--value-stdin', action='store_true',
+                     help='with --set: read the value from stdin')
+    how.add_argument('--comment-out', action='store_true',
+                     help='with --set: comment the line out')
+    how.add_argument('--rename', metavar='KEY',
+                     help='with --set: give the line a new key from the candidates of the change')
+    s.add_argument('--write', action='store_true',
+                   help='with --set: write the file; without it, only show the lines')
     s.set_defaults(fn=cmd_config_changes)

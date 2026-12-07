@@ -912,22 +912,23 @@ Note from Task 20: `KilledInsideSpawn` in `test_autopilot_resume.py` fails while
 - Create: `autopilot_driver/configwrite.py`
 - Modify: `autopilot_driver/configchanges.py`, `userconfig.py`, `setupcli.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_changes.py`
+- Done also: `ini.py` (all lines of one setting), `configvalid.py` (the check of one new setting), `notify.py` and `gate.py` (one function for the notification rows)
 
 Note from Task 21: `configchanges.open_changes(repo, routed, files)` gives the rows with `id`, `file` and `candidates`; `config_files(repo)` gives the files. `configvalid.check(tool, program, paths)` takes the global and the repository file, so it can check temporary files with a proposed line; it raises `NotRun` when nothing ran. After a write, `configchanges.detect(repo, routed, files)` runs the check again by itself while a value is not valid. `setupcli.cmd_config_changes` gives `routed`. `configchanges.py` has about 350 lines. `UserCase` in `tests/test_autopilot_changes.py` patches the config loads (`self.verdicts`, `self.loads`).
 
-- [ ] add `AP config-changes --set <id> --scope user|repo` with `--value`, `--value-stdin`, `--comment-out` or `--rename <key>`; put the diff and the write in `configwrite.py`, and add it to `driver.md`
-- [ ] without `--write`, print only the changed lines with secret values redacted (decision 32)
-- [ ] write only the target line and its continuation lines; keep each other line, line end and file mode
-- [ ] refuse a `notify_*` key or a secret for the repository scope; take the config lock for a repository file
-- [ ] before any write, refuse a line break in a key, section, value or new name (the guard of Task 2), and check the rename destination (decision 32)
-- [ ] before any write, for each kind of change, check the proposed value, new name or commented line (the "Check first" row of decision 32); a refusal names the key and no value
-- [ ] record `applied` after the write; for an `invalid` change, run the validity check again first and keep it open until it passes (decision 31)
-- [ ] write tests: the diff holds no secret; no write without `--write`; every other line stays
-- [ ] write tests: `keep` changes no file; a `notify_*` change goes only to the global config
-- [ ] write tests: a value that is not valid, or a `null` check, writes nothing; an `invalid` item stays open and the gate closed, also with `--answer <id>=applied`
-- [ ] write a test: an optional change (`new`, `choice`, `default`) with a value that stops ralphex changes no file, also when another line of the file is already bad
-- [ ] write tests: a line break, a rename to a secret or `notify_*` key in the repository scope, and a rename to a key that the file sets change no file
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 23
+- [x] add `AP config-changes --set <id> --scope user|repo` with `--value`, `--value-stdin`, `--comment-out` or `--rename <key>`; put the diff and the write in `configwrite.py`, and add it to `driver.md`
+- [x] without `--write`, print only the changed lines with secret values redacted (decision 32)
+- [x] write only the target line and its continuation lines; keep each other line, line end and file mode
+- [x] refuse a `notify_*` key or a secret for the repository scope; take the config lock for a repository file
+- [x] before any write, refuse a line break in a key, section, value or new name (the guard of Task 2), and check the rename destination (decision 32)
+- [x] before any write, for each kind of change, check the proposed value, new name or commented line (the "Check first" row of decision 32); a refusal names the key and no value
+- [x] record `applied` after the write; for an `invalid` change, run the validity check again first and keep it open until it passes (decision 31)
+- [x] write tests: the diff holds no secret; no write without `--write`; every other line stays
+- [x] write tests: `keep` changes no file; a `notify_*` change goes only to the global config
+- [x] write tests: a value that is not valid, or a `null` check, writes nothing; an `invalid` item stays open and the gate closed, also with `--answer <id>=applied`
+- [x] write a test: an optional change (`new`, `choice`, `default`) with a value that stops ralphex changes no file, also when another line of the file is already bad
+- [x] write tests: a line break, a rename to a secret or `notify_*` key in the repository scope, and a rename to a key that the file sets change no file
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 23
 
 ### Task 23: Write the questions for a new version
 
@@ -937,6 +938,8 @@ Note from Task 21: `configchanges.open_changes(repo, routed, files)` gives the r
 - Modify: `tests/test_autopilot_changes.py`, `test_autopilot_question_rules.py`
 
 Note from Task 18: the setup `SKILL.md` has about 1,875 words, so put the new detail into `config-updates.md`.
+
+Note from Task 22: `AP config-changes --set <id> --scope user|repo` takes one of `--value=<v>`, `--value-stdin`, `--comment-out` or `--rename <key>`. Without `--write` it gives only the redacted `diff`. With `--write` it records `applied` itself and reports `open`. A `removed` or `invalid` change takes only the scope of its own file (`wrong_scope`). A change of a section text (`key` null) takes only `--answer`. "The Write of a Change" in `driver.md` lists each `error`.
 
 Note from Task 21: a change item of `doctor` and `setup-check` has the name `config:<id>`. `doctor` and `config-changes` run the detection; `setup-check` only reads the record, so run `config-changes` after a fix. `--answer <id>=keep` on an `invalid` change gives `answer_not_allowed`. The fix table of `final-check.md` has a `config:<id>` row that can point to `config-updates.md`.
 

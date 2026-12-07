@@ -1,5 +1,6 @@
 """Story 20: the record of the config templates, the cached tool versions, the changes after a
-new version, the validity check of the user files and the changes in the gate.
+new version, the validity check of the user files, the changes in the gate and the write of one
+change.
 
 Every test uses temporary home, config and state folders and a PATH with placeholder programs.
 The version runs, the login checks, the template reads and the config loads of the tools are
@@ -126,6 +127,8 @@ class ChangesCase(unittest.TestCase):
                            **{scope: f.read_text(encoding='utf-8') if f.exists() else None
                               for scope, f in files.items()}})
         verdict = self.verdicts.get(tool, VALID[tool])
+        if callable(verdict):  # the answer depends on the copies that the tool got
+            verdict = verdict(self.loads[-1])
         if isinstance(verdict, Exception):
             raise verdict
         return verdict
@@ -1028,6 +1031,337 @@ class DoctorChanges(UserCase):
             gate.require_ready(str(self.repo))
         self.assertIn('removed the setting old_name', refusal.getvalue())
         self.assertNotIn(SECRETS[2], refusal.getvalue())
+
+
+def strict_runner(**bad):
+    """A ralphex that refuses a line `<key> = <bad[key]>`, and names that key."""
+    def load(copies):
+        for scope in ('global', 'local'):
+            for key, value in bad.items():
+                if f'{key} = {value}' in (copies[scope] or '').splitlines():
+                    return runner_error(key, scope)
+        return VALID['ralphex']
+    return load
+
+
+class WriteCase(UserCase):
+    """`config-changes --set`: the diff and the write of one change."""
+
+    def after_upgrade(self, more=''):
+        """The open changes after a new runner version; more adds lines to its template."""
+        self.changes()
+        self.upgrade_runner(fixture('ralphex-template-new') + more)
+        return self.changes()
+
+    def change(self, key, kind=None, changes=None):
+        found, = [c for c in (self.changes() if changes is None else changes)
+                  if c['key'] == key and kind in (None, c['kind'])]
+        return found['id']
+
+    def put(self, ident, scope, *flags):
+        """The output of one accepted `--set`."""
+        code, out = self.ap('config-changes', '--set', ident, '--scope', scope, *flags)
+        self.assertEqual((code, out['ok']), (0, True), out)
+        return out
+
+    def refused(self, error, ident, scope, *flags):
+        """The output of a `--set` that is refused: no user file changes."""
+        before = self.files()
+        code, out = self.ap('config-changes', '--set', ident, '--scope', scope, *flags,
+                            '--write')
+        self.assertEqual((code, out['ok'], out['error']), (1, False, error), out)
+        self.assertEqual(self.files(), before)
+        return out
+
+    def files(self):
+        """{path: bytes} of every config file of the user."""
+        paths = [path for tool in configchanges.config_files(str(self.here)).values()
+                 for path in tool]
+        return {str(path): path.read_bytes() for path in paths if path.is_file()}
+
+
+class Writes(WriteCase):
+    def test_the_diff_comes_first_and_only_write_changes_the_file(self):
+        mine = self.glob('# ralphex configuration\nplan_model = opus\n# last words\n')
+        before = mine.read_bytes()
+        ident = self.change('new_name', changes=self.after_upgrade())
+        out = self.put(ident, 'user', '--value', 'y')
+        self.assertEqual((out['diff'], out['written'], out['file']),
+                         (['+ new_name = y'], False, str(mine)))
+        self.assertNotIn('open', out)
+        self.assertEqual(mine.read_bytes(), before)
+        self.assertNotIn('answers', self.record())
+        out = self.put(ident, 'user', '--value', 'y', '--write')
+        self.assertEqual((out['diff'], out['written'], out['open']),
+                         (['+ new_name = y'], True, False))
+        self.assertEqual(mine.read_text(encoding='utf-8'),
+                         '# ralphex configuration\nplan_model = opus\nnew_name = y\n'
+                         '# last words\n')
+        self.assertEqual(self.record()['answers'], {ident: 'applied'})
+        self.assertNotIn(ident, [c['id'] for c in self.changes()])
+
+    def test_every_other_line_its_line_end_and_the_mode_stay(self):
+        local = self.here / '.ralphex/config'
+        local.parent.mkdir()
+        local.write_bytes(b'\xef\xbb\xbf# top\r\niteration_delay_ms = x\r\n\r\n'
+                          b'task_model = a \\\n  b\n[other]\nlast = 1')
+        if os.name != 'nt':
+            local.chmod(0o640)
+        self.verdicts['ralphex'] = strict_runner(iteration_delay_ms='x')
+        ident = self.change('iteration_delay_ms')
+        out = self.put(ident, 'repo', '--value', '5', '--write')
+        self.assertEqual(out['diff'], ['- iteration_delay_ms = x', '+ iteration_delay_ms = 5'])
+        self.assertEqual(local.read_bytes(),
+                         b'\xef\xbb\xbf# top\r\niteration_delay_ms = 5\r\n\r\n'
+                         b'task_model = a \\\n  b\n[other]\nlast = 1')
+        if os.name != 'nt':
+            self.assertEqual(local.stat().st_mode & 0o777, 0o640)
+
+    def test_a_comment_out_takes_the_line_and_its_continuation_lines(self):
+        self.changes()
+        local = self.local('plan_model = a\nold_name = one \\\n  two\n\nreview_model = b\n')
+        self.upgrade_runner()
+        out = self.put(self.change('old_name'), 'repo', '--comment-out', '--write')
+        self.assertEqual(out['diff'], ['- old_name = one \\', '-   two',
+                                       '+ # old_name = one \\', '+ #   two'])
+        self.assertEqual(local.read_text(encoding='utf-8'),
+                         'plan_model = a\n# old_name = one \\\n#   two\n\nreview_model = b\n')
+        self.assertEqual((out['open'], self.required()), (False, []))
+
+    def test_a_rename_keeps_the_value_and_closes_the_removed_setting(self):
+        self.changes()
+        local = self.local('old_name: 7\n')
+        self.upgrade_runner()
+        ident = self.change('old_name')
+        out = self.put(ident, 'repo', '--rename', 'new_name')
+        self.assertEqual(out['diff'], ['- old_name: 7', '+ new_name: 7'])
+        self.assertEqual(len(self.required()), 1)
+        self.put(ident, 'repo', '--rename', 'new_name', '--write')
+        self.assertEqual(local.read_text(encoding='utf-8'), 'new_name: 7\n')
+        self.assertEqual(self.required(), [])
+        self.assertEqual(self.record()['answers'], {ident: 'applied'})
+
+    def test_a_new_line_never_goes_into_a_quoted_value(self):
+        changes = self.after_upgrade()
+        mine = self.glob('custom = """\nfirst\n"""\n')
+        self.put(self.change('new_name', changes=changes), 'user', '--value', 'y', '--write')
+        self.assertEqual(mine.read_text(encoding='utf-8'),
+                         'custom = """\nfirst\n"""\nnew_name = y\n')
+
+    def test_a_missing_global_file_comes_from_the_template(self):
+        ident = self.change('new_name', changes=self.after_upgrade())
+        mine = self.tmp / 'ralphex/config'
+        out = self.put(ident, 'user', '--value', 'y', '--write')
+        self.assertEqual((out['new_file'], out['diff']),
+                         (True, ['- # new_name = x', '+ new_name = y']))
+        text = mine.read_text(encoding='utf-8')
+        self.assertIn('# iteration_delay_ms = 3000', text)
+        self.assertEqual([line for line in text.splitlines()
+                          if line and not line.startswith('#')], ['new_name = y'])
+        if os.name != 'nt':
+            self.assertEqual(mine.stat().st_mode & 0o777, 0o600)
+
+    def test_keep_changes_no_file(self):
+        self.changes()
+        self.local('old_name = 1\n')
+        self.glob('plan_model = opus\n')
+        self.upgrade_runner()
+        before = self.files()
+        left = self.changes(*[f"{c['id']}=keep" for c in self.changes()])
+        self.assertEqual((left, self.files()), ([], before))
+
+    def test_the_diff_and_the_file_name_no_secret(self):
+        self.changes()
+        old = fixture('ralphex-template-old') + '# old_token = x\n# old_secret = x\n'
+        self.upgrade_runner(old, 'ralphex v1.7.0-windows.6')
+        self.changes()
+        token, key = SECRETS[1], SECRETS[0]
+        mine = self.glob(f'old_token = {token}\nold_secret = """\n{token}\n"""\n'
+                         f'old_name = x --api-key={key}\n')
+        self.upgrade_runner(fixture('ralphex-template-new')
+                            + '# new_token = x\n# notify_slack_token =\n',
+                            'ralphex v1.7.0-windows.7')
+        changes = self.changes()
+        out = self.put(self.change('old_token', changes=changes), 'user', '--rename', 'new_token')
+        self.assertEqual(out['diff'], ['- old_token = <set>', '+ new_token = <set>'])
+        out = self.put(self.change('old_secret', changes=changes), 'user', '--comment-out')
+        self.assertEqual(out['diff'], ['- old_secret = <set>', '- <set>', '- <set>',
+                                       '+ # old_secret = <set>', '+ # <set>', '+ # <set>'])
+        out = self.put(self.change('old_name', changes=changes), 'user', '--rename', 'new_name')
+        self.assertEqual(out['diff'], ['- old_name = x --api-key=<set>',
+                                       '+ new_name = x --api-key=<set>'])
+        with mock.patch.object(sys, 'stdin', io.StringIO(f'{token}\n')):
+            out = self.put(self.change('notify_slack_token', changes=changes), 'user',
+                           '--value-stdin', '--write')
+        self.assertEqual(out['diff'], ['+ notify_slack_token = <set>'])
+        self.assertIn(f'notify_slack_token = {token}\n', mine.read_text(encoding='utf-8'))
+
+    def test_a_personal_value_goes_only_to_the_global_file(self):
+        self.local('plan_model = opus\n')
+        changes = self.after_upgrade('# notify_on_complete = true\n# new_token = x\n')
+        ident = self.change('notify_on_complete', changes=changes)
+        self.assertEqual(self.refused('personal_value', ident, 'repo', '--value', 'false')['key'],
+                         'notify_on_complete')
+        self.refused('personal_value', self.change('new_token', changes=changes), 'repo',
+                     '--value', 'abc')
+        self.refused('personal_value', self.change('new_name', changes=changes), 'repo',
+                     '--value', f'x --api-key={SECRETS[0]}')
+        self.put(ident, 'user', '--value', 'false', '--write')
+        self.assertEqual((self.here / '.ralphex/config').read_text(encoding='utf-8'),
+                         'plan_model = opus\n')
+        self.assertIn('notify_on_complete = false\n',
+                      (self.tmp / 'ralphex/config').read_text(encoding='utf-8'))
+
+    def test_a_value_that_is_not_valid_or_not_checked_writes_nothing(self):
+        self.local('iteration_delay_ms = x\n')
+        self.verdicts['ralphex'] = strict_runner(iteration_delay_ms='x')
+        ident = self.change('iteration_delay_ms')
+        self.verdicts['ralphex'] = strict_runner(iteration_delay_ms='y')
+        out = self.refused('invalid_value', ident, 'repo', '--value', 'y')
+        self.assertEqual(out['key'], 'iteration_delay_ms')
+        self.assertNotIn('y', out.get('diff', ''))
+        for verdict in (('panic: boom', ''), configvalid.NotRun(), OSError('no space')):
+            with self.subTest(verdict=verdict):
+                self.verdicts['ralphex'] = verdict
+                self.refused('not_checked', ident, 'repo', '--value', '5')
+        self.assertEqual(self.slots(self.changes(f'{ident}=applied')), [BAD_DELAY])
+        self.assertEqual(len(self.required()), 1)
+
+    def test_a_bad_value_stays_open_until_a_check_of_the_files_passes(self):
+        self.local('iteration_delay_ms = x\n')
+        self.verdicts['ralphex'] = strict_runner(iteration_delay_ms='x')
+        ident = self.change('iteration_delay_ms')
+        # the new line loads alone, and the load of the files still names the key
+        self.verdicts['ralphex'] = lambda copies: VALID['ralphex'] if copies['local'] is None \
+            else runner_error('iteration_delay_ms')
+        out = self.put(ident, 'repo', '--value', '5', '--write')
+        self.assertEqual((out['written'], out['open']), (True, True))
+        self.assertNotIn(ident, self.record().get('answers', {}))
+        self.assertEqual(self.slots(self.changes(f'{ident}=applied')), [BAD_DELAY])
+        self.assertEqual(len(self.required()), 1)
+        del self.verdicts['ralphex']
+        out = self.put(ident, 'repo', '--value', '6', '--write')
+        self.assertEqual((out['open'], self.required()), (False, []))
+        self.assertEqual(self.record()['answers'][ident], 'applied')
+
+    def test_an_optional_change_with_a_bad_value_writes_nothing(self):
+        mine = self.glob('wait_on_limit = bad\n')
+        self.verdicts['ralphex'] = strict_runner(wait_on_limit='bad', new_name='zz',
+                                                 iteration_delay_ms='zz',
+                                                 external_review_tool='zz')
+        changes = self.after_upgrade()
+        for key, kind in (('new_name', 'new'), ('iteration_delay_ms', 'default'),
+                          ('external_review_tool', 'choice')):
+            with self.subTest(kind=kind):
+                ident = self.change(key, kind, changes)
+                self.assertEqual(self.refused('invalid_value', ident, 'user', '--value',
+                                              'zz')['key'], key)
+        self.assertEqual(mine.read_text(encoding='utf-8'), 'wait_on_limit = bad\n')
+        self.put(self.change('new_name', changes=changes), 'user', '--value', 'ok', '--write')
+
+    def test_a_result_that_stops_the_notifications_writes_nothing(self):
+        self.glob('notify_channels = custom\nnotify_custom_script = /bin/true\n'
+                  'notify_on_error = sometimes\n')
+        changes = self.after_upgrade('# notify_timeout_ms = 10000\n')
+        ident = self.change('notify_timeout_ms', changes=changes)
+        out = self.refused('notification', ident, 'user', '--value', 'soon')
+        self.assertEqual(out['keys'], ['notify_timeout_ms'])
+        # a problem that was there before and that this change does not touch is no reason
+        self.put(ident, 'user', '--value', '500', '--write')
+
+    def test_a_line_break_or_an_open_value_writes_nothing(self):
+        self.glob('plan_model = opus\n')
+        ident = self.change('new_name', changes=self.after_upgrade())
+        for value in ('a\nvcs_command = evil', 'a\rb', 'a\u2028b'):
+            with self.subTest(value=value):
+                self.assertEqual(self.refused('line_break', ident, 'user', '--value',
+                                              value)['field'], 'value')
+        with mock.patch.object(sys, 'stdin', io.StringIO('a\nvcs_command = evil\n')):
+            self.refused('line_break', ident, 'user', '--value-stdin')
+        for value in ('a \\', '"""', '`open'):
+            with self.subTest(value=value):
+                self.refused('open_value', ident, 'user', '--value', value)
+
+    def test_a_rename_is_checked_for_the_new_key_too(self):
+        self.changes()
+        self.local('old_name = 1\nnew_other = 2\n')
+        self.upgrade_runner(fixture('ralphex-template-new')
+                            + '# new_token = x\n# notify_new = x\n# new_other = x\n')
+        ident = self.change('old_name')
+        for name in ('new_token', 'notify_new'):
+            with self.subTest(name=name):
+                self.assertEqual(self.refused('personal_value', ident, 'repo', '--rename',
+                                              name)['key'], name)
+        self.refused('already_set', ident, 'repo', '--rename', 'new_other')
+        for name in ('plan_model', 'a\nb'):
+            with self.subTest(name=name):
+                self.refused('line_break' if '\n' in name else 'not_a_candidate', ident, 'repo',
+                             '--rename', name)
+
+    def test_the_other_refusals(self):
+        self.changes()
+        self.local('old_name = 1\n')
+        self.glob('plan_model = opus\n')
+        self.upgrade_runner()
+        self.upgrade('agrouter', NEXT['agrouter'], fixture('agrouter-template-new'))
+        self.local('claude_command = agrouter\nold_name = 1\n')
+        changes = self.changes()
+        removed = self.change('old_name', changes=changes)
+        new = self.change('new_name', changes=changes)
+        section, = [c['id'] for c in changes if c['key'] is None]
+        out = self.refused('wrong_scope', removed, 'user', '--comment-out')
+        self.assertEqual(out['file'], str(self.here / '.ralphex/config'))
+        self.refused('removed_key', removed, 'repo', '--value', '2')
+        self.refused('not_set', new, 'user', '--comment-out')
+        efforts = self.change('efforts', changes=changes)
+        self.refused('no_file', efforts, 'repo', '--value', 'low')
+        (self.here / '.agrouter/config').mkdir(parents=True)  # no file that can be read
+        self.refused('no_file', efforts, 'repo', '--comment-out')
+        self.refused('no_key', section, 'user', '--value', 'x')
+        self.refused('unknown_change', 'ralphex::none:new:00000000', 'user', '--value', 'x')
+        self.here = None
+        self.refused_outside(new)
+
+    def refused_outside(self, ident):
+        """`--scope repo` with no repository."""
+        with mock.patch.object(configchanges, 'config_files',
+                               return_value={'ralphex': [self.tmp / 'ralphex/config'],
+                                             'agrouter': [self.tmp / 'agrouter/config'],
+                                             'autopilot': [self.tmp / 'autopilot.config']}), \
+                mock.patch.object(common, 'git_root', return_value=None):
+            code, out = self.ap('config-changes', '--set', ident, '--scope', 'repo',
+                                '--value', 'x')
+        self.assertEqual((code, out['error']), (1, 'no_repository'))
+
+    def test_the_flags_of_set_go_together(self):
+        for flags in (['--set', 'x'], ['--set', 'x', '--scope', 'user'],
+                      ['--set', 'x', '--value', '1'], ['--write'], ['--scope', 'user'],
+                      ['--comment-out']):
+            with self.subTest(flags=flags):
+                code, out = self.ap('config-changes', *flags)
+                self.assertEqual(code, 1)
+                self.assertIn('--set', out['error'])
+
+    def test_a_router_value_goes_into_its_section(self):
+        local = self.local('[agrouter]\n# note\ntimeout = x\n[cli.claude]\ntimeout = x\n',
+                           '.agrouter/config')
+        self.verdicts['agrouter'] = lambda copies: router_error('agrouter', 'timeout') \
+            if '[agrouter]\n\ntimeout = x' in (copies['local'] or '') else VALID['agrouter']
+        out = self.put(self.change('timeout'), 'repo', '--value', '9s', '--write')
+        self.assertEqual(out['open'], False)
+        self.assertEqual(local.read_text(encoding='utf-8'),
+                         '[agrouter]\n# note\ntimeout = 9s\n[cli.claude]\ntimeout = x\n')
+        alone = [load for load in self.loads if load['local'] is None]
+        self.assertEqual(alone[-1]['global'], '[agrouter]\ntimeout = 9s\n')
+
+    def test_a_response_time_is_checked_by_the_driver(self):
+        mine = self.write(self.tmp / 'autopilot.config', '[timeouts]\ndecide = soon\n')
+        ident = self.change('decide')
+        self.refused('invalid_value', ident, 'user', '--value', 'later')
+        out = self.put(ident, 'user', '--value', '2h', '--write')
+        self.assertEqual((out['open'], mine.read_text(encoding='utf-8')),
+                         (False, '[timeouts]\ndecide = 2h\n'))
+        self.assertEqual(self.loads, [])
 
 
 if __name__ == '__main__':

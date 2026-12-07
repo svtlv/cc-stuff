@@ -280,23 +280,25 @@ def notification_items(repo, cli_args=()):
     ralphex reads each file on its own, so a value that it cannot read stops it also when the
     other file replaces it. The channels count as ralphex merges the two files.
     """
-    items = []
     paths = config_paths(repo, cli_args)
-    for path in paths:
-        items += [item(f'notify:{key}', f'ralphex cannot read {key} in {path}: every run stops',
-                       f'{NOTIFY_FIXES[key]}, or comment the line out')
-                  for key in notify.parse_errors(notify.values(path))]
-    state = notify.state(repo, paths)
-    local = notify.CHANNELS_KEY in state['repo_overrides']
+    datas = [notify.values(path) for path in paths]
+    found = notify.stoppers(datas)
+    local = len(datas) > 1 and notify.CHANNELS_KEY in notify.overrides(datas[1])
     switch = paths[1 if local else 0]  # the file that turns the channels on
-    for channel in state['on']:
-        absent = ', '.join(state['channels'][channel]['missing'])
-        if absent:
-            items.append(item(f'notify:{channel}',
-                              f'the {channel} notifications are on without {absent}: every run '
-                              'stops', f'set {absent}, or turn {channel} off in {switch}'))
-    if state['unknown']:
-        names = ', '.join(state['unknown'])
+    items = [item(f'notify:{key}', f'ralphex cannot read {key} in {paths[number]}: every run stops',
+                  f'{NOTIFY_FIXES[key]}, or comment the line out')
+             for kind, key, number in found if kind == 'parse']
+    lacking = {}
+    for kind, key, channel in found:
+        if kind == 'missing':
+            lacking.setdefault(channel, []).append(key)
+    for channel, keys in lacking.items():
+        absent = ', '.join(keys)
+        items.append(item(f'notify:{channel}',
+                          f'the {channel} notifications are on without {absent}: every run stops',
+                          f'set {absent}, or turn {channel} off in {switch}'))
+    names = ', '.join(name for kind, _, name in found if kind == 'unknown')
+    if names:
         items.append(item('notify:unknown_channel',
                           f'{notify.CHANNELS_KEY} has an unknown channel ({names}): every run '
                           'stops', f'correct or remove the name in {switch}'))

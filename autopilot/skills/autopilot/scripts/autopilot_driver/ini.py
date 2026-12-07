@@ -181,6 +181,30 @@ def ralphex_items(text):
         yield start, stop, None if section == 'DEFAULT' else section, key, value
 
 
+def quoted_rest(lines, stop, value):
+    """The lines that a value in triple quotes or backquotes takes after its first line."""
+    for quote in ('"""', '`'):
+        if value.startswith(quote) and quote not in value[len(quote):]:
+            end = next((i for i in range(stop, len(lines)) if quote in lines[i]), len(lines))
+            return range(stop, end + 1)
+    return range(0)
+
+
+def setting_spans(text, section, key, items=ini_items):
+    """[(start, end, value)] of each active line of key in section; config_lines(text)[start:end]
+    holds all lines of the setting, also those of a continued or quoted value."""
+    lines = config_lines(text)
+    found = []
+    for start, stop, where, name, value in items(text):
+        if (where, name) != (section, key):
+            continue
+        end = min(max(stop, quoted_rest(lines, stop, value).stop), len(lines))
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+        found.append((start, end, value))
+    return found
+
+
 def ini_active(text):
     """Yield (section, key, value) for active lines (see ini_items)."""
     for _, _, section, key, value in ini_items(text):
