@@ -11,12 +11,15 @@ import types
 import unittest
 import unittest.mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, flowcmd, flows, jobs, questions, sessions, steps, supervisor)
+    common, designstart, flowcmd, flows, jobs, layout, questions, sessions, steps, supervisor)
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
@@ -83,7 +86,7 @@ class DesignApproval(EpicRepo):
             questions.add(simple, 'design-1', 'Start the stories?', 'ready', 'design',
                           recommend=1, approve_design=str(self.repo / DESIGN))
         with self.assertRaisesRegex(flows.FlowError, 'the epic has no accepted revision'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         ask = ('design-1', 'Start the stories of this epic?', 'the design is ready', 'design')
         first = questions.add(flow, *ask, recommend=1, approve_design=str(self.repo / DESIGN))
         self.assertEqual((first['kind'], first['options']), ('yesno', ['yes', 'no']))
@@ -103,9 +106,9 @@ class DesignApproval(EpicRepo):
         # a change after the approval needs a new design-review question
         self.write(DESIGN, SMALL + '\nOne more line.\n')
         with self.assertRaisesRegex(flows.FlowError, 'changed after its approval'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         self.write(DESIGN, SMALL)  # the approved bytes again
-        self.assertEqual(steps.start_epic(flow, self.repo / DESIGN)['epic'], 'epic/digest')
+        self.assertEqual(designstart.start_epic(flow, self.repo / DESIGN)['epic'], 'epic/digest')
 
     def test_an_approval_question_must_be_yes_or_no(self):
         self.write(DESIGN, SMALL)
@@ -312,6 +315,7 @@ class RecoverCommand(FlowState):
             '     worker: simple-1 (role: simple); follow references/worker.md',
             f'     flow: {flow}: add caching',
             f'     env: AUTOPILOT_STATE_DIR={self.state}',
+            f"     safety: {' '.join(layout.SAFETY_RULES)}",
             f'     at: stage plan · session {lost}',
             f'     why: session {lost} is lost (its supervisor is gone, status running)',
             f'     first: AP flow claim --flow {flow} --worker simple-1 --stage plan',
@@ -372,8 +376,11 @@ class StopDuringALaunch(FlowState):
 
     def test_a_stop_before_the_launch_starts_no_runner(self):
         popen = unittest.mock.Mock()
-        with unittest.mock.patch.object(sessions, 'write_shims',
-                                        lambda sdir: flowcmd.stop_flow(self.flow)), \
+        def stop_in_the_launch(flow):  # a step of the launch before the flow lock
+            flowcmd.stop_flow(self.flow)
+            return False
+
+        with unittest.mock.patch.object(sessions, 'queue_prompts', stop_in_the_launch), \
                 self.fake_processes(popen), \
                 unittest.mock.patch.object(common, 'emit') as emit, \
                 unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:

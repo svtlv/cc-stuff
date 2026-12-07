@@ -12,6 +12,9 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN, FlowRepo  # noqa: E402
 from test_autopilot_steps import EPIC, EpicRepo  # noqa: E402
 from autopilot_driver import (  # noqa: E402
@@ -117,6 +120,21 @@ class FlowReport(FlowRepo):
         self.assertEqual([(s['role'], s['model'], s['effort']) for s in out['subagents']],
                          [('runner', 'sonnet', None)])
         self.assertEqual(out['without_user'], [])
+
+    def test_the_report_names_the_pending_backlog_items_and_their_folder(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.assertIsNone(self.ap('report', '--flow', flow)['backlog_pending'])
+        evidence = Path(self.tmp.name) / 'evidence.md'
+        evidence.write_text('Seen.\n', encoding='utf-8')
+        item = self.ap('backlog', 'add', '--title', 'Clear the cache', '--slug', 'cache',
+                       '--worth', 'yes', '--priority', 'P2', '--finding-key', 'cache',
+                       '--evidence-file', str(evidence), '--criterion', 'Done', '--flow', flow)
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual([(b['finding_key'], b['state']) for b in out['backlog']],
+                         [('cache', 'pending')])
+        self.assertEqual(out['backlog_pending'], {
+            'folder': str(Path(item['path']).parent),
+            'items': [{'finding_key': 'cache', 'title': 'Clear the cache', 'path': item['path']}]})
 
     def test_a_flow_without_runner_sessions_gives_a_report(self):
         flow = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']

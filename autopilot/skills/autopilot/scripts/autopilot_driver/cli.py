@@ -3,6 +3,7 @@ import argparse
 import sys
 
 from . import common
+from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
 from .timing import cmd_policy, cmd_timer
@@ -22,7 +23,8 @@ from .probe import NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .flows import KINDS, STAGES, STEP_STATES
 from .flowcmd import (
-    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_kind, cmd_flow_publish_choice,
+    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_cleanup, cmd_flow_kind,
+    cmd_flow_publish_choice,
     cmd_flow_release, cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
 from .recover import cmd_flow_recover
@@ -35,7 +37,9 @@ from .questions import (
 from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
 from .wake import cmd_notify
 from .publish import cmd_publish
-from .steps import cmd_design_publish, cmd_design_start, cmd_design_worktree
+from .rebuild import cmd_flow_rebuild
+from .steps import cmd_design_publish, cmd_design_worktree
+from .designstart import cmd_design_start
 from .epicmerge import cmd_design_merge
 from .report import cmd_report
 from .supervisor import cmd_supervise
@@ -381,6 +385,17 @@ def build_parser(description=None):
     s.add_argument('--by', default='user')
     s.add_argument('--reason')
     s.set_defaults(fn=cmd_flow_stop)
+    s = flow.add_parser('cleanup', help='simple flow: remove the run worktree and branch after '
+                                        'its pull request is merged')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_flow_cleanup)
+    s = flow.add_parser('rebuild', help='bring a lost flow back: from the state mirror, else '
+                                        'a complex flow from its Git branches')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--epic', help='the epic/<slug> branch (default: the one with the owner mark '
+                                  'of the flow)')
+    s.add_argument('--base', help='the base branch (default: the branch of the main checkout)')
+    s.set_defaults(fn=cmd_flow_rebuild)
     s = flow.add_parser('status', help='stage, claims, restarts, steps and sessions of a flow')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_flow_status)
@@ -520,6 +535,7 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_timer_nudge)
     s = sub.add_parser('_shim')
     s.add_argument('name')
+    s.add_argument('sdir')
     s.add_argument('rest', nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_shim)
     return p

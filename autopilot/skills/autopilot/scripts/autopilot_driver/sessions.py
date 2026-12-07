@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import os
 import secrets
+import shlex
 import shutil
 import sys
 import time
@@ -19,7 +20,7 @@ from .capabilities import (
     codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review)
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
-from .layout import context_block, detect_layout
+from .layout import context_block, detect_layout, ensure_safety_rules
 from .flows import (
     FlowError, launch_problem, load_flow, queue_prompts, session_owner, step_description)
 from .gitlock import story_launch
@@ -60,17 +61,21 @@ def cmd_list(args):
     emit({'sessions': list_sessions(common.git_root(), args.all)[:20]})
 
 
-def write_shims(sdir):
-    bindir = common.make_dirs(sdir / 'bin')
+def write_shims(sdir, bindir):
+    """The fzf and editor shims of a runner, in bindir. Each one holds the session folder in
+    its own text, so the runner environment never names it."""
+    bindir = common.make_dirs(bindir)
     py, me = sys.executable, str(SCRIPT)
     for name in ('fzf', 'autopilot-editor'):
         if common.WINDOWS:
             common.write_text_atomic(bindir / f'{name}.cmd',
-                                     f'@echo off\r\n@"{py}" -X utf8 "{me}" _shim {name} %*\r\n'
+                                     f'@echo off\r\n@"{py}" -X utf8 "{me}" _shim {name} '
+                                     f'"{str(sdir).replace("%", "%%")}" %*\r\n'
                                      'exit /b %ERRORLEVEL%\r\n')
         else:
             path = bindir / name
-            common.write_text_atomic(path, f'#!/bin/sh\nexec "{py}" "{me}" _shim {name} "$@"\n')
+            common.write_text_atomic(path, f'#!/bin/sh\nexec "{py}" "{me}" _shim {name} '
+                                           f'{shlex.quote(str(sdir))} "$@"\n')
             path.chmod(0o755)
     return bindir
 
@@ -166,6 +171,7 @@ def launch_supervisor(sdir, repo, flow):
         problem = launch_problem(flow)
         if problem:
             moved = (read_json(sdir / 'session.json', {}).get('worktree') or {})
+            common.on_removed(sdir)
             shutil.rmtree(sdir, ignore_errors=True)  # nothing started: no session to report
             die(problem + (f"; the files of this run are in {moved['path']}"
                            if moved.get('moved') else ''))
@@ -366,13 +372,15 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
     if reserved and sdir.exists():  # the half-made folder of a killed launch: no session.json
+        common.on_removed(sdir)
         shutil.rmtree(sdir)
     common.make_dirs(sdir / 'inbox')
-    write_shims(sdir)
     review_native = runner_has_plan_review(cli) if kind == 'plan' else None
     if review_only and review_native is False:
         die(f"{Path(cli).name} has no --plan-review (it needs v1.7.0-windows.4 or newer): "
             'upgrade it with autopilot-setup')
+    if kind == 'run':  # also a resume: a plan of an earlier run gets the rules now
+        ensure_safety_rules(Path(repo) / target)
     _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     # the files that had changes before this flow: a move to a new worktree leaves them here
     baseline = None if flow else dirty_snapshot(repo)

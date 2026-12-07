@@ -32,11 +32,11 @@ class ScanMixin:
                 text, pending = pending.decode('utf-8'), b''
             except UnicodeDecodeError:
                 continue
-            with self.lock:
+            with self.lock:  # survive.py swaps the log handle under this lock
                 self.buf += text
                 self.last_output = now()
-            self.log.write(text)
-            self.log.flush()
+                self.log.write(text)
+                self.log.flush()
             lines = (partial + text).split('\n')
             partial = lines.pop()
             for line in lines:

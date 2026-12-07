@@ -339,7 +339,7 @@ def resume_extra(meta):
 
 
 def cmd_shim(args):
-    sdir = Path(os.environ.get('AUTOPILOT_SESSION', '.'))
+    sdir = Path(args.sdir)  # the shim holds it: the runner environment does not
     if args.name == 'fzf':
         prompt = ''
         rest = list(args.rest)

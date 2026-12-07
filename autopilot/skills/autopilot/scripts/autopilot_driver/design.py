@@ -1,9 +1,10 @@
 """Design (epic) files: the steps (stories), `design check`, dependency waves and the step table."""
+import hashlib
 import re
 from pathlib import Path
 
 from .common import emit
-from .plancheck import closes_fence, opens_fence
+from .plancheck import scan
 
 # at most this many steps plan, run or merge at the same time (rate limits; not a setting)
 MAX_ACTIVE = 3
@@ -35,19 +36,6 @@ SECTIONS = (
     ('Open questions', r'open questions\b'),
     ('Decision log', r'decision log\b'),
 )
-
-
-def scan(lines):
-    """(number, line, in_fence) per line; a fence line itself counts as inside."""
-    fence = None
-    for number, line in enumerate(lines, 1):
-        if fence:
-            if closes_fence(line, fence):
-                fence = None
-            yield number, line, True
-            continue
-        fence = opens_fence(line)
-        yield number, line, bool(fence)
 
 
 def headings(lines):
@@ -298,6 +286,43 @@ def check_design(path, data=None):
             'waves': waves(steps)}
 
 
+def blob_hash(data):
+    """The Git blob hash of a file's bytes (what `git hash-object` gives without filters)."""
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def design_rel(path, repo):
+    """The path of a design file relative to repo (posix), or its absolute path outside it."""
+    path = Path(path).resolve()
+    try:
+        return path.relative_to(Path(repo).resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def flow_design_rel(path, info):
+    """design_rel in the repository of a flow. After design start the epic file lives in the
+    epic worktree: it has the same path there."""
+    root = (info.get('epic') or {}).get('worktree')
+    if not root or Path(root).resolve() not in Path(path).resolve().parents:
+        root = info['repo']
+    return design_rel(path, root)
+
+
+def design_problem(info, rel, data):
+    """Why design start must not take these bytes of the file rel, or None."""
+    accepted = info.get('accepted_design') or {}
+    if not accepted.get('blob'):
+        return ('the epic has no accepted revision: ask the design-review question (question '
+                'add --approve-design FILE) and get it approved first')
+    if accepted.get('path') != rel:
+        return f"the accepted epic is {accepted.get('path')}, not {rel}"
+    if blob_hash(data) != accepted['blob']:
+        return (f'the epic {rel} changed after its approval: ask the design-review question '
+                'again for this revision')
+    return None
+
+
 def cell(text):
     return str(text).replace('|', '\\|').replace('\n', ' ').strip()
 
@@ -370,6 +395,13 @@ def render_steps(text, steps, states=None):
     after = [''] if at >= len(lines) or lines[at].strip() else []
     lines[at:at] = before + block + after
     return nl.join(lines)
+
+
+def story_text(text):
+    """The design text without what its story table says, with plain line ends: two texts with
+    the same story_text differ only in that output."""
+    text = text.replace('\r\n', '\n')
+    return render_steps(text, parse_steps(text)[0])
 
 
 def split_row(line):

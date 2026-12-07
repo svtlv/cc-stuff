@@ -8,8 +8,9 @@ import os
 from pathlib import Path
 
 from . import common, journal, sessions
+from .backlog import mark_written, write_pending
 from .common import die, emit, read_json, session_active, state_root
-from .flows import FlowError, load_flow, set_step, step_id
+from .flows import FlowError, edit_flow, load_flow, set_step, step_id
 from .gitlock import git_guard
 from .place import (
     WORKTREE_STEPS, implementation_place, move_to_worktree, plan_branch, worktree_plan)
@@ -211,8 +212,11 @@ def run_in_new_worktree(args, cli_args):
             if 'target' not in j.data:
                 j.store(**worktree_plan(repo, plan, branch, params['path'],
                                         flow_baseline(args.flow)))
-            wt = dict(move_to_worktree(j.step, repo, branch, j.data, git_guard(args.flow)),
-                      op_id=j.op_id)
+            moved = move_to_worktree(
+                j.step, repo, branch, j.data, git_guard(args.flow),
+                extra=(lambda target: write_pending(args.flow, target)) if args.flow else None)
+            record_run(args.flow, moved)
+            wt = dict(moved, op_id=j.op_id)
             os.chdir(wt['path'])
             sid = j.step('reserve', lambda: {'session': sessions.new_session_id('run')})['session']
             result = j.step('launch', lambda: sessions.launch_reserved(
@@ -221,9 +225,19 @@ def run_in_new_worktree(args, cli_args):
                 {'source_repo': repo, 'worktree': wt}), check=lambda: sessions.launched(sid))
             resumed = j.resumed
             j.finish()
-    except (common.LockTimeout, journal.JournalError) as exc:  # OrphanRunning of a step
+    except (common.LockTimeout, journal.JournalError, FlowError) as exc:  # OrphanRunning too
         die(str(exc))
     emit(dict(result, resumed=True) if resumed else result)
+
+
+def record_run(flow, wt):
+    """Record the run worktree in flow.json (`run`) and the pending backlog items that its
+    commit holds. A flow without flow.json records nothing. Safe to run again."""
+    if load_flow(flow) is None:
+        return
+    with edit_flow(flow) as info:
+        info['run'] = {'path': wt['path'], 'branch': wt['branch'], 'base': wt['base']}
+    mark_written(flow, wt['pending'], wt['path'], wt['branch'])
 
 
 def op_session(op_id, active_only):

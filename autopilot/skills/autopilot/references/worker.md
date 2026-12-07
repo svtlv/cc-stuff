@@ -52,9 +52,17 @@ front of every `AP` command, so every worktree uses the same flow state.
    `--option` values and act on the answer yourself.
 8. Write a side finding (a real problem outside the task) as a backlog
    item: `AP backlog add ... --flow <flow> --worker <label>` (`backlog.md`).
-   Do not fix it in this flow.
+   Run it in the epic, story or run worktree when the flow has one: the
+   base checkout of the flow stays clean. Before that worktree exists, the
+   item waits in the flow folder as `pending`. Never write an item file or
+   its README line by hand in the base checkout. Do not fix it in this
+   flow.
 9. Recover the own session per `recovery.md`; after a kill, see "After a
-   Kill" below. Never edit files outside the own folder or worktree.
+   Kill" below. Never edit files outside the own folder or worktree. A test or smoke test uses its own
+   `mktemp -d` folder in a new variable (for example `TMP_STATE`), inside
+   one shell call. Never delete or write the live state folder, a flow
+   file, the state mirror or another story's worktree. Never `rm` the
+   worktree, the state root or the mirror.
 10. When the stage ends, run `AP flow release --flow <flow> --worker
     <label>` and return one short JSON object as the last message:
 
@@ -116,6 +124,7 @@ a lost one. Use its lines in this order:
 | Line | Use |
 |---|---|
 | `worker`, `flow`, `env` | The label, the role and the flow. Read the part for that role below. |
+| `safety` | Obey these test rules, and put them into each brief or prompt. |
 | `at`, `done`, `draft`, `why` | Where the work stopped, and what is done. Do nothing of this again. |
 | `first` | Run this claim first. |
 | `folder` | Go to this folder. |
@@ -215,7 +224,9 @@ gets those files back as in HEAD, so it is clean of the flow's work. Files
 that had changes before the flow started stay here; when the flow changed
 them again, only a copy moves. The current folder never switches branch.
 The run session logs what moved. The worktree is kept after the run
-for review; the report gives its path. The runner's own `--worktree`
+for review; the report gives its path (`AP flow cleanup` removes it after
+the merge of its pull request; with no flow or no pull request, use
+`git worktree remove <path>`). The runner's own `--worktree`
 (inside `.ralphex/worktrees/`) is not used.
 
 | This checkout | Recommended | Other option |
@@ -283,9 +294,11 @@ worktree as the place ("No Implement Question" above).
    --flow <flow> --step <id>` in the worktree and watch it to the end.
 4. Run `AP publish <run-session> --step <id> --worker <label>`. The pull
    request goes into `epic/<slug>`.
-5. Run `AP design merge <id> --flow <flow> --worker <label>`. A conflict
-   blocks the story: follow "Flows, Workers and Conflicts" in
-   `recovery.md`.
+5. Run `AP design merge <id> --flow <flow> --worker <label>` from the epic
+   worktree (`epic.worktree` of `AP flow status`), not from the story
+   worktree. A conflict blocks the story: follow "Flows, Workers and
+   Conflicts" in `recovery.md`. A merged story loses its worktree and
+   branches. When `cleanup.kept` gives a reason, put it in the summary.
 6. Release the claim and return the summary.
 
 A failed run that recovery cannot fix: run `AP design step <id> --flow

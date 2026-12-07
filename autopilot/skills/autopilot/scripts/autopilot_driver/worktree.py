@@ -41,6 +41,11 @@ def file_state(path):
             return None
     except OSError:
         return None
+    return bytes_state(data)
+
+
+def bytes_state(data):
+    """The file_state of a file with these bytes."""
     return hashlib.sha1(data).hexdigest()[:16]
 
 
@@ -72,7 +77,10 @@ def flow_baseline(flow):
     if not flow:
         return None
     if common.FLOW_ID_RE.fullmatch(flow):
-        info = read_json(state_root() / 'flows' / flow / 'flow.json', {}) or {}
+        folder = state_root() / 'flows' / flow
+        if not (folder / 'flow.json').exists():
+            common.on_missing(folder)
+        info = read_json(folder / 'flow.json', {}) or {}
         if isinstance(info.get('baseline'), dict):
             return info['baseline']
     root = state_root() / 'sessions'
@@ -85,17 +93,22 @@ def flow_baseline(flow):
     return None
 
 
+# the run logs of the runner: no move takes them, also with no .ralphex/.gitignore
+RUNNER_PROGRESS = '.ralphex/progress/'
+
+
 def session_changes(repo, baseline):
     """What a move to a new worktree takes: {'move': [...], 'keep': [...]}.
 
     move: files changed or created since the flow started; they go to the worktree and this
     checkout gets them back as in HEAD. keep: files that had changes before the flow and changed
     again; they are copied, but stay here too, because the earlier changes are not the flow's.
-    Files that only had changes before the flow are not touched.
+    Files that only had changes before the flow are not touched, and RUNNER_PROGRESS never is.
     """
     now_ = dirty_snapshot(repo)
-    move = sorted(p for p in now_ if p not in baseline)
-    keep = sorted(p for p in now_ if p in baseline and baseline[p] != now_[p])
+    names = [p for p in now_ if not p.startswith(RUNNER_PROGRESS)]
+    move = sorted(p for p in names if p not in baseline)
+    keep = sorted(p for p in names if p in baseline and baseline[p] != now_[p])
     return {'move': move, 'keep': keep, 'state': now_}
 
 

@@ -10,7 +10,7 @@ from .readiness import branch_tip, draft_reasons
 from .worktree import branch_owner, porcelain_paths
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
-from .flows import FlowError, load_flow, record_step, step_id, with_lease
+from .flows import FlowError, edit_flow, load_flow, record_step, step_id, with_lease
 from .gitlock import git_guard, publish_lock
 from .remotes import git_remote, remote_host, remote_sha, repo_args, safe_url
 
@@ -197,6 +197,19 @@ def publish_run(args):
         die(str(exc))
 
 
+def record_simple(flow, **published):
+    """Record the pull request of a simple flow in flow.json (`publish`): flow cleanup asks for
+    its state. A complex flow and a flow without flow.json record nothing."""
+    info = load_flow(flow)
+    if info is None or info.get('kind') == 'complex':
+        return
+    try:
+        with edit_flow(flow) as info:
+            info['publish'] = published
+    except (FlowError, common.LockTimeout) as exc:
+        die(f'published, but could not record it in flow.json: {exc}')
+
+
 class PushFailed(Exception):
     """git push failed: the publish ends with the reason, and a new run starts again."""
 
@@ -297,6 +310,9 @@ def push_run(args, sdir, meta, st, story, ops):
                             published=common.now())
             except (FlowError, common.LockTimeout) as exc:
                 die(f'published, but could not record it in flow.json: {exc}')
+        elif url:
+            record_simple(meta.get('flow'), pr=url, branch=branch, base=base,
+                          remote=out.get('remote'), session=sdir.name)
         draft = bool((out['pr'] or {}).get('draft'))  # the state of the request, not the decision
         because = '; '.join(reasons) if draft else ''
         text = (f"Opened {'draft ' if draft else ''}pull request {out['pr']['url']} "
