@@ -268,10 +268,10 @@ This story gives one detection function and one switch operation. `flow next`, `
 
 ### Task 9: Verify acceptance criteria
 
-- [ ] run `python3 -m unittest discover -s tests` and `python3 scripts/validate_plugins.py`
-- [ ] run `claude plugin validate ./autopilot` when the `claude` CLI is present
-- [ ] check that each point (a) to (i) and each "Done when" item of Story 6 has a test
-- [ ] check that new tests use only their own temp paths, no POSIX-only call without a Windows branch, and no real login
+- [x] run `python3 -m unittest discover -s tests` and `python3 scripts/validate_plugins.py`
+- [x] run `claude plugin validate ./autopilot` when the `claude` CLI is present
+- [x] check that each point (a) to (i) and each "Done when" item of Story 6 has a test
+- [x] check that new tests use only their own temp paths, no POSIX-only call without a Windows branch, and no real login
 
 ### Task 10: Update documentation and the backlog
 
