@@ -493,7 +493,8 @@ class ReportCase(ToolCase):
         env = mock.patch.dict(os.environ, {
             'HOME': str(self.home), 'USERPROFILE': str(self.home), 'PATH': str(self.bin),
             'PATHEXT': '.exe;.cmd', 'RALPHEX_CONFIG_DIR': str(configs / 'ralphex'),
-            'AGROUTER_CONFIG_DIR': str(configs / 'agrouter')})
+            'AGROUTER_CONFIG_DIR': str(configs / 'agrouter'),
+            'AUTOPILOT_STATE_DIR': str(configs / 'state')})  # the version cache is there
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop('AUTOPILOT_CLI', None)  # patch.dict restores it

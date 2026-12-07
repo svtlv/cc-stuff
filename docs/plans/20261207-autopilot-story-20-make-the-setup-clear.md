@@ -862,23 +862,23 @@ Note from Task 18: `references/final-check.md` of setup has the final check: the
 
 Note from Task 13: `templates.read_router_template(program, env)` raises `templates.TemplateError` already, and `router_template()` still ends the command. Do the same for `runner_template`. `capabilities.router_settings(text, paths)` merges a router template with config files.
 
-- [ ] let `runner_template` and `router_template` raise an error that a caller can catch; `config-init` keeps its messages
-- [ ] in `templates.py`, read a template into key names, built-in values and comment text, per section and key; read active and commented key lines, not prose
-- [ ] take the built-in value from the first line of a key; treat the lines from the first repeated key to the next section as comment text (decision 26)
-- [ ] in `templaterecord.py`, write the record with `common.write_json` under a file lock (decision 26)
-- [ ] add the version cache of decision 26 to `updates.py`: path, size and time of the tool file, with its version line, kept in the record
-- [ ] make `tool_info`, `runner_has_plan_review` and the codex version checks of `doctor` and `codex_status` read the version cache; `--setup`, `AP tools` and `setup-check` read again (decision 7)
-- [ ] find the version as in decision 26; read a template only when the version is not the recorded one
-- [ ] compare the new template with the record: `new`, `choice`, `default`, and the removed list (decisions 27 and 28)
-- [ ] keep open changes over a second upgrade; a failed template read changes no record
-- [ ] add `AP config-changes`: list the open changes, and `--answer <id>=applied|keep`, more than one for each call
-- [ ] add the command and the two modules to `driver.md`
-- [ ] write tests: a new setting, a changed comment text and a changed built-in value each appear one time; after the answer they do not come back
-- [ ] write tests: the same version gives none and starts no process; a second upgrade keeps open changes; a failed read changes nothing
-- [ ] write a test: a second plain `doctor` with the same tool files starts no `--version` process at all (runner, router, codex); a changed tool file starts one for that tool
-- [ ] write tests: no record records the version and gives no question; the record holds no value of a user file
-- [ ] write a test with a fixture that has the long context example: `[classifier.typesafe]` records `request_tokens = 30000`, `bytes_per_token = 3` and `long_context = false`, and no `timeout`; `[agrouter] timeout` records `30s`
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 21
+- [x] let `runner_template` and `router_template` raise an error that a caller can catch; `config-init` keeps its messages
+- [x] in `templates.py`, read a template into key names, built-in values and comment text, per section and key; read active and commented key lines, not prose
+- [x] take the built-in value from the first line of a key; treat the lines from the first repeated key to the next section as comment text (decision 26)
+- [x] in `templaterecord.py`, write the record with `common.write_json` under a file lock (decision 26)
+- [x] add the version cache of decision 26 to `updates.py`: path, size and time of the tool file, with its version line, kept in the record
+- [x] make `tool_info`, `runner_has_plan_review` and the codex version checks of `doctor` and `codex_status` read the version cache; `--setup`, `AP tools` and `setup-check` read again (decision 7)
+- [x] find the version as in decision 26; read a template only when the version is not the recorded one
+- [x] compare the new template with the record: `new`, `choice`, `default`, and the removed list (decisions 27 and 28)
+- [x] keep open changes over a second upgrade; a failed template read changes no record
+- [x] add `AP config-changes`: list the open changes, and `--answer <id>=applied|keep`, more than one for each call
+- [x] add the command and the two modules to `driver.md`
+- [x] write tests: a new setting, a changed comment text and a changed built-in value each appear one time; after the answer they do not come back
+- [x] write tests: the same version gives none and starts no process; a second upgrade keeps open changes; a failed read changes nothing
+- [x] write a test: a second plain `doctor` with the same tool files starts no `--version` process at all (runner, router, codex); a changed tool file starts one for that tool
+- [x] write tests: no record records the version and gives no question; the record holds no value of a user file
+- [x] write a test with a fixture that has the long context example: `[classifier.typesafe]` records `request_tokens = 30000`, `bytes_per_token = 3` and `long_context = false`, and no `timeout`; `[agrouter] timeout` records `30s`
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 21
 
 ### Task 21: Check the user files and add the changes to the gate
 
@@ -886,6 +886,10 @@ Note from Task 13: `templates.read_router_template(program, env)` raises `templa
 - Create: `autopilot_driver/configvalid.py`
 - Modify: `autopilot_driver/configchanges.py`, `doctor.py`, `gate.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_changes.py`
+
+Note from Task 20: `configchanges.detect()` brings the record up to date. `configchanges.open_changes()` lists the open `new`, `default` and `choice` changes, not yet filtered by user files. The removed list is `templaterecord.read()['templates'][tool]['removed']`: `{section: {key: {value, text, version, candidates}}}`. `templaterecord.update()` is not reentrant, so read no tool version inside it. `ChangesCase` in `tests/test_autopilot_changes.py` patches the version runs and template reads.
+
+Note from Task 20: `KilledInsideSpawn` in `test_autopilot_resume.py` fails while another worktree runs its tests (backlog item `20261207-autopilot-resume-tests-match-other-checkouts.md`). It passes with another value of `PLAN`.
 
 - [ ] filter the changes with the active lines of the global and repository files (decision 27)
 - [ ] report `removed` for each file that sets the key, also in a repository that comes after the upgrade

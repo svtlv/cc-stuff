@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import capabilities, common, gate, remotes, toolcheck
+from . import capabilities, common, gate, remotes, toolcheck, updates
 from .common import CLI_NAMES, detect_host, ROUTER
 from .ini import cli_config_paths, merged
 
@@ -187,14 +187,26 @@ def remote_of(repo):
     return name, remotes.remote_host(url, repo), hostname
 
 
+def read_again(result, env=None):
+    """Read the version of a tool that a check started into the cache again; result of that check.
+
+    A file of the repository never starts, so none is read.
+    """
+    if result.get('starts'):
+        updates.tool_info(result['path'], env, fresh=True)
+    return result
+
+
 def autopilot_group(host, full, routed):
     def tool(key, why, needed=True, result=None):
         result = result or check(key, host, full)
         return row('autopilot', key, result, host, why, needed=needed)
 
     return [
-        lambda: tool(CLI_NAMES[0], 'the plan runner', result=runner_check(host, full)),
-        lambda: tool(ROUTER, 'the model router', needed=routed),
+        lambda: tool(CLI_NAMES[0], 'the plan runner',
+                     result=read_again(runner_check(host, full))),
+        lambda: tool(ROUTER, 'the model router', needed=routed,
+                     result=read_again(check(ROUTER, host, full))),
         lambda: tool('git', 'commits, branches and worktrees'),
         lambda: tool('python', 'the autopilot driver', result=python_check()),
     ]
@@ -202,6 +214,8 @@ def autopilot_group(host, full, routed):
 
 def agent_row(name, host, full):
     result = check(name, host, full, CODEX_MIN if name == 'codex' else None)
+    if name == 'codex':
+        read_again(result)  # before the login check, which reads the version from the cache
     found = row('agents', name, result, host, 'coding agent', needed=False)
     if full and runnable(result):
         found['login'] = agent_login(name, result['path'])

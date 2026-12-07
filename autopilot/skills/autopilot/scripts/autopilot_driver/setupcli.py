@@ -1,5 +1,5 @@
-"""The setup commands and their parsers: `classifier`, `notifications`, `tools` and
-`setup-check`.
+"""The setup commands and their parsers: `classifier`, `notifications`, `tools`, `setup-check`
+and `config-changes`.
 
 cli.build_parser calls add_parsers. No output of these commands holds a secret.
 """
@@ -7,8 +7,8 @@ import os
 import shutil
 import sys
 
-from . import (account, classifier, common, findcli, notify, sessions, setupcheck, templates,
-               tools, userconfig)
+from . import (account, classifier, common, configchanges, findcli, notify, sessions, setupcheck,
+               templates, tools, userconfig)
 from .ini import cli_config_paths, in_repository, ralphex_items, router_config_paths
 
 ROUTER_FIX = ('install agrouter with the autopilot-setup skill (references/install.md), then run '
@@ -186,3 +186,11 @@ def add_parsers(sub):
         'the router: agrouter can send the question again after an overload answer, until its '
         'short timeout'))
     s.set_defaults(fn=cmd_setup_check)
+
+    s = sub.add_parser('config-changes', description=(
+        'The settings that a new version of ralphex, agrouter or autopilot changed in its config '
+        'template: new keys, other built-in values and other comment text. It writes no config '
+        'file and shows no value of one. --answer closes a change, so it does not come back.'))
+    s.add_argument('--answer', action='append', metavar='ID=applied|keep',
+                   help='remember the answer of one change; give it again for each change')
+    s.set_defaults(fn=configchanges.cmd_config_changes)

@@ -10,8 +10,8 @@ from pathlib import Path
 from . import common, configfile
 from .common import command_kwargs, die, emit, ROUTER, SCRIPT, state_root
 from .findcli import find_cli
-from .ini import (HEADER_RE, LINE_BREAK, LOCK_HELD_ENV, config_lock, in_repository, ini_set,
-                  is_private, key_as_read, lock_repo)
+from .ini import (config_lines, HEADER_RE, LINE_BREAK, LOCK_HELD_ENV, config_lock, in_repository,
+                  ini_set, is_private, key_as_read, lock_repo, redact)
 from .timing import fmt_duration, POLICY
 
 
@@ -64,23 +64,32 @@ def active_with_comments(text):
     return out
 
 
-def runner_template():
-    cli = find_cli()
-    if not cli:
-        die('not installed: ralphex.windows; run the autopilot-setup skill first')
+class TemplateError(Exception):
+    """A tool gave no config template; the text says why."""
+
+
+def read_runner_template(program):
+    """The runner's embedded default config, as `--dump-defaults` writes it."""
     tmp = state_root() / f'dump-{secrets.token_hex(4)}'
     try:
-        code, out = common.run_quiet([cli, '--dump-defaults', str(tmp)], timeout=60)
+        code, out = common.run_quiet([program, '--dump-defaults', str(tmp)], timeout=60)
         src = tmp / 'config'
         if code != 0 or not src.exists():
-            die(f'--dump-defaults failed: {out[-300:]}')
+            raise TemplateError(f'--dump-defaults failed: {out[-300:]}')
         return src.read_text(encoding='utf-8')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-class TemplateError(Exception):
-    """A tool gave no config template; the text says why."""
+def runner_template():
+    """read_runner_template for a command: an error ends it."""
+    cli = find_cli()
+    if not cli:
+        die('not installed: ralphex.windows; run the autopilot-setup skill first')
+    try:
+        return read_runner_template(cli)
+    except TemplateError as exc:
+        die(str(exc))
 
 
 def read_router_template(program=ROUTER, env=None):
@@ -140,6 +149,60 @@ def autopilot_template():
         if remind:
             lines.append(f'# {key}.remind = {fmt_duration(remind)}')
     return '\n'.join(lines) + '\n'
+
+
+# a key line of a template, active or commented out. A prose line is not one: its first word is
+# not followed by `=`, and a key starts with a small letter (unlike an environment variable)
+TEMPLATE_KEY = re.compile(r'^(?:[#;]\s*)?([a-z][A-Za-z0-9_.-]*)\s*=(.*)$')
+
+
+def parse_template(text):
+    """{section: {'text': str, 'keys': {key: {'value': str, 'text': str}}}} of a template.
+
+    '' is the section of the top keys. value is the built-in value. The text of a key is the
+    comment block directly above it. Every other comment is text of a section: of the next
+    header, or of the current section when a key comes first. A template can repeat a key as an
+    example: the first line gives the value, and from the first repeated key to the next header
+    each line is only text of the current section.
+    """
+    sections, name, example = {}, '', False
+    notes, blocks = [], []  # the comment block that runs now; the ones a blank line ended
+
+    def section(title):
+        return sections.setdefault(title, {'text': [], 'keys': {}})
+
+    for line in config_lines(text):
+        line = line.strip()
+        header = HEADER_RE.match(line)
+        if header:
+            name, example = header.group(2).strip(), False
+            section(name)['text'] += blocks + notes
+            notes, blocks = [], []
+            continue
+        match = None if example else TEMPLATE_KEY.match(line)
+        if match:
+            keys = section(name)['keys']
+            key = match.group(1)
+            section(name)['text'] += blocks
+            blocks = []
+            if key not in keys:
+                keys[key] = {'value': redact(key, match.group(2).strip()),
+                             'text': '\n'.join(notes)}
+                notes = []
+                continue
+            example = True
+        if line:
+            notes.append(re.sub(r'^[#;] ?', '', line))
+        elif example:
+            section(name)['text'] += notes
+            notes = []
+        else:
+            blocks += notes
+            notes = []
+    if blocks or notes:
+        section(name)['text'] += blocks + notes
+    return {title: {'text': '\n'.join(found['text']), 'keys': found['keys']}
+            for title, found in sections.items()}
 
 
 # sections autopilot no longer reads: the chat decides these per run

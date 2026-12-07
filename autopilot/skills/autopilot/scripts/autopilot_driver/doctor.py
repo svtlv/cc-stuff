@@ -315,6 +315,10 @@ def cmd_doctor(args):
         die(f'cannot read the tool list {args.repo_tools}: {exc}')
     repo = common.git_root()
     cli = find_cli()
+    cli_args = getattr(args, 'cli_args', ())  # the runner flags of the request, after `--`
+    cfg = gate.effective_config(repo, cli_args)
+    # first: with --setup it reads each tool version into the cache again, for the reads below
+    tool_check = tools.report(repo, entries, full=args.setup, cfg=cfg)
     info = {
         'host': detect_host(),
         'os': sys.platform,
@@ -334,9 +338,7 @@ def cmd_doctor(args):
         info['repo_clean'] = not status
         info['branch'] = branch
         info['docs_layout'] = detect_layout(repo)
-    cli_args = getattr(args, 'cli_args', ())  # the runner flags of the request, after `--`
     cpaths, rpaths = gate.config_paths(repo, cli_args), router_config_paths(repo)
-    cfg = gate.effective_config(repo, cli_args)
     info['cli_config'] = {
         'global': str(cpaths[0]), 'global_exists': cpaths[0].exists(),
         'local': str(cpaths[1]) if repo else None,
@@ -443,7 +445,7 @@ def cmd_doctor(args):
             item_names[incomplete[-1]] = 'review_model'
     info['missing_tools'] = missing
     info['setup_incomplete'] = incomplete
-    info['tool_check'] = tools.report(repo, entries, full=args.setup, cfg=cfg)
+    info['tool_check'] = tool_check
     info['notify'] = notify.state(repo, cpaths)
     info['readable_secret_files'] = gate.readable_secret_files(repo)
     info['warnings'] = warnings + [

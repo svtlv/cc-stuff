@@ -123,6 +123,7 @@ def tool_row(name, key, label, result, host, folder):
 def runner_row(env, host, repo):
     command = find_cli(env)
     result = program(command, host, repo) if command else {'found': False}
+    tools.read_again(result, env)
     other = None if result['found'] else find_cli()  # the runner that the chat finds
     folder = os.path.dirname(other) if other and os.path.isfile(other) else None
     return tool_row('ralphex', CLI_NAMES[0], 'the plan runner (ralphex.windows)', result, host,
@@ -132,6 +133,8 @@ def runner_row(env, host, repo):
 def named_row(name, host, chat, repo):
     """The row of a tool that a run finds by its name: agrouter or git."""
     result = program(name, host, repo)
+    if name == ROUTER:
+        tools.read_again(result, host.env)
     folder = None if result['found'] else chat_folder(name, chat)
     return tool_row(name, name, name, result, host, folder)
 
@@ -184,6 +187,8 @@ def agent_check(name, repo, cfg, cli_args, env, host, chat, offline):
         return (None, f'autopilot cannot check the login of {key}'), None
     if result['repo_only']:
         return (None, f'{name} is only inside the repository, so autopilot does not start it'), None
+    if name == 'codex':
+        tools.read_again(result, env)  # the login check then reads the version from the cache
     routed = capabilities.codex_routed(repo or host.cwd, cfg) if name == 'codex' \
         else ROUTER in cfg.get('claude_command', '')
     status = capabilities.codex_status if name == 'codex' else capabilities.claude_status

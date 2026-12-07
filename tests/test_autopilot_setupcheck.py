@@ -499,7 +499,7 @@ class SetupCheckItems(CheckCase):
         self.assertFalse(report['ready'])
         self.assertEqual(self.state(items, 'agent:claude'), (True, False))
         self.assertEqual(self.state(items, 'agent:codex'), (True, False))
-        self.assertEqual(self.runs, [])
+        self.assertEqual([a for a, _ in self.runs if tool_name(a[0]) in ('claude', 'codex')], [])
         self.assertEqual({args for path, args in self.probed
                           if tool_name(path) in ('claude', 'codex')}, {'--version'})
 
@@ -1100,7 +1100,9 @@ class RouterDecision(CheckCase):
         self.assertNotIn('router_decision', items)
         self.assertEqual(self.routes, [])
         self.template.assert_not_called()
-        self.assertEqual([a for a, _ in self.runs if tool_name(a[0]) == 'agrouter'], [])
+        # the one run of the router reads its version, which sends no request
+        self.assertEqual([a[1:] for a, _ in self.runs if tool_name(a[0]) == 'agrouter'],
+                         [['--version']])
 
     def test_no_decision_without_the_router_or_a_key(self):
         (self.tmp / 'agrouter/config').unlink()
