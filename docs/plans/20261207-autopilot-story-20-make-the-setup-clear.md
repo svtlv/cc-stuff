@@ -997,6 +997,8 @@ Note from Task 24: a test that keeps the real `PATH` sets `autopilot_ready.NO_SA
 - [ ] check that each "Done when" item of Story 20 has a test
 - [ ] check that no new test reads the real home folder, uses the network or needs a login
 - [ ] check that no test of the fast gate starts a router decision
+- [ ] user rule (2026-12-07 23:18): autopilot works in any agent host. Check that setup, preflight, the gate and the final check work the same when a Claude Code chat, a Codex chat or an unknown host runs them: no step needs a tool, hook, variable or folder of one host only; each has a path for other hosts in `hosts.md`, chosen by capability. Fix each problem
+- [ ] check the same with only one of `claude` and `codex` installed (each one alone): the gate passes with the configured or the fallback agent, the other CLI is optional, and no text or command needs the missing one. Add tests for each host (Claude Code, Codex, unknown) and for each CLI alone
 - [ ] run `python3 -m unittest discover -s tests`
 - [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
 
@@ -1009,6 +1011,7 @@ Note from Task 24: a test that keeps the real `PATH` sets `autopilot_ready.NO_SA
 Note from Task 19: `autopilot/README.md` still says that only missing tools stop a start, and its "Which model runs each subagent" row does not name "No router" (then the host default applies, with no agrouter call).
 
 - [ ] update the Setup section and the skill table in `autopilot/README.md`: tool check, classifier, key, notifications, final check, the gate for new work, the questions after a new version, and the `PATH` rule of the runner for new work
+- [ ] give the commands for each host (Claude Code, Codex, other hosts) in the README and in the setup skill texts: how to start setup, how to run a skill ("Naming the Commands" in `hosts.md`)
 - [ ] add "Settled in the Story 20 plan" to open questions 26, 27 and 28 in the epic; for 28, say that the record also holds the comment text (decision 26)
 - [ ] in the final check of "Story 20" in the epic, say that the yes covers one router decision with the retries of agrouter (decision 23)
 - [ ] add the backlog item: a ralphex send error in a run log can hold a webhook URL, and autopilot shows log lines
