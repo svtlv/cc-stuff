@@ -452,18 +452,18 @@ Planned module splits. Each task adds its row to the Code Layout table and diagr
 - Modify: `autopilot_driver/cli.py`, `configfile.py`, `autopilot/skills/autopilot/references/driver.md`
 - Create: `tests/test_autopilot_setup.py`, `tests/fixtures/agrouter-template.config`
 
-- [ ] add `userconfig.py`: create from a template, add missing lines (decision 8), find line numbers, refuse a repository file (decision 9)
-- [ ] give `configfile.write_atomic` an option that sets mode 0600 on a new file and on an empty file that it fills (today it keeps the old mode); create a missing config folder with mode 0700
-- [ ] build the editor command from the system and a `which` argument: `nano +<line> <path>`, else `vim` or `vi`; `notepad "<path>"` on Windows; quote the path
-- [ ] add `classifier.py`: effective provider and its source, the repository provider, `key_set`, `key_source`, `env_key_set`
-- [ ] add `AP classifier [--provider typesafe|openai]` in `setupcli.py`, and call its parser function from `cli.build_parser`: without the option it only reads, also with no agrouter; the JSON output holds no key
-- [ ] when `--provider` needs the template (a missing or empty file) and agrouter is not installed, write nothing: exit code 1, with `ok: false`, `error: "agrouter_missing"`, the path and the install fix
-- [ ] add the modules and the command to `driver.md`
-- [ ] write tests for both providers: missing file, empty file (also one with mode 0644, which gets 0600), commented template, mode 0600, `AGROUTER_CONFIG_DIR` and the default path
-- [ ] write tests: active content keeps every line, a provider change keeps the old key, a second run changes nothing
-- [ ] write tests: path, line and editor command for macOS, Linux and Windows; no output holds the key; refusal in a repository
-- [ ] write tests with no agrouter: `--provider` on a missing and on an empty file changes nothing and gives `agrouter_missing`; the read form works
-- [ ] run only the changed test files while you work; at the end run `python3 -m unittest discover -s tests` one time - must pass before task 2
+- [x] add `userconfig.py`: create from a template, add missing lines (decision 8), find line numbers, refuse a repository file (decision 9)
+- [x] give `configfile.write_atomic` an option that sets mode 0600 on a new file and on an empty file that it fills (today it keeps the old mode); create a missing config folder with mode 0700
+- [x] build the editor command from the system and a `which` argument: `nano +<line> <path>`, else `vim` or `vi`; `notepad "<path>"` on Windows; quote the path
+- [x] add `classifier.py`: effective provider and its source, the repository provider, `key_set`, `key_source`, `env_key_set`
+- [x] add `AP classifier [--provider typesafe|openai]` in `setupcli.py`, and call its parser function from `cli.build_parser`: without the option it only reads, also with no agrouter; the JSON output holds no key
+- [x] when `--provider` needs the template (a missing or empty file) and agrouter is not installed, write nothing: exit code 1, with `ok: false`, `error: "agrouter_missing"`, the path and the install fix
+- [x] add the modules and the command to `driver.md`
+- [x] write tests for both providers: missing file, empty file (also one with mode 0644, which gets 0600), commented template, mode 0600, `AGROUTER_CONFIG_DIR` and the default path
+- [x] write tests: active content keeps every line, a provider change keeps the old key, a second run changes nothing
+- [x] write tests: path, line and editor command for macOS, Linux and Windows; no output holds the key; refusal in a repository
+- [x] write tests with no agrouter: `--provider` on a missing and on an empty file changes nothing and gives `agrouter_missing`; the read form works
+- [x] run only the changed test files while you work; at the end run `python3 -m unittest discover -s tests` one time - must pass before task 2
 
 ### Task 2: Protect notification secrets everywhere
 

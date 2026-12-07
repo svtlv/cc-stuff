@@ -34,8 +34,8 @@ Settled answers of Story 16 (built in, no config key):
   agrouter sends the doc text to the classifier of the user. Paths of the global config of the
   user may point anywhere (shared docs).
 
-Layer: this module sits with `capabilities`. It imports `capabilities`, `docsconfig`, `ini`
-and `common`.
+Layer: this module sits above `capabilities`. It imports `capabilities`, `classifier`,
+`docsconfig`, `ini` and `common`.
 """
 import argparse
 import json
@@ -44,6 +44,8 @@ from pathlib import Path
 
 from . import common
 from .capabilities import router_catalog
+# `autopilot-setup` writes one of these providers into the repository
+from .classifier import PROVIDERS as KNOWN_PROVIDERS
 from .docsconfig import claude_docs
 from .ini import (cli_config_paths, config_lines, key_name, merged, read_config, section_name,
                   split_key, unquote)
@@ -203,7 +205,6 @@ def failure_text(reason):
 
 
 UNSAFE_KEYS = ('url', 'api_key', 'classifier_provider')
-KNOWN_PROVIDERS = ('typesafe', 'openai')  # `autopilot-setup` writes one of them into the repository
 
 
 def known_provider_line(line):

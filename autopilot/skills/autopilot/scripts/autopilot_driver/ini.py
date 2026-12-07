@@ -129,15 +129,17 @@ def config_lines(text):
     return text.split('\n')
 
 
-def ini_active(text):
-    """Yield (section, key, value) for active lines.
+def ini_items(text):
+    """Yield (start, stop, section, key, value) for section headers and active key lines.
 
-    A value that ends in a backslash continues on the next lines, as the agrouter parser reads it.
+    config_lines(text)[start:stop] holds the item; a header has the key None. A value that ends
+    in a backslash continues on the next lines, as the agrouter parser reads it.
     """
     section = None
     lines = config_lines(text)
     i = 0
     while i < len(lines):
+        start = i
         line = lines[i].strip()
         i += 1
         if not line or line[0] in '#;':
@@ -145,6 +147,7 @@ def ini_active(text):
         name = section_name(line)
         if name is not None:
             section = name
+            yield start, i, section, None, None
             continue
         pair = split_key(line)
         if not pair:
@@ -161,7 +164,14 @@ def ini_active(text):
                 if not value.endswith('\\'):
                     break
                 value = value[:-1]
-        yield section, key, value
+        yield start, i, section, key, value
+
+
+def ini_active(text):
+    """Yield (section, key, value) for active lines (see ini_items)."""
+    for _, _, section, key, value in ini_items(text):
+        if key is not None:
+            yield section, key, value
 
 
 GO_FALSE = ('0', 'f', 'F', 'FALSE', 'false', 'False')  # what agrouter's Go ParseBool reads as false

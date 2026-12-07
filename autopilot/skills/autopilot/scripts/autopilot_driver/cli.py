@@ -2,7 +2,7 @@
 import argparse
 import sys
 
-from . import common
+from . import common, setupcli
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
 from .timing import cmd_policy, cmd_timer
@@ -55,6 +55,7 @@ def build_parser(description=None):
     s.add_argument('--skip-updates', action='store_true',
                    help='stop offering the releases --updates reports now')
     s.set_defaults(fn=cmd_doctor)
+    setupcli.add_parsers(sub)
     s = sub.add_parser('plan')
     s.add_argument('--desc', help='what to plan (required unless --flow and --step)')
     s.add_argument('--max-restarts', type=int, default=2)
