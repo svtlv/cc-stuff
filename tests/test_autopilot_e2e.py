@@ -14,6 +14,9 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot import FAKE, python_tool  # noqa: E402
 from test_autopilot_flows import DESIGN, DRIVER, git  # noqa: E402
 from test_autopilot_steps import EPIC, PLAN, SMALL, EpicRepo  # noqa: E402

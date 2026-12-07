@@ -12,6 +12,9 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN, FlowRepo  # noqa: E402
 from test_autopilot_steps import EPIC, EpicRepo  # noqa: E402
 from autopilot_driver import (  # noqa: E402

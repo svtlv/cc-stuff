@@ -77,7 +77,10 @@ def flow_baseline(flow):
     if not flow:
         return None
     if common.FLOW_ID_RE.fullmatch(flow):
-        info = read_json(state_root() / 'flows' / flow / 'flow.json', {}) or {}
+        folder = state_root() / 'flows' / flow
+        if not (folder / 'flow.json').exists():
+            common.on_missing(folder)
+        info = read_json(folder / 'flow.json', {}) or {}
         if isinstance(info.get('baseline'), dict):
             return info['baseline']
     root = state_root() / 'sessions'

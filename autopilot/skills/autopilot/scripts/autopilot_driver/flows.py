@@ -56,7 +56,10 @@ def load_flow(flow):
     """The flow.json of a flow, or None for no flow, a bad id or a flow without one (v1)."""
     if not flow or not FLOW_ID_RE.fullmatch(flow):
         return None
-    info = read_json(flow_file(flow))
+    path = flow_file(flow)
+    if not path.exists():
+        common.on_missing(path.parent)  # a lost state folder: the mirror brings it back
+    info = read_json(path)
     return info if isinstance(info, dict) else None
 
 
@@ -78,6 +81,8 @@ def edit_flow(flow):
         raise FlowError(f'bad flow id: {flow!r}')
     folder = common.flow_dir(flow)
     missing = f'unknown flow {flow}: it has no flow.json; start it with flow start'
+    if not (folder / 'flow.json').is_file():
+        common.on_missing(folder)
     if not (folder / 'flow.json').is_file():  # no lock file in the folder of an unknown flow
         raise FlowError(missing)
     with common.file_lock(folder / 'flow.lock'):

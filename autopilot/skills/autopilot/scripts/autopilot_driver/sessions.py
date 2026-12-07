@@ -161,6 +161,7 @@ def launch_supervisor(sdir, repo, flow):
         problem = launch_problem(flow)
         if problem:
             moved = (read_json(sdir / 'session.json', {}).get('worktree') or {})
+            common.on_removed(sdir)
             shutil.rmtree(sdir, ignore_errors=True)  # nothing started: no session to report
             die(problem + (f"; the files of this run are in {moved['path']}"
                            if moved.get('moved') else ''))
@@ -310,6 +311,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
     if reserved and sdir.exists():  # the half-made folder of a killed launch: no session.json
+        common.on_removed(sdir)
         shutil.rmtree(sdir)
     common.make_dirs(sdir / 'inbox')
     review_only = (extra or {}).get('mode') == 'review'

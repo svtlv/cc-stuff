@@ -15,6 +15,9 @@ import unittest.mock
 from contextlib import redirect_stdout
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402

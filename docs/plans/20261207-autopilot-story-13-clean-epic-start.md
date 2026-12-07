@@ -186,20 +186,20 @@ Test rules (key rules of "Rules for every task"):
 - A shell command that runs the driver sets `AUTOPILOT_MIRROR_FENCE` to its own temp folder in the same call.
 - Do the fence step FIRST, before any test run with mirror code. Never list or change the real mirror folder from a test.
 
-- [ ] Write the fence first: `tests/autopilot_fence.py` sets `AUTOPILOT_MIRROR_FENCE` to a new empty temp folder, so the mirror is off. Each autopilot test module imports it
-- [ ] Only the mirror and kill tests set the fence to the temp folder that holds their temp repository. This keeps the synced mirror writes out of the other tests
-- [ ] Free lines in `common.py` (move one self-contained block out, keep its names in `common`). Add the hooks after `atomic_write`, `append_jsonl`, the journal delete, and for a missing `flow.json` or session folder
-- [ ] No import cycle: the hooks are callbacks in `common` that do nothing by default. `mirror.py` imports `common` and registers its functions at import. `common` and `journal` never import `mirror`
-- [ ] `cli.py` imports `mirror`. Each driver process (a command, the supervisor, a shim) starts through `autopilot.py` and `cli`, so each one loads the callbacks
-- [ ] `mirror.py` mirrors to `<git common dir>/autopilot-mirror/`: flow folder (`flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`) and session folder (`session.json`, `state.json`, `decisions.jsonl`, `ops/`). No leases, no locks
-- [ ] Find the Git common folder once for each flow or session folder, and cache it
-- [ ] A log line is appended to the mirror log, so a new short log never replaces the long one. A mirror error never fails the state write. A session folder that the driver removes on purpose leaves the mirror too
-- [ ] Restore under one lock: add only missing files, and a log that is shorter than its mirror. A flow restore also brings its sessions
-- [ ] `load_flow`, `edit_flow` (before its `is_file()` check), `flow_baseline` and `session_dir` restore. The trigger is a missing `flow.json` or `session.json`, not only a missing folder. Log one `recovery` decision, and `flow next` posts one update line once
-- [ ] Document the automatic restore in `recovery.md`
-- [ ] Tests: the mirrored files; restore after a deleted state root through `flow status`, `flow next` and a worker command; a finished journal does not come back; the fence blocks a Git folder outside it
-- [ ] Tests: `flow.json` alone is deleted, and `set_step` and `flow_baseline` still work; one `autopilot.py` process writes the mirror
-- [ ] Run the test suite: it must pass
+- [x] Write the fence first: `tests/autopilot_fence.py` sets `AUTOPILOT_MIRROR_FENCE` to a new empty temp folder, so the mirror is off. Each autopilot test module imports it
+- [x] Only the mirror and kill tests set the fence to the temp folder that holds their temp repository. This keeps the synced mirror writes out of the other tests
+- [x] Free lines in `common.py` (move one self-contained block out, keep its names in `common`). Add the hooks after `atomic_write`, `append_jsonl`, the journal delete, and for a missing `flow.json` or session folder
+- [x] No import cycle: the hooks are callbacks in `common` that do nothing by default. `mirror.py` imports `common` and registers its functions at import. `common` and `journal` never import `mirror`
+- [x] `cli.py` imports `mirror`. Each driver process (a command, the supervisor, a shim) starts through `autopilot.py` and `cli`, so each one loads the callbacks
+- [x] `mirror.py` mirrors to `<git common dir>/autopilot-mirror/`: flow folder (`flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`) and session folder (`session.json`, `state.json`, `decisions.jsonl`, `ops/`). No leases, no locks
+- [x] Find the Git common folder once for each flow or session folder, and cache it
+- [x] A log line is appended to the mirror log, so a new short log never replaces the long one. A mirror error never fails the state write. A session folder that the driver removes on purpose leaves the mirror too
+- [x] Restore under one lock: add only missing files, and a log that is shorter than its mirror. A flow restore also brings its sessions
+- [x] `load_flow`, `edit_flow` (before its `is_file()` check), `flow_baseline` and `session_dir` restore. The trigger is a missing `flow.json` or `session.json`, not only a missing folder. Log one `recovery` decision, and `flow next` posts one update line once
+- [x] Document the automatic restore in `recovery.md`
+- [x] Tests: the mirrored files; restore after a deleted state root through `flow status`, `flow next` and a worker command; a finished journal does not come back; the fence blocks a Git folder outside it
+- [x] Tests: `flow.json` alone is deleted, and `set_step` and `flow_baseline` still work; one `autopilot.py` process writes the mirror
+- [x] Run the test suite: it must pass
 
 ### Task 6: The supervisor survives a lost state folder or worktree
 

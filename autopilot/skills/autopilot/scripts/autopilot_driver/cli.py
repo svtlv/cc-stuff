@@ -3,6 +3,7 @@ import argparse
 import sys
 
 from . import common
+from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
 from .timing import cmd_policy, cmd_timer

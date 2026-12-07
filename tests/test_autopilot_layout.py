@@ -7,6 +7,9 @@ import re
 import sys
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 ENTRY = SCRIPTS / 'autopilot.py'
@@ -238,12 +241,13 @@ class DocsMatchTheDriver(unittest.TestCase):
         self.assertEqual(documented, code)
 
 
-TEST_ONLY_HOOKS = re.compile(r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE)\b')
+TEST_ONLY_HOOKS = re.compile(
+    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE)\b')
 
 
 class TestOnlyHooksStayHidden(unittest.TestCase):
-    """AUTOPILOT_CRASH_AT and AUTOPILOT_LOCK_STALE are for the tests: driver.md documents them
-    as test-only hooks, and no skill, --help text or config template offers them to a user."""
+    """AUTOPILOT_CRASH_AT, AUTOPILOT_LOCK_STALE and AUTOPILOT_MIRROR_FENCE are for the tests:
+    driver.md documents them as test-only hooks, and no skill, --help text or config template offers them to a user."""
 
     def test_no_skill_names_a_test_only_hook(self):
         skills = sorted(SKILLS.glob('*/SKILL.md'))
@@ -269,10 +273,10 @@ class TestOnlyHooksStayHidden(unittest.TestCase):
             with self.subTest(command=name):
                 self.assertIsNone(TEST_ONLY_HOOKS.search(text))
 
-    def test_driver_md_documents_both_hooks_as_test_only(self):
+    def test_driver_md_documents_each_hook_as_test_only(self):
         text = DRIVER_DOC.read_text(encoding='utf-8')
         hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
-        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE'):
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE'):
             self.assertIn(f'`{name}=', hooks)
 
 

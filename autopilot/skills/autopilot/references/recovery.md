@@ -39,6 +39,20 @@ of the state folder (`state_dir` in `AP doctor --json`): `flows/<flow>/ops/`,
 "Kill Safety" in `driver.md`). When the driver has a `flow recover`
 command, use it to find and finish the pending operations of a flow.
 
+## A Lost State Folder
+
+The driver keeps a copy of each flow and session record in
+`<git common dir>/autopilot-mirror/` ("The State Mirror" in `driver.md`).
+Run any command of the flow from the repository (`AP flow status`,
+`AP flow next`, a worker command). When `flow.json` or `session.json` is
+missing, the command restores it first, with the other lost records. A
+flow brings its sessions too.
+
+- A restore adds only the missing files, and a log that is shorter than
+  its copy. It never replaces a file that is there.
+- It logs one `recovery` decision. `flow next` posts it as one update line.
+- Do not copy or delete files in the mirror by hand.
+
 ## Known Problems
 
 | Signal in `last_error` / `recent_errors` | Fix | Safe without asking |

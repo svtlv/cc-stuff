@@ -198,6 +198,8 @@ class SupervisorCore:
         bindir = write_shims(self.sdir, self.run_tmp / 'bin')
         env['PATH'] = str(bindir) + os.pathsep + env.get('PATH', '')
         env['AUTOPILOT_STATE_DIR'] = str(common.make_dirs(self.run_tmp / 'state'))
+        # a driver command of a task never reads or writes the mirror of a real repository
+        env['AUTOPILOT_MIRROR_FENCE'] = str(self.run_tmp)
         env.pop('AUTOPILOT_SESSION', None)
         return env
 

@@ -276,6 +276,7 @@ the live state.
 |---|---|
 | `AUTOPILOT_STATE_DIR` | `state/` in a new temp folder of the supervisor (unset would give the live default) |
 | `AUTOPILOT_SESSION` | removed |
+| `AUTOPILOT_MIRROR_FENCE` | the same temp folder, so a driver command of a task never reads or writes the state mirror of a real repository |
 | `PATH` | `bin/` of the same temp folder first: the `fzf` and `autopilot-editor` shims |
 
 Each shim holds the session folder in its own text and passes it to
@@ -480,9 +481,30 @@ When another live supervisor registered first, it exits and writes nothing.
 So a rerun that comes before the orphan supervisor registered can start a
 second supervisor, but only one of the two starts a runner.
 
+### The State Mirror
+
+The driver copies the records of each flow and session into
+`<git common dir>/autopilot-mirror/`, with the layout of the state folder
+(`mirror.py`). A lost state folder then comes back from the Git folder
+("A Lost State Folder" in `recovery.md`).
+
+| Folder | Mirrored |
+|---|---|
+| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/` |
+| `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `ops/` |
+
+Leases and locks are not mirrored. `cli` imports `mirror`, which puts its
+functions into the hooks of `common`: `on_written` (after `atomic_write`),
+`on_appended` (after `append_jsonl`), `on_removed` (before the driver
+deletes a journal or a session folder) and `on_missing` (a flow or session
+folder with no `flow.json` or `session.json`). `common` and `journal` never
+import `mirror`. A line of a log is appended to the mirror log, so a new
+short log never replaces the long one. A mirror error never fails the
+state write.
+
 ### Test-Only Hooks
 
-Two environment variables exist for the tests only. They are not user
+Three environment variables exist for the tests only. They are not user
 settings: no `SKILL.md`, no `--help` text and no config template names
 them.
 
@@ -490,6 +512,7 @@ them.
 |---|---|
 | `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started` and `proc.supervisor.started` (the child keeps running). |
 | `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
+| `AUTOPILOT_MIRROR_FENCE=<folder>` | The driver reads and writes a state mirror only in a Git folder below `<folder>`. `tests/autopilot_fence.py` sets it to an empty folder, so the mirror is off; the mirror and kill tests set it to the folder of their temporary repository. The runner environment sets it too. |
 
 The kill matrix (`tests/test_autopilot_kill.py`) runs the real CLI with
 each crash point. It checks that the state is sound, runs the command
@@ -552,14 +575,14 @@ autopilot.py
         uncommitted
         timing · place · docsconfig · layout · routerlog
         plancheck
-        ini · configfile · journal · limits · remotes · updates · wake · worktree
+        ini · configfile · journal · limits · mirror · remotes · updates · wake · worktree
         sleepguard
         jobs
         account
         hostenv
         common
         procinfo
-        patterns
+        patterns · readers
 ```
 **Note:** each line imports only from the lines below it, so the package
 has no import cycles. The shared helpers (`WINDOWS`, `run_quiet`,
@@ -568,7 +591,9 @@ called as `common.<name>`, so one test patch reaches every caller.
 
 | Module (in `scripts/autopilot_driver/`) | Concern |
 |---|---|
-| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`, `read_jsonl`), the test-only crash hook (`crash_point`) and the labelled children of `run_quiet` (`CHILD_WATCH`) |
+| `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`; the readers come from `readers`), the hooks of the state mirror, the test-only crash hook (`crash_point`) and the labelled children of `run_quiet` (`CHILD_WATCH`) |
+| `readers.py` | the tolerant readers of the state files (`read_json`, `read_jsonl`); `common` keeps their names |
+| `mirror.py` | the state mirror in `<git common dir>/autopilot-mirror/`: the copy of each flow and session write, and the restore of lost records; it registers its functions in the hooks of `common` |
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, a child that outlives a killed parent (`run_child`) |
 | `account.py` | the account record (`current`, `label`, `same`, `key`, `env_for`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/limits`, `chataccount`, `quota` and `cli` import it |

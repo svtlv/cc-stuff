@@ -20,6 +20,9 @@ import types
 import unittest
 import unittest.mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
@@ -257,6 +260,8 @@ class RunnerEnvironment(unittest.TestCase):
                     with self.subTest(name=name):
                         self.assertNotIn(str(root), value)
                 self.assertFalse((sdir / 'bin').exists())
+                # a driver command of a task reaches no real state mirror
+                self.assertEqual(env['AUTOPILOT_MIRROR_FENCE'], str(first))
             finally:
                 sup.remove_runner_folder()
                 sup.log.close()

@@ -23,6 +23,9 @@ import types
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 CLI = SCRIPTS / 'autopilot.py'
@@ -153,7 +156,9 @@ class KillCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name).resolve()
         self.state = self.dir / 'state'
-        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state)})
+        # the mirror is on for the temporary repositories below this folder only
+        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state),
+                                               'AUTOPILOT_MIRROR_FENCE': str(self.dir)})
         patcher.start()
         self.addCleanup(patcher.stop)
         for name in TEST_ONLY:
