@@ -598,6 +598,7 @@ class DesignStartMoves(EpicRepo):
         self.assertIn('(20261201-two.md)', nav)
         self.assertEqual({e['state'] for e in backlog.load_record(flow)['items'].values()},
                          {'merged'})
+        self.assertEqual(backlog.land_items(flow, wt), [])  # design publish adds none again
         self.assertEqual(self.status(), [])
         self.assertEqual(self.status(wt), [])
         self.assertFalse((self.repo / 'docs').exists())
@@ -1509,6 +1510,13 @@ class MergeCleanup(EpicRepo):
         self.assertFalse(wt.exists())
         self.assertFalse(self.local(branch))
         self.assertIsNone(self.remote_sha(branch))
+        self.assertEqual(sorted(git(self.repo, 'for-each-ref', '--format=%(refname:short)',
+                                    'refs/heads').splitlines()), sorted([EPIC, self.branch]))
+        trees = [line.split(' ', 1)[1] for line in
+                 git(self.repo, 'worktree', 'list', '--porcelain').splitlines()
+                 if line.startswith('worktree ')]
+        self.assertEqual({Path(t).resolve() for t in trees},
+                         {self.repo.resolve(), self.epic_wt(flow).resolve()})
         self.assertEqual((self.repo / '.ralphex/config').read_text(encoding='utf-8'), 'x = 1\n')
         self.assertEqual(self.decisions(flow), [])
         self.assertTrue(self.ap('flow', 'status', '--flow', flow)['steps']['1']['worktree_removed'])

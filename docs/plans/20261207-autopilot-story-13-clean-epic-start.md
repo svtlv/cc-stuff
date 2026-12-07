@@ -305,11 +305,11 @@ Test rules (key rules of "Rules for every task"):
 - A shell command that runs the driver sets `AUTOPILOT_MIRROR_FENCE` to its own temp folder in the same call.
 - A missing test that you add obeys the same rules.
 
-- [ ] Check each bullet and the "Done when" of "### Story 13" in the epic against the code and the tests. Add a missing test
-- [ ] Delete the three backlog files and their lines in `docs/backlog/README.md`, with correct list numbers
-- [ ] Run `python3 -m unittest discover -s tests`
-- [ ] Run `python3 scripts/validate_plugins.py`
-- [ ] Time the new tests (`python3 -m unittest -v` with `--durations 20` where Python has it) and make slow ones faster. Do not check out or run `master` for this
+- [x] Check each bullet and the "Done when" of "### Story 13" in the epic against the code and the tests. Add a missing test
+- [x] Delete the three backlog files and their lines in `docs/backlog/README.md`, with correct list numbers
+- [x] Run `python3 -m unittest discover -s tests`
+- [x] Run `python3 scripts/validate_plugins.py`
+- [x] Time the new tests (`python3 -m unittest -v` with `--durations 20` where Python has it) and make slow ones faster. Do not check out or run `master` for this
 
 ### Task 10: Update documentation
 

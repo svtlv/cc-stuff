@@ -9,34 +9,28 @@ The linked records contain the requirements, status, and owner decisions. This o
 
 ## Next: remaining fixes and features (`worth: yes`)
 
-2. [A runner agent can delete the whole autopilot state root](20261206-autopilot-runner-deletes-state-root.md) (P1).
-   Remove the real `AUTOPILOT_STATE_DIR` from the runner environment; keep the supervisor alive after a lost state root.
-3. [Continue after a Claude account switch](20261203-autopilot-account-switch-stalls-flow.md) (P1).
+2. [Continue after a Claude account switch](20261203-autopilot-account-switch-stalls-flow.md) (P1).
    Restart an old-account wait only after the account and quota check. This depends on persistent ralphex resume and phase skipping.
-4. [Continue at the limit reset](20261204-autopilot-flow-no-auto-continue-after-limit.md) (P1).
+3. [Continue at the limit reset](20261204-autopilot-flow-no-auto-continue-after-limit.md) (P1).
    Arrange a wake-up outside the limited chat. Run the account and quota check before recovery.
-5. [Add background partner mode](20261201-partner-background-mode.md) (P2).
+4. [Add background partner mode](20261201-partner-background-mode.md) (P2).
    Feature step 3: select the mode in a design. Complete it before feature step 2 below.
-6. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
+5. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
    Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
-7. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
+6. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
-8. [Move design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md) (P2).
-   Move all flow changes, not only the design. Keep changes that existed before the flow in the source checkout.
-10. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-11. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
+7. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
+8. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
     Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
-12. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+9. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
     `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
-13. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+10. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
     The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
-14. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+11. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
     A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
 
-- [Refuse a story branch left by another epic](20261202-autopilot-stale-story-branch-reuse.md) (P3).
-  Keep this separate from agreed fixes. A future guard must still permit recovery of this flow's interrupted worktree creation.
 - [Tell apart accounts that log in with a token or an API key](20261206-autopilot-account-record-token-logins.md) (P3).
   The account record holds no token, so these logins all read as `default`. A non-secret hash label is a possible fix.
 

@@ -311,6 +311,10 @@ class SafetyRules(unittest.TestCase):
                 self.assertLess(text.index(layout.SAFETY_HEADING),
                                 text.index('## Implementation Steps'))
                 self.assertIn(f'## Implementation Steps{end}{end}### Task 1', text)
+                for part in ('`mktemp -d`', 'a variable with a new name', 'one shell call',
+                             'a flow file, the state mirror or the worktree of another story',
+                             'Never run `rm` on this worktree, the state root or the mirror'):
+                    self.assertIn(part, text)
                 after = plancheck.check_plan(self.plan)
                 for key in ('verdict', 'status', 'warnings', 'checkboxes', 'tasks'):
                     self.assertEqual(after[key], before[key], key)
