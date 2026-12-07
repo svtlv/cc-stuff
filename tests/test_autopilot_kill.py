@@ -2035,6 +2035,43 @@ class StoryOperations(KillCase):
         self.assertEqual(len(list((ctx.state / 'sessions').iterdir())), 1)
         self.assertEqual(history(self.info(ctx)['steps']['1']), history(story))
 
+    def test_a_run_step_with_no_session_takes_the_new_plan_and_flags(self):
+        """A launch that stopped before it made a session started nothing: the next run --step
+        replaces its journal instead of keeping the old runner flags or refusing a new plan."""
+        other = STORY_PLAN.replace('.md', '-v2.md')
+        for name, plan, flags in (('flags', STORY_PLAN, ['--debug']), ('plan', other, [])):
+            with self.subTest(name):
+                ctx = self.story_fixture(self.dir / name)
+                self.addCleanup(self.cleanup, ctx)
+                self.run_killed(['run', '--plan', STORY_PLAN, '--flow', ctx.flow, '--step', '1'],
+                                'run-step.launch.before', state=ctx.state, cwd=ctx.wt,
+                                env=ctx.env)
+                (ctx.wt / plan).write_text(PLAN, encoding='utf-8')
+                res = run_cli(['run', '--plan', plan, '--flow', ctx.flow, '--step', '1',
+                               *(['--', *flags] if flags else [])],
+                              ctx.state, None, cwd=ctx.wt, env=ctx.env)
+                self.assertEqual(res.returncode, 0, explain(res))
+                out = json.loads(res.stdout.strip().splitlines()[-1])
+                self.assertNotIn('resumed', out)
+                meta = common.read_json(ctx.state / 'sessions' / out['session'] / 'session.json')
+                self.assertEqual(meta['target'], plan)
+                self.assertTrue(set(flags) <= set(meta['argv']), meta['argv'])
+                self.assertEqual(self.info(ctx)['steps']['1']['plan'], plan)
+                self.assertEqual(left_journals(ctx.state), [])
+
+    def test_a_run_step_with_a_session_refuses_another_plan(self):
+        ctx = self.story_fixture(self.dir / 'case')
+        self.addCleanup(self.cleanup, ctx)
+        self.run_killed(['run', '--plan', STORY_PLAN, '--flow', ctx.flow, '--step', '1'],
+                        'run-step.launch.done', state=ctx.state, cwd=ctx.wt, env=ctx.env)
+        other = STORY_PLAN.replace('.md', '-v2.md')
+        (ctx.wt / other).write_text(PLAN, encoding='utf-8')
+        res = run_cli(['run', '--plan', other, '--flow', ctx.flow, '--step', '1'],
+                      ctx.state, None, cwd=ctx.wt, env=ctx.env)
+        self.assertNotEqual(res.returncode, 0, explain(res))
+        self.assertIn('unfinished run with other params', res.stdout + res.stderr)
+        self.assertEqual(len(list((ctx.state / 'sessions').iterdir())), 1)
+
     def test_a_new_revision_after_a_stopped_design_start_logs_the_stopped_one(self):
         ctx = self.flow_fixture(self.dir / 'case')
         self.run_killed(['design', 'start', DESIGN, '--flow', ctx.flow], 'design-start.push.before',

@@ -121,7 +121,7 @@ def session_report(d):
 def git_summary(repo, branch, base, folder, decisions):
     git = {'branch': branch, 'base': base, 'folder': folder}
     published = [d for d in decisions if d.get('by') == 'autopilot'
-                 and re.match(r'(Opened|Updated) pull request|Pushed |Did not publish',
+                 and re.match(r'(Opened (draft )?|Updated )pull request|Pushed |Did not publish',
                               d.get('text') or '')]
     if published:
         git['published'] = published[-1]['text']

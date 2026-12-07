@@ -77,24 +77,38 @@ def run_story(args, repo, plan, story, cli_args):
     the launch. reserve stores the session id, launch starts that session once
     (launch_reserved) and mark-running records the story as running with it, once. A rerun
     after the journal is gone reports the active session of this operation (op_id in its
-    session.json) and starts no second runner.
+    session.json) and starts no second runner. A journal with no session (has_session) started
+    nothing: another plan or other runner flags replace it.
     """
     flow, sid = args.flow, story['step']
     target = Path(os.path.relpath(plan.resolve(), repo)).as_posix() if plan.is_absolute() \
         else plan.as_posix()
     params = {'plan': target}
     folder = journal.ops_dir(flow=flow)
+
+    def resumable(old):
+        return has_session(old.record) or old.data.get('cli_args') == cli_args
+
+    def replace(old):
+        if has_session(old.record):
+            raise journal.PendingOperation(old.path, old.record)
+
     try:
         with journal.op_lock(folder, 'run-step', sid):
-            if not (folder / f'run-step-{sid}.json').exists():
+            path = folder / f'run-step-{sid}.json'
+            fresh = not path.exists()
+            if fresh:
                 started = op_session(journal.op_id('run-step', sid, params), active_only=True)
                 if started:
                     emit(dict(started, step=sid, resumed=True))
                     return
+            old = read_json(path)
+            if fresh or isinstance(old, dict) and old.get('params') != params \
+                    and not has_session(old):
                 plan_checks(args, repo, plan)
                 place_check(args, repo, plan, 'here')
             j = journal.begin(folder, 'run-step', sid, params=params, steps=RUN_STEP_STEPS,
-                              data={'cli_args': cli_args})
+                              data={'cli_args': cli_args}, resume=resumable, reconcile=replace)
             run = j.step('reserve', lambda: {'session': sessions.new_session_id('run')})['session']
             extra = {'step': sid, 'design': story['design'], 'op_id': j.op_id}
             result = j.step('launch', lambda: sessions.launch_reserved(
@@ -116,6 +130,15 @@ def run_story(args, repo, plan, story, cli_args):
     except common.LockTimeout as exc:
         die(str(exc))
     emit(dict(result, step=sid, **({'resumed': True} if resumed else {})))
+
+
+def has_session(record):
+    """True when a run-step journal record has a session to continue: its launch is marked, or
+    the reserved id has a session.json (a supervisor of it may run or still start)."""
+    done = record.get('done') or {}
+    run = ((done.get('reserve') or {}).get('data') or {}).get('session')
+    return 'launch' in done or bool(run) and (
+        state_root() / 'sessions' / run / 'session.json').exists()
 
 
 def story_running(flow, sid, run):
