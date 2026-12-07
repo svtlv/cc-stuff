@@ -913,6 +913,114 @@ class NotificationText(SkillText):
         self.has(listed[1][2], '`notifications.md`', 'turn off a channel', 'only after a yes')
 
 
+class FinalCheckText(SkillText):
+    FILE = 'references/final-check.md'
+    FIX = 'Fix and Check Again'
+    ROUTER = 'The Router Decision'
+
+    def test_stage_7_is_the_last_step_of_each_path(self):
+        stage = part('SKILL.md', 'Stage 7 ')
+        self.has(stage, 'The last step of each path', 'Follow `references/final-check.md`')
+        self.in_order(stage, 'AP setup-check --repo-tools <list> -- <runner flags>',
+                      '`--routing`', 'Do the build check', 'check again', '"Setup is complete"',
+                      'the original request and its arguments')
+        self.has(part('SKILL.md', 'Stage 1 '), '"Fix them" and "update something" end with Stage 7')
+
+    def test_doctor_and_the_check_get_the_runner_flags_of_the_request(self):
+        self.has(part('SKILL.md', 'Stage 1 '),
+                 'AP doctor --json --latest --setup --repo-tools <list> -- <runner flags>',
+                 'those after `--` in the original request')
+        self.has(part(self.FILE, 'Run the Check'), 'the flags after `--` of the original request',
+                 'Give the same flags to `AP doctor`')
+        commands = [line for line in part(self.FILE).splitlines()
+                    if line.startswith('AP setup-check --')]
+        self.assertEqual(len(commands), 2)  # the fast check and the router decision
+        for line in commands:
+            with self.subTest(command=line):
+                self.assertTrue(line.endswith(' -- <runner flags>'))
+                args = cli.build_parser().parse_args(line.split(' -- ')[0].split()[1:])
+                self.assertIs(args.fn, setupcli.cmd_setup_check)
+
+    def test_the_paid_decision_needs_a_yes_that_names_the_retries(self):
+        text = part(self.FILE, self.ROUTER)
+        self.in_order(text, 'the only paid request', 'Ask before each run with `--routing`',
+                      'one paid router decision', 'agrouter sends the request again',
+                      'A "yes" covers these retries too', 'After a yes, run', '--routing --')
+        self.has(text, 'After a no, the router decision is "not checked". It does not block')
+        self.has(part('SKILL.md', 'Stage 7 '), 'Ask before `--routing`', 'one paid router decision',
+                 'send the request again when the service is busy', 'the yes covers these retries')
+
+    def test_only_a_refused_key_goes_back_to_the_key_question(self):
+        answers = {row[0]: ' '.join(row[1:]) for row in rows(part(self.FILE, self.ROUTER))}
+        self.has(answers['`false`, a refused key or no key'], 'go back to the key question',
+                 '"Ask for the Key"')
+        self.has(answers['`false`, a config error'], 'no new key is necessary')
+        self.has(answers['`null`'], 'a network or service failure',
+                 'do not ask for the key again')
+
+    def test_the_build_check(self):
+        text = part(self.FILE, 'The Build Check')
+        self.in_order(text, 'Name the command for the dependencies', 'shortest build or check',
+                      'Ask first when a command is slow', 'changes files',
+                      'Run each command one time', '`runner_path`', '`git status --porcelain`',
+                      'Name each changed file')
+        results = {row[0]: row[2] for row in rows(text) if len(row) == 3}
+        failed = next(effect for result, effect in results.items()
+                      if result.startswith('The code of the project fails'))
+        self.has(failed, 'not a setup problem and does not block')
+        self.has(results['A tool or a dependency is missing'], 'setup problem')
+        self.has(results['The user says no to the command'], 'does not block')
+
+    def test_one_table_with_each_state(self):
+        text = part(self.FILE, 'Show the Table')
+        self.has(text, 'one table with each item of the report, the router decision and the build')
+        self.assertIn(['Item', 'State', 'Fix'], rows(text))
+        states = {(row[0], row[1]): ' '.join(row[2:]) for row in rows(text) if len(row) == 4}
+        self.has(states['`true`', 'any'], 'ready')
+        self.has(states['`false`', '`true`'], 'the problem', 'check again')
+        self.has(states['`false`', '`false`'], '"optional:"', 'does not block')
+        self.has(states['`null`', 'any'], 'not checked', 'does not block')
+
+    def test_each_required_problem_goes_to_its_fix_and_the_check_runs_again(self):
+        text = part(self.FILE, self.FIX)
+        fixes = {name: row[1] for row in rows(text)[1:] for name in code(row[0])}
+        for name, where in (('ralphex', 'Stage 3'), ('agent:*', 'Stage 3'),
+                            ('repo_tool:*', 'Stage 3'), ('repo_config:<path>', 'Stage 4'),
+                            ('classifier_key', 'Stage 5'), ('router_decision', 'Stage 5'),
+                            ('notify:*', '"A Setting That Stops Runs"'),
+                            ('git_login', '`fix` of the item')):
+            with self.subTest(item=name):
+                self.assertIn(where, fixes[name])
+        self.in_order(text, 'ask before a change', 'After the fixes, run the check again',
+                      'Repeat until each required item is ready', 'A required item has no skip')
+
+    def test_an_epic_on_a_read_only_remote_hears_that_it_needs_push_access(self):
+        self.has(part(self.FILE, self.FIX), 'An optional problem does not block',
+                 'A read-only remote is one',
+                 'When the original request is an epic and `git_push` is `false`, say this before '
+                 'it starts', '`design start` must push `epic/<slug>`', 'needs push access')
+
+    def test_a_required_problem_turns_ready_into_problems(self):
+        self.has(part(self.FILE, 'Run the Check'),
+                 'a required problem of this check turns the case into `problems`',
+                 'fix them (Recommended), or update something')
+        self.has(part('SKILL.md', 'Stage 7 '), 'a required problem turns the case into `problems`')
+
+    def test_setup_is_complete_only_when_each_required_item_is_ready(self):
+        self.in_order(part(self.FILE, 'Setup Is Complete'),
+                      'Say "Setup is complete" only when each required item is ready',
+                      'Continue with the original request and its arguments')
+        self.has(part('SKILL.md', 'Stage 7 '),
+                 'Only when each required item is ready, say "Setup is complete"')
+
+    def test_codex_runs_the_check_with_the_network_and_the_credentials(self):
+        self.has(part(self.FILE, 'Run the Check'), 'In Codex, run the check with access to the '
+                 'network and to the credentials of the user')
+
+    def test_the_setup_skill_stays_within_the_word_limit(self):
+        self.assertLessEqual(len(part('SKILL.md').split()), 2000)
+
+
 class NotificationFixes(DoctorCase):
     """The fix commands of "A Setting That Stops Runs" close their items."""
 

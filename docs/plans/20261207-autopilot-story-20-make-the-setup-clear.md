@@ -812,19 +812,19 @@ Note from Task 17: step 1 of Stage 7 in `SKILL.md` is also the "another ralphex 
 
 Note from Task 13: `setup-check --routing` adds the item `router_decision`. False is a refused key, no key or a config error, and the text says which. Null is "not checked" and is not a refused key.
 
-- [ ] make the final check the last step of each path: `AP setup-check --repo-tools <list>`
-- [ ] pass the runner flags of the original request to `doctor` and `setup-check`, after `--`
-- [ ] when the original request is an epic and the remote is read-only, say before it starts that `design start` needs push access
-- [ ] say that a required problem of `setup-check` turns the `ready` case into `problems` (decision 3)
-- [ ] ask before `--routing`: one paid router decision, and agrouter can send the request again when the service is busy, so the yes covers these retries; a refused key goes back to the key question; a network or service failure does not
-- [ ] write the build check of decision 25: name the commands, ask when slow or file changes, run one time with `runner_path`, name each changed file
-- [ ] write one table with "ready", the problem or "not checked" for each item; each required problem goes to its fix, then the check runs again
-- [ ] show an optional problem, such as a read-only remote, as optional; it does not block
-- [ ] allow "Setup is complete" and the original request only when each required item is ready
-- [ ] in Codex, run the check with access to the network and to the credentials of the user
-- [ ] keep the setup `SKILL.md` at 2,000 words or fewer
-- [ ] write tests: the paid decision needs a yes that names the retries, the flags of the request, the epic text for a read-only remote, the build rules, the table, the check again, "Setup is complete", the word limit
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 19
+- [x] make the final check the last step of each path: `AP setup-check --repo-tools <list>`
+- [x] pass the runner flags of the original request to `doctor` and `setup-check`, after `--`
+- [x] when the original request is an epic and the remote is read-only, say before it starts that `design start` needs push access
+- [x] say that a required problem of `setup-check` turns the `ready` case into `problems` (decision 3)
+- [x] ask before `--routing`: one paid router decision, and agrouter can send the request again when the service is busy, so the yes covers these retries; a refused key goes back to the key question; a network or service failure does not
+- [x] write the build check of decision 25: name the commands, ask when slow or file changes, run one time with `runner_path`, name each changed file
+- [x] write one table with "ready", the problem or "not checked" for each item; each required problem goes to its fix, then the check runs again
+- [x] show an optional problem, such as a read-only remote, as optional; it does not block
+- [x] allow "Setup is complete" and the original request only when each required item is ready
+- [x] in Codex, run the check with access to the network and to the credentials of the user
+- [x] keep the setup `SKILL.md` at 2,000 words or fewer
+- [x] write tests: the paid decision needs a yes that names the retries, the flags of the request, the epic text for a read-only remote, the build rules, the table, the check again, "Setup is complete", the word limit
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 19
 
 ### Task 19: Put the gate into preflight and the skills
 
@@ -833,6 +833,8 @@ Note from Task 13: `setup-check --routing` adds the item `router_decision`. Fals
 - Modify: `autopilot/skills/autopilot/SKILL.md`, `autopilot-design/SKILL.md`, `autopilot-plan/SKILL.md`, `autopilot-run/SKILL.md`
 - Modify: `autopilot/skills/autopilot/scripts/autopilot_driver/routing.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_gate.py`, `test_autopilot_question_rules.py`, `test_autopilot_routing.py`
+
+Note from Task 18: `references/final-check.md` of setup has the final check: the runner flags, the paid router decision, the build check, the table and "Setup is complete" with the original request. The gate of preflight is only the fast part: no `--routing` and no build.
 
 - [ ] rewrite the `preflight.md` diagram and steps around `setup_gate` and `AP setup-check`, with a Note under the diagram
 - [ ] list the fast checks of decision 21; state that the gate sends no paid request and runs no build
@@ -927,6 +929,8 @@ Note from Task 13: `templates.read_router_template(program, env)` raises `templa
 - Modify: `autopilot/skills/autopilot-setup/SKILL.md`, `references/reconfigure.md`, `autopilot/skills/autopilot/references/preflight.md`
 - Modify: `tests/test_autopilot_changes.py`, `test_autopilot_question_rules.py`
 
+Note from Task 18: the setup `SKILL.md` has about 1,875 words, so put the new detail into `config-updates.md`.
+
 - [ ] state when it runs: after an upgrade in setup, and at the next start of new work after a version change
 - [ ] ask one question for each topic in the words of the user: with agrouter or without it, Claude or Codex for the work, the second model for reviews, fixed or routed models, notifications
 - [ ] put related settings into one question; explain a new setting in one sentence
@@ -949,6 +953,8 @@ Note from Task 13: `templates.read_router_template(program, env)` raises `templa
 - Modify: `autopilot/skills/autopilot-setup/references/tool-check.md`, `final-check.md`
 - Create: `tests/test_autopilot_codex_sandbox.py`
 - Modify: each test with a fake `codex` that the new call breaks
+
+Note from Task 18: "Fix and Check Again" in `references/final-check.md` maps each item of a problem to its fix.
 
 - [ ] add the sandbox check of decision 33 to `capabilities.py`, with the environment as an argument; keep the result for the process, so that one command runs it one time
 - [ ] split the one value `codex_ok` of `review_capability` into a review state (`codex`) and an executor state (`codex_executor`), each with its own effective sandbox (decision 33); skip the check for `danger-full-access`

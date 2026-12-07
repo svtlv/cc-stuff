@@ -42,6 +42,7 @@ Resolve from the directory holding this `SKILL.md`:
 | Repository config questions and writes (Stage 4) | `references/repo-config.md` |
 | Response times (Stage 4b) | `references/response-times-setup.md` |
 | Notifications (Stage 6) | `references/notifications.md` |
+| Final check (Stage 7) | `references/final-check.md` |
 | Reconfiguring | `references/reconfigure.md` |
 | Codex wrapper templates (installed by `AP install-wrapper`) | `assets/codex-agrouter.sh`, `assets/codex-agrouter.cmd`, `assets/codex-agrouter.py` |
 | Windows scripts and PowerShell commands | `../autopilot/references/windows.md` |
@@ -78,7 +79,9 @@ Python cannot start the driver, follow "When the Driver Cannot Start" in
    List" there says, into a temporary file outside the repository. Outside a
    Git repository, skip this step and leave out `--repo-tools`.
 3. From the repository root, run
-   `AP doctor --json --latest --setup --repo-tools <list>`.
+   `AP doctor --json --latest --setup --repo-tools <list> -- <runner flags>`.
+   The runner flags are those after `--` in the original request. With none,
+   leave out `--`.
 4. Say the case (`setup_case`) in one line, then ask its question:
 
 | Case | Line | Question |
@@ -92,7 +95,7 @@ Python cannot start the driver, follow "When the Driver Cannot Start" in
 - "Start" goes to Stage 7. "Update something" is Reconfigure Mode; with no
   `.ralphex/config`, offer the stages.
 - "Fix them" does the stage of each problem. A required item has no skip;
-  an optional one has.
+  an optional one has. "Fix them" and "update something" end with Stage 7.
 - An argument is a pick. After the check, do only its part, then Stage 7:
   `tools` is Stage 3, `key` is Stages 2 and 5, `repo` is Stages 4 and 4b,
   `reconfigure` is Reconfigure Mode.
@@ -178,22 +181,23 @@ out only after a yes.
 
 ## Stage 7 — Final Check
 
+The last step of each path. Follow `references/final-check.md`.
+
 1. Ask whether to set up anything else, also another ralphex setting, with the
    list of Reconfigure Mode. The default is nothing. A pick goes to
    Reconfigure Mode, then ask again.
-2. Run `AP setup-check --repo-tools <list>`. Fix each required item that is
-   `false`, then run the check again.
-3. With the user's consent (one paid router decision), run it with
-   `--routing`.
-4. Summarize what was configured in one table (item, value, file).
-5. Add one short note about accounts. Advise a separate Claude account for
-   the chat and for the runner, or Codex for the runner in long runs, so a
-   limit of one does not stop the other ("Which Account Is Limited" in
-   `../autopilot/references/limits.md`). The user can follow the advice or
-   ignore it. Setup writes no config key for it.
-6. Continue with the original request and its arguments. With no request,
-   point to the next step in the host's form ("Naming the Commands" in
-   `../autopilot/references/hosts.md`): the full run, or plan only.
+2. Run `AP setup-check --repo-tools <list> -- <runner flags>`. In Codex, give
+   it the network and the credentials of the user. In the `ready` case, a
+   required problem turns the case into `problems`.
+3. Ask before `--routing`: it is one paid router decision. agrouter can send
+   the request again when the service is busy, and the yes covers these
+   retries.
+4. Do the build check. Show one table: ready, the problem or "not checked" for
+   each item. Fix each required problem, then check again. An optional problem
+   does not block.
+5. Only when each required item is ready, say "Setup is complete". Summarize
+   the setup and add the account note. Then continue with the original request
+   and its arguments.
 
 ## Parallel Work
 
