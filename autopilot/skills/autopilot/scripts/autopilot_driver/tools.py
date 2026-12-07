@@ -128,8 +128,11 @@ def runner_check(host, full):
     if override:
         folder, name = os.path.split(override)
         if folder:  # the runner starts in the repository root
-            full = os.path.abspath(os.path.join(host.repo or host.cwd, folder))
-            host = replace(host, folders=[full])
+            folder = os.path.abspath(os.path.join(host.repo or host.cwd, folder))
+            only = replace(host, folders=[folder])
+            # the version run keeps the usual PATH, for a script such as `#!/usr/bin/env bash`
+            host = (replace(host, folders=[folder, *host.folders])
+                    if toolcheck.lookup(name, only)[0] else only)
         names = (name,)
     for name in names:
         result = check(name, host, full)

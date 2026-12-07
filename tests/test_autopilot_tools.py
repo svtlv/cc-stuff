@@ -607,6 +607,21 @@ class Groups(ReportCase):
         self.assertEqual((row['found'], os.path.realpath(row['path'])),
                          (True, os.path.realpath(other)))
 
+    def test_a_lookup_only_check_starts_no_runner_of_autopilot_cli(self):
+        other = self.program(self.folder('own-runner'), 'my-runner')
+        with mock.patch.dict(os.environ, {'AUTOPILOT_CLI': str(other)}):
+            row = self.report(full=False)['tools'][0]
+        self.assertEqual((row['found'], row['starts'], self.runs_made), (True, None, []))
+
+    def test_the_runner_of_autopilot_cli_starts_with_the_usual_path(self):
+        other = self.program(self.folder('own-runner'), 'my-runner')
+        with mock.patch.dict(os.environ, {'AUTOPILOT_CLI': str(other)}):
+            self.report()
+        runs = [c.args for c in toolcheck.run_version.call_args_list if c.args[0] == str(other)]
+        self.assertTrue(runs)
+        folders = toolcheck.child_env(runs[0][2])['PATH'].split(os.pathsep)
+        self.assertEqual(folders, [str(other.parent), str(self.bin)])
+
     def test_an_old_codex_does_not_fit(self):
         self.install_all('codex')
         with mock.patch.dict(OUTPUTS, {'codex': 'codex-cli 0.120.0'}):

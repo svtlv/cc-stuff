@@ -1355,6 +1355,26 @@ class ResumeAndStop(unittest.TestCase):
                 self.assertEqual(control.stop_session(sdir)['status'], 'stopped')
         release.assert_called_once_with(None, None)
 
+    def stop_with(self, **state):
+        """The kill_tree mock of one stop of a session with this state."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp)
+            common.write_json(sdir / 'session.json', {})
+            common.write_json(sdir / 'state.json', dict(state, status='running'))
+            with unittest.mock.patch.object(common, 'kill_tree') as kill:
+                self.assertEqual(control.stop_session(sdir)['status'], 'stopped')
+        return kill
+
+    def test_a_stop_never_signals_a_pid_that_another_process_has_now(self):
+        old = 'the start of an earlier process'
+        kill = self.stop_with(pid=os.getpid(), pid_token=old, child_pid=os.getpid(),
+                              child_token=old)
+        kill.assert_not_called()
+
+    def test_a_stop_ends_the_runner_that_has_the_recorded_token(self):
+        kill = self.stop_with(child_pid=os.getpid(), child_token=common.own_token())
+        kill.assert_called_once_with(os.getpid())
+
     def test_a_stop_of_a_session_without_a_launch_record_runs_no_manager_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             sdir = Path(tmp)
