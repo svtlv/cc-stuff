@@ -279,10 +279,11 @@ def install_command(package, manager):
     return form.format(package) if package and form else None
 
 
-def check(entry, host, known=False):
+def check(entry, host, known=False, run=True):
     """The state of one tool entry: {command, version, versions, found, starts, fits, ...}.
 
-    A refused entry has an `error`; nothing starts and each state is None.
+    A refused entry has an `error`; nothing starts and each state is None. With run False the
+    check only looks up the file.
     """
     given = entry if isinstance(entry, dict) else {}
     result = {'command': given.get('command'), 'wanted': given.get('version'),
@@ -295,7 +296,7 @@ def check(entry, host, known=False):
     path, repo_only = lookup(entry['command'], host)
     result.update(found=bool(path) or repo_only, repo_only=repo_only, path=path,
                   install=install_command(entry.get('package'), host.manager))
-    if not path:
+    if not path or not run:
         return result
     starts, versions = probe(path, host, entry.get('version_args'), known)
     fits = fitting(entry.get('version'), versions)

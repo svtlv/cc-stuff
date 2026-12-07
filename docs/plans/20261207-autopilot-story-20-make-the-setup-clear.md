@@ -547,24 +547,26 @@ Planned module splits. Each task adds its row to the Code Layout table and diagr
 - Modify: `autopilot_driver/setupcli.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_tools.py`
 
-- [ ] report for each tool: group, why, source, found, `starts`, version, `fits`, login state, needed, install command; use `toolcheck.py` for all groups
-- [ ] group 1: `ralphex.windows` (also `ralphex`), `agrouter` (needed per decision 1), Git, Python 3.9+
-- [ ] group 2: `claude`, `codex`, and `gh` or `glab` for the remote host only (none without a remote)
-- [ ] group 3: only the entries of the given list; empty without a list; at most 40 entries
-- [ ] find the system and package manager; give the official link when no manager is found
-- [ ] use the native `install.md` commands for ralphex and agrouter, never `go install`
-- [ ] for the agent CLIs use `brew install --cask claude-code` and `codex`, `winget install Anthropic.ClaudeCode` and `OpenAI.Codex`; on Linux the official Claude installer and `npm install -g @openai/codex`
-- [ ] run logins only on request (`claude_status`, `codex_status`, `gh auth status`, `glab auth status`); give `null` per decision 6
-- [ ] add `AP tools [--list FILE|-]`: without a list it reports the system and package manager; read the file as `utf-8-sig`
-- [ ] write tests: a missing tool of each group with its command for macOS, Linux and Windows; remote cases; fast mode starts no version or `gh` login process
-- [ ] write tests: a .NET, a Go and a Node list each give only their own tools; no list gives an empty group 3, also with a `go.mod`; list from a file and from stdin
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 7
+- [x] report for each tool: group, why, source, found, `starts`, version, `fits`, login state, needed, install command; use `toolcheck.py` for all groups
+- [x] group 1: `ralphex.windows` (also `ralphex`), `agrouter` (needed per decision 1), Git, Python 3.9+
+- [x] group 2: `claude`, `codex`, and `gh` or `glab` for the remote host only (none without a remote)
+- [x] group 3: only the entries of the given list; empty without a list; at most 40 entries
+- [x] find the system and package manager; give the official link when no manager is found
+- [x] use the native `install.md` commands for ralphex and agrouter, never `go install`
+- [x] for the agent CLIs use `brew install --cask claude-code` and `codex`, `winget install Anthropic.ClaudeCode` and `OpenAI.Codex`; on Linux the official Claude installer and `npm install -g @openai/codex`
+- [x] run logins only on request (`claude_status`, `codex_status`, `gh auth status`, `glab auth status`); give `null` per decision 6
+- [x] add `AP tools [--list FILE|-]`: without a list it reports the system and package manager; read the file as `utf-8-sig`
+- [x] write tests: a missing tool of each group with its command for macOS, Linux and Windows; remote cases; fast mode starts no version or `gh` login process
+- [x] write tests: a .NET, a Go and a Node list each give only their own tools; no list gives an empty group 3, also with a `go.mod`; list from a file and from stdin
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 7
 
 ### Task 7: Add the gate module
 
 **Files:**
 - Create: `autopilot_driver/gate.py`, `tests/test_autopilot_gate.py`
 - Modify: `autopilot_driver/doctor.py`, `capabilities.py`, `sessions.py`, `autopilot/skills/autopilot/references/driver.md`
+
+Note from Task 6: `capabilities.routes_through_router` (moved from `doctor.py`), `tools.router_needed(repo, cfg)` and `capabilities.CLAUDE_UNCHECKED` exist already. Move or use them; do not add a second copy.
 
 - [ ] move `routes_through_router` and `repo_config_states` to `gate.py`; `doctor.py` imports them
 - [ ] add `router_needed(repo)` (decision 1), and use it in `require_tools`, so a repository without the router needs no agrouter

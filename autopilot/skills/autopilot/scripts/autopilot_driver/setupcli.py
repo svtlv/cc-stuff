@@ -1,4 +1,4 @@
-"""The setup commands and their parsers: `classifier` and `notifications`.
+"""The setup commands and their parsers: `classifier`, `notifications` and `tools`.
 
 cli.build_parser calls add_parsers. No output of these commands holds a secret.
 """
@@ -6,7 +6,7 @@ import os
 import shutil
 import sys
 
-from . import classifier, common, notify, templates, userconfig
+from . import classifier, common, notify, templates, tools, userconfig
 from .ini import cli_config_paths, in_repository, ralphex_items, router_config_paths
 
 ROUTER_FIX = ('install agrouter with the autopilot-setup skill (references/install.md), then run '
@@ -119,6 +119,14 @@ def cmd_notifications(args):
     common.emit({'ok': True, 'path': str(path), 'exists': path.exists(), **done, **state})
 
 
+def cmd_tools(args):
+    try:
+        entries = tools.read_list(args.list) if args.list else []
+    except (OSError, ValueError) as exc:
+        common.die(f'cannot read the tool list {args.list}: {exc}')
+    common.emit({'ok': True, **tools.report(common.git_root(), entries)})
+
+
 def add_parsers(sub):
     s = sub.add_parser('classifier', description=(
         'The classifier of agrouter in the global config: the provider, whether a key is set, '
@@ -141,3 +149,12 @@ def add_parsers(sub):
     action.add_argument('--test', choices=notify.CHANNELS,
                         help='send one test message with the values of the global config')
     s.set_defaults(fn=cmd_notifications)
+
+    s = sub.add_parser('tools', description=(
+        'The tools of autopilot, the agents and this repository: found, starts, version, login '
+        'and the install command. It installs nothing. Without --list it reports the system, '
+        'the package manager and the first two groups.'))
+    s.add_argument('--list', metavar='FILE|-', help=(
+        'the repository tool list: a JSON list of {command, version, version_args, source, why, '
+        'package}, from a file or from stdin'))
+    s.set_defaults(fn=cmd_tools)

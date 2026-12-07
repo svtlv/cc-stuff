@@ -16,7 +16,8 @@ from .docsconfig import claude_docs, doc_drift, parse_wrapper
 from .updates import (install_via, latest_versions, pending_updates, runner_version, skip_updates,
                       tool_info)
 from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
-                           runner_has_plan_review, spec_mode, spec_problems)
+                           routes_through_router, runner_has_plan_review, spec_mode,
+                           spec_problems)
 from .sessions import list_sessions
 from .layout import detect_layout
 
@@ -66,11 +67,6 @@ def sleep_guard_report(launches):
     reason = next((text for text in failed if text), None) or found['reason']
     return {'tool': found['tool'], 'available': found['available'], 'reason': reason,
             'note': SLEEP_NOTE}
-
-
-def routes_through_router(repo, cfg):
-    return ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
-        codex_routed(repo, cfg)
 
 
 def routing_docs(repo, cfg):

@@ -15,6 +15,12 @@ from .docsconfig import parse_wrapper
 from .updates import runner_version, tool_info
 
 
+# reasons that a caller reads: an unchecked login is not a logged-out one
+CLAUDE_UNCHECKED = 'claude authentication could not be checked (run: claude auth status)'
+CODEX_LOGGED_OUT = 'codex is not logged in (run: codex login)'
+CODEX_UNCHECKED = 'codex login could not be checked (run: codex login status)'
+
+
 def spec_mode(spec):
     if spec is None or spec == '':
         return 'not set (falls back)'
@@ -45,12 +51,15 @@ def codex_custom_provider():
     return provider if provider and provider.lower() not in ('openai', 'chatgpt') else None
 
 
-def codex_status(router_cfg=None):
-    """(usable, reason) for Codex as a reviewer: installed, new enough, logged in, routable."""
-    path = shutil.which('codex')
+def codex_status(router_cfg=None, path=None):
+    """(usable, reason) for Codex as a reviewer: installed, new enough, logged in, routable.
+
+    path: the codex file to check, else the one on PATH.
+    """
+    path = path or shutil.which('codex')
     if not path:
         return False, 'codex is not installed'
-    version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info('codex')['version'] or '')
+    version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info(path)['version'] or '')
     if version and tuple(map(int, version.groups())) < (0, 130, 0):
         return False, 'codex is older than 0.130.0'
     if is_false((router_cfg or {}).get('cli.codex', {}).get('enabled')):
@@ -58,13 +67,16 @@ def codex_status(router_cfg=None):
     if os.environ.get('AUTOPILOT_CODEX_LOGIN_OK') != '1' and not codex_custom_provider():
         code, _ = common.run_quiet([path, 'login', 'status'], timeout=20)
         if code != 0:
-            return False, 'codex is not logged in (run: codex login)'
+            return False, CODEX_UNCHECKED if code is None else CODEX_LOGGED_OUT
     return True, None
 
 
-def claude_status(router_cfg=None):
-    """(usable, reason) without starting a model session or exposing auth details."""
-    path = shutil.which('claude')
+def claude_status(router_cfg=None, path=None):
+    """(usable, reason) without starting a model session or exposing auth details.
+
+    path: the claude file to check, else the one on PATH.
+    """
+    path = path or shutil.which('claude')
     if not path:
         return False, 'claude is not installed'
     if is_false((router_cfg or {}).get('cli.claude', {}).get('enabled')):
@@ -73,7 +85,7 @@ def claude_status(router_cfg=None):
     try:
         status = json.loads(output)
     except (ValueError, TypeError):
-        return False, 'claude authentication could not be checked (run: claude auth status)'
+        return False, CLAUDE_UNCHECKED
     if code != 0 or not isinstance(status, dict) or status.get('loggedIn') is not True:
         return False, 'claude is not logged in (run: claude auth login)'
     return True, None
@@ -96,6 +108,11 @@ def codex_routed(repo, cfg):
     """True when Codex runs through the router (the agrouter wrapper as codex_command)."""
     wrapper = parse_wrapper(repo, cfg.get('codex_command'))
     return bool(wrapper and wrapper['routes'])
+
+
+def routes_through_router(repo, cfg):
+    return ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
+        codex_routed(repo, cfg)
 
 
 def codex_fallback_blocker(repo, cfg, cli_args=()):
