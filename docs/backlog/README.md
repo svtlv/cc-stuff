@@ -64,3 +64,4 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 ## Later (`worth: later`)
 
 - [Stop the runner gracefully when SIGINT is ignored by the parent shell](20261206-autopilot-stop-with-ignored-sigint.md) (P3).
+- [Keep the prompt timer and its queue question together](20261207-autopilot-held-prompt-timers.md) (P3).
