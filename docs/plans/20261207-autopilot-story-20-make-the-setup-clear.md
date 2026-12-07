@@ -418,6 +418,7 @@ Checked with the installed tools, with temporary config folders only.
 - **Testing approach**: Regular (code first, then tests)
 - Complete each task fully before the next task.
 - While you work on a task, run only the test files that you changed. Run the full suite one time at the end of the task.
+- Full suite: `python3 -m unittest discover -s tests` takes more than 30 minutes here. Use instead, from the root of this worktree, in the foreground with a timeout of 600000 ms: `python3 /private/tmp/claude-501/-Users-svtlv-Projects-cc-stuff/ee657dc9-73a9-4d23-86ec-6b7c58c9eba4/scratchpad/s20/ptest.py`. It runs all tests in parallel, with a fresh state folder for each process, in about 5 minutes. Its last line shows the result. It is the full suite for each "run the full suite" step and each `python3 -m unittest discover -s tests` step of this plan. Never run a test in the background.
 - Workers never open the real `~/.config/agrouter`, `~/.config/ralphex` or `~/.config/autopilot`. Workers never run setup for real on this machine.
 - A manual driver run sets `HOME`, `USERPROFILE`, `AGROUTER_CONFIG_DIR`, `RALPHEX_CONFIG_DIR`, `AUTOPILOT_CONFIG` and `AUTOPILOT_STATE_DIR` to a temporary folder.
 - Workers never run `AP setup-check --routing` against the real router.
