@@ -3,8 +3,8 @@ and the restore of the records that the state folder lost.
 
 The mirror has the layout of the state folder: flows/<flow>/ and sessions/<id>/, with the files
 of MIRRORED only (no lease, no lock). Importing this module puts its functions into the hooks of
-common (on_written, on_appended, on_removed, on_missing). A mirror problem never fails the state
-write or read that led to it.
+common (on_written, on_appended, on_removed, on_missing, on_sessions). A mirror problem never
+fails the state write or read that led to it.
 
 A log line is appended to the mirror log, never copied over it, so a log that starts again after
 a loss does not replace the long mirror log. A restore adds only the missing files, and a log
@@ -283,7 +283,25 @@ def missing(folder):
     return False
 
 
+def sessions(flow):
+    """Restore each mirrored session of the flow that has no session.json: it was lost alone,
+    or a kill stopped the restore of its flow."""
+    with contextlib.suppress(Exception):
+        if not common.FLOW_ID_RE.fullmatch(flow or ''):
+            return
+        source = _source('flows', _root() / 'flows' / flow)
+        root = source.parents[1] / 'sessions' if source else None
+        for src in sorted(root.iterdir()) if root and root.is_dir() else ():
+            folder = _root() / 'sessions' / src.name
+            if (folder / 'session.json').exists() or \
+                    (common.read_json(src / 'session.json', {}) or {}).get('flow') != flow:
+                continue
+            _mirrors[str(folder)] = src  # known: no need for the current repository
+            restore('sessions', folder)
+
+
 common.on_written = written
 common.on_appended = appended
 common.on_removed = removed
 common.on_missing = missing
+common.on_sessions = sessions

@@ -227,6 +227,8 @@ def add_item(repo, fields, flow=None, step=None):
     With a flow, the check and the write happen under the flow's backlog lock, so the same
     finding_key from two worktrees of the flow gives one file. In a step worktree of a complex
     flow the README stays as it is: `design merge` updates it in the integration worktree.
+    The same holds in the integration worktree itself: an uncommitted README there stops the
+    next merge, so `design publish` adds the line.
     In the base checkout of a flow nothing is written (waits_for_worktree): the item waits in
     the flow folder as `pending`, or the add is refused.
     """
@@ -294,6 +296,9 @@ def add_item(repo, fields, flow=None, step=None):
                         readme='skipped: pending until the flow has its worktree')
         if kind == 'complex' and step is not None:
             readme = 'skipped: a step worktree; design merge updates the navigation'
+        elif kind == 'complex' and same_path(
+                ((load_flow(flow) or {}).get('epic') or {}).get('worktree'), repo):
+            readme = 'skipped: the epic worktree; design publish updates the navigation'
         else:
             readme = readme_add(repo, item['worth'], item['title'], Path(rel_file).name,
                                 item['priority'])

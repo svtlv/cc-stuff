@@ -67,8 +67,8 @@ def _no_hook(*_args):
 # that), so common and journal never import it. written(path, bytes) after a state write;
 # appended(path, obj) after a log line, under the log's lock; removed(path) before the driver
 # deletes a journal or a session folder; missing(folder) for a flow or session folder that has no
-# flow.json or session.json.
-on_written = on_appended = on_removed = on_missing = _no_hook
+# flow.json or session.json; sessions(flow) before the sessions of a flow are listed.
+on_written = on_appended = on_removed = on_missing = on_sessions = _no_hook
 
 
 def emit(obj):

@@ -28,6 +28,7 @@ TRAILER = 'autopilot-merge'  # the trailer of a table commit: autopilot-merge: <
 
 def last_run(flow, sid):
     """(session, status) of the newest run session of a story, or (None, None)."""
+    common.on_sessions(flow)
     root = common.state_root() / 'sessions'
     found = []
     for d in (root.iterdir() if root.is_dir() else ()):

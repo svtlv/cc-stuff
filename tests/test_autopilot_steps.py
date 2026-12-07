@@ -23,7 +23,7 @@ from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     backlog, cleanup, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
-    runcmd, sessions, steps, worktree)
+    questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -623,6 +623,20 @@ class DesignStartMoves(EpicRepo):
                          'my edit\nand the flow edit\n')
         self.assertEqual(self.status(), ['M README.md', '?? wip.txt'])  # git() strips the output
         self.assertFalse((Path(out['worktree']) / 'wip.txt').exists())
+
+    def test_an_epic_revised_in_its_worktree_starts_with_a_clean_source(self):
+        flow = self.flow()
+        wt = Path(designstart.start_epic(flow, self.repo / DESIGN)['worktree'])
+        revised = (wt / DESIGN).read_text(encoding='utf-8').replace('Digest setups',
+                                                                    'Digest rules')
+        (wt / DESIGN).write_text(revised, encoding='utf-8')
+        review = questions.design_review(flow, flows.require_flow(flow), wt / DESIGN, None)
+        self.assertEqual(review['path'], DESIGN)
+        flows.accept_design(flow, review, 'user')
+        again = designstart.start_epic(flow, wt / DESIGN)
+        self.assertTrue(again['commit'])
+        self.assertIn('Digest rules', git(wt, 'show', f'{EPIC}:{DESIGN}'))
+        self.assertEqual((self.status(), self.status(wt)), ([], []))
 
     def test_a_flow_without_a_baseline_moves_only_the_design(self):
         flow = self.flow(**{'notes.md': 'notes\n'})

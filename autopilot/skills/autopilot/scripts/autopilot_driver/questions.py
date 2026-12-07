@@ -262,7 +262,11 @@ def design_review(flow, info, path, kind):
     path = Path(path)
     if not path.is_file():
         raise QuestionError(f'epic file not found: {path}')
-    return {'path': design_rel(path, info['repo']), 'blob': blob_hash(path.read_bytes())}
+    # after design start the epic file lives in the epic worktree: the same path in the repository
+    root = (info.get('epic') or {}).get('worktree')
+    if not root or Path(root).resolve() not in path.resolve().parents:
+        root = info['repo']
+    return {'path': design_rel(path, root), 'blob': blob_hash(path.read_bytes())}
 
 
 def question_story(info, sender, session_dir):

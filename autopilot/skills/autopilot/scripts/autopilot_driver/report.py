@@ -220,6 +220,7 @@ def cmd_report(args):
     else:
         flow = args.flow
     info = load_flow(flow)  # first: a lost flow and its sessions come back from the mirror
+    common.on_sessions(flow)
     dirs = sorted(d for d in root.iterdir() if (d / 'session.json').exists()
                   and read_json(d / 'session.json', {}).get('flow') == flow) \
         if flow and root.exists() else []

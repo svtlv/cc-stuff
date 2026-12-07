@@ -99,7 +99,8 @@ class Repo(unittest.TestCase):
         start = self.drive('plan', *args, '--max-restarts', '0', *flags, env=env)
         meta = json.loads((Path(start['state_dir']) / 'session.json').read_text(encoding='utf-8'))
         deadline = time.time() + 30
-        while not args_file.exists() and time.time() < deadline:
+        # the file exists before the runner writes its text: wait for the text
+        while time.time() < deadline and not (args_file.exists() and args_file.stat().st_size):
             time.sleep(0.1)
         runner = json.loads(args_file.read_text(encoding='utf-8'))
         state = Path(start['state_dir']) / 'state.json'

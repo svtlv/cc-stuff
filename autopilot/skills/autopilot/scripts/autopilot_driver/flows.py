@@ -385,6 +385,7 @@ def session_entry(d, meta):
 
 def flow_sessions(flow):
     """The runner sessions of a flow, oldest first."""
+    common.on_sessions(flow)
     root = common.state_root() / 'sessions'
     out = []
     if not flow or not root.exists():

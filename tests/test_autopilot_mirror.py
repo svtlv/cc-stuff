@@ -281,6 +281,20 @@ class Restore(MirrorRepo):
         [line] = self.recoveries(flow)
         self.assertIn(f'session {sdir.name}', line['text'])
 
+    def test_flow_commands_restore_a_session_that_is_lost_alone(self):
+        flow = self.new_flow()
+        sdir = self.new_session(flow)
+        common.write_json(sdir / 'session.json', {'kind': 'run', 'flow': flow,
+                                                  'repo': str(self.repo), 'target': 'p.md'})
+        for args in (('flow', 'status', '--flow', flow),
+                     ('flow', 'next', '--flow', flow, '--timeout', '0', '--json'),
+                     ('report', '--flow', flow)):
+            with self.subTest(args[:2]):
+                self.assertIn(self.fence, sdir.resolve().parents)  # the test's own folder
+                shutil.rmtree(sdir)
+                self.ap(*args)
+                self.assertTrue((sdir / 'session.json').is_file())
+
     def wait_through_a_loss(self, args, lease, then=None):
         """Start the blocked command, delete the state folder under it and return its output."""
         proc = subprocess.Popen([sys.executable, str(DRIVER), *args], cwd=self.repo,

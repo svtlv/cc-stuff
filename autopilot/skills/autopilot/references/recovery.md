@@ -46,7 +46,8 @@ The driver keeps a copy of each flow and session record in
 Run any command of the flow from the repository (`AP flow status`,
 `AP flow next`, a worker command). When `flow.json` or `session.json` is
 missing, the command restores it first, with the other lost records. A
-flow brings its sessions too.
+flow brings its sessions too. `flow status`, `flow next`, `report` and
+`design merge` also restore a session folder that is lost alone.
 
 `AP flow list` does not show a flow whose folder is deleted. When you do not
 know the flow ID, read the folder names in

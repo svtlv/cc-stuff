@@ -39,6 +39,7 @@ LIVE = ('running', 'waiting', 'restarting', 'starting')
 def flow_session_dirs(flow, cache):
     """The session folders of the flow, oldest first; the listing is read again only when the
     sessions folder changes (a new session)."""
+    common.on_sessions(flow)
     root = common.state_root() / 'sessions'
     try:
         stamp = root.stat().st_mtime_ns

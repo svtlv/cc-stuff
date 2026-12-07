@@ -49,7 +49,8 @@ started) stays clean. `AP backlog add --flow` decides by the place:
 
 | The add runs in | Result |
 |---|---|
-| the epic worktree, a story worktree or the run worktree | the file is written there |
+| a story worktree or the run worktree | the file is written there |
+| the epic worktree | the file is written there; the README does not change until `design publish` |
 | the base checkout, before the epic or run worktree exists | the item waits in `<flow folder>/backlog/` as `pending`; the README does not change |
 | the base checkout, after that worktree exists | refused: the error names the worktree; run the command there |
 | the base checkout of a SIMPLE flow that runs in it, after its run starts | the file is written there |

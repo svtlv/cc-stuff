@@ -481,6 +481,15 @@ class BaseCheckout(BacklogRepo):
         self.flow_json(run={'path': str(self.base / 'removed')})
         self.assertTrue(self.add(extra=['--flow', 'f1'])['pending'])
 
+    def test_the_epic_worktree_keeps_its_navigation_for_design_publish(self):
+        wt = self.worktree('epic-wt', 'epic/x')
+        self.flow_json(kind='complex', epic={'worktree': str(wt)})
+        out = self.add(cwd=wt, extra=['--flow', 'f1'])
+        self.assertTrue(out['readme'].startswith('skipped: the epic worktree'))
+        self.assertEqual(self.status(wt), f"?? {out['file']}")  # a story merge is not blocked
+        [landed] = backlog.land_items('f1', wt)
+        self.assertEqual((landed['file'], landed['readme']), (out['file'], 'added'))
+
     def test_a_simple_flow_that_runs_here_writes_here(self):
         self.flow_json()
         self.session('plan', self.repo)  # a plan session is no run

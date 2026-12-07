@@ -271,6 +271,10 @@ needs a new design-review question. The first `design start` moves the
 file away from the base checkout. A second one then uses the saved copy
 of the accepted revision.
 
+To revise the epic after the first `design start`, edit the file in the
+epic worktree. Give that path to `--approve-design`, then to
+`design start`. The base checkout stays clean.
+
 ## Inline Mode
 
 Without subagents, the same chat takes both roles, one story at a time,
