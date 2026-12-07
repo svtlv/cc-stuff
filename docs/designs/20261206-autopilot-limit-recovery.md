@@ -14,7 +14,7 @@
 | 1 | Start the supervisor outside the host | none | done | `docs/plans/20261206-story-1-start-the-supervisor-outside-the-host.md` | `feature/autopilot-limit-recovery-1-start-the-supervisor-outside-the-host` | [#5](https://github.com/svtlv/cc-stuff/pull/5) |
 | 2 | Make the driver state and operations kill-safe | none | done | `docs/plans/20261206-autopilot-story-2-kill-safe-driver.md` | `feature/autopilot-limit-recovery-2-make-the-driver-state-and-operations-kil` | [#10](https://github.com/svtlv/cc-stuff/pull/10) |
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
-| 4 | Resume every autopilot process at its exact step | 2 | running | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | [#14](https://github.com/svtlv/cc-stuff/pull/14) |
+| 4 | Resume every autopilot process at its exact step | 2 | done | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | [#14](https://github.com/svtlv/cc-stuff/pull/14) |
 | 5 | Record the account and probe the quota | 1 | done | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | [#7](https://github.com/svtlv/cc-stuff/pull/7) |
 | 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
 | 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
@@ -30,7 +30,7 @@
 | 17 | Clean Windows process launches | 1 | done | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | [#11](https://github.com/svtlv/cc-stuff/pull/11) |
 | 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17, 20 | queued | — | — | — |
 | 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
-| 20 | Make the setup clear for new and existing users | none | queued | — | — | — |
+| 20 | Make the setup clear for new and existing users | none | planning | — | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
