@@ -207,8 +207,11 @@ def run_in_new_worktree(args, cli_args):
                 place_check(args, repo, plan, 'worktree')
             sessions.require_tools()  # before the first change, also of a continued journal
             try:
+                # the PATH mark is decided here, in the source checkout, and a rerun keeps it
                 j = journal.begin(folder, 'new-worktree', key, params=params,
-                                  steps=NEW_WORKTREE_STEPS, data={'cli_args': cli_args})
+                                  steps=NEW_WORKTREE_STEPS,
+                                  data={'cli_args': cli_args,
+                                        'path_rule': sessions.path_mark(args.flow, repo)})
             except journal.JournalError as exc:
                 die(str(exc))
             if 'target' not in j.data:
@@ -221,7 +224,9 @@ def run_in_new_worktree(args, cli_args):
             result = j.step('launch', lambda: sessions.launch_reserved(
                 sid, 'run', j.data['plan_rel'], j.data.get('cli_args', cli_args),
                 args.max_restarts, args.flow,
-                {'source_repo': repo, 'worktree': wt}), check=lambda: sessions.launched(sid))
+                {'source_repo': repo, 'worktree': wt,
+                 'path_rule': j.data.get('path_rule') is True}),
+                check=lambda: sessions.launched(sid))
             resumed = j.resumed
             j.finish()
     except (common.LockTimeout, journal.JournalError) as exc:  # OrphanRunning of a step

@@ -60,16 +60,39 @@ def cmd_list(args):
     emit({'sessions': list_sessions(common.git_root(), args.all)[:20]})
 
 
+def standalone_sessions(flow, repo):
+    """The session.json of each session of this repository that records the flow id."""
+    root = state_root() / 'sessions'
+    if not flow or not root.is_dir():
+        return []
+    metas = (read_json(d / 'session.json') for d in root.iterdir())
+    return [m for m in metas
+            if isinstance(m, dict) and m.get('flow') == flow and in_repo(m, repo)]
+
+
 def flow_exists(flow, repo):
     """A flow with flow.json, or a standalone flow: a session.json of this repository records
     the id that the driver made, and a later command passes it on."""
-    if load_flow(flow) is not None:
-        return True
-    root = state_root() / 'sessions'
-    if not flow or not root.is_dir():
-        return False
-    metas = (read_json(d / 'session.json') for d in root.iterdir())
-    return any(isinstance(m, dict) and m.get('flow') == flow and in_repo(m, repo) for m in metas)
+    return load_flow(flow) is not None or bool(standalone_sessions(flow, repo))
+
+
+def path_mark(flow, repo, source=None):
+    """True when a new session gets the PATH rule of new work (launch_env).
+
+    A resume takes the mark of its source session. A session of a flow takes the mark of its
+    flow.json, and of a standalone flow the mark of its newest session. A new session with no
+    flow has the mark. A flow or session of an older version has none, so its PATH stays.
+    """
+    if source:
+        marked = read_json(state_root() / 'sessions' / source / 'session.json', {}) or {}
+    else:
+        marked = load_flow(flow)
+        if marked is None:
+            found = standalone_sessions(flow, repo)
+            if not found:
+                return True
+            marked = max(found, key=lambda m: m.get('created') or 0)
+    return marked.get('path_rule') is True
 
 
 def require_setup(flow, cli_args):
@@ -151,16 +174,29 @@ def wait_for_registration(job, sdir, wait_s):
     return exited, read_json(sdir / 'state.json', {})
 
 
+def launch_env(record, path_rule):
+    """The environment of a supervisor and its runner under the account record.
+
+    start_job uses it, and so does a check that must see what a run gets. path_rule: the PATH
+    has no folder that ends with the chat session (path_mark).
+    """
+    env = account.env_for(record, hostenv.clean_env())
+    if path_rule and 'PATH' in env:
+        # the chat and the account that runs can have different config folders
+        env['PATH'] = hostenv.without_session_folders(env['PATH'], os.environ, env)
+    # the launcher may use the fallback root below .git when the home folder is read-only for
+    # it; the supervisor (no sandbox) must then look at the same folder for flows and questions
+    env['AUTOPILOT_STATE_DIR'] = str(common.state_root())
+    return env
+
+
 def start_job(sdir, repo, force=None):
     """Start `_supervise` as a user job (see jobs.py); the handle knows how it started."""
     argv = [sys.executable, str(SCRIPT), '_supervise', str(sdir)]
     # the supervisor and its runner run under the account that session.json records: it is passed
     # on purpose and not left to inheritance (a session with no record keeps the environment)
-    record = (read_json(sdir / 'session.json', {}) or {}).get('account')
-    env = account.env_for(record, hostenv.clean_env())
-    # the launcher may use the fallback root below .git when the home folder is read-only for
-    # it; the supervisor (no sandbox) must then look at the same folder for flows and questions
-    env['AUTOPILOT_STATE_DIR'] = str(common.state_root())
+    meta = read_json(sdir / 'session.json', {}) or {}
+    env = launch_env(meta.get('account'), meta.get('path_rule') is True)
     return jobs.launch_job(argv, repo, sdir / 'supervisor.log', sdir, env, force=force)
 
 
@@ -439,6 +475,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}',
         'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
+        'path_rule': path_mark(flow, repo, source),  # extra wins: the mark of an open journal
         **({'baseline': baseline} if baseline is not None else {}),
         **({'queue_prompts': True} if queued else {}), **(extra or {})})
     job = launch_supervisor(sdir, repo, flow)

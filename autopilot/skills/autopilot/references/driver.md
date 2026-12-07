@@ -230,6 +230,37 @@ chat the owner. Until then `chat_account` is the account of the old chat. A read
 when `chat_account_owner` equals the chat id. A different `chat_account_owner`
 means that the stored account is stale.
 
+## The Runner Environment
+
+```
+chat environment ─► clean_env ─► account of the session ─► PATH rule ─► supervisor ─► runner
+```
+**Note:** `sessions.launch_env(record, path_rule)` builds this environment. The launch uses
+it, and a check that must see what a run gets uses the same function.
+
+New work gets a `PATH` with no folder that ends with the chat session that starts it
+(`hostenv.without_session_folders`). All other folders stay, in their order. `clean_env` never
+changes `PATH`.
+
+| Folder that leaves `PATH` | Owner |
+|---|---|
+| `bin` beside a `session.json` | an older autopilot session |
+| below `CODEX_HOME/tmp` (default `~/.codex/tmp`) | one Codex session |
+| below `CLAUDE_CONFIG_DIR/plugins` (default `~/.claude/plugins`) | Claude Code plugin folders |
+
+The key `path_rule` in `flow.json` and `session.json` records the rule:
+
+| Launch | `PATH` rule |
+|---|---|
+| `flow start`, or a new session with no flow | on, and recorded |
+| a new session of a flow | the mark of the flow; for a standalone flow, the mark of its newest session |
+| `resume`, also by the watchdog or a limit recovery | the mark of the source session |
+| a rerun that continues a `run --new-worktree` journal | the mark that the journal holds |
+| a flow, session or journal with no mark (made by an older version) | off: `PATH` as it is |
+
+The supervisor adds its own `bin` folder, and its runner restarts keep the `PATH` of the first
+start.
+
 ## The `next` Report
 
 Short text, one fact per line. The chat reads it with one `cat`.
@@ -726,7 +757,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`) and of all processes (`process_list`), a child that outlives a killed parent (`run_child`) |
 | `account.py` | the account record (`current`, `label`, `same`, `key`, `env_for`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/limits`, `chataccount`, `quota` and `cli` import it |
-| `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `load_env_file` |
+| `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `load_env_file`; the `PATH` of new work without the folders that end with a chat session (`without_session_folders`) |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job` |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
 | `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` |
@@ -746,8 +777,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `setupcli.py` | the setup commands and their parsers: `classifier`, `notifications`, `tools` |
 | `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs`, `upgrade-wrapper` |
 | `updates.py` | tool versions, release lookup, pending and skipped updates |
-| `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`) |
-| `capabilities.py` | Claude and Codex status, executor fallback, review support, `catalog` |
+| `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`), the ssh that Git uses with a given environment (`ssh_choice`) |
+| `capabilities.py` | Claude and Codex status (also in a given environment, with the lookup on its `PATH`), executor fallback, review support, `catalog` |
 | `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the flow cache (`routes.json`) and the `route` decision line |
 | `doctor.py` | repository config problems, `doctor` (also `setup_gate` and `setup_case`, and the launch method and sleep guard of active sessions), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |
@@ -757,7 +788,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
 | `chataccount.py` | the account of the chat that watches a flow: `record_chat` (`chat_account` in `flow.json`, written only on a change) and `flows_of_chat` (the light owner scan of the hooks); imports `account`, `common` and `flows`; `flowwatch` and `hooks` import it |
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini` and `common`; only `cli` imports it |
-| `sessions.py` | `list`, shims, tool checks, which commands pass the gate (`flow_exists`, `require_setup`), the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv, executor and policy), `plan` (with `--step`), `plan-review`; the owner of a flow session |
+| `sessions.py` | `list`, shims, tool checks, which commands pass the gate (`flow_exists`, `require_setup`), the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the environment of the supervisor and its runner (`launch_env`, `path_mark`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv, executor and policy), `plan` (with `--step`), `plan-review`; the owner of a flow session |
 | `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices (`notify` returns `sent`, `no-tool` or `failed`) |
 | `events.py` | model setup and labels, step phrases, the text of each event, `current_run` (the events of the current supervisor run) |

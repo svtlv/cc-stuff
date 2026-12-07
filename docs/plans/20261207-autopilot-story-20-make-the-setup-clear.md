@@ -627,15 +627,15 @@ Note from Task 7: `gate.required_items(repo, executor, cli_args)` gives all loca
 - Modify: `autopilot_driver/hostenv.py`, `sessions.py`, `flowcmd.py`, `capabilities.py`, `remotes.py`, `autopilot/skills/autopilot/references/driver.md`
 - Create: `tests/test_autopilot_setupcheck.py`
 
-- [ ] add a function to `hostenv.py` that removes the session folders from `PATH` (decision 20); do not change `clean_env()`; keep the module free of package imports and update its docstring
-- [ ] move the environment build of `start_job` into `sessions.launch_env(record, path_rule)`; `start_job` uses it
-- [ ] record the mark of decision 20 in `flow.json` and `session.json`; a resume copies it from the source session
-- [ ] give `claude_status`, `codex_status` and `codex_custom_provider` an optional environment, with the lookup on its `PATH`
-- [ ] move the SSH command choice of `git_ssh` into one function that takes the environment; `git_ssh` uses it
-- [ ] write tests: for new work each session folder leaves `PATH`; all other folders keep their order
-- [ ] write tests: a flow or session with no mark, its resume and its recovery keep `PATH` without a change; a marked session keeps the rule after a resume
-- [ ] write tests: the login checks use the given environment
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 11
+- [x] add a function to `hostenv.py` that removes the session folders from `PATH` (decision 20); do not change `clean_env()`; keep the module free of package imports and update its docstring
+- [x] move the environment build of `start_job` into `sessions.launch_env(record, path_rule)`; `start_job` uses it
+- [x] record the mark of decision 20 in `flow.json` and `session.json`; a resume copies it from the source session
+- [x] give `claude_status`, `codex_status` and `codex_custom_provider` an optional environment, with the lookup on its `PATH`
+- [x] move the SSH command choice of `git_ssh` into one function that takes the environment; `git_ssh` uses it
+- [x] write tests: for new work each session folder leaves `PATH`; all other folders keep their order
+- [x] write tests: a flow or session with no mark, its resume and its recovery keep `PATH` without a change; a marked session keeps the rule after a resume
+- [x] write tests: the login checks use the given environment
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 11
 
 ### Task 11: Add `AP setup-check` for tools and logins
 
@@ -643,6 +643,8 @@ Note from Task 7: `gate.required_items(repo, executor, cli_args)` gives all loca
 - Create: `autopilot_driver/setupcheck.py`, `findcli.py`
 - Modify: `autopilot_driver/setupcli.py`, `capabilities.py`, `common.py`, `templates.py`, `gate.py`, `sessions.py`, `doctor.py`, `flowcmd.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_setupcheck.py`, `test_autopilot_gate.py`
+
+Note from Task 10: `sessions.launch_env(record, path_rule)` exists. `capabilities.which(command, env)` looks up on the `PATH` of an environment, and `claude_status`, `codex_status` and `updates.tool_info` take `env`. `remotes.ssh_choice(environ, folder)` gives the SSH command of Task 12.
 
 Note from Task 9: `gate.require_ready(repo, cli_args)` is the refusal of new work. `flowcmd.cmd_flow_start` calls it with no flags yet; give it the flags after `--`. A test that starts new work uses `tests/autopilot_ready.py`.
 

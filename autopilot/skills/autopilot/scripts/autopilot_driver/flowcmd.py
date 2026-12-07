@@ -144,7 +144,8 @@ def cmd_flow_start(args):
     gate.require_ready(repo)  # a new flow is new work: before the first change
 
     def start():
-        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan)
+        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan,
+                          path_rule=True)
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],

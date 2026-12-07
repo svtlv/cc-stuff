@@ -28,11 +28,12 @@ def latest_release(repo, contains=None, timeout=10):
     return None
 
 
-def tool_info(name):
-    path = shutil.which(name)
+def tool_info(name, env=None):
+    """{path, version line} of a tool; env: the environment of the lookup and the run."""
+    path = shutil.which(name) if env is None else shutil.which(name, path=env.get('PATH', ''))
     if not path:
         return {'path': None, 'version': None}
-    code, out = common.run_quiet([path, '--version'])
+    code, out = common.run_quiet([path, '--version'], env=env)
     return {'path': path, 'version': out.splitlines()[0] if out else None}
 
 

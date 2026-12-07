@@ -35,13 +35,26 @@ def spec_mode(spec):
     return 'fixed'
 
 
-def codex_custom_provider():
+def which(command, env=None):
+    """The file of command on the PATH of env (default: of this process), or None."""
+    if env is None:
+        return shutil.which(command)
+    return shutil.which(command, path=env.get('PATH', ''))
+
+
+def env_kwargs(env):
+    """The env argument of a process run, only when a caller gives an environment."""
+    return {} if env is None else {'env': env}
+
+
+def codex_custom_provider(env=None):
     """The model_provider of ~/.codex/config.toml (CODEX_HOME) when it is not OpenAI, else None.
 
     `codex login status` checks only the OpenAI login. A custom provider (for example a company
     gateway) authenticates with its own key, so that check fails although codex works.
     """
-    home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    environ = os.environ if env is None else env
+    home = Path(environ.get('CODEX_HOME') or Path.home() / '.codex')
     try:
         text = (home / 'config.toml').read_text(encoding='utf-8')
     except OSError:
@@ -52,37 +65,41 @@ def codex_custom_provider():
     return provider if provider and provider.lower() not in ('openai', 'chatgpt') else None
 
 
-def codex_status(router_cfg=None, path=None):
+def codex_status(router_cfg=None, path=None, env=None):
     """(usable, reason) for Codex as a reviewer: installed, new enough, logged in, routable.
 
-    path: the codex file to check, else the one on PATH.
+    path: the codex file to check, else the one on PATH. env: the environment of the lookup
+    and the checks, else the one of this process.
     """
-    path = path or shutil.which('codex')
+    path = path or which('codex', env)
     if not path:
         return False, 'codex is not installed'
-    version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info(path)['version'] or '')
+    info = tool_info(path) if env is None else tool_info(path, env)
+    version = re.search(r'(\d+)\.(\d+)\.(\d+)', info['version'] or '')
     if version and tuple(map(int, version.groups())) < (0, 130, 0):
         return False, 'codex is older than 0.130.0'
     if is_false((router_cfg or {}).get('cli.codex', {}).get('enabled')):
         return False, 'codex is disabled for routing in the agrouter config'
-    if os.environ.get('AUTOPILOT_CODEX_LOGIN_OK') != '1' and not codex_custom_provider():
-        code, _ = common.run_quiet([path, 'login', 'status'], timeout=20)
+    if os.environ.get('AUTOPILOT_CODEX_LOGIN_OK') != '1' and not codex_custom_provider(env):
+        code, _ = common.run_quiet([path, 'login', 'status'], timeout=20, **env_kwargs(env))
         if code != 0:
             return False, CODEX_UNCHECKED if code is None else CODEX_LOGGED_OUT
     return True, None
 
 
-def claude_status(router_cfg=None, path=None):
+def claude_status(router_cfg=None, path=None, env=None):
     """(usable, reason) without starting a model session or exposing auth details.
 
-    path: the claude file to check, else the one on PATH.
+    path: the claude file to check, else the one on PATH. env: the environment of the lookup
+    and the check, else the one of this process.
     """
-    path = path or shutil.which('claude')
+    path = path or which('claude', env)
     if not path:
         return False, 'claude is not installed'
     if is_false((router_cfg or {}).get('cli.claude', {}).get('enabled')):
         return False, 'claude is disabled for routing in the agrouter config'
-    code, output = common.run_quiet([path, 'auth', 'status', '--json'], timeout=20)
+    code, output = common.run_quiet([path, 'auth', 'status', '--json'], timeout=20,
+                                    **env_kwargs(env))
     try:
         status = json.loads(output)
     except (ValueError, TypeError):
