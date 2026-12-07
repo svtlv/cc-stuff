@@ -192,16 +192,28 @@ def rebind(flow, old, new):
 
     The id, the timer and the shown state stay. The new runner has not asked its prompt yet:
     prompt_id is empty, rebound_from_prompt keeps the old id and rebound_prompt what it asked
-    (delivery.move). A second call moves nothing. Nothing of a session that ended moves.
+    (delivery.move). A second call moves nothing. Nothing of a session that ended moves. The
+    new runner may have asked before the move, so a second sweep binds it and sends a kept
+    answer.
     """
     if load_flow(flow) is None:
         return []
     with queue_lock(flow):
         questions = sweep(flow)
-        for q in questions:
-            if q.get('session') == old:
-                delivery.move(q, new)
-        return [q['qid'] for q in questions if q['state'] == 'open' and q.get('session') == new]
+        move_questions(questions, old, new)
+        moved = [q['qid'] for q in questions if q['state'] == 'open' and q.get('session') == new]
+        sweep(flow)
+        return moved
+
+
+def move_questions(questions, old, new):
+    """Move the questions of session old, and of every session before it, to session new (hold
+    the queue lock); True when one moved."""
+    sources = delivery.lineage(old)
+    of_old = [q for q in questions if q.get('session') in sources]
+    for q in of_old:
+        delivery.move(q, new)
+    return any(q.get('session') == new for q in of_old)
 
 
 def sweep(flow):
@@ -367,6 +379,11 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
                             '--recommend-text T')
     with queue_lock(flow):
         questions = sweep(flow)
+        if bound:  # a resumed session can ask before resume moved its question (rebind)
+            meta = read_json(find_session(bound[0]) / 'session.json', {}) or {}
+            source = meta.get('restore_from')
+            if source and move_questions(questions, source, bound[0]):
+                questions = sweep(flow)  # binds the moved question to the prompt
         w = bound[1] if bound else {}
         q = prompt_question(questions, *bound) if bound else None
         if q is None:

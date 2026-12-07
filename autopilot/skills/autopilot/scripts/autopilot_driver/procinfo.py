@@ -100,6 +100,25 @@ def process_command(pid):
     return out.strip() or None if code == 0 else None
 
 
+def process_list():
+    """(pid, command line) of every process, one line each; None when they cannot be read."""
+    if ON_WINDOWS:
+        argv = ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                'Get-CimInstance Win32_Process | ForEach-Object '
+                '{ "$($_.ProcessId) $($_.CommandLine -replace \'[\\r\\n]+\', \' \')" }']
+    else:
+        argv = ['ps', '-A', '-ww', '-o', 'pid=,command=']
+    code, out = read_output(argv)
+    if code != 0:
+        return None
+    found = []
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(' ')
+        if pid.isdigit():
+            found.append((int(pid), command.strip()))
+    return found or None
+
+
 _OWN_TOKEN = None
 
 

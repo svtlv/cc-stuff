@@ -22,6 +22,10 @@ SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'o
 FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from')
 RESUME_STEPS = ('stop-orphan', 'launch', 'rebind', 'record-step')
 ORPHAN_GONE_S = 10  # how long a stopped orphan runner may still be there
+PLAIN = '[A-Za-z0-9_./-]'  # what ps and Windows show as it is
+# what stands between two plain words in a shown command line: an escape of ps, or any other
+# character
+SHOWN_GAP = r'(?:\\[0-7]{3}|\\[nrt]|M-(?:\^.|[^^])|\^[A-Z]|[^A-Za-z0-9_./-])+?'
 
 
 def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
@@ -67,7 +71,7 @@ def cmd_stop(args):
 def cmd_resume(args):
     """Start a stopped, failed or lost session (a run or a plan) again: the same runner command,
     folder, flow and story."""
-    sdir = session_dir(args.session)
+    sdir = session_dir(args.session).resolve()  # resume changes the folder
     meta = read_json(sdir / 'session.json', {}) or {}
     if session_active(read_json(sdir / 'state.json', {}) or {}):
         die(f'the session is still running: stop it first with AP stop {sdir.name}')
@@ -83,8 +87,9 @@ def resume_session(sdir, meta):
 
     The session id is reserved when the journal begins. stop-orphan ends the runner that a lost
     supervisor left, launch starts the reserved session once, rebind moves the open questions
-    to it and record-step points the story to it. A rerun after the journal is gone reports the
-    active session that resumed sdir and starts no second runner.
+    to it and record-step points the story to it; a busy flow lock leaves the journal open, so
+    a rerun records the story. A rerun after the journal is gone reports the active or finished
+    session that resumed sdir and starts no second runner.
     """
     old, flow, folder = sdir.name, meta.get('flow'), journal.ops_dir(sdir=sdir)
     with journal.op_lock(folder, 'resume'):
@@ -117,8 +122,11 @@ def resume_session(sdir, meta):
         write_json(sdir / 'reported.json', {'t': now(), 'by': 'resume'})  # the new one carries on
         moved = j.step('rebind', lambda: questions.rebind(flow, old, new))
         end_lost(sdir, f'resumed as {new}')  # after rebind: an ended session moves no question
-        step = j.step('record-step', lambda: record_session(flow, extra.get('step'), new))
-        j.finish()
+        try:
+            step = j.step('record-step', lambda: record_session(flow, extra.get('step'), new))
+            j.finish()
+        except common.LockTimeout as exc:  # the journal stays: a rerun records the story
+            step = {'step_error': f'{exc}; run AP resume {old} again to record the story'}
         return {**result, **step, **({'rebound': moved} if moved else {}),
                 **({'resumed': True} if j.resumed else {})}
 
@@ -151,40 +159,68 @@ def end_lost(sdir, why):
 
 
 def resumed_as(old, begun=None):
-    """The start result of the active session that resumed session old already, else None.
+    """The start result of the active or finished (done) session that resumed session old
+    already, else None. A resume of a resume counts: one session can be resumed more than once,
+    so every branch is followed and only the newest session of each is checked.
 
-    When the newest one is lost, FlowError: it holds the newer state and maybe a live runner.
+    An active one comes before a finished one. FlowError when there is neither and one is lost:
+    it holds the newer state and maybe a live runner.
     begun: the session that an open resume journal reserved, which does not count.
     """
     root = state_root() / 'sessions'
-    for d in sorted(root.iterdir(), reverse=True) if root.is_dir() else ():
+    resumes = {}  # session id: the sessions that resumed it
+    for d in sorted(root.iterdir()) if root.is_dir() else ():
         meta = read_json(d / 'session.json')
-        if not isinstance(meta, dict) or meta.get('restore_from') != old or d.name == begun:
-            continue
-        st = read_json(d / 'state.json', {}) or {}
-        if sessions.session_lost(st):
-            raise FlowError(f'{old} was resumed as {d.name}, and that session is lost: run '
-                            f'AP resume {d.name}')
-        return sessions.session_result(d, meta, st) if session_active(st) else None
+        if isinstance(meta, dict) and meta.get('restore_from') and d.name != begun:
+            resumes.setdefault(meta['restore_from'], []).append((d, meta))
+    ends, todo = [], list(resumes.pop(old, ()))
+    while todo:
+        d, meta = todo.pop()
+        newer = resumes.pop(d.name, None)
+        if newer:
+            todo += newer
+        else:
+            ends.append((d, meta, read_json(d / 'state.json', {}) or {}))
+    ends.sort(key=lambda end: end[0].name, reverse=True)  # the newest first
+    lost = [d for d, _, st in ends if sessions.session_lost(st)]
+    for wanted in (session_active, lambda st: st.get('status') == 'done'):
+        for d, meta, st in ends:
+            if d not in lost and wanted(st):
+                return sessions.session_result(d, meta, st)
+    if lost:
+        raise FlowError(f'{old} was resumed as {lost[0].name}, and that session is lost: run '
+                        f'AP resume {lost[0].name}')
     return None
 
 
 def record_session(flow, step, session):
-    """Point the story of a resumed session to the new one: the story's newest session."""
+    """Point the story of a resumed session to the new one: the story's newest session.
+
+    A rerun of an old journal can come late: a story that has a newer session keeps it.
+    """
     if step is None or load_flow(flow) is None:
         return {}
+
+    def made(sid):
+        path = state_root() / 'sessions' / str(sid) / 'session.json'
+        return (read_json(path, {}) or {}).get('created') or 0
     try:
-        record_step(flow, step, session=session)
-    except (FlowError, common.LockTimeout) as exc:
+        story = record_step(flow, step, session=session,
+                            unless=lambda s: made(s.get('session')) > made(session) > 0)
+    except FlowError as exc:
         return {'step_error': str(exc)}
-    return {'step': step_id(step)}
+    return {'step': step_id(step)} if story.get('session') == session else {}
 
 
-def runs_session(command, meta):
+def runs_session(command, meta, head=None):
     """True when a command line holds the runner path and the target of the session.
 
-    They are compared word by word: ps escapes what is not plain ASCII, and Windows adds quotes.
-    A run that continues in its worktree has the plan path relative to the repository.
+    The plain words of each must follow one another, with no other word between them: ps
+    escapes what is not plain ASCII, and Windows adds quotes. The target is a whole argument: a
+    space, a quote or the end is around it (run.md is not run.md+backup), and only options
+    follow the plan of a run. An end of it that ps escapes has no such check. A run that
+    continues in its worktree has the plan path relative to the repository, in the POSIX form.
+    head: a whole argument to find before the target, in the place of the runner path.
     """
     targets = [str(meta['target'])]
     if os.path.isabs(targets[0]):
@@ -193,17 +229,39 @@ def runs_session(command, meta):
                 Path(meta['repo']).resolve()).as_posix())
         except ValueError:  # not inside the repository
             pass
+    else:
+        targets.append(Path(targets[0]).as_posix())  # ./docs/x.md runs as docs/x.md there
+    edge_before = r"""(?<![^\s"'])"""
+    edge_end = r"""(?![^\s"'])"""
+    # ps joins the arguments with spaces: only an option tells a next argument from a name
+    edge_after = (r"""(?=["']*(?:\s*$|\s+["']?-))""" if meta.get('kind') == 'run'
+                  else edge_end)
 
-    def holds(text):
-        at = 0
-        for word in re.findall(r'[A-Za-z0-9_./-]+', text):
-            at = command.find(word, at)
-            if at < 0:
-                return False
-            at += len(word)
-        return True
+    def shown(text):
+        return SHOWN_GAP.join(map(re.escape, re.findall(f'{PLAIN}+', text)))
 
-    return any(holds(f"{meta['argv'][0]} {t}") for t in targets)
+    first = (edge_before + re.escape(head) + edge_end) if head else shown(meta['argv'][0])
+    found = re.search(first, command)
+    if not found:
+        return False
+
+    def holds(target):
+        words = re.findall(f'{PLAIN}+', target)
+        pattern = shown(target)
+        if words and target.startswith(words[0]):
+            pattern = edge_before + pattern
+        if words and target.endswith(words[-1]):
+            pattern += edge_after
+        return re.compile(pattern).search(command, found.end()) is not None
+
+    return any(holds(t) for t in targets)
+
+
+def runs_arguments(command, meta):
+    """True when a command line holds the first runner argument that autopilot adds and the
+    target: a runner path that is a launcher (a shim that execs the real runner) is not in the
+    command line of its process any more. This is not proof enough to stop a process."""
+    return runs_session(command, meta, head='--no-color')
 
 
 def stop_orphan_runner(sdir, meta):
@@ -212,10 +270,15 @@ def stop_orphan_runner(sdir, meta):
 
     The recorded child_pid is that runner when its command line is the one of the session and
     its start token is the recorded one (when there is one). A pid that belongs to another
-    process now is left alone. FlowError, and no runner may start: it is not clear which
-    process has the pid, or the runner does not stop.
+    process now is left alone. A command line with the arguments of the session but not its
+    runner path is not known. FlowError, and no runner may start: it is not clear which
+    process has the pid, or the runner does not stop. A supervisor that was killed while it
+    started the runner saved no pid: see refuse_unrecorded_runner.
     """
     st = read_json(sdir / 'state.json', {}) or {}
+    if st.get('spawning'):
+        refuse_unrecorded_runner(sdir, meta)
+        return None
     pid, token = st.get('child_pid'), st.get('child_token')
     if not common.pid_alive(pid):
         return None
@@ -224,8 +287,10 @@ def stop_orphan_runner(sdir, meta):
     if not common.pid_alive(pid):  # it ended while we looked
         return None
     # each fact is True, False or None (not known)
-    facts = (now_token == token if now_token else None,
-             runs_session(command, meta) if command else None)
+    runs = None
+    if command:
+        runs = runs_session(command, meta) or (None if runs_arguments(command, meta) else False)
+    facts = (now_token == token if now_token else None, runs)
     if False in facts and True not in facts:
         return None
     if False in facts or facts[1] is None:
@@ -244,6 +309,23 @@ def stop_orphan_runner(sdir, meta):
                  text=f'stopped the runner that the lost supervisor left behind (process {pid})',
                  reason='two runners must not work on one plan')
     return pid
+
+
+def refuse_unrecorded_runner(sdir, meta):
+    """FlowError while a process runs the command or the runner arguments of session sdir, or
+    no process can be read: its supervisor was killed between the start of the runner and the save of its pid. Nothing
+    is stopped, because no record says that such a process is that runner."""
+    found = procinfo.process_list()
+    pids = None if found is None else [
+        str(pid) for pid, command in found
+        if runs_session(command, meta) or runs_arguments(command, meta)]
+    if pids == []:
+        return
+    what = ('the processes cannot be read' if pids is None
+            else f"this runner command runs now (process {', '.join(pids)})")
+    raise FlowError(f'resume refused: the supervisor of session {sdir.name} was killed while it '
+                    f'started the runner, so no pid is recorded, and {what}. Two runners must '
+                    'not work on one plan. Stop that runner, then run AP resume again')
 
 
 def resume_extra(meta):

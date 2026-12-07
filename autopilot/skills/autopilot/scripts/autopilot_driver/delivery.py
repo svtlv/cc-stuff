@@ -119,6 +119,18 @@ def unsent(q):
     return bool(w) and w.get('id') == sent.get('prompt_id') and session_lost(st)
 
 
+def lineage(session):
+    """session and every session that it resumes (restore_from), the newest first. A question
+    can still be on an older one: its resume was killed before the rebind."""
+    found = [session]
+    while True:
+        sdir = find_session(found[-1])
+        source = (read_json(sdir / 'session.json', {}) or {}).get('restore_from') if sdir else None
+        if not source or source in found:
+            return found
+        found.append(source)
+
+
 def move(q, new):
     """Move question q of a lost session to session new, which resumes it (hold the queue lock).
 

@@ -320,14 +320,14 @@ def free_dependents(steps, sid):
     return freed
 
 
-def record_step(flow, sid, drop=(), **fields):
-    """Record fields of one design step (None values are skipped) and remove the drop ones."""
-    sid = step_id(sid)
+def record_step(flow, sid, drop=(), unless=None, **fields):
+    """Record fields of a design step (not None), remove drop ones; unless(step) keeps it."""
     with edit_flow(flow) as info:
-        step = (info.get('steps') or {}).get(sid)
+        step = (info.get('steps') or {}).get(step_id(sid))
         if step is None:
-            raise FlowError(f'flow {flow} has no step {sid}')
-        step.update({k: v for k, v in fields.items() if v is not None})
+            raise FlowError(f'flow {flow} has no step {step_id(sid)}')
+        if not (unless and unless(step)):
+            step.update({k: v for k, v in fields.items() if v is not None})
         for name in drop:
             step.pop(name, None)
         return dict(step)

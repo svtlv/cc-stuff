@@ -319,6 +319,30 @@ class OrphanRunner(kill.KillCase):
                         self.assertEqual(self.stop(), 4321 if expected == 'stop' else None)
                 self.assertEqual(killed.call_count, 1 if expected == 'stop' else 0)
 
+    def test_a_launcher_that_execs_the_runner_is_not_proof_to_stop_it(self):
+        command = f'/opt/real/ralphex --no-color {PLAN} --wait=900s'
+        for saved, now, refused in (('a', 'a', True), (None, 'a', True), ('a', None, True),
+                                    ('a', 'b', False)):
+            with self.subTest(saved=saved, now=now):
+                self.lost(4321, child_token=saved)
+                with mock.patch.object(common, 'pid_alive', return_value=True), \
+                        mock.patch.object(procinfo, 'process_token', return_value=now), \
+                        mock.patch.object(procinfo, 'process_command', return_value=command), \
+                        mock.patch.object(common, 'kill_tree') as killed:
+                    if refused:
+                        with self.assertRaisesRegex(flows.FlowError, 'process 4321 may be'):
+                            self.stop()
+                    else:
+                        self.assertIsNone(self.stop())
+                killed.assert_not_called()
+        self.lost(None, spawning=True)
+        with mock.patch.object(procinfo, 'process_list', return_value=[(4321, command)]), \
+                self.assertRaisesRegex(flows.FlowError, 'process 4321'):
+            self.stop()
+        with mock.patch.object(procinfo, 'process_list',
+                               return_value=[(4321, f'/usr/bin/vim {PLAN}')]):
+            self.assertIsNone(self.stop())
+
     def test_a_runner_that_ends_during_the_check_needs_no_stop(self):
         self.lost(4321)
         with mock.patch.object(common, 'pid_alive', side_effect=[True, False]), \
@@ -339,6 +363,7 @@ class OrphanRunner(kill.KillCase):
         run = {'argv': [runner], 'repo': str(self.dir), 'target': PLAN}
         plan = {'argv': [runner], 'repo': str(self.dir), 'target': DESC}
         moved = {'argv': [runner], 'repo': str(self.dir), 'target': str(self.dir / PLAN)}
+        spaced = {**run, 'kind': 'run', 'target': 'docs/plans/my plan.md'}
         for meta, command, expected in (
                 (run, f'{runner} --no-color {PLAN} --wait=900s', True),
                 (run, f'/usr/bin/python3 {runner} --no-color {PLAN}', True),
@@ -352,7 +377,25 @@ class OrphanRunner(kill.KillCase):
                 # a run that continues in its worktree gets the path relative to it
                 (moved, f'{runner} --no-color {PLAN}', True),
                 (moved, f'{runner} --no-color {self.dir / PLAN}', True),
-                (moved, f'{runner} --no-color docs/plans/other.md', False)):
+                (moved, f'{runner} --no-color docs/plans/other.md', False),
+                # the target is a whole argument, not a part of another path
+                (run, f'{runner} --no-color {PLAN}.backup', False),
+                (run, f'{runner} --no-color backup/{PLAN}', False),
+                (run, f'{runner} --no-color old-{PLAN}', False),
+                (moved, f'{runner} --no-color {PLAN}.backup', False),
+                ({**run, 'target': f'./{PLAN}'}, f'{runner} --no-color {PLAN}', True),
+                (run, f'{runner} --no-color {PLAN}+backup.md', False),
+                (run, f'{runner} --no-color {PLAN}~', False),
+                (run, f'{runner} --no-color copy+{PLAN}', False),
+                ({**run, 'kind': 'run'}, f'{runner} --no-color {PLAN} copy.md', False),
+                ({**run, 'kind': 'run'}, f'{runner} --no-color {PLAN} --wait=900s', True),
+                ({**run, 'kind': 'run'}, f'cmd.exe /c ""{runner}" --no-color "{PLAN}""', True),
+                ({**run, 'kind': 'run'}, f'"{runner}" --no-color "{PLAN}" "--codex"', True),
+                # no other word comes between the words of a target
+                (spaced, f'{runner} --no-color docs/plans/my plan.md', True),
+                (spaced, f'"{runner}" --no-color "docs/plans/my plan.md"', True),
+                (spaced, f'{runner} --no-color docs/plans/my new plan.md', False),
+                (plan, f'{runner} --plan Add a new "catalog" of crawlers\\012with one page', False)):
             with self.subTest(target=meta['target'], command=command):
                 self.assertIs(control.runs_session(command, meta), expected)
 
@@ -471,6 +514,64 @@ class ResumeRun(ResumeCase):
         again = self.resumed(ctx)
         self.assertEqual((again['session'], again['resumed']), (first['session'], True))
         self.assertEqual(len(self.new_sessions(ctx)), 1)
+
+    def test_a_second_resume_reports_the_finished_session(self):
+        ctx = self.case(orphan=False)
+        newer = self.new_session(ctx, status='done')
+        common.write_json(newer / 'session.json', {
+            'kind': 'run', 'flow': ctx.flow, 'restore_from': OLD, 'argv': ['x']})
+        code, out = self.resume_here(ctx)
+        self.assertEqual((code, out['session'], out['resumed']), (0, newer.name, True), out)
+        self.assertEqual(self.new_sessions(ctx), [newer])
+
+    def test_a_relative_session_path_stops_the_orphan_and_records_the_resume(self):
+        ctx = self.case()
+        out = self.resumed(ctx, os.path.relpath(ctx.old, ctx.folder))
+        self.assertFalse(common.pid_alive(ctx.orphan.pid))
+        self.assertEqual(self.story(ctx)['session'], out['session'])
+        self.assertEqual(common.read_json(ctx.old / 'reported.json')['by'], 'resume')
+        self.assertEqual(list((ctx.old / 'ops').iterdir()), [])  # no lock and no journal left
+        self.assertFalse((ctx.repo / 'state').exists())
+
+    def test_a_second_resume_follows_the_chain_of_resumes(self):
+        ctx = self.case(orphan=False)
+        middle = self.new_session(ctx, status='stopped')
+        last = '20261206-120000-run-0003'
+        common.write_json(ctx.state / 'sessions' / last / 'session.json', {
+            'kind': 'run', 'flow': ctx.flow, 'restore_from': middle.name, 'argv': ['x']})
+        common.write_json(ctx.state / 'sessions' / last / 'state.json', {'status': 'done'})
+        code, out = self.resume_here(ctx)
+        self.assertEqual((code, out['session'], out['resumed']), (0, last, True), out)
+        self.assertEqual(len(self.new_sessions(ctx)), 2)
+
+    def test_a_second_resume_finds_the_end_of_an_older_branch(self):
+        ctx = self.case(orphan=False)
+        for name, source, status in (('20261206-110000-run-0002', OLD, 'stopped'),
+                                     ('20261206-120000-run-0003', OLD, 'stopped'),
+                                     ('20261206-130000-run-0004', '20261206-110000-run-0002',
+                                      'done')):
+            common.write_json(ctx.state / 'sessions' / name / 'session.json', {
+                'kind': 'run', 'flow': ctx.flow, 'restore_from': source, 'argv': ['x']})
+            common.write_json(ctx.state / 'sessions' / name / 'state.json', {'status': status})
+        code, out = self.resume_here(ctx)
+        self.assertEqual((code, out['session'], out['resumed']),
+                         (0, '20261206-130000-run-0004', True), out)
+        self.assertEqual(len(self.new_sessions(ctx)), 3)
+
+    def test_a_late_rerun_keeps_the_newer_session_of_the_story(self):
+        ctx = self.case(orphan=False)
+        with mock.patch.object(control, 'record_step', side_effect=common.LockTimeout('busy')):
+            _, out = self.resume_here(ctx)
+        newer = '20261206-120000-run-0003'
+        common.write_json(ctx.state / 'sessions' / newer / 'session.json',
+                          {'kind': 'run', 'flow': ctx.flow, 'created': common.now() + 60})
+        with self.in_case(ctx):
+            flows.record_step(ctx.flow, '1', session=newer)
+        again = self.resumed(ctx)
+        self.assertEqual(again['session'], out['session'])
+        self.assertNotIn('step', again)
+        self.assertEqual(self.story(ctx)['session'], newer)
+        self.assertEqual(kill.left_journals(ctx.state), [])
 
     def test_a_second_resume_names_the_newer_session_that_is_lost(self):
         ctx = self.case(orphan=False)
@@ -609,7 +710,14 @@ class ResumeRefused(ResumeCase):
         ctx = self.case(orphan=False)
         with mock.patch.object(control, 'record_step', side_effect=common.LockTimeout('busy')):
             code, out = self.resume_here(ctx)
-        self.assertEqual((code, out.get('step_error')), (0, 'busy'), out)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out['step_error'],
+                         f'busy; run AP resume {OLD} again to record the story')
+        self.assertEqual(self.story(ctx)['session'], OLD)
+        self.assertTrue((ctx.old / 'ops' / 'resume.json').is_file())
+        again = self.resumed(ctx)
+        self.assertEqual((again['session'], again['step']), (out['session'], '1'))
+        self.assertEqual(self.story(ctx)['session'], out['session'])
         self.assertEqual(kill.left_journals(ctx.state), [])
         self.assertEqual([d.name for d in self.new_sessions(ctx)], [out['session']])
 
@@ -649,17 +757,59 @@ class KilledAfterSpawn(ResumeCase):
         self.assertNotEqual(new['child_pid'], orphan)
 
 
+class KilledInsideSpawn(ResumeCase):
+
+    def test_a_runner_with_no_recorded_pid_stops_the_resume_until_it_is_gone(self):
+        ctx = self.case(orphan=False)
+        res = kill.run_cli(['run', '--plan', PLAN], ctx.state, 'proc.runner.spawned',
+                           cwd=ctx.repo, env=ctx.env)
+        self.assertEqual(res.returncode, 0, kill.explain(res))
+        run = json.loads(res.stdout.strip().splitlines()[-1])['session']
+        folder = ctx.state / 'sessions' / run
+
+        def state():
+            return common.read_json(folder / 'state.json')
+        kill.wait_until(self, lambda: not common.pid_alive(state()['pid']),
+                        what='the supervisor ends at the crash point')
+        kill.wait_until(self, lambda: self.starts(ctx), what='the runner starts')
+        self.assertEqual((state()['spawning'], state()['child_pid']), (True, None))
+        meta = common.read_json(folder / 'session.json')
+        orphans = [pid for pid, command in procinfo.process_list()
+                   if control.runs_session(command, meta)]
+        for pid in orphans:
+            self.addCleanup(kill.stop_pid, pid)
+        self.assertTrue(orphans)
+        res = self.resume(ctx, session=run)
+        self.assertEqual(res.returncode, 1, kill.explain(res))
+        error = json.loads(res.stdout.strip().splitlines()[-1])['error']
+        self.assertIn('no pid is recorded', error)
+        self.assertIn(str(orphans[0]), error)
+        self.assertEqual(len(self.starts(ctx)), 1)
+        for pid in orphans:
+            kill.stop_pid(pid)
+        kill.wait_until(self, lambda: not any(common.pid_alive(p) for p in orphans),
+                        what='the runner ends')
+        self.resumed(ctx, run)
+        kill.wait_until(self, lambda: len(self.starts(ctx)) > 1, what='the new runner starts')
+
+    def test_processes_that_cannot_be_read_start_no_runner(self):
+        ctx = self.case(orphan=False, spawning=True)
+        with mock.patch.object(procinfo, 'process_list', return_value=None):
+            error = self.assert_refused(ctx, self.resume_here(ctx))
+        self.assertIn('cannot be read', error)
+
+
 class Rebind(ResumeCase):
     """questions.rebind moves the open questions of one session, once."""
 
     def test_only_the_prompt_binding_changes(self):
         ctx = self.case(orphan=False)
         self.assertTrue(ctx.asked['shown'] and ctx.asked['deadline'])
+        self.new_session(ctx)  # resume launches it before it moves the question
         self.assertEqual(self.rebind(ctx), [ctx.qid])
         moved = self.question(ctx)
         self.assertEqual(moved, {**ctx.asked, 'session': self.NEW, 'prompt_id': None,
                                  'rebound_from_prompt': 7, 'rebound_prompt': PROMPT_KEY})
-        self.new_session(ctx)
         self.assertEqual(self.rebind(ctx), [ctx.qid])  # a rerun after a kill
         self.assertEqual(self.question(ctx), moved)
 
@@ -680,6 +830,19 @@ class Rebind(ResumeCase):
         q = self.question(ctx)
         self.assertEqual((q['session'], q['prompt_id'], q['rebound_from_prompt'],
                           q['rebound_prompt']), ('third', None, 12, PROMPT_KEY))
+
+    def test_a_question_that_a_killed_resume_did_not_move_follows_the_next_resume(self):
+        ctx = self.case(orphan=False)
+        self.new_session(ctx, pid=GONE)  # it resumed OLD and was lost before the rebind
+        third = common.make_dirs(ctx.state / 'sessions' / 'third')
+        common.write_json(third / 'session.json', {'kind': ctx.kind, 'flow': ctx.flow,
+                                                   'restore_from': self.NEW})
+        common.write_json(third / 'state.json', {'status': 'running', 'pid': os.getpid()})
+        self.assertEqual(self.rebind(ctx, self.NEW, 'third'), [ctx.qid])
+        moved = self.question(ctx)
+        self.assertEqual((moved['session'], moved['rebound_from_prompt']), ('third', 7))
+        self.assertEqual(self.rebind(ctx), [])  # the late rerun of the first resume
+        self.assertEqual(self.question(ctx), moved)
 
     def test_a_question_of_an_ended_session_does_not_move(self):
         ctx = self.case(orphan=False, status='failed')
@@ -927,6 +1090,33 @@ class GapAfterTheResume(GapCase):
             self.assertEqual({name: msg['send'] for name, msg in self.inbox(folder).items()},
                              {f'answer-{ctx.qid}.json': '1\n'})
         self.assertEqual(self.inbox(ctx.old), {})
+
+    def test_a_prompt_that_came_before_the_move_gets_the_kept_answer_at_the_move(self):
+        ctx = self.gap()
+        self.answer(ctx, choice=1)
+        folder = self.new_session(ctx)
+        self.ask(folder)
+        self.assertEqual(self.rebind(ctx), [ctx.qid])
+        record = self.question(ctx)  # read with no queue call
+        self.assertEqual((record['state'], record['session'], record['prompt_id']),
+                         ('answered', self.NEW, 12))
+        self.assertEqual([m['send'] for m in self.inbox(folder).values()], ['1\n'])
+
+    def test_a_prompt_that_is_added_before_the_move_keeps_its_question(self):
+        for answer in (None, 1):
+            with self.subTest(answer=answer):
+                ctx = self.gap(f'add-{answer}')
+                if answer:
+                    self.answer(ctx, choice=answer)
+                folder = self.new_session(ctx)
+                self.ask(folder)
+                self.assertEqual(self.add(ctx, session=self.NEW, prompt=12)['qid'], ctx.qid)
+                self.rebind(ctx)
+                with self.in_case(ctx):
+                    [q] = flows.flow_questions(ctx.flow)
+                self.assertEqual((q['session'], q['prompt_id'], q['state']),
+                                 (self.NEW, 12, 'answered' if answer else 'open'))
+                self.assertEqual(len(self.inbox(folder)), 1 if answer else 0)
 
     def test_an_answer_after_the_move_is_kept_too(self):
         ctx, folder = self.resumed_gap()

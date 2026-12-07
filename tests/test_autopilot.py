@@ -1317,6 +1317,7 @@ class HostPortability(unittest.TestCase):
                                                        512, create=True), \
                             unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
                             unittest.mock.patch.object(threading, 'Thread'):
+                        spawn.return_value.pid = 4321  # spawn saves it
                         sup.spawn()
                     kwargs = spawn.call_args.kwargs
                     self.assertEqual(kwargs['args'],

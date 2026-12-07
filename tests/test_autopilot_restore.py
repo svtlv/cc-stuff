@@ -208,8 +208,22 @@ class RestoredState(RestoreCase):
         sup = start(self.lost(skip_external=True))
         with mock.patch('subprocess.Popen') as popen, \
                 mock.patch.object(supervisor.core.threading, 'Thread'):
+            popen.return_value.pid = 4321
             sup.spawn()
         self.assertIn('--external-review-tool=none', popen.call_args.kwargs['args'])
+
+    def test_the_runner_pid_is_saved_before_anything_else_starts(self):
+        sup = self.resumed(self.lost())
+        saved = []
+
+        def thread(**kwargs):
+            saved.append(common.read_json(sup.sdir / 'state.json').get('child_pid'))
+            return mock.Mock()
+        with mock.patch('subprocess.Popen') as popen, \
+                mock.patch.object(supervisor.core.threading, 'Thread', thread):
+            popen.return_value.pid = 4321
+            sup.spawn()
+        self.assertEqual(saved, [4321])
 
     def test_the_newer_state_of_the_own_folder_counts_before_the_resumed_session(self):
         self.write(OLD, self.lost(attempt=2, stop_after=True))

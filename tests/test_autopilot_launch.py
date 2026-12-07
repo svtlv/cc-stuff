@@ -189,6 +189,7 @@ class RunnerEnvironment(unittest.TestCase):
                                                            **ACCOUNT_VALUES}, clear=True), \
                         unittest.mock.patch.object(subprocess, 'Popen') as popen, \
                         unittest.mock.patch.object(threading, 'Thread'):
+                    popen.return_value.pid = 4321  # spawn saves it
                     sup.spawn()
                 env = popen.call_args.kwargs['env']
             finally:
@@ -214,6 +215,7 @@ class RunnerEnvironment(unittest.TestCase):
                                               clear=True), \
                         unittest.mock.patch.object(subprocess, 'Popen') as popen, \
                         unittest.mock.patch.object(threading, 'Thread'):
+                    popen.return_value.pid = 4321  # spawn saves it
                     sup.spawn()
                 env = popen.call_args.kwargs['env']
             finally:
