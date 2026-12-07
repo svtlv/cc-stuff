@@ -77,6 +77,7 @@ These fast checks take a few seconds:
 | Check | Required |
 |---|---|
 | The classifier key, the repository configs, the notification settings | yes |
+| The config changes of a new tool version (`config:<id>`) | a removed or invalid setting |
 | Each needed tool and repository tool starts, on the `PATH` of a run | yes |
 | The agent logins | one usable agent |
 | The Git remote login (a push dry run), when a remote exists | yes |
@@ -148,6 +149,11 @@ last part of the message. Nothing follows the question.
   continue. Without a reply within the response time, continue and log it:
   setup needs the user and never runs unattended.
 - An `update:<tool>` item is the question of "An Update".
+- A `config:<id>` item: a new version added or changed a setting. Do not
+  ask to run setup. Follow
+  `../autopilot-setup/references/config-updates.md` (from the `autopilot`
+  skill directory): one question for each topic. Without a reply, record
+  `keep`, change no file and put it into the final report.
 - `doc_drift` (`cli_config.doc_drift`): the `--doc` list in `claude_args`
   names files that no longer exist (`missing`) or misses docs the Codex
   wrapper picks up from its folders (`unlisted`), so Claude and Codex calls
@@ -169,7 +175,7 @@ open:
 
 | Open | Setup argument |
 |---|---|
-| Items of more than one part, a login or a notification setting | none (setup checks and follows its case) |
+| Items of more than one part, a login, a notification setting or a config change | none (setup checks and follows its case) |
 | Only tools, also repository tools, or a newer release (`updates`) | `tools` |
 | Only the classifier key | `key` |
 | Only a repository config (any of the three files) | `reconfigure` when `.ralphex/config` exists (it offers the missing files first), else `repo` |

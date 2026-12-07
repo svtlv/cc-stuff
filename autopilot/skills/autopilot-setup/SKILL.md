@@ -43,6 +43,7 @@ Resolve from the directory holding this `SKILL.md`:
 | Response times (Stage 4b) | `references/response-times-setup.md` |
 | Notifications (Stage 6) | `references/notifications.md` |
 | Final check (Stage 7) | `references/final-check.md` |
+| Questions after a new version | `references/config-updates.md` |
 | Reconfiguring | `references/reconfigure.md` |
 | Codex wrapper templates (installed by `AP install-wrapper`) | `assets/codex-agrouter.sh`, `assets/codex-agrouter.cmd`, `assets/codex-agrouter.py` |
 | Windows scripts and PowerShell commands | `../autopilot/references/windows.md` |
@@ -55,15 +56,17 @@ Python cannot start the driver, follow "When the Driver Cannot Start" in
 
 ## Interaction Rules
 
-- Ask one decision at a time. Every setup question is untimed: the tool
-  install, the classifier, the key, the repository config and each
-  reconfigure pick. Nothing expires, and no default is taken. A dialog is
-  allowed only when the user wrote in the last 5 minutes, and the turn
-  must start from their message (AskUserQuestion in Claude Code,
-  recommended option first, marked "(Recommended)"). Else ask in plain text
-  with numbered options ("Showing a Question" in
-  `../autopilot/references/hosts.md`). Nothing follows a question: end
-  the turn after it.
+- Ask one decision at a time. Every setup question is untimed, except the
+  offer of an optional config change. So the tool install, the classifier,
+  the key, the repository config and each reconfigure pick have no time
+  limit: nothing expires, and no default is taken. A dialog is allowed only
+  when the user wrote in the last 5 minutes, and the turn must start from
+  their message (AskUserQuestion in Claude Code, recommended option first,
+  marked "(Recommended)"). Else ask in plain text with numbered options
+  ("Showing a Question" in `../autopilot/references/hosts.md`). Nothing
+  follows a question: end the turn after it.
+- The offer of an optional config change uses the `preflight` response
+  time, plain text and no dialog (`references/config-updates.md`).
 - Keep the original request with its arguments. The user does not type it
   again.
 - Show every install command and get a yes before running it.
@@ -96,6 +99,8 @@ Python cannot start the driver, follow "When the Driver Cannot Start" in
   `.ralphex/config`, offer the stages.
 - "Fix them" does the stage of each problem. A required item has no skip;
   an optional one has. "Fix them" and "update something" end with Stage 7.
+- For `config:<id>` items, follow `references/config-updates.md`: with
+  "Fix them", and before the question of the `ready` case.
 - An argument is a pick. After the check, do only its part, then Stage 7:
   `tools` is Stage 3, `key` is Stages 2 and 5, `repo` is Stages 4 and 4b,
   `reconfigure` is Reconfigure Mode.
@@ -134,6 +139,8 @@ install a tool, show the commands and wait for "done" with no time limit.
 For ralphex.windows and agrouter, follow `install.md` for the platform
 (`doctor.os`): it names the native way and how to upgrade a copy (`via`,
 `other_copies`). Offer each upgrade. Never use `go install` for these two.
+After an upgrade, ask about the changed settings
+(`references/config-updates.md`).
 After "No router", agrouter is not needed. When a command is still not
 found after the install, fix `PATH` as `install.md` describes.
 

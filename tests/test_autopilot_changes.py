@@ -1,6 +1,6 @@
 """Story 20: the record of the config templates, the cached tool versions, the changes after a
-new version, the validity check of the user files, the changes in the gate and the write of one
-change.
+new version, the validity check of the user files, the changes in the gate, the write of one
+change and the chat rules for the questions.
 
 Every test uses temporary home, config and state folders and a PATH with placeholder programs.
 The version runs, the login checks, the template reads and the config loads of the tools are
@@ -11,6 +11,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,9 +23,15 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (capabilities, cli, common, configchanges, configvalid,  # noqa: E402
-                              doctor, gate, templaterecord, templates, toolcheck, tools, updates)
+                              configwrite, doctor, gate, templaterecord, templates, toolcheck,
+                              tools, updates)
 
 FIXTURES = ROOT / 'tests/fixtures'
+SKILLS = ROOT / 'autopilot/skills'
+SETUP_SKILL = SKILLS / 'autopilot-setup/SKILL.md'
+SETUP_REFS = SKILLS / 'autopilot-setup/references'
+UPDATES = SETUP_REFS / 'config-updates.md'
+PREFLIGHT = SKILLS / 'autopilot/references/preflight.md'
 EXE = '.cmd' if os.name == 'nt' else ''
 VERSIONS = {'ralphex.windows': 'ralphex v1.7.0-windows.5', 'agrouter': 'agrouter v1.0.2',
             'codex': 'codex-cli 0.169.0', 'claude': '2.1.0 (Claude Code)', 'git': 'git 2.44.0'}
@@ -1362,6 +1370,141 @@ class Writes(WriteCase):
         self.assertEqual((out['open'], mine.read_text(encoding='utf-8')),
                          (False, '[timeouts]\ndecide = 2h\n'))
         self.assertEqual(self.loads, [])
+
+
+def section(path, heading=None):
+    """A skill file, or its `## heading` section."""
+    text = path.read_text(encoding='utf-8')
+    if heading:
+        text = text.split(f'\n## {heading}\n', 1)[1].split('\n## ', 1)[0]
+    return text
+
+
+def flat(path, heading=None):
+    """The same text with each run of white space as one space."""
+    return re.sub(r'\s+', ' ', section(path, heading))
+
+
+def table(path, heading):
+    """{first cell: the other cells as one text} of each table row of a section."""
+    rows = (re.split(r'(?<!\\)\|', line.strip().strip('|'))
+            for line in section(path, heading).splitlines() if line.startswith('| '))
+    return {cells[0].strip(): ' '.join(cell.strip() for cell in cells[1:]) for cells in rows}
+
+
+class UpdateQuestions(unittest.TestCase):
+    """config-updates.md: what the chat asks after a new version, and how it writes."""
+
+    def has(self, text, *wanted):
+        for words in wanted:
+            with self.subTest(words=words):
+                self.assertIn(words, text)
+
+    def in_order(self, text, *wanted):
+        at = -1
+        for words in wanted:
+            found = text.find(words, at + 1)
+            self.assertGreater(found, at, f'{words!r} is missing or too early')
+            at = found
+
+    def test_it_runs_after_an_upgrade_and_at_the_next_start_of_new_work(self):
+        self.has(flat(UPDATES, 'When It Runs'), 'In setup, after an upgrade (Stage 3)',
+                 'At the next start of new work after a version change', 'run `AP config-changes`')
+        self.has(flat(SETUP_SKILL, 'Stage 3 — Tools'),
+                 'After an upgrade, ask about the changed settings (`references/config-updates.md`)')
+        self.has(flat(SETUP_SKILL, 'Stage 1 — Check'),
+                 'For `config:<id>` items, follow `references/config-updates.md`')
+        self.has(flat(PREFLIGHT, 'Optional Items'), 'A `config:<id>` item', 'config-updates.md',
+                 'one question for each topic', 'record `keep`, change no file',
+                 'final report')
+        self.has(flat(PREFLIGHT, 'Run the Check'), 'The config changes of a new tool version')
+        self.has(flat(SETUP_REFS / 'reconfigure.md'), 'First run `AP config-changes`',
+                 'After an upgrade, `config-updates.md`')
+        self.has(flat(SETUP_REFS / 'final-check.md'),
+                 '"A Removed or Invalid Setting" in `config-updates.md`')
+
+    def test_one_question_for_each_topic_in_the_words_of_the_user(self):
+        heading = 'One Question for Each Topic'
+        self.has(flat(UPDATES, heading), 'Ask about the work of the user, not about key names',
+                 'Put related settings into one question',
+                 'Ask one question for each topic that has a change',
+                 'Explain each new setting in one sentence')
+        topics = table(UPDATES, heading)
+        for topic in ('With agrouter or without it', 'Claude or Codex for the work',
+                      'The second model for reviews', 'Fixed or routed models', 'Notifications'):
+            with self.subTest(topic=topic):
+                self.assertIn(topic, topics)
+
+    def test_each_question_recommends_and_offers_the_built_in_value(self):
+        self.has(flat(UPDATES, 'One Question for Each Topic'),
+                 'a recommendation that fits the current setup',
+                 'Always offer "Keep the built-in value"')
+
+    def test_one_answer_takes_all_recommendations(self):
+        self.has(flat(UPDATES, 'One Question for Each Topic'), 'Offer "Take all recommendations"',
+                 'so that one answer takes all of them')
+
+    def test_a_choice_with_nothing_new_is_kept_without_a_question(self):
+        rows = table(UPDATES, 'Read Each `choice` First')
+        none = next(cells for case, cells in rows.items() if case.startswith('has no new choice'))
+        new = next(cells for case, cells in rows.items() if case.startswith('has a new choice'))
+        self.has(none, '`AP config-changes --answer <id>=keep`', 'Ask nothing')
+        self.has(new, 'Show the current choice, with keep as the default')
+        self.has(flat(UPDATES, 'Read Each `choice` First'), 'Read `old_text` and `new_text`')
+
+    def test_a_removed_setting_can_stay_and_an_invalid_one_cannot(self):
+        rows = table(UPDATES, 'A Removed or Invalid Setting')
+        self.has(rows['`removed`'], 'The fix', '`--comment-out`',
+                 'The tool still accepts it: keep the line')
+        self.has(rows['`invalid`'], 'There is no keep')
+
+    def test_the_place_and_the_diff_come_before_each_write(self):
+        text = flat(UPDATES, 'Write a Change')
+        self.in_order(text, 'Every write needs a yes', 'Ask for the place', '"this repository"',
+                      '"only this user"', 'without `--write`', 'Show the `diff`',
+                      'After a yes, run the same command with `--write`')
+        self.has(text, 'never goes into the chat or a command line',
+                 'The user types it in an editor')
+
+    def test_no_repository_file_changes_while_a_session_runs(self):
+        self.has(flat(UPDATES, 'While a Session Runs'),
+                 'Change no repository file while a session runs in the repository',
+                 '`doctor.active_sessions`')
+
+    def test_a_required_change_waits_and_an_optional_one_is_a_timed_offer(self):
+        self.has(flat(UPDATES, 'A Removed or Invalid Setting'), 'These changes are required',
+                 'has no skip and no default', 'Wait for the user with no time limit')
+        offer = flat(UPDATES, 'The Offer of an Optional Change')
+        self.has(offer, 'This offer is timed', '`preflight` response time', 'plain text',
+                 'with no dialog', 'Nothing follows the question')
+        self.in_order(offer, 'Without a reply within the response time',
+                      'Record `keep` for each optional change that is still open',
+                      'Change no file', 'final report', '--by auto')
+
+    def test_the_kinds_and_the_errors_are_those_of_the_driver(self):
+        kinds = table(UPDATES, 'When It Runs')
+        for kind in ('new', 'default', 'choice', 'removed', 'invalid'):
+            with self.subTest(kind=kind):
+                gate_cell = 'required' if kind in configchanges.REQUIRED else 'optional'
+                self.assertTrue(kinds[f'`{kind}`'].endswith(gate_cell))
+        source = Path(configwrite.__file__).read_text(encoding='utf-8')
+        known = set(re.findall(r"Refused\('([a-z_]+)'", source)) | {'invalid_value', 'not_checked'}
+        named = {name for cell in table(UPDATES, 'Write a Change')
+                 for name in re.findall(r'`([a-z_]+)`', cell)} - {'error'}
+        self.assertTrue(named)
+        self.assertLessEqual(named, known)
+
+    def test_the_commands_of_the_text_are_commands_of_the_driver(self):
+        commands = [command for command in re.findall(r'`(AP [^`]+)`', flat(UPDATES))
+                    if re.match(r'AP (config-changes|ask-timer|log --|notifications)', command)]
+        self.assertGreaterEqual(len(commands), 6)
+        commands += [f'AP config-changes --set <id> --scope user {flags} --write'
+                     for flags in ('--rename <key>', '--comment-out', '--value-stdin')]
+        for command in commands:
+            with self.subTest(command=command):
+                line = command.replace('user|repo', 'repo').replace('<channel>', 'telegram')
+                args = cli.build_parser().parse_args(shlex.split(line)[1:])
+                self.assertTrue(callable(args.fn))
 
 
 if __name__ == '__main__':

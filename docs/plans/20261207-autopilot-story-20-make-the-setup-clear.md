@@ -936,6 +936,7 @@ Note from Task 21: `configchanges.open_changes(repo, routed, files)` gives the r
 - Create: `autopilot/skills/autopilot-setup/references/config-updates.md`
 - Modify: `autopilot/skills/autopilot-setup/SKILL.md`, `references/reconfigure.md`, `autopilot/skills/autopilot/references/preflight.md`
 - Modify: `tests/test_autopilot_changes.py`, `test_autopilot_question_rules.py`
+- Done also: `autopilot-setup/references/final-check.md` (the `config:<id>` row), `autopilot/references/response-times.md` (one text of the `preflight` row)
 
 Note from Task 18: the setup `SKILL.md` has about 1,875 words, so put the new detail into `config-updates.md`.
 
@@ -945,20 +946,20 @@ Note from Task 21: a change item of `doctor` and `setup-check` has the name `con
 
 Note from Task 19: the fast check table in "Run the Check" of `preflight.md` has no row for the config changes yet; add it. "Optional Items" there offers each item once in a conversation. The four autopilot `SKILL.md` files have no spare words below their old length (`wc -w`: 1883, 2357, 2693, 2624 are the limits).
 
-- [ ] state when it runs: after an upgrade in setup, and at the next start of new work after a version change
-- [ ] ask one question for each topic in the words of the user: with agrouter or without it, Claude or Codex for the work, the second model for reviews, fixed or routed models, notifications
-- [ ] put related settings into one question; explain a new setting in one sentence
-- [ ] give a recommendation that fits the current setup; always offer "Keep the built-in value"; let the user take all recommendations in one answer
-- [ ] for `choice`, read the old and new text; with no new choice, record `keep` and ask nothing; with a new choice, show the current choice with keep as default
-- [ ] for `removed`, offer the fix, or "the tool still accepts it: keep the line"
-- [ ] show the redacted diff before each write, and ask for the place; a secret goes in through the editor
-- [ ] change no repository file while a session runs in the repository
-- [ ] make a required change an untimed wait and an optional change a timed offer (decision 31)
-- [ ] change "Interaction Rules" in the setup `SKILL.md`: every setup question is untimed, except the offer of an optional config change; that offer uses the `preflight` response time, plain text and no dialog
-- [ ] update `test_setup_questions_are_untimed_and_a_dialog_needs_a_recent_message` to require the rule with this one exception
-- [ ] keep the setup `SKILL.md` at 2,000 words or fewer
-- [ ] write tests: the skill text has the moments, the topics, "Keep the built-in value", the single answer for all recommendations and the diff before a write
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 24
+- [x] state when it runs: after an upgrade in setup, and at the next start of new work after a version change
+- [x] ask one question for each topic in the words of the user: with agrouter or without it, Claude or Codex for the work, the second model for reviews, fixed or routed models, notifications
+- [x] put related settings into one question; explain a new setting in one sentence
+- [x] give a recommendation that fits the current setup; always offer "Keep the built-in value"; let the user take all recommendations in one answer
+- [x] for `choice`, read the old and new text; with no new choice, record `keep` and ask nothing; with a new choice, show the current choice with keep as default
+- [x] for `removed`, offer the fix, or "the tool still accepts it: keep the line"
+- [x] show the redacted diff before each write, and ask for the place; a secret goes in through the editor
+- [x] change no repository file while a session runs in the repository
+- [x] make a required change an untimed wait and an optional change a timed offer (decision 31)
+- [x] change "Interaction Rules" in the setup `SKILL.md`: every setup question is untimed, except the offer of an optional config change; that offer uses the `preflight` response time, plain text and no dialog
+- [x] update `test_setup_questions_are_untimed_and_a_dialog_needs_a_recent_message` to require the rule with this one exception
+- [x] keep the setup `SKILL.md` at 2,000 words or fewer
+- [x] write tests: the skill text has the moments, the topics, "Keep the built-in value", the single answer for all recommendations and the diff before a write
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 24
 
 ### Task 24: Check that the Codex sandbox works
 
@@ -969,6 +970,8 @@ Note from Task 19: the fast check table in "Run the Check" of `preflight.md` has
 - Modify: each test with a fake `codex` that the new call breaks
 
 Note from Task 18: "Fix and Check Again" in `references/final-check.md` maps each item of a problem to its fix.
+
+Note from Task 23: the setup `SKILL.md` has about 1,940 of its 2,000 words, so put the sandbox text into `tool-check.md` and `final-check.md`.
 
 - [ ] add the sandbox check of decision 33 to `capabilities.py`, with the environment as an argument; keep the result for the process, so that one command runs it one time
 - [ ] split the one value `codex_ok` of `review_capability` into a review state (`codex`) and an executor state (`codex_executor`), each with its own effective sandbox (decision 33); skip the check for `danger-full-access`

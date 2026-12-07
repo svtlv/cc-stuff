@@ -134,7 +134,7 @@ build check:
 | `repo_config:<path>` | Stage 4 (`repo-config.md`) |
 | `classifier_key`, `router_decision` with a refused key or no key | Stage 5 (`classifier-key.md`) |
 | `notify:*` | "A Setting That Stops Runs" in `notifications.md` |
-| `config:<id>` | the `fix` of the item (a removed setting, or a value that is not valid), then `AP config-changes`, which checks the file again |
+| `config:<id>` | "A Removed or Invalid Setting" in `config-updates.md`, then `AP config-changes`, which checks the file again |
 | `git_login`, `git_push` | the `fix` of the item. A step in a browser or a terminal is a step of the user: "When Setup Cannot Install a Tool" in `tool-check.md` |
 
 Show the `fix` of each item, and ask before a change. After the fixes, run

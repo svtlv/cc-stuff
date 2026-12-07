@@ -293,10 +293,13 @@ class EachSkillLinksTheRule(unittest.TestCase):
 
     def test_setup_questions_are_untimed_and_a_dialog_needs_a_recent_message(self):
         body = skill_flat('autopilot-setup')
-        for part in ('Every setup question is untimed', 'wrote in the last 5 minutes',
-                     'plain text with numbered options'):
+        for part in ('Every setup question is untimed, except the offer of an optional config '
+                     'change.', 'wrote in the last 5 minutes', 'plain text with numbered options',
+                     'The offer of an optional config change uses the `preflight` response time, '
+                     'plain text and no dialog'):
             with self.subTest(part=part):
                 self.assertIn(part, body)
+        self.assertEqual(body.count('except the offer'), 1)  # the one exception
         self.assertNotIn("Use the host's question tool when it has one", body)
 
 

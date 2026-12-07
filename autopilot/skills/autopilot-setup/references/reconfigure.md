@@ -12,6 +12,9 @@ summary are offered first.
 
 ## 1. Show the Current Setup
 
+First run `AP config-changes`. When it lists a change of a new version,
+follow `config-updates.md` before the table.
+
 Run `AP config-summary` and present one numbered table. Show where each
 value comes from: `local` (this repository), `global` (the user's runner
 config, applies to every repository), `default` (built in).
@@ -75,7 +78,7 @@ current value as the first option ("keep").
 | 9 | CLIs for routing | Disable: `[cli.<name>] enabled = false` in `.agrouter/config`. Re-enable: unset the local key when only this repository disabled it; when the global router config disables it (`router_local.disabled_clis` lists it, the local file does not), write `enabled = true` locally, since unsetting falls back to the global `false`. Keep the executor's CLI enabled when it is routed. These switches affect routed calls only; a CLI run directly (No router) ignores them. |
 | 10 | Classifier and key | `classifier-key.md`: keep the provider, change its key or change the provider. It asks before a change of `.agrouter/config`, and Setup Stage 5 waits for the key. |
 | 11 | Response times | Setup Stage 4b, `response-times-setup.md` (this repository's `.autopilot/config`, or the user's global file). It starts with "Ask before each implementation" (default) or "Implement without asking" (`decide = 0`). Read the current choice from `AP policy`: a `decide` timeout of 0 implements without asking. |
-| 12 | Tool versions | Setup Stage 3. |
+| 12 | Tool versions | Setup Stage 3. After an upgrade, `config-updates.md`. |
 | 13 | Plan review | Not a setting. Explain that ralphex asks for the reviewer in every flow and the user answers in the chat; the recommendation (`plan_review.recommended`) is External reviewer, else Same agent. To change what is usable, fix the CLIs: login, routing, `external_review_tool` (property 6), or upgrade for `cli.plan_review`. |
 | 14 | Publish | Not a setting. Runs always open a pull request; the user asks for push only, local only or a draft in the chat. Check `gh auth status` (or `glab auth status`). |
 | 15 | Notifications | Setup Stage 6, `notifications.md`: keep, add, change or turn off a channel. The values go only into the global ralphex config, never into the repository. A test message goes out only after a yes. |
