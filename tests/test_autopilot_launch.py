@@ -1267,6 +1267,7 @@ class RunnerSurvives(unittest.TestCase):
         'control.py': ['stop_orphan_runner',  # `resume`: the runner of a lost session, after the identity check
                        'stop_session'],       # the stop request of the user or the flow
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
+        'notify.py': ['stop_script'],         # `notifications --test`: its own timed-out script
         'probe.py': ['end_process'],          # `probe --stop`: the dummy beats, never a runner
         'proberesume.py': ['stop_run'],       # `probe codex-resume`: its own timed-out codex run
         'procinfo.py': ['run_child'],         # a short Git or PR command that timed out, never a runner

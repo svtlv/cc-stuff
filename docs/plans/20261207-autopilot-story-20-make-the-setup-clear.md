@@ -506,15 +506,15 @@ Planned module splits. Each task adds its row to the Code Layout table and diagr
 - Modify: `autopilot_driver/notify.py`, `setupcli.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_notify.py`
 
-- [ ] add `AP notifications --test <channel>`: one attempt, values from the global file only, no secret on a command line, timeout from `notify_timeout_ms`
-- [ ] send Telegram and Slack through `urllib` (token in the URL or header); treat a Slack reply with `ok: false` as a failure
-- [ ] send each webhook URL one POST; accept only `http` and `https`
-- [ ] send email through `smtplib` with STARTTLS as configured; refuse a login without TLS to a host other than localhost
-- [ ] run the custom script as ralphex does: JSON on stdin, exit 0 means success
-- [ ] remove every secret from an error before the output cuts it: raw, URL-encoded and base64 forms, and every URL
-- [ ] write tests with patched senders: success and failure for each channel; a Telegram error holds no token
-- [ ] write tests: no network call, no send with missing values
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 5
+- [x] add `AP notifications --test <channel>`: one attempt, values from the global file only, no secret on a command line, timeout from `notify_timeout_ms`
+- [x] send Telegram and Slack through `urllib` (token in the URL or header); treat a Slack reply with `ok: false` as a failure
+- [x] send each webhook URL one POST; accept only `http` and `https`
+- [x] send email through `smtplib` with STARTTLS as configured; refuse a login without TLS to a host other than localhost
+- [x] run the custom script as ralphex does: JSON on stdin, exit 0 means success
+- [x] remove every secret from an error before the output cuts it: raw, URL-encoded and base64 forms, and every URL
+- [x] write tests with patched senders: success and failure for each channel; a Telegram error holds no token
+- [x] write tests: no network call, no send with missing values
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 5
 
 ### Task 5: Check one tool safely
 

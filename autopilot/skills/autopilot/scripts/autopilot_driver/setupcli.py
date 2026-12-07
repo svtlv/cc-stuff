@@ -82,6 +82,21 @@ def switch_channel(path, repo, channel, on):
     return {'changed': bool(line) and write_runner(path, [line], replace={line[:2]})}
 
 
+def test_channel(path, channel):
+    """One test message with the values of the global file only: a repository chooses nothing."""
+    data = notify.values(path)
+    absent = notify.missing(data, channel)
+    if absent:
+        fail('missing_values', path, channel=channel, missing=absent)
+    bad = notify.bad_values(data, channel)
+    if bad:
+        fail('bad_values', path, channel=channel, keys=bad)
+    error = notify.send(data, channel)
+    if error is not None:
+        fail('send_failed', path, channel=channel, detail=error)
+    return {'changed': False, 'sent': channel}
+
+
 def cmd_notifications(args):
     path = cli_config_paths(None)[0]
     channel = args.prepare or args.on or args.off
@@ -91,6 +106,8 @@ def cmd_notifications(args):
         repo = common.git_root()
         if args.prepare:
             done = prepare_channel(path, channel)
+        elif args.test:
+            done = test_channel(path, args.test)
         elif channel:
             done = switch_channel(path, repo, channel, bool(args.on))
         else:
@@ -113,7 +130,7 @@ def add_parsers(sub):
     s = sub.add_parser('notifications', description=(
         'The notification channels of ralphex: which are on, which values are missing and which '
         'a repository overrides. It writes only the global config and never prints a value. '
-        '(`notify` sends a desktop notification.)'))
+        '--test sends one message. (`notify` sends a desktop notification.)'))
     action = s.add_mutually_exclusive_group()
     action.add_argument('--prepare', choices=notify.CHANNELS,
                         help='add the empty value lines of this channel, mode 0600')
@@ -121,4 +138,6 @@ def add_parsers(sub):
                         help='add this channel to notify_channels when no value is missing')
     action.add_argument('--off', choices=notify.CHANNELS,
                         help='take this channel out of notify_channels; its values stay')
+    action.add_argument('--test', choices=notify.CHANNELS,
+                        help='send one test message with the values of the global config')
     s.set_defaults(fn=cmd_notifications)
