@@ -8,6 +8,8 @@ the runner sessions stop (at once, or after their current task) and the flow bec
 """
 import time
 
+from pathlib import Path
+
 from . import common
 from .common import die, log_decision, now
 from . import design, questions, waiting
@@ -37,6 +39,15 @@ def set_kind(flow, kind, reason=None):
     flow_note(flow, 'triage: ' + ('one story (simple)' if kind == 'simple' else 'an epic (complex)'),
               reason)
     return {'flow': flow, 'kind': kind, 'stage': FIRST_STAGE[kind]}
+
+
+def set_publish_choice(flow, mode, draft=False):
+    """Record what the user chose in the chat for the publish of a single run: `publish` reads it
+    from flow.json, so a worker that continues the flow after a kill keeps the choice."""
+    with edit_flow(flow) as info:
+        info['publish_choice'] = {'mode': mode, 'draft': draft}
+    flow_note(flow, f'publish choice: mode {mode}' + (', draft' if draft else ''), by='user')
+    return {'flow': flow, 'publish_choice': {'mode': mode, 'draft': draft}}
 
 
 def live_steps(flow):
@@ -129,9 +140,12 @@ def cmd_flow_start(args):
     task = ' '.join((args.task or '').split())
     if not task:
         die('--task is empty')
+    plan = Path(args.plan).resolve() if args.plan else None
+    if plan and not plan.is_file():
+        die(f'--plan: no such file: {args.plan}')
 
     def start():
-        info = start_flow(args.kind, task, repo, base_branch=args.base)
+        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan)
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],
@@ -143,6 +157,10 @@ def cmd_flow_start(args):
 
 def cmd_flow_kind(args):
     run_flow_command(set_kind, args.flow, args.kind, args.reason)
+
+
+def cmd_flow_publish_choice(args):
+    run_flow_command(set_publish_choice, args.flow, args.mode, args.draft)
 
 
 def cmd_flow_status(args):

@@ -103,6 +103,19 @@ class Clocked(FlowState):
 
 class FlowNext(Clocked):
 
+    def assert_names_recover(self, out, mark, flow=None):
+        """The one line of the flow next text that starts with mark ends with flow recover."""
+        [line] = [x for x in flowwatch.flow_text(out).splitlines() if x.startswith(f'{mark} ')]
+        self.assertTrue(line.endswith(f'run AP flow recover --flow {flow or self.flow}'), line)
+
+    def test_only_a_problem_line_names_flow_recover(self):
+        self.add()
+        self.make_session(self.flow, '20261201-100000-plan-aaaa', kind='plan', events=[
+            {'seq': 1, 'kind': 'commit', 'commit': 'abc123', 'subject': 'add the plan'}])
+        out = self.next()
+        self.assertTrue(out['question'] and out['updates'])
+        self.assertNotIn('flow recover', flowwatch.flow_text(out))
+
     def test_a_closed_question_is_news_once_however_many_close_later(self):
         closed = [{'qid': f'{self.flow}.q{n}', 'state': 'stale', 'question': 'Pick'}
                   for n in range(1, 302)]
@@ -259,6 +272,7 @@ class FlowNext(Clocked):
         self.assertEqual([s['session'] for s in out['lost']], [lost.name])
         self.assertIn(f'LOST session {lost.name} (Story 1: Crawler catalog · run): running but its supervisor '
                       'exited', flowwatch.flow_text(out))
+        self.assert_names_recover(out, 'LOST', flow)
         self.assertTrue(self.next(flow=flow)['heartbeat'])  # reported once
 
     def test_a_worker_without_a_lease_for_the_watch_gap(self):
@@ -269,6 +283,7 @@ class FlowNext(Clocked):
         out = self.next()
         self.assertEqual([(w['worker'], w['stage']) for w in out['lapsed']], [('plan-1', 'plan')])
         self.assertIn('QUIET WORKER plan-1 (plan): no lease for 3 min', flowwatch.flow_text(out))
+        self.assert_names_recover(out, 'QUIET WORKER')
         self.assertTrue(self.next()['heartbeat'])  # reported once
         flows.renew_lease(self.flow, 'plan-1', 'question wait')
         self.assertTrue(self.next()['heartbeat'])
@@ -295,6 +310,7 @@ class FlowNext(Clocked):
                          [(sdir.name, 'run-1')])
         self.assertIn(f'NO WORKER session {sdir.name} (Story 1 · run) (worker run-1)',
                       flowwatch.flow_text(out))
+        self.assert_names_recover(out, 'NO WORKER')
         self.assertTrue(self.next()['heartbeat'])
 
     def test_a_newer_flow_next_takes_over(self):
@@ -464,16 +480,18 @@ class LongCommands(FlowState):
 
     def setUp(self):
         super().setUp()
-        for patcher in (unittest.mock.patch.object(common, 'WATCH_GAP_S', 0.5),
+        # a gap of 1.5 s: a busy CI machine can stop the renewal thread for half a second
+        for patcher in (unittest.mock.patch.object(common, 'WATCH_GAP_S', 1.5),
                         unittest.mock.patch.object(flows, 'LEASE_RENEW_S', 0.05)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.flow = flows.start_flow('complex', 'build it', str(self.repo))['flow']
         flows.claim(self.flow, 'story-1', 'run')
 
-    def busy(self, call, seconds=1.2):
+    def busy(self, call, seconds=2.2):
         """Run call in a thread for seconds; the lapsed workers seen meanwhile."""
         seen = []
+        flows.claim(self.flow, 'story-1', 'run')  # the gap counts from here, not from the last call
         thread = threading.Thread(target=call)
         with contextlib.redirect_stdout(io.StringIO()):
             thread.start()
@@ -486,7 +504,7 @@ class LongCommands(FlowState):
             thread.join()
         return seen
 
-    def slow(self, seconds=1.2, result=None):
+    def slow(self, seconds=2.2, result=None):
         def run(*args, **kwargs):
             time.sleep(seconds)
             return result or {'ok': True}
@@ -494,7 +512,7 @@ class LongCommands(FlowState):
 
     def test_question_wait_design_merge_and_publish_keep_the_worker(self):
         qid = questions.add(self.flow, 'story-1', 'Which name?', 'free text', 'question')['qid']
-        wait = argparse.Namespace(qid=qid, timeout=1.2, worker='story-1')
+        wait = argparse.Namespace(qid=qid, timeout=2.2, worker='story-1')
         self.assertEqual(self.busy(lambda: questions.cmd_question_wait(wait)), [])
         merge = argparse.Namespace(flow=self.flow, step='1', worker='story-1')
         with unittest.mock.patch.object(epicmerge, 'merge_step', self.slow()):
@@ -505,7 +523,7 @@ class LongCommands(FlowState):
             self.assertEqual(self.busy(lambda: publish.cmd_publish(pub)), [])
         lease = common.read_json(flows.lease_file(self.flow, 'story-1'))
         self.assertEqual((lease['command'], lease['holding']), ('publish', False))
-        time.sleep(0.6)  # no command for longer than the watch gap: now it is quiet
+        time.sleep(1.6)  # no command for longer than the watch gap: now it is quiet
         self.assertEqual([w['worker'] for w in flows.lapsed_workers(self.flow)], ['story-1'])
 
 

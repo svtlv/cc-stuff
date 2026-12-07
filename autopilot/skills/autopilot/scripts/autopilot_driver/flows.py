@@ -99,12 +99,13 @@ def abs_state_root():
     return Path(os.path.abspath(common.state_root()))
 
 
-def start_flow(kind, task, repo, base_branch=None, flow=None, record=None):
+def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, record=None):
     """Make the flow folder and its flow.json; the dirty files of repo become the baseline.
 
     No kind (or `pending`) starts the flow in triage: the triage question gets a flow id for
-    the queue, and flow kind records the result. record holds more fields of flow.json (flow
-    rebuild): one write, so no other command sees the flow without them.
+    the queue, and flow kind records the result. plan: the input plan file, for flow recover.
+    record holds more fields of flow.json (flow rebuild): one write, so no other command sees
+    the flow without them.
     """
     kind = kind or PENDING
     if kind not in KINDS + (PENDING,):
@@ -121,7 +122,8 @@ def start_flow(kind, task, repo, base_branch=None, flow=None, record=None):
             'state_root': str(root), 'stage': FIRST_STAGE[kind], 'state': 'active',
             'design': None, 'steps': {},
             'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo),
-            'git_dir': str(common.git_common_dir(repo) or '') or None, **(record or {})}
+            'git_dir': str(common.git_common_dir(repo) or '') or None, 'plan': plan and str(plan),
+            **(record or {})}
     with common.file_lock(folder / 'flow.lock'):
         if (folder / 'flow.json').exists():
             raise FlowError(f'flow {flow} exists already')
@@ -186,9 +188,9 @@ def claim_key(stage, step):
 def claim(flow, worker, stage, step=None):
     """Record that worker works on stage (and step) of the flow, before any runner starts.
 
-    An active claim of another worker for the same stage and step belongs to a lost worker:
-    it becomes `lost` and the restart count of that stage and step goes up by one. A claim of
-    the same worker for the same stage and step only renews it.
+    An active claim of another worker for the same step belongs to a lost worker when it has
+    the same stage or its lease lapsed: it becomes `lost` and the restart count of this stage
+    and step goes up by one. A claim of the same worker for the same stage and step renews it.
     """
     if stage not in STAGES:
         raise FlowError(f"bad stage {stage!r}: use {', '.join(STAGES)}")
@@ -202,10 +204,10 @@ def claim(flow, worker, stage, step=None):
         workers = info.setdefault('workers', {})
         restarts = info.setdefault('restarts', {})
         key = claim_key(stage, step)
-        replaced = []
+        replaced, gone = [], {w['worker'] for w in lapsed_workers(flow, info)}
         for label, other in workers.items():
-            if label != worker and other.get('state') == 'active' and \
-                    other.get('stage') == stage and other.get('step') == step:
+            if label != worker and other.get('state') == 'active' and other.get('step') == step \
+                    and (other.get('stage') == stage or label in gone):
                 other.update(state='lost', ended=now(), replaced_by=worker)
                 replaced.append(label)
         if replaced:
@@ -300,14 +302,14 @@ def free_dependents(steps, sid):
     return freed
 
 
-def record_step(flow, sid, drop=(), **fields):
-    """Record fields of one design step (None values are skipped) and remove the drop ones."""
-    sid = step_id(sid)
+def record_step(flow, sid, drop=(), unless=None, **fields):
+    """Record fields of a design step (not None), remove drop ones; unless(step) keeps it."""
     with edit_flow(flow) as info:
-        step = (info.get('steps') or {}).get(sid)
+        step = (info.get('steps') or {}).get(step_id(sid))
         if step is None:
-            raise FlowError(f'flow {flow} has no step {sid}')
-        step.update({k: v for k, v in fields.items() if v is not None})
+            raise FlowError(f'flow {flow} has no step {step_id(sid)}')
+        if not (unless and unless(step)):
+            step.update({k: v for k, v in fields.items() if v is not None})
         for name in drop:
             step.pop(name, None)
         return dict(step)
@@ -405,9 +407,13 @@ def flow_questions(flow):
                   key=lambda q: q['seq'])
 
 
+def unanswered(q):  # an open question that waits for the user: no answer is kept for it
+    return q.get('state') == 'open' and not q.get('kept_answer')
+
+
 def queue_summary(flow):
-    """The open questions of the flow and its head (the oldest open question)."""
-    open_ = [q for q in flow_questions(flow) if q.get('state') == 'open']
+    """The unanswered questions of the flow and its head (the oldest of them)."""
+    open_ = [q for q in flow_questions(flow) if unanswered(q)]
     head = open_[0] if open_ else None
     return {'open': len(open_), 'head': head['qid'] if head else None,
             'head_shown': bool(head and head.get('shown'))}
@@ -430,8 +436,7 @@ def status(flow):
             'steps': {sid: {k: s.get(k) for k in STATUS_STEP_KEYS if s.get(k) not in (None, [])}
                       for sid, s in (info.get('steps') or {}).items()},
             'ready': ready_steps(info) if info.get('steps') else [],
-            'baseline_files': len(info.get('baseline') or {}),
-            'questions': queue_summary(flow),
+            'baseline_files': len(info.get('baseline') or {}), 'questions': queue_summary(flow),
             'sessions': flow_sessions(flow)}
 
 

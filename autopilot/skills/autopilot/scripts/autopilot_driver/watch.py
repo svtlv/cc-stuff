@@ -11,7 +11,7 @@ from .timing import clock
 from .limits import limit_view
 from .wake import host_session_id, own_tab
 from .sessions import in_repo
-from .events import event_line, model_label
+from .events import current_run, event_line, model_label
 from .flows import flow_questions, load_flow, story_label, watcher_state, worker_lease
 
 
@@ -26,7 +26,7 @@ def report(sdir, st, since):
             tail = fh.read().decode('utf-8', 'replace').splitlines()[1 if offset else 0:]
         activity = [clean_line(l)[:220] for l in tail if clean_line(l)
                     and not clean_line(l).startswith('=====')][-10:]
-    alive = common.pid_alive(st.get('pid'))
+    alive = not common.owner_gone(st.get('pid'), st.get('pid_token'))
     status, waiting = st.get('status'), st.get('waiting')
     fresh = before_unsaved_prompt(st, events_since(sdir, st, since))
     if answer_pending(sdir, st):
@@ -53,14 +53,6 @@ def report(sdir, st, since):
         'model': st.get('model'), 'executor': meta.get('executor'),
         'activity': activity, 'log': str(log),
     }
-
-
-def current_run(events):
-    """The events after the last place where seq goes back: an older supervisor started seq
-    again at each restart, and only the current run of numbers counts."""
-    seqs = [e.get('seq', 0) for e in events]
-    cut = max((i for i in range(1, len(seqs)) if seqs[i] < seqs[i - 1]), default=0)
-    return events[cut:]
 
 
 def tail_run(path, top):
@@ -204,7 +196,7 @@ def claimed(sdir, meta, waiting):
 
 
 WAIT_QUIET = {'section', 'started', 'answered', 'auto-answer', 'waiting', 'limit-retry',
-              'transient', 'extended', 'wake', 'sleep-guard'}
+              'transient', 'extended', 'wake', 'sleep-guard', 'prompt-restored'}
 
 
 def seen_file(worker):
@@ -267,7 +259,7 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None):
             new_prompt = st.get('status') == 'waiting' and not answer_pending(sdir, st) and (
                 prompt_after is None or prompt.get('id', 0) > prompt_after)
             ended = st.get('status') in ('done', 'failed', 'stopped')
-            if new_prompt or ended or not common.pid_alive(st.get('pid')) \
+            if new_prompt or ended or common.owner_gone(st.get('pid'), st.get('pid_token')) \
                     and st.get('status') != 'starting':
                 break
             if any(e['kind'] not in WAIT_QUIET for e in fresh):

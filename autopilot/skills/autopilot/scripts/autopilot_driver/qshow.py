@@ -12,6 +12,8 @@ from . import timing
 from .common import OTHER
 from .watch import one_line
 
+YESNO = ['yes', 'no']
+DRAFT_ACTIONS = ['accept', 'revise', 'edited', 'reject']
 MORE_MINUTES = 30  # what the reply `wait` adds
 WORDS_MORE = ('wait', 'more time')
 WORDS_NEVER = ('never', 'no auto-answer')
@@ -27,6 +29,18 @@ LABELS = (  # (pattern of the worker label, who waits)
 
 class ReplyError(ValueError):
     """A reply that cannot be read as an answer; the text says why."""
+
+
+def prompt_shape(w):
+    """(queue kind, options) of a session prompt."""
+    kind = w.get('kind')
+    if kind == 'yesno':
+        return 'yesno', list(YESNO)
+    if kind == 'draft':
+        return 'draft', list(DRAFT_ACTIONS)
+    if kind in ('choice', 'question'):
+        return kind, list(w.get('options') or [])
+    return 'text', []
 
 
 def waiting_label(sender, story=None):
@@ -46,9 +60,10 @@ def waiting_label(sender, story=None):
 
 
 def never_expires(q):
-    """True when the question has no auto-answer: no recommendation, `never`, or no timeout."""
+    """True when the question has no auto-answer: no recommendation, `never`, no timeout, or an
+    answer that is kept for it."""
     timeout = q['extended_s'] if q.get('extended_s') is not None else q.get('timeout')
-    return not q.get('recommend') or q.get('never') or timeout is None
+    return not q.get('recommend') or q.get('never') or timeout is None or q.get('kept_answer')
 
 
 def default_in_s(q, t):

@@ -57,8 +57,8 @@ front of every `AP` command, so every worktree uses the same flow state.
    item waits in the flow folder as `pending`. Never write an item file or
    its README line by hand in the base checkout. Do not fix it in this
    flow.
-9. Recover the own session per `recovery.md`. Never edit files outside
-   the own folder or worktree. A test or smoke test uses its own
+9. Recover the own session per `recovery.md`; after a kill, see "After a
+   Kill" below. Never edit files outside the own folder or worktree. A test or smoke test uses its own
    `mktemp -d` folder in a new variable (for example `TMP_STATE`), inside
    one shell call. Never delete or write the live state folder, a flow
    file, the state mirror or another story's worktree. Never `rm` the
@@ -109,6 +109,36 @@ AP question add --flow <flow> --from <label> --kind question \
 After the reply, run `AP place` again. With a place, go on without a
 question. With `null`, ask again. On a "stop" reply, release the claim
 and return `"state": "stopped"`.
+
+## After a Kill
+
+A kill can stop the session (`AP next` reports `LOST`), a driver command or
+the worker itself. Run `AP flow recover --flow <flow>` and do the item of
+the own story (in a SIMPLE flow, the only item). Leave the other items to
+the orchestrator. `AP resume <session>` takes a run or a plan session, so a
+lost planner continues too. Commit nothing and edit no plan first.
+
+`flow recover` also writes the brief of a worker that continues the work of
+a lost one. Use its lines in this order:
+
+| Line | Use |
+|---|---|
+| `worker`, `flow`, `env` | The label, the role and the flow. Read the part for that role below. |
+| `safety` | Obey these test rules, and put them into each brief or prompt. |
+| `at`, `done`, `draft`, `why` | Where the work stopped, and what is done. Do nothing of this again. |
+| `first` | Run this claim first. |
+| `folder` | Go to this folder. |
+| `run` | Run this command, then go on with the next step of the role. When `why` asks for the `run_args` of a place, add them to this command. |
+| `open questions` | Questions that still wait for the user. Do not ask them again. After `run`, wait for each one with `AP question wait <qid> --worker <label>`. |
+
+**Note:** the table shows the order of the work. The `run` command comes
+before the wait: only a resumed runner can take the answer. A line that has
+no value is missing in the brief.
+
+An item `BLOCKED`, or a refused `AP resume`, says `exact resume lost:
+<reason>`: ask the user as "Exact Resume Lost" in `recovery.md` says. On
+"not now", release the claim and return the summary with `"state":
+"blocked"`.
 
 ## SIMPLE Worker
 
@@ -224,12 +254,16 @@ outcome:
    started from: `master` for a worktree run planned on `master`, the
    source branch for a run on a feature branch, or the default branch when
    that branch is not on the remote. An open pull request for the branch
-   is reused. A run that did not finish opens a draft. The title is the
+   is reused. A `done` run opens a ready pull request, and so does a
+   stopped run with all tasks committed, no changed tracked file and
+   finished (or skipped) reviews. Every other run opens a draft with the
+   reasons (`draft_reasons`). A reused draft of a single plan stays a
+   draft: `pr.draft` gives the state of the request. The title is the
    plan title (`Add the user service`). Pass `--title` only when the
    user names a title.
 3. Put the result in the summary (`pr`): the link, or `skipped` with
    its reason (no remote, `gh`/`glab` missing or logged out, push
-   rejected).
+   rejected). For a draft, add the `draft_reasons`.
    A failed push or pull request never stops the report.
    An `error` from `publish` (a failed request lookup, a kill, a child
    of a stopped publish that still runs) leaves its journal: run the same
@@ -238,8 +272,9 @@ outcome:
 A run always opens a pull request; no config changes this. The user
 decides otherwise in the chat, and the orchestrator puts it in the brief:
 "push only" gives `--mode push`, "don't push" or "keep it local" gives
-`--mode off`, and "open it as a draft" adds `--draft`. Log the choice with
-`AP log --flow <flow> --by user` and put it in the summary.
+`--mode off`, and "open it as a draft" adds `--draft`. Record the choice with
+`AP flow publish-choice --flow <flow>` and the same options, and put it in the
+summary. `publish` reads the record, so the choice also holds after a kill.
 
 ## Story Worker
 

@@ -22,15 +22,11 @@ from ..ini import cli_config_paths, merged
 from ..timing import load_policy, NOT_ASKED
 from ..capabilities import plan_review_pick
 from ..watch import answer_lock, answer_pending, claimed, queue_lock
-from ..answers import build_answer, post_answer
+from ..answers import build_answer, describe_prompt, post_answer
 from ..qshow import prompt_form
 
 SAFETY_FACTOR = 3  # a queued prompt nobody claims is answered after 3 x the runtime wait
 CLAIM_CHECK_S = 2  # past that deadline, the queue is read at most this often
-
-
-def describe_prompt(w):
-    return w.get('question') or w.get('prompt') or w.get('kind')
 
 
 def fallback_answer(w):
@@ -168,6 +164,7 @@ class PromptMixin:
                 self.state['waiting'] = prompt
                 self.state['status'] = 'waiting'
                 self.event('waiting', prompt=prompt)
+            self.match_restored(prompt)  # takes the queue lock: not under the state lock
 
     def review_prompt(self, prompt):
         """Context for one of the runner's plan review questions, or None for other prompts.

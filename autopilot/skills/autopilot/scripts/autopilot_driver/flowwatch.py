@@ -27,7 +27,8 @@ from pathlib import Path
 
 from .flows import (
     FlowError, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow, queue_summary,
-    require_flow, run_flow_command, session_entry, step_id, story_label, watcher_state)
+    require_flow, run_flow_command, session_entry, step_id, story_label, unanswered,
+    watcher_state)
 from .flowcmd import settle_stop
 from .questions import poll as poll_queue, unmark_reminder
 
@@ -169,7 +170,7 @@ class FlowWatch:
             fresh = before_unsaved_prompt(st, events_since(d, st, seen))
             sessions.append((d, meta, st, fresh))
             if st.get('status') in LIVE and st.get('status') != 'starting' \
-                    and not common.pid_alive(st.get('pid')):
+                    and common.owner_gone(st.get('pid'), st.get('pid_token')):
                 if d.name not in (cur.get('lost') or []):
                     lost.append({'session': d.name, 'kind': meta.get('kind'),
                                  'step': meta.get('step'), 'status': st.get('status'),
@@ -202,7 +203,7 @@ class FlowWatch:
         """The report of found plus the update lines of every session; moves the cursors."""
         last, cur = self.last, self.cursor
         workers, waiting_sessions = waiting.waiting_map(
-            self.flow, [q for q in last['questions'] if q['state'] == 'open'])
+            self.flow, [q for q in last['questions'] if unanswered(q)])
         stories = waiting.waiting_stories(last['info'], workers)
         updates = [f"⏩ {d.get('text')} ({NOT_ASKED})" for d in found.get('not_asked') or []]
         updates += [f"♻ {d.get('text')}" for d in found.get('restored') or []]
@@ -228,7 +229,7 @@ class FlowWatch:
                'epic': (info.get('design') or {}).get('title'),
                'stories': {'done': states.count('done'), 'total': len(states),
                            'active': active} if steps else None,
-               'open_questions': sum(q['state'] == 'open' for q in questions),
+               'open_questions': sum(unanswered(q) for q in questions),
                'waiting_for_you': [{'worker': w, 'qid': qid} for w, qid in workers.items()],
                'updates': updates, 'question': found.get('question'),
                'closed': [{'qid': q['qid'], 'state': q['state'], 'question': q['question'],
@@ -397,18 +398,18 @@ def flow_text(out):
     for q in out.get('closed') or []:
         if q.get('accept_error'):
             lines.append(f"! {q['qid']}: the epic was not accepted: {q['accept_error']}")
+    recover = f'run {ap} flow recover --flow {flow}'  # it gives the one action for each problem
     for s in out.get('lost') or []:
         lines.append(f"LOST session {s['session']} ({tag(s, named(out))[1:-1]}): "
-                     f"{s['status']} but its supervisor exited · log: {s['log']}")
+                     f"{s['status']} but its supervisor exited · log: {s['log']} · {recover}")
     for s in out.get('unwatched') or []:
         who = f" (worker {s['worker']})" if s.get('worker') else ''
         lines.append(f"NO WORKER session {s['session']} ({tag(s, named(out))[1:-1]}){who}: "
-                     f"no worker watched it for {round(s['quiet_s'] / 60)} min")
+                     f"no worker watched it for {round(s['quiet_s'] / 60)} min · {recover}")
     for w in out.get('lapsed') or []:
         where = w['stage'] + (f", Story {w['step']}" if w.get('step') is not None else '')
         lines.append(f"QUIET WORKER {w['worker']} ({where}): no lease for "
-                     f"{round(w['quiet_s'] / 60)} min · check it; restart it with a new label "
-                     f'(flow claim)')
+                     f"{round(w['quiet_s'] / 60)} min · check it, then {recover}")
     if out.get('question'):
         lines += question_lines(out['question'])
     if out.get('heartbeat'):

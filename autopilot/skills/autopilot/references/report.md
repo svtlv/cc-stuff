@@ -84,7 +84,7 @@ which task stopped and why, at the top.
 
 **Result:** done | partly done | failed | stopped · <branch> · <N> commits · <duration>
 **Epic:** <title> · `<design path>` · `epic/<slug>`, only for a COMPLEX flow
-**Pull request:** <link> into <base> (draft when not done) | pushed only: <reason> | not published: <reason>
+**Pull request:** <link> into <base> (a draft with its reasons, or ready) | pushed only: <reason> | not published: <reason>
 **Worktree:** <path> (kept for review; after the merge: `AP flow cleanup --flow <flow>` for a flow with a pull request, else `git worktree remove <path>`), only for a run in a new worktree
 **Decided without you:** <N> decisions. Review them below.
 

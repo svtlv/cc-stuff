@@ -104,7 +104,8 @@ class Repo(unittest.TestCase):
             time.sleep(0.1)
         runner = json.loads(args_file.read_text(encoding='utf-8'))
         state = Path(start['state_dir']) / 'state.json'
-        while time.time() < deadline and json.loads(state.read_text(encoding='utf-8')).get(
+        # read_json: on Windows a replace of the file briefly denies access
+        while time.time() < deadline and common.read_json(state, {}).get(
                 'status') not in ('done', 'failed', 'stopped'):
             time.sleep(0.1)
         # Windows cannot remove the temp folder while the supervisor has its log open

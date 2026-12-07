@@ -1,6 +1,5 @@
 """The final report of a flow: sessions, steps, router selections and Git."""
 import json
-import re
 import time
 
 from pathlib import Path
@@ -15,6 +14,7 @@ from .flows import flow_questions, load_flow
 from .timing import NOT_ASKED
 from .backlog import load_record, pending_path
 from .layout import inside
+from .publish import RESULT_RE
 from .routerlog import KEPT_LOG, SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_filter
 
 
@@ -132,8 +132,7 @@ def session_report(d, home=None):
 def git_summary(repo, branch, base, folder, decisions):
     git = {'branch': branch, 'base': base, 'folder': folder}
     published = [d for d in decisions if d.get('by') == 'autopilot'
-                 and re.match(r'(Opened|Updated) pull request|Pushed |Did not publish',
-                              d.get('text') or '')]
+                 and RESULT_RE.match(d.get('text') or '')]
     if published:
         git['published'] = published[-1]['text']
     if base and branch and branch != base.split('/')[-1]:

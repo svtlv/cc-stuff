@@ -300,6 +300,15 @@ def design_rel(path, repo):
         return path.as_posix()
 
 
+def flow_design_rel(path, info):
+    """design_rel in the repository of a flow. After design start the epic file lives in the
+    epic worktree: it has the same path there."""
+    root = (info.get('epic') or {}).get('worktree')
+    if not root or Path(root).resolve() not in Path(path).resolve().parents:
+        root = info['repo']
+    return design_rel(path, root)
+
+
 def design_problem(info, rel, data):
     """Why design start must not take these bytes of the file rel, or None."""
     accepted = info.get('accepted_design') or {}

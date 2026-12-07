@@ -28,24 +28,19 @@ class ProgressMixin:
         self.plan_path = path
         done = total = 0
         current = None
-        task = None
         counts = {}  # title -> [done, total], in plan order
         items = {}   # title -> [(ticked, text)]
-        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
-            hm = uncommitted.TASK_RE.match(line)
-            if hm:
-                task = hm.group(1).strip()
-            cm = uncommitted.BOX_RE.match(line)
-            if cm:
-                total += 1
-                items.setdefault(task, []).append((cm.group(1) != ' ', cm.group(2).strip()))
+        text = path.read_text(encoding='utf-8', errors='replace')
+        for task, ticked, box in uncommitted.plan_boxes(text):
+            total += 1
+            done += ticked
+            if not ticked and current is None:
+                current = task
+            if task is not None:
+                items.setdefault(task, []).append((ticked, box))
                 c = counts.setdefault(task, [0, 0])
+                c[0] += ticked
                 c[1] += 1
-                if cm.group(1) != ' ':
-                    done += 1
-                    c[0] += 1
-                elif current is None:
-                    current = task
         self.plan_tasks = [(t, d, n) for t, (d, n) in counts.items()]
         self.plan_items = items
         return {'done': done, 'total': total, 'current_task': current}

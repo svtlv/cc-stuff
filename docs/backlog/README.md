@@ -20,13 +20,11 @@ The linked records contain the requirements, status, and owner decisions. This o
 6. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
 7. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-8. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
-    Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
-9. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+8. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
     `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
-10. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+9. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
     The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
-11. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+10. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
     A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
@@ -47,6 +45,9 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
+- [Check the process identity before `AP stop` sends a signal](20261206-autopilot-stop-checks-process-identity.md) (P2).
+- [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
+  `publish` records `published_status` `stopped`, and `check_run` needs `done`.
 - [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
 - [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
@@ -58,3 +59,4 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 ## Later (`worth: later`)
 
 - [Stop the runner gracefully when SIGINT is ignored by the parent shell](20261206-autopilot-stop-with-ignored-sigint.md) (P3).
+- [Keep the prompt timer and its queue question together](20261207-autopilot-held-prompt-timers.md) (P3).

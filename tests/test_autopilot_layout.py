@@ -36,7 +36,8 @@ SUPERVISOR_METHODS = {
     'scan': ['reader', 'scan_line', 'scan_review', 'scan_model', 'codex_step', 'router_log',
              'router_log_mark', 'take_selection', 'use_logged_selection', 'selection_from_log',
              'use_selection', 'count_model', 'record_router_pids'],
-    'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit'],
+    'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit',
+               'restored_wait', 'wait_restored_limit'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
                 'review_plan_file', 'process_inbox', 'take_answer', 'queue_answer_line',
                 'deliver', 'set_deadline', 'check_deadline', 'extend_pending',
@@ -48,6 +49,8 @@ SUPERVISOR_METHODS = {
     'survive': ['start_watch', 'watch_checkout', 'worktree_gone', 'leave_worktree',
                 'records_lost', 'check_loss', 'restore_records', 'reopen_log', 'rewrite_events',
                 'rewrite_shims', 'give_up_state', 'give_up_worktree'],
+    'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restored',
+                'match_restored', 'settle_question'],
 }
 
 
@@ -232,10 +235,11 @@ class DocsMatchTheDriver(unittest.TestCase):
                                     f'{module} imports {dep} from its own line or above')
 
     def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
-        from autopilot_driver import delivery, designstart, epicmerge, publish, runcmd, steps
+        from autopilot_driver import (control, delivery, designstart, epicmerge, publish, runcmd,
+                                      steps)
         code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, designstart.DESIGN_START_STEPS,
                 steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
-                delivery.ANSWER_STEPS}
+                delivery.ANSWER_STEPS, control.RESUME_STEPS}
         text = DRIVER_DOC.read_text(encoding='utf-8')
         table = text.split('### The Journaled Operations', 1)[1].split('\n#', 1)[0]
         rows = [line for line in table.splitlines() if line.startswith('|')][2:]
@@ -373,6 +377,136 @@ class RouteAgentDocs(unittest.TestCase):
         driver = self.text('driver.md')
         self.assertIn('`haiku`', driver)
         self.assertIn('gpt-6-luna', driver)
+
+
+# what each item of `flow recover` can ask for; recover_text writes these words
+RECOVER_ACTIONS = ('finish-op', 'watch', 'resume', 'continue', 'new-worker', 'blocked')
+RECOVER_WORDS = {'start worker': 'start worker <label> with this brief',
+                 'lives: send it this brief': 'worker <label> lives: send it this brief',
+                 'run here': 'run here',
+                 'start no new worker': '<N> restarts: start no new worker',
+                 'has no work left': 'worker <label> has no work left'}
+
+
+class RecoveryDocs(unittest.TestCase):
+    """The references send a kill to `AP flow recover` and `AP resume`."""
+
+    def text(self, name):
+        return (SKILLS / 'autopilot/references' / name).read_text(encoding='utf-8')
+
+    def section(self, name, heading):
+        """The text under a heading, to the next heading of its level or above, in one line."""
+        head, _, body = self.text(name).partition(f'\n{heading}\n')
+        self.assertTrue(body, f'{name} has no {heading!r}')
+        level = len(heading) - len(heading.lstrip('#'))
+        return ' '.join(re.split(rf'\n#{{1,{level}}} ', body)[0].split())
+
+    def test_no_reference_commits_before_a_resume(self):
+        docs = sorted((ROOT / 'autopilot').rglob('*.md')) + package_modules()
+        self.assertGreater(len(docs), 50)
+        for path in docs:
+            with self.subTest(file=path.name):
+                text = ' '.join(path.read_text(encoding='utf-8').split())
+                self.assertNotIn('wip: autopilot recovery', text)
+        for name, heading in (('recovery.md', '### Exact Resume Lost'),
+                              ('driver.md', '### Resume and Recovery')):
+            body = self.section(name, heading)
+            self.assertIn('no commit, no rebase and no plan edit', body)
+            self.assertIn('exact resume lost: ', body)
+
+    def test_the_orchestrator_restarts_a_worker_with_flow_recover(self):
+        body = self.section('orchestrator.md', '## Restart a Worker')
+        self.assertIn('Run `AP flow recover --flow <flow>`', body)
+        self.assertIn('Write no brief by hand', body)
+        self.assertIn('exact resume lost: <reason>', body)
+        self.assertNotIn('flow status', body)
+        self.assertIn('| `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+
+    def test_the_orchestrator_knows_every_text_of_flow_recover(self):
+        code = (PACKAGE / 'recover.py').read_text(encoding='utf-8')
+        body = self.section('orchestrator.md', '## Restart a Worker')
+        for word, documented in RECOVER_WORDS.items():
+            with self.subTest(word=word):
+                self.assertIn(word, code)
+                self.assertIn(f'`{documented}`', body)
+
+    def test_recovery_md_has_every_action_of_flow_recover(self):
+        code = (PACKAGE / 'recover.py').read_text(encoding='utf-8')
+        body = self.section('recovery.md', '## After a Kill')
+        self.assertIn('AP flow recover --flow <flow>', body)
+        self.assertIn('for a run and for a plan session', body)
+        for action in RECOVER_ACTIONS:
+            with self.subTest(action=action):
+                self.assertIn(f"'{action}'", code)
+                self.assertIn(f'`{action}`', body)
+        table = self.section('recovery.md', '## Flows, Workers and Conflicts')
+        for problem in ('JSON summary', '`LOST session`', '`NO WORKER` or `QUIET WORKER`'):
+            row = next(r for r in self.text('recovery.md').splitlines()
+                       if r.startswith('|') and problem in r)
+            with self.subTest(problem=problem):
+                self.assertIn('`AP flow recover --flow <flow>`', row)
+                self.assertIn(' '.join(row.split()), table)
+
+    def test_the_restored_state_is_for_a_lost_session_only(self):
+        from autopilot_driver.supervisor import restore
+        body = self.section('recovery.md', '### What a Resume Restores')
+        self.assertIn('For a lost session only', body)
+        self.assertIn('`stopped` or `failed` restores nothing', body)
+        for part in ('| Limit wait |', '| Queued stop |', '| Open prompt |', '| Counters |'):
+            self.assertIn(part, body)
+        driver = self.section('driver.md', '### Resume and Recovery')
+        for key in restore.RESTORED_KEYS:
+            with self.subTest(key=key):
+                self.assertIn(f'`{key}`', driver)
+
+    def test_the_worker_reads_every_line_of_the_brief(self):
+        from autopilot_driver import recover
+        names = re.findall(r"\('([a-z ]+)', ", inspect.getsource(recover.Part.brief))
+        self.assertIn('open questions', names)
+        body = self.section('worker.md', '## After a Kill')
+        self.assertIn('Run `AP flow recover --flow <flow>`', body)
+        self.assertIn('a run or a plan session', body)
+        for name in names:
+            with self.subTest(line=name):
+                self.assertIn(f'`{name}`', body)
+
+    def test_resume_takes_a_plan_session_in_the_control_reference(self):
+        body = ' '.join(self.text('control.md').split())
+        self.assertIn('`AP resume <session>` (a run or a plan session)', body)
+        self.assertIn('AP flow recover --flow <flow>', body)
+
+    def test_the_readme_has_the_recovery_commands_and_the_restored_state(self):
+        readme = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
+        rows = [r for r in readme.splitlines() if r.startswith('|')]
+        command = next(r for r in rows if r.startswith('| `flow recover` |'))
+        for action in RECOVER_ACTIONS:
+            with self.subTest(action=action):
+                self.assertIn(f'`{action}`', command)
+        self.assertIn('a run or a plan session', next(r for r in rows
+                                                      if r.startswith('| `resume` |')))
+        self.assertIn('`AP flow recover`', next(r for r in rows
+                                                if r.startswith('| A worker is lost |')))
+        body = self.section(ROOT / 'autopilot/README.md', '### After a Kill')
+        self.assertIn('AP flow recover --flow <flow>', body)
+        self.assertIn('AP resume <session>', body)
+        for part in ('A usage-limit wait', 'A queued "stop after this task"', 'An open question',
+                     'The restart counters'):
+            with self.subTest(state=part):
+                self.assertIn(f'| {part} |', body)
+        self.assertIn('`stopped` or `failed` restores nothing', body)
+        self.assertIn('exact resume lost: <reason>', body)
+
+    def test_the_code_layout_has_the_recovery_modules(self):
+        levels = layout_levels()
+        self.assertLess(levels['recover'], levels['flowwatch'])  # it imports flowwatch
+        self.assertLess(levels['supervisor'], levels['questions'])  # restore imports questions
+        table = self.section('driver.md', '## Code Layout')
+        for path in package_modules():
+            name = path.relative_to(PACKAGE).as_posix()
+            if name != '__init__.py':
+                with self.subTest(module=name):
+                    self.assertIn(f'| `{name}` |', table)
 
 
 class InstallDocWindowsRows(unittest.TestCase):

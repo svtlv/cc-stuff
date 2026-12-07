@@ -3,6 +3,7 @@ import argparse
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import common, control, events, supervisor, timing, uncommitted  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, control, events, plancheck, sessions, supervisor, timing, uncommitted)
 
 PLAN_REL = 'docs/plans/20261206-sample-plan.md'
 OPEN = """# Sample plan
@@ -82,8 +84,64 @@ class FinishedTasks(unittest.TestCase):
         self.assertEqual(uncommitted.finished_tasks(text), ['Task 2: Real'])
 
     def test_plan_order_is_kept(self):
-        text = '### B\n\n- [x] b\n\n### A\n\n- [x] a\n'
-        self.assertEqual(uncommitted.finished_tasks(text), ['B', 'A'])
+        text = '### Task 2: B\n\n- [x] b\n\n### Task 1: A\n\n- [x] a\n'
+        self.assertEqual(uncommitted.finished_tasks(text), ['Task 2: B', 'Task 1: A'])
+
+
+class OpenBoxes(unittest.TestCase):
+    def test_titles_of_the_sections_with_an_open_box_in_plan_order(self):
+        self.assertEqual(uncommitted.open_boxes(OPEN), ['Task 1: First', 'Task 2: Second'])
+        self.assertEqual(uncommitted.open_boxes(TASK1_PARTLY), ['Task 1: First', 'Task 2: Second'])
+        self.assertEqual(uncommitted.open_boxes(TASK1_TICKED), ['Task 2: Second'])
+        self.assertEqual(uncommitted.open_boxes(TASK1_TICKED.replace('- [ ]', '- [x]')), [])
+
+    def test_boxes_before_any_section_and_sections_without_boxes_are_left_out(self):
+        self.assertEqual(uncommitted.open_boxes('- [ ] stray\n\n### Task 1: Notes\n\nwords\n'), [])
+
+    def test_boxes_that_the_runner_ignores_belong_to_no_task(self):
+        for tail in ('```\n- [ ] example\n```\n', '~~~~md\n~~~\n- [ ] example\n~~~~\n',
+                     '## Post-Completion\n\n- [ ] by hand\n', '# Notes\n\n- [ ] later\n',
+                     '### Notes\n\nwords\n'):
+            with self.subTest(tail=tail):
+                text = '# Plan\n\n### Task 1: First\n\n- [x] code\n\n' + tail
+                self.assertEqual(uncommitted.open_boxes(text), [])
+                self.assertEqual(uncommitted.finished_tasks(text), ['Task 1: First'])
+
+    def test_a_fence_with_an_info_string_does_not_close_a_block(self):
+        text = ('### Task 1: First\n\n```\n```python\n- [ ] example\n```\n\n- [ ] more\n')
+        self.assertEqual(uncommitted.open_boxes(text), ['Task 1: First'])
+        self.assertEqual(uncommitted.task_boxes(text), {'Task 1: First': [0, 1]})
+
+    def test_a_closer_up_to_3_deeper_than_its_opener_ends_the_block(self):
+        for opener, closer in (('   ', '    '), ('      ', '   '), ('\t', '       ')):
+            with self.subTest(opener=opener, closer=closer):
+                text = (f'### Task 1: First\n\n{opener}```\n- [ ] example\n{closer}```\n\n'
+                        '- [ ] more\n')
+                self.assertEqual(uncommitted.task_boxes(text), {'Task 1: First': [0, 1]})
+
+    def test_a_closer_more_than_3_deeper_than_its_opener_is_content(self):
+        text = '### Task 1: First\n\n- [x] code\n\n```\n    ```\n- [ ] example\n```\n'
+        self.assertEqual(uncommitted.open_boxes(text), [])
+
+    def test_a_box_that_an_older_runner_sees_is_open(self):
+        # before v1.7.0-windows.6 a line indented 4 or more is not a fence
+        for tail in ('    ```\n- [ ] more\n    ```\n', '\t~~~\n- [ ] more\n',
+                     '```\n- [x] a\n    ```\n```\n\n    ```\n- [ ] more\n'):
+            with self.subTest(tail=tail):
+                text = '### Task 1: First\n\n- [x] code\n\n' + tail
+                self.assertEqual(uncommitted.open_boxes(text), ['Task 1: First'])
+
+    def test_only_a_level_1_or_2_heading_ends_a_task_of_check_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / 'plan.md'
+            plan.write_text('# Plan\n\n### Task 1: First\n\n#12 is the issue\n\n- [ ] more\n\n'
+                            '## After\n\n- [ ] by hand\n', encoding='utf-8')
+            self.assertEqual([t['boxes'] for t in plancheck.check_plan(plan)['tasks']], [1])
+
+    def test_a_sub_heading_stays_a_part_of_its_task(self):
+        text = '### Task 1: First\n\n- [x] code\n\n### Tests\n\n- [ ] more\n'
+        self.assertEqual(uncommitted.open_boxes(text), ['Task 1: First'])
+        self.assertEqual(uncommitted.finished_tasks(text), [])
 
 
 class LocatePlan(GitCase):
@@ -129,6 +187,75 @@ class LocatePlan(GitCase):
         self.assertEqual(uncommitted.locate_plan(self.meta(), str(outside)), outside)
 
 
+class LocateArchivedPlan(GitCase):
+    """locate_plan(archived=True): the plan that the runner moved to completed/."""
+    DONE_REL = 'docs/plans/completed/20261206-sample-plan.md'
+
+    def meta(self, kind='run', target=PLAN_REL):
+        return {'repo': str(self.repo), 'kind': kind, 'target': target,
+                'argv': ['ralphex', target]}
+
+    def put(self, rel, text=OPEN, worktree=False):
+        base = self.repo / '.ralphex/worktrees/sample-plan' if worktree else self.repo
+        path = base / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+        return path
+
+    def find(self, **kw):
+        return uncommitted.locate_plan(self.meta(**kw), PLAN_REL, archived=True)
+
+    def test_the_candidates_come_in_the_order_worktree_plan_worktree_done_repo_plan_repo_done(self):
+        paths = [self.put(PLAN_REL, worktree=True), self.put(self.DONE_REL, worktree=True),
+                 self.put(PLAN_REL), self.put(self.DONE_REL)]
+        for index, path in enumerate(paths):
+            self.assertEqual(self.find(), (path, index == 1))
+            path.unlink()
+        self.assertEqual(self.find(), (None, False))
+
+    def test_an_unticked_repo_copy_does_not_hide_the_archived_worktree_copy(self):
+        self.put(PLAN_REL)
+        done = self.put(self.DONE_REL, TASK1_TICKED, worktree=True)
+        self.assertEqual(self.find(), (done, True))
+
+    def test_with_a_run_worktree_a_repo_done_copy_gives_the_text_not_the_signal(self):
+        (self.repo / '.ralphex/worktrees/sample-plan').mkdir(parents=True)
+        done = self.put(self.DONE_REL)
+        self.assertEqual(self.find(), (done, False))
+
+    def test_an_in_place_run_has_the_signal_from_the_repo_done_copy(self):
+        done = self.put(self.DONE_REL)
+        self.assertEqual(self.find(), (done, True))
+        self.assertEqual(self.find(kind='design'), (done, True))
+
+    def test_the_default_call_does_not_look_in_completed(self):
+        self.put(self.DONE_REL, worktree=True)
+        self.put(self.DONE_REL)
+        self.assertIsNone(uncommitted.locate_plan(self.meta(), PLAN_REL))
+
+    def test_no_target_gives_nothing(self):
+        self.assertEqual(uncommitted.locate_plan(self.meta(), None, archived=True), (None, False))
+
+    def test_a_renamed_active_plan_wins_over_a_stale_done_copy(self):
+        renamed = 'docs/plans/2026-12-06-sample-plan.md'
+        for worktree in (False, True):
+            with self.subTest(worktree=worktree):
+                self.put(self.DONE_REL, TASK1_TICKED, worktree=worktree)
+                active = self.put(renamed, worktree=worktree)
+                self.assertEqual(self.find(), (active, False))
+                self.assertEqual(uncommitted.locate_plan(self.meta(), PLAN_REL), active)
+
+    def test_a_done_copy_under_the_other_date_prefix_is_found(self):
+        done = self.put('docs/plans/completed/2026-12-06-sample-plan.md')
+        self.assertEqual(self.find(), (done, True))
+
+    def test_the_completed_folder_is_next_to_the_plan(self):
+        done = self.put('plans/team/completed/20261206-sample-plan.md')
+        target = 'plans/team/20261206-sample-plan.md'
+        self.assertEqual(uncommitted.locate_plan(self.meta(target=target), target, archived=True),
+                         (done, True))
+
+
 class UncommittedWork(GitCase):
     def test_a_ticked_plan_with_no_commit_gives_the_task_and_the_files(self):
         plan = make_repo(self.repo)
@@ -149,6 +276,25 @@ class UncommittedWork(GitCase):
         git(self.repo, 'add', '-A')
         git(self.repo, 'commit', '-q', '-m', 'task 1')
         self.assertIsNone(uncommitted.uncommitted_work(plan))
+
+    def test_a_box_that_only_an_older_runner_counts_is_new_work(self):
+        # before v1.7.0-windows.6 a line indented 4 or more is not a fence
+        text = '### Task 1: First\n\n- [x] code\n\n    ```\n- [ ] more\n    ```\n'
+        plan = make_repo(self.repo, plan_text=text)
+        plan.write_text(text.replace('- [ ] more', '- [x] more'), encoding='utf-8')
+        self.assertEqual(uncommitted.uncommitted_work(plan)['tasks'], ['Task 1: First'])
+
+    def test_a_task_that_an_older_runner_ends_early_is_new_work(self):
+        # before v1.7.0-windows.6 `#123` after the title, or `##x`, ends the task, and an
+        # open box that shows a box does not keep the task open
+        for tail in ('#123 is the issue\n\n- [ ] more\n', '##note\n- [ ] more\n',
+                     '- [ ] write `- [ ]` boxes\n'):
+            with self.subTest(tail=tail):
+                repo = Path(tempfile.mkdtemp(dir=self.repo.parent))
+                text = '# Plan\n\n### Task 1: First\n\n- [ ] code\n\n' + tail
+                plan = make_repo(repo, plan_text=text)
+                plan.write_text(text.replace('- [ ] code', '- [x] code'), encoding='utf-8')
+                self.assertEqual(uncommitted.uncommitted_work(plan)['tasks'], ['Task 1: First'])
 
     def test_a_partly_ticked_task_gives_none(self):
         plan = make_repo(self.repo)
@@ -174,10 +320,10 @@ class UncommittedWork(GitCase):
         self.assertEqual(found['tasks'], ['Task 1: First'])
         self.assertIn(PLAN_REL, found['untracked'])
 
-    def test_a_git_status_failure_lists_no_files(self):
+    def test_a_git_status_failure_gives_no_list(self):
         make_repo(self.repo)
         with mock.patch.object(uncommitted.common, 'run_quiet', return_value=(1, '')):
-            self.assertEqual(uncommitted.changed_files(self.repo), ([], []))
+            self.assertEqual(uncommitted.changed_files(self.repo), (None, None))
 
     def test_a_plan_outside_git_gives_none(self):
         folder = self.tmp / 'plain'
@@ -519,13 +665,16 @@ class ResumeRefusesToSkipUncommittedWork(GitCase):
                 'cli_args': [], 'flow': None, 'max_restarts': 5}
         (self.sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
         (self.sdir / 'state.json').write_text(json.dumps({'status': 'stopped'}), encoding='utf-8')
+        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.tmp / 'state')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
 
     def resume(self):
         """(exit code, printed JSON, calls of start_session)."""
         out = io.StringIO()
-        with mock.patch.object(control, 'start_session',
+        with mock.patch.object(sessions, 'start_session',
                                return_value={'session': 'S2'}) as start, \
                 redirect_stdout(out):
             try:
@@ -563,6 +712,34 @@ class ResumeRefusesToSkipUncommittedWork(GitCase):
         self.assertIn('clean -f -- src/new.py', text)
         for bad in (' . ', ' .\n', ' -d', 'clean -fd', 'clean -fdx', 'reset --hard'):
             self.assertNotIn(bad, text + '\n')
+
+    def test_the_commands_leave_out_files_that_are_not_of_the_task(self):
+        (self.repo / 'notes.txt').write_text('mine\n', encoding='utf-8')
+        (self.repo / '.agrouter').mkdir()
+        (self.repo / '.agrouter/config').write_text('x\n', encoding='utf-8')
+        meta = common.read_json(self.sdir / 'session.json')
+        common.write_json(self.sdir / 'session.json', dict(meta, baseline={'notes.txt': 'abc'}))
+        self.tick()
+        text = self.resume()[1]['error']
+        commands = [line for line in text.splitlines() if line.startswith(('Commit', 'Or '))]
+        self.assertIn('clean -f -- src/new.py', commands[1])
+        self.assertNotIn('notes.txt', commands[1])
+        self.assertNotIn('.agrouter', commands[1])
+        # run the commit command: the user's file and the config stay out of the commit
+        command = commands[0].partition(': ')[2].replace(' commit -- ', ' commit -m task -- ')
+        for part in command.split(' && '):  # without a shell: cmd.exe has other quotes
+            git(self.repo, *shlex.split(part)[1:])
+        left = uncommitted.changed_files(self.repo)[0]
+        self.assertEqual(sorted(left), ['.agrouter/config', 'notes.txt'])
+
+    def test_a_reused_supervisor_pid_does_not_block_resume(self):
+        state = common.read_json(self.sdir / 'state.json', {}) or {}
+        common.write_json(self.sdir / 'state.json', dict(
+            state, status='running', pid=os.getpid(), pid_token='of an older process'))
+        self.assertFalse(common.session_active(common.read_json(self.sdir / 'state.json')))
+        code, out, start = self.resume()
+        self.assertEqual((code, out['session']), (0, 'S2'))
+        start.assert_called_once()
 
     def test_after_a_commit_resume_starts(self):
         self.tick()
