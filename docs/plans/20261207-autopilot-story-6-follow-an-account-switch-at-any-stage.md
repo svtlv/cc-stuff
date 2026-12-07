@@ -115,17 +115,17 @@ This story gives one detection function and one switch operation. `flow next`, `
 - Modify: `references/driver.md` (Code Layout diagram and table: `quotadisk` below `quota`)
 - Modify: `tests/test_autopilot_account.py`
 
-- [ ] first, make room under the 600-line limit of a module. `quota.py` has 594 lines: move the answer helpers (`number` to `by_time`) and the `disk-record` step to `quotadisk.py`, with no change of behavior. `quota.py` imports the names back. A test patches a name in the module that looks it up. `flows.py` has 597 lines: add no line to it
-- [ ] `chataccount.observe(holder, current, chat)`: `holder` is a flow id (`flow.json`) or, with no flow, the folder of the first session of the resume chain (`<root>/chat-account.json`)
-- [ ] add `chataccount.holder_of(sdir)`: the flow of the session, else the root of its `restore_from` chain. `observe`, `resume`, `detect` and the journal use only this holder
-- [ ] `chat-account.json` holds only accounts that the owner chat observed (its hooks and its `next`). Never take an old account from `session.json`: it is the account of the runner. The first observation records the account with no switch
-- [ ] on a switch, write `chat_account`, `chat_account_since` and `account_switch` (with `switched_at` and the `until` of each new `from` value) in ONE write under the lock. A second switch adds the old values to `from`, sets the new `to`, `switched_at` and a new `id`, clears `sessions` and `settled`
-- [ ] `chat_account_since` is `{claude, codex}`: change the time of a part only when its folder changes. The first record has none. Never replace a known `account_id` with `unknown` in the same folder; store a newly known id with no switch
-- [ ] `flow start` (in `flowcmd.py`, after `start_flow`) records `chat_account` and its owner through `observe` when it has a chat id
-- [ ] record nothing when `AUTOPILOT_SESSION` is set or there is no chat id. The hooks record only for flows and sessions that the chat owns
-- [ ] a new login in the same folder writes `<state>/quota/login-<key>.json` (helpers in `account.py`; the key comes from the Claude folder only, not from the id). For `claude`, the `limit-episode` step ignores an episode with `since` older than that time, also one with no `account_id`. The `disk-record` step ignores records older than that time
-- [ ] write tests: one write holds both, with `switched_at`, also with no session; each session of a resume chain gives the same holder; A, B, A; two switches; the owner rule (runner hook, unrelated chat, no chat id); no `account_id` gives no switch; a standalone session with a separate runner account records no switch from `session.json`; after a login the probe ignores an old `rejected` record and an old episode with no `account_id`
-- [ ] run project test suite - must pass before task 3
+- [x] first, make room under the 600-line limit of a module. `quota.py` has 594 lines: move the answer helpers (`number` to `by_time`) and the `disk-record` step to `quotadisk.py`, with no change of behavior. `quota.py` imports the names back. A test patches a name in the module that looks it up. `flows.py` has 597 lines: add no line to it
+- [x] `chataccount.observe(holder, current, chat)`: `holder` is a flow id (`flow.json`) or, with no flow, the folder of the first session of the resume chain (`<root>/chat-account.json`)
+- [x] add `chataccount.holder_of(sdir)`: the flow of the session, else the root of its `restore_from` chain. `observe`, `resume`, `detect` and the journal use only this holder
+- [x] `chat-account.json` holds only accounts that the owner chat observed (its hooks and its `next`). Never take an old account from `session.json`: it is the account of the runner. The first observation records the account with no switch
+- [x] on a switch, write `chat_account`, `chat_account_since` and `account_switch` (with `switched_at` and the `until` of each new `from` value) in ONE write under the lock. A second switch adds the old values to `from`, sets the new `to`, `switched_at` and a new `id`, clears `sessions` and `settled`
+- [x] `chat_account_since` is `{claude, codex}`: change the time of a part only when its folder changes. The first record has none. Never replace a known `account_id` with `unknown` in the same folder; store a newly known id with no switch
+- [x] `flow start` (in `flowcmd.py`, after `start_flow`) records `chat_account` and its owner through `observe` when it has a chat id
+- [x] record nothing when `AUTOPILOT_SESSION` is set or there is no chat id. The hooks record only for flows and sessions that the chat owns
+- [x] a new login in the same folder writes `<state>/quota/login-<key>.json` (helpers in `account.py`; the key comes from the Claude folder only, not from the id). For `claude`, the `limit-episode` step ignores an episode with `since` older than that time, also one with no `account_id`. The `disk-record` step ignores records older than that time
+- [x] write tests: one write holds both, with `switched_at`, also with no session; each session of a resume chain gives the same holder; A, B, A; two switches; the owner rule (runner hook, unrelated chat, no chat id); no `account_id` gives no switch; a standalone session with a separate runner account records no switch from `session.json`; after a login the probe ignores an old `rejected` record and an old episode with no `account_id`
+- [x] run project test suite - must pass before task 3
 
 ### Task 3: The supervisor stops for a switch
 

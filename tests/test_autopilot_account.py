@@ -867,9 +867,9 @@ class ChatAccountFlow(FlowRepo):
     def profile(self, name):
         return str(self.home / 'orca' / 'claude-profiles' / name / 'home')
 
-    def start(self, chat='chat-1'):
+    def start(self, chat='chat-1', **env):
         """A flow that `chat` started (the owner is the chat id, as `flow start` writes it)."""
-        env = dict(self.env, CLAUDE_CODE_SESSION_ID=chat)
+        env = dict(self.env, **env, **({'CLAUDE_CODE_SESSION_ID': chat} if chat else {}))
         return self.ap('flow', 'start', '--kind', 'complex', '--task', 'build the digest',
                        env=env)['flow']
 
@@ -894,8 +894,33 @@ class ChatAccountFlow(FlowRepo):
         info = self.flow_json(flow)
         return info.get('chat_account'), info.get('chat_account_owner'), info.get('chat_account_at')
 
+    def test_flow_start_records_the_account_of_its_chat(self):
+        flow = self.start('chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        record, owner, at = self.record(flow)
+        self.assertEqual((record['orca_profile'], owner), ('A', 'chat-1'))
+        self.assertLessEqual(abs(at - time.time()), 60)
+        info = self.flow_json(flow)
+        self.assertNotIn('account_switch', info)  # the first observation is no switch
+        self.assertNotIn('chat_account_since', info)
+
+    def test_flow_start_with_no_chat_or_in_a_runner_records_nothing(self):
+        self.assertEqual(self.record(self.start(chat=None)), (None, None, None))
+        flow = self.start('chat-1', AUTOPILOT_SESSION=str(self.state / 'sessions' / 's1'))
+        self.assertEqual(self.flow_json(flow)['owner'], 'chat-1')
+        self.assertEqual(self.record(flow), (None, None, None))
+
+    def test_a_switch_before_the_first_flow_next_is_a_switch(self):
+        flow = self.start('chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
+        self.flow_next(flow, 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
+        info = self.flow_json(flow)
+        self.assertEqual((info['chat_account']['orca_profile'], info['chat_account_owner']),
+                         ('B', 'chat-2'))
+        self.assertEqual(info['account_switch']['to'], info['chat_account'])
+        self.assertEqual([x['value']['orca_profile'] for x in info['account_switch']['from']],
+                         ['A'])
+
     def test_flow_next_records_the_account_the_owner_and_the_time(self):
-        flow = self.start()
+        flow = self.start(chat=None)
         self.assertEqual(self.record(flow), (None, None, None))
         self.flow_next(flow, 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
         record, owner, at = self.record(flow)
@@ -906,7 +931,10 @@ class ChatAccountFlow(FlowRepo):
 
     def test_a_flow_with_the_right_owner_but_no_record_gets_one_from_flow_next(self):
         flow = self.start()  # `flow start` made chat-1 the owner: the owner block does not run
-        self.assertEqual(self.flow_json(flow)['owner'], 'chat-1')
+        info = self.flow_json(flow)
+        self.assertEqual(info['owner'], 'chat-1')
+        kept = {k: v for k, v in info.items() if not k.startswith('chat_account')}
+        self.flow_file(flow).write_text(json.dumps(kept), encoding='utf-8')  # an older flow
         self.flow_next(flow, 'chat-1')
         record, owner, _at = self.record(flow)
         self.assertEqual(record, account.current({}))  # no variable: the default account
@@ -952,8 +980,10 @@ class ChatAccountFlow(FlowRepo):
     def test_a_flow_that_vanishes_under_the_lock_raises_nothing(self):
         flow = self.start()
         with unittest.mock.patch.object(chataccount, 'edit_flow',
-                                        side_effect=flows.FlowError('gone')):
+                                        side_effect=flows.FlowError('gone')) as edit, \
+                unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.profile('B')}):
             self.assertFalse(chataccount.record_chat(flow, 'chat-1'))
+        self.assertEqual(edit.call_count, 1)
 
     def test_the_hook_of_the_owner_records_the_account_when_no_flow_needs_attention(self):
         flow = self.start()
@@ -976,10 +1006,17 @@ class ChatAccountFlow(FlowRepo):
         self.hook('prompt', 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
         self.hook('session-start', 'chat-2', CLAUDE_CONFIG_DIR=self.profile('B'))
         self.assertEqual(self.flow_json(flow), before)
-        self.assertEqual(self.record(flow), (None, None, None))
+        self.assertEqual(self.record(flow)[1], 'chat-1')
+
+    def test_the_hook_of_a_runner_does_not_record(self):
+        flow = self.start('chat-1')
+        before = self.flow_json(flow)
+        self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('B'),
+                  AUTOPILOT_SESSION=str(self.state / 'sessions' / 's1'))
+        self.assertEqual(self.flow_json(flow), before)
 
     def test_an_unknown_chat_records_nothing(self):
-        flow = self.start()
+        flow = self.start(chat=None)
         self.assertFalse(chataccount.record_chat(flow, None))
         self.assertFalse(chataccount.record_chat(flow, ''))
         self.assertNotIn('chat_account_owner', self.flow_json(flow))
@@ -1003,8 +1040,9 @@ class ChatAccountFlow(FlowRepo):
 
     def test_the_stop_event_never_records(self):
         flow = self.start()
+        before = self.flow_json(flow)
         self.hook('stop', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
-        self.assertEqual(self.record(flow), (None, None, None))
+        self.assertEqual(self.flow_json(flow), before)
 
     def test_a_hook_error_gives_no_output_and_exit_0(self):
         self.start()
@@ -1093,6 +1131,431 @@ class ChatAccountFlow(FlowRepo):
         self.hook('prompt', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
         self.hook('session-start', 'chat-1', CLAUDE_CONFIG_DIR=self.profile('A'))
         self.assertEqual(path.stat().st_mtime, 1_000_000)
+
+
+# ---- Story 6: the pending switch of a holder ----
+
+class SwitchCase(TempHome):
+    """A holder in the state folder of the test, with a patched clock: no process, no repository."""
+
+    FLOW = 'flow-20261201-100000-abcd'
+    START = 1_796_000_000.0
+
+    def setUp(self):
+        super().setUp()
+        TMP_STATE = Path(tempfile.mkdtemp(prefix='ap-switch-state-'))
+        self.addCleanup(shutil.rmtree, TMP_STATE, ignore_errors=True)
+        self.addCleanup(os.chdir, os.getcwd())  # a hook changes the folder
+        self.state = TMP_STATE
+        env = unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(TMP_STATE)})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'AUTOPILOT_SESSION'):
+            os.environ.pop(name, None)  # patch.dict puts them back after the test
+        self.clock = self.START
+        clock = unittest.mock.patch.object(common, 'now', lambda: self.clock)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def make_flow(self, owner='chat-1', flow=FLOW):
+        common.write_json(self.state / 'flows' / flow / 'flow.json', {'flow': flow, 'owner': owner})
+        return flow
+
+    def session(self, name, owner='chat-1', status='running', limit=None, **meta):
+        sdir = self.state / 'sessions' / name
+        common.write_json(sdir / 'session.json', {'kind': 'run', 'owner': owner, **meta})
+        common.write_json(sdir / 'state.json', {'status': status, 'limit': limit})
+        return sdir
+
+    def holders(self):
+        """A flow and a chain of one session: each rule is the same for both."""
+        return {'flow': self.make_flow(), 'chain': self.session('s1', flow='flow-no-json')}
+
+    def profile(self, name, codex=None, uuid=None):
+        """The record of the profile `name`; `uuid` is its login."""
+        if uuid:
+            write_login(self.profile_dir(name), uuid)
+        return account.current({'CLAUDE_CONFIG_DIR': self.profile_dir(name),
+                                'CODEX_HOME': str(self.tmp_home / codex) if codex else ''})
+
+    def observe(self, holder, record, after=0, chat='chat-1'):
+        self.clock += after
+        return chataccount.observe(holder, record, chat)
+
+    def left(self, holder):
+        """The left values of the switch: (part, folder, login, since, until), times from START."""
+        def rel(at):
+            return None if at is None else at - self.START
+        return [(x['part'], x['value'].get('orca_profile') or Path(x['value']['codex_home']).name,
+                 x['value'].get('account_id'), rel(x['since']), rel(x['until']))
+                for x in chataccount.load_holder(holder)['account_switch']['from']]
+
+
+class PendingSwitch(SwitchCase):
+    """`observe`: the account of the chat and the switch that it makes."""
+
+    def test_the_first_observation_records_the_account_with_no_switch(self):
+        for name, holder in self.holders().items():
+            with self.subTest(holder=name):
+                self.assertTrue(self.observe(holder, self.profile('A')))
+                info = chataccount.load_holder(holder)
+                self.assertEqual((info['chat_account'], info['chat_account_owner'],
+                                  info['chat_account_at']),
+                                 (self.profile('A'), 'chat-1', self.clock))
+                self.assertNotIn('account_switch', info)
+                self.assertNotIn('chat_account_since', info)
+                self.assertFalse(self.observe(holder, self.profile('A'), 60))
+
+    def test_one_write_holds_the_new_account_and_the_switch_also_with_no_session(self):
+        for name, holder in self.holders().items():
+            with self.subTest(holder=name):
+                self.clock = self.START
+                self.observe(holder, self.profile('A'))
+                writes, real = [], common.atomic_write
+
+                def spy(path, data):
+                    writes.append((Path(path).name, json.loads(data)))
+                    real(path, data)
+
+                with unittest.mock.patch.object(common, 'atomic_write', spy):
+                    self.assertTrue(self.observe(holder, self.profile('B'), 60))
+                self.assertEqual([path for path, _ in writes],
+                                 ['flow.json' if name == 'flow' else 'chat-account.json'])
+                info = writes[0][1]
+                self.assertEqual(info['chat_account'], self.profile('B'))
+                self.assertEqual(info['chat_account_since'], {'claude': self.START + 60})
+                switch = info['account_switch']
+                self.assertEqual(sorted(switch), ['from', 'id', 'sessions', 'switched_at', 'to'])
+                self.assertEqual((switch['switched_at'], switch['to'], switch['sessions']),
+                                 (self.START + 60, self.profile('B'), {}))
+                self.assertEqual(switch['from'], [{
+                    'part': 'claude', 'since': None, 'until': self.START + 60,
+                    'value': {'claude_config_dir': self.profile_dir('A'), 'orca_profile': 'A',
+                              'account_id': UNKNOWN}}])
+
+    def test_a_steady_chat_writes_nothing_and_keeps_the_switch(self):
+        for name, holder in self.holders().items():
+            with self.subTest(holder=name):
+                self.observe(holder, self.profile('A'))
+                self.observe(holder, self.profile('B'), 60)
+                before = chataccount.load_holder(holder)
+                with unittest.mock.patch.object(common, 'atomic_write') as write:
+                    self.assertFalse(self.observe(holder, self.profile('B'), 60))
+                self.assertEqual(write.call_count, 0)
+                self.assertEqual(chataccount.load_holder(holder), before)
+
+    def test_a_b_a_collects_both_values_and_ends_on_a(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        self.observe(flow, self.profile('B'), 100)
+        first = chataccount.load_holder(flow)['account_switch']['id']
+        self.observe(flow, self.profile('A'), 100)
+        info = chataccount.load_holder(flow)
+        self.assertEqual(info['account_switch']['to'], self.profile('A'))
+        self.assertNotEqual(info['account_switch']['id'], first)
+        self.assertEqual(self.left(flow), [('claude', 'A', UNKNOWN, None, 100.0),
+                                           ('claude', 'B', UNKNOWN, 100.0, 200.0)])
+        # a third visit keeps the time of each visit: a session is matched with its own one
+        self.observe(flow, self.profile('B'), 100)
+        self.assertEqual(self.left(flow)[2:], [('claude', 'A', UNKNOWN, 200.0, 300.0)])
+
+    def test_a_second_switch_adds_the_old_value_and_starts_with_no_result(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        self.observe(flow, self.profile('B'), 100)
+        first = chataccount.load_holder(flow)['account_switch']['id']
+        with chataccount.edit_holder(flow) as info:
+            info['account_switch'].update(sessions={'s1': {'outcome': 'moved'}}, settled=1.0)
+        self.observe(flow, self.profile('B', codex='cx'), 100)  # the Codex part only
+        switch = chataccount.load_holder(flow)['account_switch']
+        self.assertNotEqual(switch['id'], first)
+        self.assertEqual((switch['sessions'], switch['switched_at'], switch['to']),
+                         ({}, self.START + 200, self.profile('B', codex='cx')))
+        self.assertNotIn('settled', switch)
+        self.assertEqual(self.left(flow), [('claude', 'A', UNKNOWN, None, 100.0),
+                                           ('codex', DEFAULT, None, None, 200.0)])
+        self.assertEqual(chataccount.load_holder(flow)['chat_account_since'],
+                         {'claude': self.START + 100, 'codex': self.START + 200})
+
+    def test_one_switch_of_both_parts_leaves_two_values(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A', codex='cx-a'))
+        self.observe(flow, self.profile('B', codex='cx-b'), 100)
+        self.assertEqual(self.left(flow), [('claude', 'A', UNKNOWN, None, 100.0),
+                                           ('codex', 'cx-a', None, None, 100.0)])
+
+    def test_a_new_login_in_the_same_folder_is_a_switch_that_keeps_the_time_of_the_folder(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('Z'))
+        self.observe(flow, self.profile('A', uuid=UUID_A), 100)
+        self.observe(flow, self.profile('A', uuid=UUID_B), 100)
+        info = chataccount.load_holder(flow)
+        self.assertEqual(info['account_switch']['to']['account_id'], id_for(UUID_B))
+        self.assertEqual(self.left(flow)[1:], [('claude', 'A', id_for(UUID_A), 100.0, 200.0)])
+        self.assertEqual(info['chat_account_since'], {'claude': self.START + 100})
+
+    def test_an_unknown_login_is_no_switch_and_never_replaces_a_known_one(self):
+        flow = self.make_flow()
+        known = self.profile('A', uuid=UUID_A)
+        self.observe(flow, known)
+        (Path(self.profile_dir('A')) / '.claude.json').unlink()
+        self.assertEqual(self.profile('A')['account_id'], UNKNOWN)
+        self.assertFalse(self.observe(flow, self.profile('A'), 60))
+        self.assertEqual(chataccount.load_holder(flow)['chat_account'], known)
+        # so a new login is still found after a time with no readable login
+        self.assertTrue(self.observe(flow, self.profile('A', uuid=UUID_B), 60))
+        self.assertEqual(self.left(flow), [('claude', 'A', id_for(UUID_A), None, 120.0)])
+
+    def test_a_login_that_becomes_known_is_stored_with_no_switch(self):
+        flow = self.make_flow()
+        old = self.profile('A')
+        del old['account_id']  # a record from before Story 6
+        common.write_json(self.state / 'flows' / flow / 'flow.json', {
+            'owner': 'chat-1', 'chat_account': old, 'chat_account_owner': 'chat-1'})
+        known = self.profile('A', uuid=UUID_A)
+        self.assertTrue(self.observe(flow, known, 60))
+        info = chataccount.load_holder(flow)
+        self.assertEqual(info['chat_account'], known)
+        self.assertNotIn('account_switch', info)
+        # after a switch to a folder with no readable login, the target learns it too
+        self.observe(flow, self.profile('B'), 60)
+        first = chataccount.load_holder(flow)['account_switch']
+        self.assertEqual(first['to']['account_id'], UNKNOWN)
+        known = self.profile('B', uuid=UUID_B)
+        self.assertTrue(self.observe(flow, known, 60))
+        self.assertEqual(chataccount.load_holder(flow)['account_switch'], dict(first, to=known))
+
+    def test_a_second_process_that_sees_the_same_switch_makes_no_second_one(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A'))
+        stale = chataccount.load_holder(flow)
+        self.observe(flow, self.profile('B'), 60)
+        switch = chataccount.load_holder(flow)['account_switch']
+        with unittest.mock.patch.object(chataccount, 'load_holder', return_value=stale):
+            self.observe(flow, self.profile('B'), 1)  # it read the file before the other wrote
+        self.assertEqual(chataccount.load_holder(flow)['account_switch'], switch)
+
+    def test_a_broken_record_is_never_observed(self):
+        flow = self.make_flow()
+        for bad in (None, {}, {'claude_config_dir': 'x'}, 'A'):
+            self.assertFalse(self.observe(flow, bad))
+        self.assertNotIn('chat_account', chataccount.load_holder(flow))
+
+    def test_a_holder_that_does_not_exist_or_cannot_be_written_raises_nothing(self):
+        self.assertFalse(self.observe('flow-20260101-000000-dead', self.profile('A')))
+        self.assertFalse(self.observe(self.state / 'sessions' / 'gone', self.profile('A')))
+        self.assertFalse((self.state / 'sessions').exists())
+        for name, holder in self.holders().items():
+            with self.subTest(holder=name), \
+                    unittest.mock.patch.object(common, 'atomic_write', side_effect=OSError('full')):
+                self.assertFalse(self.observe(holder, self.profile('A')))
+
+    def test_no_file_of_a_holder_holds_a_private_value(self):
+        for holder in self.holders().values():
+            self.observe(holder, self.profile('A', uuid=UUID_A))
+            self.observe(holder, self.profile('A', uuid=UUID_B), 60)
+        files = [p for p in self.state.rglob('*.json')]
+        self.assertTrue([p for p in files if p.name.startswith('login-')])
+        for path in files:
+            text = path.read_text(encoding='utf-8')
+            for value in (UUID_A, UUID_B, 'someone@example.com', 'Example Org', 'sk-ant-SECRET-4'):
+                self.assertNotIn(value, text, path.name)
+
+
+class SwitchOwner(SwitchCase):
+    """Only the owner chat records: of the flow, or of the newest session of the chain."""
+
+    def test_a_runner_an_unrelated_chat_and_no_chat_id_record_nothing(self):
+        for name, holder in self.holders().items():
+            with self.subTest(holder=name):
+                self.observe(holder, self.profile('A'))
+                before = chataccount.load_holder(holder)
+                for chat in ('chat-2', '', None):
+                    self.assertFalse(self.observe(holder, self.profile('B'), 60, chat=chat))
+                with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_SESSION': 'x'}):
+                    self.assertFalse(self.observe(holder, self.profile('B'), 60))
+                self.assertEqual(chataccount.load_holder(holder), before)
+
+    def test_a_chat_that_loses_the_flow_before_the_lock_writes_nothing(self):
+        for name, holder in self.holders().items():
+            with self.subTest(holder=name):
+                self.observe(holder, self.profile('A'))
+                before = chataccount.load_holder(holder)
+                with unittest.mock.patch.object(chataccount, 'owner_of',
+                                                side_effect=['chat-1', 'chat-2']):
+                    self.assertFalse(self.observe(holder, self.profile('B'), 60))
+                self.assertEqual(chataccount.load_holder(holder), before)
+
+    def test_each_session_of_a_resume_chain_gives_the_same_holder(self):
+        root = self.session('s1', flow='flow-no-json')
+        second = self.session('s2', restore_from='s1')
+        third = self.session('s3', restore_from='s2')
+        branch = self.session('s4', restore_from='s1')  # a second resume of the first session
+        for sdir in (root, second, third, branch, str(third)):
+            self.assertEqual(chataccount.holder_of(sdir), root)
+        os.chdir(third)
+        self.assertEqual(chataccount.holder_of('.').resolve(), root.resolve())
+        self.assertEqual(chataccount.holder_of(self.session('s5')), self.state / 'sessions' / 's5')
+
+    def test_the_holder_of_a_flow_session_is_its_flow(self):
+        flow = self.make_flow()
+        self.session('s1', flow=flow)
+        self.assertEqual(chataccount.holder_of(self.session('s2', flow=flow, restore_from='s1')),
+                         flow)
+
+    def test_a_chain_with_a_lost_folder_or_a_loop_still_has_one_holder(self):
+        second = self.session('s2', restore_from='s1')  # the folder of s1 is gone
+        self.assertEqual(chataccount.holder_of(second), second)
+        self.assertEqual(chataccount.holder_of(self.session('s3', restore_from='s2')), second)
+        self.session('a', restore_from='b')
+        chataccount.holder_of(self.session('b', restore_from='a'))  # it ends
+        self.assertEqual(chataccount.owner_of(self.state / 'sessions' / 'a', {}), 'chat-1')
+
+    def test_the_chat_of_the_newest_session_owns_the_chain(self):
+        root = self.session('s1', created=1)
+        self.observe(root, self.profile('A'))
+        self.session('s2', owner='chat-2', restore_from='s1', created=2)  # chat-2 resumed it
+        self.assertFalse(self.observe(root, self.profile('C'), 60))  # chat-1 lost the chain
+        self.assertTrue(self.observe(root, self.profile('B'), 0, chat='chat-2'))
+        info = chataccount.load_holder(root)
+        self.assertEqual((info['chat_account_owner'], info['account_switch']['to']),
+                         ('chat-2', self.profile('B')))
+        # the newest one counts, also when it resumed an older session of the chain
+        self.session('s3', owner='chat-3', restore_from='s1', created=3)
+        self.session('s0', owner='chat-9', created=9)  # another chain
+        self.assertEqual(chataccount.owner_of(root, {}), 'chat-3')
+        self.assertFalse((self.state / 'sessions' / 's2' / 'chat-account.json').exists())
+
+    def test_a_separate_runner_account_is_no_switch_of_the_chat(self):
+        root = self.session('s1', account=self.profile('runner'))
+        self.assertTrue(self.observe(root, self.profile('A')))
+        second = self.session('s2', account=self.profile('runner-2'), restore_from='s1')
+        self.assertFalse(self.observe(chataccount.holder_of(second), self.profile('A'), 60))
+        info = chataccount.load_holder(root)
+        self.assertEqual(info['chat_account'], self.profile('A'))
+        self.assertNotIn('account_switch', info)
+
+    def test_chains_of_chat_gives_the_chains_that_a_switch_can_concern(self):
+        mine = self.session('s1')
+        self.session('s2', status='stopped', restore_from='s1')
+        self.session('s3', restore_from='s2')  # the same chain again
+        lost = self.session('s4', status='starting')
+        long_limit = self.session('s5', status='failed', limit={'handled_by': 'agent'})
+        for name, status in (('e1', 'done'), ('e2', 'stopped'), ('e3', 'failed')):
+            self.session(name, status=status)
+        self.session('o1', owner='chat-2')
+        self.session('f1', flow=self.make_flow())  # the flow is its holder
+        (self.state / 'sessions' / 'stray.txt').write_text('x', encoding='utf-8')
+        self.assertEqual(sorted(chataccount.chains_of_chat('chat-1')), [mine, lost, long_limit])
+        for chat in ('chat-3', '', None):
+            self.assertEqual(chataccount.chains_of_chat(chat), [])
+
+    def test_chains_of_chat_reads_the_newest_sessions_only(self):
+        self.assertEqual(chataccount.chains_of_chat('chat-1'), [])  # no sessions folder yet
+        self.session('s00')
+        for i in range(1, chataccount.RECENT_SESSIONS + 1):
+            self.session(f's{i:02d}', owner='chat-2')
+        self.assertEqual(chataccount.chains_of_chat('chat-1'), [])
+        self.assertEqual(len(chataccount.chains_of_chat('chat-2')), chataccount.RECENT_SESSIONS)
+
+    def hook(self, event, chat='chat-1', **env):
+        data = json.dumps({'session_id': chat, 'cwd': str(self.state)})
+        with unittest.mock.patch.object(sys, 'stdin', io.StringIO(data)), \
+                unittest.mock.patch.dict(os.environ, env), \
+                contextlib.redirect_stdout(io.StringIO()):
+            hooks.cmd_hook(types.SimpleNamespace(event=event))
+
+    def test_the_hooks_record_a_session_with_no_flow_for_its_chat_only(self):
+        self.session('s1', status='stopped')
+        self.session('s2', restore_from='s1')
+        root = self.state / 'sessions' / 's1'
+        a = {'CLAUDE_CONFIG_DIR': self.profile_dir('A')}
+        b = {'CLAUDE_CONFIG_DIR': self.profile_dir('B')}
+        self.hook('stop', **a)
+        self.hook('prompt', 'chat-2', **a)
+        self.hook('prompt', None, **a)
+        self.hook('prompt', AUTOPILOT_SESSION=str(root), **a)
+        self.assertEqual(chataccount.load_holder(root), {})
+        self.hook('session-start', **a)
+        self.assertEqual(chataccount.load_holder(root)['chat_account'], self.profile('A'))
+        self.clock += 60
+        self.hook('prompt', AUTOPILOT_SESSION=str(root), **b)
+        self.assertNotIn('account_switch', chataccount.load_holder(root))
+        self.hook('prompt', **b)
+        self.assertEqual(self.left(root), [('claude', 'A', UNKNOWN, None, 60.0)])
+
+
+class LoginTime(SwitchCase):
+    """The time of a new login in a Claude folder: `<state>/quota/login-<key>.json`."""
+
+    def files(self):
+        return sorted((self.state / 'quota').glob('*')) if (self.state / 'quota').exists() else []
+
+    def test_a_new_login_in_the_same_folder_writes_the_time(self):
+        for name, holder in self.holders().items():
+            with self.subTest(holder=name):
+                record = self.profile(name, uuid=UUID_A)
+                self.observe(holder, record)
+                self.assertIsNone(account.login_time(record))
+                new = self.profile(name, uuid=UUID_B)
+                self.observe(holder, new, 60)
+                self.assertEqual(account.login_time(new), self.clock)
+
+    def test_the_key_comes_from_the_claude_folder_only(self):
+        account.record_login(self.profile('A', uuid=UUID_A), 5.0)
+        for record in (self.profile('A', uuid=UUID_B), self.profile('A', codex='cx')):
+            self.assertEqual(account.login_time(record), 5.0)
+        self.assertIsNone(account.login_time(self.profile('B')))
+        self.assertIsNone(account.login_time(account.current({})))
+        self.assertEqual(len(self.files()), 1)
+        self.assertRegex(self.files()[0].name, r'^login-[0-9a-f]{16}\.json$')
+
+    def test_another_folder_or_an_unknown_login_writes_no_time(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A', uuid=UUID_A))
+        self.observe(flow, self.profile('B', uuid=UUID_B), 60)
+        self.observe(flow, self.profile('A', uuid=UUID_A), 60)  # back, with the same login
+        self.observe(flow, self.profile('A', codex='cx'), 60)
+        (Path(self.profile_dir('A')) / '.claude.json').unlink()
+        self.observe(flow, self.profile('A'), 60)
+        self.assertEqual(self.files(), [])
+
+    def test_a_login_while_the_chat_used_another_folder_counts_when_it_comes_back(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A', uuid=UUID_A))
+        self.observe(flow, self.profile('B'), 60)
+        back = self.profile('A', uuid=UUID_B)
+        self.observe(flow, back, 60)
+        self.assertEqual(account.login_time(back), self.START + 120)
+
+    def test_a_second_flow_that_sees_the_login_later_keeps_the_first_time(self):
+        flow, other = self.make_flow(), self.make_flow(flow='flow-20261201-100000-beef')
+        for holder in (flow, other):
+            self.observe(holder, self.profile('A', uuid=UUID_A))
+        new = self.profile('A', uuid=UUID_B)
+        self.observe(flow, new, 60)
+        self.assertTrue(self.observe(other, new, 3600))
+        self.assertEqual(account.login_time(new), self.START + 60)
+        back = self.profile('A', uuid=UUID_A)  # one more login: a new time
+        self.observe(other, back, 60)
+        self.assertEqual(account.login_time(back), self.clock)
+
+    def test_a_login_time_that_cannot_be_written_does_not_lose_the_switch(self):
+        flow = self.make_flow()
+        self.observe(flow, self.profile('A', uuid=UUID_A))
+        with unittest.mock.patch.object(account, 'record_login', side_effect=OSError('full')):
+            self.assertTrue(self.observe(flow, self.profile('A', uuid=UUID_B), 60))
+        self.assertIn('account_switch', chataccount.load_holder(flow))
+
+    def test_a_damaged_file_or_record_gives_no_time(self):
+        record = self.profile('A')
+        account.record_login(record, 5.0)
+        path = self.files()[0]
+        for text in ('{not json', '[]', '{}', '{"t": "soon"}', '{"t": true}'):
+            path.write_text(text, encoding='utf-8')
+            self.assertIsNone(account.login_time(record), text)
+        for bad in (None, {}, 'A'):
+            self.assertIsNone(account.login_time(bad))
 
 
 # ---- Story 5, Task 4: AP quota-probe, steps 1 and 2 (no model call) ----
@@ -1698,6 +2161,97 @@ class QuotaCodexDiskStep(QuotaCase):
         self.assertFalse(self.probe('claude')['ok'])
 
 
+class QuotaAfterLogin(QuotaCase):
+    """A new login in the same folder: the older records of the folder are of the old account."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop('AUTOPILOT_SESSION', None)
+        self.now = time.time()
+        self.future = int(self.now) + 3600
+        write_login(self.tmp_home, UUID_A)
+
+    def log_in(self, ago=600):
+        """The chat sees a new login in the default folder, `ago` seconds ago."""
+        flow = 'flow-20261201-100000-abcd'
+        common.write_json(self.state / 'flows' / flow / 'flow.json', {'owner': 'chat-1'})
+        with unittest.mock.patch.object(common, 'now', lambda: self.now - ago):
+            self.assertTrue(chataccount.record_chat(flow, 'chat-1'))
+            write_login(self.tmp_home, UUID_B)
+            self.assertTrue(chataccount.record_chat(flow, 'chat-1'))
+        self.assertEqual(account.login_time(account.current()), self.now - ago)
+
+    def old_record(self):
+        """The current account as a record from before Story 6: it makes no claim on the login."""
+        return {k: v for k, v in account.current().items() if k != 'account_id'}
+
+    def test_an_old_rejected_record_is_ignored_and_a_newer_one_counts(self):
+        self.transcript([claude_line('rejected', self.future, stamp=self.now - 700)])
+        self.assertEqual(self.probe()['status'], 'limited')
+        self.log_in()
+        result = self.probe()
+        self.assertFalse(result['ok'])
+        self.assertIn('disk-record: no record', result['notes'])
+        self.transcript([claude_line('rejected', self.future, stamp=self.now - 500)], 't2')
+        self.assertEqual((self.probe()['status'], self.probe()['resets_at']),
+                         ('limited', self.future))
+
+    def test_an_old_allowed_record_and_a_record_with_no_time_are_ignored(self):
+        self.log_in()
+        line = json.loads(claude_line('rejected', self.future))
+        del line['timestamp']
+        self.transcript([json.dumps(line), claude_line('allowed', None, stamp=self.now - 700)])
+        self.assertFalse(self.probe()['ok'])
+
+    def test_an_old_episode_is_ignored_also_one_with_no_account_id(self):
+        for record in (self.old_record(), account.current()):
+            self.make_session(f's{len(record)}', self.episode(self.future, record=record,
+                                                              since=self.now - 700))
+        self.assertEqual(self.probe()['status'], 'limited')
+        self.log_in()
+        result = self.probe()
+        self.assertFalse(result['ok'])
+        self.assertIn('limit-episode: only episodes from before the last login', result['notes'])
+        self.make_session('s0', self.episode(self.future, record=self.old_record(),
+                                             since=self.now - 500))
+        self.assertEqual((self.probe()['status'], self.probe()['source']),
+                         ('limited', 'limit-episode'))
+
+    def test_an_episode_with_no_start_time_is_ignored_after_a_login(self):
+        self.make_session('s1', self.episode(self.future, record=self.old_record(), since=None))
+        self.assertEqual(self.probe()['status'], 'limited')
+        self.log_in()
+        self.assertFalse(self.probe()['ok'])
+
+    def test_a_codex_probe_is_not_affected(self):
+        self.log_in()
+        self.make_session('s1', self.episode(self.future, tool='codex', since=self.now - 700))
+        self.assertEqual(self.probe('codex')['source'], 'limit-episode')
+        common.write_json(self.state / 'sessions' / 's1' / 'state.json', {'status': 'done'})
+        self.rollout([codex_line(codex_limits(window(100.0, self.future), None),
+                                 stamp=self.now - 700)])
+        self.assertEqual(self.probe('codex')['source'], 'disk-record')
+
+    def test_another_claude_folder_is_not_affected(self):
+        record = profile_record(self.tmp_home, 'P')
+        self.transcript([claude_line('rejected', self.future, stamp=self.now - 700)],
+                        home=Path(record['claude_config_dir']))
+        self.log_in()
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': record['claude_config_dir']}):
+            self.assertEqual(self.probe()['status'], 'limited')
+
+    def test_the_cached_call_of_the_old_login_is_not_used(self):
+        folder = self.state / 'quota'
+        folder.mkdir(parents=True)
+        common.write_json(folder / f'{account.key(account.current())}.json', {
+            'checked_at': self.now - 60, 'kind': 'limited', 'resets_at': self.future,
+            'message': 'soon'})
+        self.assertEqual(quota.probe('claude')['status'], 'limited')
+        self.log_in()
+        result = quota.probe('claude')
+        self.assertEqual((result['status'], result['model_call']), ('free', True))
+
+
 class QuotaProbeCommand(QuotaCase):
     """`AP quota-probe` on the command line."""
 
@@ -2163,9 +2717,13 @@ class ModuleLayer(unittest.TestCase):
         for name in ('sessions', 'flowwatch', 'hooks', 'quota', 'limits', 'supervisor'):
             self.assertNotIn(name, found)
 
-    def test_the_hooks_and_the_flow_watcher_import_chataccount(self):
-        self.assertIn('chataccount', self.package_imports('hooks.py'))
-        self.assertIn('chataccount', self.package_imports('flowwatch.py'))
+    def test_the_hooks_and_the_flow_commands_import_chataccount(self):
+        for name in ('hooks.py', 'flowwatch.py', 'flowcmd.py'):
+            self.assertIn('chataccount', self.package_imports(name))
+
+    def test_quotadisk_imports_only_account_and_quota_imports_it(self):
+        self.assertEqual(self.package_imports('quotadisk.py'), {'account'})
+        self.assertIn('quotadisk', self.package_imports('quota.py'))
 
     def test_the_import_helper_sees_a_forbidden_import(self):
         # the check above must be able to fail: run the helper on a module that has imports

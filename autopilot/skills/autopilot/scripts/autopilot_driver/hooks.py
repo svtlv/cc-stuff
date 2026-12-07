@@ -182,14 +182,17 @@ def describe_run(w, chat):
 
 
 def record_chat_account(data, chat):
-    """Keep `chat_account` of the flows of this chat right (chataccount.py has the rules).
+    """Keep the chat account of the flows and sessions of this chat right (chataccount.py has the
+    rules). The chat of a runner (`AUTOPILOT_SESSION`) owns none of them.
 
-    Fail open: any error is ignored. A steady chat does no write, only one light scan.
+    Fail open: any error is ignored. A steady chat does no write, only two light scans.
     """
+    if not chat or os.environ.get('AUTOPILOT_SESSION'):
+        return
     try:
         os.chdir(data.get('cwd') or os.getcwd())  # a relative state folder resolves from here
-        for flow in chataccount.flows_of_chat(chat):
-            chataccount.record_chat(flow, chat)
+        for holder in chataccount.flows_of_chat(chat) + chataccount.chains_of_chat(chat):
+            chataccount.record_chat(holder, chat)
     except Exception:  # noqa: BLE001 - a hook never blocks normal work
         pass
 

@@ -30,6 +30,11 @@ The profile label (for logs and messages) is the Orca profile id when it is not 
 gives the label `unknown`. It makes no claim: `same` is false for it and `env_for` leaves the
 environment as it is.
 
+The login time: a new `/login` in a Claude folder leaves the limit records of the old account in
+that folder. So the detection of the new login (`chataccount.observe`) writes
+`<state>/quota/login-<key>.json` (`record_login`), and the quota probe ignores each older record of
+the folder (`login_time`). The key comes from the Claude folder only.
+
 Layer: this module imports only `common` and `hostenv`, so `limits`, `sessions`, `control`,
 `supervisor/` and `quota` can import it. It must not import any of them.
 """
@@ -171,6 +176,12 @@ def switched(old, new):
     return parts
 
 
+def part_of(record, part):
+    """The fields of one part (`claude`, `codex`) of a good record."""
+    return {name: id_of(record) if name == 'account_id' else record[name]
+            for name in PARTS[part]}
+
+
 def moved(record, to, parts):
     """A copy of `record` with the given `parts` of the record `to`.
 
@@ -183,8 +194,7 @@ def moved(record, to, parts):
         return dict(to)
     out = dict(record)
     for part in parts:
-        for name in PARTS[part]:
-            out[name] = id_of(to) if name == 'account_id' else to[name]
+        out.update(part_of(to, part))
     return out
 
 
@@ -212,6 +222,33 @@ def key(record):
     if id_of(record) != UNKNOWN:
         values += (id_of(record),)
     return hashlib.sha256('\n'.join(values).encode('utf-8')).hexdigest()[:16]
+
+
+def login_file(record):
+    """The file with the time of the last new login in the Claude folder of a record."""
+    name = hashlib.sha256(record['claude_config_dir'].encode('utf-8')).hexdigest()[:16]
+    return common.state_root() / 'quota' / f'login-{name}.json'
+
+
+def record_login(record, at):
+    """Keep the time `at` as the login time of the Claude folder of a record.
+
+    A login that is recorded already keeps its first time: a second chat that sees it later must
+    not hide the records that the new account made since then.
+    """
+    path = login_file(record)
+    old = common.read_json(path)
+    if not isinstance(old, dict) or old.get('account_id') != id_of(record):
+        common.write_json(path, {'t': at, 'account_id': id_of(record)})
+
+
+def login_time(record):
+    """The time of the last new login in the Claude folder of a record, or None."""
+    if fields_of(record) is None:
+        return None
+    data = common.read_json(login_file(record))
+    at = data.get('t') if isinstance(data, dict) else None
+    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
 
 
 def env_for(record, base):
