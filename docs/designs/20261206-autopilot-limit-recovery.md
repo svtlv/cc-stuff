@@ -14,7 +14,7 @@
 | 1 | Start the supervisor outside the host | none | done | `docs/plans/20261206-story-1-start-the-supervisor-outside-the-host.md` | `feature/autopilot-limit-recovery-1-start-the-supervisor-outside-the-host` | [#5](https://github.com/svtlv/cc-stuff/pull/5) |
 | 2 | Make the driver state and operations kill-safe | none | done | `docs/plans/20261206-autopilot-story-2-kill-safe-driver.md` | `feature/autopilot-limit-recovery-2-make-the-driver-state-and-operations-kil` | [#10](https://github.com/svtlv/cc-stuff/pull/10) |
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
-| 4 | Resume every autopilot process at its exact step | 2 | running | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | — |
+| 4 | Resume every autopilot process at its exact step | 2 | running | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | [#14](https://github.com/svtlv/cc-stuff/pull/14) |
 | 5 | Record the account and probe the quota | 1 | done | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | [#7](https://github.com/svtlv/cc-stuff/pull/7) |
 | 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
 | 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
@@ -28,8 +28,9 @@
 | 15 | Keep the ralphex resume match in configs and restarts | 4, 14 | queued | — | — | — |
 | 16 | Route subagents through agrouter | none | done | `docs/plans/20261206-story-16-route-subagents-through-agrouter.md` | `feature/autopilot-limit-recovery-16-route-subagents-through-agrouter` | [#9](https://github.com/svtlv/cc-stuff/pull/9) |
 | 17 | Clean Windows process launches | 1 | done | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | [#11](https://github.com/svtlv/cc-stuff/pull/11) |
-| 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17 | queued | — | — | — |
+| 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17, 20 | queued | — | — | — |
 | 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
+| 20 | Make the setup clear for new and existing users | none | queued | — | — | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
@@ -193,7 +194,8 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 14 Codex wrapper resume ──┐
 4 ────────────────────────┴──▶ 15 Resume-safe configs and restarts
 16 Subagent routing
-3, 7, 9, 11, 12, 13, 15, 16, 17 ──▶ 18 Test gaps ──▶ 19 Release
+20 Clear setup
+3, 7, 9, 11, 12, 13, 15, 16, 17, 20 ──▶ 18 Test gaps ──▶ 19 Release
 ```
 **Note:** each line shows the stories that a story needs. Stories 1, 2, 3, 10, 14 and 16 need nothing and start first, at most 3 at a time, lowest ID first. Story 4 needs 2; Stories 5 and 17 need 1; Story 6 needs 4 and 5; Story 7 needs 6; Story 8 needs 1 and 4; Story 9 needs 6 and 8. Stories 11, 12 and 13 need 2, and Story 11 also needs 10. Story 15 needs 4 and 14. Story 18 waits for every code story, and Story 19 comes last.
 
@@ -428,7 +430,7 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - **Done when:** tests check the Windows `creationflags` of the runner launch and the environment and argv of the Windows process-table call.
 
 ### Story 18 — Close the review test gaps and duplicates
-**Depends on:** 3, 7, 9, 11, 12, 13, 15, 16, 17
+**Depends on:** 3, 7, 9, 11, 12, 13, 15, 16, 17, 20
 
 - Add a test for each listed gap: interrupted merge recovery, the GitLab path in `publish.py`, `questions.settle` with `accept_error` and a stale session branch, answer validation errors, the `run --step` guards, the `check_plan` warnings, the kitty and iTerm wake branches, and a standard-library-only, no-cycle import check on Python 3.9.
 - Give each duplicate one implementation: `questions.resolve` and `answers.build_answer`; `flows.design_rel` and `layout.rel`; the one-line helpers in `backlog`, `design`, `watch` and `hooks`; `flowwatch.named()`; `flows.queue_prompts`.
@@ -453,10 +455,42 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 **Depends on:** 18
 
 - Set version 2.1.0 in both manifests, in the `metadata.version` of every autopilot skill and in the root `README.md` plugin table.
-- Add a "What is new in 2.1.0" part to `autopilot/README.md`: the limit recovery path for both hosts, the watchdog, the account check and switch, the ralphex session resume support, the visible plain-text questions with notifications and the new commands.
+- Add a "What is new in 2.1.0" part to `autopilot/README.md`: the limit recovery path for both hosts, the watchdog, the account check and switch, the ralphex session resume support, the visible plain-text questions with notifications, the clear setup (Story 20) and the new commands.
 - Check that `docs/backlog/README.md` lists only the three partner and Jev items.
 - Check that the autopilot config template (`templates.py`, `config-recipes.md`) still has only the `[timeouts]` section.
 - **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 -m unittest discover -s tests` pass with version 2.1.0, the backlog keeps only the three excluded items, and the autopilot config template has only `[timeouts]`.
+
+### Story 20 — Make the setup clear for new and existing users
+**Depends on:** none
+
+Reason: on a new Linux host, the user needed about ten messages to find where to put the classifier key. The setup must work for a new user and for a user who has a setup already.
+
+```
+                    ┌─ new user: no key or no configs ──▶ choose TypeSafe or OpenAI ─▶ create the config ─▶ key ─▶ check ─┐
+setup ─▶ check ─────┼─ existing user, all ready ────────▶ "ready": start, or update something ────────────────────────────┼─▶ original request
+                    └─ existing user, with problems ────▶ show each problem ─▶ fix it, or update something ───────────────┘
+```
+**Note:** setup always checks first. A new user gets the guided path, and an existing user changes only what they pick. Each path ends at the request that the user made first.
+
+- **Check first.** Setup starts with `doctor` and says in one line which of the three cases it found. For a ready setup it says that autopilot is ready, and asks: start (the default), or update something. For a setup with problems it lists each problem with its fix, and asks: fix them (recommended), or update something. Nothing that works changes without a pick.
+- **Choose the classifier.** Setup asks which classifier to use: TypeSafe (recommended) or OpenAI. The answer decides which config, which section and which key setup uses. An existing user sees the current provider and can keep it, change its key or change the provider.
+- **Create the global agrouter config.** When `~/.config/agrouter/config` is missing, setup creates it: the full template, mode 0600. It respects `AGROUTER_CONFIG_DIR`. All lines are comments except these:
+
+  | Choice | Active lines |
+  |---|---|
+  | TypeSafe | `[classifier.typesafe]` and an empty `api_key =` |
+  | OpenAI | `[agrouter]` with `classifier_provider = openai`, `[classifier.openai]` and an empty `api_key =` |
+
+  Setup never replaces a file that has active content: there it adds only the missing lines and keeps every other line. It never prints the key.
+- **Change the provider of an existing user.** The key of the old provider stays in its section, so a change back needs no new key. The repository file wins over the global file. When `.agrouter/config` sets another provider, setup names that file and asks before it changes it. When `AGROUTER_CLASSIFIER_API_KEY` is set, setup says that this key is used for every provider and can be the key of the old one.
+- **Ask for the key.** Setup gives the exact path, the line number and one editor command (`nano +<line> <path>`; another editor when `nano` is missing, and the Windows form on Windows). It then waits for "done", with no time limit. When `doctor` still shows `key_set: false`, setup says so and asks again. It never continues silently: only the user can choose to continue without a key, and setup then says that routing does not work.
+- **Show all configs in one table.** Setup shows the global and the repository config of ralphex, agrouter and autopilot: the path, if it exists, who creates it, and if it is needed. It says that a commented line uses the built-in value. It gives the order: built-in, then global, then repository, then environment; the later one wins.
+- **Offer the rest.** After the key, setup asks whether to set up anything else again (reconfigure mode). The default is nothing: continue with the original request. Setup keeps that request, so the user does not type it again.
+- **`doctor`.** `setup_incomplete` lists the missing key also when agrouter is not installed, so the user sees the install and the key together. The line names the provider and the path. `doctor` also warns when a file with a key can be read by other users of the machine (not on Windows), and setup offers `chmod 600`.
+- The driver does the file work (create, add the lines, find the line number), and the skill asks the questions. The rules for questions (Story 3) stay. Setup works in any terminal, in Claude Code and in Codex. No new config key.
+- Update `autopilot-setup/SKILL.md` (it is above the length rule of `AGENTS.md`: move detail to `references/`), `config-recipes.md`, `reconfigure.md`, `install.md`, `preflight.md` and `autopilot/README.md`.
+- Tests use their own temp folder for `AGROUTER_CONFIG_DIR` and the home folder, with no real key and no real config of the user.
+- **Done when:** tests show, for TypeSafe and for OpenAI, that a missing config becomes the full template with only the lines of the table active and mode 0600; that a file with active content keeps every line; that `AGROUTER_CONFIG_DIR` is respected; that no output holds the key; that a provider change keeps the old key; that the path, the line and the editor command are correct; that `doctor` lists the missing key with and without agrouter, warns about a readable key file, and reports a ready setup as ready. The skill text has the three cases, the repeated key question and the config table.
 
 ## 7. Open questions, settled per story
 
@@ -489,6 +523,8 @@ The plan of each story settles the questions of its rows and records the answer.
 | 23 | 15 | How does `doctor` detect ralphex session resume? | A minimum version constant, as `PLAN_REVIEW_MIN`, set when the ralphex epic ships; `unknown` when the version cannot be read. |
 | 24 | 16 | How to map an agrouter model id to a Claude Code `Agent` model | By family (`opus`, `sonnet`, `haiku`, `fable`); else the host default. |
 | 25 | 16 | How long does the `route-agent` cache keep a decision? | For the flow, per worker role and brief type. Built-in default, not a config key. |
+| 26 | 20 | Does a repository that is configured without the router need the key? | No. `doctor` does not list the key when the repository config exists and does not use agrouter. |
+| 27 | 20 | Does setup still offer to paste the key in the chat? | No: a pasted key stays in the chat history. The editor is the default and the environment variable is the other way. A key that the user pastes anyway is stored and never printed. |
 
 ## 8. Decision log
 
@@ -521,3 +557,4 @@ The plan of each story settles the questions of its rows and records the answer.
 | Token budget: the scripts spend no model tokens; the chat and the workers wake only for real events; long blocking waits; the quota probe and `route-agent` avoid model calls | Accept polling turns and probe calls | Long runs on small subscriptions must not spend quota on watching | user, 09:39 |
 | No new config: `.autopilot/config` keeps only `[timeouts]`; every new value is a built-in default; setup adds no ralphex or agrouter key | New keys for the watchdog, the wake-up and the budgets | Keep the configs small; the defaults fit every repository | user, 09:47 |
 | No dependency on Orca: autopilot runs in any terminal; Orca is one optional wake target and profile source; a `/login` in the same folder counts as an account switch | Orca as the main host, with other terminals as a fallback | Users run autopilot in any terminal | user, 18:12; the `/login` detail by the agent |
+| Add Story 20 (clear setup) to the running epic: a check first, a choice of TypeSafe or OpenAI, and paths for new and existing users | A later epic; TypeSafe only | A new host needed about ten messages to set the key; the setup must fit new and existing users | user, 2026-12-07 11:22 |
