@@ -3,6 +3,7 @@
 Every test uses temporary home, config and state folders, and a PATH with placeholder programs
 that nothing starts. No test reads a real config.
 """
+import argparse
 import contextlib
 import io
 import json
@@ -12,13 +13,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import (capabilities, cli, common, doctor, gate, notify,  # noqa: E402
-                              sessions, toolcheck, tools)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
+from autopilot_driver import (capabilities, cli, common, control, doctor, flowcmd,  # noqa: E402
+                              flows, gate, journal, notify, runcmd, sessions, toolcheck, tools)
 
 TOOLS = ('ralphex.windows', 'agrouter', 'git', 'claude', 'codex')
 # the first line of each template: a file with it is a full config
@@ -604,6 +608,198 @@ class Notifications(GateCase):
         self.global_ralphex('notify_timeout_ms = soon\n')
         self.direct('notify_timeout_ms = 5000\n')
         self.assertEqual(self.names(), ['notify:notify_timeout_ms'])
+
+
+class ReadyHelper(GateCase):
+    """tests/autopilot_ready.py, which the other tests use, leaves no required item."""
+
+    def test_the_helper_gives_a_ready_setup_with_and_without_the_router(self):
+        self.remove(*(name for name in TOOLS if name != 'git'))
+        autopilot_ready.configs(self.repo)
+        with mock.patch.dict(os.environ, autopilot_ready.environment(os.environ['PATH'])):
+            self.assertEqual(self.names(), [])
+        self.write(self.repo / '.ralphex/config', ROUTED)
+        autopilot_ready.configs(self.repo, routed=True)
+        routed = autopilot_ready.environment(os.environ['PATH'], routed=True)
+        with mock.patch.dict(os.environ, routed):
+            found = gate.required_items(str(self.repo))
+        self.assertEqual(found, [])
+
+
+FLOW = 'flow-20261207-120000-abcd'
+OLD = '20261207-120000-plan-abcd'
+NO_CONFIG = 'this repository has no .autopilot/config: run autopilot-setup repo'
+
+
+class NewWork(GateCase):
+    """flow start, plan, plan-review and run refuse new work while a required item is open; work
+    that exists already goes on. The launch runs up to the start of the supervisor."""
+
+    def setUp(self):
+        super().setUp()
+        self.direct()
+        self.write(self.repo / 'p.md', '### Task 1: a\n- [ ] a\n')
+        os.chdir(self.repo)
+        self.state = self.tmp / 'state'
+        ok = {'usable': True, 'fallback': None, 'reason': None, 'tool': 'claude'}
+        self.patch(common, 'git_root', return_value=str(self.repo))
+        self.patch(common, 'run_quiet', return_value=(0, ''))  # no Git process
+        self.patch(flows, 'dirty_snapshot', return_value={})
+        self.patch(sessions, 'dirty_snapshot', return_value={})
+        self.patch(sessions, 'require_tools', return_value='/fake/ralphex')
+        self.patch(sessions, 'review_capability',
+                   return_value={'execution': ok, 'code_review': ok})
+        self.patch(sessions, 'runner_has_plan_review', return_value=True)
+        self.supervisor = self.patch(
+            sessions, 'launch_supervisor',
+            return_value=types.SimpleNamespace(pid=4242, method='popen'))
+        self.patch(runcmd, 'plan_checks')
+        self.patch(runcmd, 'place_check')
+        self.patch(runcmd, 'flow_baseline', return_value=None)
+        self.patch(runcmd, 'worktree_plan', return_value={'target': 'p.md', 'plan_rel': 'p.md'})
+        self.move = self.patch(runcmd, 'move_to_worktree',
+                               return_value={'path': str(self.repo)})
+
+    def patch(self, target, name, **kwargs):
+        patch = mock.patch.object(target, name, **kwargs)
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def commands(self, flow=None):
+        """{name: (command, arguments)} of the commands that can start new work."""
+        base = {'flow': flow, 'cli_args': [], 'max_restarts': 1}
+        run = {'plan': 'p.md', 'branch': None, 'worktree_path': None, 'step': None,
+               'force': False, **base}
+        found = {
+            'plan': (sessions.cmd_plan,
+                     {'desc': 'add caching', 'step': None, 'no_context': True, **base}),
+            'plan-review': (sessions.cmd_plan_review, {'plan': 'p.md', **base}),
+            'run': (runcmd.cmd_run, {'new_worktree': False, **run}),
+            'run --new-worktree': (runcmd.cmd_run, {'new_worktree': True, **run})}
+        if flow is None:
+            found['flow start'] = (flowcmd.cmd_flow_start, {
+                'task': 'add caching', 'plan': None, 'kind': 'complex', 'base': None})
+        return {name: (fn, argparse.Namespace(**args)) for name, (fn, args) in found.items()}
+
+    def made(self):
+        """The flows and sessions of the state folder."""
+        return sorted(p.relative_to(self.state).as_posix() for pattern in
+                      ('flows/*/flow.json', 'sessions/*') for p in self.state.glob(pattern))
+
+    def call(self, command):
+        """The last JSON line of a command, and True when it ended with an error."""
+        fn, args = command
+        out, failed = io.StringIO(), False
+        with contextlib.redirect_stdout(out):
+            try:
+                fn(args)
+            except SystemExit:
+                failed = True
+        os.chdir(self.repo)  # run --new-worktree changes the folder
+        return json.loads(out.getvalue().splitlines()[-1]), failed
+
+    def refused(self, command):
+        before = self.made()
+        out, failed = self.call(command)
+        self.assertTrue(failed, out)
+        self.assertEqual(self.made(), before)  # nothing started
+        self.supervisor.assert_not_called()
+        return out['error']
+
+    def started(self, name, command):
+        before = len(self.made())
+        out, failed = self.call(command)
+        self.assertFalse(failed, out)
+        self.assertEqual(len(self.made()), before + 1, name)  # one new flow or session
+
+    def break_setup(self):
+        (self.repo / '.autopilot/config').unlink()
+
+    def session(self, flow, **meta):
+        """An ended session that records the flow id."""
+        sdir = self.state / 'sessions' / OLD
+        common.write_json(sdir / 'session.json', {
+            'flow': flow, 'kind': 'plan', 'target': 'add caching', **meta})
+        common.write_json(sdir / 'state.json', {'status': 'stopped'})
+        return sdir
+
+    def test_a_required_item_refuses_each_command_that_starts_new_work(self):
+        self.break_setup()
+        self.remove('ralphex.windows')
+        for name, command in self.commands().items():
+            with self.subTest(name):
+                error = self.refused(command)
+                self.assertIn('nothing starts', error)
+                self.assertIn('\n- the plan runner (ralphex.windows) is not installed: '
+                              'run the autopilot-setup skill', error)
+                self.assertIn('\n- ' + NO_CONFIG, error)
+        self.assertEqual(list(self.state.glob('flows/*')), [])  # not even a flow folder
+        self.move.assert_not_called()
+
+    def test_the_runner_flags_of_the_command_count(self):
+        self.remove('codex')
+        for name, command in self.commands().items():
+            if name == 'flow start':
+                continue
+            command[1].cli_args = ['--codex']
+            with self.subTest(name):
+                self.assertIn('the Codex executor cannot start', self.refused(command))
+
+    def test_an_optional_item_does_not_block(self):
+        self.write(self.repo / '.ralphex/config', 'wait_on_limit = 1m\n')  # partial, no gh
+        for name, command in self.commands().items():
+            with self.subTest(name):
+                self.started(name, command)
+
+    def test_a_command_of_an_existing_flow_is_not_blocked(self):
+        self.break_setup()
+        common.write_json(self.state / 'flows' / FLOW / 'flow.json',
+                          {'flow': FLOW, 'kind': 'simple', 'state': 'active', 'steps': {}})
+        for name, command in self.commands(FLOW).items():
+            with self.subTest(name):
+                self.started(name, command)
+
+    def test_a_standalone_restart_with_the_flow_id_of_its_session_is_not_blocked(self):
+        self.break_setup()
+        for meta in ({'repo': str(self.repo)},
+                     {'repo': str(self.tmp / 'worktree'), 'source_repo': str(self.repo)}):
+            self.session(FLOW, **meta)
+            for name, command in self.commands(FLOW).items():
+                with self.subTest(name, meta=sorted(meta)):
+                    self.started(name, command)
+
+    def test_an_unknown_id_and_an_id_of_another_repository_are_new_work(self):
+        self.break_setup()
+        self.session(FLOW, repo=str(self.tmp / 'other'))
+        for flow in (FLOW, 'flow-20261207-120000-ffff'):
+            for name, command in self.commands(flow).items():
+                with self.subTest(name, flow=flow):
+                    self.assertIn(NO_CONFIG, self.refused(command))
+
+    def test_a_resume_is_not_blocked(self):
+        sdir = self.session(FLOW, repo=str(self.repo), argv=['/fake/ralphex', '--plan', 'x'],
+                            cli_args=[], executor='claude')
+        self.break_setup()
+        self.patch(control, 'check_resume')
+        self.patch(control, 'check_work')
+        before = len(self.made())
+        out, failed = self.call((control.cmd_resume, argparse.Namespace(session=str(sdir))))
+        self.assertFalse(failed, out)
+        self.assertEqual(len(self.made()), before + 1)
+        self.supervisor.assert_called_once()
+
+    def test_a_rerun_that_continues_a_new_worktree_journal_is_not_blocked(self):
+        command = self.commands()['run --new-worktree']
+        # the first run stops after its journal began
+        self.move.side_effect = journal.OrphanRunning('worktree add still runs')
+        out, failed = self.call(command)
+        self.assertEqual((failed, out['error']), (True, 'worktree add still runs'))
+        self.break_setup()
+        self.move.side_effect = None
+        self.started('rerun', command)
+        # that journal is finished: the next run of the plan is new work again
+        self.supervisor.reset_mock()
+        self.assertIn(NO_CONFIG, self.refused(command))
 
 
 if __name__ == '__main__':

@@ -295,3 +295,13 @@ def required_items(repo, executor=None, cli_args=()):
     routed = router_needed(repo, cfg)
     return (tool_items(routed) + agent_items(repo, cfg, executor, cli_args)
             + key_items(repo, routed) + config_items(repo, cfg) + notification_items(repo))
+
+
+def require_ready(repo, cli_args=()):
+    """End the command before new work when a required item is open: the error lists each one
+    with its fix. Work that exists already (a flow, a resume, a continued journal) never
+    comes here."""
+    items = required_items(repo, cli_args=cli_args)
+    if items:
+        common.die('the setup is not complete, so nothing starts. Fix each item, then run the '
+                   'command again:\n' + '\n'.join(f'- {line(entry)}' for entry in items))

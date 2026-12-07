@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import common, layout, sessions  # noqa: E402
 from test_autopilot import python_tool  # noqa: E402
 
@@ -66,6 +67,7 @@ class Repo(unittest.TestCase):
 
     def start_plan(self, *flags, args=('--desc', 'add caching'), env_extra=None):
         """Start `plan` with a runner that records its argv; (session.json, runner argv)."""
+        autopilot_ready.configs(self.repo)
         base = Path(self.tmp.name)
         fake = base / ('fake-cli.py' if os.name == 'nt' else 'fake-cli')
         fake.write_text(f'#!{sys.executable}\n' + ARGS_RUNNER, encoding='utf-8')

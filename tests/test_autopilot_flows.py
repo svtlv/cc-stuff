@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import common, flows, worktree  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot import prepare_worktree  # noqa: E402
@@ -43,13 +44,18 @@ class FlowRepo(Repo):
         for var in HOST_VARS:
             self.env.pop(var, None)
         self.env.update(GIT_ID)
+        ready = autopilot_ready.environment(os.environ['PATH'])
+        self.env.update(ready)
         patcher = unittest.mock.patch.dict(os.environ, {
-            'AUTOPILOT_STATE_DIR': str(self.state), **GIT_ID})
+            'AUTOPILOT_STATE_DIR': str(self.state), **GIT_ID, **ready,
+            'AGROUTER_CONFIG_DIR': self.env['AGROUTER_CONFIG_DIR'],
+            'AUTOPILOT_CONFIG': self.env['AUTOPILOT_CONFIG']})
         patcher.start()
         self.addCleanup(patcher.stop)
         for var in HOST_VARS:
             os.environ.pop(var, None)  # patch.dict puts them back after the test
         self.write('README.md', 'readme\n')
+        autopilot_ready.configs(self.repo)
         git(self.repo, 'add', '.')
         git(self.repo, 'commit', '-qm', 'init')
         self.branch = git(self.repo, 'branch', '--show-current')

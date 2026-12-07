@@ -36,6 +36,7 @@ from autopilot_driver import (  # noqa: E402
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_steps import EPIC, GH, GLAB, PLAN, SMALL  # noqa: E402
 
@@ -465,7 +466,8 @@ class Harness(KillCase):
     def repo(self):
         repo = self.dir / 'repo'
         repo.mkdir()
-        for argv in (['init', '-q'], ['commit', '-q', '--allow-empty', '-m', 'init']):
+        autopilot_ready.configs(repo)
+        for argv in (['init', '-q'], ['add', '.'], ['commit', '-q', '-m', 'init']):
             subprocess.run(['git', *argv], cwd=repo, check=True, capture_output=True,
                            env={**os.environ, **GIT_ID})
         return repo
@@ -473,10 +475,11 @@ class Harness(KillCase):
     def test_run_killed_ends_the_real_cli_at_a_point_and_the_state_stays_sound(self):
         repo = self.repo()
         args = ['flow', 'start', '--kind', 'simple', '--task', 'add caching']
-        self.run_killed(args, 'state-write.tmp', cwd=repo)
+        env = autopilot_ready.isolated(self.dir)
+        self.run_killed(args, 'state-write.tmp', cwd=repo, env=env)
         self.assert_state_sound()
         self.assertEqual(list(self.state.rglob('flow.json')), [])  # killed before the rename
-        res = run_cli(args, self.state, cwd=repo)
+        res = run_cli(args, self.state, cwd=repo, env=env)
         self.assertEqual(res.returncode, 0, explain(res))
         flow = json.loads(res.stdout.strip().splitlines()[-1])['flow']
         self.assertTrue((self.state / 'flows' / flow / 'flow.json').is_file())
@@ -1079,10 +1082,11 @@ class RunNewWorktree(KillCase):
                'AUTOPILOT_BACKOFF': '0', 'AUTOPILOT_WAKE': 'off', 'RALPHEX_CONFIG_DIR': none,
                'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none, 'PYTHONUTF8': '1',
                'TMUX': None, 'KITTY_LISTEN_ON': None,
-               'PATH': str(tools) + os.pathsep + os.environ['PATH']}
+               'PATH': autopilot_ready.tool_path(str(tools) + os.pathsep + os.environ['PATH'])}
         if os.name == 'nt':  # the model CLIs of the case are .py files
             env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
         git_out(folder, 'init', '-q', '-b', 'master', str(repo))
+        autopilot_ready.configs(repo)
         (repo / 'README.md').write_text('readme\n', encoding='utf-8')
         (repo / 'gone.txt').write_text('gone\n', encoding='utf-8')
         git_out(repo, 'add', '.')

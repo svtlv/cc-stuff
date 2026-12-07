@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import common
 from .common import die, log_decision, now
-from . import design, questions, waiting
+from . import design, gate, questions, waiting
 from .control import stop_session
 from .flows import (
     edit_flow, FIRST_STAGE, flow_sessions, FlowError, KINDS, load_flow, PENDING, release,
@@ -141,6 +141,7 @@ def cmd_flow_start(args):
     plan = Path(args.plan).resolve() if args.plan else None
     if plan and not plan.is_file():
         die(f'--plan: no such file: {args.plan}')
+    gate.require_ready(repo)  # a new flow is new work: before the first change
 
     def start():
         info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan)

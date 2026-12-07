@@ -60,6 +60,26 @@ def cmd_list(args):
     emit({'sessions': list_sessions(common.git_root(), args.all)[:20]})
 
 
+def flow_exists(flow, repo):
+    """A flow with flow.json, or a standalone flow: a session.json of this repository records
+    the id that the driver made, and a later command passes it on."""
+    if load_flow(flow) is not None:
+        return True
+    root = state_root() / 'sessions'
+    if not flow or not root.is_dir():
+        return False
+    metas = (read_json(d / 'session.json') for d in root.iterdir())
+    return any(isinstance(m, dict) and m.get('flow') == flow and in_repo(m, repo) for m in metas)
+
+
+def require_setup(flow, cli_args):
+    """The setup gate (gate.require_ready) of plan, plan-review and run with no existing flow.
+    Outside a repository the launch refuses anyway."""
+    repo = common.git_root()
+    if repo and not flow_exists(flow, repo):
+        gate.require_ready(repo, cli_args)
+
+
 def write_shims(sdir):
     bindir = common.make_dirs(sdir / 'bin')
     py, me = sys.executable, str(SCRIPT)
@@ -456,6 +476,7 @@ def cmd_plan(args):
         desc = desc or brief
     if not desc:
         die('plan needs --desc, or --flow and --step for a story of a design')
+    require_setup(args.flow, args.cli_args)
     prompt, extra = plan_prompt(desc, repo, getattr(args, 'no_context', False))
     start_session('plan', desc, args.cli_args, args.max_restarts, args.flow,
                   extra={**step_extra, **extra}, prompt=prompt)
@@ -466,6 +487,7 @@ def cmd_plan_review(args):
     plan = Path(args.plan)
     if not plan.is_file():
         die(f'plan file not found: {plan}')
+    require_setup(args.flow, args.cli_args)
     start_session('plan', args.plan, args.cli_args, args.max_restarts, args.flow,
                   extra={'mode': 'review'})
 

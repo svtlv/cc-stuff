@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
     common, control, delivery, flowcmd, flows, procinfo, questions, sessions, timing, uncommitted,
     waiting)
+import autopilot_ready  # noqa: E402
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_questions as queue  # noqa: E402
 
@@ -101,12 +102,13 @@ class ResumeCase(kill.KillCase):
                'AUTOPILOT_CODEX_LOGIN_OK': '1', 'AUTOPILOT_BACKOFF': '0', 'AUTOPILOT_WAKE': 'off',
                'RALPHEX_CONFIG_DIR': none, 'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none,
                'AUTOPILOT_TIMEOUTS': '', 'PYTHONUTF8': '1', 'TMUX': None, 'KITTY_LISTEN_ON': None,
-               'PATH': str(tools) + os.pathsep + os.environ['PATH']}
+               'PATH': autopilot_ready.tool_path(str(tools) + os.pathsep + os.environ['PATH'])}
         if os.name == 'nt':  # the model CLIs of the case are .py files
             env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
         kill.git_out(folder, 'init', '-q', '-b', 'master', str(repo))
         (repo / PLAN).parent.mkdir(parents=True)
         (repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [ ] a\n', encoding='utf-8')
+        autopilot_ready.configs(repo)
         kill.git_out(repo, 'add', '.')
         kill.git_out(repo, 'commit', '-qm', 'init')
         kill.git_out(repo, 'checkout', '-qb', 'work')

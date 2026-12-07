@@ -266,6 +266,10 @@ class EpicRepo(FlowRepo):
 class DesignStart(EpicRepo):
 
     def test_design_start_makes_the_epic_and_moves_no_other_dirty_file(self):
+        # this test needs a runner config that Git does not track
+        git(self.repo, 'rm', '-q', '--cached', '.ralphex/config')
+        git(self.repo, 'commit', '-q', '--amend', '--no-edit')  # the history keeps one commit
+        git(self.repo, 'push', '-qf', 'origin', self.branch)
         self.write('wip.txt', 'my own work\n')
         self.write('README.md', 'readme, edited\n')
         self.write('.ralphex/config', 'executor = claude\n')

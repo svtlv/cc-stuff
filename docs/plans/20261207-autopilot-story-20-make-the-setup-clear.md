@@ -608,18 +608,18 @@ Note from Task 7: `gate.required_items(repo, executor, cli_args)` gives all loca
 - Create: `tests/autopilot_ready.py`
 - Modify: `tests/test_autopilot_gate.py`, and each test that starts a flow, a plan or a run
 
-- [ ] note the duration of the test suite before the change
-- [ ] add one `require_ready` function that ends the command with the list of open items
-- [ ] call it before the first change in `flow start`, and in `plan`, `plan-review` and `run` with no existing flow (decision 17)
-- [ ] before the gate, treat an ID that a `session.json` of this repository records as an existing flow, also with no `flow.json` (decision 17)
-- [ ] in `run --new-worktree`, call it only for a new operation, not for a journal that continues
-- [ ] add the shared helper `autopilot_ready.py`: comment-only repository configs, a placeholder runner and `claude` made once per test process, and a fake key only for a routed test
-- [ ] use the helper in the tests that start work; commit its files with the first commit of the test; add no switch that skips the gate
-- [ ] write tests: a required item blocks a new design flow, plan, plan review and run, and nothing starts (no flow folder, no session)
-- [ ] write tests: an optional item does not block; a command with an existing flow, `resume` and a continued journal are not blocked
-- [ ] write tests: a standalone restart with the flow ID of its session is not blocked; an unknown ID, and an ID of another repository, still need the gate
-- [ ] compare the suite duration with the first value; remove each extra process start that the helper causes
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 10
+- [x] note the duration of the test suite before the change (275 s, 1979 tests; after: 280 s, 1988 tests)
+- [x] add one `require_ready` function that ends the command with the list of open items
+- [x] call it before the first change in `flow start`, and in `plan`, `plan-review` and `run` with no existing flow (decision 17)
+- [x] before the gate, treat an ID that a `session.json` of this repository records as an existing flow, also with no `flow.json` (decision 17)
+- [x] in `run --new-worktree`, call it only for a new operation, not for a journal that continues
+- [x] add the shared helper `autopilot_ready.py`: comment-only repository configs, a placeholder runner and `claude` made once per test process, and a fake key only for a routed test
+- [x] use the helper in the tests that start work; commit its files with the first commit of the test; add no switch that skips the gate (a test with no commit of its own hides them in `.git/info/exclude` with `autopilot_ready.hidden`, so the helper starts no Git process)
+- [x] write tests: a required item blocks a new design flow, plan, plan review and run, and nothing starts (no flow folder, no session)
+- [x] write tests: an optional item does not block; a command with an existing flow, `resume` and a continued journal are not blocked
+- [x] write tests: a standalone restart with the flow ID of its session is not blocked; an unknown ID, and an ID of another repository, still need the gate
+- [x] compare the suite duration with the first value; remove each extra process start that the helper causes
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 10
 
 ### Task 10: Share the runner environment with the check
 
@@ -643,6 +643,8 @@ Note from Task 7: `gate.required_items(repo, executor, cli_args)` gives all loca
 - Create: `autopilot_driver/setupcheck.py`, `findcli.py`
 - Modify: `autopilot_driver/setupcli.py`, `capabilities.py`, `common.py`, `templates.py`, `gate.py`, `sessions.py`, `doctor.py`, `flowcmd.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_setupcheck.py`, `test_autopilot_gate.py`
+
+Note from Task 9: `gate.require_ready(repo, cli_args)` is the refusal of new work. `flowcmd.cmd_flow_start` calls it with no flags yet; give it the flags after `--`. A test that starts new work uses `tests/autopilot_ready.py`.
 
 Note from Task 8: `capabilities.agent_state` gives true, false or null for a login. `gate.login_items` and `gate.custom_command` apply decisions 5, 6 and 21 for `doctor`. Use or extend them; do not add a second copy. `doctor` still lists the `execution['reason']` line for an unchecked login.
 

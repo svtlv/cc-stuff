@@ -19,7 +19,6 @@ from .worktree import flow_baseline
 
 def cmd_run(args):
     sessions.refuse_launch(args.flow)
-    sessions.require_tools()
     cli_args = list(args.cli_args)
     if getattr(args, 'branch', None) and not any(a == '--branch' or a.startswith('--branch=') for a in cli_args):
         cli_args += ['--branch', args.branch]  # the runner's flag: the run branch's name
@@ -31,6 +30,8 @@ def cmd_run(args):
     if new_worktree:
         run_in_new_worktree(args, cli_args)
         return
+    sessions.require_setup(args.flow, cli_args)
+    sessions.require_tools()
     plan = Path(args.plan)
     if not plan.exists():
         die(f'plan file not found: {plan}')
@@ -201,8 +202,10 @@ def run_in_new_worktree(args, cli_args):
                     return
                 if not plan.exists():
                     die(f'plan file not found: {plan}')
+                sessions.require_setup(args.flow, cli_args)  # only here: a new operation
                 plan_checks(args, repo, plan)
                 place_check(args, repo, plan, 'worktree')
+            sessions.require_tools()  # before the first change, also of a continued journal
             try:
                 j = journal.begin(folder, 'new-worktree', key, params=params,
                                   steps=NEW_WORKTREE_STEPS, data={'cli_args': cli_args})
