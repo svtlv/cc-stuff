@@ -461,16 +461,18 @@ class LongCommands(FlowState):
 
     def setUp(self):
         super().setUp()
-        for patcher in (unittest.mock.patch.object(common, 'WATCH_GAP_S', 0.5),
+        # a gap of 1.5 s: a busy CI machine can stop the renewal thread for half a second
+        for patcher in (unittest.mock.patch.object(common, 'WATCH_GAP_S', 1.5),
                         unittest.mock.patch.object(flows, 'LEASE_RENEW_S', 0.05)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.flow = flows.start_flow('complex', 'build it', str(self.repo))['flow']
         flows.claim(self.flow, 'story-1', 'run')
 
-    def busy(self, call, seconds=1.2):
+    def busy(self, call, seconds=2.2):
         """Run call in a thread for seconds; the lapsed workers seen meanwhile."""
         seen = []
+        flows.claim(self.flow, 'story-1', 'run')  # the gap counts from here, not from the last call
         thread = threading.Thread(target=call)
         with contextlib.redirect_stdout(io.StringIO()):
             thread.start()
@@ -483,7 +485,7 @@ class LongCommands(FlowState):
             thread.join()
         return seen
 
-    def slow(self, seconds=1.2, result=None):
+    def slow(self, seconds=2.2, result=None):
         def run(*args, **kwargs):
             time.sleep(seconds)
             return result or {'ok': True}
@@ -491,7 +493,7 @@ class LongCommands(FlowState):
 
     def test_question_wait_design_merge_and_publish_keep_the_worker(self):
         qid = questions.add(self.flow, 'story-1', 'Which name?', 'free text', 'question')['qid']
-        wait = argparse.Namespace(qid=qid, timeout=1.2, worker='story-1')
+        wait = argparse.Namespace(qid=qid, timeout=2.2, worker='story-1')
         self.assertEqual(self.busy(lambda: questions.cmd_question_wait(wait)), [])
         merge = argparse.Namespace(flow=self.flow, step='1', worker='story-1')
         with unittest.mock.patch.object(epicmerge, 'merge_step', self.slow()):
@@ -502,7 +504,7 @@ class LongCommands(FlowState):
             self.assertEqual(self.busy(lambda: publish.cmd_publish(pub)), [])
         lease = common.read_json(flows.lease_file(self.flow, 'story-1'))
         self.assertEqual((lease['command'], lease['holding']), ('publish', False))
-        time.sleep(0.6)  # no command for longer than the watch gap: now it is quiet
+        time.sleep(1.6)  # no command for longer than the watch gap: now it is quiet
         self.assertEqual([w['worker'] for w in flows.lapsed_workers(self.flow)], ['story-1'])
 
 
