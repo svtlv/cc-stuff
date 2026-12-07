@@ -106,7 +106,7 @@ since this one already ran.
 
 | Argument | Path |
 |---|---|
-| A path to an existing plan file | `AP flow start --kind simple --task "<plan title>"`, then a SIMPLE worker with the plan: it checks the file (`references/plan-check.md`) and continues from the explanation (with `decide = 0`: from the run). |
+| A path to an existing plan file | `AP flow start --kind simple --task "<plan title>" --plan <plan file>`, then a SIMPLE worker with the plan: it checks the file (`references/plan-check.md`) and continues from the explanation (with `decide = 0`: from the run). |
 | Text | The task for Step 2. |
 | Nothing | Ask the user to describe what to build or change, in one open question. |
 
@@ -159,7 +159,8 @@ is the consent to run and to open the pull request.
 
 On each return of `AP flow next`: post the tagged update lines as they
 are, relay the head question as "Showing Questions" says, restart lost
-workers and start the next ready stories (`references/orchestrator.md`). The user can ask about the
+workers with `AP flow recover` and start the next ready stories
+(`references/orchestrator.md`). The user can ask about the
 flow or have it changed at any time: "stop" gives `AP flow stop`, a
 request about one story goes to its session (`references/control.md`).
 Answer a status request in the layout of "The Status of All Stories" in

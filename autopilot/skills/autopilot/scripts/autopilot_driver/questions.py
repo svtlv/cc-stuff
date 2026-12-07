@@ -7,7 +7,9 @@ expires before the user saw it. Every queue call holds the queue lock and first 
 queue (sweep): a session question whose prompt is gone becomes stale, and a shown head past
 its deadline takes its recommendation (by auto). With `[timeouts] decide = 0` an implement
 question is not asked: it takes its recommendation at once. An answer goes through its
-journal (delivery.py), so a kill never loses it and never delivers it twice.
+journal (delivery.py), so a kill never loses it and never delivers it twice. A question of a
+lost session stays open until the resumed runner asks again (delivery.open_prompt_of); an
+answer in this gap is kept, and the question is not the head any more.
 """
 import os
 import re
@@ -19,15 +21,14 @@ from . import common, delivery, qshow
 from .common import OTHER, now, read_json
 from .timing import fmt_duration, load_policy, NOT_ASKED, parse_duration
 from .watch import one_line, queue_lock
-from .delivery import find_session, flow_log, open_prompt_of, save
-from .qshow import never_expires
+from .delivery import (
+    find_session, flow_log, move_questions, OPEN, open_prompt_of, prompt_question, save, STALE)
+from .qshow import DRAFT_ACTIONS, never_expires, prompt_shape, YESNO
 from .flows import (
-    FlowError, blob_hash, design_rel, flow_questions, renew_lease, require_flow,
-    run_flow_command, story_label, with_lease)
+    FlowError, blob_hash, design_rel, flow_questions, load_flow, renew_lease, require_flow,
+    run_flow_command, story_label, unanswered, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
-YESNO = ['yes', 'no']
-DRAFT_ACTIONS = ['accept', 'revise', 'edited', 'reject']
 NEEDS_RECOMMENDATION = ('choice', 'yesno', 'draft')
 QID_RE = re.compile(r'(?P<flow>[A-Za-z0-9][A-Za-z0-9._-]*)\.q(?P<n>[0-9]+)')
 POLL_S = float(os.environ.get('AUTOPILOT_QUESTION_POLL_S', 1))  # `question wait` checks
@@ -43,18 +44,6 @@ def parse_qid(qid):
     if not m:
         raise QuestionError(f'bad question id {qid!r}: it looks like <flow>.q<N>')
     return m['flow'], int(m['n'])
-
-
-def prompt_shape(w):
-    """(queue kind, options) of a session prompt."""
-    kind = w.get('kind')
-    if kind == 'yesno':
-        return 'yesno', list(YESNO)
-    if kind == 'draft':
-        return 'draft', list(DRAFT_ACTIONS)
-    if kind in ('choice', 'question'):
-        return kind, list(w.get('options') or [])
-    return 'text', []
 
 
 def resolve(q, choice=None, action=None, text=None):
@@ -148,15 +137,16 @@ def settle(q, a, by, reason=None, waited=None):
     """Answer q with a through its answer journal (delivery.settle): send it to the session
     prompt (a session question), log it, approve the epic (the design-review question), save it.
 
-    A session prompt that is not open any more makes the question stale; nothing is sent. An
-    answer that a kill stopped is delivered first, so the first answer wins.
+    A session prompt that is not open any more makes the question stale; nothing is sent. A
+    pending one keeps the answer. An answer that a kill stopped is delivered first, so the first
+    answer wins.
     """
     delivery.settle(q, a, by, reason, waited, t=now())
 
 
 def same_answer(q, by, choice=None, action=None, text=None):
-    """True when answered q holds this answer by the same sender: the command ran again."""
-    done = q.get('answer') or {}
+    """True when q holds this answer by the same sender: the command ran again."""
+    done = q.get('answer') or q.get('kept_answer') or {}
     try:
         a = resolve(q, choice, action, text)
     except QuestionError:
@@ -181,21 +171,43 @@ def cancel(flow, why, sender=None):
     return done
 
 
+def rebind(flow, old, new):
+    """Move the open questions of session old to session new, which resumes it; their ids.
+
+    The id, the timer and the shown state stay. The new runner has not asked its prompt yet:
+    prompt_id is empty, rebound_from_prompt keeps the old id and rebound_prompt what it asked
+    (delivery.move). A second call moves nothing. Nothing of a session that ended moves. The
+    new runner may have asked before the move, so a second sweep binds it and sends a kept
+    answer.
+    """
+    if load_flow(flow) is None:
+        return []
+    with queue_lock(flow):
+        questions = sweep(flow)
+        move_questions(questions, old, new)
+        moved = [q['qid'] for q in questions if q['state'] == 'open' and q.get('session') == new]
+        sweep(flow)
+        return moved
+
+
 def sweep(flow):
     """The questions of the flow after the checks of every queue call (hold the queue lock).
 
     First every answer that a kill stopped is delivered (its journal); then an open session
-    question whose prompt is gone becomes stale, a question that is not asked takes its
-    recommendation (skip_asking), and so does a shown head past its deadline. A head that is
-    not shown never expires.
+    question whose prompt is gone becomes stale, the kept answer of one whose prompt is there
+    again is sent, a question that is not asked takes its recommendation (skip_asking), and so
+    does a shown head past its deadline. A head that is not shown never expires.
     """
     questions = flow_questions(flow)
     stuck = delivery.resume_answers(flow, questions, now())  # answers that a kill stopped
     for q in questions:
         if q['state'] == 'open' and q.get('session') and q['qid'] not in stuck:
-            sdir, why = open_prompt_of(q)
-            if sdir is None:
+            state, _, why = open_prompt_of(q)
+            kept = q.get('kept_answer')
+            if state == STALE:
                 mark_stale(q, why)
+            elif state == OPEN and kept:
+                settle(q, kept, kept['by'], kept['reason'], kept.get('waited_min'))
     skip_asking(questions, stuck)
     head = head_of(questions)
     if head and head['qid'] not in stuck and head.get('deadline') \
@@ -215,13 +227,21 @@ def skip_asking(questions, stuck=()):
     `add` began. A question whose answer journal is stuck is left alone.
     """
     for q in questions:
-        if (q['state'] == 'open' and q['decision'] == 'decide' and q.get('timeout') == 0
+        if (unanswered(q) and q['decision'] == 'decide' and q.get('timeout') == 0
                 and q.get('recommend') and q['qid'] not in stuck):
             settle(q, q['recommend'], 'auto', NOT_ASKED)
 
 
 def head_of(questions):
-    return next((q for q in questions if q['state'] == 'open'), None)
+    return next((q for q in questions if unanswered(q)), None)
+
+
+def require_unanswered(q):
+    if not unanswered(q):
+        done = q.get('answer') or q.get('kept_answer') or {}
+        state = 'answered' if q['state'] == 'open' else q['state']  # its answer is kept
+        raise QuestionError(f"question {q['qid']} is {state}" + (
+            f" (by {done.get('by')}: {done.get('summary')})" if done else ''))
 
 
 def pick(questions, qid):
@@ -234,9 +254,9 @@ def pick(questions, qid):
 
 def view(q, questions):
     """The question as the commands print it: position in the queue, timer, answer."""
-    open_ = [x['seq'] for x in questions if x['state'] == 'open']
+    open_ = [x['seq'] for x in questions if unanswered(x)]
     position = open_.index(q['seq']) + 1 if q['seq'] in open_ else None
-    left = int(q['deadline'] - now()) if q.get('deadline') else None
+    left = int(q['deadline'] - now()) if q.get('deadline') and not never_expires(q) else None
     return {'qid': q['qid'], 'flow': q['flow'], 'state': q['state'], 'from': q['from'],
             'kind': q['kind'], 'question': q['question'], 'options': q['options'],
             'recommended': (q.get('recommend') or {}).get('summary'), 'reason': q['reason'],
@@ -249,7 +269,7 @@ def view(q, questions):
             'answer': q.get('answer'), 'delivered': q.get('delivered'),
             'story': q.get('story'), 'design_review': q.get('design_review'),
             'accepted': q.get('accepted'), 'accept_error': q.get('accept_error'),
-            **({'stale_reason': q['stale_reason']} if q.get('stale_reason') else {})}
+            **{k: q[k] for k in ('stale_reason', 'kept_answer') if q.get(k)}}
 
 
 def design_review(flow, info, path, kind):
@@ -277,7 +297,8 @@ def question_story(info, sender, session_dir):
 def add(flow, sender, question, reason, decision, options=None, kind=None, recommend=None,
         recommend_text=None, details_file=None, session=None, prompt=None, approve_design=None):
     """Add a question at the end of the flow's queue; returns its view (already answered when
-    it is not asked: skip_asking).
+    it is not asked: skip_asking). A session prompt has one question: when it has one already
+    (of a lost session or worker), this is the view of it.
 
     With approve_design (an epic file) it is the design-review question: a yes records the
     file's revision as accepted (design start takes only that revision).
@@ -305,8 +326,8 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
             raise QuestionError(f'unknown session: {session}')
         if (read_json(sdir / 'session.json', {}) or {}).get('flow') != flow:
             raise QuestionError(f'session {sdir.name} is not a session of flow {flow}')
-        sdir, w = open_prompt_of({'session': str(sdir), 'prompt_id': prompt})
-        if sdir is None:
+        state, sdir, w = open_prompt_of({'session': str(sdir), 'prompt_id': prompt})
+        if state == STALE:
             raise QuestionError(f'session {session} has no open prompt {prompt}: {w}')
         if options:
             raise QuestionError('--option is for a question without --session: a session '
@@ -343,27 +364,36 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
                             '--recommend-text T')
     with queue_lock(flow):
         questions = sweep(flow)
-        if bound:  # again under the lock: the safety deadline can close the prompt meanwhile
-            sdir, why = open_prompt_of({'session': bound[0], 'prompt_id': prompt})
-            if sdir is None:
-                raise QuestionError(f'session {session} has no open prompt {prompt}: {why}')
-        n = max((x['seq'] for x in questions), default=0) + 1
+        if bound:  # a resumed session can ask before resume moved its question (rebind)
+            meta = read_json(find_session(bound[0]) / 'session.json', {}) or {}
+            source = meta.get('restore_from')
+            if source and move_questions(questions, source, bound[0]):
+                questions = sweep(flow)  # binds the moved question to the prompt
         w = bound[1] if bound else {}
-        q = {'qid': f'{flow}.q{n}', 'flow': flow, 'seq': n, 'from': sender,
-             'question': question, 'kind': kind, 'options': opts, 'recommend': rec,
-             'reason': reason, 'decision': decision, 'timeout': rule['timeout'],
-             'remind_before': rule['remind_before'], 'details_file': details,
-             'session': bound[0] if bound else None, 'prompt_id': w.get('id'),
-             'draft_file': w.get('draft_file'), 'edited_file': w.get('edited_file'),
-             'state': 'open', 'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
-             'shown': None, 'deadline': None, 'remind_at': None, 'reminded': False,
-             'never': False, 'extended_s': None, 'answer': None,
-             'story': question_story(info, sender, find_session(bound[0]) if bound else None),
-             'design_review': review}
+        q = prompt_question(questions, *bound) if bound else None
+        if bound and q is None:  # the safety deadline can close the prompt before the lock
+            state, _, why = open_prompt_of({'session': bound[0], 'prompt_id': prompt})
+            if state == STALE:
+                raise QuestionError(f'session {session} has no open prompt {prompt}: {why}')
+        if q is None:
+            n = max((x['seq'] for x in questions), default=0) + 1
+            q = {'qid': f'{flow}.q{n}', 'flow': flow, 'seq': n, 'from': sender,
+                 'question': question, 'kind': kind, 'options': opts, 'recommend': rec,
+                 'reason': reason, 'decision': decision, 'timeout': rule['timeout'],
+                 'remind_before': rule['remind_before'], 'details_file': details,
+                 'session': bound[0] if bound else None, 'prompt_id': w.get('id'),
+                 'draft_file': w.get('draft_file'), 'edited_file': w.get('edited_file'),
+                 'state': 'open', 'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
+                 'shown': None, 'deadline': None, 'remind_at': None, 'reminded': False,
+                 'never': False, 'extended_s': None, 'answer': None,
+                 'story': question_story(info, sender, find_session(bound[0]) if bound else None),
+                 'design_review': review}
+            questions.append(q)
+        q['from'] = sender  # the worker that waits for the answer now
         save(q)
         skip_asking([q])
     renew_lease(flow, sender, 'question add')
-    out = view(q, questions + [q])
+    out = view(q, questions)
     return dict(out, warning=warning) if warning else out
 
 
@@ -374,8 +404,7 @@ def shown(qid):
     with queue_lock(flow):
         questions = sweep(flow)
         q = pick(questions, qid)
-        if q['state'] != 'open':
-            raise QuestionError(f"question {qid} is {q['state']}: nothing to show")
+        require_unanswered(q)
         head = head_of(questions)
         if head['seq'] != q['seq']:
             raise QuestionError(f"{qid} is not the head of the queue: show {head['qid']} first "
@@ -400,22 +429,20 @@ def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
         questions = sweep(flow)
         q = pick(questions, qid)
         warning = None
-        if q['state'] == 'open':
+        if unanswered(q):
             a = resolve(q, choice, action, text)
             why = one_line(reason) or None if reason else None
             warning = qshow.unshown_warning(q, by)  # before settle: the state is still open
             settle(q, a, by, why)
-            if warning and q['state'] == 'answered':
+            if warning and (q['state'] == 'answered' or q.get('kept_answer')):
                 flow_log(q, kind='note', by=by, text=f'answered without showing {qid} to the '
                          'user', reason=why, question=q['question'])
             else:
                 warning = None
-        elif q['state'] == 'answered' and same_answer(q, by, choice, action, text):
+        elif q['state'] in ('answered', 'open') and same_answer(q, by, choice, action, text):
             pass  # the same command again (after a kill): the answer stands, sent once
         elif q['state'] != 'stale':
-            done = q.get('answer') or {}
-            raise QuestionError(f"question {qid} is {q['state']}" + (
-                f" (by {done.get('by')}: {done.get('summary')})" if done else ''))
+            require_unanswered(q)
         out = dict(view(q, questions), sent=q['state'] == 'answered' and bool(
             q.get('delivered') or not q.get('session')))
         return dict(out, warning=warning) if warning else out
@@ -431,7 +458,7 @@ def answer_reply(qid, reply, by='user', reason=None):
     with queue_lock(flow):
         questions = sweep(flow)
         q = pick(questions, qid)
-    if q['state'] != 'open':  # answer gives the error, or the view (stale, or the same reply again)
+    if not unanswered(q):  # answer gives the error, or the view (stale, or the same reply again)
         try:
             what, arg = qshow.parse_reply(q, reply)
         except qshow.ReplyError:
@@ -463,8 +490,7 @@ def extend(qid, by='30m', never=False):
     with queue_lock(flow):
         questions = sweep(flow)
         q = pick(questions, qid)
-        if q['state'] != 'open':
-            raise QuestionError(f"question {qid} is {q['state']}")
+        require_unanswered(q)
         if seconds is None:
             q.update(never=True, deadline=None, remind_at=None, reminded=False)
         else:
@@ -524,7 +550,7 @@ def list_questions(flow):
     head = head_of(questions)
     views = [view(q, questions) for q in questions]
     return {'flow': flow, 'head': head['qid'] if head else None,
-            'open': sum(q['state'] == 'open' for q in questions), 'questions': views,
+            'open': sum(unanswered(q) for q in questions), 'questions': views,
             'open_block': qshow.open_block(next(v for v in views if v['head'])) if head else None}
 
 

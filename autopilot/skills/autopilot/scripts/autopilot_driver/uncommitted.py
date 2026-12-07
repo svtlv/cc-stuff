@@ -1,11 +1,16 @@
 """Find the plan, and the tasks that the runner ticked but did not commit yet."""
+import os
 import re
 import shlex
 from pathlib import Path
 
 from . import common
-from .place import plan_branch
+from .place import REPO_CONFIGS, plan_branch
 from .plancheck import plan_boxes
+from .worktree import flow_baseline
+
+RESUME_LOST = 'exact resume lost: '  # then why; the user must do a step before a resume
+
 
 def locate_plan(meta, target, archived=False):
     """The absolute path of the plan that the run ticks, or None.
@@ -118,9 +123,10 @@ def changed_files(cwd):
     `common.run_quiet` cannot eat the blank of a ` M path` entry. A rename lists both paths.
     `untracked` holds only the paths with no tracked change: after `git rm --cached` git lists
     the staged deletion and the untracked file under one path, and that path is tracked.
+    It only reads: the index stays as it is, and a Git command of a live runner never waits.
     """
-    code, out = common.run_quiet(['git', 'status', '--porcelain=v2', '-z', '--untracked-files=all'],
-                                 cwd=cwd, stderr=False)
+    code, out = common.run_quiet(['git', '--no-optional-locks', 'status', '--porcelain=v2', '-z',
+                                  '--untracked-files=all'], cwd=cwd, stderr=False)
     if code != 0:
         return None, None
     files, untracked, tracked = [], [], set()
@@ -181,21 +187,51 @@ def uncommitted_work(plan_path):
     return {'tasks': tasks, 'files': files, 'untracked': untracked, 'dir': top}
 
 
+def foreign_files(meta, plan, found):
+    """The changed files that a commit or discard command must not take: they had changes
+    before the flow started, or they are untracked configs that autopilot copied. The plan
+    holds the ticks, so it is never one of them."""
+    before = flow_baseline(meta.get('flow')) or meta.get('baseline') or {}
+    configs = {f for f in found['untracked']
+               if f in REPO_CONFIGS or f.startswith('.ralphex/scripts/')}
+    own = os.path.relpath(Path(plan).resolve(), Path(found['dir']).resolve())
+    return [f for f in found['files']
+            if f != Path(own).as_posix() and (f in before or f in configs)]
+
+
+def resume_lost(meta, kind):
+    """The text for a user step that a resume of this session needs first, or None.
+
+    Its folder is gone, or it is a run with ticked work that has no commit (only the runner of
+    a run skips ticked work).
+    """
+    repo = meta.get('repo') or ''
+    if not os.path.isdir(repo):
+        return (f'{RESUME_LOST}the folder {repo} of the session is gone\nMake this folder '
+                'again (git worktree add), then run AP flow recover again.')
+    return resume_block(meta) if kind == 'run' else None
+
+
 def resume_block(meta):
     """The error text that stops `resume`, or None when no ticked work lacks its commit.
 
     `resume` starts the runner again, and the runner skips a task whose boxes are ticked.
     So ticked work without a commit would be lost for good. The text names the task, the
     files and the folder, and gives both ways out. It never advises a discard of the whole folder.
+    The user does this step: a recovery never changes the run folder.
     """
     plan = locate_plan(meta, meta.get('target'))
     found = uncommitted_work(plan) if plan else None
     if not found:
         return None
     where = shlex.quote(found['dir'])
+    foreign = foreign_files(meta, plan, found)
+    work = [f for f in found['files'] if f not in foreign]
     untracked = set(found['untracked'])
-    tracked = [f for f in found['files'] if f not in untracked]
-    lost = [f for f in found['files'] if f in untracked]
+    tracked = [f for f in work if f not in untracked]
+    lost = [f for f in work if f in untracked]
+    spec = ''.join(' ' + shlex.quote(f':(exclude,literal){f}') for f in foreign)
+    spec = f' -- .{spec}' if foreign else ''
     discard = []
     if tracked:
         discard.append(f"git -C {where} restore --staged --worktree -- "
@@ -203,9 +239,13 @@ def resume_block(meta):
     if lost:
         discard.append(f"git -C {where} clean -f -- " + ' '.join(shlex.quote(f) for f in lost))
     return '\n'.join([
-        'resume refused: ' + ', '.join(found['tasks']) + ' has all its boxes ticked but no commit. '
+        RESUME_LOST + ', '.join(found['tasks']) + ' has all its boxes ticked but no commit. '
         'The runner skips a task whose boxes are ticked, so this work would be lost.',
         'Changed files in ' + found['dir'] + ': ' + ', '.join(found['files']),
-        'Commit it: ' + f"git -C {where} add -A && git -C {where} commit",
+        'Commit the ticked work: '
+        + f"git -C {where} add -A{spec} && git -C {where} commit{spec}",
         'Or discard only these files: ' + ' ; '.join(discard),
-        'Then run resume again.'])
+        'Check the files before a command: a file can also hold your own changes.',
+        *(['Not in the commands, because they had changes before the flow or are copied '
+           'configs (check each one yourself): ' + ', '.join(foreign)] if foreign else []),
+        'Then run AP resume again.'])

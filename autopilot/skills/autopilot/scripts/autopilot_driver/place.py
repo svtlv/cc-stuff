@@ -325,6 +325,8 @@ def move_to_worktree(step, repo, branch, data, guard):
     continues at the first open one. guard() is the lock of each Git change.
     Each step is safe to run again: the copy overwrites what differs, the commit check finds
     the commit, the restore takes the stored list (this checkout no longer shows the moves).
+    The copy stores the content of each file: the restore keeps a file that has other changes
+    by then (made after a kill), because the commit does not hold them.
     """
     repo, target, rel = Path(repo), Path(data['target']), data['plan_rel']
 
@@ -355,6 +357,7 @@ def move_to_worktree(step, repo, branch, data, guard):
         copied, removed = copy_into_worktree(repo, target, data)
         return {'copied': copied, 'removed': removed, 'plan_rel': rel,
                 'moved': [p for p in data['move'] if p in copied or p in removed],
+                'states': {p: file_state(target / p) for p in copied + removed},
                 'kept_here': [p for p in data['keep'] if p in copied]}
 
     files = step('copy', copy)
@@ -394,7 +397,12 @@ def move_to_worktree(step, repo, branch, data, guard):
     def restore():
         # only after the commit holds them: give this checkout its files back as in HEAD
         with guard():
-            return {'problems': restore_paths(repo, files['moved']) if files['moved'] else []}
+            same = [p for p in files['moved'] if file_state(repo / p) == files['states'][p]]
+            dirty = dirty_snapshot(repo) if len(same) < len(files['moved']) else {}
+            problems = restore_paths(repo, same) if same else []
+            return {'problems': problems + [f'{p}: changed after the copy, so it stays here'
+                                            for p in files['moved']
+                                            if p not in same and p in dirty]}
 
     restored = step('restore', restore)
     return {'path': str(target), 'branch': branch, 'base': data['base'], 'plan': str(target / rel),

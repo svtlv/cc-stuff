@@ -400,7 +400,8 @@ def session_dir(ref):
 def session_active(st):
     """The run is still going: its supervisor lives and has not ended (it may linger after the
     end to wake the chat, which does not count)."""
-    return pid_alive(st.get('pid')) and st.get('status') not in ('done', 'failed', 'stopped')
+    return st.get('status') not in ('done', 'failed', 'stopped') \
+        and not owner_gone(st.get('pid'), st.get('pid_token'))  # a used-again pid is not it
 
 
 def pid_alive(pid):

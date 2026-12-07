@@ -23,7 +23,7 @@ import unittest.mock
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
-from autopilot_driver import (cli, common, control, hostenv, jobs, probe, sessions,  # noqa: E402
+from autopilot_driver import (cli, common, control, hostenv, jobs, probe, procinfo, sessions,  # noqa: E402
                               sleepguard, supervisor, watch)
 
 # the session variables that an Orca chat, Claude Code and Codex set
@@ -189,6 +189,7 @@ class RunnerEnvironment(unittest.TestCase):
                                                            **ACCOUNT_VALUES}, clear=True), \
                         unittest.mock.patch.object(subprocess, 'Popen') as popen, \
                         unittest.mock.patch.object(threading, 'Thread'):
+                    popen.return_value.pid = 4321  # spawn saves it
                     sup.spawn()
                 env = popen.call_args.kwargs['env']
             finally:
@@ -214,6 +215,7 @@ class RunnerEnvironment(unittest.TestCase):
                                               clear=True), \
                         unittest.mock.patch.object(subprocess, 'Popen') as popen, \
                         unittest.mock.patch.object(threading, 'Thread'):
+                    popen.return_value.pid = 4321  # spawn saves it
                     sup.spawn()
                 env = popen.call_args.kwargs['env']
             finally:
@@ -1262,7 +1264,8 @@ class RunnerSurvives(unittest.TestCase):
     SITES = {
         'common.py': ['kill_tree',            # the helper itself (os.killpg)
                       'pid_alive'],           # signal 0 only: it asks, it never stops
-        'control.py': ['stop_session'],       # the stop request of the user or the flow
+        'control.py': ['stop_orphan_runner',  # `resume`: the runner of a lost session, after the identity check
+                       'stop_session'],       # the stop request of the user or the flow
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
         'probe.py': ['end_process'],          # `probe --stop`: the dummy beats, never a runner
         'proberesume.py': ['stop_run'],       # `probe codex-resume`: its own timed-out codex run
@@ -2414,19 +2417,18 @@ class PowerShellCommand(unittest.TestCase):
 
 
 class ProbeIdentity(unittest.TestCase):
-    def ps(self, code=0, out='python autopilot.py _probe_beat /state/job'):
-        return unittest.mock.patch.object(common, 'run_quiet', return_value=(code, out))
+    def ps(self, code=0, out='python autopilot.py _probe_beat /state/job\n'):
+        return unittest.mock.patch.object(procinfo, 'read_output', return_value=(code, out))
 
     def test_the_posix_command_is_ps_for_the_pid(self):
-        with unittest.mock.patch.object(common, 'WINDOWS', False), self.ps() as run:
+        with unittest.mock.patch.object(procinfo, 'ON_WINDOWS', False), self.ps() as run:
             self.assertEqual(probe.process_command(4321),
                              'python autopilot.py _probe_beat /state/job')
         self.assertEqual(run.call_args.args[0], ['ps', '-p', '4321', '-ww', '-o', 'command='])
-        self.assertIs(run.call_args.kwargs['stderr'], False)
 
     def test_the_windows_command_is_a_win32_process_query(self):
-        with unittest.mock.patch.object(common, 'WINDOWS', True), \
-                unittest.mock.patch.object(common.shutil, 'which', return_value=None), \
+        with unittest.mock.patch.object(procinfo, 'ON_WINDOWS', True), \
+                unittest.mock.patch.object(procinfo.shutil, 'which', return_value=None), \
                 self.ps() as run:
             probe.process_command(4321)
         argv = run.call_args.args[0]
@@ -2438,22 +2440,49 @@ class ProbeIdentity(unittest.TestCase):
         self.assertIn('.CommandLine', argv[-1])
 
     def test_the_windows_command_uses_pwsh_and_keeps_the_environment_when_it_exists(self):
-        with unittest.mock.patch.object(common, 'WINDOWS', True), \
-                unittest.mock.patch.object(common.shutil, 'which', return_value='pwsh.exe'), \
+        with unittest.mock.patch.object(procinfo, 'ON_WINDOWS', True), \
+                unittest.mock.patch.object(procinfo.shutil, 'which', return_value='pwsh.exe'), \
                 self.ps() as run:
             probe.process_command(4321)
         self.assertEqual(run.call_args.args[0][0], 'pwsh')
         self.assertIsNone(run.call_args.kwargs['env'])
 
     def test_the_posix_command_keeps_the_environment(self):
-        with unittest.mock.patch.object(common, 'WINDOWS', False), self.ps() as run:
+        with unittest.mock.patch.object(procinfo, 'ON_WINDOWS', False), self.ps() as run:
             probe.process_command(4321)
         self.assertIsNone(run.call_args.kwargs['env'])
 
     def test_an_unreadable_command_line_is_none(self):
-        for code, out in ((1, ''), (0, ''), (0, '  \n'), (None, 'no ps')):
+        for code, out in ((1, ''), (1, 'x'), (0, ''), (0, '  \n'), (None, '')):
             with self.subTest(code=code, out=out), self.ps(code, out):
                 self.assertIsNone(probe.process_command(55))
+
+    def test_a_tool_that_cannot_run_gives_no_command_line(self):
+        for error in (OSError('no ps'), subprocess.TimeoutExpired('ps', 15)):
+            with self.subTest(error=error), \
+                    unittest.mock.patch.object(subprocess, 'run', side_effect=error):
+                self.assertIsNone(probe.process_command(55))
+
+    def test_a_command_gets_its_environment_and_no_window(self):
+        done = subprocess.CompletedProcess([], 0, stdout='out')
+        for windows, flags in ((True, 0x08000000), (False, None)):
+            with self.subTest(windows=windows), \
+                    unittest.mock.patch.object(procinfo, 'ON_WINDOWS', windows), \
+                    unittest.mock.patch.object(subprocess, 'run', return_value=done) as run:
+                self.assertEqual(procinfo.read_output(['x'], env={'A': 'b'}), (0, 'out'))
+                sent = run.call_args.kwargs
+                self.assertEqual(sent['env'], {'A': 'b'})
+                self.assertEqual(sent.get('creationflags'), flags)
+
+    def test_the_output_is_stdout_only(self):
+        self.assertEqual(procinfo.read_output([sys.executable, '-c', 'import sys; print("out"); '
+                                               'print("err", file=sys.stderr); sys.exit(3)']),
+                         (3, 'out\n'))
+
+    def test_the_probe_asks_procinfo(self):
+        with unittest.mock.patch.object(procinfo, 'process_command', return_value='x') as ask:
+            self.assertEqual(probe.process_command(7), 'x')
+        ask.assert_called_once_with(7)
 
     def test_a_bad_pid_is_none_and_starts_nothing(self):
         with self.ps() as run:

@@ -667,16 +667,18 @@ class RunAndResume(EpicRepo):
         meta_path.write_text(json.dumps(meta), encoding='utf-8')
         flows.set_step(flow, '1', 'running', session=name)
         self.in_folder(self.repo)
-        with unittest.mock.patch.object(control, 'start_session',
-                                        return_value={'session': 'S2', 'flow': flow}) as start, \
+        with unittest.mock.patch.object(sessions, 'start_session', side_effect=lambda *a, **kw: {
+                'session': kw['sid'], 'flow': flow}) as start, \
                 redirect_stdout(io.StringIO()) as out:
             control.cmd_resume(argparse.Namespace(session=name))
         args, kwargs = start.call_args
         self.assertEqual(args[4], flow)
-        self.assertEqual(args[5], {'step': '1', 'design': DESIGN, 'context': {'files': []}})
+        self.assertEqual(args[5], {'step': '1', 'design': DESIGN, 'context': {'files': []},
+                                   'restore_from': name})
         self.assertEqual(Path(os.getcwd()).resolve(), wt.resolve())
-        self.assertEqual(json.loads(out.getvalue())['step'], '1')
-        self.assertEqual(self.flow_json(flow)['steps']['1']['session'], 'S2')
+        result = json.loads(out.getvalue())
+        self.assertEqual((result['step'], result['session']), ('1', kwargs['sid']))
+        self.assertEqual(self.flow_json(flow)['steps']['1']['session'], kwargs['sid'])
         self.assertEqual(control.resume_extra({'kind': 'run', 'repo': 'r', 'flow': 'f'}), {})
 
 

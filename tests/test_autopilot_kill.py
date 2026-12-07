@@ -5,8 +5,10 @@ finally block, no lock release). It checks the state folder, runs the same comma
 no kill and compares the end state with a twin run that had no kill. Every test uses its own
 temporary state folder, never the user's.
 """
+import argparse
 import collections
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -145,12 +147,25 @@ def reap(pids):
         stop_pid(pid)
 
 
+def remove_folder(tmp):
+    """Remove a TemporaryDirectory. Windows: a process that was just stopped can hold its files
+    for a moment after its end, so try again for a short time."""
+    end = time.monotonic() + 10
+    while True:
+        try:
+            return tmp.cleanup()
+        except PermissionError:
+            if os.name != 'nt' or time.monotonic() >= end:
+                raise
+            time.sleep(0.1)
+
+
 class KillCase(unittest.TestCase):
     """A test with its own temporary folder and state folder."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        self.addCleanup(remove_folder, tmp)
         self.dir = Path(tmp.name).resolve()
         self.state = self.dir / 'state'
         patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state)})
@@ -889,7 +904,7 @@ class LockTable(KillCase):
         self.assertEqual(list(lock_table()), [
             '`run --new-worktree`', 'single-run `publish`', 'story `publish`',
             '`design start`, `design worktree`', '`run --step`', '`design merge`',
-            'queue answer'])
+            'queue answer', '`resume`'])
 
     def test_run_new_worktree(self):
         key = journal.digest('/repo', 'docs/plans/p.md')
@@ -943,6 +958,15 @@ class LockTable(KillCase):
         with questions.queue_lock(self.FLOW), journal.op_lock(ops, 'answer', qid, wait=1):
             self.assertEqual([p.name for p in common.held_locks()],
                              ['questions.lock', f'answer-{qid}.lock'])
+
+    def test_resume(self):
+        sdir = self.state / 'sessions' / 's1'
+        ops = journal.ops_dir(sdir=sdir)
+        self.check_row(ops, 'resume', None, sdir / 'ops' / 'resume.lock', inner=[self.git])
+        self.assertEqual(lock_table()['`resume`'][0], '`sessions/<old id>/ops/resume.lock`')
+        with journal.op_lock(ops, 'resume', wait=1), questions.queue_lock(self.FLOW):
+            self.assertEqual([p.name for p in common.held_locks()],
+                             ['resume.lock', 'questions.lock'])
 
     def test_an_operation_lock_inside_git_lock_names_both(self):
         with self.git(), self.assertRaisesRegex(journal.LockOrderError,
@@ -1265,6 +1289,24 @@ class RunNewWorktree(KillCase):
         self.assertEqual(json.loads(again.stdout.strip().splitlines()[-1])['session'],
                          out['session'])
         self.assertEqual(len(list((ctx.state / 'sessions').iterdir())), 1)
+
+    def test_the_rerun_keeps_the_edits_made_here_after_the_kill(self):
+        ctx = self.fixture(self.dir / 'case')
+        self.addCleanup(self.cleanup, ctx)
+        self.assertEqual(self.command(ctx, 'new-worktree.commit.done').returncode, KILLED)
+        edits = {'README.md': 'edited after the kill\n', 'gone.txt': 'back again\n',
+                 'src/new.py': 'print(2)\n'}
+        for name, text in edits.items():
+            (ctx.repo / name).write_text(text, encoding='utf-8')
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        out = json.loads(res.stdout.strip().splitlines()[-1])
+        meta = common.read_json(ctx.state / 'sessions' / out['session'] / 'session.json')
+        for name, text in edits.items():
+            self.assertEqual((ctx.repo / name).read_text(encoding='utf-8'), text, name)
+        self.assertFalse((ctx.repo / PLAN_REL).exists())  # not edited: it moved
+        self.assertEqual(meta['worktree']['restore_problems'],
+                         [f'{name}: changed after the copy, so it stays here' for name in edits])
 
     def test_a_run_of_the_plan_with_other_names_waits_for_the_unfinished_one(self):
         ctx = self.fixture(self.dir / 'case')
@@ -1717,6 +1759,23 @@ class Publish(KillCase):
         self.check_end(matrix.expected, 'add-cache', 'master', 'https://github.com/o/r/pull/11')
         self.assertEqual(matrix.expected['upstream'], 'origin/add-cache')
 
+    def test_a_rerun_without_flags_keeps_the_flags_of_the_killed_publish(self):
+        ctx = self.single_fixture(self.dir / 'flags')
+        body = ctx.folder / 'body.md'
+        body.write_text('the body of the user\n', encoding='utf-8')
+        res = run_cli(['publish', ctx.session, '--draft', '--title', 'A title of the user',
+                       '--body-file', str(body)], ctx.state, 'publish.push.done', cwd=ctx.cwd,
+                      env=ctx.env)
+        self.assertNotEqual(res.returncode, 0, explain(res))
+        body.unlink()
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        self.assertEqual([p['draft'] for p in json.loads(
+            (ctx.folder / 'prs.json').read_text(encoding='utf-8'))], [True])
+        [create] = [c for c in self.calls(ctx) if c[1:2] == ['create']]
+        self.assertIn('A title of the user', ' '.join(create))
+        self.assertIn('the body of the user', ' '.join(create))
+
     def test_a_single_run_publish_on_gitlab(self):
         """A GitLab publish that is not strict looks up the open request too: a rerun after
         the request was made opens no second one."""
@@ -2008,6 +2067,22 @@ class StoryOperations(KillCase):
             'alive': True, 'the_story_session': True}])
         self.assertEqual((end['state'], end['plan']), ('running', STORY_PLAN))
         self.assertEqual(end['history'], [('queued', 'planning'), ('planning', 'running')])
+
+    def test_a_refused_story_launch_leaves_no_journal(self):
+        """The launch dies before it makes a session: the journal goes, so a run of the
+        story with another plan is not blocked."""
+        ctx = self.story_fixture(self.dir / 'case')
+        args = argparse.Namespace(flow=ctx.flow, force=True, max_restarts=5)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(ctx.wt)
+        with mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(ctx.state)}), \
+                mock.patch.object(sessions, 'launch_reserved',
+                                  side_effect=lambda *a: common.die('refused')), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            runcmd.run_story(args, str(ctx.wt), Path(STORY_PLAN),
+                             {'step': '1', 'design': DESIGN}, [])
+        self.assertEqual(left_journals(ctx.state, 'run-step'), [])
 
     def test_a_kill_after_set_step_adds_no_second_running_line(self):
         """mark-running checks the flow record: the story is running with the reserved

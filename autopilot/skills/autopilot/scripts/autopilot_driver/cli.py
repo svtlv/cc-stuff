@@ -22,9 +22,10 @@ from .probe import NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .flows import KINDS, STAGES, STEP_STATES
 from .flowcmd import (
-    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_kind, cmd_flow_release,
-    cmd_flow_start, cmd_flow_status, cmd_flow_stop)
+    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_kind, cmd_flow_publish_choice,
+    cmd_flow_release, cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
+from .recover import cmd_flow_recover
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -359,6 +360,7 @@ def build_parser(description=None):
                    help='without it the flow starts in triage (kind pending): see flow kind')
     s.add_argument('--task', required=True, help='the task of the user, in one line')
     s.add_argument('--base', help='the base branch (default: the current branch)')
+    s.add_argument('--plan', help='the plan file, when a plan file is the input of the flow')
     s.set_defaults(fn=cmd_flow_start)
     s = flow.add_parser('kind', help='record the triage result of a pending flow (once)')
     s.add_argument('--flow', required=True)
@@ -366,6 +368,12 @@ def build_parser(description=None):
                    help='simple: one story; complex: an epic')
     s.add_argument('--reason')
     s.set_defaults(fn=cmd_flow_kind)
+    s = flow.add_parser('publish-choice', help='record what the user chose for the publish of '
+                                               'a single run')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--mode', choices=['pr', 'push', 'off'], default='pr')
+    s.add_argument('--draft', action='store_true')
+    s.set_defaults(fn=cmd_flow_publish_choice)
     s = flow.add_parser('stop', help='stop the whole flow: no new runner, stop its sessions')
     s.add_argument('--flow', required=True)
     s.add_argument('--after-task', action='store_true',
@@ -382,6 +390,11 @@ def build_parser(description=None):
     s.add_argument('--timeout', type=int, default=6900)
     s.add_argument('--json', action='store_true', help='the full report instead of text')
     s.set_defaults(fn=cmd_flow_next)
+    s = flow.add_parser('recover', help='after a kill: one action and one brief for each lost '
+                                        'worker, session and unfinished operation (changes nothing)')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--json', action='store_true', help='the full result instead of text')
+    s.set_defaults(fn=cmd_flow_recover)
     s = flow.add_parser('list', help='the flows of this repository (any of its worktrees)')
     s.add_argument('--repo', help='a folder of the repository (default: the current folder)')
     s.add_argument('--active', action='store_true', help='only flows that still run')

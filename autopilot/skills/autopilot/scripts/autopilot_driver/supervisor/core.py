@@ -18,23 +18,30 @@ from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
 from ..sessions import register_lock
+from ..uncommitted import RESUME_LOST
 from ..watch import tail_run, WAIT_QUIET
 from .prompts import describe_prompt
+from .restore import RestoreMixin
 
 
 class ResumeBlocked(Exception):
     """Restarting this worktree run would lose its progress."""
 
 
-class SupervisorCore:
+class SupervisorCore(RestoreMixin):
     """State and events, the launch of each attempt, the runner process and the run loop."""
 
     def __init__(self, sdir):
         self.sdir = Path(sdir)
         self.meta = read_json(self.sdir / 'session.json')
         self.state = read_json(self.sdir / 'state.json', {}) or {}
+        self.restored = None    # the lost session whose state this supervisor took over
+        prior = self.prior_state()
+        self.drop_ended_state()
         self.state.update({'status': 'running', 'pid': os.getpid(), 'attempt': 0,
                            'restarts': [], 'started': now()})
+        if prior:
+            self.restore_state(*prior)  # keeps the counters
         self.state.setdefault('events', [])
         self.state['seq'] = self.state.get('last_seq', self.state.get('seq')) or 0
         self.replay_events()
@@ -64,6 +71,8 @@ class SupervisorCore:
         self.state.setdefault('task_log', {})
         self.router_mark = None  # (agrouter.log path, size) when a codex step started
         self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
+        # a restored limit that the new runner has not come to yet: its start lines do not end it
+        self.limit_kept = bool(self.restored and self.state.get('limit'))
         try:
             self.setup = model_setup(self.meta['repo'], self.meta.get('cli_args'),
                                      self.meta.get('executor'))
@@ -209,10 +218,16 @@ class SupervisorCore:
                     result.append(arg)
             argv = result
             argv.append('--external-review-tool=none')
+        # marked before the start: a kill before the pid is saved makes a resume look for it
+        self.state.update(child_pid=None, child_token=None, spawning=True)
+        self.save()
         self.proc = subprocess.Popen(**command_kwargs(argv), cwd=cwd, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, **kwargs)
-        self.state['child_pid'] = self.proc.pid
+        common.crash_point('proc.runner.spawned')
+        self.state.update(child_pid=self.proc.pid, spawning=False)
+        # saved at once: a kill from here on leaves a recorded runner that a resume can stop
+        self.save()
         threading.Thread(target=self.reader, daemon=True).start()
 
     def break_external_review(self):
@@ -284,6 +299,8 @@ class SupervisorCore:
             self.spawn()
         except ResumeBlocked as exc:
             return exc
+        common.crash_point('proc.runner.started')
+        self.state['child_token'] = common.process_token(self.proc.pid)
         self.state['status'] = 'running'
         self.event('started', attempt=self.state['attempt'])
         if self.head is None:
@@ -321,7 +338,9 @@ class SupervisorCore:
         text = '\n'.join(lines[-30:])
         if FATAL_RE.search(text):
             return 'fatal', err
-        if self.state.get('limit') or STRONG_LIMIT_RE.search(text):
+        # a runner that failed before it came to a restored limit did not fail because of it
+        kept, self.limit_kept = self.limit_kept, False
+        if (self.state.get('limit') and not kept) or STRONG_LIMIT_RE.search(text):
             limit_line = (self.state.get('limit') or {}).get('message')
             return 'limit', limit_line or err
         return 'transient', err
@@ -338,6 +357,9 @@ class SupervisorCore:
                          text='did not start the runner', reason=problem)
             self.event('stopped', reason=problem)
             return
+        self.report_restored()
+        if not self.wait_restored_limit():
+            return
         max_restarts = int(self.meta.get('max_restarts', 5))
         streak, last_sig = 0, None
         while True:
@@ -346,7 +368,8 @@ class SupervisorCore:
                 self.state['status'] = 'failed'
                 self.state['last_error'] = str(rc)
                 log_decision(self.sdir, kind='recovery', by='autopilot',
-                             text='did not restart: it would redo finished tasks', reason=str(rc))
+                             text=f'{RESUME_LOST}{rc}',
+                             reason='a restart would redo finished tasks')
                 self.event('failed', error=str(rc), category='fatal',
                            reason='restarting would lose the progress on the run branch')
                 return

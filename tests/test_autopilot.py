@@ -110,6 +110,20 @@ FAKE = textwrap.dedent('''\
     args = [a for a in sys.argv[1:] if a != '--no-color']
     if args == ['--version']:
         print('ralphex v1.7.0-windows.4'); sys.exit(0)
+    if os.environ.get('FAKE_STARTS'):
+        # one line for each start: its command, its process, the time, and the runners that
+        # started before it and still live
+        import json, time
+        from autopilot_driver import common
+        log = Path(os.environ['FAKE_STARTS'])
+        before = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
+        before = [json.loads(s) for s in before]
+        with log.open('a', encoding='utf-8') as fh:
+            fh.write(json.dumps({
+                'argv': sys.argv, 'cwd': os.getcwd(), 'pid': os.getpid(),
+                'token': common.own_token(), 'at': time.time(),
+                'alive': [s['pid'] for s in before
+                          if not common.owner_gone(s['pid'], s['token'])]}) + '\\n')
     def out(s, end='\\n'):
         sys.stdout.write(s + end); sys.stdout.flush()
     def gate():
@@ -225,6 +239,35 @@ FAKE = textwrap.dedent('''\
         subprocess.run(['git', 'commit', '-q', '-m', 'Task 1: ' + plan.stem], check=True,
                        capture_output=True)
         sys.exit(0)
+    if mode == 'gates':
+        # a run that the test leads: each task and each review round ends when its gate, a file
+        # in FAKE_GATES, is there. The wait prints nothing: the runner outlives its supervisor.
+        import time
+        def wait_gate(name):
+            for _ in range(6000):
+                if Path(os.environ['FAKE_GATES'], name).exists():
+                    return
+                time.sleep(0.05)
+            sys.exit(3)  # the test is gone
+        def section(name):
+            out('--- ' + name + ' ---')
+            out('agrouter: selection: {"cli":"claude","model":"claude-opus-5-5","effort":"high"}')
+        plan, n = Path(args[0]), 0
+        while '- [ ] ' in plan.read_text(encoding='utf-8'):
+            n += 1
+            section('task iteration %d' % n)
+            box = plan.read_text(encoding='utf-8').split('- [ ] ', 1)[1].splitlines()[0]
+            wait_gate(box)
+            text = plan.read_text(encoding='utf-8')
+            plan.write_text(text.replace('- [ ] ' + box, '- [x] ' + box), encoding='utf-8')
+            Path(box + '.txt').write_text(box, encoding='utf-8')
+            subprocess.run(['git', 'add', '-A'], check=True, capture_output=True)
+            subprocess.run(['git', 'commit', '-q', '-m', 'work: ' + box], check=True,
+                           capture_output=True)
+        for name in ('claude review 1', 'claude review 2'):
+            section(name)
+            wait_gate(name)
+        sys.exit(0)
     if mode in ('review', 'review-later'):
         import signal, time
         if '--external-review-tool=none' in args:
@@ -308,6 +351,7 @@ FAKE = textwrap.dedent('''\
         sys.exit(0)
     if mode == 'limit-wait':
         import time
+        out('progress log: .ralphex/progress/progress-p.txt')  # a start line of the real runner
         out('--- task iteration 1 ---')
         out('[26-01-01 10:00:00] I am adding rate limit middleware to the API')
         out('[26-01-01 10:00:01] Task 1: add rate limiting')
@@ -1282,6 +1326,7 @@ class HostPortability(unittest.TestCase):
                                                        512, create=True), \
                             unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
                             unittest.mock.patch.object(threading, 'Thread'):
+                        spawn.return_value.pid = 4321  # spawn saves it
                         sup.spawn()
                     kwargs = spawn.call_args.kwargs
                     self.assertEqual(kwargs['args'],
@@ -1305,6 +1350,7 @@ class HostPortability(unittest.TestCase):
                                                    512, create=True), \
                         unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
                         unittest.mock.patch.object(threading, 'Thread'):
+                    spawn.return_value.pid = 4321  # spawn saves it
                     sup.spawn()
                 kwargs = spawn.call_args.kwargs
                 self.assertEqual(kwargs['creationflags'], 512 | 0x08000000)
@@ -1320,6 +1366,7 @@ class HostPortability(unittest.TestCase):
                 with unittest.mock.patch.object(common, 'WINDOWS', False), \
                         unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
                         unittest.mock.patch.object(threading, 'Thread'):
+                    spawn.return_value.pid = 4321  # spawn saves it
                     sup.spawn()
                 kwargs = spawn.call_args.kwargs
                 self.assertTrue(kwargs['start_new_session'])
@@ -2677,6 +2724,27 @@ class Publish(unittest.TestCase):
         rgit = json.loads(report.stdout)['git']
         self.assertEqual((rgit['branch'], len(rgit['commits'])), ('add-cache', 1))
         self.assertIn('Opened pull request', rgit['published'])
+
+    def test_the_recorded_choice_of_the_user_holds_without_the_flags(self):
+        self.work('add-cache')
+
+        def ap(*args):
+            res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo,
+                                 env=self.env, capture_output=True, text=True)
+            return json.loads(res.stdout.strip().splitlines()[-1])
+        flow = ap('flow', 'start', '--kind', 'simple', '--task', 'add a cache')['flow']
+
+        def run():
+            sid = self.session('master')
+            path = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid / 'session.json'
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), flow=flow)))
+            return sid
+        ap('flow', 'publish-choice', '--flow', flow, '--mode', 'off')
+        out = self.publish(run())
+        self.assertEqual((out['mode'], out['pushed']), ('off', False), out)
+        ap('flow', 'publish-choice', '--flow', flow, '--draft')
+        out = self.publish(run())
+        self.assertEqual((out['mode'], out['pr']['draft']), ('pr', True), out)
 
     def test_feature_worktree_targets_the_branch_it_was_created_from(self):
         git(self.repo, 'branch', 'develop')

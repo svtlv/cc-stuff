@@ -69,7 +69,7 @@ chat can continue.
 | Stories in parallel | A story starts only after all the stories it depends on are merged. At most 3 stories are active at a time. Each story has its own worktree, branch and pull request into the integration branch `epic/<slug>`. |
 | A story is finished | The driver merges it into `epic/<slug>` at once and pushes, so dependent stories do not wait for a person. The final pull request from `epic/<slug>` into the base branch is the review gate. |
 | A merge conflict | The story and every story that needs it become `blocked`. Its worker merges `epic/<slug>` into the story branch, resolves the conflict and publishes again; when it cannot, you get a `recovery` question. |
-| A worker is lost | Every worker holds a lease. The chat starts a new worker with a resume brief; a live runner session continues and a stopped one resumes. After 3 restarts of one story, you choose: retry, skip the story or stop the flow. |
+| A worker is lost | Every worker holds a lease. The chat runs `AP flow recover`, which gives one action and a brief for each lost part. The chat sends the brief to the worker, or starts a new one with it. A live runner session continues, a lost or stopped one resumes, and a finished stage is not repeated. After 3 restarts of one story, you choose: retry, skip the story or stop the flow. |
 | The chat is lost | A new chat finds the flow with `AP flow list --active` and continues with `AP flow next`. The open question comes back with its old deadline. |
 | No subagents in the host | Inline mode: the chat takes both roles with the same commands, one story at a time, and never blocks on its own question. |
 | "Stop" | `AP flow stop` cancels the open questions, stops every runner of the flow and refuses new launches. "Stop after the current task" lets each runner reach its task boundary first: the commit of the task. |
@@ -152,7 +152,8 @@ changes and lost workers.
 | Plan finished, you want changes | With `decide = 0` the run starts at once, so a change stops it first. Else ask any time before the run ("drop task 3", "use Redis instead"), as many rounds as you like. Small changes are edited in place, keeping checked boxes; bigger ones are re-planned. Each round shows a task-level diff and is checked against ralphex's format. A replaced plan is kept as a backup. Mid-run changes stop the run at a safe point, edit, and resume. |
 | "Continue with implementation?" | Answered "no" by the plan step; implementation starts only after you choose it, or at once with `decide = 0`. |
 | Run fails (crash, kill, network) | Restarted after 30 s, 60 s, 120 s … up to 5 times; finished tasks are kept. |
-| A driver command is killed (closed terminal, reboot, power loss) | Run the same command again. `run`, `publish`, `design start`, `design worktree`, `design merge` and `question answer` continue at the first open step. They do not push, open a pull request, merge or send an answer twice (`resumed: true`). |
+| A driver command is killed (closed terminal, reboot, power loss) | Run the same command again. `run`, `resume`, `publish`, `design start`, `design worktree`, `design merge` and `question answer` continue at the first open step. They do not push, open a pull request, merge or send an answer twice (`resumed: true`). In a flow, `AP flow recover` names the command. |
+| A session is lost (its supervisor was killed) | `AP resume <session>` starts it again, a run or a plan session: the same runner arguments, folder, flow and story. A runner that the dead supervisor left behind is stopped first, so two runners never work on one plan. See "After a Kill" below. |
 | Codex can't do the external code review (not installed, logged out) | Setup tells you up front; runs skip the review automatically and say why. If Codex fails mid-review, the run restarts without it, keeping finished tasks. |
 | You want to skip the external review | Say so: before the run it starts without it; during the run it ends the review at once (ralphex's manual break) or as soon as the review starts. |
 | Plan review | ralphex reviews the plan itself after it writes it (ralphex.windows v1.7.0-windows.4 or newer). It asks which reviewer to use: External reviewer (Codex in the Claude setup), Same agent (read-only), or Skip review. Autopilot relays the question with a recommendation (External reviewer by default, Same agent when ralphex does not offer it) and takes it after 10 minutes without a reply. You see each finding with an assessment and pick which to apply (after 15 minutes: the critical and major ones). The ralphex planner then edits the plan. Drafts are not reviewed by another model, so planning stays one question at a time. `/autopilot-plan --review <file>` reviews an existing plan the same way. |
@@ -167,7 +168,7 @@ changes and lost workers.
 | You want to skip a plan review | Say "skip the Claude review", "skip the Codex review", or "skip the plan review". The plan is kept as written and the skip is logged. A missing or logged-out reviewer is skipped automatically. |
 | Usage limit | ralphex retries the same step every 15 minutes (autopilot adds `--wait` when your config lacks `wait_on_limit`); if ralphex exits instead, autopilot waits until the reported reset time and restarts. You see which tool is limited and when it resets, never a false "hung" or error. A reset hours away gets a decision with a 5-minute default: continue on Codex, skip the limited external review, or wait. |
 | Same error three times with no progress | The driver stops; the agent diagnoses and fixes. |
-| Driver gives up (fatal error, restart limit) | The agent recovers on its own: known fixes (worktree instead of a dirty tree, stale worktree cleanup, config fixes, router bypass when the key fails) or a diagnosed code/plan fix committed on the run's branch, then starts again. Up to 3 rounds; never destructive git commands. |
+| Driver gives up (fatal error, restart limit) | The agent recovers on its own: known fixes (worktree instead of a dirty tree, a restart in the worktree that the run already has, config fixes, router bypass when the key fails) or a diagnosed code/plan fix committed on the run's branch, then starts again. Up to 3 rounds; never destructive git commands. |
 | Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan draft (accept or revise), the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
 | You don't answer | Each critical question has a recommended answer, chosen with a reason, and a response time that fits it: 10 min for planner questions, 15 min for triage, 30 min for the plan draft, 60 min for the epic draft, the design review and the decision to implement (each question is shown again once before it ends; say "wait" for more). Then the recommendation is taken and the work continues to the end. `decide = 0` means: do not ask about implementation. Response times are the only autopilot setting: set them in the repository's `.autopilot/config` (committed) or your `~/.config/autopilot/config`. Installing software and credentials always wait for you. |
 | You ask about or change the run mid-way | The chat that started it stays in charge: it answers from the log and the branch's commits while the run continues. Code, plan or model changes go through a safe point: "pause after this task", change, "resume". `resume` refuses while ticked work has no commit, and lists the files to commit or discard. |
@@ -182,6 +183,38 @@ in the background, so you can keep chatting during a run; elsewhere it runs
 in the foreground with commentary updates (see the table under Install).
 When the host supports subagents, the workers are subagents; without them
 the chat works inline, one story at a time, with the same commands.
+
+### After a Kill
+
+The state on disk survives a kill (a reboot, a power loss, a closed
+terminal). The chat or a worker that comes back continues from it:
+
+```
+kill ─► work of a flow? ─ yes ─► AP flow recover --flow <flow> ─► one action for each lost part
+                        └ no ──► a lost session: AP resume <session>
+                                 a stopped command: the same command again
+```
+**Note:** `flow recover` only reads the state. It finds each lost worker,
+session and command, and says what continues it.
+
+A session is lost when its supervisor is dead but the session did not end.
+`AP resume` then also restores the state of the lost supervisor:
+
+| State | After the resume |
+|---|---|
+| A usage-limit wait | A retry time in the future stays: the supervisor waits only the rest. When the time has passed, the runner starts at once. A limit that ralphex handles restores only the record. |
+| A queued "stop after this task" | It still stops the run at the next task end or review round end. |
+| An open question | In a flow, it stays open with the same id and timer. An answer that you give in between is kept. It goes to the runner only when the runner asks the same question again. Outside a flow, the new runner asks again with a new id and a new timer. |
+| The restart counters | They go on. |
+
+**Note:** a session that ended as `stopped` or `failed` restores nothing.
+It resumes with new counters, no queued stop and no limit wait.
+
+A resume changes no file of the run folder first: no commit, no rebase and
+no plan edit. When a change must come first, autopilot says
+`exact resume lost: <reason>`. For ticked work with no commit, it asks you
+to commit or discard that work. The full rules are in
+[recovery.md](skills/autopilot/references/recovery.md).
 
 ### How Questions Are Shown
 
@@ -252,8 +285,11 @@ every flag.
 | Command | Purpose |
 |---|---|
 | `flow start`, `flow kind`, `flow status`, `flow list`, `flow stop` | Start a flow (in triage without `--kind`), record the triage result, show the state for a new chat, find the flows of a repository, stop a whole flow |
+| `flow publish-choice` | Record that the user wants a push only, no push or a draft pull request; `publish` applies it, also after a kill |
 | `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
 | `flow next` | The orchestrator's watch call for the whole flow |
+| `flow recover` | What continues a flow after a kill: one action (`finish-op`, `watch`, `resume`, `continue`, `new-worker` or `blocked`) and a brief for each lost part. It changes nothing |
+| `resume` | Start a stopped, failed or lost session again, a run or a plan session |
 | `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
 | `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
 | `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
@@ -275,15 +311,15 @@ config key for it. See "Which Account Is Limited" in
 
 | Modules | Concern |
 |---|---|
-| `common`, `procinfo`, `journal`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks, durable writes; process start tokens; step journals of multi-step operations (kill safety); runner output patterns; response times; usage limits; INI configs |
+| `common`, `procinfo`, `journal`, `patterns`, `timing`, `limits`, `ini` | constants, processes, Git, locks, durable writes; process start tokens and command lines; step journals of multi-step operations (kill safety); runner output patterns; response times; usage limits; INI configs |
 | `templates`, `configfile`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, atomic writes of config files, routing docs and the wrapper (`set-docs`, `upgrade-wrapper`), tool versions, host capabilities, `doctor` |
 | `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `control` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, stop and resume |
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
-| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `questions`, `steps`, `epicmerge`, `gitlock` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the question queue, stories in Git, `design merge`, the Git locks of a flow |
+| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `recover`, `questions`, `steps`, `epicmerge`, `gitlock` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design merge`, the Git locks of a flow |
 | `account`, `chataccount`, `quota` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
 | `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check, and the `probe codex-resume` check |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
-| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention` |
+| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `restore` (the state of a lost supervisor) |
 | `cli` | the argparse parser and `main` |
 
 The full module table and the import order are in "Code Layout" in

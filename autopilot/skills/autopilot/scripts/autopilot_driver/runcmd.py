@@ -111,9 +111,14 @@ def run_story(args, repo, plan, story, cli_args):
                               data={'cli_args': cli_args}, resume=resumable, reconcile=replace)
             run = j.step('reserve', lambda: {'session': sessions.new_session_id('run')})['session']
             extra = {'step': sid, 'design': story['design'], 'op_id': j.op_id}
-            result = j.step('launch', lambda: sessions.launch_reserved(
-                run, 'run', target, j.data['cli_args'], args.max_restarts, flow, extra),
-                check=lambda: sessions.launched(run))
+            try:
+                result = j.step('launch', lambda: sessions.launch_reserved(
+                    run, 'run', target, j.data['cli_args'], args.max_restarts, flow, extra),
+                    check=lambda: sessions.launched(run))
+            except SystemExit:  # the launch was refused
+                if not (state_root() / 'sessions' / run / 'session.json').is_file():
+                    j.finish()  # it made no session: a run of another plan is not blocked
+                raise
 
             def mark_running():
                 try:
@@ -200,7 +205,7 @@ def run_in_new_worktree(args, cli_args):
                 place_check(args, repo, plan, 'worktree')
             try:
                 j = journal.begin(folder, 'new-worktree', key, params=params,
-                                  steps=NEW_WORKTREE_STEPS)
+                                  steps=NEW_WORKTREE_STEPS, data={'cli_args': cli_args})
             except journal.JournalError as exc:
                 die(str(exc))
             if 'target' not in j.data:
@@ -211,7 +216,8 @@ def run_in_new_worktree(args, cli_args):
             os.chdir(wt['path'])
             sid = j.step('reserve', lambda: {'session': sessions.new_session_id('run')})['session']
             result = j.step('launch', lambda: sessions.launch_reserved(
-                sid, 'run', j.data['plan_rel'], cli_args, args.max_restarts, args.flow,
+                sid, 'run', j.data['plan_rel'], j.data.get('cli_args', cli_args),
+                args.max_restarts, args.flow,
                 {'source_repo': repo, 'worktree': wt}), check=lambda: sessions.launched(sid))
             resumed = j.resumed
             j.finish()

@@ -26,7 +26,7 @@ def report(sdir, st, since):
             tail = fh.read().decode('utf-8', 'replace').splitlines()[1 if offset else 0:]
         activity = [clean_line(l)[:220] for l in tail if clean_line(l)
                     and not clean_line(l).startswith('=====')][-10:]
-    alive = common.pid_alive(st.get('pid'))
+    alive = not common.owner_gone(st.get('pid'), st.get('pid_token'))
     status, waiting = st.get('status'), st.get('waiting')
     fresh = before_unsaved_prompt(st, events_since(sdir, st, since))
     if answer_pending(sdir, st):
@@ -196,7 +196,7 @@ def claimed(sdir, meta, waiting):
 
 
 WAIT_QUIET = {'section', 'started', 'answered', 'auto-answer', 'waiting', 'limit-retry',
-              'transient', 'extended', 'wake', 'sleep-guard'}
+              'transient', 'extended', 'wake', 'sleep-guard', 'prompt-restored'}
 
 
 def seen_file(worker):
@@ -244,7 +244,7 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None):
             new_prompt = st.get('status') == 'waiting' and not answer_pending(sdir, st) and (
                 prompt_after is None or prompt.get('id', 0) > prompt_after)
             ended = st.get('status') in ('done', 'failed', 'stopped')
-            if new_prompt or ended or not common.pid_alive(st.get('pid')) \
+            if new_prompt or ended or common.owner_gone(st.get('pid'), st.get('pid_token')) \
                     and st.get('status') != 'starting':
                 break
             if any(e['kind'] not in WAIT_QUIET for e in fresh):

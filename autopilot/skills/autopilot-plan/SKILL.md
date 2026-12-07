@@ -239,6 +239,10 @@ prompt (usually the draft, as revise feedback).
 **`⚠` error or restart line** — Post the line. A restart happens
 automatically; the runner keeps earlier answers.
 
+**`LOST`** — The supervisor died. Run `AP resume <session>`: the same
+planner starts again. Watch the new session ("After a Kill" in
+`recovery.md`).
+
 **`FAILED`** — Show the error lines, then recover per `recovery.md` and
 start `AP plan` again with the same description and `--flow`. Stop only
 when recovery needs the user or 3 rounds are used.

@@ -1,9 +1,11 @@
-"""Process facts: the agent host of this process, the start token of a pid, the PowerShell
-command of Windows, a child that outlives a killed parent."""
+"""Process facts: the agent host of this process, the start token and the command line of a
+pid, the PowerShell command of Windows, a child that outlives a killed parent."""
 import os
 import shutil
 import subprocess
 import tempfile
+
+ON_WINDOWS = os.name == 'nt'
 
 
 def detect_host():
@@ -102,6 +104,53 @@ def process_token(pid):
         return None
     out = ' '.join(res.stdout.split())
     return out if res.returncode == 0 and out else None
+
+
+def read_output(argv, env=None):
+    """(exit code, stdout) of a short command; (None, '') when it cannot run."""
+    no_window = {'creationflags': 0x08000000} if ON_WINDOWS else {}  # CREATE_NO_WINDOW
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', env=env,
+                             errors='replace', timeout=15, stdin=subprocess.DEVNULL, **no_window)
+    except (OSError, subprocess.SubprocessError):
+        return None, ''
+    return res.returncode, res.stdout
+
+
+def process_command(pid):
+    """The command line of process pid, or None when it cannot be read."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if ON_WINDOWS:
+        argv, env = powershell_command(
+            f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine')
+    else:
+        argv, env = ['ps', '-p', str(pid), '-ww', '-o', 'command='], None
+    code, out = read_output(argv, env=env)
+    return out.strip() or None if code == 0 else None
+
+
+def process_list():
+    """(pid, command line) of every process, one line each; None when they cannot be read."""
+    if ON_WINDOWS:
+        argv, env = powershell_command(
+            'Get-CimInstance Win32_Process | ForEach-Object '
+            '{ "$($_.ProcessId) $($_.CommandLine -replace \'[\\r\\n]+\', \' \')" }')
+    else:
+        argv, env = ['ps', '-A', '-ww', '-o', 'pid=,command='], None
+    code, out = read_output(argv, env=env)
+    if code != 0:
+        return None
+    found = []
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(' ')
+        if pid.isdigit():
+            found.append((int(pid), command.strip()))
+    return found or None
 
 
 _OWN_TOKEN = None

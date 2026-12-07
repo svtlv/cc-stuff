@@ -79,7 +79,9 @@ The supervisor starts as a user job in a clean environment (`_supervise` in
 lives, the runner lives too: the end of the chat, a limit episode, an
 account switch, a change of owner chat and a wake do not stop it. A
 supervisor crash is a different case. It closes the pipes of the runner, and
-the runner can die. The recovery from a crash belongs to later stories.
+the runner can die. `AP resume <session>` recovers from this: it stops a
+runner that is left, and the new supervisor waits only until the old retry
+time ("After a Kill" in `recovery.md`). No automatic restart exists yet.
 
 A sleeping machine stops the in-place retries. So the supervisor holds an
 idle-sleep assertion from the start of the run to its end. It releases the

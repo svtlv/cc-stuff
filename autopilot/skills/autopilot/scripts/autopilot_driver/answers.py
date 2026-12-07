@@ -1,4 +1,5 @@
 """Answer prompts: answer, recommend, extend, skip-review and log."""
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -26,6 +27,29 @@ def open_prompt(sdir, meant=None):
     if answer_pending(sdir, st):
         die('this prompt is already answered; run wait for the next one')
     return w
+
+
+def describe_prompt(w):
+    return w.get('question') or w.get('prompt') or w.get('kind')
+
+
+def prompt_key(prompt):
+    """What makes two prompts the same one: the kind, the text and the options.
+
+    The text of a draft is the draft, and the text of the findings question of a plan review
+    includes its findings: an answer to the old ones must not reach new ones.
+    """
+    key = {'kind': prompt.get('kind'), 'question': describe_prompt(prompt),
+           'options': list(prompt.get('options') or prompt.get('actions') or [])}
+    if prompt.get('draft_file'):
+        try:
+            key['draft'] = hashlib.sha1(Path(prompt['draft_file']).read_bytes()).hexdigest()
+        except OSError:
+            key['draft'] = None
+    findings = (prompt.get('review') or {}).get('findings')
+    if findings:
+        key['findings'] = [[f.get('severity'), f.get('text')] for f in findings]
+    return key
 
 
 def build_answer(w, args):
@@ -123,7 +147,7 @@ def cmd_skip_review(args):
     """Skip the external code review of a run: now if it runs, otherwise when it starts."""
     sdir = session_dir(args.session)
     st = read_json(sdir / 'state.json', {}) or {}
-    if not common.pid_alive(st.get('pid')):
+    if common.owner_gone(st.get('pid'), st.get('pid_token')):
         die('the session is not running')
     common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps(
         {'skip_external': True, 'by': args.by, 'reason': args.reason}))

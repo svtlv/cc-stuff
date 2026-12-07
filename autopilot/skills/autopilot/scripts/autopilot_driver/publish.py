@@ -15,6 +15,8 @@ from .gitlock import git_guard, publish_lock
 from .remotes import git_remote, remote_host, remote_sha, repo_args, safe_url
 
 TOOLS = {'github': 'gh', 'gitlab': 'glab'}
+# the result line that record() of push_run logs
+RESULT_RE = re.compile(r'(Opened (draft )?|Updated )pull request|Pushed |Did not publish')
 PUBLISH_STEPS = ('backlog', 'prepare', 'push', 'record-push', 'pull-request', 'record')
 
 
@@ -262,6 +264,10 @@ def push_run(args, sdir, meta, st, story, ops):
     journal when the tip is the one before or after its backlog commit. Another tip, or a story
     journal that recorded another run, makes a new run: settle_older logs the older one.
     """
+    if not story and meta.get('flow'):  # what the user chose in the chat: flow publish-choice
+        choice = (load_flow(meta['flow']) or {}).get('publish_choice') or {}
+        args.mode = args.mode or choice.get('mode')
+        args.draft = args.draft or bool(choice.get('draft'))
     mode = args.mode or 'pr'
     branch, folder, base, base_why = run_work(meta)
     if story:
@@ -352,13 +358,18 @@ def push_run(args, sdir, meta, st, story, ops):
     try:
         j = journal.begin(ops, 'publish', story[1] if story else None,
                           params={'branch': branch, 'mode': mode, 'base': base},
-                          steps=PUBLISH_STEPS, data={'tip': tip},
+                          steps=PUBLISH_STEPS,
+                          data={'tip': tip, 'asked': {'title': args.title, 'draft': args.draft,
+                                                      'body': body}},
                           reconcile=lambda old: settle_older(sdir, old),
                           resume=lambda old: known_tip(old, folder, branch, tip) and (
                               not (story and old.mark('record'))
                               or old.data.get('decided') == decided))
     except journal.JournalError as exc:
         die(str(exc))
+    # a rerun without these flags (the command of flow recover) keeps those of the first run
+    asked = j.data.get('asked') or {}
+    body = asked.get('body') if body is None else body
     done = j.step('backlog', lambda: {'backlog': publish_backlog(meta, branch, folder),
                                       'tip': branch_tip(folder, branch)},
                   check=lambda: backlog_commit(folder, branch, j.data.get('tip')))
@@ -372,11 +383,12 @@ def push_run(args, sdir, meta, st, story, ops):
     out['uncommitted'] = porcelain_paths(folder)
     if mode == 'pr':
         # Decided once per run, after the backlog commit, so a later commit of the user changes
-        # neither the draft nor result_id. --draft is of this call: added live, not stored.
+        # neither the draft nor result_id. --draft is no reason of the run: it is added live.
         if j.data.get('decided') != decided:
             j.store(reasons=draft_reasons(meta, st, sdir, folder, branch, local),
                     decided=decided)
-        reasons = (['--draft was set'] if args.draft else []) + j.data['reasons']
+        drafted = args.draft or asked.get('draft')
+        reasons = (['--draft was set'] if drafted else []) + j.data['reasons']
         out['draft_reasons'] = reasons
     # a story goes to the remote of its epic, also when another remote was added later
     recorded_remote = (load_flow(story[0])['epic'].get('remote')) if story else None
@@ -446,7 +458,8 @@ def push_run(args, sdir, meta, st, story, ops):
             default = (default_branch(meta['repo']) or '').removeprefix('origin/')
             base, base_why = default, f'{out["base"]} is not on {remote}: the default branch'
             out.update(base=base, base_why=base_why)
-    title = args.title or pr_title(st.get('plan_file') or meta['target'], branch)
+    title = args.title or asked.get('title') \
+        or pr_title(st.get('plan_file') or meta['target'], branch)
     draft = bool(reasons)
     if body is None and story:
         body = (f"Story {story[1]} of the epic `{meta.get('design') or 'design'}`: "

@@ -3,6 +3,7 @@ import argparse
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -13,8 +14,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import (common, control, events, plancheck, supervisor, timing,  # noqa: E402
-                              uncommitted)
+from autopilot_driver import (  # noqa: E402
+    common, control, events, plancheck, sessions, supervisor, timing, uncommitted)
 
 PLAN_REL = 'docs/plans/20261206-sample-plan.md'
 OPEN = """# Sample plan
@@ -661,13 +662,16 @@ class ResumeRefusesToSkipUncommittedWork(GitCase):
                 'cli_args': [], 'flow': None, 'max_restarts': 5}
         (self.sdir / 'session.json').write_text(json.dumps(meta), encoding='utf-8')
         (self.sdir / 'state.json').write_text(json.dumps({'status': 'stopped'}), encoding='utf-8')
+        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.tmp / 'state')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
 
     def resume(self):
         """(exit code, printed JSON, calls of start_session)."""
         out = io.StringIO()
-        with mock.patch.object(control, 'start_session',
+        with mock.patch.object(sessions, 'start_session',
                                return_value={'session': 'S2'}) as start, \
                 redirect_stdout(out):
             try:
@@ -705,6 +709,34 @@ class ResumeRefusesToSkipUncommittedWork(GitCase):
         self.assertIn('clean -f -- src/new.py', text)
         for bad in (' . ', ' .\n', ' -d', 'clean -fd', 'clean -fdx', 'reset --hard'):
             self.assertNotIn(bad, text + '\n')
+
+    def test_the_commands_leave_out_files_that_are_not_of_the_task(self):
+        (self.repo / 'notes.txt').write_text('mine\n', encoding='utf-8')
+        (self.repo / '.agrouter').mkdir()
+        (self.repo / '.agrouter/config').write_text('x\n', encoding='utf-8')
+        meta = common.read_json(self.sdir / 'session.json')
+        common.write_json(self.sdir / 'session.json', dict(meta, baseline={'notes.txt': 'abc'}))
+        self.tick()
+        text = self.resume()[1]['error']
+        commands = [line for line in text.splitlines() if line.startswith(('Commit', 'Or '))]
+        self.assertIn('clean -f -- src/new.py', commands[1])
+        self.assertNotIn('notes.txt', commands[1])
+        self.assertNotIn('.agrouter', commands[1])
+        # run the commit command: the user's file and the config stay out of the commit
+        command = commands[0].partition(': ')[2].replace(' commit -- ', ' commit -m task -- ')
+        for part in command.split(' && '):  # without a shell: cmd.exe has other quotes
+            git(self.repo, *shlex.split(part)[1:])
+        left = uncommitted.changed_files(self.repo)[0]
+        self.assertEqual(sorted(left), ['.agrouter/config', 'notes.txt'])
+
+    def test_a_reused_supervisor_pid_does_not_block_resume(self):
+        state = common.read_json(self.sdir / 'state.json', {}) or {}
+        common.write_json(self.sdir / 'state.json', dict(
+            state, status='running', pid=os.getpid(), pid_token='of an older process'))
+        self.assertFalse(common.session_active(common.read_json(self.sdir / 'state.json')))
+        code, out, start = self.resume()
+        self.assertEqual((code, out['session']), (0, 'S2'))
+        start.assert_called_once()
 
     def test_after_a_commit_resume_starts(self):
         self.tick()
