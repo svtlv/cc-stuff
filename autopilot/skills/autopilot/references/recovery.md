@@ -64,7 +64,7 @@ restores this state:
 |---|---|
 | Limit wait | The old retry time stays, and the supervisor waits only the rest. When that time has passed, the runner starts at once. When ralphex handles the limit, only the record is restored and ralphex keeps its own wait. |
 | Queued stop | A `stop --after-task` still stops the run at the next task end or review round end. |
-| Open prompt | Its queue question keeps its `qid`, its timer and its shown state. An answer in between is kept. It goes to the runner once, when the runner asks the same prompt again. |
+| Open prompt | In a flow, its queue question keeps its `qid`, its timer and its shown state. An answer in between is kept. It goes to the runner once, when the runner asks the same prompt again. Outside a flow, the new runner asks with a new id and a new timer: answer the new session. |
 | Counters | The restart and attempt counters go on. |
 
 **Note:** each row is one part of the state. A session that ended as
@@ -75,7 +75,9 @@ new run at once, and so would a spent restart counter.
 
 Recovery changes no file of the run folder before a resume: no commit, no
 rebase and no plan edit. When a change must come first, the exact resume is
-lost, and the log has the line `exact resume lost: <reason>`.
+lost, and the text starts with `exact resume lost: <reason>`. `AP resume`
+logs that line in the old session; `flow recover` only shows it. Before the
+user commits, check that the old runner does not work in the folder now.
 
 | Where | Reason | Step |
 |---|---|---|

@@ -1721,6 +1721,23 @@ class Publish(KillCase):
         self.check_end(matrix.expected, 'add-cache', 'master', 'https://github.com/o/r/pull/11')
         self.assertEqual(matrix.expected['upstream'], 'origin/add-cache')
 
+    def test_a_rerun_without_flags_keeps_the_flags_of_the_killed_publish(self):
+        ctx = self.single_fixture(self.dir / 'flags')
+        body = ctx.folder / 'body.md'
+        body.write_text('the body of the user\n', encoding='utf-8')
+        res = run_cli(['publish', ctx.session, '--draft', '--title', 'A title of the user',
+                       '--body-file', str(body)], ctx.state, 'publish.push.done', cwd=ctx.cwd,
+                      env=ctx.env)
+        self.assertNotEqual(res.returncode, 0, explain(res))
+        body.unlink()
+        res = self.command(ctx, None)
+        self.assertEqual(res.returncode, 0, explain(res))
+        self.assertEqual([p['draft'] for p in json.loads(
+            (ctx.folder / 'prs.json').read_text(encoding='utf-8'))], [True])
+        [create] = [c for c in self.calls(ctx) if c[1:2] == ['create']]
+        self.assertIn('A title of the user', ' '.join(create))
+        self.assertIn('the body of the user', ' '.join(create))
+
     def test_a_single_run_publish_on_gitlab(self):
         """A GitLab publish that is not strict looks up the open request too: a rerun after
         the request was made opens no second one."""

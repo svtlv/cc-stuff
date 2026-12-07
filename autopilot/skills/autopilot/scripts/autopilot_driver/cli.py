@@ -357,6 +357,7 @@ def build_parser(description=None):
                    help='without it the flow starts in triage (kind pending): see flow kind')
     s.add_argument('--task', required=True, help='the task of the user, in one line')
     s.add_argument('--base', help='the base branch (default: the current branch)')
+    s.add_argument('--plan', help='the plan file, when a plan file is the input of the flow')
     s.set_defaults(fn=cmd_flow_start)
     s = flow.add_parser('kind', help='record the triage result of a pending flow (once)')
     s.add_argument('--flow', required=True)

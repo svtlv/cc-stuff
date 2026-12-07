@@ -321,11 +321,11 @@ def new_command(cli, kind, target, cli_args, repo, prompt, review_only):
 
 def resumed_command(source, cli):
     """(session.json keys, decisions to log) of a session that resumes session source: the same
-    runner argv (also after an executor fallback), executor and policy, with no new choice. None
-    when source has no session.json in this state folder."""
+    runner argv (also after an executor fallback), executor and policy, with no new choice. It
+    ends the command when source has no runner command in this state folder."""
     old = read_json(state_root() / 'sessions' / source / 'session.json')
     if not isinstance(old, dict) or not old.get('argv'):
-        return None
+        die(f'cannot resume {source}: the state folder {state_root()} has no runner command of it')
     runner, *rest = old['argv']
     decisions = []
     if not (os.path.exists(runner) or shutil.which(runner)):  # an upgrade of the runner moved it
@@ -360,7 +360,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
             die(f"session already active for this target: {s['session']}")
     review_only = (extra or {}).get('mode') == 'review'
     source = (extra or {}).get('restore_from')
-    command, decisions = (resumed_command(source, cli) if source else None) or new_command(
+    command, decisions = resumed_command(source, cli) if source else new_command(
         cli, kind, target, cli_args, repo, prompt, review_only)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     reserved, sid = bool(sid), sid or new_session_id(kind)

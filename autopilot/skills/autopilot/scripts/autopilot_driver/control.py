@@ -47,6 +47,7 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
         common.kill_tree(st.get('pid'), graceful=False)
     if common.pid_alive(st.get('child_pid')):
         common.kill_tree(st.get('child_pid'))
+    end_lost(sdir, f'stopped by {by}')  # a supervisor that was killed wrote no end
     # a supervisor that was killed could not remove its own job from the service manager
     launch = (read_json(sdir / 'session.json', {}) or {}).get('launch')
     if not isinstance(launch, dict):
@@ -92,35 +93,61 @@ def resume_session(sdir, meta):
             newer = resumed_as(old, begun)
             if newer:
                 return dict(newer, resumed=True)
-            check_resume(meta)  # before any change: a refused resume leaves no trace
+            check_resume(sdir, meta)  # before any change: a refused resume starts nothing
         os.chdir(meta['repo'])
         j = journal.begin(folder, 'resume', params={'session': old}, steps=RESUME_STEPS,
                           data={'session': sessions.new_session_id(meta['kind'])})
         new = j.data['session']
         try:
             j.step('stop-orphan', lambda: {'pid': stop_orphan_runner(sdir, meta)})
+            if not sessions.launched(new):  # again: the runner could tick a task until its stop
+                check_work(sdir, meta)
         except FlowError:
             j.finish()  # nothing has started: the next resume begins again
             raise
         extra = dict(resume_extra(meta), restore_from=old)
-        result = j.step('launch', lambda: sessions.launch_reserved(
-            new, meta['kind'], meta['target'], meta.get('cli_args', []),
-            meta.get('max_restarts', 5), flow, extra), check=lambda: sessions.launched(new))
+        try:
+            result = j.step('launch', lambda: sessions.launch_reserved(
+                new, meta['kind'], meta['target'], meta.get('cli_args', []),
+                meta.get('max_restarts', 5), flow, extra), check=lambda: sessions.launched(new))
+        except SystemExit:  # the launch was refused
+            if not (state_root() / 'sessions' / new / 'session.json').is_file():
+                j.finish()  # it made no session: the next resume begins again
+            raise
         write_json(sdir / 'reported.json', {'t': now(), 'by': 'resume'})  # the new one carries on
         moved = j.step('rebind', lambda: questions.rebind(flow, old, new))
+        end_lost(sdir, f'resumed as {new}')  # after rebind: an ended session moves no question
         step = j.step('record-step', lambda: record_session(flow, extra.get('step'), new))
         j.finish()
         return {**result, **step, **({'rebound': moved} if moved else {}),
                 **({'resumed': True} if j.resumed else {})}
 
 
-def check_resume(meta):
-    """End the command when the session cannot start again now. Only the runner of a run skips
-    ticked work; autopilot commits nothing for it."""
-    blocked = uncommitted.resume_block(meta) if meta['kind'] == 'run' else None
-    if blocked:
-        die(blocked)
+def check_resume(sdir, meta):
+    """Refuse when the session cannot start again now."""
+    check_work(sdir, meta)
     sessions.refuse_launch(meta.get('flow'))  # a stopped flow starts no runner
+
+
+def check_work(sdir, meta):
+    """FlowError when the user must do a step first: autopilot changes and commits nothing for
+    it. The decision log of the session gets each reason once."""
+    blocked = uncommitted.resume_lost(meta, meta['kind'])
+    if not blocked:
+        return
+    why = blocked.partition('\n')[0]
+    if all(d.get('text') != why for d in common.read_jsonl(sdir / 'decisions.jsonl')):
+        log_decision(sdir, kind='recovery', by='autopilot', text=why,
+                     reason='autopilot changes no file of the run folder before a resume')
+    raise FlowError(blocked)
+
+
+def end_lost(sdir, why):
+    """Mark a lost session as stopped: nothing of its state is restored or asked again."""
+    st = read_json(sdir / 'state.json', {}) or {}
+    if sessions.session_lost(st):
+        write_json(sdir / 'state.json', dict(st, status='stopped', last_error=why,
+                                             ended=now(), updated=now()))
 
 
 def resumed_as(old, begun=None):

@@ -18,7 +18,7 @@ A lost session keeps both pids in `state.json`. After a reboot, or after many ne
 ## Acceptance criteria
 
 - [ ] `AP stop` sends no signal to a pid whose start token or command is not the recorded one.
-- [ ] The supervisor pid has a recorded start token too.
+- [ ] It compares `pid_token` (supervisor) and `child_token` (runner), which `state.json` records.
 - [ ] A test with a reused pid proves that the other process stays alive.
 
 ## Related work

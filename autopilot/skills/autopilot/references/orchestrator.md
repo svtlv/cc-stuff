@@ -46,7 +46,8 @@ a plan (`docs-layout.md`).
    refuse a `pending` flow.
 
 A plan file as the input skips triage: run `AP flow start --kind simple
---task "<plan title>"` and start a SIMPLE worker with the plan.
+--task "<plan title>" --plan <plan file>` and start a SIMPLE worker with the
+plan.
 
 ## Start a Worker
 
@@ -163,6 +164,9 @@ text, a push notification, the text as the last part, and the turn ends.
    For a trivial reply ("you choose"), use `--by agent` with `--reason`.
    A reply that the driver cannot read returns `understood: false` and the
    form again: show it and ask once more.
+   A result with `kept_answer` is not a failure: the session is lost, and
+   the driver keeps the answer. Tell the user, do not ask again, and run
+   `AP flow recover --flow <flow>`.
 7. "wait" or "more time" gives `AP question extend <qid> --by 30m` (the
    `--reply` form does it too); "don't decide for me" gives `--never`.
 
@@ -209,7 +213,7 @@ state. The orchestrator only starts or informs the worker.
 | `start worker <label> with this brief` | Save the brief as `<flow_dir>/briefs/<label>.md`, pick the model ("Route the Worker") and start the worker with it. Its claim marks the old one `lost` and counts one restart. |
 | `worker <label> lives: send it this brief` | Send the brief to that subagent (Claude Code: `SendMessage`, also to one that ended). When the host cannot, start a subagent with the same brief and the same label. |
 | `run here` | Run the command in this chat. |
-| `BLOCKED` with `exact resume lost: <reason>` | Start no worker. Only the user can do the step below it ("Exact Resume Lost" in `recovery.md`). |
+| `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>` or a journal that cannot be read. Only the user can do the step below it ("Exact Resume Lost" in `recovery.md`). |
 | `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |
 | `worker <label> has no work left` | Run the `flow release` command of the line. |
 

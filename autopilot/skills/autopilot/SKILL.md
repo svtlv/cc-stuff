@@ -106,7 +106,7 @@ since this one already ran.
 
 | Argument | Path |
 |---|---|
-| A path to an existing plan file | `AP flow start --kind simple --task "<plan title>"`, then a SIMPLE worker with the plan: it checks the file (`references/plan-check.md`) and continues from the explanation. |
+| A path to an existing plan file | `AP flow start --kind simple --task "<plan title>" --plan <plan file>`, then a SIMPLE worker with the plan: it checks the file (`references/plan-check.md`) and continues from the explanation. |
 | Text | The task for Step 2. |
 | Nothing | Ask the user to describe what to build or change, in one open question. |
 

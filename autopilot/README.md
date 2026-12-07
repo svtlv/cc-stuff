@@ -203,7 +203,7 @@ A session is lost when its supervisor is dead but the session did not end.
 |---|---|
 | A usage-limit wait | A retry time in the future stays: the supervisor waits only the rest. When the time has passed, the runner starts at once. A limit that ralphex handles restores only the record. |
 | A queued "stop after this task" | It still stops the run at the next task end or review round end. |
-| An open question | It stays open with the same id and timer. An answer that you give in between is kept. It goes to the runner only when the runner asks the same question again. |
+| An open question | In a flow, it stays open with the same id and timer. An answer that you give in between is kept. It goes to the runner only when the runner asks the same question again. Outside a flow, the new runner asks again with a new id and a new timer. |
 | The restart counters | They go on. |
 
 **Note:** a session that ended as `stopped` or `failed` restores nothing.

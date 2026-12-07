@@ -386,7 +386,8 @@ class RestoredPrompt(RestoreCase):
         sup = self.lost_at(CHOICE, start)
         self.assertIsNone(sup.state['waiting'])
         self.assertEqual(sup.state['restored_prompt'], {
-            'kind': 'choice', 'question': 'Pick a store', 'options': ['SQLite', 'Files'],
+            'key': {'kind': 'choice', 'question': 'Pick a store',
+                    'options': ['SQLite', 'Files']},
             'prompt_id': 3, 'qid': None})
 
     def test_the_id_of_its_queue_question_is_kept(self):
@@ -521,12 +522,13 @@ class NothingToRestore(RestoreCase):
     """A session that ended gives its next run no counters, no stop, no wait and no prompt."""
 
     ENDED = {'attempt': 4, 'restarts': [restart()] * 5, 'stop_after': True, 'limit': limit(),
-             'stopped_after': 'Task 1/5', 'waiting': {**CHOICE, 'id': 3}}
+             'stopped_after': 'Task 1/5', 'waiting': {**CHOICE, 'id': 3},
+             'restored_prompt': {'key': CHOICE, 'prompt_id': 2, 'qid': None}}
 
     def assert_fresh(self, sup):
         self.assertIsNone(sup.restored)
         self.assertEqual((sup.state['attempt'], sup.state['restarts']), (0, []))
-        for key in ('stop_after', 'limit', 'restored_prompt'):
+        for key in ('stop_after', 'stopped_after', 'limit', 'restored_prompt'):
             self.assertFalse(sup.state.get(key), key)
 
     @both_ways
@@ -579,7 +581,8 @@ class RecordedRunner(RestoreCase):
             if name == 'proc.runner.started':
                 seen.append(common.read_json(sup.sdir / 'state.json'))
                 seen.append([e['kind'] for e in sup.state['events']])
-        with mock.patch.object(common, 'crash_point', crash_point):
+        with mock.patch.object(common, 'crash_point', crash_point), \
+                mock.patch.object(common, 'process_token', return_value='its start'):
             self.assertEqual(sup.attempt(), 0)
         for pipe in (sup.proc.stdin, sup.proc.stdout):
             pipe.close()
@@ -589,7 +592,7 @@ class RecordedRunner(RestoreCase):
         self.assertIn('started', self.kinds(sup))
         after = common.read_json(sup.sdir / 'state.json')
         self.assertEqual(after['child_pid'], sup.proc.pid)
-        self.assertNotEqual(after['child_token'], 'an earlier attempt')
+        self.assertEqual(after['child_token'], 'its start')
 
     def test_the_resumed_session_is_no_key_of_the_next_resume(self):
         self.assertIn('restore_from', control.FIRST_START_KEYS)

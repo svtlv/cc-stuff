@@ -1,4 +1,5 @@
 """Find the plan, and the tasks that the runner ticked but did not commit yet."""
+import os
 import re
 import shlex
 from pathlib import Path
@@ -116,6 +117,19 @@ def uncommitted_work(plan_path):
     if not files:
         return None
     return {'tasks': tasks, 'files': files, 'untracked': untracked, 'dir': top}
+
+
+def resume_lost(meta, kind):
+    """The text for a user step that a resume of this session needs first, or None.
+
+    Its folder is gone, or it is a run with ticked work that has no commit (only the runner of
+    a run skips ticked work).
+    """
+    repo = meta.get('repo') or ''
+    if not os.path.isdir(repo):
+        return (f'{RESUME_LOST}the folder {repo} of the session is gone\nMake this folder '
+                'again (git worktree add), then run AP flow recover again.')
+    return resume_block(meta) if kind == 'run' else None
 
 
 def resume_block(meta):

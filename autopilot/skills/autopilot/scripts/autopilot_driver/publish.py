@@ -349,11 +349,16 @@ def push_run(args, sdir, meta, st, story, ops):
     try:
         j = journal.begin(ops, 'publish', story[1] if story else None,
                           params={'branch': branch, 'mode': mode, 'base': base},
-                          steps=PUBLISH_STEPS, data={'tip': tip},
+                          steps=PUBLISH_STEPS,
+                          data={'tip': tip, 'asked': {'title': args.title, 'draft': args.draft,
+                                                      'body': body}},
                           reconcile=lambda old: settle_older(sdir, old),
                           resume=lambda old: known_tip(old, folder, branch, tip))
     except journal.JournalError as exc:
         die(str(exc))
+    # a rerun without these flags (the command of flow recover) keeps those of the first run
+    asked = j.data.get('asked') or {}
+    body = asked.get('body') if body is None else body
     done = j.step('backlog', lambda: {'backlog': publish_backlog(meta, branch, folder),
                                       'tip': branch_tip(folder, branch)},
                   check=lambda: backlog_commit(folder, branch, j.data.get('tip')))
@@ -434,8 +439,9 @@ def push_run(args, sdir, meta, st, story, ops):
             default = (default_branch(meta['repo']) or '').removeprefix('origin/')
             base, base_why = default, f'{out["base"]} is not on {remote}: the default branch'
             out.update(base=base, base_why=base_why)
-    title = args.title or pr_title(st.get('plan_file') or meta['target'], branch)
-    draft = args.draft or st.get('status') != 'done'
+    title = args.title or asked.get('title') \
+        or pr_title(st.get('plan_file') or meta['target'], branch)
+    draft = bool(args.draft or asked.get('draft')) or st.get('status') != 'done'
     if body is None and story:
         body = (f"Story {story[1]} of the epic `{meta.get('design') or 'design'}`: "
                 f'implements `{Path(meta["target"]).name}` (autopilot run {sdir.name}).\n')

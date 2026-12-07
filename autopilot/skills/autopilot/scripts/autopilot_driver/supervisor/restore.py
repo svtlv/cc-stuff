@@ -5,8 +5,6 @@ again for it continues with the restart counters, the queued stop, an open limit
 open prompt. A session that ended (done, failed, stopped) gives nothing: its queued stop would
 stop the new run at once, and its spent restart counter would fail it at once.
 """
-from pathlib import Path
-
 from .. import questions
 from ..answers import prompt_key
 from ..common import log_decision, read_json
@@ -19,15 +17,6 @@ RESTORED_KEYS = ('restarts', 'attempt', 'skip_external', 'stop_after', 'review_r
 # what a new start in the folder of an ended session must not keep
 ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt')
 QUEUE_WAIT_S = 10  # how long the runner may wait for the queue lock
-
-
-def bound_question(flow, session, prompt_id):
-    """The id of the newest queue question for this prompt of the session, or None."""
-    if load_flow(flow) is None:
-        return None
-    found = [q['qid'] for q in flow_questions(flow)
-             if q.get('session') == session and q.get('prompt_id') == prompt_id]
-    return found[-1] if found else None
 
 
 class RestoreMixin:
@@ -45,7 +34,7 @@ class RestoreMixin:
         if not source:
             return None
         old = read_json(self.sdir.parent / source / 'state.json', {}) or {}
-        return (Path(source).name, old) if session_lost(old) else None
+        return (source, old) if session_lost(old) else None
 
     def drop_ended_state(self):
         """A session that ended starts again in its own folder: no stop and no wait of its past."""
@@ -63,8 +52,11 @@ class RestoreMixin:
         waiting = prior.get('waiting')
         prompt = prior.get('restored_prompt')  # not asked again yet when that one was lost too
         if waiting:
-            prompt = {**prompt_key(waiting), 'prompt_id': waiting.get('id'),
-                      'qid': bound_question(self.meta.get('flow'), session, waiting.get('id'))}
+            flow = self.meta.get('flow')
+            queued = flow_questions(flow) if load_flow(flow) else []
+            found = questions.prompt_question(queued, session, waiting)
+            prompt = {'key': prompt_key(waiting), 'prompt_id': waiting.get('id'),
+                      'qid': (found or {}).get('qid')}
             if (waiting.get('review') or {}).get('step') == 'pick':
                 # the new runner asks for this reviewer again: the same round, counted once
                 self.state['review_rounds'] = max(0, self.state.get('review_rounds', 0) - 1)
@@ -99,8 +91,8 @@ class RestoreMixin:
         old = self.state.pop('restored_prompt', None)
         if not old:
             return
-        about = {'question': old.get('question'), 'qid': old.get('qid')}
-        if {k: v for k, v in old.items() if k not in ('prompt_id', 'qid')} == prompt_key(prompt):
+        about = {'question': old['key'].get('question'), 'qid': old.get('qid')}
+        if old['key'] == prompt_key(prompt):
             self.event('prompt-restored', prompt_id=prompt['id'],
                        old_prompt_id=old.get('prompt_id'), **about)
         else:

@@ -127,7 +127,7 @@ own section.
 
 ```
 AP log <session> --kind decision --by auto --question "Implement the plan now?" --waited 60 --text "Implement in a new worktree" --reason "plan accepted, 6 tasks, tests included; planned on master"
-AP log <session> --kind recovery --text "Committed WIP in the worktree, resumed its branch" --reason "worktree already exists"
+AP log <session> --kind recovery --text "Kept the worktree as it is, resumed the run" --reason "worktree already exists"
 AP log <session> --kind fix --text "a1b2c3d: pin protobuf to 4.x" --reason "codegen broke on 5.x"
 ```
 

@@ -292,6 +292,15 @@ class DesignStage(Recover):
         with flows.worker_lease(self.flow, 'design-1', 'question wait'):
             self.assertEqual(self.none(self.flow), 'no worker, session or operation is lost')
 
+    def test_a_worker_whose_command_died_gets_the_command_again(self):
+        self.claim(self.flow, 'design-1', 'design', lost=False)
+        qid = self.draft()
+        lease = flows.lease_file(self.flow, 'design-1')
+        common.write_json(lease, dict(common.read_json(lease), holding='question wait',
+                                      pid=self.dead, t=common.now()))
+        self.check(self.one(self.flow), action='continue',
+                   command=f'AP question wait {qid} --worker design-1')
+
 
 class Triage(Recover):
 
@@ -448,6 +457,42 @@ class SimpleFlow(Recover):
         self.check(self.one(self.flow), action='watch', session=new)
         self.change(new, 'state.json', pid=self.dead)
         self.check(self.one(self.flow), action='resume', command=f'AP resume {new}')
+
+    def test_a_published_run_that_failed_or_was_stopped_ends_the_flow(self):
+        for status in ('failed', 'stopped'):
+            with self.subTest(status=status):
+                self.flow = self.simple()
+                s = self.add_session(self.flow, status=status)
+                self.check(self.one(self.flow), action='resume')  # not published yet
+                common.log_decision(self.sdir(s), kind='decision', by='autopilot',
+                                    text='Opened pull request https://github.com/o/r/pull/1')
+                self.assertIn('it is finished: Opened pull request', self.none(self.flow))
+
+    def test_a_published_run_that_is_lost_is_resumed(self):
+        s = self.add_session(self.flow)
+        common.log_decision(self.sdir(s), kind='decision', by='autopilot',
+                            text='Pushed work to origin')
+        self.check(self.one(self.flow), action='resume', command=f'AP resume {s}')
+
+    def test_the_plan_file_of_the_flow_start_is_the_plan(self):
+        plan = self.repo / PLAN
+        flow = flows.start_flow('simple', 'story', str(self.repo), plan=plan)['flow']
+        item = self.one(flow)
+        self.check(item, action='new-worker', stage='explain')
+        self.assertEqual(shlex.split(item['command']),
+                         ['AP', 'place', '--plan', str(plan), '--flow', flow])
+
+    def test_the_reserved_session_of_an_operation_does_not_make_it_outdated(self):
+        folder = journal.ops_dir(flow=self.flow)
+        params = {'plan': PLAN, 'branch': 'work', 'repo': str(self.repo)}
+        mine = '20261201-100001-run-0001'  # the name that add_session gives first
+        with journal.op_lock(folder, 'new-worktree'):
+            j = journal.begin(folder, 'new-worktree', params=params, steps=('reserve', 'launch'))
+            j.step('reserve', lambda: {'session': mine})
+        self.assertEqual(self.add_session(self.flow, live=True, age=-60), mine)
+        self.check(self.one(self.flow), action='finish-op')
+        self.add_session(self.flow, live=True, age=-120)  # another one carries on the work
+        self.assertEqual(self.recover(self.flow)['items'], [])  # the old journal is outdated
 
     def test_the_stages_after_a_plan(self):
         self.claim(self.flow, 'simple-1', 'plan')
@@ -608,6 +653,12 @@ class Stories(Recover):
         again = self.add_session(self.flow, status='done', step='1', age=60)
         self.check(self.one(self.flow), stage='publish',
                    command=f'AP publish {again} --step 1 --worker story-1-r1')
+
+    def test_a_story_that_is_merging_with_no_journal_merges_again(self):
+        self.add_session(self.flow, status='done', step='1')
+        self.started('merging')
+        self.check(self.one(self.flow), stage='merge',
+                   command=f'AP design merge 1 --flow {self.flow} --worker story-1')
 
     def test_a_merged_story_goes_to_the_next_one(self):
         self.claim(self.flow, 'story-1', 'merge', '1')

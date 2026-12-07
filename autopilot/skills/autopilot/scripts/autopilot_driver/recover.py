@@ -27,8 +27,8 @@ from .flows import (
     PENDING, ready_steps, require_flow, step_id, story_label)
 from .flowwatch import worker_quiet
 from .publish import RESULT_RE
-from .sessions import REGISTER_WAIT_S
-from .uncommitted import RESUME_LOST, resume_block
+from .sessions import ENDED, REGISTER_WAIT_S
+from .uncommitted import resume_lost
 from .watch import lease_live, one_line
 
 # the journaled operations, the first to finish first; the stage of each (None: of its session)
@@ -164,7 +164,7 @@ class Part:
         ended = self.ended()
         if ended is not None:
             return ended
-        if s and s['status'] != 'done':
+        if s and s['status'] != 'done' and not self.published_end(s):
             return self.resume(s)
         todo = self.next_flow_step() if self.sid is None else self.next_story_step()
         if isinstance(todo, str):
@@ -204,14 +204,15 @@ class Part:
             return f'{self.name()} is {self.state}'
         return None
 
+    def published_end(self, s):
+        """True for a failed or stopped run of a simple flow that is published already: the
+        flow is finished (a run is published whatever its outcome)."""
+        return self.kind == 'simple' and s['kind'] == 'run' and s['status'] in ENDED \
+            and bool(publish_result(s))
+
     def resume(self, s):
         """The item of a session that ended before its work was done."""
-        blocked, repo = None, s['meta'].get('repo') or ''
-        if not os.path.isdir(repo):
-            blocked = (f'{RESUME_LOST}the folder {repo} of the session is gone\nMake this folder '
-                       'again (git worktree add), then run AP flow recover again.')
-        elif s['kind'] == 'run':
-            blocked = resume_block(s['meta'])
+        blocked = resume_lost(s['meta'], s['kind'])
         if blocked:
             return self.block(stage_of(s), blocked)
         status = s['status']
@@ -279,6 +280,8 @@ class Part:
                 else s['st'].get('plan_file')
             if found:
                 return found
+        if self.sid is None:
+            return self.info.get('plan')  # the plan file that the flow started with
         return None if self.again else self.step.get('plan')
 
     def next_story_step(self):
@@ -340,7 +343,7 @@ class Part:
                         f"AP publish {s['session']} --worker {self.worker}")
         plan, claimed = self.plan_file(), self.claim.get('stage')
         if not plan and claimed in ('explain', 'decide', 'run'):
-            plan = '<plan file>'  # the flow started with a plan: no session knows its path
+            plan = '<plan file>'  # no session and no flow record knows its path
         if not plan:
             return Step('plan', 'it has no plan yet',
                         f"AP plan --desc {quote(self.info.get('task'))} --flow {flow}", repo)

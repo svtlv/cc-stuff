@@ -63,6 +63,15 @@ class Triage(FlowState):
         code, err = self.ap('flow', 'kind', '--flow', out['flow'], '--kind', 'complex', ok=False)
         self.assertIn('is simple already', err['error'])
 
+    def test_a_flow_records_the_plan_file_that_it_starts_with(self):
+        start = ('flow', 'start', '--kind', 'simple', '--task', 'add caching', '--plan')
+        code, err = self.ap(*start, 'no-plan.md', ok=False)
+        self.assertIn('no such file', err['error'])
+        (self.repo / 'plan.md').write_text('# Plan: x\n', encoding='utf-8')
+        out = self.ap(*start, 'plan.md')
+        recorded = flows.load_flow(out['flow'])['plan']
+        self.assertTrue(Path(recorded).samefile(self.repo / 'plan.md'), recorded)
+
 
 class DesignApproval(EpicRepo):
 

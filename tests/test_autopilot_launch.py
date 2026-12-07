@@ -2412,6 +2412,18 @@ class ProbeIdentity(unittest.TestCase):
                     unittest.mock.patch.object(subprocess, 'run', side_effect=error):
                 self.assertIsNone(probe.process_command(55))
 
+    def test_a_command_gets_no_powershell_module_path_and_no_window(self):
+        done = subprocess.CompletedProcess([], 0, stdout='out')
+        for windows, flags in ((True, 0x08000000), (False, None)):
+            with self.subTest(windows=windows), \
+                    unittest.mock.patch.dict(os.environ, {'PSModulePath': 'of pwsh 7'}), \
+                    unittest.mock.patch.object(procinfo, 'ON_WINDOWS', windows), \
+                    unittest.mock.patch.object(subprocess, 'run', return_value=done) as run:
+                self.assertEqual(procinfo.read_output(['x']), (0, 'out'))
+                sent = run.call_args.kwargs
+                self.assertNotIn('PSMODULEPATH', {k.upper() for k in sent['env']})
+                self.assertEqual(sent.get('creationflags'), flags)
+
     def test_the_output_is_stdout_only(self):
         self.assertEqual(procinfo.read_output([sys.executable, '-c', 'import sys; print("out"); '
                                                'print("err", file=sys.stderr); sys.exit(3)']),

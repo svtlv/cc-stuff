@@ -7,6 +7,8 @@ the runner sessions stop (at once, or after their current task) and the flow bec
 """
 import time
 
+from pathlib import Path
+
 from . import common
 from .common import die, log_decision, now
 from . import design, questions, waiting
@@ -127,9 +129,12 @@ def cmd_flow_start(args):
     task = ' '.join((args.task or '').split())
     if not task:
         die('--task is empty')
+    plan = Path(args.plan).resolve() if args.plan else None
+    if plan and not plan.is_file():
+        die(f'--plan: no such file: {args.plan}')
 
     def start():
-        info = start_flow(args.kind, task, repo, base_branch=args.base)
+        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan)
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],

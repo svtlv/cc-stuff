@@ -543,6 +543,76 @@ class ResumeRefused(ResumeCase):
         kill.git_out(ctx.repo, 'commit', '-qm', 'task 1')
         self.resumed(ctx)
 
+    @staticmethod
+    def tick_a_task(ctx):
+        (ctx.repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
+                                     encoding='utf-8')
+        (ctx.repo / 'catalog.py').write_text('x = 1\n', encoding='utf-8')
+
+    def lost_lines(self, ctx):
+        return [d['text'] for d in common.read_jsonl(ctx.old / 'decisions.jsonl')
+                if d['text'].startswith(uncommitted.RESUME_LOST)]
+
+    def test_the_log_has_each_lost_reason_once(self):
+        ctx = self.case(orphan=False)
+        self.tick_a_task(ctx)
+        first = self.assert_refused(ctx, self.resume_here(ctx))
+        self.assert_refused(ctx, self.resume_here(ctx))
+        self.assertEqual(self.lost_lines(ctx), [first.split('\n')[0]])
+
+    def test_a_task_ticked_while_the_old_runner_stops_refuses_the_resume(self):
+        ctx = self.case(orphan=False)
+
+        def stop(sdir, meta):
+            self.tick_a_task(ctx)  # the runner ticked it, and the stop came before its commit
+        with mock.patch.object(control, 'stop_orphan_runner', side_effect=stop):
+            error = self.assert_refused(ctx, self.resume_here(ctx))
+        self.assertTrue(error.startswith('exact resume lost: Task 1: a'), error)
+        self.assertEqual(len(self.lost_lines(ctx)), 1)
+
+    def test_a_folder_that_is_gone_is_a_lost_resume(self):
+        ctx = self.case(orphan=False)
+        meta = common.read_json(ctx.old / 'session.json')
+        common.write_json(ctx.old / 'session.json', dict(meta, repo=str(ctx.folder / 'gone')))
+        error = self.assert_refused(ctx, self.resume_here(ctx))
+        self.assertTrue(error.startswith('exact resume lost: the folder '), error)
+
+    def test_a_refused_launch_leaves_no_journal(self):
+        ctx = self.case(orphan=False)
+        other = ctx.state / 'sessions' / '20261206-103000-run-0009'
+        common.write_json(other / 'session.json', {'kind': 'run', 'target': PLAN,
+                                                   'repo': str(ctx.repo), 'flow': ctx.flow})
+        common.write_json(other / 'state.json', {'status': 'running', 'pid': os.getpid()})
+        code, out = self.resume_here(ctx)
+        self.assertEqual(code, 1, out)
+        self.assertIn('session already active for this target', out['error'])
+        self.assertEqual(kill.left_journals(ctx.state), [])
+        self.assertEqual(self.new_sessions(ctx), [other])
+        self.assertEqual(self.question(ctx), ctx.asked)
+
+    def test_a_stop_ends_a_lost_session(self):
+        ctx = self.case(orphan=False)
+        with self.in_case(ctx):
+            control.stop_session(ctx.old)
+        st = common.read_json(ctx.old / 'state.json')
+        self.assertEqual((st['status'], st['last_error']), ('stopped', 'stopped by user'))
+        self.assertFalse(sessions.session_lost(st))
+
+    def test_the_resumed_session_is_no_lost_one_any_more(self):
+        ctx = self.case(orphan=False)
+        new = self.resumed(ctx)['session']
+        st = common.read_json(ctx.old / 'state.json')
+        self.assertEqual((st['status'], st['last_error']), ('stopped', f'resumed as {new}'))
+        self.assertFalse(sessions.session_lost(st))  # a later resume of it restores nothing
+
+    def test_a_story_that_cannot_be_recorded_does_not_fail_the_resume(self):
+        ctx = self.case(orphan=False)
+        with mock.patch.object(control, 'record_step', side_effect=common.LockTimeout('busy')):
+            code, out = self.resume_here(ctx)
+        self.assertEqual((code, out.get('step_error')), (0, 'busy'), out)
+        self.assertEqual(kill.left_journals(ctx.state), [])
+        self.assertEqual([d.name for d in self.new_sessions(ctx)], [out['session']])
+
     def test_a_stopped_flow_starts_no_runner(self):
         ctx = self.case(orphan=False)
         with self.in_case(ctx), flows.edit_flow(ctx.flow) as info:
@@ -1146,8 +1216,11 @@ class GapWithARunner(ResumeCase):
 
 class ResumedCommand(kill.KillCase):
 
-    def test_a_session_that_is_not_here_gives_no_command(self):
-        self.assertIsNone(sessions.resumed_command('nowhere', '/bin/ralphex'))
+    def test_a_session_that_is_not_here_ends_the_command(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            sessions.resumed_command('nowhere', '/bin/ralphex')
+        self.assertIn('cannot resume nowhere', json.loads(out.getvalue())['error'])
 
     def test_an_old_session_with_few_keys(self):
         common.write_json(self.state / 'sessions' / OLD / 'session.json',
