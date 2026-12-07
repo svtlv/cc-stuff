@@ -53,6 +53,27 @@ its global value: `doctor` shows the effective values. When the global
 config pins a key the recipe routes (for example `plan_model = opus:high`),
 show it and ask whether this repository inherits it or overrides it.
 
+## The Config Table
+
+Show the user all configs in one table. Read the paths and if each file
+exists from `AP doctor --json` (`cli_config`, `router_config` and
+`autopilot_config`):
+
+| Tool | Scope | Path | Exists | Created by | Needed |
+|---|---|---|---|---|---|
+| ralphex | global | `~/.config/ralphex/config` | yes / no | ralphex, or `AP notifications` | no: personal values and notifications |
+| ralphex | repository | `.ralphex/config` | yes / no | `AP config-init --tool ralphex` | yes |
+| agrouter | global | `~/.config/agrouter/config` | yes / no | `AP classifier --provider`, or agrouter | yes, for the key; no with "No router" or with the key in the environment |
+| agrouter | repository | `.agrouter/config` | yes / no | `AP config-init --tool agrouter` | yes; no with "No router" |
+| autopilot | global | `~/.config/autopilot/config` | yes / no | the response times step (Stage 4b) | no: personal response times |
+| autopilot | repository | `.autopilot/config` | yes / no | `AP config-init --tool autopilot` | yes |
+
+Say two rules below the table:
+
+- A commented line uses the built-in value.
+- The order is built-in, then global, then repository, then environment. The
+  later one wins.
+
 ## Driver Commands for Config
 
 ```
@@ -187,7 +208,7 @@ that CLI. For Codex, efforts are `low`, `medium`, `high`, `xhigh`.
 | Pinned model | `opus:` | effort |
 | Pinned effort | `:high` | model |
 | Fixed | `opus:high` | nothing (availability and quota still checked) |
-| No router | `claude_command = claude`, default `claude_args` | nothing |
+| No router | `opus:high`, with the direct recipe ("No Router" in `repo-config.md`) | nothing; no agrouter and no key |
 
 Note: an empty `review_model` falls back to `task_model`; `:` routes it.
 Names come from `AP catalog`. For Codex, specs resolve against
@@ -211,7 +232,7 @@ template:
 
 | Section | Key | Value | Why |
 |---|---|---|---|
-| `[agrouter]` | `classifier_provider` | `typesafe` or `openai` (Stage 3) | every user of the repository routes with the same classifier; each keeps the key for it in the global config or `AGROUTER_CLASSIFIER_API_KEY` |
+| `[agrouter]` | `classifier_provider` | `typesafe` or `openai` (Stage 2) | every user of the repository routes with the same classifier; each keeps the key for it in the global config or `AGROUTER_CLASSIFIER_API_KEY` |
 | `[cli.codex.availability.limits]` | `error_prefix` | `"ERROR: agrouter: "` | when Codex is routed: the runner then reads a Codex quota block as a limit and waits; an old global config may hold `"agrouter: "` |
 | `[cli.<name>]` | `enabled` | `false` | only for a CLI that is missing or unwanted for this repository |
 | `[agrouter]`, `[classifier.typesafe]` | "Long Context" keys | see below | every repository with routing docs and the TypeSafe classifier |
@@ -266,16 +287,21 @@ and `AP config-summary` list a missing `long_context = true` as an issue
 | TypeSafe (default) | `[classifier.typesafe] api_key` |
 | OpenAI | `[agrouter] classifier_provider = openai`, `[classifier.openai] api_key` |
 
-```
-printf '%s\n' '<key>' | AP config-set ~/.config/agrouter/config api_key \
-  --section classifier.typesafe --value-stdin --private
-```
-
+`AP classifier --provider <name>` makes these lines active, with an empty
+`api_key =`, and the user types the key in an editor (`classifier-key.md`).
 `AGROUTER_CLASSIFIER_API_KEY` overrides the config key, for users who keep
 secrets in a manager.
 
-The `printf` pipeline above is for Unix shells. Use the key-input example
-in `../../autopilot/references/windows.md` for PowerShell.
+Only for a key that the user pasted into the chat anyway, with `path` and
+`section` of `AP classifier`:
+
+```
+printf '%s\n' '<key>' | AP config-set <path> api_key \
+  --section <section> --value-stdin --private
+```
+
+The `printf` pipeline above is for Unix shells. Use the form of
+`../../autopilot/references/windows.md` for PowerShell.
 
 ## Quota Lines and Timeouts
 
@@ -348,6 +374,6 @@ git add .ralphex/config .ralphex/.gitignore .ralphex/scripts .agrouter/config .a
 git commit -m "Add ralphex, agrouter and autopilot configs"
 ```
 
-The `.gitignore` files inside `.ralphex/` and `.agrouter/` come from the
-tools. The alternative is keeping the files local by listing them in
+With "No router", leave out the `.agrouter` files. The `.gitignore` files
+inside `.ralphex/` and `.agrouter/` come from the tools. The alternative is keeping the files local by listing them in
 `.git/info/exclude`.

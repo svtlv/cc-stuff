@@ -1,6 +1,6 @@
 # Repository Config (Setup Stage 4)
 
-The questions and the write steps for the three repository configs.
+The questions and the write steps for the repository configs.
 
 ```
 ask 8 questions, one at a time ─► write ─► check ─► commit? ─► docs folders
@@ -12,7 +12,8 @@ Skip with a note when not inside a git repository. The target is the
 "Reference Layout" in `config-recipes.md`. When `.ralphex/config` already
 exists, prefer reconfigure mode; in a full `repo` pass, offer each current
 value (from `AP config-summary`) as the "keep" option. Ask the questions in
-order.
+order. After "No router" in Stage 2, follow "No Router" below: it skips some
+of them.
 
 ## Questions
 
@@ -36,7 +37,8 @@ order.
      (Recommended);
    - Pin the model, route the effort;
    - Fixed models and efforts for each phase;
-   - No router — run the CLI directly with fixed models.
+   - No router — run the CLI directly with fixed models. Continue with "No
+     Router" below.
 3. For pinned or fixed modes, run `AP catalog` and offer only the
    executor's models (`claude` or `codex` entries) for each phase (plan,
    task, review) and, for fixed mode, the effort from that model's catalog
@@ -78,7 +80,8 @@ order.
 
 Then write the files, explaining each change with `--comment`. Write all
 three configs every time, also when a global config already has the values:
-teammates and CI may have no global config.
+teammates and CI may have no global config. With "No router", the next
+section replaces steps 1 to 4.
 
 1. `AP config-init --tool ralphex`, `AP config-init --tool agrouter` and
    `AP config-init --tool autopilot`: each writes the tool's full commented
@@ -135,3 +138,50 @@ Keeping them local is the alternative.
    (`../../autopilot/references/docs-layout.md`). It changes no other file.
    Show each `problems` entry with its fix: a `plans_dir` that holds
    `docs/designs/` must move beside it.
+
+## No Router
+
+Claude Code or Codex runs directly with fixed models, so neither agrouter nor
+the key is needed. The user comes here from the classifier question (Stage 2)
+or from question 2.
+
+| Part | With "No router" |
+|---|---|
+| Questions 2, 4 and 5 | skip: the answer is known, and no router reads docs |
+| `AP config-init --tool agrouter` | skip: it needs agrouter, and no run reads `.agrouter/config` |
+| The router wrapper (`AP install-wrapper`) | skip |
+| The router keys (write step 4) | skip |
+
+An `.agrouter/config` and a wrapper that exist already stay as they are.
+
+Ask for the models of question 3 as `model:effort`, one for each phase. Offer
+the models of the executor from `AP catalog`. When it has none (no router
+config), offer the model names of the executor:
+
+| Executor | Names |
+|---|---|
+| Claude | `opus`, `sonnet` or `haiku` |
+| Codex | the names that `/model` in the Codex CLI shows |
+
+Then write the direct recipe into the repository config. It replaces a global
+value that uses the router. A partial file gets `--merge`, as in write step 1.
+The models below are an example for Claude:
+
+```
+AP config-init --tool ralphex
+AP config-init --tool autopilot
+AP config-set .ralphex/config claude_command --value claude
+AP config-set .ralphex/config claude_args --value="--dangerously-skip-permissions --output-format stream-json --verbose"
+AP config-set .ralphex/config codex_command --value codex
+AP config-set .ralphex/config plan_model --value opus:high
+AP config-set .ralphex/config task_model --value opus:medium
+AP config-set .ralphex/config review_model --value sonnet:medium
+```
+
+Set also the rows of the executor's recipe that do not name the router:
+`wait_on_limit` and `codex_sandbox`; for Claude `external_review_tool`; for
+Codex `executor`, `pass_claude_md` and `codex_timeout_ms`.
+
+Continue with write steps 5 to 8. Then run the `doctor` command of Stage 1
+again: `cli_config.uses_router` must be false, and `setup_gate.required` must
+list no `agrouter` and no `classifier_key` item.

@@ -738,26 +738,26 @@ Note from Task 12: `setupcheck.run_push` ends the process tree after its timeout
 
 Note from Task 14: the Stage 4 steps are in `references/repo-config.md` and Stage 4b is in `references/response-times-setup.md`. `SKILL.md` has about 1,690 words; Task 18 allows 2,000, so put new detail into references. A `../` path in a setup reference starts at the folder of that file (`../../autopilot/...`).
 
-- [ ] start `SKILL.md` with the check: `AP tools`, the repository tool list, then `doctor --setup --repo-tools`
-- [ ] say the case in one line, then ask the question of that case; nothing that works changes without a pick
-- [ ] order the `new` path: classifier (TypeSafe recommended, OpenAI, or "No router"), tools, config, key, notifications, check
-- [ ] in the classifier step only ask and keep the answer; run `AP classifier --provider` after the tool step installed agrouter
-- [ ] after "No router", require neither agrouter nor the key in the tool and key steps; the config step writes the direct recipe, then the check runs again
-- [ ] in `repo-config.md`, on the "No router" path (also from the model selection question), skip `config-init --tool agrouter`, the router wrapper and the router keys
-- [ ] for an existing user: show the current provider (keep, change its key, change it); ask before a change of `.agrouter/config`; explain `AGROUTER_CLASSIFIER_API_KEY`
-- [ ] write the key question: path, line, editor command; wait for "done" with no time limit; check; ask again while `key_set` is false
-- [ ] state that setup never continues without the key; a user who wants no key chooses "No router"
-- [ ] make "No router" apply the direct recipe ("Router on/off" in `reconfigure.md`) to the repository config: `claude_command`, `claude_args`, `codex_command`, `plan_model`, `task_model`, `review_model`
-- [ ] offer the phase models from `AP catalog`; when it is empty (no router config), offer the model names of the executor
-- [ ] when `env_key_set` is true, say that `AGROUTER_CLASSIFIER_API_KEY` overrides the file; tell how to replace or clear it where the runner gets it (shell profile, app settings or Windows user variables), then to restart the terminal and the chat, and check again
-- [ ] write the paste rule of decision 2 and offer `chmod 600` for each readable secret file
-- [ ] write the config table (ralphex, agrouter, autopilot; global and repository; path, exists, creator, needed), the commented-line rule and the order built-in, global, repository, environment
-- [ ] end each path with "set up anything else" (default nothing), then the final check; continue with the original request and its arguments
-- [ ] write a test: the skill text puts the `AP classifier --provider` write after the agrouter install
-- [ ] write tests: the skill text has the three cases, the repeated key question, no way to continue without the key, and the config table
-- [ ] write tests: "No router" comes before the tool steps and names each key of the direct recipe; the text tells how to replace or clear the environment key
-- [ ] write tests with no `agrouter` on `PATH`: the config steps of "No router" succeed, write no `.agrouter/config`, and `doctor` lists no required router item; `repo-config.md` states the skip
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 16
+- [x] start `SKILL.md` with the check: `AP tools`, the repository tool list, then `doctor --setup --repo-tools`
+- [x] say the case in one line, then ask the question of that case; nothing that works changes without a pick
+- [x] order the `new` path: classifier (TypeSafe recommended, OpenAI, or "No router"), tools, config, key, notifications, check
+- [x] in the classifier step only ask and keep the answer; run `AP classifier --provider` after the tool step installed agrouter
+- [x] after "No router", require neither agrouter nor the key in the tool and key steps; the config step writes the direct recipe, then the check runs again
+- [x] in `repo-config.md`, on the "No router" path (also from the model selection question), skip `config-init --tool agrouter`, the router wrapper and the router keys
+- [x] for an existing user: show the current provider (keep, change its key, change it); ask before a change of `.agrouter/config`; explain `AGROUTER_CLASSIFIER_API_KEY`
+- [x] write the key question: path, line, editor command; wait for "done" with no time limit; check; ask again while `key_set` is false
+- [x] state that setup never continues without the key; a user who wants no key chooses "No router"
+- [x] make "No router" apply the direct recipe ("Router on/off" in `reconfigure.md`) to the repository config: `claude_command`, `claude_args`, `codex_command`, `plan_model`, `task_model`, `review_model`
+- [x] offer the phase models from `AP catalog`; when it is empty (no router config), offer the model names of the executor
+- [x] when `env_key_set` is true, say that `AGROUTER_CLASSIFIER_API_KEY` overrides the file; tell how to replace or clear it where the runner gets it (shell profile, app settings or Windows user variables), then to restart the terminal and the chat, and check again
+- [x] write the paste rule of decision 2 and offer `chmod 600` for each readable secret file
+- [x] write the config table (ralphex, agrouter, autopilot; global and repository; path, exists, creator, needed), the commented-line rule and the order built-in, global, repository, environment
+- [x] end each path with "set up anything else" (default nothing), then the final check; continue with the original request and its arguments
+- [x] write a test: the skill text puts the `AP classifier --provider` write after the agrouter install
+- [x] write tests: the skill text has the three cases, the repeated key question, no way to continue without the key, and the config table
+- [x] write tests: "No router" comes before the tool steps and names each key of the direct recipe; the text tells how to replace or clear the environment key
+- [x] write tests with no `agrouter` on `PATH`: the config steps of "No router" succeed, write no `.agrouter/config`, and `doctor` lists no required router item; `repo-config.md` states the skip
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 16
 
 ### Task 16: Write the tool check steps
 
@@ -765,6 +765,8 @@ Note from Task 14: the Stage 4 steps are in `references/repo-config.md` and Stag
 - Modify: `autopilot/skills/autopilot-setup/SKILL.md`, `references/install.md`
 - Create: `references/tool-check.md`
 - Modify: `tests/test_autopilot_setup.py`
+
+Note from Task 15: the stages of `SKILL.md` are now 1 check, 2 classifier, 3 tools, 4 config, 4b response times, 5 key, 6 notifications, 7 final check. Stages 1, 3, 6 and 7 hold a short form that Tasks 16 to 18 replace with a link. `SKILL.md` has about 1,750 words.
 
 - [ ] tell the chat to read the agent instructions, README, CI files, build and project files, and the test, lint and build commands
 - [ ] say that this works for any language (.NET, Go, Node, Python, Java, Rust, PHP, Ruby, C++, others); file names are examples, not a limit

@@ -1,4 +1,5 @@
-"""Story 20: the global config helpers, `AP classifier` and the setup state of `doctor`.
+"""Story 20: the global config helpers, `AP classifier`, the setup state of `doctor` and the
+text of the setup skill.
 
 Every test uses temporary home, config and state folders. No test reads a real config, starts
 agrouter or needs a key. The template is a copy of the agrouter v1.0.2 defaults.
@@ -8,6 +9,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -21,7 +24,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import cli, ini, setupcli, templates, userconfig  # noqa: E402
 from test_autopilot_gate import DoctorCase, KEY as GATE_KEY, TOKEN  # noqa: E402
 
+SETUP = ROOT / 'autopilot/skills/autopilot-setup'
 TEMPLATE = (ROOT / 'tests/fixtures/agrouter-template.config').read_text(encoding='utf-8')
+RUNNER_TEMPLATE = (ROOT / 'tests/fixtures/ralphex-template.config').read_text(encoding='utf-8')
 KEY = 'sk-config-secret-123'
 ENV_KEY = 'sk-env-secret-456'
 PROVIDERS = ('typesafe', 'openai')
@@ -493,6 +498,223 @@ class SetupCases(DoctorCase):
         self.assertEqual((report['setup_case'], report['setup_incomplete']), ('ready', []))
         self.assertEqual(self.optional(report), ['notifications'])
         self.assertIn('9.9.9', [row['version'] for row in report['tool_check']['tools']])
+
+
+# the keys that run Claude Code or Codex directly, without agrouter
+DIRECT_KEYS = ('claude_command', 'claude_args', 'codex_command', 'plan_model', 'task_model',
+               'review_model')
+
+
+def part(name, heading=None):
+    """A file of the setup skill, or the section of it whose heading starts so."""
+    text = (SETUP / name).read_text(encoding='utf-8')
+    if heading is None:
+        return text
+    body = re.split(rf'(?m)^(#+) {re.escape(heading)}.*$', text, maxsplit=1)
+    if len(body) != 3:
+        raise AssertionError(f'{name} has no heading {heading!r}')
+    return re.split(rf'(?m)^#{{1,{len(body[1])}}} ', body[2], maxsplit=1)[0]
+
+
+def flat(text):
+    return re.sub(r'\s+', ' ', text)
+
+
+def rows(text):
+    """The cells of each table row."""
+    return [[cell.strip() for cell in line.strip().strip('|').split('|')]
+            for line in text.splitlines() if line.startswith('| ')]
+
+
+class SkillText(unittest.TestCase):
+    def has(self, text, *wanted):
+        text = flat(text)
+        for words in wanted:
+            with self.subTest(words=words):
+                self.assertIn(words, text)
+
+    def in_order(self, text, *wanted):
+        """Each text stands after the one before it."""
+        text, at = flat(text), -1
+        for words in wanted:
+            found = text.find(words, at + 1)
+            self.assertGreater(found, at, f'{words!r} is missing or too early')
+            at = found
+
+
+class ThreeCases(SkillText):
+    def test_setup_checks_first(self):
+        stage = part('SKILL.md', 'Stage 1 ')
+        self.in_order(stage, 'Run `AP tools`', 'the tools that this repository needs',
+                      'AP doctor --json --latest --setup --repo-tools <list>',
+                      'Say the case (`setup_case`) in one line')
+        self.has(stage, 'Nothing that works changes without a pick')
+
+    def test_each_case_has_its_question(self):
+        cases = {row[0]: ' '.join(row[1:]) for row in rows(part('SKILL.md', 'Stage 1 '))}
+        for name, words in (('`new`', ('classifier question', 'Stages 2 to 7 in order')),
+                            ('`ready`', ('"Autopilot is ready."', 'Start (default)',
+                                         'update something')),
+                            ('`problems`', ('with its fix', 'Fix them (Recommended)',
+                                            'update something'))):
+            self.has(cases[name], *words)
+
+    def test_the_new_path_has_its_order(self):
+        self.in_order(part('SKILL.md'), '## Stage 1 — Check', '## Stage 2 — Classifier',
+                      '## Stage 3 — Tools', '## Stage 4 — Config', '## Stage 5 — Key',
+                      '## Stage 6 — Notifications', '## Stage 7 — Final Check')
+
+    def test_each_path_ends_with_the_final_check_and_the_original_request(self):
+        self.in_order(part('SKILL.md', 'Stage 7 '), 'set up anything else', 'default is nothing',
+                      'AP setup-check --repo-tools <list>', 'the original request and its arguments')
+        self.has(part('SKILL.md', 'Stage 1 '), '"Start" goes to Stage 7', 'then Stage 7')
+        self.has(part('SKILL.md', 'Interaction Rules'), 'Keep the original request with its arguments')
+
+
+class ClassifierStage(SkillText):
+    KEY_FILE = 'references/classifier-key.md'
+
+    def test_the_question_names_the_three_choices(self):
+        self.has(part('SKILL.md', 'Stage 2 '), 'TypeSafe (Recommended), OpenAI, or "No router"')
+        names = [row[0] for row in rows(part(self.KEY_FILE, 'Ask for the Classifier'))]
+        for name in ('TypeSafe (Recommended)', 'OpenAI', 'No router', 'Keep it (default)',
+                     'Change its key', 'Change the provider'):
+            self.assertIn(name, names)
+
+    def test_the_provider_is_written_after_agrouter_is_installed(self):
+        text = part('SKILL.md')
+        write = text.index('AP classifier --provider')
+        self.assertGreater(write, text.index('## Stage 3 — Tools'))
+        self.assertGreater(write, text.index('## Stage 4 — Config'))
+        self.has(part('SKILL.md', 'Stage 2 '), 'Only ask, and keep the answer',
+                 'after Stage 3 installed agrouter')
+        self.has(part(self.KEY_FILE, 'Ask for the Classifier'),
+                 'Do not run `AP classifier --provider` now')
+        self.has(part(self.KEY_FILE, 'Write the Provider'), 'After Stage 3 installed agrouter',
+                 'agrouter_missing')
+
+    def test_a_provider_change_asks_before_it_changes_the_repository_file(self):
+        self.has(part(self.KEY_FILE, 'Change the Provider'), 'The key of the old provider stays',
+                 'name `.agrouter/config` and ask before this change', '`env_key_set` is true')
+
+    def test_the_key_question_waits_and_comes_again(self):
+        text = part(self.KEY_FILE, 'Ask for the Key')
+        self.in_order(text, '<path>', '<line>', '<editor>', 'reply "done"',
+                      'Wait for "done" with no time limit', 'read `router_config.key_set`')
+        again = next(row for row in rows(text) if row[0] == '`false`')
+        self.has(again[1], 'still missing', 'show the same question', 'Repeat until `key_set` is true')
+        self.has(part('SKILL.md', 'Stage 5 '), 'While it is false, ask again')
+
+    def test_setup_never_continues_without_the_key(self):
+        for text in (part(self.KEY_FILE, 'Ask for the Key'), part('SKILL.md', 'Stage 5 ')):
+            self.has(text, 'Setup never continues without the key',
+                     'user who wants no key chooses "No router"')
+        for name in ('SKILL.md', 'references/classifier-key.md', 'references/config-recipes.md',
+                     'references/reconfigure.md', 'references/repo-config.md'):
+            for words in ('store it later', 'routing will not work until', 'paste it here'):
+                self.assertNotIn(words, flat(part(name)), name)
+
+    def test_a_key_in_the_environment_is_replaced_or_cleared_where_the_runner_gets_it(self):
+        text = part(self.KEY_FILE, 'A Key in the Environment')
+        self.has(text, '`AGROUTER_CLASSIFIER_API_KEY` overrides the file', 'for every provider',
+                 'replace or clear it', 'restarts the terminal and the chat',
+                 'Run `AP classifier` again')
+        for place in ('Shell profile', 'App settings', 'Windows user variables'):
+            self.assertTrue(any(row[0].startswith(place) for row in rows(text)), place)
+        windows = (SETUP / '../autopilot/references/windows.md').read_text(encoding='utf-8')
+        self.has(windows, "SetEnvironmentVariable('AGROUTER_CLASSIFIER_API_KEY', $null, 'User')")
+
+    def test_a_pasted_key_and_a_readable_file(self):
+        self.has(part(self.KEY_FILE, 'A Pasted Key'), 'Never offer to paste a key',
+                 '--value-stdin --private', 'never print it', 'notification secret')
+        self.has(part(self.KEY_FILE, 'Protect the Files'), 'readable_secret_files',
+                 'chmod 600 <file>', 'after a yes')
+
+
+class ConfigTable(SkillText):
+    def test_it_lists_both_configs_of_each_tool(self):
+        text = part('references/config-recipes.md', 'The Config Table')
+        head, *body = [row for row in rows(text)]
+        self.assertEqual(head, ['Tool', 'Scope', 'Path', 'Exists', 'Created by', 'Needed'])
+        self.assertEqual([row[:3] for row in body], [
+            ['ralphex', 'global', '`~/.config/ralphex/config`'],
+            ['ralphex', 'repository', '`.ralphex/config`'],
+            ['agrouter', 'global', '`~/.config/agrouter/config`'],
+            ['agrouter', 'repository', '`.agrouter/config`'],
+            ['autopilot', 'global', '`~/.config/autopilot/config`'],
+            ['autopilot', 'repository', '`.autopilot/config`']])
+        self.has(text, 'A commented line uses the built-in value',
+                 'built-in, then global, then repository, then environment')
+        self.has(part('SKILL.md', 'Stage 4 '), '"The Config Table"')
+
+
+class NoRouterText(SkillText):
+    def test_it_comes_before_the_tools_and_needs_neither_agrouter_nor_the_key(self):
+        self.in_order(part('SKILL.md'), '## Stage 2', '"No router" needs neither agrouter nor the key',
+                      '## Stage 3', 'After "No router", agrouter is not needed',
+                      '## Stage 4', 'writes the direct recipe', 'no `classifier_key` item')
+
+    def test_it_names_each_key_of_the_direct_recipe(self):
+        router = next(row for row in rows(part('references/reconfigure.md'))
+                      if row[1] == 'Router on/off')
+        for key in DIRECT_KEYS:
+            with self.subTest(key=key):
+                self.assertIn(f'.ralphex/config {key} --value',
+                              part('references/repo-config.md', 'No Router'))
+                self.assertIn(f'`{key}', router[2])
+
+    def test_the_models_come_from_the_catalog_or_the_executor(self):
+        self.has(part('references/repo-config.md', 'No Router'), 'from `AP catalog`',
+                 'When it has none (no router config), offer the model names of the executor')
+
+    def test_the_repository_steps_state_what_they_skip(self):
+        self.has(part('references/repo-config.md', 'Questions'), 'Continue with "No Router" below')
+        skipped = {row[0] for row in rows(part('references/repo-config.md', 'No Router'))
+                   if row[1].startswith('skip')}
+        self.assertEqual(skipped, {'Questions 2, 4 and 5', '`AP config-init --tool agrouter`',
+                                   'The router wrapper (`AP install-wrapper`)',
+                                   'The router keys (write step 4)'})
+
+
+class NoRouterSteps(DoctorCase):
+    """The commands of "No Router" in repo-config.md, with no agrouter and no key."""
+
+    def setUp(self):
+        super().setUp()
+        self.remove('agrouter')
+        self.patch(templates, 'runner_template', return_value=RUNNER_TEMPLATE)
+        os.chdir(self.repo)
+
+    def steps(self):
+        block = part('references/repo-config.md', 'No Router').split('```')[1]
+        return [shlex.split(line)[1:] for line in block.splitlines() if line.startswith('AP ')]
+
+    def check(self):
+        before = self.required(self.report('--setup'))
+        self.assertIn('agrouter', before)
+        self.assertIn('classifier_key', before)
+        for step in self.steps():
+            with self.subTest(step=step):
+                code, out = self.ap(*step)
+                self.assertEqual((code, out['ok']), (0, True), out)
+        self.assertFalse((self.repo / '.agrouter').exists())
+        report = self.report('--setup')
+        self.assertEqual((self.required(report), report['missing_tools'],
+                          report['setup_incomplete'], report['setup_case']), ([], [], [], 'ready'))
+        self.assertFalse(report['cli_config']['uses_router'])
+        active = {key: value for _, key, value in ini.ini_active(
+            (self.repo / '.ralphex/config').read_text(encoding='utf-8'))}
+        self.assertEqual(sorted(active), sorted(DIRECT_KEYS))
+        self.assertEqual(active['claude_args'], '--dangerously-skip-permissions '
+                                                '--output-format stream-json --verbose')
+
+    def test_a_new_user(self):
+        self.check()
+
+    def test_a_global_config_that_uses_the_router(self):
+        self.global_ralphex('claude_command = agrouter\nclaude_args = exec claude -- --verbose\n'
+                            'codex_command = agrouter\nplan_model = :\n')
+        self.check()
 
 
 if __name__ == '__main__':

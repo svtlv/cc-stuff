@@ -1,7 +1,7 @@
 ---
 name: autopilot-setup
 description: This skill should be used when the user runs "/autopilot-setup" or "$autopilot-setup", or asks to "set up autopilot", "install the plan runner", "install or upgrade ralphex.windows", "install agrouter", "configure model routing for this repo", "set the classifier API key", "choose models and effort for autopilot", "configure autopilot for this repository", "reconfigure autopilot", "change the models for this repo", "switch this repo to the Codex executor" or "update the routing docs". It guides the user through installing or upgrading the plan runner and model router, storing the classifier key in the global user config, and writing a repository-specific config with the chosen models, efforts or routing.
-argument-hint: "[tools | key | repo | reconfigure] (default: all, or reconfigure when the repository is already set up)"
+argument-hint: "[tools | key | repo | reconfigure] (default: check the setup, then ask)"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion
 metadata:
   version: "2.0.0"
@@ -9,22 +9,24 @@ metadata:
 
 # Autopilot Setup
 
-Guide the user through a complete setup of the autonomous plan runner
-(ralphex.windows) and the model router (agrouter): install or upgrade both,
-store the classifier key globally, and configure the current repository.
+Check the setup first. Then guide the user to a complete one: the tools
+(ralphex.windows and agrouter), the classifier with its key, and the configs
+of this repository.
 
-The repository gets full configs for all three tools: `.ralphex/config`,
-`.agrouter/config` and `.autopilot/config`. They are committed, so a clone
-runs the same way for a user with no global config. Only the classifier key
-stays outside the repository.
+The repository gets full configs for its tools: `.ralphex/config`,
+`.autopilot/config` and, with the router, `.agrouter/config`. They are
+committed, so a clone runs the same way for a user with no global config.
+Only the classifier key stays outside the repository.
 
 ```
- 1 check ─► 2 install/upgrade ─► 3 classifier + key ─► 4 repo config ─► (4b response times) ─► 5 verify
-            (runner, router)      (global, user-only)   (models/routing)
+1 check ─┬─ new ──────► 2 classifier ─► 3 tools ─► 4 config ─► 5 key ─► 6 notifications ─┐
+         ├─ ready ────► start (default), or update something ────────────────────────────┤
+         └─ problems ─► fix them (Recommended), or update something ─────────────────────┤
+                         original request ◄─ 7 final check ◄─ anything else? ◄───────────┘
 ```
-**Note:** each stage is skipped when `doctor` shows it is already done and
-the user does not want to change it. An argument (`tools`, `key`, `repo`)
-runs only that stage plus the final check.
+**Note:** setup always checks first and follows one of three paths. Nothing
+that works changes without a pick of the user. Each path ends with the final
+check and the original request.
 
 ## Paths
 
@@ -33,19 +35,18 @@ Resolve from the directory holding this `SKILL.md`:
 | Item | Path |
 |---|---|
 | Driver | `../autopilot/scripts/autopilot.py` (`AP` below = `python3 <path>`, `py -3` on Windows) |
-| Install commands | `references/install.md` |
-| Config recipes | `references/config-recipes.md` |
+| Classifier and key (Stages 2, 4 and 5) | `references/classifier-key.md` |
+| Install commands (Stage 3) | `references/install.md` |
+| Config table and recipes (Stage 4) | `references/config-recipes.md` |
 | Repository config questions and writes (Stage 4) | `references/repo-config.md` |
 | Response times (Stage 4b) | `references/response-times-setup.md` |
 | Reconfiguring | `references/reconfigure.md` |
 | Codex wrapper templates (installed by `AP install-wrapper`) | `assets/codex-agrouter.sh`, `assets/codex-agrouter.cmd`, `assets/codex-agrouter.py` |
 | Windows scripts and PowerShell commands | `../autopilot/references/windows.md` |
 
-Read `install.md` before Stage 2 and `config-recipes.md` before Stages 3–4.
-Read `repo-config.md` in Stage 4 and `response-times-setup.md` in Stage 4b.
-When the driver fails with a Python error (for example a `SyntaxError` or a
-missing standard-library name), tell the user to update Python to the latest
-stable version.
+Read the references of a stage before that stage. When the driver fails with
+a Python error (for example a `SyntaxError` or a missing standard-library
+name), tell the user to update Python to the latest stable version.
 
 ## Interaction Rules
 
@@ -58,6 +59,8 @@ stable version.
   with numbered options ("Showing a Question" in
   `../autopilot/references/hosts.md`). Nothing follows a question: end
   the turn after it.
+- Keep the original request with its arguments. The user does not type it
+  again.
 - Show every install command and get a yes before running it.
 - Never print a secret. Use `AP config-show` (redacts) to display configs;
   never `cat` them.
@@ -65,56 +68,65 @@ stable version.
 
 ## Stage 1 — Check
 
-Run `AP doctor --json --latest` from the repository root. Show a status table:
+1. Run `AP tools`. It names the system and the package manager.
+2. Find the tools that this repository needs to build and test. Write them
+   as the JSON list of `tools --list` (`../autopilot/references/driver.md`)
+   into a temporary file outside the repository. Outside a Git repository,
+   skip this step and leave out `--repo-tools`.
+3. From the repository root, run
+   `AP doctor --json --latest --setup --repo-tools <list>`.
+4. Say the case (`setup_case`) in one line, then ask its question:
 
-| Item | Installed | Latest | Action |
-|---|---|---|---|
-| Plan runner | `cli.version`, `cli.plan_review` | `latest.cli` | install / upgrade / ok (upgrade when `cli.plan_review` is false: v1.7.0-windows.4 adds the plan review) |
-| Review session resume | `cli.review_resume` | — | yes / no + `reason` (information only; v1.7.0-windows.5 adds it) |
-| Model router | `router.version`, `router.field_sources` | `latest.router` | install / upgrade / ok (offer the upgrade when `router.field_sources` is false: v1.0.0 names who set each field) |
-| claude / codex CLIs | `reviews.claude`, `reviews.codex` | — | usable / missing / logged out / disabled |
-| Classifier key | `router_config.key_set` (+ provider) | — | set / missing |
-| Repo configs | `cli_config.local_exists`, `router_config.local_exists`, `autopilot_config.local_exists`, `uses_router` | — | configured / missing (per file) |
-| Routing docs in sync | `cli_config.doc_drift` | — | ok / resync `claude_args` |
+| Case | Line | Question |
+|---|---|---|
+| `new` | "Autopilot is not set up yet." | The classifier question. Do Stages 2 to 7 in order |
+| `ready` | "Autopilot is ready." | Start (default), or update something |
+| `problems` | "The setup has problems:" and each `required` and `optional` item of `setup_gate` with its fix | Fix them (Recommended), or update something |
 
-When `latest` is null (offline), say so and continue with installed versions.
+- Nothing that works changes without a pick. On the `new` path, skip a
+  stage that `doctor` shows as done, and show a current value as "keep".
+- "Start" goes to Stage 7. "Update something" is Reconfigure Mode; with no
+  `.ralphex/config`, offer the stages.
+- "Fix them" does the stage of each problem. A required item has no skip;
+  an optional one has.
+- An argument is a pick. After the check, do only its part, then Stage 7:
+  `tools` is Stage 3, `key` is Stages 2 and 5, `repo` is Stages 4 and 4b,
+  `reconfigure` is Reconfigure Mode.
 
-**Already configured?** When the repository has a `.ralphex/config`
-(`cli_config.local_exists`) and the argument is empty or `reconfigure`,
-switch to **reconfigure mode** (next section) instead of running Stages 2–4
-in full. Tools and key problems from the table above are offered as
-properties there. A missing or partial repository config is one of the
-summary's issues: offer to write or upgrade it first.
+Show the state in one table (item, installed, latest, action): each tool of
+`tool_check`, `router_config` (provider, `key_set`), `repo_configs`,
+`cli_config.doc_drift`, and `cli.review_resume` as information only. Offer an
+upgrade when `cli.plan_review` or `router.field_sources` is false. When
+`latest` is null (offline), say so and continue with the installed versions.
 
 ## Reconfigure Mode
 
 Follow `references/reconfigure.md`: run `AP config-summary`, show the
-current setup as one numbered table (value and where it comes from: this
-repository, the user's global config, or built in), offer the summary's
-issues first, ask which properties to change, change only those, show the
-diff, verify with `doctor`, and offer to commit. Every property not picked
-stays exactly as it is.
+current setup as one numbered table, offer the summary's issues first, ask
+which properties to change, change only those, show the diff, verify with
+`doctor`, and offer to commit. Every property not picked stays exactly as
+it is. A full pass from scratch is still available as `repo` (Stage 4 asks
+to keep or replace each existing value).
 
-Stages 2, 3 and 4b serve as the property steps for tools, classifier and
-key, and response times. A full reconfiguration from scratch is still
-available as `repo` (Stage 4 asks to keep or replace each existing value).
+## Stage 2 — Classifier
 
-## Stage 2 — Install or Upgrade
+Follow "Ask for the Classifier" in `references/classifier-key.md`: TypeSafe
+(Recommended), OpenAI, or "No router". An existing user can keep the
+provider, change its key or change the provider.
 
-Follow `install.md` for the platform (`doctor.os`). Use only the native
-way of the operating system: the Homebrew cask on macOS, the `.deb` or
-`.rpm` release package on Linux, and the PowerShell installer on Windows.
-The installer script (`~/.local/bin`) is the fallback without a package
-manager. Never use `go install`; neither tool needs Go.
+Only ask, and keep the answer. Stage 4 writes it, after Stage 3 installed
+agrouter. "No router" needs neither agrouter nor the key: Stage 3 does not
+install agrouter, Stage 4 writes the direct recipe, and Stage 5 is skipped.
 
-Upgrade a tool the way it was installed (`cli.via`, `router.via`: `brew`,
-`package` or `script`), so the copy first on `PATH` changes. When `via` is
-`go`, install the native way and offer to remove the old Go copy ("Replacing
-a Go Copy" in `install.md`). When `doctor --updates` lists `other_copies`,
-name them and offer to remove the older copy, so a `PATH` change later
-cannot bring it back.
+## Stage 3 — Tools
 
-After installing, rerun `doctor` and confirm the versions. When the command
+Install each missing tool and offer each upgrade. Follow `install.md` for
+the platform (`doctor.os`): it names the native way for ralphex.windows and
+agrouter, and how to upgrade a copy (`via`, `other_copies`). Never use
+`go install`; neither tool needs Go. After "No router", agrouter is not
+needed.
+
+After installing, rerun the check and confirm the versions. When the command
 is still not found, fix `PATH` as `install.md` describes.
 
 When `claude` or `codex` is unusable, explain `reviews.<cli>.reason` and
@@ -122,32 +134,19 @@ offer installation or login (`claude auth login`, `codex login`), or
 continue with the usable CLI and skip the unavailable model's reviews.
 Offer to disable a missing or unwanted CLI for routing in Stage 4.
 
-## Stage 3 — Classifier and Key (global)
+## Stage 4 — Config
 
-1. Ask which classifier to use: **TypeSafe (Recommended, default)** or
-   **OpenAI**. When a key is already set for that provider, ask whether to
-   keep it or replace it, and skip ahead on keep.
-2. Ask for the API key. Offer three ways:
-   - paste it here: store it right away with `--value-stdin --private`;
-   - set `AGROUTER_CLASSIFIER_API_KEY` in the shell profile or secret
-     manager (show the line; nothing is stored);
-   - store it later (skip; routing will not work until then).
-3. Write the global config per `config-recipes.md` ("Classifier and Key").
-   For OpenAI also set `[agrouter] classifier_provider = openai`. Stage 4
-   writes the provider into `.agrouter/config` too. Never write the key
-   into `.agrouter/config` or any file inside a repository (`config-set`
-   refuses it).
-4. Do not echo the key back. Confirm with `AP doctor --json` that
-   `router_config.key_set` is true.
-
-## Stage 4 — Repository Config
-
-Skip with a note when not inside a git repository. Follow
-`references/repo-config.md`. It asks, one at a time: executor, model
-selection, pinned or fixed models, inherited globals, routing docs, reviews
-by the other model, limit waits and publish. It then writes all three
-configs, sets the keys of the recipe, checks them with `AP doctor --json`,
-recommends a commit and offers the docs folders (`AP layout --create`).
+1. With TypeSafe or OpenAI, run `AP classifier --provider <answer>` now
+   ("Write the Provider" in `references/classifier-key.md`).
+2. Follow `references/repo-config.md`. It asks, one at a time: executor,
+   model selection, pinned or fixed models, inherited globals, routing docs,
+   reviews by the other model, limit waits and publish. It then writes the
+   configs, checks them, recommends a commit and offers the docs folders.
+   Skip it with a note when not inside a Git repository.
+3. After "No router", `repo-config.md` writes the direct recipe ("No
+   Router"). Run the `doctor` command of Stage 1 again: it must list no
+   `agrouter` and no `classifier_key` item.
+4. Show "The Config Table" of `references/config-recipes.md`.
 
 ## Stage 4b — Response Times (optional)
 
@@ -156,27 +155,43 @@ implementation: ask before each one (default), or implement without asking
 (`decide = 0`). It then offers to change the other response times, in the
 config of this repository or of the user.
 
-## Stage 5 — Verify
+## Stage 5 — Key
 
-1. `AP doctor --json`: runner and router found, key set, `uses_router`
-   matches the chosen mode.
-2. With the user's consent (one paid classifier request), run the routing
-   check from `install.md` and show the chosen CLI, model and effort.
-3. Summarize what was configured in one table (item, value, file) and point
-   to the next step in the host's form (see "Naming the Commands" in
-   `../autopilot/references/hosts.md`): the full run to plan and build, or
-   plan only.
-4. Add one short note about accounts. Advise a separate Claude account for
+Follow "Ask for the Key" in `references/classifier-key.md`: give the file,
+the line and the editor command, wait for "done" with no time limit, and
+check `key_set`. While it is false, ask again. Setup never continues without
+the key; a user who wants no key chooses "No router". Then offer `chmod 600`
+for each file of `readable_secret_files`.
+
+## Stage 6 — Notifications (optional)
+
+Ask whether ralphex sends notifications: none (default), Telegram, Slack,
+email, a webhook or a custom script. `AP notifications` shows the channels
+that are on and writes only the global ralphex config.
+
+## Stage 7 — Final Check
+
+1. Ask whether to set up anything else. The default is nothing. A pick goes
+   to Reconfigure Mode, then ask again.
+2. Run `AP setup-check --repo-tools <list>`. Fix each required item that is
+   `false`, then run the check again.
+3. With the user's consent (one paid router decision), run it with
+   `--routing`.
+4. Summarize what was configured in one table (item, value, file).
+5. Add one short note about accounts. Advise a separate Claude account for
    the chat and for the runner, or Codex for the runner in long runs, so a
    limit of one does not stop the other ("Which Account Is Limited" in
    `../autopilot/references/limits.md`). The user can follow the advice or
    ignore it. Setup writes no config key for it.
+6. Continue with the original request and its arguments. With no request,
+   point to the next step in the host's form ("Naming the Commands" in
+   `../autopilot/references/hosts.md`): the full run, or plan only.
 
 ## Parallel Work
 
 When the host supports subagents, the release lookups and the install of
 both tools are independent: one subagent per tool may check versions and
-prepare commands while the user answers the classifier questions. Run the
+prepare commands while the user answers the classifier question. Run the
 installs themselves only after the user approves them. Without subagents, do
 the stages in order.
 
