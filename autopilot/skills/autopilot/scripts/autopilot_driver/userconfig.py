@@ -9,6 +9,7 @@
 | Any other file | only the missing lines are inserted; each other line and its line end stay |
 
 The commands that use it write only global configs: `ini.in_repository` names a file to refuse.
+items reads the active lines as the tool does: `ini.ini_items`, or `ini.ralphex_items`.
 """
 import shlex
 import shutil
@@ -16,7 +17,7 @@ import sys
 from pathlib import Path
 
 from . import configfile
-from .ini import HEADER_RE, ini_items, split_key, unquote
+from .ini import HEADER_RE, ini_items, ralphex_items, split_key, unquote
 from .templates import comment_out_values, config_state
 
 EDITORS = ('nano', 'vim', 'vi')  # outside Windows, the first one found
@@ -34,9 +35,9 @@ def needs_template(path):
     return not read_text(path).strip()
 
 
-def line_of(text, section, key):
+def line_of(text, section, key, items=ini_items):
     """The line number (from 1) of the last active line of key in section, or None."""
-    found = [start for start, _, sec, name, _ in ini_items(text) if (sec, name) == (section, key)]
+    found = [start for start, _, sec, name, _ in items(text) if (sec, name) == (section, key)]
     return found[-1] + 1 if found else None
 
 
@@ -93,21 +94,21 @@ def insert_at(lines, at, block, eol):
     lines[at:at] = [line + eol for line in block]
 
 
-def insert(lines, section, new, eol):
+def insert(lines, section, new, eol, items=ini_items):
     """Add the line new to section: after its last active line, else in a new section at the end."""
-    items = list(ini_items(''.join(lines)))
-    stops = [stop for _, stop, sec, _, _ in items if sec == section]
+    found = list(items(''.join(lines)))
+    stops = [stop for _, stop, sec, _, _ in found if sec == section]
     if stops:
         insert_at(lines, min(stops[-1], len(lines)), [new], eol)
     elif section is None:
-        first = next((start for start, _, _, name, _ in items if name is None), len(lines))
+        first = next((start for start, _, _, name, _ in found if name is None), len(lines))
         insert_at(lines, first, [new], eol)
     else:
         gap = [''] if lines and lines[-1].strip() else []
         insert_at(lines, len(lines), [*gap, f'[{section}]', new], eol)
 
 
-def add_lines(text, wanted, in_place=False, replace=()):
+def add_lines(text, wanted, in_place=False, replace=(), items=ini_items):
     """text with each wanted (section, key, value) active.
 
     A key that is active already stays as it is, except a (section, key) of replace with another
@@ -117,7 +118,7 @@ def add_lines(text, wanted, in_place=False, replace=()):
     eol = '\r\n' if '\r\n' in text else '\n'
     for section, key, value in wanted:
         new = f'{key} = {value}'.rstrip()
-        found = [(start, stop, old) for start, stop, sec, name, old in ini_items(''.join(lines))
+        found = [(start, stop, old) for start, stop, sec, name, old in items(''.join(lines))
                  if (sec, name) == (section, key)]
         if found:
             for start, stop, old in reversed(found):
@@ -127,7 +128,7 @@ def add_lines(text, wanted, in_place=False, replace=()):
                         stop -= 1
                     lines[start:stop] = [new + line_end(lines[stop - 1])]
         elif not (in_place and activate(lines, section, key, value, eol)):
-            insert(lines, section, new, eol)
+            insert(lines, section, new, eol, items)
     return ''.join(lines)
 
 
@@ -137,13 +138,14 @@ def apply(path, wanted, tool, template, replace=()):
     template() gives the full template of tool. It runs only for a missing or empty file.
     """
     old = read_text(path)
+    items = ralphex_items if tool == 'ralphex' else ini_items
     if old.strip():
         base = old
         in_place = config_state(path, tool) == 'full' and \
-            all(key is None for _, _, _, key, _ in ini_items(old))
+            all(key is None for _, _, _, key, _ in items(old))
     else:
         base, in_place = comment_out_values(template()), True
-    new = add_lines(base, wanted, in_place, replace)
+    new = add_lines(base, wanted, in_place, replace, items)
     if new == old:
         return False
     configfile.write_atomic(path, new.encode('utf-8'), private=True)

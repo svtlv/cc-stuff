@@ -1,15 +1,18 @@
-"""The setup commands and their parsers: `classifier`.
+"""The setup commands and their parsers: `classifier` and `notifications`.
 
 cli.build_parser calls add_parsers. No output of these commands holds a secret.
 """
+import os
 import shutil
 import sys
 
-from . import classifier, common, templates, userconfig
-from .ini import in_repository, router_config_paths
+from . import classifier, common, notify, templates, userconfig
+from .ini import cli_config_paths, in_repository, ralphex_items, router_config_paths
 
 ROUTER_FIX = ('install agrouter with the autopilot-setup skill (references/install.md), then run '
               'the same command again')
+RUNNER_FIX = ('install ralphex.windows with the autopilot-setup skill (references/install.md), '
+              'then run the same command again')
 
 
 def refuse_repository(path):
@@ -18,13 +21,17 @@ def refuse_repository(path):
                    'edit the file by hand')
 
 
+def fail(error, path, **fields):
+    """A refusal that the skill can act on: ok false with an error name, exit code 1."""
+    common.emit({'ok': False, 'error': error, 'path': str(path), **fields})
+    sys.exit(1)
+
+
 def write_provider(path, provider):
     """Select provider in the global router config path; True when the file changed."""
     refuse_repository(path)
     if userconfig.needs_template(path) and not shutil.which(common.ROUTER):
-        common.emit({'ok': False, 'error': 'agrouter_missing', 'path': str(path),
-                     'fix': ROUTER_FIX})
-        sys.exit(1)
+        fail('agrouter_missing', path, fix=ROUTER_FIX)
     return userconfig.apply(path, classifier.provider_lines(provider), 'agrouter',
                             templates.router_template,
                             replace={('agrouter', 'classifier_provider')})
@@ -45,6 +52,56 @@ def cmd_classifier(args):
                  'editor': userconfig.editor_command(path, line), **state})
 
 
+def write_runner(path, wanted, replace=()):
+    """Make the wanted lines active in the global runner config path; True when it changed."""
+    if userconfig.needs_template(path) and not common.find_cli():
+        fail('ralphex_missing', path, fix=RUNNER_FIX)
+    return userconfig.apply(path, wanted, 'ralphex', templates.runner_template, replace=replace)
+
+
+def prepare_channel(path, channel):
+    """Add the empty value lines of channel; the fields that tell the user where to type."""
+    keys = notify.prepare_keys(channel)
+    changed = write_runner(path, [(None, key, '') for key in keys])
+    if not common.WINDOWS:
+        os.chmod(path, 0o600)  # the file now takes a secret
+    text = userconfig.read_text(path)
+    lines = {key: userconfig.line_of(text, None, key, ralphex_items) for key in keys}
+    absent = notify.missing(notify.values(path), channel)
+    return {'changed': changed, 'lines': lines,
+            'editor': userconfig.editor_command(path, lines[(absent or keys)[0]])}
+
+
+def switch_channel(path, repo, channel, on):
+    """Put channel into notify_channels of the global file, or take it out."""
+    if on:
+        absent = notify.lacking(repo, channel)
+        if absent:
+            fail('missing_values', path, channel=channel, missing=absent)
+    line = notify.switched(path, channel, on)
+    return {'changed': bool(line) and write_runner(path, [line], replace={line[:2]})}
+
+
+def cmd_notifications(args):
+    path = cli_config_paths(None)[0]
+    channel = args.prepare or args.on or args.off
+    if channel:
+        refuse_repository(path)
+    try:
+        repo = common.git_root()
+        if args.prepare:
+            done = prepare_channel(path, channel)
+        elif channel:
+            done = switch_channel(path, repo, channel, bool(args.on))
+        else:
+            done = {'changed': False}
+        state = notify.state(repo)
+    except (OSError, ValueError) as exc:  # the text names a file or one byte, never a value
+        common.die(f'cannot read or write a runner config ({path}, or .ralphex/config of '
+                   f'the repository): {exc}')
+    common.emit({'ok': True, 'path': str(path), 'exists': path.exists(), **done, **state})
+
+
 def add_parsers(sub):
     s = sub.add_parser('classifier', description=(
         'The classifier of agrouter in the global config: the provider, whether a key is set, '
@@ -52,3 +109,16 @@ def add_parsers(sub):
     s.add_argument('--provider', choices=classifier.PROVIDERS,
                    help='select this provider and add its api_key line (without it: only read)')
     s.set_defaults(fn=cmd_classifier)
+
+    s = sub.add_parser('notifications', description=(
+        'The notification channels of ralphex: which are on, which values are missing and which '
+        'a repository overrides. It writes only the global config and never prints a value. '
+        '(`notify` sends a desktop notification.)'))
+    action = s.add_mutually_exclusive_group()
+    action.add_argument('--prepare', choices=notify.CHANNELS,
+                        help='add the empty value lines of this channel, mode 0600')
+    action.add_argument('--on', choices=notify.CHANNELS,
+                        help='add this channel to notify_channels when no value is missing')
+    action.add_argument('--off', choices=notify.CHANNELS,
+                        help='take this channel out of notify_channels; its values stay')
+    s.set_defaults(fn=cmd_notifications)

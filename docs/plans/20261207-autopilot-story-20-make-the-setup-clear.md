@@ -488,17 +488,17 @@ Planned module splits. Each task adds its row to the Code Layout table and diagr
 - Modify: `autopilot_driver/setupcli.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_notify.py`
 
-- [ ] add the status: channels that are on, missing needed values by name for each, repository `notify_*` overrides by name
-- [ ] add `--prepare <channel>`: add the empty value lines to the global ralphex config, set mode 0600, return path, line numbers and editor command
-- [ ] leave `notify_smtp_port` and `notify_smtp_starttls` commented in `--prepare`
-- [ ] add `--on <channel>`: add it to `notify_channels` only when no needed value is missing; else return the missing names
-- [ ] add `--off <channel>`: remove it from `notify_channels` and keep its values
-- [ ] register the command as `notifications`; keep the desktop command `AP notify --text` as it is
-- [ ] add the command and the module to `driver.md`
-- [ ] write a test: the parser builds, and `AP notify --text` and `AP notifications` each reach their own function
-- [ ] write tests for each channel: new file from the template, a file with active content keeps every line, `RALPHEX_CONFIG_DIR`, mode 0600
-- [ ] write tests: Telegram values go only to the global file; `--on` refuses missing values; `--off` keeps them; no output holds a secret
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 4
+- [x] add the status: channels that are on, missing needed values by name for each, repository `notify_*` overrides by name
+- [x] add `--prepare <channel>`: add the empty value lines to the global ralphex config, set mode 0600, return path, line numbers and editor command
+- [x] leave `notify_smtp_port` and `notify_smtp_starttls` commented in `--prepare`
+- [x] add `--on <channel>`: add it to `notify_channels` only when no needed value is missing; else return the missing names
+- [x] add `--off <channel>`: remove it from `notify_channels` and keep its values
+- [x] register the command as `notifications`; keep the desktop command `AP notify --text` as it is
+- [x] add the command and the module to `driver.md`
+- [x] write a test: the parser builds, and `AP notify --text` and `AP notifications` each reach their own function
+- [x] write tests for each channel: new file from the template, a file with active content keeps every line, `RALPHEX_CONFIG_DIR`, mode 0600
+- [x] write tests: Telegram values go only to the global file; `--on` refuses missing values; `--off` keeps them; no output holds a secret
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 4
 
 ### Task 4: Send the test message
 

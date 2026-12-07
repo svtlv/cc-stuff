@@ -84,12 +84,13 @@ def ini_set(text, key, value, section=None, comment=None):
     return '\n'.join(lines) + '\n'
 
 
-def split_key(line):
+def split_key(line, delimiters='='):
     """(key, value) of a stripped config line the way the agrouter INI parser reads it, or None.
 
     A key in double quotes, triple double quotes or backticks ends at its closing quote, and
     text may follow that quote before the `=`. Any other key is the text before the first `=`.
-    A line with no `=` gives None (the agrouter parser rejects it).
+    A line with no `=` gives None (the agrouter parser rejects it). delimiters names the
+    characters that end a key, for a tool that reads more than `=`.
     """
     quote = ''
     if line[:1] == '"':
@@ -102,7 +103,7 @@ def split_key(line):
         if end < 0:
             return None
         key, start = line[len(quote):end].strip(), end + len(quote)
-    cut = line.find('=', start)
+    cut = min((i for i in (line.find(d, start) for d in delimiters) if i >= 0), default=-1)
     if cut < 0:
         return None
     return (key if quote else line[:cut].strip()), line[cut + 1:].strip()
@@ -133,7 +134,7 @@ def config_lines(text):
     return text.split('\n')
 
 
-def ini_items(text):
+def ini_items(text, delimiters='='):
     """Yield (start, stop, section, key, value) for section headers and active key lines.
 
     config_lines(text)[start:stop] holds the item; a header has the key None. A value that ends
@@ -153,7 +154,7 @@ def ini_items(text):
             section = name
             yield start, i, section, None, None
             continue
-        pair = split_key(line)
+        pair = split_key(line, delimiters)
         if not pair:
             continue
         key, value = pair
@@ -169,6 +170,15 @@ def ini_items(text):
                     break
                 value = value[:-1]
         yield start, i, section, key, value
+
+
+def ralphex_items(text):
+    """ini_items the way ralphex reads its config.
+
+    A key also ends at a `:`, and the keys of a `[DEFAULT]` section are top keys (section None).
+    """
+    for start, stop, section, key, value in ini_items(text, '=:'):
+        yield start, stop, None if section == 'DEFAULT' else section, key, value
 
 
 def ini_active(text):
