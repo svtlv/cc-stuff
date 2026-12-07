@@ -126,6 +126,12 @@ FAKE = textwrap.dedent('''\
                           if not common.owner_gone(s['pid'], s['token'])]}) + '\\n')
     def out(s, end='\\n'):
         sys.stdout.write(s + end); sys.stdout.flush()
+    def gate():
+        # a test that sets FAKE_GATE decides when the run goes on: no race on a slow machine
+        import time
+        path, end = os.environ.get('FAKE_GATE'), time.time() + 90
+        while path and not os.path.exists(path) and time.time() < end:
+            time.sleep(0.05)
     def line():
         return sys.stdin.readline().strip()
     def ask(question, options):
@@ -311,7 +317,7 @@ FAKE = textwrap.dedent('''\
         out('[26-01-01 10:00:00] {"cli":"claude","model":"claude-opus-5-5","effort":"xhigh"}')
         Path('src').mkdir(exist_ok=True)
         Path('src/cache.py').write_text('x = 1\\ny = 2\\n')
-        time.sleep(1.2); done('a', 'b'); commit('Task 1: one'); time.sleep(1.5)
+        gate(); time.sleep(1.2); done('a', 'b'); commit('Task 1: one'); time.sleep(1.5)
         out('--- task iteration 2 ---')
         # routing fails: agrouter warns, then its selection says what fell back, wrapped at spaces
         out("[26-01-01 10:00:01] agrouter: warning: Classifier routing failed at the classify stage")
@@ -351,7 +357,7 @@ FAKE = textwrap.dedent('''\
         out('[26-01-01 10:00:01] Task 1: add rate limiting')
         out("agrouter: You've hit your limit; weekly subscription quota exhausted; resets at 2099-01-01T00:00:00Z")
         out('[26-01-01 10:00:02] rate limit detected: "You' + "'" + 've hit your limit" in claude output, waiting 2s before retry...')
-        time.sleep(2.5)
+        time.sleep(2.5); gate()
         out("agrouter: You've hit your limit; weekly subscription quota exhausted; resets at 2099-01-01T00:00:00Z")
         out('[26-01-01 10:00:05] rate limit detected: "You' + "'" + 've hit your limit" in claude output, waiting 2s before retry...')
         time.sleep(2.5)
@@ -468,7 +474,7 @@ class AutopilotDriver(unittest.TestCase):
         self.assertIn('question: Which cache backend?', text)
         self.assertIn('  2. In-memory, local', text)
         self.assertIn('recommended: none registered', text)
-        self.assertIn(f'answer: AP answer {sid} --choice N', text)
+        self.assertIn(f'answer: AP answer {sid} --prompt ', text)
         self.assertLess(len(text), 1500)
         # the same prompt does not wake the chat again: only the timeout ends this call
         self.assertIn('NO NEWS', self.next_report(sid, timeout=2))
@@ -528,22 +534,22 @@ class AutopilotDriver(unittest.TestCase):
         env = dict(self.env, FAKE_MODE='plan-review',
                    AUTOPILOT_TIMEOUTS='question=1,draft=1,review_pick=1,review_apply=1')
         sid = self.drive('plan', '--desc', 'add caching', env=env)['session']
-        rep = self.until(sid, 'waiting')
+        rep = self.until(sid, 'done')
+        # each prompt is open for 1 s only, so a loaded machine can miss one between two
+        # `wait` calls: the timeline keeps them all
+        sdir = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
         seen = {}
-        deadline = time.time() + 40
-        while rep['status'] != 'done' and time.time() < deadline:
-            w = rep.get('waiting') or {}
-            review = w.get('review')
-            if review and w['id'] not in seen:
-                seen[w['id']] = review
-                if review['step'] == 'apply':
-                    sdir = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
-                    text = watch.next_text(rep, sdir)
-                    self.assertIn('plan review: which findings', text)
-                    self.assertIn('#3 MAJOR: Task 1 - wrong path src/a.py, the file is src/b.py', text)
-                    self.assertIn('default on no reply: 1,3', text)
-            rep = self.wait(sid, rep['seq'])
-        self.assertEqual(rep['status'], 'done', rep)
+        for e in common.read_jsonl(sdir / 'events.jsonl'):
+            w = e.get('prompt') if e['kind'] == 'waiting' else None
+            review = (w or {}).get('review')
+            if not review:
+                continue
+            seen[w['id']] = review
+            if review['step'] == 'apply':
+                text = watch.next_text(dict(rep, status='waiting', waiting=w), sdir)
+                self.assertIn('plan review: which findings', text)
+                self.assertIn('#3 MAJOR: Task 1 - wrong path src/a.py, the file is src/b.py', text)
+                self.assertIn('default on no reply: 1,3', text)
         steps = [(r['step'], r['round'], r['default']['answer']) for r in seen.values()]
         self.assertEqual(steps, [('pick', 1, 'External reviewer'), ('apply', 1, '1,3'),
                                  ('pick', 2, 'Skip review')])
@@ -751,7 +757,8 @@ class AutopilotDriver(unittest.TestCase):
         return json.loads(res.stdout) if res.stdout.strip() else None
 
     def test_stop_after_task_then_resume_with_the_same_flow(self):
-        env = self.milestone_env()
+        gate = Path(self.tmp.name) / 'gate'  # task 1 ends only after the stop was announced
+        env = dict(self.milestone_env(), FAKE_GATE=str(gate))
         start = self.drive('run', '--plan', 'p.md', env=env)
         sid = start['session']
         rep = self.wait(sid)
@@ -763,6 +770,8 @@ class AutopilotDriver(unittest.TestCase):
         while time.time() < deadline:
             rep = self.wait(sid, rep['seq'])
             updates += rep['updates']
+            if any(u.startswith('⏸') for u in updates):
+                gate.write_text('go')
             if rep['status'] in ('stopped', 'done', 'failed'):
                 break
         self.assertEqual(rep['status'], 'stopped')
@@ -1325,6 +1334,64 @@ class HostPortability(unittest.TestCase):
                     self.assertEqual(kwargs['env']['AUTOPILOT_PYTHON'], sys.executable)
                 finally:
                     sup.log.close()
+
+    def _supervisor_in(self, tmp):
+        directory = Path(tmp)
+        (directory / 'session.json').write_text(json.dumps({
+            'repo': tmp, 'argv': ['ralphex', 'plan.md']}))
+        return supervisor.Supervisor(directory)
+
+    def test_windows_runner_launch_has_no_console_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = self._supervisor_in(tmp)
+            try:
+                with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                        unittest.mock.patch.object(subprocess, 'CREATE_NEW_PROCESS_GROUP',
+                                                   512, create=True), \
+                        unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
+                        unittest.mock.patch.object(threading, 'Thread'):
+                    spawn.return_value.pid = 4321  # spawn saves it
+                    sup.spawn()
+                kwargs = spawn.call_args.kwargs
+                self.assertEqual(kwargs['creationflags'], 512 | 0x08000000)
+                self.assertEqual(common.CREATE_NO_WINDOW, 0x08000000)
+                self.assertNotIn('start_new_session', kwargs)
+            finally:
+                sup.log.close()
+
+    def test_posix_runner_launch_keeps_a_new_session_and_no_creationflags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = self._supervisor_in(tmp)
+            try:
+                with unittest.mock.patch.object(common, 'WINDOWS', False), \
+                        unittest.mock.patch.object(subprocess, 'Popen') as spawn, \
+                        unittest.mock.patch.object(threading, 'Thread'):
+                    spawn.return_value.pid = 4321  # spawn saves it
+                    sup.spawn()
+                kwargs = spawn.call_args.kwargs
+                self.assertTrue(kwargs['start_new_session'])
+                self.assertNotIn('creationflags', kwargs)
+            finally:
+                sup.log.close()
+
+    def test_windows_stop_and_review_skip_use_only_kill_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = self._supervisor_in(tmp)
+            try:
+                sup.proc = unittest.mock.Mock(pid=42)
+                sup.proc.poll.return_value = None
+                with unittest.mock.patch.object(common, 'WINDOWS', True), \
+                        unittest.mock.patch.object(common, 'kill_tree') as kill, \
+                        unittest.mock.patch.object(os, 'kill') as os_kill, \
+                        unittest.mock.patch.object(os, 'killpg', create=True) as os_killpg:
+                    sup.kill_child()
+                    sup.break_external_review()
+                self.assertEqual(kill.call_args_list,
+                                 [unittest.mock.call(42), unittest.mock.call(42)])
+                os_kill.assert_not_called()
+                os_killpg.assert_not_called()
+            finally:
+                sup.log.close()
 
     def test_windows_pid_check_uses_the_pid_column(self):
         # win_pid_alive answers on a real Windows host; None makes it fall back to tasklist

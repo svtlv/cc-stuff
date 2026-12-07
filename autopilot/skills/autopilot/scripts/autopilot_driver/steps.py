@@ -185,6 +185,10 @@ def commit_paths(folder, paths, message):
     if not paths:
         return None
     git_ok(folder, 'add', '--', *paths)
+    # Git on Windows can list a file as changed whose content is the committed one (only its
+    # line ends or its times differ): then nothing is staged, and a commit would fail
+    if git(folder, 'diff', '--cached', '--quiet', '--', *paths)[0] == 0:
+        return None
     git_ok(folder, 'commit', '-q', '--only', '-m', message, '--', *paths, timeout=120,
            what='git commit')
     return git(folder, 'rev-parse', 'HEAD')[1]

@@ -12,7 +12,7 @@ from .limits import limit_view
 from .wake import host_session_id, own_tab
 from .sessions import in_repo
 from .events import event_line, model_label
-from .flows import load_flow, story_label, watcher_state, worker_lease
+from .flows import flow_questions, load_flow, story_label, watcher_state, worker_lease
 
 
 def report(sdir, st, since):
@@ -28,11 +28,15 @@ def report(sdir, st, since):
                     and not clean_line(l).startswith('=====')][-10:]
     alive = not common.owner_gone(st.get('pid'), st.get('pid_token'))
     status, waiting = st.get('status'), st.get('waiting')
-    fresh = events_since(sdir, st, since)
+    fresh = before_unsaved_prompt(st, events_since(sdir, st, since))
     if answer_pending(sdir, st):
         status, waiting = 'running', None
     if status in ('running', 'waiting', 'restarting', 'starting') and not alive:
         status = 'lost'
+    # no time when nothing answers by itself: no safe answer was there at the deadline, or a
+    # queue question holds the safety deadline
+    timed = bool(waiting and waiting.get('deadline') and not waiting.get('needs_input')
+                 and not (waiting.get('queue') and claimed(sdir, meta, waiting)))
     return {
         'session': sdir.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
         'status': status, 'seq': max([st.get('seq', 0)] + [e.get('seq', 0) for e in fresh]),
@@ -40,8 +44,7 @@ def report(sdir, st, since):
         'updates': [event_line(e) for e in fresh if event_line(e)],
         'phase': st.get('phase'), 'section': st.get('section'), 'tasks': st.get('tasks'),
         'waiting': waiting, 'plan_file': st.get('plan_file'), 'flow': meta.get('flow'),
-        'auto_answer_in_s': max(0, int(waiting['deadline'] - now()))
-        if waiting and waiting.get('deadline') else None,
+        'auto_answer_in_s': max(0, int(waiting['deadline'] - now())) if timed else None,
         'auto_answer': (waiting or {}).get('policy_key'),
         'attempt': st.get('attempt'), 'restarts': len(st.get('restarts', [])),
         'last_error': st.get('last_error'), 'recent_errors': st.get('errors', [])[-3:],
@@ -60,6 +63,21 @@ def current_run(events):
     return events[cut:]
 
 
+def tail_run(path, top):
+    """The current run at the end of events.jsonl, back to seq top + 1 or earlier.
+
+    The read starts small and grows until it holds that place or the whole log, so a long
+    last line costs about its own size and not a read of the full log at each poll.
+    """
+    size = path.stat().st_size if path.exists() else 0
+    tail = 16384
+    while True:
+        run = current_run(read_jsonl(path, tail=tail))
+        if tail >= size or (run and run[0].get('seq', 0) <= top + 1):
+            return run
+        tail *= 4
+
+
 def events_since(sdir, st, since):
     """Events after since: from state (the last 40), or the full timeline when older.
 
@@ -69,10 +87,24 @@ def events_since(sdir, st, since):
     path = sdir / 'events.jsonl'
     if recent and recent[0]['seq'] <= since + 1:
         top = max(since, recent[-1]['seq'])
-        later = [e for e in current_run(read_jsonl(path, tail=16384)) if e.get('seq', 0) > top]
+        later = [e for e in tail_run(path, top) if e.get('seq', 0) > top]
         return [e for e in recent if e['seq'] > since] + later
     out = [e for e in current_run(read_jsonl(path)) if e.get('seq', 0) > since]
     return out or [e for e in recent if e['seq'] > since]
+
+
+def before_unsaved_prompt(st, events):
+    """The events up to the first prompt that st does not hold yet.
+
+    Its event can reach events.jsonl before the state is saved. A report of st cannot show that
+    prompt, so its cursor must not pass it: the next watch would never wake for it.
+    """
+    held = (st.get('waiting') or {}).get('id')
+    for i, e in enumerate(events):
+        if e.get('kind') == 'waiting' and e.get('seq', 0) > st.get('seq', 0) \
+                and (e.get('prompt') or {}).get('id') != held:
+            return events[:i]
+    return events
 
 
 WATCH_GAP_S = common.WATCH_GAP_S  # a chat restarts its watch within this time
@@ -150,6 +182,27 @@ def answer_pending(sdir, st):
         sent.get('prompt_id') == waiting.get('id')
 
 
+def queue_lock(flow, wait=None):
+    """The lock of the question queue of a flow."""
+    return common.file_lock(common.flow_dir(flow) / 'questions.lock', wait=wait)
+
+
+def answer_lock(sdir, wait=None):
+    """The lock of the open prompt of a session: every command that answers, recommends or
+    extends checks the prompt and writes under it, and the deadline decides under it."""
+    return common.file_lock(sdir / 'answer.lock', wait=wait)
+
+
+def claimed(sdir, meta, waiting):
+    """True while a question of the flow's queue claims this queued session prompt: it is open
+    (the queue head timer decides) or answered (its answer is on the way). A stale or cancelled
+    question claims nothing: the safety deadline of the prompt applies again."""
+    flow = meta.get('flow')
+    return bool(flow) and any(
+        q.get('session') == sdir.name and q.get('prompt_id') == waiting.get('id')
+        and q.get('state') in ('open', 'answered') for q in flow_questions(flow))
+
+
 WAIT_QUIET = {'section', 'started', 'answered', 'auto-answer', 'waiting', 'limit-retry',
               'transient', 'extended', 'wake', 'sleep-guard', 'prompt-restored'}
 
@@ -159,8 +212,11 @@ def seen_file(worker):
     return 'worker-seen.json' if worker else 'seen.json'
 
 
-def watch(sdir, since, prompt_after, timeout, any_event=False, worker=None):
+def watch(sdir, cursor, timeout, any_event=False, worker=None):
     """Block until something needs the agent; return the report, or None when superseded.
+
+    cursor() gives (since, prompt_after). It runs under the watch lock, which also covers the
+    report: a replaced watch reports nothing, and the newer one starts after an older report.
 
     A prompt wakes the agent only when its id is above prompt_after (None: any open prompt),
     so one prompt wakes the chat once; after that the watch goes on until a reminder, an
@@ -172,18 +228,22 @@ def watch(sdir, since, prompt_after, timeout, any_event=False, worker=None):
     """
     end = now() + timeout
     lease = 'worker.json' if worker else 'watcher.json'
-    # one watcher per run: a newer wait replaces an older one, which then exits quietly
-    me = {'pid': os.getpid(), 'owner': host_session_id(), 'since': since, 'started': now(),
-          **({'worker': worker} if worker else {})}
-    write_json(sdir / lease, me)
-    meta = read_json(sdir / 'session.json', {}) or {}
+    lock = (sdir / lease).with_suffix('.lock')
     tab = own_tab()
-    if not worker and meta and ((me['owner'] and meta.get('owner') != me['owner'])
-                                or (tab and meta.get('tab') != tab)):
-        # the chat that watches now is the one in charge, in the tab it runs in
-        meta['owner'] = me['owner'] or meta.get('owner')
-        meta['tab'] = tab or meta.get('tab')
-        write_json(sdir / 'session.json', meta)
+    # one watcher per run: a newer wait replaces an older one, which then exits quietly
+    with common.file_lock(lock):
+        since, prompt_after = cursor()
+        me = {'pid': os.getpid(), 'owner': host_session_id(), 'since': since, 'started': now(),
+              **({'worker': worker} if worker else {})}
+        write_json(sdir / lease, me)
+        meta = read_json(sdir / 'session.json', {}) or {}
+        if not worker and meta and ((me['owner'] and meta.get('owner') != me['owner'])
+                                    or (tab and meta.get('tab') != tab)):
+            # the chat that watches now is the one in charge, in the tab it runs in; written
+            # under the lock, so an older watch never writes over a newer one
+            meta['owner'] = me['owner'] or meta.get('owner')
+            meta['tab'] = tab or meta.get('tab')
+            write_json(sdir / 'session.json', meta)
     with worker_lease(meta.get('flow'), worker, 'watch'):
         while True:
             st = read_json(sdir / 'state.json', {}) or {}
@@ -204,15 +264,17 @@ def watch(sdir, since, prompt_after, timeout, any_event=False, worker=None):
             if (read_json(sdir / lease, {}) or {}).get('pid') != os.getpid():
                 return None
             time.sleep(1)
-    if (read_json(sdir / lease, {}) or {}).get('pid') == os.getpid():
+    with common.file_lock(lock):
+        if (read_json(sdir / lease, {}) or {}).get('pid') != os.getpid():
+            return None
         # keep when the watch ended: the chat starts the next one in a moment, and the hooks
         # must not call that normal gap "no chat is watching"
         write_json(sdir / lease, {'pid': None, 'owner': me['owner'], 'ended': now(),
                                   **({'worker': worker} if worker else {})})
-    out = report(sdir, st, since)
-    if since <= out['seq']:  # it reported everything between since and seq
-        write_json(sdir / seen_file(worker), {'seq': out['seq'], 't': now(),
-                                              **({'worker': worker} if worker else {})})
+        out = report(sdir, st, since)
+        if since <= out['seq']:  # it reported everything between since and seq
+            write_json(sdir / seen_file(worker), {'seq': out['seq'], 't': now(),
+                                                  **({'worker': worker} if worker else {})})
     out['heartbeat'] = not [e for e in out['new_events'] if e['kind'] not in WAIT_QUIET] \
         and not new_prompt and out['status'] not in ('done', 'failed', 'stopped', 'lost')
     return out
@@ -222,12 +284,16 @@ def cmd_wait(args):
     """Block until something needs the agent: a new prompt, a notable event, the end, or timeout."""
     sdir = session_dir(args.session)
     worker = getattr(args, 'worker', None)
-    since = args.since
-    if args.catch_up:
-        since = (read_json(sdir / seen_file(worker), {}) or {}).get('seq', 0)
-    if since is None:
-        since = (read_json(sdir / 'state.json', {}) or {}).get('seq', 0)
-    out = watch(sdir, since, args.since, args.timeout, args.any, worker=worker)
+
+    def cursor():
+        since = args.since
+        if args.catch_up:
+            since = (read_json(sdir / seen_file(worker), {}) or {}).get('seq', 0)
+        if since is None:
+            since = (read_json(sdir / 'state.json', {}) or {}).get('seq', 0)
+        return since, args.since
+
+    out = watch(sdir, cursor, args.timeout, args.any, worker=worker)
     if out is None:
         emit({'session': sdir.name, 'superseded': True,
               'note': 'a newer wait watches this run; nothing to report'})
@@ -274,16 +340,24 @@ def next_text(out, sdir, worker=None):
         rec = (read_json(sdir / 'recommend.json', {}) or {})
         rec = rec if rec.get('prompt_id') == w.get('id') else {}
         left = out.get('auto_answer_in_s')
-        when = (f"auto-answer at {clock(left)}" if left is not None
-                else 'no timer of its own: relay it with question add, or answer it'
-                if w.get('queue') else 'no auto-answer: waits for the user')
+        if w.get('needs_input'):
+            when = 'still needs input: no safe answer at the deadline'
+        elif not w.get('queue'):
+            when = (f'auto-answer at {clock(left)}' if left is not None
+                    else 'no auto-answer: waits for the user')
+        elif left is not None:
+            when = f'safety answer at {clock(left)}, question add replaces it'
+        else:  # a deadline with no time left to show: a queue question holds it
+            when = ('in the question queue: its head timer decides' if w.get('deadline')
+                    else 'no timer of its own: relay it with question add, or answer it')
         review = w.get('review') or {}
         step = {'pick': ' · plan review: which reviewer',
                 'apply': ' · plan review: which findings'}.get(review.get('step'), '')
         lines.append(f"PROMPT {w['kind']} (id {w.get('id')}){step} · {when}")
         if not w.get('queue'):  # a queue prompt takes its recommendation in question add
             lines.append('recommended: ' + (f"{rec['summary']} ({rec.get('reason') or ''})" if rec
-                                            else f'none registered; run {ap} recommend first'))
+                                            else f'none registered; run {ap} recommend {sid} '
+                                                 f"--prompt {w.get('id')} first"))
         if review.get('default') and not rec:
             lines.append(f"default on no reply: {review['default']['answer']} "
                          f"({review['default']['reason']})")
@@ -300,25 +374,28 @@ def next_text(out, sdir, worker=None):
             lines.append('prompt: ' + one_line(w['prompt']))
         for i, opt in enumerate(w.get('options') or [], 1):
             lines.append(f'  {i}. {one_line(opt)}')
+        reply = f"answer: {ap} answer {sid} --prompt {w.get('id')}"
         if w['kind'] == 'draft':
             lines.append(f"draft: {w.get('draft_file')}")
             lines.append(f"edit copy: {w.get('edited_file')}")
-            lines.append(f'answer: {ap} answer {sid} --action accept | --action revise --text "..." '
+            lines.append(f'{reply} --action accept | --action revise --text "..." '
                          '| --action edited | --action reject')
         elif review.get('step') == 'apply':
-            lines.append(f'answer: {ap} answer {sid} --text "1,3" | --text "2-4" | '
+            lines.append(f'{reply} --text "1,3" | --text "2-4" | '
                          f'--text "{REVIEW_ALL}" | --text "{REVIEW_NONE}"')
         elif w['kind'] in ('question', 'choice'):
-            lines.append(f'answer: {ap} answer {sid} --choice N'
+            lines.append(f'{reply} --choice N'
                          + (' | --text "..."' if w.get('free_text') or w['kind'] == 'question' else ''))
         elif w['kind'] == 'yesno':
-            lines.append(f'answer: {ap} answer {sid} --yes | --no')
+            lines.append(f'{reply} --yes | --no')
         else:
-            lines.append(f'answer: {ap} answer {sid} --text "..."')
+            lines.append(f'{reply} --text "..."')
         if w.get('queue') and out.get('flow'):
+            numbered = w['kind'] in ('yesno', 'draft') or (w['kind'] != 'text' and w.get('options'))
+            recommend = '--recommend N' if numbered else '--recommend-text "..."'
             lines.append(f"relay: {ap} question add --flow {out['flow']} --from "
                          f"{worker or '<worker>'} --session {sid} --prompt {w.get('id')} "
-                         '--question "..." --recommend N --reason "..." --decision '
+                         f'--question "..." {recommend} --reason "..." --decision '
                          f"{w.get('policy_key') or 'question'}")
     elif status == 'done':
         lines.append('DONE' + (f" · plan file: {out['plan_file']}" if out.get('plan_file') else ''))
@@ -347,9 +424,13 @@ def cmd_next(args):
     """
     sdir = session_dir(args.session)
     worker = getattr(args, 'worker', None)
-    since = (read_json(sdir / seen_file(worker), {}) or {}).get('seq', 0)
-    # reattaching (a new chat, after a limit): an open prompt that an earlier chat saw counts too
-    out = watch(sdir, since, None if args.catch_up else since, args.timeout, worker=worker)
+
+    def cursor():
+        since = (read_json(sdir / seen_file(worker), {}) or {}).get('seq', 0)
+        # reattaching (a new chat, after a limit): an open prompt an earlier chat saw counts too
+        return since, None if args.catch_up else since
+
+    out = watch(sdir, cursor, args.timeout, worker=worker)
     if out is None:
         print(f'session {sdir.name}: a newer watch took over; nothing to report')
         return

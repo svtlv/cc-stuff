@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import layout, sessions  # noqa: E402
+from autopilot_driver import common, layout, sessions  # noqa: E402
 from test_autopilot import python_tool  # noqa: E402
 
 # a runner that records its arguments and ends at once
@@ -102,6 +102,10 @@ class Repo(unittest.TestCase):
         state = Path(start['state_dir']) / 'state.json'
         while time.time() < deadline and json.loads(state.read_text(encoding='utf-8')).get(
                 'status') not in ('done', 'failed', 'stopped'):
+            time.sleep(0.1)
+        # Windows cannot remove the temp folder while the supervisor has its log open
+        while os.name == 'nt' and time.time() < deadline \
+                and common.pid_alive(start['supervisor_pid']):
             time.sleep(0.1)
         return meta, runner
 

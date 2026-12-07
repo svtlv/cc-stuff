@@ -1034,6 +1034,9 @@ def stop_pid(pid):
                 os.kill(pid, signal.SIGKILL)
                 return
     common.kill_tree(pid, graceful=False)
+    end = time.monotonic() + 10  # Windows: the temp folder can go only after the process ended
+    while os.name == 'nt' and common.pid_alive(pid) and time.monotonic() < end:
+        time.sleep(0.05)
 
 
 def stop_sessions(state):
@@ -1064,6 +1067,8 @@ class RunNewWorktree(KillCase):
                'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none, 'PYTHONUTF8': '1',
                'TMUX': None, 'KITTY_LISTEN_ON': None,
                'PATH': str(tools) + os.pathsep + os.environ['PATH']}
+        if os.name == 'nt':  # the model CLIs of the case are .py files
+            env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
         git_out(folder, 'init', '-q', '-b', 'master', str(repo))
         (repo / 'README.md').write_text('readme\n', encoding='utf-8')
         (repo / 'gone.txt').write_text('gone\n', encoding='utf-8')
@@ -1100,7 +1105,7 @@ class RunNewWorktree(KillCase):
         repo, case = ctx.repo, str(ctx.folder)
 
         def norm(value):
-            return value.replace(case, '<case>') if isinstance(value, str) else value
+            return no_case(value, case) if isinstance(value, str) else value
 
         trees, path = [], None
         for line in git_out(repo, 'worktree', 'list', '--porcelain').splitlines():
@@ -1849,12 +1854,17 @@ class Publish(KillCase):
 STORY_PLAN = 'docs/plans/20261201-catalog.md'
 
 
+def no_case(text, case):
+    """text with the case folder as <case>; git prints it with / on Windows."""
+    return text.replace(str(case), '<case>').replace(Path(case).as_posix(), '<case>')
+
+
 def worktree_list(repo, case):
     """(path, branch) of every worktree of repo; the case folder becomes <case>."""
     trees, path = [], None
     for line in git_out(repo, 'worktree', 'list', '--porcelain').splitlines():
         if line.startswith('worktree '):
-            path = line[len('worktree '):].replace(str(case), '<case>')
+            path = no_case(line[len('worktree '):], case)
         elif line.startswith('branch '):
             trees.append((path, line[len('branch refs/heads/'):]))
     return trees
@@ -1965,7 +1975,7 @@ class StoryOperations(KillCase):
             'dirty': sorted(porcelain_paths(epic['worktree'])),
             'worktrees': worktree_list(ctx.repo, case),
             'owner': steps.branch_owner(str(ctx.repo), EPIC) == ctx.flow,
-            'epic': {k: str(epic.get(k)).replace(case, '<case>') for k in (
+            'epic': {k: no_case(str(epic.get(k)), case) for k in (
                 'branch', 'slug', 'worktree', 'base', 'path', 'remote', 'host', 'title')},
             'stage': info.get('stage'), 'design': (info.get('design') or {}).get('path'),
             'stories': {k: s.get('state') for k, s in info['steps'].items()},
@@ -1980,7 +1990,7 @@ class StoryOperations(KillCase):
         return {
             'worktrees': worktree_list(ctx.repo, case),
             'branches': git_out(ctx.repo, 'branch', '--format=%(refname:short)').splitlines(),
-            'story': {k: str(story.get(k)).replace(case, '<case>') for k in (
+            'story': {k: no_case(str(story.get(k)), case) for k in (
                 'state', 'branch', 'worktree', 'base')},
             'forked_from_epic': story.get('forked_from') == git_out(ctx.repo, 'rev-parse', EPIC),
             'history': history(story),

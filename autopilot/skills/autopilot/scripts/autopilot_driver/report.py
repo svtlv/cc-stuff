@@ -11,6 +11,7 @@ from .place import default_branch, run_work
 from .events import model_how, model_label, model_setup, selection_model
 from .hooks import iso_epoch
 from .flows import flow_questions, load_flow
+from .timing import NOT_ASKED
 from .backlog import load_record
 from .publish import RESULT_RE
 from .routerlog import SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_filter
@@ -207,12 +208,13 @@ def cmd_report(args):
     if info is not None:  # the decisions of the flow itself: triage, design, questions, notes
         decisions.extend(read_decisions(common.flow_dir(flow) / 'decisions.jsonl', None))
     decisions.sort(key=lambda e: e.get('t', ''))
-    # every choice taken on a timeout, by the supervisor or by the agent, for its own section
+    # every choice taken on a timeout, by the supervisor or by the agent, for its own section;
+    # `decide = 0` asked nobody, so no timeout took that choice
     timeouts = [{'t': d.get('t'), 'session': d['session'], 'kind': d.get('prompt') or d.get('kind'),
                  'question': d.get('question'), 'chosen': d.get('answer') or d.get('text'),
                  'waited_min': d.get('waited_min'), 'recommended': d.get('recommended'),
                  'reason': d.get('reason')}
-                for d in decisions if d.get('by') == 'auto']
+                for d in decisions if d.get('by') == 'auto' and d.get('reason') != NOT_ASKED]
     # every choice the user did not make: timeouts, agent and autopilot choices, recoveries
     without_user = [{'t': d.get('t'), 'session': d['session'], 'kind': d.get('prompt') or d.get('kind'),
                      'by': d.get('by'), 'question': d.get('question'),

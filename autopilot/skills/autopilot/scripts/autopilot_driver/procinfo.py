@@ -1,6 +1,7 @@
 """Process facts: the agent host of this process, the start token and the command line of a
-pid, a child that outlives a killed parent."""
+pid, the PowerShell command of Windows, a child that outlives a killed parent."""
 import os
+import shutil
 import subprocess
 import tempfile
 
@@ -27,6 +28,41 @@ def detect_host():
     sandboxed = bool(env.get('CODEX_SANDBOX') or env.get('CODEX_SANDBOX_NETWORK_DISABLED'))
     return {'name': name, 'sandboxed': sandboxed,
             'network_disabled': bool(env.get('CODEX_SANDBOX_NETWORK_DISABLED'))}
+
+
+def alive_by_api(pid):
+    """True/False from the Windows API without starting a process; None when it cannot tell."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied: it exists
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def powershell_command(script):
+    """(argv, env) that run a PowerShell `script` on Windows.
+
+    `pwsh` (PowerShell 7) runs it when it exists. Else `powershell` (Windows PowerShell 5.1)
+    runs it with `PSModulePath` removed: a value that PowerShell 7 set hides the modules of 5.1,
+    so cmdlets such as Get-CimInstance fail. env is None when the environment stays as it is.
+    """
+    flags = ['-NoProfile', '-NonInteractive', '-Command', script]
+    if shutil.which('pwsh'):
+        return ['pwsh'] + flags, None
+    env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
+    return ['powershell'] + flags, env
 
 
 def win_start_time(pid):
@@ -70,11 +106,9 @@ def process_token(pid):
     return out if res.returncode == 0 and out else None
 
 
-def read_output(argv):
+def read_output(argv, env=None):
     """(exit code, stdout) of a short command; (None, '') when it cannot run."""
     no_window = {'creationflags': 0x08000000} if ON_WINDOWS else {}  # CREATE_NO_WINDOW
-    # the module path of PowerShell 7 hides the own modules of Windows PowerShell 5.1
-    env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
     try:
         res = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', env=env,
                              errors='replace', timeout=15, stdin=subprocess.DEVNULL, **no_window)
@@ -92,23 +126,23 @@ def process_command(pid):
     if pid <= 0:
         return None
     if ON_WINDOWS:
-        argv = ['powershell', '-NoProfile', '-NonInteractive', '-Command',
-                f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine']
+        argv, env = powershell_command(
+            f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine')
     else:
-        argv = ['ps', '-p', str(pid), '-ww', '-o', 'command=']
-    code, out = read_output(argv)
+        argv, env = ['ps', '-p', str(pid), '-ww', '-o', 'command='], None
+    code, out = read_output(argv, env=env)
     return out.strip() or None if code == 0 else None
 
 
 def process_list():
     """(pid, command line) of every process, one line each; None when they cannot be read."""
     if ON_WINDOWS:
-        argv = ['powershell', '-NoProfile', '-NonInteractive', '-Command',
-                'Get-CimInstance Win32_Process | ForEach-Object '
-                '{ "$($_.ProcessId) $($_.CommandLine -replace \'[\\r\\n]+\', \' \')" }']
+        argv, env = powershell_command(
+            'Get-CimInstance Win32_Process | ForEach-Object '
+            '{ "$($_.ProcessId) $($_.CommandLine -replace \'[\\r\\n]+\', \' \')" }')
     else:
-        argv = ['ps', '-A', '-ww', '-o', 'pid=,command=']
-    code, out = read_output(argv)
+        argv, env = ['ps', '-A', '-ww', '-o', 'pid=,command='], None
+    code, out = read_output(argv, env=env)
     if code != 0:
         return None
     found = []

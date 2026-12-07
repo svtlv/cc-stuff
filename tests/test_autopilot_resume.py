@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, control, delivery, flowcmd, flows, procinfo, questions, sessions, uncommitted, waiting)
+    common, control, delivery, flowcmd, flows, procinfo, questions, sessions, timing, uncommitted,
+    waiting)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_questions as queue  # noqa: E402
 
@@ -1006,6 +1007,15 @@ class GapBeforeTheResume(GapCase):
                                             r'is answered \(by user: SQLite\)'):
                     command()
         self.assertEqual(self.look(ctx)['kept_answer']['choice'], 1)
+
+    def test_a_question_that_is_not_asked_keeps_its_recommendation_once(self):
+        ctx = self.gap()
+        path = ctx.state / 'flows' / ctx.flow / 'questions' / 'q1.json'
+        common.write_json(path, {**self.question(ctx), 'decision': 'decide', 'timeout': 0})
+        for _ in range(3):
+            q = self.look(ctx)
+            self.assertEqual((q['state'], q['kept_answer']['reason']), ('open', timing.NOT_ASKED))
+        self.assertEqual(len([n for n in self.notes(ctx) if 'kept the answer' in n]), 1)
 
     def test_a_deadline_in_the_gap_keeps_the_recommendation(self):
         ctx = self.gap()

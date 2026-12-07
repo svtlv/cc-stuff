@@ -328,6 +328,22 @@ class DesignStart(EpicRepo):
         self.assertIn('Digest setups', text)
         self.assertNotIn('Not approved', text)
 
+    def test_a_listed_file_with_the_committed_content_makes_no_commit(self):
+        # Git on Windows can list a file as changed when only its line ends or times differ
+        self.write('a.txt', 'a\n')
+        self.write('b.txt', 'b\n')
+        git(self.repo, 'add', '.')
+        git(self.repo, 'commit', '-qm', 'files')
+        before = git(self.repo, 'rev-parse', 'HEAD')
+        with unittest.mock.patch.object(steps, 'porcelain_paths', return_value=['a.txt']):
+            self.assertIsNone(steps.commit_paths(self.repo, ['a.txt'], 'nothing'))
+        self.assertEqual(git(self.repo, 'rev-parse', 'HEAD'), before)
+        self.write('b.txt', 'changed\n')
+        with unittest.mock.patch.object(steps, 'porcelain_paths', return_value=['a.txt', 'b.txt']):
+            made = steps.commit_paths(self.repo, ['a.txt', 'b.txt'], 'one change')
+        self.assertEqual(git(self.repo, 'rev-parse', 'HEAD'), made)
+        self.assertNotEqual(made, before)
+
     def test_a_stop_during_design_start_changes_no_more_of_git(self):
         self.write(DESIGN, SMALL)
         # (the step that the stop comes during, whether the local branch exists after it)

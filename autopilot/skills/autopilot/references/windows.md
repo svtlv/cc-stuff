@@ -48,8 +48,11 @@ Options and answers travel through stdin and files and stay exact. Batch invocat
 
 ## Stop, Review Skip and Recovery
 
-Windows stops a runner and its descendants with `taskkill /T /F`. There
-is no SIGQUIT review break. A skip during external review stops that
+The runner starts with `CREATE_NO_WINDOW`, so no console window opens
+and a closed window cannot stop the run. Its Claude and Codex children
+share the hidden console and open no window. The supervisor sends no
+console control event. Windows stops a runner and its descendants with
+`taskkill /T /F`. There is no SIGQUIT review break. A skip during external review stops that
 attempt and restarts with `--external-review-tool=none`, replacing an
 explicit external-review flag too. A skip requested during tasks waits
 until external review starts. Completed plan steps remain checked.
@@ -70,6 +73,10 @@ Remove-Variable key
 
 Use the correct provider section for the chosen classifier. Never place
 the key inside the repository.
+
+Run PowerShell commands from the chat with `pwsh` first. If `pwsh` is not
+installed, use `powershell.exe` with `PSModulePath` removed from its
+environment, as in `install.md`.
 
 PowerShell does not support `< NUL` input redirection. For the optional
 paid routing check, use:

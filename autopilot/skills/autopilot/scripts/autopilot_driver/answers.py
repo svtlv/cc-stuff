@@ -7,15 +7,23 @@ from pathlib import Path
 from . import common
 from .common import die, emit, log_decision, now, OTHER, read_json, session_dir, write_json
 from .timing import parse_duration
-from .watch import answer_pending, one_line
+from .watch import answer_lock, answer_pending, claimed, one_line
 from .flows import load_flow
 
 
-def open_prompt(sdir):
+def open_prompt(sdir, meant=None):
+    """The open prompt of the session. meant (`--prompt`) is the id the caller writes for:
+    another open prompt is refused. After a response time answered a prompt, the id is required,
+    so a late reply never answers the next prompt."""
     st = read_json(sdir / 'state.json', {}) or {}
     w = st.get('waiting')
     if not w or st.get('status') != 'waiting':
         die('the session is not waiting for input')
+    if meant is not None and meant != w.get('id'):
+        die(f"prompt {meant} is closed: nothing done. The session waits on prompt {w.get('id')}")
+    if meant is None and st.get('auto_closed') is not None:
+        die(f"a response time answered prompt {st['auto_closed']}: nothing done. Add --prompt "
+            f"with the id this is for (open now: {w.get('id')})")
     if answer_pending(sdir, st):
         die('this prompt is already answered; run wait for the next one')
     return w
@@ -113,20 +121,24 @@ def post_answer(sdir, w, send, summary, by, reason=None, **extra):
 
 def cmd_answer(args):
     sdir = session_dir(args.session)
-    w = open_prompt(sdir)
-    send, summary = build_answer(w, args)
-    post_answer(sdir, w, send, summary, args.by, args.reason)
+    with answer_lock(sdir):
+        w = open_prompt(sdir, getattr(args, 'prompt', None))
+        send, summary = build_answer(w, args)
+        post_answer(sdir, w, send, summary, args.by, args.reason)
     emit({'ok': True, 'answered': summary[:200], 'by': args.by})
 
 
 def cmd_recommend(args):
     """Register the answer to take when nobody replies before the deadline."""
     sdir = session_dir(args.session)
-    w = open_prompt(sdir)
-    send, summary = build_answer(w, args)
-    write_json(sdir / 'recommend.json', {'prompt_id': w.get('id'), 'send': send,
-                                         'summary': summary[:200], 'reason': args.reason})
-    left = int(w['deadline'] - now()) if w.get('deadline') else None
+    with answer_lock(sdir):
+        w = open_prompt(sdir, getattr(args, 'prompt', None))
+        send, summary = build_answer(w, args)
+        write_json(sdir / 'recommend.json', {'prompt_id': w.get('id'), 'send': send,
+                                             'summary': summary[:200], 'reason': args.reason})
+    # a queue question holds the safety deadline: no time of this prompt applies
+    held = w.get('queue') and claimed(sdir, read_json(sdir / 'session.json', {}) or {}, w)
+    left = int(w['deadline'] - now()) if w.get('deadline') and not held else None
     emit({'ok': True, 'recommended': summary[:200],
           'auto_answer_in_s': max(0, left) if left is not None else None})
 
@@ -146,10 +158,11 @@ def cmd_skip_review(args):
 def cmd_extend(args):
     """Give the user more time on the open prompt (or switch its auto-answer off)."""
     sdir = session_dir(args.session)
-    w = open_prompt(sdir)
     seconds = None if args.never else parse_duration(args.by)
-    common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
-                        json.dumps({'extend': seconds, 'prompt_id': w.get('id')}))
+    with answer_lock(sdir):
+        w = open_prompt(sdir, getattr(args, 'prompt', None))
+        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
+                            json.dumps({'extend': seconds, 'prompt_id': w.get('id')}))
     emit({'ok': True, 'auto_answer_in_s': seconds})
 
 

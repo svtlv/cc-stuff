@@ -549,7 +549,7 @@ class ResumeRefusesToSkipUncommittedWork(GitCase):
         self.assertIn('Task 1: First', text)
         self.assertIn(PLAN_REL, text)
         self.assertIn('src/new.py', text)
-        self.assertIn(str(self.repo), text)
+        self.assertIn(self.repo.as_posix(), text)  # git prints the path with / on Windows too
         self.assertIn('git -C', text)
         self.assertIn('add -A', text)
         self.assertIn('commit', text)

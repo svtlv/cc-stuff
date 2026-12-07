@@ -19,6 +19,7 @@ again (open_prompt_of). An answer in this gap is not sent: the question record k
 (kept_answer), and the sweep sends it through the journal when the prompt is open again.
 """
 import argparse
+import contextlib
 from pathlib import Path
 
 from . import common, journal
@@ -26,7 +27,7 @@ from .common import log_decision, now, read_json, read_jsonl, write_json
 from .answers import build_answer, post_answer, prompt_key
 from .flows import accept_design, FlowError, load_flow, STOP_STATES
 from .sessions import ENDED, session_lost
-from .watch import answer_pending
+from .watch import answer_lock, answer_pending
 
 ANSWER_STEPS = ('post', 'log', 'accept', 'save')
 OPEN, PENDING, STALE = 'open', 'pending', 'stale'  # how the prompt of a session question stands
@@ -165,6 +166,22 @@ def stale_note(q, why):
              reason=why, question=q['question'])
 
 
+def move_questions(questions, old, new):
+    """Move the questions of session old, and of every session before it, to session new (hold
+    the queue lock); True when one moved."""
+    sources = lineage(old)
+    of_old = [q for q in questions if q.get('session') in sources]
+    for q in of_old:
+        move(q, new)
+    return any(q.get('session') == new for q in of_old)
+
+
+def prompt_question(questions, session, w):
+    """The question that the prompt w of the session has already, or None."""
+    return next((q for q in questions if q['state'] in ('open', 'answered')
+                 and q.get('session') == session and q.get('prompt_id') == w['id']), None)
+
+
 def mark_stale(q, why, t=None):
     q.update(state='stale', stale_reason=why, ended=now() if t is None else t)
     save(q)
@@ -290,13 +307,16 @@ def deliver(q, j, t):
 
 def post(q, stored):
     """Put the stored answer in the session inbox once, under the name answer-<qid>.json."""
-    state, sdir, w = open_prompt_of(q)
-    if state != OPEN:  # the supervisor took the message meanwhile, or the prompt is not there
-        return posted_before(q, stored, inbox=False) or (
-            {'kept': True} if state == PENDING else {'stale': w})
-    post_answer(sdir, w, stored['send'], stored['sent'], stored['by'], stored['reason'],
-                qid=q['qid'], **stored['auto'])
-    return {'session': sdir.name, 'prompt_id': w.get('id'), 'sent': stored['sent']}
+    folder = find_session(q['session'])
+    with answer_lock(folder) if folder else contextlib.nullcontext():
+        state, sdir, w = open_prompt_of(q)
+        if state == OPEN:
+            post_answer(sdir, w, stored['send'], stored['sent'], stored['by'], stored['reason'],
+                        qid=q['qid'], **stored['auto'])
+            return {'session': sdir.name, 'prompt_id': w.get('id'), 'sent': stored['sent']}
+    # the supervisor took the message meanwhile, or the prompt is not there
+    return posted_before(q, stored, inbox=False) or (
+        {'kept': True} if state == PENDING else {'stale': w})
 
 
 def posted_before(q, stored, inbox=True):

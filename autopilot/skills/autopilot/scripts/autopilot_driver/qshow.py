@@ -12,6 +12,8 @@ from . import timing
 from .common import OTHER
 from .watch import one_line
 
+YESNO = ['yes', 'no']
+DRAFT_ACTIONS = ['accept', 'revise', 'edited', 'reject']
 MORE_MINUTES = 30  # what the reply `wait` adds
 WORDS_MORE = ('wait', 'more time')
 WORDS_NEVER = ('never', 'no auto-answer')
@@ -27,6 +29,18 @@ LABELS = (  # (pattern of the worker label, who waits)
 
 class ReplyError(ValueError):
     """A reply that cannot be read as an answer; the text says why."""
+
+
+def prompt_shape(w):
+    """(queue kind, options) of a session prompt."""
+    kind = w.get('kind')
+    if kind == 'yesno':
+        return 'yesno', list(YESNO)
+    if kind == 'draft':
+        return 'draft', list(DRAFT_ACTIONS)
+    if kind in ('choice', 'question'):
+        return kind, list(w.get('options') or [])
+    return 'text', []
 
 
 def waiting_label(sender, story=None):
