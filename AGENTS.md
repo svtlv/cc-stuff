@@ -128,6 +128,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - The driver mirrors its state into `<git common dir>/autopilot-mirror/`. The test-only variable `AUTOPILOT_MIRROR_FENCE` limits the mirror to the Git folders below its folder.
 - Each autopilot test module imports `tests/autopilot_fence.py`. It sets the fence to a new empty folder, so the mirror is off. Only the mirror and kill tests set the fence to the temporary folder that holds their own repository.
 - A shell command or smoke test that runs the driver sets `AUTOPILOT_MIRROR_FENCE` to its own temporary folder in the same call. A temporary state folder alone does not protect the real mirror.
+- `tests/autopilot_fence.py` also sets the test-only variable `AUTOPILOT_WATCHDOG=off`, so no test starts a watchdog or touches a real user job. Only a test with a fake job manager, a temporary home folder and a temporary state folder may patch `watchdogjob.auto_start_allowed`. A shell command or smoke test that runs the driver sets `AUTOPILOT_WATCHDOG=off` too.
 
 ## Testing a Plugin Locally
 

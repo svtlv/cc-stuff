@@ -20,7 +20,8 @@ from autopilot_driver.cli import build_parser  # noqa: E402
 
 SKILLS = ROOT / 'autopilot/skills'
 DRIVER_DOC = SKILLS / 'autopilot/references/driver.md'
-GROUPS = ('flow', 'question', 'design', 'backlog')  # commands with their own subcommands
+# the commands with their own subcommands
+GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog')
 # a path in a SKILL.md that the skill reads: its references, sibling skills and scripts
 SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
@@ -249,12 +250,12 @@ class DocsMatchTheDriver(unittest.TestCase):
 
 
 TEST_ONLY_HOOKS = re.compile(
-    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE)\b')
+    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE|AUTOPILOT_WATCHDOG)\b')
 
 
 class TestOnlyHooksStayHidden(unittest.TestCase):
-    """AUTOPILOT_CRASH_AT, AUTOPILOT_LOCK_STALE and AUTOPILOT_MIRROR_FENCE are for the tests:
-    driver.md documents them as test-only hooks, and no skill, --help text or config template offers them to a user."""
+    """The hooks of TEST_ONLY_HOOKS are for the tests: driver.md documents them as test-only
+    hooks, and no skill, --help text or config template offers them to a user."""
 
     def test_no_skill_names_a_test_only_hook(self):
         skills = sorted(SKILLS.glob('*/SKILL.md'))
@@ -283,7 +284,8 @@ class TestOnlyHooksStayHidden(unittest.TestCase):
     def test_driver_md_documents_each_hook_as_test_only(self):
         text = DRIVER_DOC.read_text(encoding='utf-8')
         hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
-        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE'):
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE',
+                     'AUTOPILOT_WATCHDOG'):
             self.assertIn(f'`{name}=', hooks)
 
 

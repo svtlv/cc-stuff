@@ -624,7 +624,7 @@ loss: it restores the records from the mirror and writes its lease again.
 
 ### Test-Only Hooks
 
-Three environment variables exist for the tests only. They are not user
+Four environment variables exist for the tests only. They are not user
 settings: no `SKILL.md`, no `--help` text and no config template names
 them.
 
@@ -633,6 +633,7 @@ them.
 | `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started`, `proc.supervisor.started` and, in the supervisor, `proc.runner.started` (the child keeps running). |
 | `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
 | `AUTOPILOT_MIRROR_FENCE=<folder>` | The driver reads and writes a state mirror only in a Git folder below `<folder>`. `tests/autopilot_fence.py` sets it to an empty folder, so the mirror is off; the mirror and kill tests set it to the folder of their temporary repository. The runner environment sets it too. |
+| `AUTOPILOT_WATCHDOG=off` | The driver starts no watchdog, and it makes, changes and removes no user job of it. `tests/autopilot_fence.py` sets it for every test and every child process. A state root in a temp folder gets no watchdog job either, with or without this variable. |
 
 The kill matrix (`tests/test_autopilot_kill.py`) runs the real CLI with
 each crash point. It checks that the state is sound, runs the command
@@ -732,7 +733,7 @@ autopilot.py
         timing · place · docsconfig · layout · routerlog
         plancheck
         ini · configfile · journal · limits · mirror · remotes · updates · wake · worktree
-        sleepguard
+        sleepguard · watchdogjob
         jobs
         account
         hostenv
@@ -756,6 +757,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `load_env_file` |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job` |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
+| `watchdogjob.py` | the user job of the watchdog behind its fence: `auto_start_allowed` (no job for a state root in a temp folder, with the test-only switch, or on an error), and the only functions that call the job manager for it or write or remove its job file |
 | `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` |
 | `proberesume.py` | `probe codex-resume`: the same-session check of a Codex resume through the wrapper |
 | `patterns.py` | regular expressions and fixed texts that read the runner output |
