@@ -147,12 +147,25 @@ def reap(pids):
         stop_pid(pid)
 
 
+def remove_folder(tmp):
+    """Remove a TemporaryDirectory. Windows: a process that was just stopped can hold its files
+    for a moment after its end, so try again for a short time."""
+    end = time.monotonic() + 10
+    while True:
+        try:
+            return tmp.cleanup()
+        except PermissionError:
+            if os.name != 'nt' or time.monotonic() >= end:
+                raise
+            time.sleep(0.1)
+
+
 class KillCase(unittest.TestCase):
     """A test with its own temporary folder and state folder."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        self.addCleanup(remove_folder, tmp)
         self.dir = Path(tmp.name).resolve()
         self.state = self.dir / 'state'
         patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state)})

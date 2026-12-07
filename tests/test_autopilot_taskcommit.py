@@ -3,6 +3,7 @@ import argparse
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -723,7 +724,8 @@ class ResumeRefusesToSkipUncommittedWork(GitCase):
         self.assertNotIn('.agrouter', commands[1])
         # run the commit command: the user's file and the config stay out of the commit
         command = commands[0].partition(': ')[2].replace(' commit -- ', ' commit -m task -- ')
-        subprocess.run(command, shell=True, check=True, capture_output=True)
+        for part in command.split(' && '):  # without a shell: cmd.exe has other quotes
+            git(self.repo, *shlex.split(part)[1:])
         left = uncommitted.changed_files(self.repo)[0]
         self.assertEqual(sorted(left), ['.agrouter/config', 'notes.txt'])
 
