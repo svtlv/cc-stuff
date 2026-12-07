@@ -338,6 +338,11 @@ def event_line(e):
             (' · agent active now' if e['active_min'] < 1 else f" · agent active {e['active_min']} min ago")
         return (f"… {where} still running ({e.get('minutes')} min) · last output "
                 f"{e.get('output_min')} min ago{active}")
+    if k == 'state-restored':
+        how = 'restored from the state mirror' if e.get('source') == 'mirror' \
+            else 'written again from memory'
+        flow = ' The flow record is lost.' if e.get('flow_lost') else ''
+        return f'⚠ The state folder lost records of this run: {how}. The run goes on.{flow}'
     if k == 'wake':
         return None  # for the chat that was asleep: the catch-up shows what happened
     return None

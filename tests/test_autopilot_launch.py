@@ -1032,6 +1032,7 @@ class FakeSupervisor:
         self.fail = None
         self.events = []
         self.removed_after = None  # the calls before the runner folder was removed
+        self.left_after = None  # the calls before the supervisor left the worktree folder
         FakeSupervisor.made.append(self)
 
     def register(self):
@@ -1044,6 +1045,9 @@ class FakeSupervisor:
 
     def linger(self):
         self.calls.append('linger')
+
+    def leave_worktree(self):
+        self.left_after = list(self.calls)
 
     def event(self, kind, **data):
         self.events.append((kind, data))
@@ -1258,6 +1262,10 @@ class Supervise(unittest.TestCase):
             supervisor.cmd_supervise(self.args())
         self.assertEqual(order, ['acquire', 'run', 'release', 'linger'])
 
+    def test_the_supervisor_leaves_the_worktree_after_the_run_and_before_linger(self):
+        supervisor.cmd_supervise(self.args())
+        self.assertEqual(FakeSupervisor.made[-1].left_after, ['run'])
+
     def test_the_guard_is_released_when_the_run_raises(self):
         def run(sup):
             raise RuntimeError('boom')
@@ -1374,7 +1382,8 @@ def kill_sites():
 
 
 class RunnerSurvives(unittest.TestCase):
-    """The runner stops only for a stop request, the stop-after-task point and a restart path.
+    """The runner stops only for a stop request, the stop-after-task point, a restart path and a
+    loss that it cannot survive (its worktree, or a state folder that cannot be written).
 
     A chat that ends, a limit episode, a change of owner and a wake must never stop it while the
     supervisor lives. A crash of the supervisor is not covered: it closes the runner pipes and
@@ -1398,6 +1407,9 @@ class RunnerSurvives(unittest.TestCase):
             'SupervisorCore.kill_child',             # the stop itself (os.killpg)
             'SupervisorCore.safe_point'],            # the stop-after-task point
         'supervisor/prompts.py': ['PromptMixin.process_inbox'],  # the stop message
+        'supervisor/survive.py': [
+            'SurviveMixin.give_up_state',     # the state folder cannot be written again
+            'SurviveMixin.give_up_worktree'],  # the worktree of the run is gone
     }
 
     def setUp(self):

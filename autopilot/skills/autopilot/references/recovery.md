@@ -53,6 +53,11 @@ flow brings its sessions too.
 - It logs one `recovery` decision. `flow next` posts it as one update line.
 - Do not copy or delete files in the mirror by hand.
 
+A live run needs no command: its supervisor restores the records itself and
+posts one update line ("A Loss Under a Live Run" in `driver.md`). When the
+mirror is lost too, the supervisor writes its session records from memory.
+The line then says when the flow record is lost.
+
 ## Known Problems
 
 | Signal in `last_error` / `recent_errors` | Fix | Safe without asking |
@@ -77,6 +82,8 @@ flow brings its sessions too.
 | Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps. Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
 | `Not logged in` for the only usable executor | Needs the user to log in. Stop and say which CLI. | no |
+| `the worktree ... is gone` | Something removed the worktree of the run. Find out what did it. Committed work is on the branch: make the worktree again (`git worktree prune`, `git worktree add <path> <branch>`), then start the same `run` with the same `--flow`. Uncommitted work of the removed folder is lost: say so. | yes |
+| `the state folder of the session cannot be written again` | Check the disk space and the rights of the state folder. Then run `AP resume <session>`. | no |
 | Category `limit` (reset far away) | Decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
 | `lost` (supervisor died) | Start the same `run` again with the same flags; the runner resumes at the first unchecked task (a worktree run continues in its worktree, as above). | yes |
 | Same task fails 3× (validation/tests fail) | Diagnose (below). | per fix |

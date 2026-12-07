@@ -105,8 +105,8 @@ class AttentionMixin:
 
     def linger(self):
         """After the end, keep waking the owner chat until it has seen the end (bounded)."""
-        if (self.meta.get('wake') or wake_mode()) == 'off':
-            return
+        if self.unwritable or (self.meta.get('wake') or wake_mode()) == 'off':
+            return  # a state folder that cannot be written holds no lingering supervisor
         self.state['lingering'] = True
         self.save()
         end = now() + LINGER_S

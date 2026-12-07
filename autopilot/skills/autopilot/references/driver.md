@@ -502,6 +502,21 @@ import `mirror`. A line of a log is appended to the mirror log, so a new
 short log never replaces the long one. A mirror error never fails the
 state write.
 
+### A Loss Under a Live Run
+
+About once a second the supervisor checks `session.json`, `output.log`, the
+`flow.json` of its flow, and the folders that it runs in
+(`supervisor/survive.py`).
+
+| Loss | What the supervisor does |
+|---|---|
+| State records | The runner keeps running. The records come back from the mirror, else the supervisor writes its session records from memory. It makes `inbox/` again, opens `output.log` again and writes the shims again when they are gone. It reports one `state-restored` event. |
+| State folder that cannot be written again | It stops the runner and sets `failed`. |
+| Worktree | It reports at once, stops the runner, sets `failed`, logs a `recovery` decision and starts no new attempt. |
+
+After the run ends, the supervisor works in the common Git folder, so
+Windows can remove the worktree.
+
 ### Test-Only Hooks
 
 Three environment variables exist for the tests only. They are not user
@@ -654,6 +669,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (for a `queue_prompts` session, `queue: true`: a safety deadline of 3 x `runtime` that a queue question holds, and the supervisor decides an answer at it under the queue lock `questions.lock`, where `question add` checks that the prompt is open; it decides every answer at a deadline under the session lock `answer.lock`, where `answer`, `recommend`, `extend` and the queue delivery check the prompt and write, so a reply that one of them accepted is never replaced; under those locks it only puts the answer in the inbox, and it writes to the runner after it releases them), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |
 | `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed, waking it (the flow's chat and one wake line per flow for a flow session), lingering after the end, a later session of the same flow and step |
+| `supervisor/survive.py` | the loss checks of a live run: lost state records (restore, else write them from memory) and a lost worktree (report, stop, no restart); `leave_worktree` |
 
 `tests/test_autopilot_layout.py` keeps this layout: every package module has
 600 lines or fewer, `autopilot.py` has 40 lines or fewer, every module parses

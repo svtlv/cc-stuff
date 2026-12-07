@@ -218,17 +218,17 @@ Test rules (key rules of "Rules for every task"):
 - A shell command that runs the driver sets `AUTOPILOT_MIRROR_FENCE` to its own temp folder in the same call.
 - The kill test deletes only the temp state root and temp repository that it made. Check the path before the delete.
 
-- [ ] In the run loop, check about once a second that `session.json` and the flow `flow.json` exist
-- [ ] On a loss: keep the runner alive, restore from the mirror, else write the session records from memory. Make `inbox/` again, and open `output.log` again. The shims are outside the state root (Task 1): write them again only when they are gone
-- [ ] Report one event with an update line. Stop the runner cleanly only when the folder cannot be written again
-- [ ] When the worktree is gone: report at once, stop the runner, set `failed`, log a `recovery` decision and start no new attempt
-- [ ] After the run ends, the supervisor leaves the worktree folder, so Windows can remove it
-- [ ] Add the new mixin `survive` and its methods to `SUPERVISOR_METHODS` in `tests/test_autopilot_layout.py`
-- [ ] Tests: a live fake run, delete the whole temp state root, the flow and the session come back, and the run ends `done` at the same task
-- [ ] Tests: the mirror is lost too (the supervisor reports and goes on); a removed temp worktree gives the report and no restart
-- [ ] Windows refuses these live deletes: the supervisor holds `output.log` and `supervisor.log` open, and the worktree is the working folder of live processes. Skip the live delete tests on Windows only
-- [ ] Tests for all systems: call the loss check in-process on a supervisor object with no live runner. Delete `session.json` and `flow.json` (no process holds them), and remove a temp worktree that no process uses
-- [ ] Run the test suite: it must pass
+- [x] In the run loop, check about once a second that `session.json` and the flow `flow.json` exist
+- [x] On a loss: keep the runner alive, restore from the mirror, else write the session records from memory. Make `inbox/` again, and open `output.log` again. The shims are outside the state root (Task 1): write them again only when they are gone
+- [x] Report one event with an update line. Stop the runner cleanly only when the folder cannot be written again
+- [x] When the worktree is gone: report at once, stop the runner, set `failed`, log a `recovery` decision and start no new attempt
+- [x] After the run ends, the supervisor leaves the worktree folder, so Windows can remove it
+- [x] Add the new mixin `survive` and its methods to `SUPERVISOR_METHODS` in `tests/test_autopilot_layout.py`
+- [x] Tests: a live fake run, delete the whole temp state root, the flow and the session come back, and the run ends `done` at the same task
+- [x] Tests: the mirror is lost too (the supervisor reports and goes on); a removed temp worktree gives the report and no restart
+- [x] Windows refuses these live deletes: the supervisor holds `output.log` and `supervisor.log` open, and the worktree is the working folder of live processes. Skip the live delete tests on Windows only
+- [x] Tests for all systems: call the loss check in-process on a supervisor object with no live runner. Delete `session.json` and `flow.json` (no process holds them), and remove a temp worktree that no process uses
+- [x] Run the test suite: it must pass
 
 ### Task 7: Remove story and run worktrees after the merge
 

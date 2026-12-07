@@ -8,16 +8,20 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
+import time
 import unittest
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
-from test_autopilot_flows import DRIVER, FlowRepo  # noqa: E402
+import test_autopilot  # noqa: E402  (the fake runner; a name import would run its tests)
+from test_autopilot_flows import DRIVER, FlowRepo, git  # noqa: E402
 sys.path.insert(0, str(DRIVER.parent))
-from autopilot_driver import common, flows, journal, mirror, worktree  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, events, flows, journal, mirror, supervisor, worktree)
 
 
 class MirrorRepo(FlowRepo):
@@ -221,6 +225,216 @@ class Restore(MirrorRepo):
         self.lose_state()
         self.ap('flow', 'status', '--flow', flow)
         self.assertEqual(sorted(p.name for p in folder.glob('*.json')), ['open.json'])
+
+
+class LossCheck(MirrorRepo):
+    """The loss check on a supervisor with no live runner: it runs on every system."""
+
+    def supervisor(self, repo=None, flow=True):
+        self.flow = self.new_flow() if flow else None
+        sdir = self.new_session(self.flow)
+        if repo:
+            common.write_json(sdir / 'session.json', {'kind': 'run', 'flow': self.flow,
+                                                      'repo': str(repo)})
+        sup = supervisor.Supervisor(sdir)
+        self.addCleanup(lambda: sup.log.close())
+        self.addCleanup(sup.remove_runner_folder)
+        sup.state['status'] = 'running'
+        sup.event('started', attempt=1)
+        sup.start_watch()
+        return sup
+
+    def lose_records(self, sup, mirror_too=False):
+        flow_json = self.state / 'flows' / self.flow / 'flow.json'
+        for path in (sup.sdir / 'session.json', flow_json):
+            self.assertIn(self.fence, path.resolve().parents)  # the test's own folder
+            path.unlink()
+        if mirror_too:
+            self.assertIn(self.fence, self.mirror.parents)
+            shutil.rmtree(self.mirror)
+
+    def reports(self, sup):
+        return [e for e in sup.state['events'] if e['kind'] == 'state-restored']
+
+    def recoveries(self, folder):
+        return [d['text'] for d in common.read_jsonl(folder / 'decisions.jsonl')
+                if d.get('kind') == 'recovery']
+
+    def test_nothing_is_reported_while_everything_is_there(self):
+        sup = self.supervisor()
+        self.assertFalse(sup.check_loss(force=True))
+        self.assertEqual(self.reports(sup), [])
+
+    def test_lost_records_come_back_from_the_mirror_with_one_report(self):
+        sup = self.supervisor()
+        before = self.flow_json(self.flow)
+        sup.runner_env()
+        shim = sup.run_tmp / 'bin' / ('fzf.cmd' if common.WINDOWS else 'fzf')
+        shim.unlink()
+        (sup.sdir / 'events.jsonl').unlink()
+        self.lose_records(sup)
+        self.assertFalse(sup.check_loss(force=True))
+        self.assertEqual(self.flow_json(self.flow), before)
+        self.assertTrue((sup.sdir / 'session.json').is_file())
+        self.assertTrue((sup.sdir / 'inbox').is_dir())
+        self.assertTrue(shim.is_file())
+        self.assertEqual([e['kind'] for e in common.read_jsonl(sup.sdir / 'events.jsonl')],
+                         ['started', 'state-restored'])
+        self.assertFalse(sup.check_loss(force=True))
+        [report] = self.reports(sup)
+        self.assertEqual((report['source'], report['flow_lost']), ('mirror', False))
+        self.assertIn('restored from the state mirror', events.event_line(report))
+
+    def test_with_no_mirror_the_session_is_written_from_memory_and_the_run_goes_on(self):
+        sup = self.supervisor()
+        self.lose_records(sup, mirror_too=True)
+        self.assertFalse(sup.check_loss(force=True))
+        self.assertEqual(common.read_json(sup.sdir / 'session.json'), sup.meta)
+        self.assertEqual(common.read_json(sup.sdir / 'state.json')['status'], 'running')
+        self.assertFalse(sup.check_loss(force=True))  # the flow stays lost: said once
+        [report] = self.reports(sup)
+        self.assertEqual((report['source'], report['flow_lost']), ('memory', True))
+        self.assertIn('The flow record is lost', events.event_line(report))
+        self.assertEqual(len(self.recoveries(sup.sdir)), 1)
+
+    def test_the_check_runs_at_most_about_once_a_second(self):
+        sup = self.supervisor()
+        sup.check_loss(force=True)
+        self.lose_records(sup)
+        sup.check_loss()
+        self.assertEqual(self.reports(sup), [])
+        sup.loss_checked -= 2
+        sup.check_loss()
+        self.assertEqual(len(self.reports(sup)), 1)
+
+    def test_a_state_folder_that_cannot_be_written_stops_the_runner(self):
+        sup = self.supervisor()
+        self.lose_records(sup)
+        with unittest.mock.patch.object(common, 'make_dirs',
+                                        side_effect=PermissionError('read-only')), \
+                unittest.mock.patch.object(sup, 'kill_child') as kill, \
+                unittest.mock.patch.object(sys, 'stderr'):
+            self.assertTrue(sup.check_loss(force=True))
+        kill.assert_called_once_with()
+        self.assertEqual(sup.state['status'], 'failed')
+        self.assertIn('cannot be written', sup.state['last_error'])
+        with unittest.mock.patch.object(sup, 'save') as save:
+            sup.linger()
+        save.assert_not_called()
+
+    def test_a_removed_worktree_ends_the_run_with_a_report_and_no_new_attempt(self):
+        tree = self.fence / 'story-tree'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'story', str(tree))
+        sup = self.supervisor(repo=tree, flow=False)
+        self.assertFalse(sup.check_loss(force=True))
+        self.assertIn(self.fence, tree.resolve().parents)
+        shutil.rmtree(tree)
+        self.assertFalse(sup.check_loss(force=True, ended=True))  # a finished runner
+        with unittest.mock.patch.object(sup, 'attempt') as attempt, \
+                unittest.mock.patch.object(sup, 'start_watch'):
+            sup.run()
+        attempt.assert_not_called()
+        self.assertEqual(sup.state['status'], 'failed')
+        self.assertIn('is gone', sup.state['last_error'])
+        [failed] = [e for e in sup.state['events'] if e['kind'] == 'failed']
+        self.assertIn(str(tree), events.event_line(failed))
+        self.assertEqual(len(self.recoveries(sup.sdir)), 1)
+        self.assertEqual(Path.cwd().resolve(), self.mirror.parent)  # the common Git folder
+
+
+@unittest.skipIf(os.name == 'nt', 'Windows refuses to delete a folder that a live run holds')
+class LiveLoss(unittest.TestCase):
+    """A real supervisor and a fake runner that waits for the test, then the folders go."""
+
+    drive = test_autopilot.AutopilotDriver.drive
+
+    def setUp(self):
+        test_autopilot.AutopilotDriver.setUp(self)
+        self.fence = Path(self.tmp.name).resolve()
+        self.state = self.fence / 'state'
+        self.mirror = self.repo.resolve() / '.git' / mirror.MIRROR_DIR
+        self.gate = self.fence / 'gate'
+        self.env.update(AUTOPILOT_MIRROR_FENCE=str(self.fence), FAKE_MODE='gated',
+                        FAKE_GATE=str(self.gate), AUTOPILOT_PROGRESS_S='0.3',
+                        GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.com',
+                        GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.com')
+        self.addCleanup(self.gate.touch)  # no fake runner stays behind a failed test
+        (self.repo / 'p.md').write_text('# Plan\n### Task 1: one\n- [ ] a\n', encoding='utf-8')
+        for args in (['add', '-A'], ['commit', '-qm', 'init']):
+            subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True)
+
+    def wait_for(self, what, check):
+        end = time.time() + 40
+        while time.time() < end:
+            if check():
+                return
+            time.sleep(0.1)
+        self.fail(f'timed out: {what}')
+
+    def run_state(self, sid):
+        return common.read_json(self.state / 'sessions' / sid / 'state.json', {}) or {}
+
+    def kinds(self, sid):
+        return [e['kind'] for e in self.run_state(sid).get('events', [])]
+
+    def start(self, *args):
+        flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'build it')['flow']
+        sid = self.drive('run', '--plan', 'p.md', '--flow', flow, *args)['session']
+        self.wait_for('the first step', lambda: 'section' in self.kinds(sid))
+        return flow, sid
+
+    def delete(self, folder):
+        """Move the folder away in one step, then delete it: the supervisor writes meanwhile."""
+        self.assertIn(self.fence, folder.resolve().parents)  # the test's own folder
+        trash = self.fence / f'trash-{folder.name}'
+        os.rename(folder, trash)
+        shutil.rmtree(trash)
+
+    def finish(self, sid):
+        self.gate.touch()
+        self.wait_for('the end', lambda: self.run_state(sid).get('status') in
+                      ('done', 'failed', 'stopped'))
+        return self.run_state(sid)
+
+    def check_survived(self, flow, sid, source):
+        sdir = self.state / 'sessions' / sid
+        self.wait_for('the report', lambda: 'state-restored' in self.kinds(sid))
+        state = self.finish(sid)
+        self.assertEqual((state['status'], state['attempt']), ('done', 1))
+        self.assertEqual(state['restarts'], [])
+        self.assertEqual(list(state['task_log']), ['Task 1: one'])
+        self.assertTrue(state['task_log']['Task 1: one'].get('commit'))
+        [report] = [e for e in state['events'] if e['kind'] == 'state-restored']
+        self.assertEqual(report['source'], source)
+        self.assertEqual(common.read_json(sdir / 'session.json')['flow'], flow)
+        self.assertIn('after the gate', (sdir / 'output.log').read_text(encoding='utf-8'))
+
+    def test_a_deleted_state_root_comes_back_and_the_run_ends_done(self):
+        flow, sid = self.start()
+        self.delete(self.state)
+        self.check_survived(flow, sid, 'mirror')
+        self.assertTrue((self.state / 'flows' / flow / 'flow.json').is_file())
+
+    def test_with_the_mirror_lost_too_the_supervisor_reports_and_goes_on(self):
+        flow, sid = self.start()
+        self.delete(self.mirror)
+        self.delete(self.state)
+        self.check_survived(flow, sid, 'memory')
+
+    def test_a_removed_worktree_is_reported_and_not_restarted(self):
+        tree = self.fence / 'run-tree'
+        subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'run', str(tree)], cwd=self.repo,
+                       env=self.env, check=True)
+        self.repo, main = tree, self.repo
+        _, sid = self.start()
+        self.repo = main
+        self.delete(tree)
+        self.wait_for('the end', lambda: self.run_state(sid).get('status') == 'failed')
+        state = self.run_state(sid)
+        self.assertIn('is gone', state['last_error'])
+        self.assertEqual((state['attempt'], state['restarts']), (1, []))
+        self.assertFalse(tree.exists())
+        self.wait_for('the runner to stop', lambda: not common.pid_alive(state['child_pid']))
 
 
 if __name__ == '__main__':

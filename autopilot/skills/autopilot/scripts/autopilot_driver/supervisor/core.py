@@ -52,6 +52,11 @@ class SupervisorCore:
         self.proc = None
         self.run_tmp = None     # the temp folder of the runner: its shims and its state root
         self.last_draft = None  # output offset of the draft whose copies were last written
+        # the loss checks of survive.py: what to watch, and whether a loss ended the run
+        self.watching = self.lost = self.unwritable = self.flow_lost = False
+        self.flow_file = self.git_dir = self.run_cwd = None
+        self.checkouts = set()
+        self.loss_checked = 0
         self.log = open(self.sdir / 'output.log', 'a', encoding='utf-8')
         # milestones: one event per step start (with its model), task done and commit
         self.sel_lines = None   # lines of a selection JSON printed under its own header
@@ -221,6 +226,8 @@ class SupervisorCore:
             # no console window: a closed window would stop the run; the children share the hidden console
             kwargs['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP | common.CREATE_NO_WINDOW
         cwd, argv = self.launch()
+        self.run_cwd = cwd
+        self.watch_checkout(cwd)
         if self.state.get('skip_external'):
             # Replace explicit flags too: Windows resumes without the review after a stop.
             result, skip = [], False
@@ -315,18 +322,24 @@ class SupervisorCore:
             self.new_commits()
         checked = now()
         while self.proc.poll() is None:
+            if self.check_loss():
+                break
             self.process_inbox()
             prompt = self.detect_prompt()
             if prompt:
                 self.handle_prompt(prompt)
             self.check_deadline()
             if now() - checked >= PROGRESS_S:
+                if self.check_loss(force=True):  # before the progress writes the state
+                    break
                 checked = now()
                 self.track_progress()
                 self.check_wake()
                 self.record_router_pids()
             time.sleep(0.2)
         time.sleep(0.3)  # let the reader drain
+        if self.check_loss(force=True, ended=self.proc.returncode == 0):
+            return self.proc.returncode
         self.track_progress()
         # a crashed attempt must not leave a pending task for the next attempt's first commit
         self.end_waits(fire_stop=False)
@@ -355,6 +368,7 @@ class SupervisorCore:
         # Registered first, then checked: either flow stop sees this session, or the session
         # sees the stop. This holds when the launcher was interrupted and holds no flow lock.
         problem = launch_problem(self.meta.get('flow'))
+        self.start_watch()
         if problem:
             self.state['status'] = 'stopped'
             self.state['last_error'] = problem
@@ -365,7 +379,11 @@ class SupervisorCore:
         max_restarts = int(self.meta.get('max_restarts', 5))
         streak, last_sig = 0, None
         while True:
+            if self.check_loss(force=True):
+                return  # a loss that ended the run: it is reported, and nothing starts
             rc = self.attempt()
+            if self.lost:
+                return
             if isinstance(rc, ResumeBlocked):
                 self.state['status'] = 'failed'
                 self.state['last_error'] = str(rc)
@@ -467,6 +485,8 @@ class SupervisorCore:
         """Sleep while serving the inbox; False when a stop arrived."""
         end = now() + delay
         while now() < end:
+            if self.check_loss():
+                return False
             self.process_inbox()
             if self.stop_requested:
                 self.state['status'] = 'stopped'

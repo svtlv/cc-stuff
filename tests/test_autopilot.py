@@ -217,6 +217,17 @@ FAKE = textwrap.dedent('''\
         out('ANSWER-CONTINUE: ' + line())
         sys.exit(0)
     mode = os.environ.get('FAKE_MODE', '')
+    if mode == 'gated':
+        # one task that waits for the test, then does its plan and commits
+        plan = Path(args[0])
+        out('--- task iteration 1 ---')
+        gate()
+        out('[26-01-01 10:00:09] after the gate')
+        plan.write_text(plan.read_text().replace('- [ ]', '- [x]'))
+        subprocess.run(['git', 'add', '-A'], check=True, capture_output=True)
+        subprocess.run(['git', 'commit', '-q', '-m', 'Task 1: gated'], check=True,
+                       capture_output=True)
+        sys.exit(0)
     if mode == 'commit':
         # a run that does every task of its plan and commits the work, as the runner does
         plan = Path(args[0])
