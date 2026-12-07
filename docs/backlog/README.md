@@ -61,6 +61,8 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
   `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
 - [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).
+- [Isolate the resume tests from test runs of other checkouts](20261207-autopilot-resume-tests-match-other-checkouts.md) (P3).
+  A fixed plan path lets a runner of another worktree match, so the resume is refused.
 
 ## Later (`worth: later`)
 
