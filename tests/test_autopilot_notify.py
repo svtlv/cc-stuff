@@ -27,8 +27,8 @@ import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import (capabilities, cli, common, doctor, ini, notify,  # noqa: E402
-                              setupcli, templates, userconfig, wake)
+from autopilot_driver import (capabilities, cli, common, doctor, findcli, ini,  # noqa: E402
+                              notify, setupcli, templates, userconfig, wake)
 
 TEMPLATE = (ROOT / 'tests/fixtures/ralphex-template.config').read_text(encoding='utf-8')
 
@@ -349,7 +349,7 @@ class Notifications(NotifyCase):
     def setUp(self):
         super().setUp()
         self.template = self.patch(templates, 'runner_template', return_value=TEMPLATE)
-        self.find_cli = self.patch(common, 'find_cli', return_value='ralphex.windows')
+        self.find_cli = self.patch(findcli, 'find_cli', return_value='ralphex.windows')
 
     def patch(self, target, name, **kwargs):
         patch = mock.patch.object(target, name, **kwargs)

@@ -11,9 +11,9 @@ import sys
 from pathlib import Path
 
 from . import classifier, common, notify
-from .capabilities import (base_command, codex_command_problem, codex_fallback_blocker,
-                           codex_routed, command_found)
-from .common import CLI_NAMES, find_cli, ROUTER
+from .capabilities import base_command, codex_routed, executor_state
+from .common import CLI_NAMES, ROUTER
+from .findcli import find_cli
 from .ini import (cli_config_paths, ini_active, is_secret_key, merged, read_config, redact,
                   router_config_paths, unquote)
 from .templates import CONFIG_DEST, config_state
@@ -30,9 +30,43 @@ NOTIFY_FIXES = {
 }
 
 
+def flag_value(cli_args, flag):
+    """The value of a runner flag in both of its forms (the last one counts), or None."""
+    value = None
+    for i, arg in enumerate(cli_args):
+        if arg.startswith(flag + '='):
+            value = arg[len(flag) + 1:]
+        elif arg == flag and i + 1 < len(cli_args):
+            value = cli_args[i + 1]
+    return value
+
+
+def config_paths(repo, cli_args=()):
+    """The runner config files of a request: `--config-dir` replaces the global folder."""
+    paths = cli_config_paths(repo)
+    folder = flag_value(cli_args, '--config-dir')
+    if folder:  # the runner starts in the repository root
+        paths[0] = Path(repo or os.getcwd(), os.path.expanduser(folder), 'config')
+    return paths
+
+
+def effective_config(repo, cli_args=()):
+    """The runner settings that a run with these flags uses: the flags over the repository file
+    over the global file. `executor` is `codex` with `--codex`."""
+    cfg = merged(config_paths(repo, cli_args)).get('', {})
+    for flag, key in (('--claude-command', 'claude_command'), ('--claude-args', 'claude_args')):
+        value = flag_value(cli_args, flag)
+        if value is not None:
+            cfg[key] = value
+    if '--codex' in cli_args:
+        cfg['executor'] = 'codex'
+    return cfg
+
+
 def routes_through_router(repo, cfg):
-    return ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
-        codex_routed(repo, cfg)
+    # the Codex executor never starts claude_command
+    claude = '' if cfg.get('executor') == 'codex' else cfg.get('claude_command', '')
+    return ROUTER in claude + cfg.get('codex_command', '') or codex_routed(repo, cfg)
 
 
 def router_needed(repo, cfg=None):
@@ -78,45 +112,30 @@ def tool_items(routed):
     return items
 
 
-def codex_problem(repo, cfg, cli_args=None):
-    """Why Codex cannot do the work, or None. cli_args: Codex is the fallback of Claude."""
-    problem = codex_command_problem(repo, cfg) if cli_args is None \
-        else codex_fallback_blocker(repo, cfg, cli_args)
-    if problem:
-        return problem
-    # the routing wrapper is only the command: the router then starts codex itself
-    if codex_routed(repo, cfg) and not shutil.which('codex'):
-        return 'codex is not installed'
-    return None
+def installed(name):
+    """The state of the CLI name by a PATH lookup only: it starts nothing."""
+    return (True, None) if shutil.which(name) else (False, f'{name} is not installed')
 
 
 def agent_items(repo, cfg, executor, cli_args):
     """One item when no agent CLI can do the work: the executor, or the Codex fallback."""
     repo = repo or os.getcwd()  # a wrapper of the global config can have a relative path
     if executor == 'codex':
-        problem = codex_problem(repo, cfg)
+        works, problem = executor_state(repo, cfg, 'codex', installed('codex'))
         return [item('agent', f'the Codex executor cannot start: {problem}',
-                     f'install Codex or correct the setting; {SETUP}')] if problem else []
+                     f'install Codex or correct the setting; {SETUP}')] if works is False else []
+    if executor_state(repo, cfg, 'claude', installed('claude'))[0] is not False:
+        return []
+    works, problem = executor_state(repo, cfg, 'codex', installed('codex'), fallback=True,
+                                    cli_args=cli_args)
+    if works is not False:
+        return []
     command = cfg.get('claude_command') or 'claude'
     if base_command(command) == ROUTER:
         command = 'claude'  # the router starts the CLI behind it
-    if command_found(repo, command):
-        return []
-    problem = codex_problem(repo, cfg, cli_args)
-    if not problem:
-        return []
     name = redact('claude_command', base_command(command))
     return [item('agent', f'{name} is not installed, and Codex cannot take over: {problem}',
                  f'install Claude Code or Codex; {SETUP}')]
-
-
-def custom_command(repo, cfg, name):
-    """True when the config starts another program than the CLI of this name or the router, so
-    the login of that CLI says nothing."""
-    command = (cfg.get(f'{name}_command') or '').strip()
-    if not command or (name == 'codex' and codex_routed(repo, cfg)):
-        return False
-    return '/' in command or '\\' in command or base_command(command) not in (name, ROUTER)
 
 
 def login_items(repo, cfg, executor, states, cli_args=()):
@@ -125,21 +144,17 @@ def login_items(repo, cfg, executor, states, cli_args=()):
     states: {'claude': (True | False | None, reason), 'codex': ...}; None never blocks.
     """
     repo = repo or os.getcwd()
-
-    def state(name):
-        return (None, None) if custom_command(repo, cfg, name) else states[name]
-
     if executor == 'codex':
-        works, why = state('codex')
+        works, why = executor_state(repo, cfg, 'codex', states['codex'])
         return [] if works is not False else [
             item('agent', f'the Codex executor cannot work: {why}',
                  f'log in with codex login; {SETUP}')]
-    works, why = state('claude')
+    works, why = executor_state(repo, cfg, 'claude', states['claude'])
     if works is not False:
         return []
-    other, other_why = state('codex')
-    blocked = codex_problem(repo, cfg, cli_args) or (other_why if other is False else None)
-    if not blocked:
+    other, blocked = executor_state(repo, cfg, 'codex', states['codex'], fallback=True,
+                                    cli_args=cli_args)
+    if other is not False:
         return []
     return [item('agent', f'{why}, and Codex cannot take over: {blocked}',
                  f'log in with claude auth login or codex login; {SETUP}')]
@@ -235,10 +250,10 @@ def setup_case(required, configured, problems):
     return 'problems' if required or problems else 'ready'
 
 
-def key_items(repo, routed):
+def key_items(repo, routed, env=None):
     if not routed:
         return []
-    state = classifier.state(repo)
+    state = classifier.state(repo, env)
     if state['key_set']:
         return []
     section = classifier.section_of(state['provider'])
@@ -256,20 +271,21 @@ def config_items(repo, cfg):
             for path, state in repo_config_states(repo, cfg).items() if state == 'missing']
 
 
-def notification_items(repo):
+def notification_items(repo, cli_args=()):
     """The notification settings that stop every run of ralphex; names only, never a value.
 
     ralphex reads each file on its own, so a value that it cannot read stops it also when the
     other file replaces it. The channels count as ralphex merges the two files.
     """
     items = []
-    for path in cli_config_paths(repo):
+    paths = config_paths(repo, cli_args)
+    for path in paths:
         items += [item(f'notify:{key}', f'ralphex cannot read {key} in {path}: every run stops',
                        f'{NOTIFY_FIXES[key]}, or comment the line out')
                   for key in notify.parse_errors(notify.values(path))]
-    state = notify.state(repo)
+    state = notify.state(repo, paths)
     local = notify.CHANNELS_KEY in state['repo_overrides']
-    switch = cli_config_paths(repo)[1 if local else 0]  # the file that turns the channels on
+    switch = paths[1 if local else 0]  # the file that turns the channels on
     for channel in state['on']:
         absent = ', '.join(state['channels'][channel]['missing'])
         if absent:
@@ -287,14 +303,15 @@ def notification_items(repo):
 def required_items(repo, executor=None, cli_args=()):
     """The open required items of the local checks; [] means that new work can start.
 
-    executor: the one of this start, else `--codex` of cli_args, else the config. repo is None
-    outside a repository.
+    executor: the one of this start, else the one of the effective config of the runner flags
+    cli_args. repo is None outside a repository.
     """
-    cfg = merged(cli_config_paths(repo)).get('', {})
-    executor = executor or ('codex' if '--codex' in cli_args else cfg.get('executor') or 'claude')
+    cfg = effective_config(repo, cli_args)
+    cfg['executor'] = executor = executor or cfg.get('executor') or 'claude'
     routed = router_needed(repo, cfg)
     return (tool_items(routed) + agent_items(repo, cfg, executor, cli_args)
-            + key_items(repo, routed) + config_items(repo, cfg) + notification_items(repo))
+            + key_items(repo, routed) + config_items(repo, cfg)
+            + notification_items(repo, cli_args))
 
 
 def require_ready(repo, cli_args=()):

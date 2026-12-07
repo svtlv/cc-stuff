@@ -75,9 +75,12 @@ def overrides(local):
     return {key: value for key, value in local.items() if value or key in LIST_KEYS}
 
 
-def read(repo):
-    """(global values, repository overrides); repo is None outside a repository."""
-    paths = cli_config_paths(repo)
+def read(repo, paths=None):
+    """(global values, repository overrides); repo is None outside a repository.
+
+    paths: the two config files, when the global folder is another one than usual.
+    """
+    paths = paths or cli_config_paths(repo)
     return values(paths[0]), overrides(values(paths[1])) if repo else {}
 
 
@@ -120,9 +123,10 @@ def switched(path, channel, on):
     return None, CHANNELS_KEY, ', '.join(others + [channel] if on else others)
 
 
-def state(repo):
+def state(repo, paths=None):
     """{on, unknown, channels, repo_path, repo_overrides}, as ralphex merges the two files."""
-    own, local = read(repo)
+    paths = paths or cli_config_paths(repo)
+    own, local = read(repo, paths)
     data = {**own, **local}
     active = named(data)
     unknown = [name if NAME.fullmatch(name) else '<not a name>'
@@ -131,7 +135,7 @@ def state(repo):
             'unknown': unknown,
             'channels': {channel: {'on': channel in active, 'missing': missing(data, channel)}
                          for channel in CHANNELS},
-            'repo_path': str(cli_config_paths(repo)[1]) if repo else None,
+            'repo_path': str(paths[1]) if repo else None,
             'repo_overrides': sorted(local)}
 
 

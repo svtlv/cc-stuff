@@ -1,4 +1,5 @@
-"""Story 20: the environment that a run gets, which the final setup check shares with the launch.
+"""Story 20: `setup-check`, the final check of setup, and the environment that it shares with the
+launch of a run.
 
 Every test uses temporary home, config and state folders and a PATH with placeholder programs.
 No test starts a supervisor, a tool, a login check or a network call.
@@ -17,9 +18,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import (capabilities, common, control, flowcmd, flows,  # noqa: E402
-                              hostenv, jobs, journal, remotes, runcmd, sessions)
-from test_autopilot_gate import GateCase  # noqa: E402
+from autopilot_driver import (capabilities, cli, common, control, flowcmd, flows,  # noqa: E402
+                              gate, hostenv, jobs, journal, remotes, runcmd, sessions, toolcheck,
+                              tools)
+from test_autopilot_gate import EXE, GateCase, KEY, ROUTED, TOKEN, WRAPPER  # noqa: E402
 
 FLOW = 'flow-20261207-120000-abcd'
 OLD = '20261207-120000-plan-abcd'
@@ -318,6 +320,518 @@ class SshChoice(unittest.TestCase):
         with mock.patch.dict(os.environ, {'GIT_SSH_COMMAND': 'ssh -i key'}):
             self.assertEqual(remotes.git_ssh(),
                              ['git', '-c', 'alias.autopilot-ssh=!ssh -i key', 'autopilot-ssh'])
+
+
+LOGGED_IN = (0, json.dumps({'loggedIn': True}))
+LOGGED_OUT = (1, json.dumps({'loggedIn': False}))
+UNCHECKED = (1, 'cannot read the keychain')
+ASSET = ROOT / 'autopilot/skills/autopilot-setup/assets/codex-agrouter.sh'
+
+
+class FakeTools(GateCase):
+    """No program starts: each version run and each login check gets a fake answer."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'AUTOPILOT_CODEX_LOGIN_OK',
+                     'CODEX_SANDBOX_NETWORK_DISABLED'):
+            os.environ.pop(name, None)  # patch.dict restores them
+        self.claude, self.codex_code, self.gh_code = LOGGED_IN, 0, 0
+        self.probes = {}   # file name: (starts, versions)
+        self.probed, self.runs = [], []
+        self.remote = (None, None, None)
+        self.patch(common, 'git_root', side_effect=lambda *a: str(self.repo))
+        self.patch(common, 'run_quiet', side_effect=self.run_tool)
+        self.patch(toolcheck, 'probe', side_effect=self.probe)
+        self.patch(tools, 'remote_of', side_effect=lambda repo: self.remote)
+        os.chdir(self.repo)
+
+    def patch(self, target, name, **kwargs):
+        patch = mock.patch.object(target, name, **kwargs)
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def probe(self, path, host, version_args=None, known=False):
+        self.probed.append((str(path), version_args))
+        return self.probes.get(tool_name(path), (True, ['9.9.9']))
+
+    def run_tool(self, argv, **kwargs):
+        argv = [str(part) for part in argv]
+        self.runs.append((argv, kwargs.get('env')))
+        if argv[1:] == ['--version']:
+            return 0, '0.150.0'
+        if argv[1:] == ['auth', 'status', '--json']:
+            return self.claude
+        if argv[1:] == ['login', 'status']:
+            return self.codex_code, ''
+        if argv[1:3] == ['auth', 'status']:  # gh or glab
+            return self.gh_code, ''
+        return 0, ''
+
+
+def tool_name(path):
+    """The name of a program file, without the ending that Windows needs."""
+    name = os.path.basename(str(path))
+    return os.path.splitext(name)[0] if name.lower().endswith(('.cmd', '.exe')) else name
+
+
+class CheckCase(FakeTools):
+    def check(self, *argv):
+        """(report, {item: row}) of `setup-check`; no output holds a secret."""
+        self.probed.clear()
+        self.runs.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(['setup-check', *argv])
+        self.assertNotIn(KEY, out.getvalue())
+        self.assertNotIn('telegram-secret', out.getvalue())
+        report = json.loads(out.getvalue())
+        for item in report['items']:
+            self.assertEqual(sorted(item), ['fix', 'item', 'ready', 'required', 'text'])
+            self.assertTrue(item['text'], item)
+            self.assertIn(item['ready'], (True, False, None))
+            if item['ready'] is False:
+                self.assertTrue(item['fix'], item)
+        self.assertEqual(report['ready'], not any(
+            i['required'] and i['ready'] is False for i in report['items']))
+        return report, {item['item']: item for item in report['items']}
+
+    def state(self, items, name):
+        return items[name]['required'], items[name]['ready']
+
+    def started(self):
+        """The names of the programs that a check started."""
+        return sorted({tool_name(path) for path, _ in self.probed}
+                      | {tool_name(argv[0]) for argv, _ in self.runs})
+
+    def paths(self):
+        return [path for path, _ in self.probed] + [argv[0] for argv, _ in self.runs]
+
+
+class SetupCheckItems(CheckCase):
+    def test_a_ready_repository_without_the_router(self):
+        self.direct()
+        report, items = self.check()
+        self.assertTrue(report['ok'] and report['ready'])
+        self.assertEqual(list(items), [
+            'ralphex', 'git', 'python', 'agent:claude', 'agent:codex', 'repo_configs',
+            'notification_settings'])
+        self.assertEqual({i['ready'] for i in items.values()}, {True})
+        self.assertEqual(report['runner_path'], str(self.bin))
+        self.assertEqual(self.state(items, 'agent:claude'), (True, True))
+        self.assertEqual(self.state(items, 'agent:codex'), (False, True))  # the second CLI
+        self.assertNotIn('agrouter', self.started())
+
+    def test_a_routed_repository_checks_the_router_and_the_key(self):
+        self.routed()
+        report, items = self.check()
+        self.assertTrue(report['ready'])
+        self.assertEqual(self.state(items, 'agrouter'), (True, True))
+        self.assertEqual(self.state(items, 'classifier_key'), (True, True))
+        (self.tmp / 'agrouter/config').unlink()
+        self.repo_config('.autopilot/config').unlink()
+        self.global_ralphex(f'notify_channels = telegram\nnotify_telegram_token = {TOKEN}\n')
+        report, items = self.check()
+        self.assertFalse(report['ready'])
+        for name in ('classifier_key', 'repo_config:.autopilot/config', 'notify:telegram'):
+            self.assertEqual(self.state(items, name), (True, False), name)
+
+    def test_a_tool_that_is_there_and_does_not_start(self):
+        self.routed()
+        for name, item in (('ralphex.windows', 'ralphex'), ('agrouter', 'agrouter'),
+                           ('git', 'git')):
+            with self.subTest(tool=name):
+                self.probes = {name: (False, None)}
+                report, items = self.check()
+                self.assertFalse(report['ready'])
+                self.assertEqual(self.state(items, item), (True, False))
+                self.assertIn('does not start', items[item]['text'])
+                self.probes = {name: (None, None)}  # a timeout does not block
+                report, items = self.check()
+                self.assertTrue(report['ready'])
+                self.assertEqual(self.state(items, item), (True, None))
+
+    def test_an_agent_that_does_not_start_has_no_login_check(self):
+        self.direct()
+        self.probes = {'claude': (False, None), 'codex': (False, None)}
+        report, items = self.check()
+        self.assertFalse(report['ready'])
+        self.assertEqual(self.state(items, 'agent:claude'), (True, False))
+        self.assertEqual(self.state(items, 'agent:codex'), (True, False))
+        self.assertEqual(self.runs, [])
+        self.assertEqual({args for path, args in self.probed
+                          if tool_name(path) in ('claude', 'codex')}, {'--version'})
+
+    def test_a_tool_that_only_the_chat_path_has_names_its_folder(self):
+        self.direct()
+        session = self.home / '.claude/plugins/cache/market/tool/1.0/bin'
+        self.remove('ralphex.windows', 'claude', 'codex')
+        for name in ('ralphex.windows', 'claude', 'dotnet', 'gh'):
+            self.program(session / name)
+        os.environ['PATH'] = os.pathsep.join([str(self.bin), str(session)])
+        self.remote = ('origin', 'github', 'github.com')
+        entries = self.write(self.tmp / 'tools.json', json.dumps([{'command': 'dotnet'}]))
+        report, items = self.check('--repo-tools', str(entries))
+        self.assertEqual(report['runner_path'], str(self.bin))
+        self.assertFalse(report['ready'])
+        for name in ('ralphex', 'agent:claude', 'repo_tool:dotnet', 'gh'):
+            with self.subTest(item=name):
+                self.assertIs(items[name]['ready'], False)
+                self.assertIn(str(session), items[name]['text'])
+                self.assertIn(str(session), items[name]['fix'])
+        self.assertEqual(self.paths(), [p for p in self.paths() if str(session) not in p])
+
+    def test_the_tools_of_the_list(self):
+        self.direct()
+        self.program(self.bin / 'go')
+        self.program(self.bin / 'make')
+        self.program(self.repo / 'tools/build-tool')
+        os.environ['PATH'] = os.pathsep.join([str(self.bin), str(self.repo / 'tools')])
+        self.probes = {'go': (True, ['1.20.1']), 'make': (None, None)}
+        entries = [{'command': 'go', 'version': '>=1.22'}, {'command': 'make'},
+                   {'command': 'build-tool'}, {'command': './gradlew'}, {'command': 'dotnet'}]
+        path = self.write(self.tmp / 'tools.json', json.dumps(entries))
+        report, items = self.check('--repo-tools', str(path))
+        self.assertEqual({name: i['ready'] for name, i in items.items()
+                          if name.startswith('repo_tool:')},
+                         {'repo_tool:go': False, 'repo_tool:make': None,
+                          'repo_tool:build-tool': None, 'repo_tool:./gradlew': None,
+                          'repo_tool:dotnet': False})
+        self.assertNotIn('build-tool', self.started())
+        self.probes['go'] = (True, ['1.23.0'])
+        path.write_text(json.dumps(entries[:2]), encoding='utf-8')
+        report, items = self.check('--repo-tools', str(path))
+        self.assertTrue(report['ready'])
+        self.assertIs(items['repo_tool:go']['ready'], True)
+
+    def test_gh_is_optional(self):
+        self.direct()
+        self.remote = ('origin', 'github', 'github.com')
+        for code, found, ready in ((0, True, True), (1, True, False), (0, False, False)):
+            with self.subTest(code=code, found=found):
+                self.gh_code = code
+                if found:
+                    self.program(self.bin / 'gh')
+                else:
+                    self.remove('gh')
+                report, items = self.check()
+                self.assertTrue(report['ready'])
+                self.assertEqual(self.state(items, 'gh'), (False, ready))
+
+    def test_the_logins_run_in_the_environment_of_a_run(self):
+        self.direct()
+        os.environ.update(CLAUDECODE='1', CLAUDE_CODE_SESSION_ID='chat')
+        self.check()
+        logins = [env for argv, env in self.runs if argv[-1] in ('--json', 'status')]
+        self.assertEqual(len(logins), 2)
+        for env in logins:
+            self.assertEqual(env['PATH'], str(self.bin))
+            self.assertNotIn('CLAUDECODE', env)
+            self.assertNotIn('CLAUDE_CODE_SESSION_ID', env)
+
+
+class SetupCheckAgents(CheckCase):
+    def agents(self, items):
+        return {name: self.state(items, f'agent:{name}') for name in ('claude', 'codex')}
+
+    def test_a_logged_out_claude_with_the_codex_fallback(self):
+        self.direct()
+        self.claude = LOGGED_OUT
+        report, items = self.check()
+        self.assertTrue(report['ready'])
+        self.assertEqual(self.agents(items), {'claude': (False, False), 'codex': (True, True)})
+        self.assertIn('runs use the Codex executor', items['agent:claude']['text'])
+        self.assertEqual(items['agent:claude']['fix'], 'run: claude auth login')
+
+    def test_with_no_usable_agent_both_are_required(self):
+        self.claude = LOGGED_OUT
+        for name, text, code in (('logged out', '', 1),
+                                 ('blocked', 'codex_sandbox = read-only\n', 0)):
+            with self.subTest(codex=name):
+                self.direct(text)
+                self.codex_code = code
+                report, items = self.check()
+                self.assertFalse(report['ready'])
+                self.assertEqual(self.agents(items),
+                                 {'claude': (True, False), 'codex': (True, False)})
+
+    def test_a_state_that_the_driver_cannot_check_does_not_block(self):
+        self.direct()
+        self.codex_code = 1
+        self.claude = UNCHECKED
+        report, items = self.check()
+        self.assertTrue(report['ready'])
+        self.assertEqual(self.agents(items), {'claude': (True, None), 'codex': (False, False)})
+        self.claude = LOGGED_OUT
+        os.environ['CODEX_SANDBOX_NETWORK_DISABLED'] = '1'  # no network: nothing to tell
+        report, items = self.check()
+        self.assertTrue(report['ready'])
+        self.assertEqual(self.agents(items)['claude'], (True, None))
+
+    def test_the_codex_executor(self):
+        self.direct('executor = codex\n')
+        report, items = self.check()
+        self.assertEqual(self.agents(items), {'claude': (False, True), 'codex': (True, True)})
+        self.codex_code = 1
+        report, items = self.check()
+        self.assertFalse(report['ready'])
+        self.assertEqual(self.agents(items), {'claude': (False, True), 'codex': (True, False)})
+        self.assertEqual(items['agent:codex']['fix'], 'run: codex login')
+
+
+class SelectedCommands(CheckCase):
+    """The commands that the launcher selects count, not any copy on PATH."""
+
+    def setUp(self):
+        super().setUp()
+        self.codex_code = 1  # no fallback: the executor alone decides
+        self.own = self.tmp / 'own'
+
+    def own_program(self, name):
+        return self.program(self.own / name).as_posix()
+
+    def test_the_runner_of_autopilot_cli(self):
+        self.direct()
+        broken = self.own_program('my-runner')
+        for value, probe in (('/nowhere/my-runner', (True, ['1.0.0'])), (broken, (False, None))):
+            with self.subTest(value=value):
+                os.environ['AUTOPILOT_CLI'] = value
+                self.probes = {'my-runner': probe}
+                report, items = self.check()
+                self.assertEqual(self.state(items, 'ralphex'), (True, False))
+                self.assertNotIn('ralphex.windows', self.started())
+        self.probes = {}
+        self.assertTrue(self.check()[0]['ready'])
+        self.assertIn('my-runner', self.started())
+
+    def test_the_configured_executor_command(self):
+        for name, key in (('claude', ''), ('codex', 'executor = codex\n')):
+            for case in ('missing', 'broken', 'good'):
+                with self.subTest(executor=name, case=case):
+                    command = f'{(self.own / "my-agent").as_posix()}{EXE}'
+                    self.global_ralphex(f'{name}_command = {command}\n')
+                    self.direct(key)
+                    if case != 'missing':
+                        self.own_program('my-agent')
+                    self.probes = {'my-agent': (case != 'broken', None)}
+                    report, items = self.check()
+                    ready = None if case == 'good' else False  # no login check of this command
+                    self.assertEqual(self.state(items, f'agent:{name}'), (True, ready))
+                    self.assertEqual(report['ready'], case == 'good')
+                    (self.own / f'my-agent{EXE}').unlink(missing_ok=True)
+
+    def test_no_command_of_a_repository_file_starts(self):
+        self.program(self.repo / 'tools/my-agent')
+        self.program(self.bin / 'my-agent')
+        in_repo = f'tools/my-agent{EXE}'
+        for text, item in ((f'claude_command = {in_repo}\n', 'agent:claude'),
+                           ('claude_command = my-agent\n', 'agent:claude'),
+                           (f'executor = codex\ncodex_command = {in_repo}\n', 'agent:codex'),
+                           ('executor = codex\ncodex_command = my-agent\n', 'agent:codex')):
+            with self.subTest(config=text):
+                self.direct(text)
+                report, items = self.check()
+                self.assertEqual(self.state(items, item), (True, None))
+                self.assertNotIn('my-agent', self.started())
+
+    def test_a_flag_that_points_into_the_repository_starts_nothing(self):
+        self.direct()
+        self.program(self.repo / 'tools/my-agent')
+        report, items = self.check('--', f'--claude-command=tools/my-agent{EXE}')
+        self.assertEqual(self.state(items, 'agent:claude'), (True, None))
+        self.assertNotIn('my-agent', self.started())
+
+    def test_a_script_of_the_user_that_names_the_router_never_starts(self):
+        script = self.write(self.own / 'routed.cmd', 'agrouter exec claude %*\n')
+        script.chmod(0o755)
+        self.global_ralphex(f'claude_command = {script.as_posix()}\n')
+        self.direct()
+        report, items = self.check()
+        self.assertEqual(self.state(items, 'agent:claude'), (True, None))
+        self.assertNotIn(script.as_posix(), self.paths())
+
+    def test_a_secret_in_a_command_is_not_shown(self):
+        self.global_ralphex(f'claude_command = no-claude --api-key={KEY}\n')
+        self.direct()
+        report, items = self.check()  # check() looks for the key
+        self.assertEqual(self.state(items, 'agent:claude'), (True, False))
+
+    def test_the_shipped_wrapper_never_starts(self):
+        wrapper = self.write(self.repo / WRAPPER, ASSET.read_text(encoding='utf-8'))
+        wrapper.chmod(0o755)
+        for executor in ('claude', 'codex'):
+            with self.subTest(executor=executor):
+                self.routed(f'codex_command = {WRAPPER}\nexecutor = {executor}\n')
+                self.codex_code = 0
+                report, items = self.check()
+                self.assertTrue(report['ready'], items)
+                self.assertIs(items['agent:codex']['ready'], True)
+                self.assertLessEqual({'agrouter', 'codex'}, set(self.started()))
+                self.assertNotIn('codex-agrouter.sh', self.started())
+                self.assertEqual([argv for argv, _ in self.runs if 'exec' in argv], [])
+                self.assertNotIn('exec', [args for _, args in self.probed])
+
+    @unittest.skipIf(os.name == 'nt', 'Windows has no mode for a program')
+    def test_a_wrapper_that_cannot_start(self):
+        self.write(self.repo / WRAPPER, ASSET.read_text(encoding='utf-8')).chmod(0o644)
+        self.routed(f'codex_command = {WRAPPER}\nexecutor = codex\n')
+        self.codex_code = 0
+        report, items = self.check()
+        self.assertEqual(self.state(items, 'agent:codex'), (True, False))
+        self.assertIn('not executable', items['agent:codex']['text'])
+
+
+class RunnerFlags(CheckCase):
+    def test_codex_changes_the_commands_the_logins_and_the_router(self):
+        self.routed()
+        self.claude = LOGGED_OUT
+        report, items = self.check()
+        self.assertIn('agrouter', items)
+        report, items = self.check('--', '--codex')
+        self.assertTrue(report['ready'])
+        self.assertEqual(self.state(items, 'agent:codex'), (True, True))
+        self.assertEqual(self.state(items, 'agent:claude'), (False, False))
+        self.assertNotIn('agrouter', items)  # claude_command starts nothing now
+        self.assertNotIn('classifier_key', items)
+
+    def test_config_dir_replaces_the_global_folder(self):
+        self.direct()
+        self.program(self.tmp / 'own/my-agent')
+        other = self.tmp / 'other'
+        agent = f'{(self.tmp / "own/my-agent").as_posix()}{EXE}'
+        for form in (['--config-dir', str(other)], [f'--config-dir={other}']):
+            with self.subTest(form=form[0]):
+                self.write(other / 'config', ROUTED + 'notify_timeout_ms = soon\n')
+                report, items = self.check('--', *form)
+                self.assertIn('agrouter', items)
+                self.assertIn('classifier_key', items)
+                self.assertIn('notify:notify_timeout_ms', items)
+                self.write(other / 'config', f'claude_command = {agent}\n')
+                report, items = self.check('--', *form)
+                self.assertEqual(self.state(items, 'agent:claude'), (True, None))
+                self.assertIn('my-agent', self.started())
+                self.assertEqual([a for a, _ in self.runs if a[1:3] == ['auth', 'status']], [])
+        report, items = self.check()
+        self.assertNotIn('agrouter', items)
+        self.assertNotIn('my-agent', self.started())
+
+    def test_claude_command_in_both_forms(self):
+        self.direct()
+        self.set_key()
+        agent = f'{self.program(self.tmp / "own/my-agent").as_posix()}'
+        for form in (lambda v: ['--claude-command', v], lambda v: [f'--claude-command={v}']):
+            with self.subTest(form=form('x')):
+                report, items = self.check('--', *form(agent))
+                self.assertEqual(self.state(items, 'agent:claude'), (True, None))
+                self.assertIn('my-agent', self.started())
+                self.assertEqual([a for a, _ in self.runs if a[1:3] == ['auth', 'status']], [])
+                report, items = self.check('--', *form('agrouter'))
+                self.assertEqual(self.state(items, 'agrouter'), (True, True))
+                self.assertEqual(self.state(items, 'classifier_key'), (True, True))
+                self.assertEqual(self.state(items, 'agent:claude'), (True, True))
+
+    def test_the_gate_reads_the_same_effective_config(self):
+        self.direct()
+        other = self.tmp / 'other'
+        self.write(other / 'config', 'claude_command = no-such-claude\n')
+        self.remove('codex')
+        self.assertEqual(gate.required_items(str(self.repo)), [])
+        for flags in (['--config-dir', str(other)], ['--claude-command=no-such-claude'],
+                      ['--claude-command', 'no-such-claude']):
+            with self.subTest(flags=flags[0]):
+                found = gate.required_items(str(self.repo), cli_args=flags)
+                self.assertEqual([i['item'] for i in found], ['agent'])
+
+
+class LaunchWithAnUncheckedLogin(FakeTools):
+    """The whole launch path of `plan` and `run` up to the start of the supervisor."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.repo / 'p.md', '### Task 1: a\n- [ ] a\n')
+        self.state = self.tmp / 'state'
+        self.patch(flows, 'dirty_snapshot', return_value={})
+        self.patch(sessions, 'dirty_snapshot', return_value={})
+        self.patch(sessions, 'runner_has_plan_review', return_value=True)
+        self.supervisor = self.patch(
+            sessions, 'launch_supervisor',
+            return_value=types.SimpleNamespace(pid=4242, method='popen'))
+        self.patch(runcmd, 'plan_checks')
+        self.patch(runcmd, 'place_check')
+
+    def start(self):
+        """{command: (error or None, session.json, notes)} of `plan` and `run`."""
+        base = {'flow': None, 'cli_args': [], 'max_restarts': 1}
+        commands = {
+            'plan': (sessions.cmd_plan,
+                     {'desc': 'add caching', 'step': None, 'no_context': True, **base}),
+            'run': (runcmd.cmd_run, {'plan': 'p.md', 'branch': None, 'worktree_path': None,
+                                     'step': None, 'force': False, 'new_worktree': False,
+                                     **base})}
+        found = {}
+        for name, (fn, args) in commands.items():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                try:
+                    fn(argparse.Namespace(**args))
+                except SystemExit:
+                    pass
+            result = json.loads(out.getvalue().splitlines()[-1])
+            if 'error' in result:
+                found[name] = result['error'], None, []
+                continue
+            sdir = self.state / 'sessions' / result['session']
+            notes = [d['text'] for d in common.read_jsonl(sdir / 'decisions.jsonl')
+                     if d['kind'] == 'note' and 'not checked' in d['text']]
+            meta = common.read_json(sdir / 'session.json')
+            self.assertEqual(meta['kind'], 'run' if name == 'run' else 'plan')
+            found[name] = None, meta, notes
+            common.write_json(sdir / 'state.json', {'status': 'stopped'})
+        return found
+
+    def test_an_unchecked_claude_login_starts(self):
+        self.claude = UNCHECKED
+        for name, text, code in (('no fallback', '', 1),
+                                 ('a blocked fallback', 'codex_sandbox = read-only\n', 0)):
+            with self.subTest(name):
+                self.direct(text)
+                self.codex_code = code
+                self.assertEqual(gate.required_items(str(self.repo)), [])
+                for command, (error, meta, notes) in self.start().items():
+                    self.assertIsNone(error, command)
+                    self.assertEqual(meta['executor'], 'claude')
+                    self.assertEqual(len(notes), 1, command)
+
+    def test_a_usable_codex_fallback_still_takes_over(self):
+        self.direct()
+        self.claude = UNCHECKED
+        for command, (error, meta, notes) in self.start().items():
+            self.assertIsNone(error, command)
+            self.assertEqual((meta['executor'], notes), ('codex', []))
+            self.assertEqual(meta['executor_fallback_reason'], capabilities.CLAUDE_UNCHECKED)
+
+    def test_a_logged_out_claude_still_refuses(self):
+        self.claude = LOGGED_OUT
+        for name, text, code in (('no fallback', '', 1),
+                                 ('a blocked fallback', 'codex_sandbox = read-only\n', 0)):
+            with self.subTest(name):
+                self.direct(text)
+                self.codex_code = code
+                for command, (error, _, _) in self.start().items():
+                    self.assertIn('claude is not logged in', error or '', command)
+                self.supervisor.assert_not_called()
+
+    def test_a_missing_configured_command_does_not_start_with_it(self):
+        self.global_ralphex('claude_command = no-such-claude\n')
+        self.direct()
+        self.codex_code = 1  # a good claude on PATH is logged in and does not help
+        for command, (error, _, _) in self.start().items():
+            self.assertIn('claude_command is missing', error or '', command)
+        self.supervisor.assert_not_called()
+        self.codex_code = 0
+        for command, (error, meta, _) in self.start().items():
+            self.assertIsNone(error, command)
+            self.assertEqual(meta['executor'], 'codex', command)
 
 
 if __name__ == '__main__':

@@ -8,7 +8,8 @@ import time
 from pathlib import Path
 
 from . import common, configfile
-from .common import command_kwargs, die, emit, find_cli, ROUTER, SCRIPT, state_root
+from .common import command_kwargs, die, emit, ROUTER, SCRIPT, state_root
+from .findcli import find_cli
 from .ini import (HEADER_RE, LINE_BREAK, LOCK_HELD_ENV, config_lock, in_repository, ini_set,
                   is_private, key_as_read, lock_repo)
 from .timing import fmt_duration, POLICY

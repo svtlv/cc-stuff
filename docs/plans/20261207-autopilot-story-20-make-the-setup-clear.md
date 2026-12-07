@@ -650,33 +650,35 @@ Note from Task 9: `gate.require_ready(repo, cli_args)` is the refusal of new wor
 
 Note from Task 8: `capabilities.agent_state` gives true, false or null for a login. `gate.login_items` and `gate.custom_command` apply decisions 5, 6 and 21 for `doctor`. Use or extend them; do not add a second copy. `doctor` still lists the `execution['reason']` line for an unchecked login.
 
-- [ ] add `AP setup-check [--repo-tools FILE|-] [-- <runner flags>]`: build the environment with `sessions.launch_env(account.current(), path_rule=True)`
-- [ ] output `{ready, runner_path, items: [{item, required, ready, text, fix}]}` (decision 21)
-- [ ] add the local items of `gate.py`
-- [ ] move `find_cli` from `common.py` to `findcli.py` and give it an optional environment; `sessions.py`, `templates.py` and `doctor.py` import it from there
-- [ ] select the commands as the launcher does (table of decision 21); `gate.py` uses the same selection
-- [ ] build the effective config from the runner flags in one function of `gate.py` (decision 21); `doctor`, `setup-check` and `flow start` take the flags after `--`, and `plan` and `run` use their own
-- [ ] for a router wrapper, check only that the file can start; probe `agrouter` and `codex` directly (and `claude` when `claude_command` is the router)
-- [ ] check each selected command with `toolcheck.py` on the runner `PATH`, in parallel; check Python as the interpreter that starts the supervisor
-- [ ] add one function in `capabilities.py` for the agent state of the selected executor; `gate.py`, `setupcheck.py` and `new_command()` use it
-- [ ] make `new_command()` start with an unchecked Claude login (decision 6) and log a note
-- [ ] in `cmd_doctor`, add no `execution['reason']` line to `setup_incomplete` when the login state is `null` (decision 6)
-- [ ] report a tool that only the `PATH` of the chat has as a problem; name the folder in the fix
-- [ ] add the agent logins (decision 5) and the optional `gh` or `glab` login
-- [ ] write tests: a tool that exists but does not start; a tool only on the `PATH` of the chat, with its folder
-- [ ] write tests: a logged-out agent, the Codex fallback, a `null` state that does not block, no secret in the output
-- [ ] write tests: a good copy on `PATH` does not pass when `AUTOPILOT_CLI` or the configured executor command is missing or broken; no command of a repository file starts
-- [ ] write tests with the shipped wrapper as `codex_command`: the wrapper and `agrouter exec` never start, and `agrouter` and `codex` are probed by their own names
-- [ ] write tests: `--codex`, `--config-dir` and `--claude-command` (both flag forms) each change the checked commands, logins and router need
-- [ ] write tests of the full launch path with a fake supervisor: with an unchecked Claude login the gate passes and `plan` and `run` start a session, with no fallback and with a blocked fallback; a logged-out Claude still refuses
-- [ ] write a test: with an unchecked Claude login, `doctor` has no login line in `setup_incomplete` and `setup_case` stays `ready`; a logged-out Claude keeps the line
-- [ ] run only the changed test files while you work; at the end run the full suite one time - must pass before task 12
+- [x] add `AP setup-check [--repo-tools FILE|-] [-- <runner flags>]`: build the environment with `sessions.launch_env(account.current(), path_rule=True)`
+- [x] output `{ready, runner_path, items: [{item, required, ready, text, fix}]}` (decision 21)
+- [x] add the local items of `gate.py`
+- [x] move `find_cli` from `common.py` to `findcli.py` and give it an optional environment; `sessions.py`, `templates.py` and `doctor.py` import it from there
+- [x] select the commands as the launcher does (table of decision 21); `gate.py` uses the same selection
+- [x] build the effective config from the runner flags in one function of `gate.py` (decision 21); `doctor`, `setup-check` and `flow start` take the flags after `--`, and `plan` and `run` use their own
+- [x] for a router wrapper, check only that the file can start; probe `agrouter` and `codex` directly (and `claude` when `claude_command` is the router)
+- [x] check each selected command with `toolcheck.py` on the runner `PATH`, in parallel; check Python as the interpreter that starts the supervisor
+- [x] add one function in `capabilities.py` for the agent state of the selected executor; `gate.py`, `setupcheck.py` and `new_command()` use it
+- [x] make `new_command()` start with an unchecked Claude login (decision 6) and log a note
+- [x] in `cmd_doctor`, add no `execution['reason']` line to `setup_incomplete` when the login state is `null` (decision 6)
+- [x] report a tool that only the `PATH` of the chat has as a problem; name the folder in the fix
+- [x] add the agent logins (decision 5) and the optional `gh` or `glab` login
+- [x] write tests: a tool that exists but does not start; a tool only on the `PATH` of the chat, with its folder
+- [x] write tests: a logged-out agent, the Codex fallback, a `null` state that does not block, no secret in the output
+- [x] write tests: a good copy on `PATH` does not pass when `AUTOPILOT_CLI` or the configured executor command is missing or broken; no command of a repository file starts
+- [x] write tests with the shipped wrapper as `codex_command`: the wrapper and `agrouter exec` never start, and `agrouter` and `codex` are probed by their own names
+- [x] write tests: `--codex`, `--config-dir` and `--claude-command` (both flag forms) each change the checked commands, logins and router need
+- [x] write tests of the full launch path with a fake supervisor: with an unchecked Claude login the gate passes and `plan` and `run` start a session, with no fallback and with a blocked fallback; a logged-out Claude still refuses
+- [x] write a test: with an unchecked Claude login, `doctor` has no login line in `setup_incomplete` and `setup_case` stays `ready`; a logged-out Claude keeps the line
+- [x] run only the changed test files while you work; at the end run the full suite one time - must pass before task 12
 
 ### Task 12: Check the push to the Git remote
 
 **Files:**
 - Modify: `autopilot_driver/setupcheck.py`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_setupcheck.py`
+
+Note from Task 11: `setupcheck.report(repo, env, entries, cli_args)` builds the items; add the push row there with `setupcheck.row()` and run it in its thread pool. `tools.remote_of(repo)` gives the remote. A test of the check uses the `FakeTools` and `CheckCase` classes of `tests/test_autopilot_setupcheck.py`.
 
 - [ ] add the push dry run with the settings of decision 24, in the runner environment
 - [ ] end the whole process tree after the timeout

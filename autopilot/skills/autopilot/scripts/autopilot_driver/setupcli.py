@@ -1,4 +1,5 @@
-"""The setup commands and their parsers: `classifier`, `notifications` and `tools`.
+"""The setup commands and their parsers: `classifier`, `notifications`, `tools` and
+`setup-check`.
 
 cli.build_parser calls add_parsers. No output of these commands holds a secret.
 """
@@ -6,7 +7,8 @@ import os
 import shutil
 import sys
 
-from . import classifier, common, notify, templates, tools, userconfig
+from . import (account, classifier, common, findcli, notify, sessions, setupcheck, templates,
+               tools, userconfig)
 from .ini import cli_config_paths, in_repository, ralphex_items, router_config_paths
 
 ROUTER_FIX = ('install agrouter with the autopilot-setup skill (references/install.md), then run '
@@ -54,7 +56,7 @@ def cmd_classifier(args):
 
 def write_runner(path, wanted, replace=()):
     """Make the wanted lines active in the global runner config path; True when it changed."""
-    if userconfig.needs_template(path) and not common.find_cli():
+    if userconfig.needs_template(path) and not findcli.find_cli():
         fail('ralphex_missing', path, fix=RUNNER_FIX)
     return userconfig.apply(path, wanted, 'ralphex', templates.runner_template, replace=replace)
 
@@ -119,12 +121,25 @@ def cmd_notifications(args):
     common.emit({'ok': True, 'path': str(path), 'exists': path.exists(), **done, **state})
 
 
-def cmd_tools(args):
+def tool_list(name):
+    """The entries of the tool list file name (`-`: stdin); none without a name."""
     try:
-        entries = tools.read_list(args.list) if args.list else []
+        return tools.read_list(name) if name else []
     except (OSError, ValueError) as exc:
-        common.die(f'cannot read the tool list {args.list}: {exc}')
+        common.die(f'cannot read the tool list {name}: {exc}')
+
+
+def cmd_tools(args):
+    entries = tool_list(args.list)
     common.emit({'ok': True, **tools.report(common.git_root(), entries)})
+
+
+def cmd_setup_check(args):
+    entries = tool_list(args.repo_tools)
+    # the environment of the launch of new work, so a check sees what a run gets
+    env = sessions.launch_env(account.current(), path_rule=True)
+    common.emit({'ok': True, **setupcheck.report(common.git_root(), env, entries,
+                                                 getattr(args, 'cli_args', ()))})
 
 
 def add_parsers(sub):
@@ -158,3 +173,11 @@ def add_parsers(sub):
         'the repository tool list: a JSON list of {command, version, version_args, source, why, '
         'package}, from a file or from stdin'))
     s.set_defaults(fn=cmd_tools)
+
+    s = sub.add_parser('setup-check', description=(
+        'The final check of setup, in the environment of a run: the tools and the commands that '
+        'a run starts, the agent logins, the setup items of the repository and the gh or glab '
+        'login. Give the runner flags of the request after `--`. It sends no paid request.'))
+    s.add_argument('--repo-tools', metavar='FILE|-',
+                   help='the tool list of this repository (JSON, as `tools --list`)')
+    s.set_defaults(fn=cmd_setup_check)

@@ -11,9 +11,9 @@ from pathlib import Path
 
 from . import account, common, gate, hostenv, jobs
 from .common import (
-    die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
+    die, emit, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
-from .ini import cli_config_paths, merged
+from .findcli import find_cli
 from .timing import load_policy
 from .capabilities import (
     codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review)
@@ -118,14 +118,15 @@ def write_shims(sdir):
     return bindir
 
 
-def require_tools():
+def require_tools(cli_args=()):
     """Stop before anything starts when the runner, or a router that is needed, is missing."""
     cli = find_cli()
     missing = [] if cli else ['ralphex.windows']
     # AUTOPILOT_NO_ROUTER=1 skips the router check (tests with a fake runner)
-    if not shutil.which(ROUTER) and not os.environ.get('AUTOPILOT_NO_ROUTER') \
-            and gate.router_needed(common.git_root()):
-        missing.append(ROUTER)
+    if not shutil.which(ROUTER) and not os.environ.get('AUTOPILOT_NO_ROUTER'):
+        repo = common.git_root()
+        if gate.router_needed(repo, gate.effective_config(repo, cli_args)):
+            missing.append(ROUTER)
     if missing:
         die(f"not installed: {', '.join(missing)}; run the autopilot-setup skill first")
     return cli
@@ -337,22 +338,28 @@ def finish_launch(sdir, meta, flow):
 
 def new_command(cli, kind, target, cli_args, repo, prompt, review_only):
     """(session.json keys, decisions to log) of a new session: the runner argv with the flags
-    that autopilot adds, and the executor that is usable now (none ends the command)."""
-    effective = merged(cli_config_paths(repo)).get('', {})
-    executor = 'codex' if '--codex' in cli_args else (effective.get('executor') or 'claude')
+    that autopilot adds, and the executor that is usable now (none ends the command). A login
+    that the driver cannot check never ends it. A decision is (text, reason[, kind])."""
+    effective = gate.effective_config(repo, cli_args)
+    executor = effective.get('executor') or 'claude'
     capabilities = review_capability(repo, dict(effective, executor=executor))
     execution = capabilities['execution']
     fallback, decisions = {}, []
     if not execution['usable']:
-        if not execution['fallback']:
-            die(f"{execution['reason']}; run autopilot-setup or log in before starting")
-        blocker = codex_fallback_blocker(repo, effective, cli_args)
-        if blocker:
+        blocker = codex_fallback_blocker(repo, effective, cli_args) \
+            if execution['fallback'] else None
+        if execution['fallback'] and not blocker:
+            cli_args = codex_fallback_args(cli_args)
+            executor, fallback = 'codex', {'executor_fallback_reason': execution['reason']}
+            decisions.append(('switched this session to the Codex executor; phase models reset '
+                              'to routing', execution['reason']))
+        elif execution.get('state', False) is None:
+            decisions.append((f'started the {executor} executor with a login that is not checked',
+                              execution['reason'], 'note'))
+        elif blocker:
             die(f"{execution['reason']}; {blocker}")
-        cli_args = codex_fallback_args(cli_args)
-        executor, fallback = 'codex', {'executor_fallback_reason': execution['reason']}
-        decisions.append(('switched this session to the Codex executor; phase models reset to '
-                          'routing', execution['reason']))
+        else:
+            die(f"{execution['reason']}; run autopilot-setup or log in before starting")
     argv = [cli, '--no-color']
     if kind == 'plan':
         argv += ['--plan-review', target] if review_only else ['--plan', prompt or target]
@@ -401,7 +408,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     folder without it is a launch that a kill stopped early, and nothing reads it. With
     restore_from in extra (a resume), the runner command is the one of that session.
     """
-    cli = require_tools()
+    cli = require_tools(cli_args)
     repo = common.git_root()
     if not repo:
         die('not inside a git repository')
@@ -449,8 +456,9 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
                      text='the runner has no plan review: the plan gets no review by another model',
                      reason=f'{Path(cli).name} is older than v1.7.0-windows.4; upgrade it with '
                             'autopilot-setup')
-    for text, reason in decisions:
-        log_decision(sdir, kind='decision', by='autopilot', text=text, reason=reason)
+    for text, reason, *noted in decisions:
+        log_decision(sdir, kind=noted[0] if noted else 'decision', by='autopilot', text=text,
+                     reason=reason)
     wt = (extra or {}).get('worktree') or {}
     if wt.get('moved'):
         names = ', '.join(wt['moved'][:8]) + (f" (+{len(wt['moved']) - 8} more)"

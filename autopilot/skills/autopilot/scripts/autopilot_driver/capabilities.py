@@ -121,9 +121,12 @@ def agent_state(status, offline=False):
     return True if status['usable'] else None if unchecked else False, why
 
 
-def command_found(repo, command):
-    """True when PATH has command, or the repository has it as a file that can start."""
-    if shutil.which(command):
+def command_found(repo, command, env=None):
+    """True when PATH has command, or the repository has it as a file that can start.
+
+    env: the environment of the PATH lookup, else the one of this process.
+    """
+    if which(command, env):
         return True
     if not repo:
         return False
@@ -131,13 +134,13 @@ def command_found(repo, command):
     return path.is_file() and (common.WINDOWS or os.access(path, os.X_OK))
 
 
-def codex_command_problem(repo, cfg):
+def codex_command_problem(repo, cfg, env=None):
     """Why the configured codex_command cannot run the Codex executor, or None."""
     if cfg.get('codex_sandbox') == 'read-only':
         # unset means danger-full-access for the Codex executor; an explicit value wins
         return 'codex_sandbox is read-only, so Codex cannot write or commit the tasks'
     command = cfg.get('codex_command') or 'codex'
-    if not command_found(repo, command):
+    if not command_found(repo, command, env):
         # this text reaches doctor, config-summary and the errors of a start
         return f'codex_command is missing or not executable ({redact("codex_command", command)})'
     return None
@@ -149,7 +152,7 @@ def codex_routed(repo, cfg):
     return bool(wrapper and wrapper['routes'])
 
 
-def codex_fallback_blocker(repo, cfg, cli_args=()):
+def codex_fallback_blocker(repo, cfg, cli_args=(), env=None):
     """Respect the configured sandbox and preserve routing when switching executors."""
     for i, arg in enumerate(cli_args):
         if arg in ('--external-only', '--codex-only', '-e', '-c'):
@@ -162,12 +165,52 @@ def codex_fallback_blocker(repo, cfg, cli_args=()):
             continue
         if tool != 'none':
             return 'explicit external review requires Claude; log in or skip the external review'
-    problem = codex_command_problem(repo, cfg)
+    problem = codex_command_problem(repo, cfg, env)
     if problem:
         return f'{problem}; use autopilot-setup to configure the Codex executor'
     if ROUTER in cfg.get('claude_command', '') and not codex_routed(repo, cfg):
         return 'Codex routing wrapper is not configured; use autopilot-setup for the Codex executor'
     return None
+
+
+def custom_command(repo, cfg, name):
+    """True when the config starts another program than the CLI of this name or the router, so
+    the login of that CLI says nothing."""
+    command = (cfg.get(f'{name}_command') or '').strip()
+    if not command or base_command(command) == ROUTER \
+            or (name == 'codex' and codex_routed(repo, cfg)):
+        return False
+    return '/' in command or '\\' in command or base_command(command) != name
+
+
+def command_state(repo, cfg, name, checked, env=None):
+    """(True | False | None, reason) of the command that a run starts for the agent `name`.
+
+    checked: the state of the CLI `name` itself. A command of the user (custom_command) has no
+    login check: only a missing one is False. A configured file or wrapper must exist.
+    """
+    command = (cfg.get(f'{name}_command') or '').strip()
+    # the bare name of the CLI or the router: the checks of those two say if it is there
+    if command not in ('', name, ROUTER) and not command_found(repo, command, env):
+        key = f'{name}_command'
+        return False, f'{key} is missing or not executable ({redact(key, command)})'
+    if custom_command(repo, cfg, name):
+        return None, f'autopilot cannot check the login of {name}_command'
+    return checked
+
+
+def executor_state(repo, cfg, name, checked, fallback=False, cli_args=(), env=None):
+    """(True | False | None, reason) of the agent `name` as the executor of a run.
+
+    The gate, setup-check and the launch all ask here. checked: (True | False | None, reason)
+    of the CLI `name` (installed, starts, login). fallback: Codex takes over from Claude, with
+    the runner flags cli_args. None never blocks.
+    """
+    problem = None
+    if name == 'codex':
+        problem = codex_fallback_blocker(repo, cfg, cli_args, env) if fallback \
+            else codex_command_problem(repo, cfg, env)
+    return (False, problem) if problem else command_state(repo, cfg, name, checked, env)
 
 
 def codex_fallback_args(cli_args):
@@ -286,21 +329,23 @@ def review_capability(repo, cfg=None):
     else:
         code = {'tool': 'none', 'usable': False, 'reason': 'external review is off'}
     usable = {'codex': (codex_ok, codex_why), 'claude': (claude_ok, claude_why)}
+    offline = common.detect_host()['network_disabled']
+    state, why = executor_state(repo, cfg, executor, agent_state(
+        dict(zip(('usable', 'reason'), usable[executor])), offline))
     # the runner's plan review: External reviewer is its external review tool (never under the
     # Codex executor), Same agent is the planner executor, read-only
     offered = {REVIEW_EXTERNAL: (code['usable'], code['reason']),
                REVIEW_SAME: usable[executor]}
     plan = {'by': 'runner', 'external_tool': code['tool']}
     plan.update(plan_review_pick(executor, offered, code['tool']))
-    fallback = 'codex' if executor == 'claude' and not claude_ok and codex_ok else None
     run_ok, run_why = usable[executor]
-    if executor == 'codex' and run_ok:
-        # installed and logged in is not enough: the runner must be able to start
-        # codex_command and let it write (the same checks the Claude fallback uses)
-        problem = codex_command_problem(repo, cfg)
-        if problem:
-            run_ok, run_why = False, problem
-    execution = {'configured': executor, 'usable': run_ok,
+    # installed and logged in is not enough: the runner must be able to start the configured
+    # command, and codex must be able to write (the same checks the Claude fallback uses)
+    if state is False and (run_ok or custom_command(repo, cfg, executor)):
+        run_ok, run_why = False, why
+    fallback = 'codex' if executor == 'claude' and not run_ok and codex_ok else None
+    # usable: the check passed. state: None when the driver cannot tell, which never blocks
+    execution = {'configured': executor, 'usable': run_ok, 'state': state,
                  'reason': run_why, 'fallback': fallback,
                  'fallback_blocker': codex_fallback_blocker(repo, cfg) if fallback else None}
     return {'code_review': code, 'plan_review': plan, 'execution': execution,

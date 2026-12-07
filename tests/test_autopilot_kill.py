@@ -31,8 +31,8 @@ CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
-    backlog, common, delivery, epicmerge, flows, gitlock, journal, publish, questions, runcmd,
-    sessions, steps)
+    backlog, common, delivery, epicmerge, flows, gate, gitlock, journal, publish, questions,
+    runcmd, sessions, steps)
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1437,7 +1437,7 @@ class ReservedLaunch(KillCase):
                 (sessions, 'require_tools', mock.Mock(return_value='/fake/ralphex')),
                 (sessions, 'review_capability',
                  mock.Mock(return_value={'execution': ok, 'code_review': ok})),
-                (sessions, 'cli_config_paths', mock.Mock(return_value=[])),
+                (gate, 'cli_config_paths', mock.Mock(return_value=[])),
                 (sessions, 'launch_supervisor', self.supervisor)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()

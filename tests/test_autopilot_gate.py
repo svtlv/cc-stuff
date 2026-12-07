@@ -298,6 +298,29 @@ class SetupGate(DoctorCase):
         with mock.patch.dict(os.environ, {'CODEX_SANDBOX_NETWORK_DISABLED': '1'}):
             self.assertEqual(self.required(self.report()), [])
 
+    def test_an_unchecked_claude_login_adds_no_setup_line(self):
+        self.logins['claude'] = (False, capabilities.CLAUDE_UNCHECKED)
+        report = self.report()
+        self.assertEqual([x for x in report['setup_incomplete'] if 'claude' in x], [])
+        self.assertEqual(report['setup_case'], 'ready')
+        self.logins['claude'] = (False, capabilities.CLAUDE_LOGGED_OUT)
+        report = self.report()
+        line, = [x for x in report['setup_incomplete'] if 'claude' in x]
+        self.assertIn(capabilities.CLAUDE_LOGGED_OUT, line)
+        self.assertEqual(report['setup_case'], 'problems')
+
+    def test_doctor_takes_the_runner_flags(self):
+        self.remove('codex')
+        self.logins['codex'] = (False, 'codex is not installed')
+        args = cli.build_parser().parse_args(['doctor', '--json'])
+        args.cli_args = ['--codex']
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            args.fn(args)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report['cli_config']['executor'], 'codex')
+        self.assertEqual(self.required(report), ['agent'])
+
     def test_the_codex_executor_needs_its_login(self):
         self.direct('executor = codex\n')
         self.logins['codex'] = (False, capabilities.CODEX_UNCHECKED)
@@ -744,6 +767,14 @@ class NewWork(GateCase):
             command[1].cli_args = ['--codex']
             with self.subTest(name):
                 self.assertIn('the Codex executor cannot start', self.refused(command))
+
+    def test_flow_start_takes_the_runner_flags(self):
+        self.remove('codex')
+        command = self.commands()['flow start']
+        command[1].cli_args = ['--codex']
+        self.assertIn('the Codex executor cannot start', self.refused(command))
+        command[1].cli_args = []
+        self.started('flow start', command)
 
     def test_an_optional_item_does_not_block(self):
         self.write(self.repo / '.ralphex/config', 'wait_on_limit = 1m\n')  # partial, no gh

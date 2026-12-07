@@ -8,7 +8,8 @@ from pathlib import Path
 
 from . import capabilities, classifier, common, gate, jobs, notify, sleepguard, tools
 from .patterns import ROUTER_SOURCES_MIN
-from .common import detect_host, die, emit, find_cli, ROUTER, state_root, WRAPPER_VERSION
+from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
+from .findcli import find_cli
 from .ini import cli_config_paths, ini_active, is_false, merged, redact, router_config_paths
 from .timing import autopilot_config_paths, load_policy, POLICY
 from .templates import OBSOLETE_SECTIONS
@@ -261,7 +262,7 @@ def agent_states(info):
     return states
 
 
-def setup_state(repo, cfg, info, covered, agent_lines, item_names):
+def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=()):
     """setup_gate and setup_case of a doctor report.
 
     The setup_incomplete lines become optional items, but for those that a required item says
@@ -269,9 +270,10 @@ def setup_state(repo, cfg, info, covered, agent_lines, item_names):
     {line: item name} for a line that has its own one.
     """
     rows = info['tool_check']['tools']
-    required = gate.required_items(repo)
+    required = gate.required_items(repo, cli_args=cli_args)
     if not any(entry['item'] == 'agent' for entry in required):
-        required += gate.login_items(repo, cfg, info['cli_config']['executor'], agent_states(info))
+        required += gate.login_items(repo, cfg, info['cli_config']['executor'], agent_states(info),
+                                     cli_args)
     listed = {entry['item'] for entry in required}
     required += [entry for entry in gate.broken_tool_items(rows) if entry['item'] not in listed]
     required += gate.repo_tool_items(rows)
@@ -332,8 +334,9 @@ def cmd_doctor(args):
         info['repo_clean'] = not status
         info['branch'] = branch
         info['docs_layout'] = detect_layout(repo)
-    cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
-    cfg = merged(cpaths).get('', {})
+    cli_args = getattr(args, 'cli_args', ())  # the runner flags of the request, after `--`
+    cpaths, rpaths = gate.config_paths(repo, cli_args), router_config_paths(repo)
+    cfg = gate.effective_config(repo, cli_args)
     info['cli_config'] = {
         'global': str(cpaths[0]), 'global_exists': cpaths[0].exists(),
         'local': str(cpaths[1]) if repo else None,
@@ -395,8 +398,8 @@ def cmd_doctor(args):
         # from the runner config
         info['router']['field_sources'] = None if version is None else \
             version[:3] >= ROUTER_SOURCES_MIN
-    said = [gate.line(entry)
-            for entry in gate.key_items(repo, routed) + gate.notification_items(repo)]
+    said = [gate.line(entry) for entry in
+            gate.key_items(repo, routed) + gate.notification_items(repo, cli_args)]
     incomplete += said
     covered.update(said)
     apaths = autopilot_config_paths(repo)
@@ -428,7 +431,7 @@ def cmd_doctor(args):
     if repo:
         info['reviews'] = review_capability(repo, cfg)
         execution = info['reviews']['execution']
-        if not execution['usable']:
+        if not execution['usable'] and execution['state'] is not None:  # None: not checked
             action = (execution['fallback_blocker'] or 'this run can fall back to Codex') \
                 if execution['fallback'] else 'run autopilot-setup or log in'
             incomplete.append(f"{execution['reason']}: {action}")
@@ -440,13 +443,13 @@ def cmd_doctor(args):
             item_names[incomplete[-1]] = 'review_model'
     info['missing_tools'] = missing
     info['setup_incomplete'] = incomplete
-    info['tool_check'] = tools.report(repo, entries, full=args.setup)
-    info['notify'] = notify.state(repo)
+    info['tool_check'] = tools.report(repo, entries, full=args.setup, cfg=cfg)
+    info['notify'] = notify.state(repo, cpaths)
     info['readable_secret_files'] = gate.readable_secret_files(repo)
     info['warnings'] = warnings + [
         f'{path} holds a secret that other users of this computer can read: run chmod 600 '
         f'{shlex.quote(path)}' for path in info['readable_secret_files']]
-    info.update(setup_state(repo, cfg, info, covered, agent_lines, item_names))
+    info.update(setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args))
     sessions = [s for s in list_sessions(repo) if s['alive']] if repo else []
     info['active_sessions'] = sessions
     info['supervisor_launch'] = {'preferred': jobs.preferred_method(), 'note': LAUNCH_NOTE}
