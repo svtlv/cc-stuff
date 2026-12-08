@@ -524,6 +524,8 @@ class LiveLoss(unittest.TestCase):
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'build it')['flow']
         sid = self.drive('run', '--plan', 'p.md', '--flow', flow, *args)['session']
         self.wait_for('the first step', lambda: 'section' in self.kinds(sid))
+        # a box that is ticked before the first look at the plan is not a task of this run
+        self.wait_for('the first look at the plan', lambda: self.run_state(sid).get('tasks'))
         return flow, sid
 
     def delete(self, folder):
