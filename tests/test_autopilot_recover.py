@@ -32,8 +32,10 @@ TICKED_PLAN = OPEN_PLAN.replace('- [ ] a', '- [x] a')
 
 
 def files_of(folder):
-    """Every file and folder below folder, with its bytes."""
-    return {str(p): p.read_bytes() if p.is_file() else None for p in sorted(folder.rglob('*'))}
+    """Every file and folder below folder, with its bytes. The lock of the maintenance that Git
+    starts in the background after a commit comes and goes by itself: it does not count."""
+    return {str(p): p.read_bytes() if p.is_file() else None for p in sorted(folder.rglob('*'))
+            if p.name != 'maintenance.lock'}
 
 
 def ap_words(command):
