@@ -887,6 +887,38 @@ class CheckRecovery(Checks):
                     self.assertEqual(item['command'], claim)
                     self.assertIn('look at the request before any merge', item['why'])
 
+    def test_a_story_has_no_worker_during_its_long_run_and_its_long_ci_wait(self):
+        flow = self.epic()
+        self.story(flow, '1', 'running', worktree=str(self.repo))
+        _, sid = self.running(worker='story-1', step='1', flow=flow)
+        self.hand(flow, 'story-1', session=sid)
+        self.next(flow)  # the first call of the chat
+
+        def hours_with_no_worker():
+            for _ in range(3):
+                self.sleep(3 * 3600)
+                out = self.next(flow)
+                self.assertEqual((out['needed'], out['lapsed'], out['unwatched'], out['lost']),
+                                 ([], [], [], []))
+                self.assertEqual(self.story_items(flow), [])
+
+        hours_with_no_worker()
+        self.change(sid, 'state.json', status='done')
+        self.assertEqual(self.needed(self.next(flow, timeout=60)),
+                         [('story-1', f'session {sid} is done')])
+        # the new worker publishes, hands the checks off and ends
+        flows.claim(flow, 'story-1', 'publish', '1')
+        common.log_decision(self.sdir(sid), kind='decision', by='autopilot',
+                            text=f'Opened pull request {PR} (feature into master)')
+        self.story(flow, '1', 'running', pr=PR, published_session=sid, published_status='done',
+                   published_sha='abc')
+        self.hand(flow, 'story-1', ci=PR, then='merge the story')
+        hours_with_no_worker()
+        self.github('OPEN', run_check('SUCCESS'))
+        self.sleep(61)
+        self.assertEqual(self.needed(self.next(flow, timeout=60)),
+                         [('story-1', f'the checks of {PR} passed')])
+
 
 if __name__ == '__main__':
     unittest.main()

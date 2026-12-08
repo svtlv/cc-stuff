@@ -287,11 +287,11 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 
 ### Task 13: Verify acceptance criteria
 
-- [ ] Check each bullet and each "Done when" item of Story 9 against a test or a document.
-- [ ] Check the token budget table of epic section 3 against the new waits.
-- [ ] Run `python3 -m unittest discover -s tests`.
-- [ ] Run `python3 scripts/validate_plugins.py`, `claude plugin validate .` and `claude plugin validate ./autopilot`.
-- [ ] Confirm at least 80% test coverage of the new modules. If no coverage tool is present, check that each public function has a test.
+- [x] Check each bullet and each "Done when" item of Story 9 against a test or a document. (The chat and worker rules of the references, and the two backlog deletions, are Task 14 items.)
+- [x] Check the token budget table of epic section 3 against the new waits.
+- [x] Run `python3 -m unittest discover -s tests`.
+- [x] Run `python3 scripts/validate_plugins.py`, `claude plugin validate .` and `claude plugin validate ./autopilot`.
+- [x] Confirm at least 80% test coverage of the new modules. If no coverage tool is present, check that each public function has a test. (No coverage tool: a standard-library line tracer gave 97% in total, at least 88% for each module.)
 
 ### Task 14: Update documentation and backlog
 

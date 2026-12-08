@@ -376,6 +376,11 @@ class LongWaits(unittest.TestCase):
         self.assertEqual(args.timeout, 540)
         self.assertEqual(questions.wait.__defaults__, (540,))
 
+    def test_the_watch_of_the_chat_and_of_a_worker_blocks_for_a_long_chunk(self):
+        for argv in (['flow', 'next', '--flow', 'flow-1'], ['next', 'sid', '--worker', 'run-1']):
+            with self.subTest(command=argv[:2]):
+                self.assertEqual(build_parser().parse_args(argv).timeout, 6900)
+
     def test_the_references_give_the_timeout_of_each_host(self):
         for name, heading in (('worker.md', '### Long Waits'),
                               ('hosts.md', '## Long Waits of a Worker')):
