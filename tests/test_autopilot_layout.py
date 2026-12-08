@@ -391,7 +391,7 @@ class RouteAgentDocs(unittest.TestCase):
         self.assertIn('gpt-6-luna', driver)
 
 
-# what each item of `flow recover` can ask for; recover_text writes these words
+# what each item of `flow recover` can ask for; recover.py and recovertext.py write these words
 RECOVER_ACTIONS = ('finish-op', 'watch', 'resume', 'continue', 'new-worker', 'blocked')
 RECOVER_WORDS = {'start worker': 'start worker <label> with this brief',
                  'lives: send it this brief': 'worker <label> lives: send it this brief',
@@ -438,7 +438,8 @@ class RecoveryDocs(unittest.TestCase):
                       self.section('orchestrator.md', '## Watch the Flow'))
 
     def test_the_orchestrator_knows_every_text_of_flow_recover(self):
-        code = (PACKAGE / 'recover.py').read_text(encoding='utf-8')
+        code = ''.join((PACKAGE / name).read_text(encoding='utf-8')
+                       for name in ('recover.py', 'recovertext.py'))
         body = self.section('orchestrator.md', '## Restart a Worker')
         for word, documented in RECOVER_WORDS.items():
             with self.subTest(word=word):
@@ -514,6 +515,8 @@ class RecoveryDocs(unittest.TestCase):
     def test_the_code_layout_has_the_recovery_modules(self):
         levels = layout_levels()
         self.assertLess(levels['recover'], levels['flowwatch'])  # it imports flowwatch
+        self.assertLess(levels['recovertext'], levels['recover'])  # it imports recover
+        self.assertLess(levels['flowwatch'], levels['flowtext'])  # no cycle: flowtext is below
         self.assertLess(levels['supervisor'], levels['questions'])  # restore imports questions
         table = self.section('driver.md', '## Code Layout')
         for path in package_modules():

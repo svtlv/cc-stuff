@@ -1343,9 +1343,10 @@ and the hook start this file (`common.SCRIPT`), never a package module.
 autopilot.py
   └─► cli
         setupcli
-        supervisor/ · report
+        supervisor/ · report · recovertext
         hooks · recover
         flowwatch
+        flowtext
         switchreport · flowcmd
         acctswitch
         qnudge · control
@@ -1452,7 +1453,9 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions; `rebind` (the open questions of a resumed session move to the new one) |
 | `delivery.py` | the delivery of a queue answer through its journal `answer-<qid>.json` (steps `post`, `log`, `accept`, `save`): the stored answer, the checks of each step, `resume_answers` for the sweep; how a session prompt stands (`open_prompt_of`: open, pending or stale), the kept answer and the move of a question to a resumed session |
 | `flowwatch.py` | the flow watcher: `flow next` (its lease, cursor, replay, reminders, update lines, story changes, lost sessions and quiet workers), `flow list` (the flows of a repository) |
+| `flowtext.py` | the text of a `flow next` report: `flow_text`, the head question with its commands and its form, the story and kind tag of a session (`tag`); `flowwatch` imports `flow_text` and `tag` |
 | `recover.py` | `flow recover`: the one action and the brief that continue each lost part of a flow (`plan`); it only reads the state |
+| `recovertext.py` | the `flow recover` command and its text (`recover_text`), with the restart count after which the chat asks the user (`MAX_RESTARTS`); only `cli` imports it |
 | `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat, the account of the chat and its change), `mark-reported` |
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |

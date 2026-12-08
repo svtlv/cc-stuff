@@ -25,10 +25,10 @@ import shlex
 from pathlib import Path
 
 from . import common, guard, journal, switchreport
-from .common import die, emit, read_json
+from .common import read_json
 from .flows import (
-    abs_state_root, claim_key, flow_questions, flow_sessions, FlowError, lapsed_workers, lease_file,
-    PENDING, ready_steps, require_flow, step_id, story_label)
+    abs_state_root, claim_key, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING,
+    ready_steps, require_flow, step_id, story_label)
 from .flowwatch import worker_quiet
 from .layout import SAFETY_RULES
 from .publish import RESULT_RE
@@ -43,7 +43,6 @@ OPS = {'answer': None, 'resume': None, 'account-switch': None, 'design-start': '
 STORY_OPS = ('design-worktree', 'run-step', 'publish', 'merge')  # the key is the story id
 JOURNAL_RE = re.compile(f"({'|'.join(OPS)})(?:-(.+))?")  # <kind>[-<key>], a journal file name
 ORCHESTRATOR = 'orchestrator'  # the chat itself: no worker runs the command
-MAX_RESTARTS = 3  # then the chat asks the user before it starts one more worker
 
 # what a part does next; no command: only the claim of the stage
 Step = collections.namedtuple('Step', 'stage why command folder', defaults=(None, None))
@@ -559,41 +558,3 @@ def plan(flow):
         out['why'] = '; '.join(text for _, text in idle if text) or \
             'no worker, session or operation is lost'
     return out
-
-
-def recover_text(out):
-    """The result as short plain text: a block of lines for each item."""
-    head = f"flow {out['flow']} · {out['kind']} · stage {out['stage']}"
-    if not out['items']:
-        return '\n'.join([f"{head} · nothing to recover: {out['why']}", *out['notes']])
-    lines = [f"{head} · {len(out['items'])} to recover"]
-    for n, i in enumerate(out['items'], 1):
-        lines.append(f"{n}. {i['action'].upper()} {i['story'] + ' ' if i['story'] else ''}"
-                     f"({i['stage']}): {i['why']}")
-        if i['action'] == 'blocked':
-            lines += [f'   {line}' for line in i['user_step'].splitlines()]
-            continue
-        if i['worker'] == ORCHESTRATOR:
-            lines.append(f"   run here: {i['command']}")
-            continue
-        if i['restarts'] >= MAX_RESTARTS:
-            lines.append(f"   {i['restarts']} restarts: start no new worker, ask a recovery "
-                         'question first')
-        lines.append(f"   worker {i['worker']} was silent since the account change: send it this "
-                     'brief, or start it again under this label:' if i['worker_silent']
-                     else f"   worker {i['worker']} lives: send it this brief:"
-                     if i['worker_lives'] else f"   start worker {i['worker']} with this brief:")
-        lines += [f'     {line}' for line in i['brief']['text'].splitlines()]
-    return '\n'.join(lines + out['notes'])
-
-
-def cmd_flow_recover(args):
-    """flow recover: one action for each lost worker, session and operation of a flow."""
-    try:
-        out = plan(args.flow)
-    except FlowError as exc:
-        die(str(exc))
-    if args.json:
-        emit(out)
-        return
-    print(recover_text(out))

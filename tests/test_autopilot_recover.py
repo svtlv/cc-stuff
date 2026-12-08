@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (  # noqa: E402
     account, acctswitch, chataccount, cli, common, delivery, flows, journal, questions, recover,
-    uncommitted)
+    recovertext, uncommitted)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_resume as resumes  # noqa: E402
 from test_autopilot_flows import DESIGN, git  # noqa: E402
@@ -139,7 +139,7 @@ class Recover(FlowState):
         """recover.plan, with the rules that hold for every result."""
         before = files_of(self.state), files_of(self.repo)
         out = recover.plan(flow)
-        text = recover.recover_text(out)
+        text = recovertext.recover_text(out)
         self.assertEqual((files_of(self.state), files_of(self.repo)), before)  # it only reads
         json.dumps(out)
         parts = [i['step'] for i in out['items']
@@ -175,11 +175,87 @@ class Recover(FlowState):
         """The flow has nothing to recover; why."""
         out = self.recover(flow)
         self.assertEqual(out['items'], [])
-        self.assertIn(f"nothing to recover: {out['why']}", recover.recover_text(out))
+        self.assertIn(f"nothing to recover: {out['why']}", recovertext.recover_text(out))
         return out['why']
 
     def check(self, item, **expected):
         self.assertEqual({k: item[k] for k in expected}, expected)
+
+
+class RecoverText(unittest.TestCase):
+    """The exact text of a `flow recover` result, with every kind of item."""
+
+    def item(self, action, story, stage, why, worker, **more):
+        return {'action': action, 'story': story, 'stage': stage, 'why': why, 'worker': worker,
+                'restarts': 0, 'worker_silent': False, 'worker_lives': False,
+                'brief': {'text': f'worker: {worker}\nrun: AP next s1'}, **more}
+
+    def test_every_line_of_each_item(self):
+        out = {'flow': 'flow-1', 'kind': 'complex', 'stage': 'steps', 'why': None, 'items': [
+            self.item('blocked', None, 'run', 'exact resume lost: x', 'design-1',
+                      user_step='Do a.\nThen b.'),
+            self.item('finish-op', None, 'plan', 'a kill stopped design-start', 'orchestrator',
+                      command='AP design start d --flow flow-1'),
+            self.item('new-worker', 'Story 2: Api', 'run', 'the story can start', 'story-2-r3',
+                      restarts=3),
+            self.item('continue', 'Story 3', 'merge', 'not merged', 'story-3',
+                      worker_silent=True, worker_lives=True),
+            self.item('watch', 'Story 4', 'run', 'no worker', 'story-4', worker_lives=True)],
+            'notes': ['worker w has no work left: run AP flow release --flow flow-1 --worker w']}
+        self.assertEqual(recovertext.recover_text(out).splitlines(), [
+            'flow flow-1 · complex · stage steps · 5 to recover',
+            '1. BLOCKED (run): exact resume lost: x',
+            '   Do a.',
+            '   Then b.',
+            '2. FINISH-OP (plan): a kill stopped design-start',
+            '   run here: AP design start d --flow flow-1',
+            '3. NEW-WORKER Story 2: Api (run): the story can start',
+            '   3 restarts: start no new worker, ask a recovery question first',
+            '   start worker story-2-r3 with this brief:',
+            '     worker: story-2-r3',
+            '     run: AP next s1',
+            '4. CONTINUE Story 3 (merge): not merged',
+            '   worker story-3 was silent since the account change: send it this brief, or start '
+            'it again under this label:',
+            '     worker: story-3',
+            '     run: AP next s1',
+            '5. WATCH Story 4 (run): no worker',
+            '   worker story-4 lives: send it this brief:',
+            '     worker: story-4',
+            '     run: AP next s1',
+            'worker w has no work left: run AP flow release --flow flow-1 --worker w'])
+
+    def test_a_flow_with_nothing_to_recover(self):
+        out = {'flow': 'flow-1', 'kind': 'simple', 'stage': 'run', 'items': [],
+               'why': 'it is stopped', 'notes': ['a note']}
+        self.assertEqual(recovertext.recover_text(out),
+                         'flow flow-1 · simple · stage run · nothing to recover: it is stopped\n'
+                         'a note')
+
+
+class RecoverCommand(Recover):
+    """`AP flow recover` prints the text of the plan, or the plan with --json."""
+
+    def command(self, *words, out=None):
+        out = io.StringIO() if out is None else out
+        with contextlib.redirect_stdout(out):
+            cli.main(['flow', 'recover', *words])
+        return out.getvalue()
+
+    def test_the_text_and_the_json_of_a_flow(self):
+        flow = self.simple()
+        self.claim(flow, 'simple-1', 'run')
+        self.add_session(flow, status='done')
+        out = recover.plan(flow)
+        self.assertEqual(self.command('--flow', flow), recovertext.recover_text(out) + '\n')
+        self.assertEqual(json.loads(self.command('--flow', flow, '--json')),
+                         json.loads(json.dumps(out)))
+
+    def test_an_unknown_flow(self):
+        out = io.StringIO()
+        with self.assertRaises(SystemExit):
+            self.command('--flow', 'flow-none', out=out)
+        self.assertIn('flow-none', json.loads(out.getvalue())['error'])
 
 
 class DesignStage(Recover):
@@ -297,7 +373,7 @@ class DesignStage(Recover):
                    command=f'AP question wait {qid} --worker design-1')
         self.assertNotIn('first: ', item['brief']['text'])  # it has this claim
         self.assertIn('worker design-1 lives: send it this brief:',
-                      recover.recover_text(self.recover(self.flow)))
+                      recovertext.recover_text(self.recover(self.flow)))
         with flows.worker_lease(self.flow, 'design-1', 'question wait'):
             self.assertEqual(self.none(self.flow), 'no worker, session or operation is lost')
 
@@ -324,7 +400,7 @@ class Triage(Recover):
                    worker_lives=True)
         self.assertTrue(item['command'].startswith(
             f'AP flow kind --flow {flow} --kind complex --reason '), item['command'])
-        self.assertIn(f"run here: {item['command']}", recover.recover_text(self.recover(flow)))
+        self.assertIn(f"run here: {item['command']}", recovertext.recover_text(self.recover(flow)))
         self.assertEqual(self.ap(*ap_words(item['command']))['kind'], 'complex')
 
     def test_one_story(self):
@@ -404,7 +480,7 @@ class SimpleFlow(Recover):
         self.assertIn('Commit the ticked work: git -C ', item['user_step'])
         self.assertIn('Changed files in ', item['user_step'])
         self.assertEqual(git(self.repo, 'rev-parse', 'HEAD'), head)  # autopilot makes no commit
-        text = recover.recover_text(self.recover(self.flow))
+        text = recovertext.recover_text(self.recover(self.flow))
         self.assertIn('BLOCKED ', text)
         self.assertIn('exact resume lost: Task 1: first', text)
         self.assertIn('   Commit the ticked work: git -C ', text)
@@ -572,7 +648,7 @@ class StoppedOrFinished(Recover):
         self.add_op(flow, 'new-worktree', 'abc')
         self.edit_flow_json(flow, state='stopped')
         self.assertEqual(self.none(flow), 'it is stopped')
-        self.assertEqual(recover.recover_text(recover.plan(flow)),
+        self.assertEqual(recovertext.recover_text(recover.plan(flow)),
                          f'flow {flow} · simple · stage run · nothing to recover: it is stopped')
 
     def test_a_stopping_flow_keeps_only_its_live_runner(self):
@@ -693,7 +769,7 @@ class Stories(Recover):
         self.assertIn('merged stories 1', item['brief']['text'])
         self.assertEqual(out['notes'], ['worker story-1 has no work left: run AP flow release '
                                         f'--flow {self.flow} --worker story-1'])
-        self.assertIn(out['notes'][0], recover.recover_text(out))
+        self.assertIn(out['notes'][0], recovertext.recover_text(out))
 
     def test_a_merged_story_with_a_lost_session_gives_nothing(self):
         self.add_session(self.flow, status='running', step='1')
@@ -747,7 +823,7 @@ class Stories(Recover):
             self.assertEqual(self.one(self.flow)['worker'], worker)
             self.claim(self.flow, worker, 'plan', '1')
             self.assertEqual(self.one(self.flow)['restarts'], n)
-        text = recover.recover_text(self.recover(self.flow))
+        text = recovertext.recover_text(self.recover(self.flow))
         self.assertIn('3 restarts: start no new worker, ask a recovery question first', text)
         self.assertEqual(self.one(self.flow)['replaces'], ['story-1-r3'])
 
@@ -982,7 +1058,7 @@ class SwitchItem(SwitchedFlow):
                 item = self.one(self.flow)
                 self.is_switch(item, s)
                 self.assertIn(f"run here: {item['command']}",
-                              recover.recover_text(self.recover(self.flow)))
+                              recovertext.recover_text(self.recover(self.flow)))
 
     def test_the_command_moves_the_session_and_then_the_worker_goes_on(self):
         self.claim(self.flow, 'simple-1', 'run')
@@ -1164,7 +1240,7 @@ class SilentWorker(SwitchedFlow):
                    worker_silent=True, replaces=[], restarts=0, **expected)
         self.assertIn('worker design-1 was silent since the account change: send it this brief, '
                       'or start it again under this label:',
-                      recover.recover_text(self.recover(self.flow)))
+                      recovertext.recover_text(self.recover(self.flow)))
         self.assertIn('worker: design-1 (role: design); follow references/worker.md',
                       item['brief']['text'])
         return item

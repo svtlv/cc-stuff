@@ -21,10 +21,11 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    account, acctswitch, chataccount, common, epicmerge, flows, flowwatch, hooks, publish,
-    questions, switchreport, watch)
+    account, acctswitch, chataccount, common, epicmerge, flows, flowtext, flowwatch, hooks,
+    publish, questions, switchreport, watch)
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
+from autopilot_driver.timing import NOT_ASKED  # noqa: E402
 from test_autopilot_flows import FlowRepo, git  # noqa: E402
 from test_autopilot_questions import default_policy  # noqa: E402
 
@@ -100,6 +101,85 @@ class Clocked(FlowState):
         kw.setdefault('recommend', 1)
         return questions.add(self.flow, kw.pop('sender', 'plan-1'), question, 'fewer services',
                              kw.pop('decision', 'choice'), **kw)['qid']
+
+
+class FlowText(unittest.TestCase):
+    """The exact text of a `flow next` report, with every kind of line."""
+
+    def test_flowwatch_still_offers_the_text_and_the_tag(self):
+        self.assertIs(flowwatch.flow_text, flowtext.flow_text)
+        self.assertIs(flowwatch.tag, flowtext.tag)
+
+    def test_every_line_of_a_full_report(self):
+        question = {
+            'qid': 'flow-1.q5', 'from': 'plan-1', 'story': 'Story 2: Api', 'kind': 'question',
+            'options': ['a', 'b'], 'never_expires': True, 'replay': True, 'reminder': True,
+            'not_shown': True, 'shown': False, 'text': 'Which one?\n  1. a'}
+        out = {
+            'flow': 'flow-1', 'kind': 'complex', 'stage': 'steps', 'state': 'stopping',
+            'epic': 'Digest', 'switches': [], 'question': question,
+            'stories': {'done': 1, 'total': 3, 'active': {'2': 'running', '3': 'failed'}},
+            'waiting_for_you': [{'worker': 'story-2', 'qid': 'flow-1.q1'}], 'open_questions': 3,
+            'flow_state': {'from': 'active', 'to': 'stopping'},
+            'updates': ['[Story 2: Api · run] task 1 done'],
+            'steps_changed': [
+                {'step': '3', 'from': 'running', 'to': 'failed', 'title': 'Web',
+                 'reason': 'tests\n  fail'},
+                {'step': '4', 'from': None, 'to': 'planning', 'title': None, 'reason': 'x'}],
+            'closed': [
+                {'qid': 'flow-1.q2', 'state': 'stale', 'question': 'Pick',
+                 'stale_reason': 'the session ended'},
+                {'qid': 'flow-1.q3', 'state': 'answered', 'question': 'Run it?',
+                 'answer': {'reason': NOT_ASKED, 'summary': 'yes'}},
+                {'qid': 'flow-1.q4', 'state': 'answered', 'question': 'Store?',
+                 'answer': {'waited_min': 9.6, 'summary': 'SQLite'},
+                 'accept_error': 'the file changed'}],
+            'lost': [{'session': 's-lost', 'kind': 'run', 'step': '2', 'status': 'running',
+                      'log': '/x/output.log'}],
+            'unwatched': [{'session': 's-quiet', 'kind': 'plan', 'step': None, 'quiet_s': 300,
+                           'worker': 'plan-1'}],
+            'lapsed': [{'worker': 'story-3', 'stage': 'run', 'step': '3', 'quiet_s': 240}],
+            'titles': {'2': 'Api', '3': 'Web'}}
+        self.assertEqual(flowwatch.flow_text(out).splitlines(), [
+            'flow flow-1 · complex · stage steps · epic Digest · stopping · stories 1/3 done '
+            '(2 running, 3 failed) · waiting for you: flow-1.q1 (worker story-2) · 2 more open '
+            'question(s)',
+            'FLOW active → stopping',
+            '[Story 2: Api · run] task 1 done',
+            'Story 3: Web: running → failed (tests fail)',
+            'Story 4: new → planning',
+            '• flow-1.q2 is stale, nothing sent: the session ended',
+            f'⏩ Run it? → yes ({NOT_ASKED})',
+            '⏱ flow-1.q4 no reply in 10 min: took "SQLite"',
+            '! flow-1.q4: the epic was not accepted: the file changed',
+            'LOST session s-lost (Story 2: Api · run): running but its supervisor exited · log: '
+            '/x/output.log · run AP flow recover --flow flow-1',
+            'NO WORKER session s-quiet (plan) (worker plan-1): no worker watched it for 5 min · '
+            'run AP flow recover --flow flow-1',
+            'QUIET WORKER story-3 (run, Story 3): no lease for 4 min · check it, then run AP flow '
+            'recover --flow flow-1',
+            'QUESTION flow-1.q5 (from plan-1, Story 2: Api, question) · REPLAY (shown to an '
+            'earlier chat) · REPOST (no reply yet: show it again) · NOT SHOWN (reported before, '
+            'never shown) · no auto-answer: waits for the user',
+            'show: show it, then run AP question shown flow-1.q5 --nudge: it starts the timer '
+            'and prints the final text to show',
+            'notify: send a push notification (PushNotification, or the equal tool of your '
+            'host); else run AP question shown flow-1.q5 --notify',
+            'reply: AP question answer flow-1.q5 --reply "<the reply of the user>"',
+            'answer: AP question answer flow-1.q5 --choice N | --text "..." --by user',
+            'more time: AP question extend flow-1.q5 --by 30m | --never',
+            'next: run AP flow next --flow flow-1 again',
+            '----- text to show (a preview: the text of question shown has the final time) -----',
+            'Which one?',
+            '  1. a',
+            '----- end of text -----'])
+
+    def test_a_report_with_no_news(self):
+        out = {'flow': 'flow-1', 'kind': 'simple', 'stage': 'plan', 'state': 'active',
+               'heartbeat': True}
+        self.assertEqual(flowwatch.flow_text(out),
+                         'flow flow-1 · simple · stage plan\n'
+                         'NO NEWS · run AP flow next --flow flow-1 again')
 
 
 class FlowNext(Clocked):
