@@ -70,3 +70,5 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Keep the prompt timer and its queue question together](20261207-autopilot-held-prompt-timers.md) (P3).
 - [Simplify the agent rule and the setup lines of doctor](20261208-autopilot-simplify-setup-checks.md) (P3).
   Four functions hold the agent rule, and doctor keys its setup lines by their text.
+- [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
+  The restart cannot resume the session, and no decision line says it.

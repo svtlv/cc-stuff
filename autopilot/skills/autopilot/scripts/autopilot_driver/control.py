@@ -18,8 +18,8 @@ SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'o
                 'repo_hash', 'plan_review', 'baseline', 'launch', 'account',
                 'executor_fallback_reason', 'path_rule', 'runner_command')
 # extras that belong to one start only (op_id: the run --step that started it, restore_from: the
-# session that it resumed)
-FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from')
+# session that it resumed, plan_got_rules: a resume of this session changed its plan)
+FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from', 'plan_got_rules')
 RESUME_STEPS = ('stop-orphan', 'launch', 'rebind', 'record-step')
 ORPHAN_GONE_S = 10  # how long a stopped orphan runner may still be there
 PLAIN = '[A-Za-z0-9_./-]'  # what ps and Windows show as it is
@@ -335,7 +335,7 @@ def resume_extra(meta):
 
     The keys start_session writes itself are made again; the extras of one start only (the new
     worktree it made, its source checkout, the op_id of the run --step that started it, the
-    session that it resumed) do not repeat.
+    session that it resumed, the plan change of a resume of it) do not repeat.
     """
     return {k: v for k, v in meta.items() if k not in SESSION_KEYS + FIRST_START_KEYS}
 

@@ -761,6 +761,8 @@ class StartsThatCannotResume(Starts):
         second = self.resume(first)
         self.assertEqual([kind for kind, _ in self.lines(second, resumematch.RULES_ADDED)],
                          ['recovery'])
+        third = self.resume(second)  # the new session did not take the record of its source
+        self.assertEqual(self.lines(third, resumematch.RULES_ADDED), [])
 
     def test_a_resume_compares_with_its_source_and_not_with_the_newest_session(self):
         claude = self.run_plan()
