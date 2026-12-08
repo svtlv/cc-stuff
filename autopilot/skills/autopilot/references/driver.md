@@ -148,7 +148,7 @@ A record has two parts, and each one can change alone: `claude`
 | Where | Key | Meaning |
 |---|---|---|
 | `session.json` | `account` | The account of the launcher (`account.current()`). `resume` does not copy the old one (`account` is in `SESSION_KEYS`): it records the account that its caller gives, else the one that the switch of the chat gives (`chataccount.resume_account`), else the account of the chat that resumes. The launcher logs `account: <label>` as a `note` decision |
-| `session.json` | `follows_chat` | Only in a session that an account switch started, and in each later resume of it: the parts (`claude`, `codex`) that follow the chat |
+| `session.json` | `follows_chat` | Only in a session that an account switch started, in a session that a chat resumed on another account before the first switch was recorded (`chataccount.early_follows`), and in each later resume of them: the parts (`claude`, `codex`) that follow the chat |
 | the limit episode (`state.json` `limit`) | `account` | The account of the supervisor environment. `limit_view` shows its label as `account`; an episode with no key (an old session) shows `unknown` |
 | `flow.json` | `chat_account` | The record of the chat that watches the flow |
 | `flow.json` | `chat_account_owner` | The id of the chat that `chat_account` belongs to |
@@ -214,8 +214,8 @@ A session moves when all of these are true:
   external review uses `codex`.
 - It started while the chat used that value, or at most 120 s later
   (`LATE_LAUNCH_S`): a launch from an old process. After a new login in the same
-  folder, the start time does not count. For a session that a switch started,
-  only `follows_chat` counts.
+  folder, the start time does not count. For a session with `follows_chat`,
+  only that list counts.
 - It is the newest session of its story and kind, and its flow does not stop.
 - It has not ended.
 - A lost session must also have work in its story. The story has no newer session
@@ -802,7 +802,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
 | `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
-| `chataccount.py` | the account of the chat and the pending switch (`account_switch`): `observe` (one write, only on a change, only for the owner chat), the holder of a session (`holder_of`: its flow, else the first session of its resume chain with `chat-account.json`) and its folder (`folder_of`), the sessions of a resume chain (`chain`), `flows_of_chat` and `chains_of_chat` (the light owner scans of the hooks); the parts of a session that follow the chat (`following`, `follow_list`) and the account of a resume (`resume_account`); the `switch` decisions (`log_change`, `log_switch`); imports `account`, `common` and `flows`; `acctswitch`, `control`, `flowcmd`, `flowwatch`, `hooks`, `report` and `switchreport` import it |
+| `chataccount.py` | the account of the chat and the pending switch (`account_switch`): `observe` (one write, only on a change, only for the owner chat), the holder of a session (`holder_of`: its flow, else the first session of its resume chain with `chat-account.json`) and its folder (`folder_of`), the sessions of a resume chain (`chain`), `flows_of_chat` and `chains_of_chat` (the light owner scans of the hooks); the parts of a session that follow the chat (`following`, `follow_list`, `early_follows`) and the account of a resume (`resume_account`); the `switch` decisions (`log_change`, `log_switch`); imports `account`, `common` and `flows`; `acctswitch`, `control`, `flowcmd`, `flowwatch`, `hooks`, `report` and `switchreport` import it |
 | `acctswitch.py` | the account switch: `detect` (reads only: the switch, its point and the sessions to move), `switch` (one pass: stop and resume each session on the old account, with the `account-switch` journal and the outcome of each session), and what a pass does with a session now (`open_moves`, `in_move`, `explains_loss`) |
 | `switchreport.py` | the `ACCOUNT CHANGED` text: the switch lines that a chat has not seen (`unseen`), their block for `flow next`, the new-login check of its wait (`LoginFile`), and the account switch in one `next` call (`SessionSwitch`, which `cli` gives to `watch.cmd_next`); the line of the hooks (`hook_line`), the facts for `flow recover` (`FlowSwitch`) and the switches of the report (`all_switches`) |
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini`, `common` and `quotadisk`; only `cli` imports it |

@@ -817,6 +817,36 @@ class SwitchedAccount(ResumeCase):
         self.assertEqual(meta['account'], self.record('env'))
         self.assertNotIn('follows_chat', meta)
 
+    def observe(self, ctx, record, at, chat='chat-2'):
+        """`chat` takes the flow over and records its account at the time `at`."""
+        with self.in_case(ctx):
+            with flows.edit_flow(ctx.flow) as info:
+                info['owner'] = chat
+            with mock.patch.object(common, 'now', return_value=at):
+                self.assertTrue(chataccount.observe(ctx.flow, record, chat))
+            return flows.load_flow(ctx.flow)
+
+    def test_a_resume_before_the_first_switch_record_follows_the_next_switch(self):
+        ctx = self.lost()
+        self.observe(ctx, self.record('A'), self.START, chat='chat-1')
+        with mock.patch.object(control, 'host_session_id', return_value='chat-2'):
+            meta, _ = self.resume_to(ctx, env=self.record('B'))  # the new chat, before flow next
+        self.assertEqual((meta['account'], meta['follows_chat']),
+                         (self.record('B'), ['claude', 'codex']))
+        self.observe(ctx, self.record('B'), meta['created'] + 10)  # after the start
+        info = self.observe(ctx, self.record('C'), meta['created'] + 1000)
+        self.assertIn('claude', chataccount.following(meta, info))
+
+    def test_an_early_resume_gives_no_list_to_a_separate_account(self):
+        for name, record, chat in (('a separate runner', self.record('S'), 'chat-2'),
+                                   ('a command with no chat', self.record('A'), None)):
+            with self.subTest(name):
+                ctx = self.lost(name.replace(' ', '-'), record=record)
+                self.observe(ctx, self.record('A'), self.START, chat='chat-1')
+                with mock.patch.object(control, 'host_session_id', return_value=chat):
+                    meta, _ = self.resume_to(ctx, env=self.record('B'))
+                self.assertNotIn('follows_chat', meta)
+
     def test_a_session_of_the_chat_goes_to_the_new_account(self):
         ctx = self.lost()
         self.switch(ctx, self.record('A'), self.record('B'))

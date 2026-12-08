@@ -13,6 +13,7 @@ from . import (
 from .common import (
     die, emit, log_decision, now, read_json, session_active, session_dir, state_root, write_json)
 from .flows import FlowError, load_flow, record_step, step_id
+from .wake import host_session_id
 
 # the keys of session.json that start_session writes itself
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
@@ -161,6 +162,10 @@ def resume_session(sdir, meta, account_record=None):
         if switch and (account_record or chataccount.moved_parts(meta, target)):
             extra['follows_chat'] = chataccount.follow_list(
                 meta, target, switch, capabilities.tools_used(meta))
+        elif not switch:
+            early = chataccount.early_follows(sdir, meta, target, host_session_id())
+            if early:
+                extra['follows_chat'] = early
         try:
             result = j.step('launch', lambda: sessions.launch_reserved(
                 new, meta['kind'], meta['target'], meta.get('cli_args', []),

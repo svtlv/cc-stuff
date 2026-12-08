@@ -45,7 +45,8 @@ hooks record nothing. Until its `flow next`, `chat_account` is the account of th
 Which parts of a session follow the chat (`following`): the one rule for the switch, which moves a
 session, and for `resume`, which starts one again (`resume_account`). A part that does not follow
 is a separate runner account and stays. A session that a switch started has the list of its parts
-in `session.json` (`follows_chat`, from `follow_list`).
+in `session.json` (`follows_chat`, from `follow_list`). So has a session that a chat resumes on
+another account before the first switch is stored (`early_follows`).
 
 Layer: this module imports `account`, `common` and `flows`. `acctswitch`, `control`, `flowcmd`,
 `flowwatch`, `hooks`, `report` and `switchreport` import it.
@@ -350,6 +351,27 @@ def resume_account(sdir, meta, info):
             and account.fields_of(move.get('target')) is not None:
         return move['target']
     return account.moved(meta.get('account'), switch['to'], following(meta, info))
+
+
+def early_follows(sdir, meta, target, chat):
+    """`follows_chat` of the session that `chat` resumes on the account `target` before the first
+    switch of the holder is stored; None when the session needs no list.
+
+    The chat can be on a new account while the holder still has the one that it left. The later
+    observation sets `since` after the start of the new session, so with no list no further switch
+    would move it. A command with no chat id chooses a separate runner account.
+    """
+    if not chat or os.environ.get('AUTOPILOT_SESSION'):
+        return None
+    info = load_holder(holder_of(sdir)) or {}
+    known = info.get('chat_account')
+    changed = account.switched(known, target)
+    if has_switch(info) or not changed:
+        return None
+    followed = following(meta, {'account_switch': {'to': known}})
+    if not set(followed) & set(changed):
+        return None
+    return [part for part in account.PARTS if part in followed or part not in changed]
 
 
 def moved_parts(meta, target):
