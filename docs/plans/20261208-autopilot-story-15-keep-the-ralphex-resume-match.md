@@ -150,12 +150,12 @@ Skill references: `config-recipes.md` adds named files, and `reconfigure.md` add
 - Modify: `autopilot/skills/autopilot-setup/SKILL.md`
 - Modify: `tests/test_autopilot_resume_match.py`
 
-- [ ] in `config-recipes.md`, add one table with each setting that the resume needs and why: `claude_command` and `claude_args` with `exec claude ... --`, the generated `codex_command`, `use_worktree` off, `wait_on_limit` set, `.ralphex/.gitignore`; correct the old text about review rounds
-- [ ] in the "Committing" command of `config-recipes.md`, remove `.ralphex/.gitignore`: it ignores itself, so `git add` reports an error; correct the text there and in step 6 of `repo-config.md` that tells to commit it
-- [ ] in `repo-config.md` and `SKILL.md`, make setup show `cli.session_resume`, the `warnings` and the `notes` of `doctor` before and after it writes the files
-- [ ] `SKILL.md` has 2000 words now, so cut at least as many words as you add. Move these Stage 4 sentences to `repo-config.md`, which already holds most of this: "It asks, one at a time: ... and publish.", "It then writes the configs, ... offers the docs folders." and "Skip it with a note when not inside a Git repository." Keep the `classifier_key` sentence, because a test reads it
-- [ ] write tests: the configs of the three recipes (routed Claude, routed Codex, no router) give no resume warning and set `wait_on_limit`; `set-docs` keeps `exec claude` and `--`
-- [ ] run the full test suite - must pass before task 5
+- [x] in `config-recipes.md`, add one table with each setting that the resume needs and why: `claude_command` and `claude_args` with `exec claude ... --`, the generated `codex_command`, `use_worktree` off, `wait_on_limit` set, `.ralphex/.gitignore`; correct the old text about review rounds
+- [x] in the "Committing" command of `config-recipes.md`, remove `.ralphex/.gitignore`: it ignores itself, so `git add` reports an error; correct the text there and in step 6 of `repo-config.md` that tells to commit it (`.agrouter/.gitignore` ignores itself too, so it is removed from the command and the text in the same way)
+- [x] in `repo-config.md` and `SKILL.md`, make setup show `cli.session_resume`, the `warnings` and the `notes` of `doctor` before and after it writes the files
+- [x] `SKILL.md` has 2000 words now, so cut at least as many words as you add. Move these Stage 4 sentences to `repo-config.md`, which already holds most of this: "It asks, one at a time: ... and publish.", "It then writes the configs, ... offers the docs folders." and "Skip it with a note when not inside a Git repository." Keep the `classifier_key` sentence, because a test reads it
+- [x] write tests: the configs of the three recipes (routed Claude, routed Codex, no router) give no resume warning and set `wait_on_limit`; `set-docs` keeps `exec claude` and `--` (before ralphex writes `.ralphex/.gitignore`, its warning is the only one)
+- [x] run the full test suite - must pass before task 5
 
 ### Task 5: Verify acceptance criteria
 

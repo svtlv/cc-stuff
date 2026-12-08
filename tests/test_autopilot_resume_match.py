@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -22,9 +23,10 @@ from test_autopilot import prepare_worktree  # noqa: E402
 from test_autopilot_flows import DESIGN, GIT_ID, git  # noqa: E402
 import test_autopilot_gate  # noqa: E402
 import test_autopilot_steps  # noqa: E402
+from test_autopilot_setup import RUNNER_TEMPLATE, flat, part, rows  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     capabilities, common, control, designstart, flows, ini, layout, place, publish, report,
-    resumematch, sessions, steps, supervisor, uncommitted, updates, worktree)
+    resumematch, sessions, steps, supervisor, templates, uncommitted, updates, worktree)
 from autopilot_driver.supervisor import core  # noqa: E402
 
 PLAN_REL = 'docs/plans/20261208-add-cache.md'
@@ -399,8 +401,8 @@ class ResumeSettings(RunnerRepo):
         self.assertNotIn(secret, ' '.join(found))
 
 
-class DoctorSessionResume(test_autopilot_gate.DoctorCase):
-    """`doctor` reports the session resume and its warnings, and blocks nothing with them."""
+class RunnerVersion(test_autopilot_gate.DoctorCase):
+    """`doctor` with the runner version of RUNNER."""
 
     RUNNER = 'ralphex v1.7.0-windows.5'
 
@@ -409,6 +411,10 @@ class DoctorSessionResume(test_autopilot_gate.DoctorCase):
         if info['path'] and Path(info['path']).name.startswith('ralphex'):
             info['version'] = self.RUNNER
         return info
+
+
+class DoctorSessionResume(RunnerVersion):
+    """`doctor` reports the session resume and its warnings, and blocks nothing with them."""
 
     def breaking(self):
         self.write(self.repo / '.ralphex/scripts/old.sh',
@@ -464,6 +470,146 @@ class DoctorSessionResume(test_autopilot_gate.DoctorCase):
         self.assertEqual([w for w in report['warnings'] if 'session resume' in w], [])
         self.remove('ralphex.windows')
         self.assertNotIn('session_resume', self.report()['cli'])
+
+
+# the rows that "No Router" in repo-config.md takes from the recipe of the executor
+DIRECT_ALSO = {'Claude': ('wait_on_limit', 'codex_sandbox', 'external_review_tool'),
+               'Codex': ('wait_on_limit', 'codex_sandbox', 'executor', 'pass_claude_md',
+                         'codex_timeout_ms')}
+RUNNER_IGNORE = '.gitignore\nprogress/\nworktrees/\n'  # the file that ralphex writes
+
+
+def recipe(executor, claude=None):
+    """{key: value} of the key table of a recipe in config-recipes.md. A row whose value is a
+    text (for example "leave unset") is left out. claude: the "as in the Claude recipe" values."""
+    values = {}
+    for row in rows(part('references/config-recipes.md', f'Recipe: {executor} Executor')):
+        found = re.match(r'`([^`]*)`', row[1])
+        for key in re.findall(r'`(\w+)`', row[0]):
+            if found:
+                values[key] = found.group(1)
+            elif row[1] == '*(empty)*':
+                values[key] = ''
+            elif row[1] == 'as in the Claude recipe':
+                values[key] = claude[key]
+    return values
+
+
+class RecipeConfigs(RunnerVersion):
+    """The runner configs that setup writes from its recipes keep the session resume."""
+
+    RUNNER = 'ralphex v1.7.0-windows.6'
+
+    def setUp(self):
+        super().setUp()
+        self.patch(templates, 'runner_template', return_value=RUNNER_TEMPLATE)
+        self.write(self.repo / 'README.md', 'readme\n')
+        os.chdir(self.repo)
+
+    def done(self, *argv):
+        code, out = self.ap(*argv)
+        self.assertEqual((code, out['ok']), (0, True), out)
+        return out
+
+    def routed_claude(self):
+        values = recipe('Claude')
+        values['claude_args'] = values['claude_args'].replace('--doc=<doc> ...', '--doc=README.md')
+        return values
+
+    def write_recipe(self, values):
+        if values.get('codex_command', '').endswith('codex-agrouter.sh'):
+            out = self.done('install-wrapper', '--docs', 'README.md')
+            values = dict(values, codex_command=out['codex_command'])  # .cmd on Windows
+        for key, value in values.items():
+            self.done('config-set', '.ralphex/config', key, f'--value={value}')
+
+    def check(self, pinned=()):
+        # setup writes no .ralphex/.gitignore: ralphex does that on its next run
+        self.assertEqual([w.split()[0] for w in self.report()['warnings']],
+                         ['.ralphex/.gitignore'])
+        self.write(self.repo / '.ralphex/.gitignore', RUNNER_IGNORE)
+        report = self.report()
+        self.assertEqual(report['warnings'], [])
+        self.assertEqual([note.split()[0] for note in report['notes']], list(pinned))
+        self.assertEqual(report['cli']['session_resume'], 'yes')
+        self.assertEqual(report['cli']['review_resume'], {'resumes': True, 'reason': None})
+        self.assertEqual(report['cli_config']['effective']['wait_on_limit'], '15m')
+
+    def test_the_routed_claude_recipe(self):
+        self.done('config-init', '--tool', 'ralphex')
+        self.write_recipe(self.routed_claude())
+        self.check()
+
+    def test_the_routed_codex_recipe(self):
+        self.done('config-init', '--tool', 'ralphex')
+        self.write_recipe(recipe('Codex', claude=self.routed_claude()))
+        self.assertEqual(self.report()['cli_config']['executor'], 'codex')
+        self.check()
+
+    def direct_recipe(self, executor):
+        block = part('references/repo-config.md', 'No Router').split('```')[1]
+        for line in block.splitlines():
+            if line.startswith('AP '):
+                self.done(*shlex.split(line)[1:])
+        values = recipe(executor, claude=self.routed_claude())
+        self.write_recipe({key: values[key] for key in DIRECT_ALSO[executor]})
+        self.check(pinned=resumematch.PHASE_KEYS)  # fixed models: a note for each, no warning
+
+    def test_no_router_with_claude(self):
+        self.direct_recipe('Claude')
+
+    def test_no_router_with_codex(self):
+        self.direct_recipe('Codex')
+
+    def test_set_docs_keeps_exec_claude_and_the_separator(self):
+        self.done('config-init', '--tool', 'ralphex')
+        values = self.routed_claude()
+        self.write_recipe(values)
+        self.write(self.repo / 'AGENTS.md', 'agents\n')
+        out = self.done('set-docs', '--docs', 'AGENTS.md', 'README.md')
+        head, _, tail = out['claude_args'].partition(' -- ')
+        self.assertEqual(head, 'exec claude --doc=AGENTS.md --doc=README.md')
+        self.assertEqual(tail, values['claude_args'].partition(' -- ')[2])
+        self.check()
+
+
+class SetupTexts(unittest.TestCase):
+    """What the setup skill says about the session resume."""
+
+    def has(self, text, *wanted):
+        for words in wanted:
+            with self.subTest(words=words):
+                self.assertIn(words, flat(text))
+
+    def test_the_table_of_the_settings_that_the_resume_needs(self):
+        text = part('references/config-recipes.md', 'Settings for the Session Resume')
+        self.has(text, resumematch.SESSION_RESUME_RELEASE, 'exec claude ... --',
+                 '`AP install-wrapper`')
+        self.assertEqual([row[0] for row in rows(text)][1:], [
+            '`claude_command`, `claude_args`', '`codex_command`', '`use_worktree`',
+            '`wait_on_limit`', '`.ralphex/.gitignore`'])
+
+    def test_setup_shows_the_resume_before_and_after_it_writes(self):
+        fields = ('`cli.session_resume`', '`warnings`', '`notes`')
+        self.has(part('SKILL.md', 'Stage 4 '), 'Before and after it writes the files', *fields)
+        self.has(part('references/repo-config.md', 'The Session Resume'),
+                 'before the first write and after the last one', *fields)
+        self.has(part('references/repo-config.md', 'Write the Files'),
+                 'Show "The Session Resume" again')
+
+
+class CommitTheConfigs(RunnerRepo):
+    def test_the_commit_command_of_setup_works_with_the_files_of_the_tools(self):
+        text = part('references/config-recipes.md', 'Committing')
+        command = next(line for line in text.splitlines() if line.startswith('git add '))
+        configs = ['.agrouter/config', '.autopilot/config', '.ralphex/config',
+                   '.ralphex/scripts/codex-agrouter.sh']
+        for rel in configs:
+            self.write(rel)
+        self.write('.ralphex/.gitignore', RUNNER_IGNORE)
+        self.write('.agrouter/.gitignore', '.gitignore\nlogs/\n')  # agrouter writes this one
+        git(self.repo, *shlex.split(command)[1:])  # it fails when it names an ignored file
+        self.assertEqual(self.status(), [f'A  {rel}' for rel in configs])
 
 
 class DesignStartRunnerFiles(test_autopilot_steps.EpicRepo):

@@ -127,12 +127,9 @@ external Codex review go through the router.
 native Claude flags the runner needs. `claude_args` cannot glob, so list
 every doc explicitly; the wrapper globs its `--doc-dirs` itself.
 
-Keep `exec claude` as the first two words of `claude_args`, and never add
-`--no-session-persistence`. ralphex.windows v1.7.0-windows.5 resumes a
-retried review round only for `claude` or for `agrouter` with `exec
-claude` first. Any other form starts the round again with the full prompt.
-The Codex wrapper carries a resume through unchanged; see "Codex session
-resume".
+Keep `exec claude` as the first two words of `claude_args` and the `--`
+before the Claude flags, and never add `--no-session-persistence`: the
+session resume needs all three ("Settings for the Session Resume").
 
 Empty `codex_model`/`codex_reasoning_effort` are required for routing: the
 runner's own defaults would otherwise pin both.
@@ -321,6 +318,28 @@ The router prints nothing while routing (up to its `timeout`). A runner
 `idle_timeout` must exceed that plus the model's time to first output;
 leave it unset or at several minutes, especially with a 120 s timeout.
 
+## Settings for the Session Resume
+
+ralphex.windows v1.7.0-windows.6 resumes the agent session of an
+interrupted step after a restart. v1.7.0-windows.5 resumes only a retried
+review round of a runner that still runs, and for Codex only with `codex`
+itself. The recipes above keep every setting that the resume needs:
+
+| Setting | Value | Why the resume needs it |
+|---|---|---|
+| `claude_command`, `claude_args` | `claude`, or `agrouter` with `exec claude ... --` | ralphex resumes a Claude session only for these two forms. With `--no-session-persistence`, Claude keeps no session. |
+| `codex_command` | `codex`, or the wrapper from `AP install-wrapper` | a resume adds arguments to the command ("Codex session resume"). A wrapper that drops them starts a new session. |
+| `use_worktree` | unset (`false`) | autopilot cannot restart a run in a runner worktree when its branch holds the plan. |
+| `wait_on_limit` | `15m` | at a limit, the runner waits and retries the same step in place, so it does not stop. |
+| `.ralphex/.gitignore` | written by ralphex | it keeps the session files of `.ralphex/progress/` out of Git. |
+
+`AP doctor --json` reports `cli.session_resume` (`yes`, `no` or `unknown`)
+and puts each setting that breaks the resume into `warnings`. A phase key
+that pins a model gets a line in `notes`: ralphex still sends the pin on a
+resume. Neither list blocks a run. A new clone or worktree has no
+`.ralphex/.gitignore` until ralphex runs there, so that warning is normal
+after setup.
+
 ## Codex session resume
 
 ralphex resumes a Codex session through `codex_command` as
@@ -370,10 +389,12 @@ the plan are uncommitted, and new config files count. Teammates and CI
 also need the files. Recommend committing:
 
 ```
-git add .ralphex/config .ralphex/.gitignore .ralphex/scripts .agrouter/config .agrouter/.gitignore .autopilot/config
+git add .ralphex/config .ralphex/scripts .agrouter/config .autopilot/config
 git commit -m "Add ralphex, agrouter and autopilot configs"
 ```
 
-With "No router", leave out the `.agrouter` files. The `.gitignore` files
-inside `.ralphex/` and `.agrouter/` come from the tools. The alternative is keeping the files local by listing them in
-`.git/info/exclude`.
+With "No router", leave out `.agrouter/config`, and `.ralphex/scripts` when
+setup installed no wrapper. The `.gitignore` files inside `.ralphex/` and
+`.agrouter/` come from the tools. Each one ignores itself, so do not add
+it: `git add` reports an error. The alternative is keeping the files local
+by listing them in `.git/info/exclude`.
