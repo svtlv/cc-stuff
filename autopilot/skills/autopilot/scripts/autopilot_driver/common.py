@@ -531,10 +531,16 @@ def file_lock(path, wait=None, stale=None, poll=0.05):
     make_dirs(path.parent)
     token = json.dumps({'pid': os.getpid(), 'proc': own_token(), 'thread': threading.get_ident(),
                         'started': time.time(), 'id': secrets.token_hex(4)})
-    deadline, next_check = time.monotonic() + wait, 0
+    deadline, next_check, lost = time.monotonic() + wait, 0, 0
     while True:
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileNotFoundError:  # the state folder went at this moment: make it again
+            lost += 1
+            if lost > 3:
+                raise
+            make_dirs(path.parent)
+            continue
         except (FileExistsError, PermissionError) as exc:
             if isinstance(exc, PermissionError) and not WINDOWS:
                 raise  # on Windows it means: the lock file is being removed right now

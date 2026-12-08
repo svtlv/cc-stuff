@@ -338,6 +338,19 @@ class Restore(MirrorRepo):
                           self.ap('question', 'answer', qid, '--choice', '1', '--by', 'user')))
         self.assertNotIn('unknown question', out)
 
+    def test_a_folder_that_goes_before_the_lock_file_is_made_comes_back(self):
+        path = self.fence / 'lock' / 'questions.lock'
+
+        def lose():  # file_lock reads its token after it made the folder
+            path.parent.rmdir()
+            return 'token'
+        with unittest.mock.patch.object(common, 'own_token', lose), common.file_lock(path, wait=0):
+            self.assertTrue(path.is_file())
+        with unittest.mock.patch.object(common, 'make_dirs'), \
+                self.assertRaises(FileNotFoundError):  # it cannot come back
+            with common.file_lock(self.fence / 'gone' / 'x.lock', wait=0):
+                pass
+
     def test_a_watch_lease_that_is_gone_is_written_again(self):
         path = self.fence / 'lease' / 'watcher.json'
         me = {'pid': os.getpid()}
