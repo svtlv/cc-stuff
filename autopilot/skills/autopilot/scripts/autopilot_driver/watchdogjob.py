@@ -263,7 +263,7 @@ def job_file(root):
         config = os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config'
         return Path(config) / 'systemd/user' / f'{name}.service'
     if kind == 'windows':
-        return Path(root) / 'watchdog' / f'{name}.xml'
+        return home(root) / f'{name}.xml'
     return None
 
 
@@ -458,6 +458,21 @@ def remove_job(root):
     remove_job_file(root)
     if kind == 'linux':
         run_manager(root, '--user', 'daemon-reload')
+
+
+def forget(root):
+    """The state folder of the job is gone: remove the job, so that no later login makes the
+    folder again. The running process is not stopped: it ends by itself. Best effort."""
+    with contextlib.suppress(Fenced):
+        require_allowed(root)
+        kind = jobs.system()
+        if kind == 'linux':
+            run_manager(root, '--user', 'disable', unit_name(root))
+        elif kind == 'windows':
+            run_manager(root, '/Delete', '/TN', label(root), '/F')
+        remove_job_file(root)
+        if kind == 'linux':
+            run_manager(root, '--user', 'daemon-reload')
 
 
 # --- start and stop

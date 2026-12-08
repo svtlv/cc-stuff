@@ -37,10 +37,14 @@ class KilledWatchdog(resume_kill.SupervisorKilled):
     def restarts(self, *folders):
         return [guard.read(folder)['restarts'] for folder in folders]
 
+    def new_one(self, old):
+        """The folder of the one other session: two of one second have names in any order."""
+        [new] = [folder for folder in self.folders() if folder != old]
+        return new
+
     def assert_one_restart(self, old):
         """One new session goes on with the work of old, and the restart counts once."""
-        self.assertEqual(self.folders()[0], old)
-        [new] = self.folders()[1:]
+        new = self.new_one(old)
         self.runs_again(old, new, orphan=True)
         event = self.at(new, 'supervisor-restarted')
         self.assertEqual((event['old'], event['new']), (old.name, new.name))
@@ -64,7 +68,7 @@ class KilledWatchdog(resume_kill.SupervisorKilled):
         self.assertEqual(self.cli(*RUN), {'ended': watchdog.ONCE})
         self.assert_one_restart(old)
         looks_after = self.cli('watchdog', 'status')['sessions']
-        self.assertEqual(list(looks_after), [self.folders()[1].name])
+        self.assertEqual(list(looks_after), [self.new_one(old).name])
 
 
 if __name__ == '__main__':

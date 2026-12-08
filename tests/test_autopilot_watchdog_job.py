@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -262,6 +263,42 @@ class Start(JobCase):
         with self.assertRaises(common.LockTimeout):
             self.ensure()
         self.assertEqual((self.calls, self.processes), ([], []))
+
+
+class InstallLock(JobCase):
+
+    def hold(self):
+        guards.lock_by(watchdogjob.home(self.root) / 'install.lock', os.getpid(),
+                       common.own_token())
+
+    def test_a_stop_and_the_idle_end_wait_for_an_ensure(self):
+        self.on('windows')
+        self.running()
+        self.hold()
+        for name in ('stop', 'idle_end'):
+            with self.subTest(name), self.assertRaises(common.LockTimeout):
+                getattr(watchdogjob, name)(self.root)
+        found, code = self.ap('stop')
+        self.assertEqual(code, 1)
+        self.assertIn('install.lock', found['error'])
+        self.assertEqual((self.calls, self.killed), ([], []))
+
+
+class StateFolderGone(JobCase):
+
+    def test_the_job_goes_and_the_folder_stays_away(self):
+        for system in ('darwin', 'linux', 'windows'):
+            with self.subTest(system):
+                self.happens('stop')
+                self.ensure(system)
+                shutil.rmtree(self.root)
+                self.calls.clear()
+                found, code = self.ap('run', '--root', str(self.root))
+                self.assertEqual((found, code), ({'ended': watchdog.GONE}, 0))
+                self.assertFalse(self.root.exists())
+                self.assertFalse(self.job_file().exists())
+                self.assertEqual(self.words()[:1], {'darwin': [], 'linux': ['disable'],
+                                                    'windows': ['/Delete']}[system])
 
 
 class MacJob(JobCase):
@@ -888,6 +925,12 @@ class Commands(JobCase):
 
 
 class TheResumeChild(unittest.TestCase):
+
+    def setUp(self):
+        state = {'AUTOPILOT_STATE_DIR': str(guards.temp_folder(self))}
+        patcher = mock.patch.dict(os.environ, state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_below_pythonw_it_runs_the_python_beside_it(self):
         folder = os.path.join(os.sep + 'tools', 'python')

@@ -278,6 +278,14 @@ watchdog when none runs.
 | The folder or a branch of the run is gone, or the folder is on another branch | It starts nothing. You get one wake line or notification. |
 | 3 restarts with no progress | The session becomes `failed`, and you get one wake line or notification. |
 | The plugin is updated | The next session start replaces the older watchdog. The runs continue. |
+| The watchdog does not have a login variable of the run | It starts nothing. You get one wake line or notification. |
+
+A user job does not have the variables of your shell. The driver records the
+names, never the values, of the login and provider variables of a run, for
+example `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or `CLAUDE_CODE_USE_BEDROCK`.
+It records the kept `CLAUDE_CODE_*` settings too, for example
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS`. When the watchdog does not have one of them,
+it does not restart the run. Run `AP resume <session>` from your shell then.
 
 A user job keeps the watchdog alive. It needs no admin right.
 
@@ -295,6 +303,9 @@ can tell you that a new background item was added.
 |---|---|
 | `AP watchdog status` | Does it run, when was its last check, which sessions does it look after |
 | `AP watchdog stop` | End the watchdog and remove its job. Your runs continue. The next session start can start it again. |
+
+Before you uninstall the plugin, run `AP watchdog stop`. Otherwise the job file
+can stay on your machine.
 
 The watchdog does not wake an idle chat. For that, see "Waking the Chat" in
 [control.md](skills/autopilot/references/control.md).
@@ -335,7 +346,8 @@ open, each reply of the chat ends with an "Open question" block.
 
 The plugin ships `UserPromptSubmit` and `Stop` hooks (`hooks/hooks.json`,
 the schema Claude Code and Codex share). They print nothing unless a run in
-the repository has no chat watching it, or ended without a report. Then they
+the repository has no chat watching it, lost its supervisor and needs a
+resume, or ended without a report. Then they
 tell the chat, and keep the chat that started the run from ending its turn
 without a watcher. The `Stop` hook also holds that chat back once when an
 update line (with the model, effort and who chose them) that `AP next` gave

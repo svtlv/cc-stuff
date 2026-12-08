@@ -137,7 +137,7 @@ class Restart(CheckCase):
 
     def test_a_live_session_is_work_also_when_its_record_fails(self):
         self.session(st=LIVE, repo=None)
-        self.assert_check(watchdog.SKIP, 'it is live')
+        self.assert_check(watchdog.ERROR, 'it is live, but its guard record failed')
 
     def test_a_damaged_session_does_not_stop_the_others(self):
         self.session('20270101-01-run-z', target=7)
@@ -219,7 +219,9 @@ class RealChild(unittest.TestCase):
     """resume_child with a real process: a script in the place of autopilot.py."""
 
     def test_the_child_and_its_timeout(self):
-        with mock.patch.object(common, 'run_quiet', return_value=DONE) as run:
+        state = {'AUTOPILOT_STATE_DIR': str(guards.temp_folder(self))}
+        with mock.patch.dict(os.environ, state), \
+                mock.patch.object(common, 'run_quiet', return_value=DONE) as run:
             self.assertEqual(watchdog.resume_child(OLD, {'A': 'b'}), DONE)
         self.assertEqual(run.call_args[0][0], [sys.executable, str(common.SCRIPT), 'resume', OLD,
                                                '--by', 'watchdog'])
@@ -234,6 +236,10 @@ class RealChild(unittest.TestCase):
                 mock.patch.object(common, 'SCRIPT', folder / 'ap.py'), \
                 mock.patch.object(watchdog, 'CHILD_TIMEOUT_S', timeout):
             return watchdog.resume_child(OLD, dict(os.environ))
+
+    def test_the_error_text_of_a_crash(self):
+        code, out = self.child('raise OSError("no space left")\n')
+        self.assertEqual((code, out.splitlines()[-1]), (1, 'OSError: no space left'))
 
     def test_a_result_and_an_exit_code(self):
         code, out = self.child('import json, sys\nprint(json.dumps({"busy": sys.argv[1:]}))\n'
@@ -488,6 +494,71 @@ class ChildResults(CheckCase):
         for out, expected in (('', {}), ('[1]\n7', {}), ('{"a": 1}\nnoise', {'a': 1}),
                               ('{"a": 1}\n{"b": 2}\n', {'b': 2})):
             self.assertEqual(watchdog.last_json(out), expected)
+
+
+class Logins(CheckCase):
+
+    def child_env(self):
+        self.assert_check(watchdog.RESTARTED)
+        return self.child.call_args[0][1]
+
+    def test_a_missing_login_variable_starts_no_child(self):
+        self.session(login_vars=['ANTHROPIC_API_KEY'])
+        os.environ.pop('ANTHROPIC_API_KEY', None)
+        self.assert_check(watchdog.REFUSED, 'ANTHROPIC_API_KEY', work=False)
+        self.child.assert_not_called()
+
+    def test_the_child_gets_no_login_that_the_session_did_not_have(self):
+        os.environ.update(ANTHROPIC_API_KEY='k', ANTHROPIC_BASE_URL='u', CLAUDE_CODE_USE_VERTEX='1')
+        self.session(login_vars=['ANTHROPIC_API_KEY'])
+        env = self.child_env()
+        self.assertEqual(env['ANTHROPIC_API_KEY'], 'k')
+        self.assertNotIn('ANTHROPIC_BASE_URL', env)
+        self.assertNotIn('CLAUDE_CODE_USE_VERTEX', env)
+
+    def test_a_session_with_no_record_of_its_logins_keeps_the_environment(self):
+        os.environ['ANTHROPIC_BASE_URL'] = 'u'
+        self.session()
+        self.assertEqual(self.child_env()['ANTHROPIC_BASE_URL'], 'u')
+
+
+class AfterAKill(CheckCase):
+
+    def test_a_young_move_lock_of_a_dead_process_is_taken(self):
+        sdir = self.session()
+        common.write_json(sdir / guard.MOVE_LOCK, {'pid': guards.GONE, 'proc': 'its start',
+                                                   'started': common.time.time()})
+        self.assert_check(watchdog.RESTARTED)
+
+    def test_a_young_run_lock_of_a_dead_process_is_taken(self):
+        common.write_json(watchdog.run_lock(), {'pid': guards.GONE, 'proc': 'its start',
+                                                'started': common.time.time()})
+        self.assertEqual(watchdog.run(once=True), watchdog.ONCE)
+
+    def test_the_user_gets_one_line_also_when_the_line_fails(self):
+        self.session(record={'branches': ['work', 'gone']})
+        with mock.patch.object(watchdog, 'tell', side_effect=OSError('no tab')) as tell:
+            self.assert_check(watchdog.ERROR, 'no tab', work=False)
+            self.assert_check(watchdog.USER, work=False)
+        self.assertEqual(tell.call_count, 1)
+
+
+class StopIdentity(CheckCase):
+
+    def test_a_stop_ends_no_process_that_got_a_recorded_pid(self):
+        sdir = self.session(st={'status': 'running', 'pid': os.getpid(), 'pid_token': 'another',
+                                'child_pid': os.getpid(), 'child_token': 'another'})
+        with mock.patch.object(common, 'kill_tree') as kill:
+            self.assertEqual(control.stop_session(sdir)['status'], 'stopped')
+        kill.assert_not_called()
+
+    def test_a_stop_waits_for_the_resume_child_of_a_dead_watchdog(self):
+        sdir = self.session()
+        guards.lock_by(sdir / 'ops' / 'resume.lock', os.getpid(), common.own_token())
+        with mock.patch.object(common, 'LOCK_WAIT_S', 0), \
+                self.assertRaisesRegex(flows.FlowError, 'another command moves session'):
+            control.stop_session(sdir)
+        self.assertEqual(self.state_of()['status'], 'running')
 
 
 class NeedsTheUser(CheckCase):

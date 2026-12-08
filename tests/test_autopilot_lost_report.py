@@ -188,7 +188,8 @@ class Next(LostCase):
                 self.session(NEW, age=1, st=LIVE, restore_from=OLD)
                 out = watch.report(sdir, common.read_json(sdir / 'state.json'), 0)
                 self.assertEqual([out[k] for k in ('resumed_as', 'resume', 'resume_problem',
-                                                   'needs_resume')], [None, None, None, False])
+                                                   'no_resume', 'needs_resume')],
+                                 [None, None, None, None, False])
                 self.assertFalse([x for x in watch.next_text(out, sdir).splitlines()
                                   if x.startswith(('resume:', 'RESUMED', 'no resume'))])
 
@@ -201,7 +202,7 @@ class Next(LostCase):
         doc = ' '.join((ROOT / 'autopilot/skills/autopilot/references/worker.md').read_text(
             encoding='utf-8').split())
         for out in ({'resume': 'AP resume <session>'}, {'resumed_as': '<new session>'},
-                    {'resume_problem': '<reason>'}):
+                    {'resume_problem': '<reason>'}, {'no_resume': '<reason>'}):
             [line] = watch.loss_lines(dict(out, status='stopped'), '<label>')
             first = line.partition(', then ')[0].partition(': run AP next')[0]
             with self.subTest(line=first):
@@ -258,8 +259,9 @@ class WatchStatus(LostCase):
         self.session(NEW, age=60, st=LIVE)
         self.assertEqual(list(self.watch_status()), [NEW])
         old = self.watch_status(OLD)[OLD]
-        self.assertEqual((old['resume'], old['resume_problem'], old['needs_resume']),
-                         (None, f'{NEW} is newer', False))
+        self.assertEqual((old['resume'], old['resume_problem'], old['no_resume'],
+                          old['needs_resume']), (None, None, f'{NEW} is newer', False))
+        self.assertEqual(self.line('no resume'), f'no resume needed: {NEW} is newer')
 
     def test_another_repository(self):
         self.session(repo=str(self.dir))

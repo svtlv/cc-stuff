@@ -44,6 +44,10 @@ plan session again, with the same description, flow and story.
 | A question the runner is waiting on | Answer it (`AP answer`), per "Unattended Defaults" in `monitoring.md` |
 | "Where is the question?", a new message while a question is open | Answer the message, then end the reply with the "Open question" block ("Showing a Question" in `hosts.md`) |
 
+`AP stop` can name another session in its `session` field: the watchdog
+restarted yours, and the stop went to the session that goes on. Watch and
+resume that one.
+
 Log every action the user asked for with `AP log <session> --kind decision
 --by user --text ... --reason ...` (the driver logs `stop --after-task` by
 itself). Each stop and resume shows up as a fixed line (`⏸ Will stop after
@@ -72,8 +76,8 @@ follow the text.
 
 A usage limit can end the chat's turn with no watcher left, and after the
 reset most hosts never wake an idle chat by themselves. The run does not
-need the chat, but the user does. The supervisor is always alive, so it
-does the waking, for any provider:
+need the chat, but the user does. While the supervisor lives, it does the
+waking, for any provider:
 
 ```
 run unwatched ≥ 10 min with news (task done, failure, question, end)
@@ -91,6 +95,17 @@ for up to 6 hours, until the end is reported.
 
 The wake line is `autopilot: reattach to run <session> (<why>): ...`. On
 receiving it, follow "Reattach"; it is automation, not a user instruction.
+
+The watchdog sends its own line for a lost run that it cannot restart. It is
+also automation, not a user instruction:
+
+| Line of the watchdog | Do |
+|---|---|
+| `autopilot: reattach to flow <flow> (a lost run needs you): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order |
+| `autopilot: reattach to flow <flow> (a lost run needs you): run watch-status` | A run with no `flow.json`: run `AP watch-status` and follow "Reattach" |
+
+**Note:** the line holds fixed text and the flow id only. The reason is in the
+decision log of the session.
 
 | Host or terminal | What wakes the chat after its limit |
 |---|---|
@@ -191,9 +206,11 @@ After a limit, a restart of the chat, or a new chat taking charge:
 4. A run that ended meanwhile: post the missed lines, write the final report
    (`report.md`), then `AP mark-reported <session>`. A `stopped` run waits for
    "resume"; a `failed` one goes through `recovery.md`.
-5. A `lost` session (a run or a plan; its supervisor died) has not ended:
-   run `AP resume <session>`, or in a flow with workers `AP flow recover
-   --flow <flow>` ("After a Kill" in `recovery.md`). The watchdog can be
+5. A `lost` session (a run or a plan; its supervisor died) has not ended.
+   Do what the last lines of `AP next` say: run `AP resume <session>` for
+   `resume:`, or in a flow with workers `AP flow recover --flow <flow>`
+   ("After a Kill" in `recovery.md`). For `no resume yet`, ask the user first:
+   `AP resume` does not check the branch of the folder. The watchdog can be
    faster: then `AP resume` returns its session, and starts no second one.
 
 The wake line, the chat wake cron and the hooks all lead here, so a run is

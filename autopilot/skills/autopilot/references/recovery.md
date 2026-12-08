@@ -129,7 +129,8 @@ It restarts no session in these cases:
 
 | Case | What happens |
 |---|---|
-| The session, its flow or its story ended or was stopped, or a newer session does its work | Nothing. This is correct. |
+| The session, its flow or its story ended or was stopped, or a newer session does its work (with no flow: the same folder, kind and target) | Nothing. This is correct. `AP next` says `no resume needed` with the reason. |
+| A login, provider or account variable of the session is missing in the watchdog | One wake line. Run `AP resume <session>` from a shell that has the variable. |
 | The session is from before the watchdog, and no check saw it live | Nothing. Run `AP resume <session>`. |
 | Its folder or a branch of it is gone, or the folder is on another branch | One wake line. `AP next` says `no resume yet` with the reason. Ask the user as in "Exact Resume Lost". |
 | `AP resume` refuses, or crashes 3 times | One wake line. The reason is in the decision log of the session. Fix it, then run `AP resume <session>`. |

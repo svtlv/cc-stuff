@@ -286,7 +286,8 @@ def cmd_hook(args):
             todo = (f"start `{AP} next {w['session']} --catch-up` in the background (Bash timeout "
                     '7200000 ms) and post its updates')
         elif w['needs_resume']:
-            todo = ('do this (Bash timeout 7200000 ms), or tell the user why it cannot go on and '
+            todo = ('do this (Bash timeout 7200000 ms), or tell the user why it cannot go on, '
+                    f"run `{AP} stop {w['session']}` so that the watchdog does not restart it, and "
                     f"run `{AP} mark-reported {w['session']}`")
         else:
             todo = (f"run `{AP} next {w['session']} --catch-up`, post its updates and the final "

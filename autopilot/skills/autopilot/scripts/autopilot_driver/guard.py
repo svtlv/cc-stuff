@@ -54,8 +54,12 @@ def new_record(sdir, meta):
 def start(sdir, meta):
     """Write the guard record of a session that starts now. No error leaves this function: a
     session with no record runs too, and the next check writes one while the session is live."""
-    with contextlib.suppress(Exception):
+    try:
         write(sdir, new_record(sdir, meta))
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            common.log_decision(Path(sdir), kind='note', by='autopilot', text='no guard record',
+                                reason=f'{type(exc).__name__}: {exc}')
 
 
 def keep(sdir, meta):
@@ -168,13 +172,14 @@ def chain(session, metas):
 def resumed_as(session, metas, registered):
     """The newest session that resumes session, also through others, and whose supervisor
     registered; None when there is none. A start that a kill stopped does not count."""
-    found = [sid for sid in chain(session, metas) if sid != session and registered(sid)]
+    found = [sid for sid in chain(session, metas) if sid != session and sid in registered]
     return max(found, key=lambda sid: age_key(sid, metas[sid]), default=None)
 
 
 def age_key(session, meta):
     """The sort key of sessions by their start: the newest one is the largest."""
-    return (meta or {}).get('created') or 0, session
+    created = (meta or {}).get('created')
+    return created if isinstance(created, (int, float)) else 0, session
 
 
 def newest(session, metas=None):

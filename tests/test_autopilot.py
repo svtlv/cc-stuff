@@ -979,6 +979,7 @@ class AutopilotDriver(unittest.TestCase):
         start, meta, log = self.run_from_a_chat(CLAUDE_CODE_OAUTH_TOKEN='secret-oauth-token')
         self.assertEqual(meta['launch']['host_vars'], [])
         self.assertEqual(meta['launch']['kept_account_vars'], ['CLAUDE_CODE_OAUTH_TOKEN'])
+        self.assertIn('CLAUDE_CODE_OAUTH_TOKEN', meta['login_vars'])  # the names only
         self.assertIn('HOSTVARS=\n', log)
         self.assertIn('KEPT=CLAUDE_CODE_OAUTH_TOKEN\n', log)
         self.assertNotIn('secret-oauth-token', json.dumps(meta))

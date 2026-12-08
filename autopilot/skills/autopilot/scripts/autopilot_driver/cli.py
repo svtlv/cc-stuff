@@ -117,7 +117,8 @@ def build_parser(description=None):
     s.add_argument('session')
     s.add_argument('--by', choices=['watchdog'],
                    help='the watchdog starts it: no wait for another resume, and exit code 75 '
-                        'when a lock is busy (try again later)')
+                        'when it must try again later (a busy lock, a child of a killed resume '
+                        'that still runs, or a story that it could not record)')
     s.set_defaults(fn=cmd_resume)
     s = sub.add_parser('hook')
     s.add_argument('event', choices=['session-start', 'prompt', 'stop'])

@@ -82,7 +82,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `hook prompt\|stop\|session-start` | Plugin hook entry (stdin: hook input JSON). See `control.md`. The hooks also look up the flows of the checkout (`flow list`, any worktree of the repository): a flow that still runs, has unseen session updates or a lost session, and that no `flow next` watches, is described once (its sessions are not described one by one). Each lost session that needs a resume is named with its last write, its open limit and the command that continues it: `resume SESSION`, in a flow `flow recover --flow ID`. A live session that resumed another one names it. The Stop hook blocks the flow owner's turn with `start flow next --flow ID in the background`, and checks the update lines of `flow next` (`flows/<flow>/to-post.json`) as it checks those of `next`. A new chat finds a flow in triage or design before any runner session exists. On `session-start` and `prompt` (never `stop`) the hook also records the account of the chat in each flow that the chat owns (`chat_account`, "The Account Record"): a light scan of the 20 newest flows, a write only when the record changed, and an error gives no output. |
 | (supervisor) | Records the owner's terminal tab (`tab` in `session.json`). Unwatched for 10 min with news, it types the wake line into that tab or notifies, every 20 min; after the end it lingers up to 6 h until reported. Event `wake` (`how`, `why`). For a session of a flow with `flow.json` only the flow watcher lease counts, the tab is the flow's (`flow.json`, which `flow next` updates for a new chat), the line is `autopilot: reattach to flow <flow> (<why> in run <session>): run flow next --flow <flow>, then post the missed updates`, and one wake line serves all sessions of the flow (`flows/<flow>/woke.json`, every 20 min); the event adds `flow`. |
 | `report [SESSION] [--flow ID]` | Every session of a flow (with executor, `models_used` call counts, `steps`: each step's section, model and `how`, and `router_log`: every selection in agrouter's log during the session, matched to its step by time, the report's only source for models and efforts), the merged decision log, `timeouts` (every choice taken without a reply: question, chosen, `waited_min`, `recommended` false when the driver fell back to the first option or a blind accept, reason; `decide = 0` decisions are not timeouts), `without_user` (every decision the user did not make: by `auto`, `agent`, `autopilot`, `agrouter` or `ralphex`, notes left out), and the branch's commits and diffstat: input for the final report. |
-| `stop SESSION` | Interrupt the CLI gracefully, then kill its process tree. A lost session gets the status `stopped`: no `resume` restores its state, and its open question becomes stale. It holds `move.lock` of the session, so the watchdog does not resume a session that the user stops; it waits up to 15 minutes while a restart of the watchdog holds that lock. After such a restart it stops the session that goes on, and `session` in the output names that one. |
+| `stop SESSION` | Interrupt the CLI gracefully, then kill its process tree. It signals a recorded pid only when its start token is still the recorded one. A lost session gets the status `stopped`: no `resume` restores its state, and its open question becomes stale. It holds `move.lock` of the session, so the watchdog does not resume a session that the user stops; it waits up to 15 minutes while a restart of the watchdog holds that lock. After such a restart it stops the session that goes on, and `session` in the output names that one. |
 | `watchdog status` | The watchdog of this state folder. It reads only: `running`, `pid`, `started`, `last_check`, `last_work`, `sessions` (each session that the last check did not leave alone: `action` and `reason`), `job` (`python`, `driver`, `version`, `method` = `launchd`, `systemd`, `schtasks` or `detached`, and `refused`: why there is no job), `start_error` (the last start that failed; null after a start that worked), `state_root` and `log`. See "The Watchdog". |
 | `watchdog stop` | Remove the user job of the watchdog and end the watchdog: `stopped` and `pid`. The supervisors continue. The next session start can start the watchdog again; the `note` in the output says so. |
 | `watchdog run [--once] [--root DIR]` | Hidden: the watchdog process, started by its job or by `watchdog ensure`; never call it by hand. `--once` makes one check and ends. `--root` is the state folder. Prints `ended`: `no work`, `one check` or `another watchdog runs`. |
@@ -205,7 +205,7 @@ options of the question.
 |---|---|
 | `PROMPT <kind> (id N)` | The runner waits for an answer. `recommended:` shows the registered answer, or asks to register one. |
 | `DONE · plan file: <path>` | The session ended well. |
-| `FAILED`, `LOST`, `STOPPED` | The last error, the recent error lines and the log path. `LOST` adds `last write:` (when the supervisor wrote last) and what to do: `resume: run AP resume <id> now, then AP next <the session that it returns>`, or `no resume yet, the user must look first: <reason>` (the watchdog does not restart it for this reason, for example a branch that changed). A session that goes on as another one gives `RESUMED as <new id>: run AP next <new id>`. |
+| `FAILED`, `LOST`, `STOPPED` | The last error, the recent error lines and the log path. `LOST` adds `last write:` (when the supervisor wrote last) and what to do: `resume: run AP resume <id> now, then AP next <the session that it returns>`, or `no resume yet, the user must look first: <reason>` (a folder or branch problem), or `no resume needed: <reason>` (a stop, an end or a newer session). A session that goes on as another one gives `RESUMED as <new id>: run AP next <new id>`. |
 | `LIMIT ...` | A rate-limit episode with the reset time. |
 | `NO NEWS · run AP next <id> again` | The timeout passed with nothing new. Post nothing. |
 
@@ -229,7 +229,7 @@ options of the question.
 | `executor`, `model` | The run's executor (`claude` or `codex`) and what runs right now (`cli`, `model`, `effort`, from agrouter's `<log_dir>/agrouter.log` for every step; the router's selection line in the output or the Codex banner only when the log has none). Values agrouter left to the CLI are filled from the selection's `effective` part; `fallback` is set when routing failed |
 | `heartbeat` | True when the timeout passed with nothing new: post nothing |
 | `last_write` | When the supervisor wrote last, as local time |
-| `resumed_as`, `resume`, `resume_problem`, `needs_resume` | Set for a lost session only: the session that goes on for it, else the resume command, or why the user must look before a resume. `needs_resume`: the watchdog guards it, and no stop, end or newer session is in the way. `resumed_as` stays after the resume |
+| `resumed_as`, `resume`, `resume_problem`, `no_resume`, `needs_resume` | Set for a lost session only: the session that goes on for it, else the resume command, why the user must look before a resume, or why it needs none. `needs_resume`: the watchdog guards it, and no stop, end or newer session is in the way. `resumed_as` stays after the resume |
 | `log` | Path of `output.log` |
 
 `failed` events carry `reason`: `needs a fix before it can continue` (a
@@ -359,7 +359,8 @@ a UTF-8 character. So a log never keeps a bad line in its middle.
 `file_lock` stores the owner pid and its process start token. After the
 stale time (60 s) it takes over the lock of an exited owner, a lock whose
 pid now belongs to another process, and an empty or torn lock file. It
-never takes over the lock of a live owner. The supervisor appends each event to `events.jsonl`
+never takes over the lock of a live owner. An empty lock file is taken
+over only after 1 s, also when the stale time is 0. The supervisor appends each event to `events.jsonl`
 before it saves `state.json`. At start it replays the events that a kill
 kept out of `state.json`.
 
@@ -416,7 +417,8 @@ two.
 operation takes the other locks inside its operation lock, never before it.
 
 `sessions/<id>/move.lock` is not an operation lock. `stop` and a restart of the
-watchdog hold it. A `stop` waits for the end of a restart, and a check of the
+watchdog hold it. `stop` also holds `ops/resume.lock`, because the `resume`
+child of a killed watchdog goes on. A `stop` waits for the end of a restart, and a check of the
 watchdog skips a session that a `stop` holds. The watchdog holds the lock from
 its decision to the end of its `resume` child. That child takes the locks of
 the `resume` row. The lock has no stale time: the next command
@@ -634,6 +636,8 @@ check then selects one action for each session.
 in `watchdog.py` holds the rules. A session gets none when:
 
 - a stop request waits in its inbox, or a newer session resumes or replaces it
+  (with no `flow.json`, a newer session of the same folder, kind and target
+  replaces it)
 - its flow is stopped or finished: a complex flow with `epic.pr` and no story
   with work left, or a simple flow with a `publish` record
 - its story is `done`, `failed`, `blocked` or `merging`, or was queued again
@@ -645,7 +649,9 @@ A resume that a kill left open does not count as a newer session: the check
 finishes its journal.
 
 **The child.** It runs with the account of the session, or with the account of
-the chat when the session started under that account.
+the chat when the session started under that account. A login or provider
+variable (`hostenv.LOGIN_VARS`) that the session did not have is removed:
+a detached watchdog has the variables of the chat that started it.
 
 | Result of the child | The watchdog |
 |---|---|
@@ -653,7 +659,7 @@ the chat when the session started under that account.
 | Exit code 75 | Tries again at the next check |
 | `error` | Refused: one wake line, no more tries |
 | A crash, a timeout or no JSON | Tries again, 3 times at most, then refused |
-| An account variable of the session is missing | Refused: it starts no child |
+| A login or account variable of the session (`login_vars`, `launch.kept_account_vars`) is missing | Refused: it starts no child |
 
 **The budget.** `guard.json` holds the count and the progress mark of the
 chain: the sessions that `restore_from` links. A resumed session copies both.
@@ -664,9 +670,12 @@ session. A `resume` by a worker or the user does not count.
 
 The new supervisor emits `supervisor-restarted` and writes one `recovery` line
 in the decision log of the flow. The wake line of the watchdog is fixed text
-with the flow id only.
+with the flow id only (`control.md`, "Waking the Chat").
 
 **The job.** Its label is `autopilot-watchdog-<hash of the state folder>`.
+A state folder in a temp folder gets no watchdog: no job and no detached
+process, and `watchdog ensure` and `watchdog stop` fail there. A watchdog that
+starts for a state folder that is gone removes its job and ends.
 
 | System | Job | After a kill | At the login |
 |---|---|---|---|
@@ -686,7 +695,7 @@ An error of a start never fails the session start: `doctor` shows it.
 | File in the state folder | Holds |
 |---|---|
 | `sessions/<id>/guard.json` | the guard record: `follows_chat`, `branch`, `branches`, `restarts`, `mark`, and after a restart `counted`, `crashes`, `refused`, `told` |
-| `sessions/<id>/move.lock` | the lock of a stop or a watchdog restart |
+| `sessions/<id>/move.lock` | the lock of a stop or a watchdog restart; a stop also holds `ops/resume.lock` |
 | `watchdog/run.lock` | the watchdog that runs: a second one ends at once |
 | `watchdog/state.json` | the last check, for `watchdog status` |
 | `watchdog/watchdog.log` | JSON lines: the start, the end and each action once (over 1 MB it becomes `watchdog.log.1`) |
@@ -746,7 +755,7 @@ them.
 | `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened`, `watchdog.restart.decided` (the restart is counted, the child is not started), `watchdog.restart.done` (the child ended) and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started`, `proc.supervisor.started`, in the watchdog `proc.resume.started` and, in the supervisor, `proc.runner.spawned` (its pid is not saved yet) and `proc.runner.started` (the child keeps running). |
 | `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
 | `AUTOPILOT_MIRROR_FENCE=<folder>` | The driver reads and writes a state mirror only in a Git folder below `<folder>`. `tests/autopilot_fence.py` sets it to an empty folder, so the mirror is off; the mirror and kill tests set it to the folder of their temporary repository. The runner environment sets it too. |
-| `AUTOPILOT_WATCHDOG=off` | The driver starts no watchdog, and it makes, changes and removes no user job of it. `tests/autopilot_fence.py` sets it for every test and every child process. A state root in a temp folder gets no watchdog job either, with or without this variable. With this variable, a watchdog process works on a state root in a temp folder only. |
+| `AUTOPILOT_WATCHDOG=off` | The driver starts no watchdog, and it makes, changes and removes no user job of it. `tests/autopilot_fence.py` sets it for every test and every child process. A state root in a temp folder gets no watchdog either, with or without this variable. With this variable, a watchdog process works on a state root in a temp folder only. |
 
 The kill matrix (`tests/test_autopilot_kill.py`) runs the real CLI with
 each crash point. It checks that the state is sound, runs the command
@@ -867,7 +876,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`) and of all processes (`process_list`), a child that outlives a killed parent (`run_child`) |
 | `account.py` | the account record (`current`, `label`, `same`, `key`, `env_for`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/limits`, `chataccount`, `quota` and `cli` import it |
-| `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `load_env_file` |
+| `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `login_vars` (`LOGIN_VARS`), `load_env_file` |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job`; the detached start of the watchdog (`spawn_detached`) |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
 | `watchdogjob.py` | the start of the watchdog and its user job, behind a fence: `auto_start_allowed` (no job for a state root in a temp folder, with the test-only switch, or on an error), the fence of a watchdog process (`require_run_allowed`), and the only functions that start or end a watchdog, call the job manager for it, or write or remove its job file; the job of each system (launchd, systemd, Task Scheduler), the job record and its repair (`job.json`), the login environment (`env.json`), the call of a session start (`session_start`), `watchdog ensure`, `watchdog stop` |

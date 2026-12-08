@@ -56,6 +56,7 @@ RESTARTED, RETRY, REFUSED, SPENT = 'restarted', 'retry', 'refused', 'budget used
 ERROR = 'error'  # the check of this session failed
 # why the watchdog ended
 IDLE, ONCE, SECOND = 'no work', 'one check', 'another watchdog runs'
+GONE = 'the state folder is gone'
 LOCK_LOST = 'lock lost'  # no end: it takes the lock again
 
 Session = collections.namedtuple('Session', 'id dir meta st guard')
@@ -63,25 +64,18 @@ Session = collections.namedtuple('Session', 'id dir meta st guard')
 Decision = collections.namedtuple('Decision', 'action reason work')
 
 
-def load_session(sdir):
-    """The records of one session folder, or None for a folder with no session.json."""
-    meta = common.read_json(sdir / 'session.json')
-    if not isinstance(meta, dict):
-        return None
-    st = common.read_json(sdir / 'state.json')
-    return Session(sdir.name, sdir, meta, st if isinstance(st, dict) else {}, guard.read(sdir))
-
-
 def load_sessions():
     """{id: Session} of the state root, oldest name first."""
-    root = common.state_root() / 'sessions'
-    found = (load_session(d) for d in (sorted(root.iterdir()) if root.is_dir() else ()))
-    return {s.id: s for s in found if s is not None}
+    root, found = common.state_root() / 'sessions', {}
+    for sid, meta in guard.session_metas().items():
+        st = common.read_json(root / sid / 'state.json')
+        found[sid] = Session(sid, root / sid, meta, st if isinstance(st, dict) else {},
+                             guard.read(root / sid))
+    return found
 
 
-def decide(s, everyone, t=None):
+def decide(s, everyone, t):
     """What a check does with session s; everyone: {id: Session} of the state root."""
-    t = common.now() if t is None else t
     if s.guard is None:
         return Decision(SKIP, 'it has no guard record', False)
     status, resuming = s.st.get('status'), open_resume(s)
@@ -136,7 +130,7 @@ def limit_end(st):
 def busy_lock(s):
     """The lock of s that a live stop, resume or account switch holds, or None. A lock of a dead
     process, or of this thread, does not count."""
-    for path in (s.dir / 'ops' / 'resume.lock', s.dir / guard.MOVE_LOCK):
+    for path in (s.dir / guard.MOVE_LOCK, s.dir / 'ops' / 'resume.lock'):
         owner = common.lock_owner(path)
         if owner and path not in common.held_locks() \
                 and not common.owner_gone(owner[1], owner[3]):
@@ -217,9 +211,12 @@ def story_ended(s, info):
 
 def replaces(o, s):
     """True when the newer session o does the work of s: the same flow, story and kind, and
-    with no story the same target. A run also replaces the planning before it."""
-    if o.meta.get('flow') != s.meta.get('flow') \
-            or step_id(o.meta.get('step')) != step_id(s.meta.get('step')):
+    with no story the same target. A run also replaces the planning before it. Outside a flow
+    each start has a flow id of its own: there the same folder, kind and target count."""
+    if o.meta.get('flow') != s.meta.get('flow'):
+        return not (load_flow(o.meta.get('flow')) or load_flow(s.meta.get('flow'))) \
+            and all(o.meta.get(key) == s.meta.get(key) for key in ('repo', 'kind', 'target'))
+    if step_id(o.meta.get('step')) != step_id(s.meta.get('step')):
         return False
     kinds = (o.meta.get('kind'), s.meta.get('kind'))
     if kinds == ('run', 'plan'):
@@ -268,8 +265,11 @@ def check(t=None):
 def check_session(s, everyone, t):
     account_point(s)
     if common.session_active(s.st):
-        with contextlib.suppress(Exception):  # a live session is work, with or without a record
+        try:
             guard.keep(s.dir, s.meta)
+        except Exception as exc:  # a live session is work, with or without a record
+            return Decision(ERROR, f'it is live, but its guard record failed: '
+                                   f'{type(exc).__name__}: {exc}', True)
         return Decision(SKIP, 'it is live', True)
     found = decide(s, everyone, t)
     if found.action == RESTART:
@@ -310,7 +310,8 @@ def resume(s, t):
     if starts_runner(s):
         launch = s.meta.get('launch')
         names = launch.get('kept_account_vars') if isinstance(launch, dict) else None
-        missing = [name for name in names or () if name not in env]
+        wanted = [*(names or ()), *(s.meta.get('login_vars') or ())]
+        missing = [name for name in dict.fromkeys(wanted) if name not in env]
         if missing:
             return refuse(s, 'the watchdog does not have a setting of its account: '
                              + ', '.join(missing))
@@ -324,10 +325,15 @@ def resume(s, t):
 
 def child_env(s):
     """The environment of the resume child: the account of the chat when s followed it at its
-    start, else the account of s."""
+    start, else the account of s. A watchdog with no job has the variables of the chat that
+    started it: a login or provider variable that s did not have is not in the result."""
     chat = (load_flow(s.meta.get('flow')) or {}).get('chat_account') \
         if s.guard.get('follows_chat') else None
-    return dict(account.env_for(chat or s.meta.get('account'), hostenv.clean_env()),
+    env = hostenv.clean_env()
+    had = s.meta.get('login_vars')
+    if isinstance(had, list):  # an older session records none: its environment stays
+        env = {k: v for k, v in env.items() if k not in hostenv.LOGIN_VARS or k in had}
+    return dict(account.env_for(chat or s.meta.get('account'), env),
                 AUTOPILOT_STATE_DIR=str(common.state_root()))
 
 
@@ -550,6 +556,10 @@ def cmd_watchdog_run(args):
         watchdogjob.require_run_allowed(root)
     except watchdogjob.Fenced as exc:
         common.die(str(exc))
+    if args.root and not root.is_dir():
+        watchdogjob.forget(root)
+        common.emit({'ended': GONE})
+        return
     watchdogjob.load_env(root)
     os.chdir(common.make_dirs(home()))  # it must not hold the folder that it was started in
     try:

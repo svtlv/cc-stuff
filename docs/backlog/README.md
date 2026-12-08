@@ -45,7 +45,6 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
-- [Check the process identity before `AP stop` sends a signal](20261206-autopilot-stop-checks-process-identity.md) (P2).
 - [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
   `publish` records `published_status` `stopped`, and `check_run` needs `done`.
 - [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).

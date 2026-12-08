@@ -61,28 +61,33 @@ def after_loss(sdir, st, everyone=None):
 
     resumed_as      the session that goes on for it, also after its end
     resume          else the command that resumes it
-    resume_problem  or why the user must look at it before a resume: a rule of the watchdog
+    resume_problem  or why the user must look at it before a resume: its folder or its branch
+    no_resume       or why it needs no resume: a stop, an end or a newer session
     needs_resume    the watchdog guards it, and no newer session, stop or end is in the way:
                     a chat that does not know it must hear about it
 
     everyone: {id: watchdog.Session} of the state root, from a caller that has many sessions.
     """
-    out = {'resumed_as': None, 'resume': None, 'resume_problem': None, 'needs_resume': False}
+    out = {'resumed_as': None, 'resume': None, 'resume_problem': None, 'no_resume': None,
+           'needs_resume': False}
     lost = session_lost(st)
     if not lost and not (st.get('last_error') or '').startswith('resumed as '):  # by resume
         return out
     everyone = watchdog.load_sessions() if everyone is None else everyone
     out['resumed_as'] = guard.resumed_as(sdir.name, {sid: s.meta for sid, s in everyone.items()},
-                                         lambda sid: everyone[sid].st.get('pid'))
+                                         {sid for sid, s in everyone.items() if s.st.get('pid')})
     if not lost or out['resumed_as']:
         return out
     out['resume'] = f'AP resume {sdir.name}'
     s = everyone.get(sdir.name)
     if s and s.guard:
         with contextlib.suppress(Exception):  # a damaged record: the command stays
-            problem = watchdog.not_allowed(s, everyone, watchdog.open_resume(s))
-            out['needs_resume'] = problem is None
-            problem = problem or watchdog.folder_problem(s)
+            reason = watchdog.not_allowed(s, everyone, watchdog.open_resume(s))
+            if reason:
+                out.update(resume=None, no_resume=reason)
+                return out
+            out['needs_resume'] = True
+            problem = watchdog.folder_problem(s)
             if problem:
                 out.update(resume=None, resume_problem=problem)
     return out
@@ -374,6 +379,8 @@ def loss_lines(out, worker=None):
         lines.append(f"resume: run {out['resume']} now, then {then('<the session that it returns>')}")
     elif out.get('resume_problem'):
         lines.append(f"no resume yet, the user must look first: {out['resume_problem']}")
+    elif out.get('no_resume'):
+        lines.append(f"no resume needed: {out['no_resume']}")
     return lines
 
 

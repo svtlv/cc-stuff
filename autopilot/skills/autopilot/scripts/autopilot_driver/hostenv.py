@@ -37,6 +37,12 @@ ACCOUNT_VARS = ('CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CO
                 'CLAUDE_CODE_SKIP_BEDROCK_AUTH', 'CLAUDE_CODE_SKIP_VERTEX_AUTH',
                 'CLAUDE_CODE_SKIP_FOUNDRY_AUTH', 'CLAUDE_CODE_SUBAGENT_MODEL',
                 'CLAUDE_CODE_MAX_OUTPUT_TOKENS')
+# a login or a provider: a restart by the watchdog must have each one that its session had, and no
+# other one
+LOGIN_VARS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'OPENAI_API_KEY',
+              'OPENAI_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK',
+              'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+              'CLAUDE_CODE_SKIP_VERTEX_AUTH', 'CLAUDE_CODE_SKIP_FOUNDRY_AUTH')
 # the config folders: no rule matches them, so they stay; the list names them for the reader
 KEPT_NAMES = frozenset(ACCOUNT_VARS) | {'CLAUDE_CONFIG_DIR', 'CODEX_HOME'}
 
@@ -64,6 +70,12 @@ def kept_account_vars(environ=None):
     """The sorted names (no values) of the kept account and provider values that are set."""
     source = os.environ if environ is None else environ
     return sorted(k for k in ACCOUNT_VARS if k in source)
+
+
+def login_vars(environ=None):
+    """The sorted names (no values) of the login and provider variables that are set."""
+    source = os.environ if environ is None else environ
+    return sorted(k for k in LOGIN_VARS if k in source)
 
 
 def load_env_file(path):

@@ -285,6 +285,7 @@ class RuleNewest(GuardCase):
                 self.assert_restart()
 
     def test_with_no_story_the_target_counts_too(self):
+        self.flow()  # a real flow: a session of another flow is other work
         self.session()
         self.session(NEW, age=1800, target='docs/plans/other.md')
         self.assert_restart()
@@ -457,6 +458,34 @@ class OpenResume(GuardCase):
                 self.assert_restart()
 
 
+class OutsideAFlow(GuardCase):
+    """Each start with no flow has a flow id of its own, and that flow has no flow.json."""
+
+    def test_a_newer_run_of_the_same_plan_replaces_the_lost_one(self):
+        self.session(flow='flow-a')
+        self.session(NEW, age=60, st={'status': 'done'}, flow='flow-b')
+        self.assert_skip(f'{NEW} is newer')
+
+    def test_other_work_replaces_nothing(self):
+        self.session(flow='flow-a')
+        for name, meta in (('target', {'target': 'docs/plans/other.md'}), ('kind', {'kind': 'plan'}),
+                           ('folder', {'repo': str(self.dir)})):
+            with self.subTest(name):
+                self.session(NEW, age=60, st={'status': 'done'}, flow='flow-b', **meta)
+                self.assert_restart()
+
+    def test_a_flow_with_a_record_keeps_its_own_sessions(self):
+        self.flow()
+        self.session()
+        self.session(NEW, age=60, st={'status': 'done'}, flow='flow-b')
+        self.assert_restart()
+
+    def test_a_damaged_start_time_of_one_session_harms_no_other_one(self):
+        self.session(flow='flow-a')
+        self.session(NEW, st={'status': 'done'}, flow='flow-b', created='damaged')
+        self.assert_restart()
+
+
 class GuardRecord(GuardCase):
     META = {'kind': 'run', 'target': PLAN, 'flow': FLOW, 'start_branch': 'work'}
 
@@ -497,6 +526,8 @@ class GuardRecord(GuardCase):
     def test_no_error_leaves_the_session_start(self):
         with mock.patch.object(guard, 'write', side_effect=OSError('disk full')):
             guard.start(self.folder(OLD), self.meta())
+        [line] = common.read_jsonl(self.folder(OLD) / 'decisions.jsonl')
+        self.assertEqual((line['text'], line['reason']), ('no guard record', 'OSError: disk full'))
         with mock.patch.object(guard, 'load_flow', side_effect=ValueError('damaged')):
             guard.start(self.folder(OLD), self.meta())
         self.assertIsNone(guard.read(self.folder(OLD)))
