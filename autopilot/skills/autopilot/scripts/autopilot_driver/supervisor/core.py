@@ -450,9 +450,9 @@ class SupervisorCore(RestoreMixin):
                 codex = review_capability(self.meta['repo'], cfg)['codex_executor']
                 blocker = codex_fallback_blocker(self.meta['repo'], cfg, self.meta['argv'])
                 if codex['usable'] and not blocker:
-                    before = dict(self.meta)
                     argv = codex_fallback_args(self.meta['argv'])
                     executor, command = runner_of(self.meta['repo'], argv)
+                    changed = resumematch.executor_change(self.meta, executor, command)
                     # all three: the next resume compares this command, not the Claude one
                     self.meta.update(argv=argv, executor=executor, runner_command=command)
                     write_json(self.sdir / 'session.json', self.meta)
@@ -461,8 +461,7 @@ class SupervisorCore(RestoreMixin):
                                  text='Claude unavailable: restarted with the Codex executor; '
                                       'phase models reset to routing', reason=err)
                     log_decision(self.sdir, kind='recovery', by='autopilot',
-                                 text=resumematch.EXECUTOR_CHANGED,
-                                 reason=resumematch.executor_change(before, executor, command))
+                                 text=resumematch.EXECUTOR_CHANGED, reason=changed)
                     self.state['restarts'].append({'t': time.strftime('%H:%M:%S'), 'error': err,
                                                    'category': 'executor-fallback', 'exit_code': rc})
                     self.event('restart', error=err, category='executor-fallback', delay_s=0,

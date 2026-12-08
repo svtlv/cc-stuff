@@ -22,7 +22,7 @@ from .capabilities import (
 from .ini import redact
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
-from .layout import context_block, detect_layout, ensure_safety_rules
+from .layout import context_block, detect_layout, ensure_safety_rules, lacks_safety_rules
 from .flows import (
     FlowError, launch_problem, load_flow, queue_prompts, session_owner, step_description)
 from .gitlock import story_launch
@@ -412,9 +412,9 @@ def runner_of(repo, argv):
 
 def resumed_command(source, cli):
     """(session.json keys, decisions to log) of a session that resumes session source: the same
-    runner argv (also after an executor fallback), executor and policy, with no new choice. It
-    ends the command when source has no runner command in this state folder. launch_session then
-    records the executor that this argv starts with the configs of now."""
+    runner argv (also after an executor fallback) and policy, with no new choice. It ends the
+    command when source has no runner command in this state folder. launch_session records the
+    executor that this argv starts with the configs of now."""
     old = read_json(state_root() / 'sessions' / source / 'session.json')
     if not isinstance(old, dict) or not old.get('argv'):
         die(f'cannot resume {source}: the state folder {state_root()} has no runner command of it')
@@ -425,7 +425,7 @@ def resumed_command(source, cli):
         runner = cli
     reason = old.get('executor_fallback_reason')
     return {'argv': [runner, *rest], 'cli_args': list(old.get('cli_args') or []),
-            'executor': old.get('executor'), 'policy': old.get('policy') or load_policy(),
+            'policy': old.get('policy') or load_policy(),
             **({'executor_fallback_reason': reason} if reason else {})}, decisions
 
 
@@ -470,8 +470,11 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         die(f"{Path(cli).name} has no --plan-review (it needs v1.7.0-windows.4 or newer): "
             'upgrade it with autopilot-setup')
     # also a resume: a plan of an earlier run gets the rules now
-    if kind == 'run' and ensure_safety_rules(Path(repo) / target) and source:
-        decisions.append(resumematch.RULES_DECISION)
+    if kind == 'run':
+        plan = Path(repo) / target
+        if source and resumematch.note_rules(source, lacks_safety_rules(plan)):
+            decisions.append(resumematch.RULES_DECISION)
+        ensure_safety_rules(plan)
     _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     # the files that had changes before this flow: a move to a new worktree leaves them here
     baseline = None if flow else dirty_snapshot(repo)

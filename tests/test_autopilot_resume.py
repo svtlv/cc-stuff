@@ -1437,7 +1437,7 @@ class ResumedCommand(kill.KillCase):
                           {'argv': [sys.executable, PLAN]})
         command, decisions = sessions.resumed_command(OLD, '/bin/ralphex')
         self.assertEqual(command, {'argv': [sys.executable, PLAN], 'cli_args': [],
-                                   'executor': None, 'policy': mock.ANY})
+                                   'policy': mock.ANY})
         self.assertTrue(command['policy'])
         self.assertEqual(decisions, [])
 

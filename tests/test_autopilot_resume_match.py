@@ -413,6 +413,18 @@ class RunnerVersion(test_autopilot_gate.DoctorCase):
         return info
 
 
+class DoctorReviewResume(RunnerVersion):
+    RUNNER = 'ralphex v1.7.0-windows.6'
+
+    def test_it_reads_the_codex_wrapper_of_the_repository(self):
+        self.write(self.repo / '.ralphex/scripts/old.sh',
+                   'exec agrouter exec codex --\n').chmod(0o755)
+        self.routed('executor = codex\ncodex_command = .ralphex/scripts/old.sh\n')
+        found = self.report()['cli']['review_resume']
+        self.assertIs(found['resumes'], False)
+        self.assertIn('does not forward the resume arguments', found['reason'])
+
+
 class DoctorSessionResume(RunnerVersion):
     """`doctor` reports the session resume and its warnings, and blocks nothing with them."""
 
@@ -736,6 +748,28 @@ class StartsThatCannotResume(Starts):
         self.write(PLAN_REL, PLAN)
         second = self.resume(first)
         self.assertEqual([kind for kind, _ in self.lines(second, rules)], ['recovery'])
+        third = self.resume(second)  # the plan has the rules, so this resume loses nothing
+        self.assertEqual(self.lines(third, rules), [])
+
+    def test_a_resume_that_a_kill_stops_after_the_plan_change_still_says_it(self):
+        first = self.run_plan()
+        self.write(PLAN_REL, PLAN)
+        with unittest.mock.patch.object(sessions, 'queue_prompts', side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.resume(first)
+        self.assertFalse(layout.lacks_safety_rules(self.repo / PLAN_REL))
+        second = self.resume(first)
+        self.assertEqual([kind for kind, _ in self.lines(second, resumematch.RULES_ADDED)],
+                         ['recovery'])
+
+    def test_a_resume_compares_with_its_source_and_not_with_the_newest_session(self):
+        claude = self.run_plan()
+        codex = self.run_plan('--codex')
+        self.assertEqual(self.lines(self.resume(claude)), [])
+        self.write('.ralphex/config', 'codex_command = /opt/tools/codex-routed\n')
+        self.assertEqual(self.lines(self.resume(codex)), [(
+            'recovery', 'before: executor codex, command codex; now: executor codex, '
+                        'command codex-routed')])
 
 
 class SupervisorSwitch(Starts):
@@ -795,14 +829,26 @@ class PlainResume(Starts):
                 calls.append(args)
                 super().__init__(args, *rest, **kwargs)
 
-        with unittest.mock.patch.object(subprocess, 'Popen', Recorded):
+        codes, launches = [1, 0], []
+
+        def attempt(sup):
+            """A runner that crashes once, so the restart loop starts it again."""
+            launches.append(sup.launch())
+            sup.buf = 'ERROR: runner crashed\n'
+            return codes.pop(0)
+
+        with unittest.mock.patch.object(subprocess, 'Popen', Recorded), \
+                unittest.mock.patch.object(supervisor.Supervisor, 'attempt', attempt), \
+                unittest.mock.patch.dict(os.environ, {'AUTOPILOT_BACKOFF': '0'}):
             second = self.resume(first)
             sup = supervisor.Supervisor(second)
             self.addCleanup(sup.log.close)
-            cwd, argv = sup.launch()
+            sup.run()
         old, new = self.meta(first), self.meta(second)
         self.assertEqual((new['argv'], new['repo']), (old['argv'], old['repo']))
-        self.assertEqual((cwd, argv), (old['repo'], old['argv']))
+        self.assertEqual(sup.state['status'], 'done')
+        self.assertEqual(launches, [(old['repo'], old['argv'])] * 2)
+        argv = old['argv']
         self.assertEqual(argv[argv.index('--base-ref') + 1], 'master')
         self.assertEqual(self.inputs(), before)
         self.assertEqual(git(self.repo, 'merge-base', 'master', 'HEAD'), base)
@@ -827,8 +873,10 @@ class WhatAStartCompares(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         repo, entries = str(ROOT), []
         for name, kind, folder, target, status, created in (
+                # the newest one in the middle: the order of the entries must not decide
                 ('first', 'run', repo, 'add caching', 'stopped', 1),
-                ('second', 'run', repo, 'add caching', 'failed', 2),
+                ('second', 'run', repo, 'add caching', 'failed', 3),
+                ('third', 'run', repo, 'add caching', 'stopped', 2),
                 ('finished', 'run', repo, 'add caching', 'done', 9),
                 ('planned', 'plan', repo, 'add caching', 'stopped', 9),
                 # list_sessions of the source checkout also gives the run of a new worktree
@@ -842,7 +890,7 @@ class WhatAStartCompares(unittest.TestCase):
         entries.append({'session': 'removed', 'kind': 'run', 'status': 'stopped'})
         with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': tmp.name}):
             before = resumematch.session_before(entries, 'run', repo, 'add caching')
-            self.assertEqual(before['created'], 2)
+            self.assertEqual(before['created'], 3)
             self.assertIsNone(resumematch.session_before(entries, 'review', repo, 'add caching'))
 
     def test_the_text_of_a_plan_description_stays_as_it_is(self):

@@ -82,6 +82,10 @@ lost, and the text starts with `exact resume lost: <reason>`. `AP resume`
 logs that line in the old session; `flow recover` only shows it. Before the
 user commits, check that the old runner does not work in the folder now.
 
+One exception: `AP resume` puts the safety rules into a plan of an earlier
+run that has none. The new session then logs
+`exact resume lost: the plan got the safety rules`.
+
 Do no fetch, pull, rebase or merge of the base before a restart. Ralphex
 resumes a session only with the same base ref and base commit (the merge
 base of the base ref and HEAD).
@@ -278,7 +282,8 @@ the process: it never signals such a pid.
   default branch.
 - Recovery changes no file of the run folder before the resume of a lost or
   stopped session: no commit, no rebase and no plan edit. It also does no
-  fetch, pull or merge of the base.
+  fetch, pull or merge of the base. The one exception is the safety rules
+  that `AP resume` adds ("Exact Resume Lost").
 - Every recovery step is logged before the restart:
 
 ```

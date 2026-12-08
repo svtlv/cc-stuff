@@ -9,7 +9,7 @@ the file name of its command only.
 import os
 from pathlib import Path
 
-from .common import read_json, ROUTER, state_root
+from .common import read_json, ROUTER, state_root, write_json
 from .ini import is_true
 
 
@@ -79,6 +79,18 @@ def model_notes(cfg):
     """One note for each phase key that pins a model (`opus`, `opus:high`; not `:` or `:high`)."""
     return [f'{key} pins a model: {PIN_NOTE}' for key in PHASE_KEYS
             if (cfg.get(key) or '').partition(':')[0].strip()]
+
+
+def note_rules(source, lacks):
+    """True when a resume of session source gives the plan the safety rules. lacks: the plan
+    has none now. session.json of source records it before the plan changes, because a kill
+    after the change leaves no other trace of it."""
+    path = state_root() / 'sessions' / source / 'session.json'
+    meta = read_json(path)
+    if lacks:
+        meta['plan_got_rules'] = True
+        write_json(path, meta)
+    return bool(meta.get('plan_got_rules'))
 
 
 def target_key(repo, target):

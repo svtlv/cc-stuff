@@ -473,8 +473,7 @@ def cmd_doctor(args):
         incomplete += wrapper_setup
         warnings += wrapper_warnings
         warnings += resumematch.setting_warnings(
-            repo, cfg, capabilities.executor_of(cfg),
-            capabilities.base_command(cfg.get('claude_command')))
+            repo, cfg, executor, capabilities.base_command(cfg.get('claude_command')))
     info['state_dir'] = str(state_root())
     if info['host']['network_disabled']:
         incomplete.append('the shell runs in a sandbox without network: run autopilot '
