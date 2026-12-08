@@ -142,21 +142,21 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 **Files:**
 - Modify: `watchdog.py`, `wakeplan.py`, `supervisor/attention.py`, `references/driver.md`, `tests/test_autopilot_wake.py`, `tests/test_autopilot_layout.py` (for a new supervisor method)
 
-- [ ] Put the wake pass and its read-only work check in `wakeplan.py`. `watchdog.py` has 598 of 600 lines, so add only short calls there.
-- [ ] Replace the empty `watchdog.wake_point` with a call of the wake pass.
-- [ ] Count a pending wake-up as work in the check loop and in `new_work()`, so the watchdog does not exit.
-- [ ] Keep `wakeplan` below `watchdog` in the Code Layout. `wakeplan.py` never imports `watchdog.py`.
-- [ ] Arm a record from the open limit episodes of a flow, when the chat armed none. Use `resets_at`, else the disk record. Make no model call.
-- [ ] At the due time, deliver the line. Send it again every 30 minutes, at most 3 times, until a chat takes it.
-- [ ] Cancel the record when the flow stops or finishes, or when the chat account changes.
-- [ ] Add each reset to `handled` after a fire, a take, the re-send cap or a cancel. On a fire, add also each passed reset of the open limit episodes.
-- [ ] Never arm a handled reset again by itself. A failed session keeps its `limit` record after a long limit.
-- [ ] Before `at`, the supervisor types a wake line only for a real event: a waiting question, `done`, `failed`, `stopped` or `stalled`.
-- [ ] Before `at`, type no other line, also not for `limit`, although `WAKE_EVENTS` holds it.
-- [ ] From `at` until a chat takes the record, only the watchdog sends the wake line. A waiting question is an exception.
-- [ ] Write tests with a fake clock: right time, only once, the cap, and the four target cases of "Done when".
-- [ ] Test that a handled reset is not armed again, and that a `limit` event before `at` types no line.
-- [ ] Run the project test suite. It must pass before Task 5.
+- [x] Put the wake pass and its read-only work check in `wakeplan.py`. `watchdog.py` has 598 of 600 lines, so add only short calls there.
+- [x] Replace the empty `watchdog.wake_point` with a call of the wake pass.
+- [x] Count a pending wake-up as work in the check loop and in `new_work()`, so the watchdog does not exit.
+- [x] Keep `wakeplan` below `watchdog` in the Code Layout. `wakeplan.py` never imports `watchdog.py`.
+- [x] Arm a record from the open limit episodes of a flow, when the chat armed none. Use `resets_at`, else the disk record. Make no model call.
+- [x] At the due time, deliver the line. Send it again every 30 minutes, at most 3 times, until a chat takes it.
+- [x] Cancel the record when the flow stops or finishes, or when the chat account changes.
+- [x] Add each reset to `handled` after a fire, a take, the re-send cap or a cancel. On a fire, add also each passed reset of the open limit episodes.
+- [x] Never arm a handled reset again by itself. A failed session keeps its `limit` record after a long limit.
+- [x] Before `at`, the supervisor types a wake line only for a real event: a waiting question, `done`, `failed`, `stopped` or `stalled`.
+- [x] Before `at`, type no other line, also not for `limit`, although `WAKE_EVENTS` holds it.
+- [x] From `at` until a chat takes the record, only the watchdog sends the wake line. A waiting question is an exception.
+- [x] Write tests with a fake clock: right time, only once, the cap, and the four target cases of "Done when".
+- [x] Test that a handled reset is not armed again, and that a `limit` event before `at` types no line.
+- [x] Run the project test suite. It must pass before Task 5.
 
 ### Task 5: The wake path in `flow next` and `flow wake --fire`
 

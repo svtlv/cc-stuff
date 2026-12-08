@@ -314,7 +314,15 @@ can tell you that a new background item was added.
 Before you uninstall the plugin, run `AP watchdog stop`. Otherwise the job file
 can stay on your machine.
 
-The watchdog does not wake an idle chat. For that, see "Waking the Chat" in
+The watchdog also wakes the chat of a flow that hit a usage limit:
+
+```
+limit with a known reset ─► reset + 2 minutes ─► wake line ─► again each 30 minutes, 3 times at most
+```
+**Note:** the lines stop when a chat takes the flow. Before the reset, only a
+question or an end of the run sends you a line. A stalled run does too.
+
+For the other wake lines, see "Waking the Chat" in
 [control.md](skills/autopilot/references/control.md).
 
 ### After an Account Change

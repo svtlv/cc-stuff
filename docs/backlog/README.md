@@ -85,3 +85,5 @@ The runner-lifetime and reset-wake items have different required results. Persis
   Four functions hold the agent rule, and doctor keys its setup lines by their text.
 - [Give a run with no flow the Orca chat target](20261208-autopilot-standalone-run-no-orca-chat.md) (P3).
   In an Orca chat, its wake line is only a desktop notification.
+- [Send a line for a run end after the last wake line](20261208-autopilot-wake-cap-silences-later-end.md) (P3).
+  After 4 wake lines that no chat took, a later run end sends no line.

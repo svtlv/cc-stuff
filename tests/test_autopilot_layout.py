@@ -46,7 +46,7 @@ SUPERVISOR_METHODS = {
     'progress': ['plan_progress', 'task_position', 'announce_step', 'agent_activity_age',
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
                  'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
-    'attention': ['needs_chat', 'check_wake', 'superseded_in_flow', 'linger'],
+    'attention': ['needs_chat', 'check_wake', 'left_to_wake_up', 'superseded_in_flow', 'linger'],
     'survive': ['start_watch', 'watch_checkout', 'worktree_gone', 'leave_worktree',
                 'records_lost', 'check_loss', 'restore_records', 'reopen_log', 'rewrite_events',
                 'rewrite_shims', 'give_up_state', 'give_up_worktree'],
