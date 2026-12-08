@@ -78,13 +78,14 @@ follow the text.
 A usage limit can end the chat's turn with no watcher left, and after the
 reset most hosts never wake an idle chat by themselves. A limited flow gets a
 wake-up for the reset ("The Wake-up of a Limited Flow" below). Besides, while
-the supervisor lives, it does the waking for any provider:
+the supervisor lives, it does the waking for any provider. Any terminal works,
+and Orca is optional:
 
 ```
 run unwatched ≥ 10 min with news (task done, failure, question, end)
     │
     ├─ owner tab can be typed into ─► types one line into it ─► the agent reads a user message ─► reattach
-    │    (Orca tab, tmux, WezTerm, kitty or iTerm2)
+    │    (tmux, WezTerm, kitty, iTerm2 or an Orca tab)
     │
     ├─ else, an Orca chat of a flow ─► `orca agent send` ─► the chat reads a user message ─► reattach
     │
@@ -112,8 +113,8 @@ decision log of the session.
 
 | Host or terminal | What wakes the chat after its limit |
 |---|---|
-| Any agent CLI in an Orca tab, tmux, WezTerm, kitty (remote control on) or iTerm2 | The typed wake line |
-| Any agent CLI in another terminal (Terminal.app, VS Code, Windows Terminal) | The notification |
+| Any agent CLI in tmux, WezTerm, kitty (remote control on), iTerm2 or an Orca tab | The typed wake line |
+| Any agent CLI in another terminal (Terminal.app, VS Code, Windows Terminal) | The notification on macOS and Linux. On Windows, the next message of the user |
 | Orca chat sessions | The line through `orca agent send` for a flow, else the notification; also Orca's own "Continue where you left off" |
 | Claude Code, also | Optional chat wake cron (below) |
 

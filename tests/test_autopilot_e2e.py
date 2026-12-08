@@ -266,8 +266,9 @@ class ComplexFlow(EndToEnd):
         self.assertNotIn('--draft', create)
         # the report: the epic line, the story table and the Git summary of epic/<slug>
         report = self.ap('report', '--flow', flow)
+        moved = f'docs/designs/completed/{Path(DESIGN).name}'  # the publish ends the epic
         self.assertEqual((report['design']['path'], report['design']['branch'],
-                          report['design']['pr']), (DESIGN, EPIC, final['pr']['url']))
+                          report['design']['pr']), (moved, EPIC, final['pr']['url']))
         self.assertEqual([(s['id'], s['state'], s['sessions']) for s in report['steps']],
                          [('1', 'done', [one['run']]), ('2', 'done', [two['run']]),
                           ('3', 'done', [three['run']])])

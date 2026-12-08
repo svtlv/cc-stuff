@@ -1,4 +1,8 @@
-"""The clean environment of the supervisor and the runner.
+"""The facts of each agent host, and the clean environment of the supervisor and the runner.
+
+`HOSTS` is the one table of the agent hosts: the variables that show a host, the id of its chat and
+its sandbox. `procinfo.detect_host`, `wake.host_session_id` and `clean_env` read it at call time.
+So a new host needs one row there, and no other code ("Add a New Host" in `hosts.md`).
 
 The chat that starts a run sets session variables (`CLAUDECODE`, `ORCA_*`, `CLAUDE_CODE_*`,
 `CODEX_THREAD_ID`, `CODEX_SANDBOX*` and others). A process that keeps them can think it runs
@@ -7,8 +11,8 @@ start without them.
 
 Settled rules (Story 1, answer 2):
 
-- Remove `CLAUDECODE`, `ORCA_*`, `CLAUDE_CODE_*`, `CODEX_THREAD_ID`, `CODEX_SANDBOX*`,
-  `GEMINI_CLI` and `OPENCODE`.
+- Remove each variable of `HOSTS` and of `TERMINAL_VARS`: `CLAUDECODE`, `ORCA_*`,
+  `CLAUDE_CODE_*`, `CODEX_THREAD_ID`, `CODEX_SANDBOX*`, `GEMINI_CLI` and `OPENCODE`.
 - Keep everything else, so `PATH`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` stay.
 - One refinement: keep `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
   `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`. They are account or provider settings,
@@ -32,11 +36,31 @@ package.
 import hashlib
 import json
 import os
+from typing import NamedTuple
 
-# a name that starts with one of these is a session variable of the host
-HOST_PREFIXES = ('ORCA_', 'CLAUDE_CODE_', 'CODEX_SANDBOX')
-# a name that is one of these is a session variable of the host
-HOST_NAMES = frozenset({'CLAUDECODE', 'CODEX_THREAD_ID', 'GEMINI_CLI', 'OPENCODE'})
+
+class Host(NamedTuple):
+    """One agent host. The clean environment removes each variable that its row names."""
+    name: str
+    markers: tuple          # one of these is set: the command runs in this host
+    session_id: str = ''    # the id of the chat
+    sandbox: tuple = ()     # one of these is set: the host runs the command in a sandbox
+    no_network: tuple = ()  # one of these is set: the sandbox has no network
+    removed: tuple = ()     # more session variables; `NAME*` is each name that starts with NAME
+
+
+# the first host with a set marker is the host of the command
+HOSTS = (
+    Host('claude-code', markers=('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID'),
+         session_id='CLAUDE_CODE_SESSION_ID', removed=('CLAUDE_CODE_*',)),
+    Host('codex', markers=('CODEX_THREAD_ID', 'CODEX_SANDBOX'), session_id='CODEX_THREAD_ID',
+         sandbox=('CODEX_SANDBOX',), no_network=('CODEX_SANDBOX_NETWORK_DISABLED',),
+         removed=('CODEX_SANDBOX*',)),
+    Host('gemini-cli', markers=('GEMINI_CLI',)),
+    Host('opencode', markers=('OPENCODE',)),
+)
+# the session variables of a terminal app: it can end a chat with them, but it is no agent host
+TERMINAL_VARS = ('ORCA_*',)
 # account, provider and user settings: they match a prefix above, but they are not session variables
 ACCOUNT_VARS = ('CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_GIT_BASH_PATH',
@@ -56,11 +80,28 @@ KEPT_NAMES = frozenset(ACCOUNT_VARS) | {'CLAUDE_CONFIG_DIR', 'CODEX_HOME'}
 SESSION_ROOTS = (('CODEX_HOME', '.codex', 'tmp'), ('CLAUDE_CONFIG_DIR', '.claude', 'plugins'))
 
 
+def any_set(names, environ=None):
+    """True when `environ` (default `os.environ`) has a value for one of `names`."""
+    source = os.environ if environ is None else environ
+    return any(source.get(name) for name in names)
+
+
+def session_vars():
+    """The names and `NAME*` patterns that the clean environment removes."""
+    found = set(TERMINAL_VARS)
+    for host in HOSTS:
+        found.update(host.markers, host.sandbox, host.no_network, host.removed)
+        if host.session_id:
+            found.add(host.session_id)
+    return found
+
+
 def is_host_var(name):
     """True when `name` is a session variable that the clean environment removes."""
     if name in KEPT_NAMES:
         return False
-    return name in HOST_NAMES or name.startswith(HOST_PREFIXES)
+    return any(name.startswith(var[:-1]) if var.endswith('*') else name == var
+               for var in session_vars())
 
 
 def clean_env(environ=None):

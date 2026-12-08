@@ -168,14 +168,14 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 - Modify: `tests/autopilot_fence.py`, `tests/test_autopilot_layout.py`
 - Modify: `autopilot/README.md`, `references/hosts.md`, `control.md`, `recovery.md`, `driver.md`
 
-- [ ] Put the host facts in one table in `hostenv.py`: name, marker variables, session id variable, sandbox variables and the variables that the clean environment removes. `detect_host`, `host_session_id` and `clean_env` read it at call time. The behavior for today's hosts does not change.
-- [ ] `procinfo` is below `hostenv` in the Code Layout of `driver.md`, so move `hostenv` below `procinfo` in that diagram. `hostenv` imports no module of the package. Update the `procinfo` and `hostenv` rows of the table.
-- [ ] `autopilot_fence` removes each `ORCA_*` variable and the `orca` command from `PATH`. When the folder also holds other programs, keep them available. Only the tests of the Orca targets add a fake `orca`.
-- [ ] Add a layout test with the list of modules that may name Orca: `wake`, `account`, `hostenv`, `probe`, `jobs`, `chataccount`, `cli`, `watchdog`, `watchdogjob`, `wakeplan`, `wakecmd`, `supervisor/attention` and `doctor`. It fails on a new module.
-- [ ] Add a layout test: each host tool that a skill or reference names has a row with a fallback in `hosts.md`. Add the missing rows (for example `CronDelete`).
-- [ ] Test the hooks, watch, question, limit wake-up and recover flows with a Claude Code chat, a Codex chat and an unknown host with no hooks. A test adds an invented host to the table and changes no other code.
-- [ ] Docs: add "Add a new host" to `hosts.md`. The README, `hosts.md`, `control.md` and `recovery.md` say that any terminal works and that Orca is optional. `recovery.md` and `probe host-lifetime` name "end the chat" first, with the Orca profile switch as an example.
-- [ ] Run the test files of this task.
+- [x] Put the host facts in one table in `hostenv.py`: name, marker variables, session id variable, sandbox variables and the variables that the clean environment removes. `detect_host`, `host_session_id` and `clean_env` read it at call time. The behavior for today's hosts does not change.
+- [x] `procinfo` is below `hostenv` in the Code Layout of `driver.md`, so move `hostenv` below `procinfo` in that diagram. `hostenv` imports no module of the package. Update the `procinfo` and `hostenv` rows of the table.
+- [x] `autopilot_fence` removes each `ORCA_*` variable and the `orca` command from `PATH`. When the folder also holds other programs, keep them available. Only the tests of the Orca targets add a fake `orca`.
+- [x] Add a layout test with the list of modules that may name Orca: `wake`, `account`, `hostenv`, `probe`, `jobs`, `chataccount`, `cli`, `watchdog`, `watchdogjob`, `wakeplan`, `wakecmd`, `supervisor/attention` and `doctor`. It fails on a new module.
+- [x] Add a layout test: each host tool that a skill or reference names has a row with a fallback in `hosts.md`. Add the missing rows (for example `CronDelete`).
+- [x] Test the hooks, watch, question, limit wake-up and recover flows with a Claude Code chat, a Codex chat and an unknown host with no hooks. A test adds an invented host to the table and changes no other code.
+- [x] Docs: add "Add a new host" to `hosts.md`. The README, `hosts.md`, `control.md` and `recovery.md` say that any terminal works and that Orca is optional. `recovery.md` and `probe host-lifetime` name "end the chat" first, with the Orca profile switch as an example.
+- [x] Run the test files of this task.
 
 ### Task 5: Wait for a lost network in the run
 

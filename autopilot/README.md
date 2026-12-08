@@ -220,7 +220,7 @@ commits) come together: with the next important event, or after 30 minutes.
 | Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan draft (accept or revise), the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
 | You don't answer | Each critical question has a recommended answer, chosen with a reason, and a response time that fits it: 10 min for planner questions, 15 min for triage, 30 min for the plan draft, 60 min for the epic draft, the design review and the decision to implement (each question is shown again once before it ends; say "wait" for more). Then the recommendation is taken and the work continues to the end. `decide = 0` means: do not ask about implementation. Response times are the only autopilot setting: set them in the repository's `.autopilot/config` (committed) or your `~/.config/autopilot/config`. Installing software and credentials always wait for you. |
 | You ask about or change the run mid-way | The chat that started it stays in charge: it answers from the log and the branch's commits while the run continues. Code, plan or model changes go through a safe point: "pause after this task", change, "resume". `resume` refuses while ticked work has no commit, and lists the files to commit or discard. |
-| The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (Orca tab, tmux, WezTerm, kitty or iTerm2), which works for Claude Code, Codex or any other agent CLI. For a flow in an Orca chat with no tab, it sends the line with `orca agent send`. Otherwise it shows a desktop notification. The chat then posts the updates you missed. For a flow, the wake line is `autopilot: reattach to flow <flow>`, one per flow, and the chat continues with `AP flow next`. |
+| The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (tmux, WezTerm, kitty, iTerm2 or an Orca tab), which works for Claude Code, Codex or any other agent CLI. For a flow in an Orca chat with no tab, it sends the line with `orca agent send`. Otherwise it shows a desktop notification. The chat then posts the updates you missed. For a flow, the wake line is `autopilot: reattach to flow <flow>`, one per flow, and the chat continues with `AP flow next`. |
 | You change the account of the chat | Another `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, or a new `/login`, at any stage and with or without a limit. Autopilot moves the runs of the old account to the new one at once and does not wait for the old reset. See "After an Account Change" below. |
 | The host ends the chat | The supervisor does not belong to the chat. It starts as a user job with a clean environment: no `ORCA_*`, `CLAUDE_CODE_*` or other session variable, so the host has nothing to match when it ends the chat. The job is a LaunchAgent on macOS, `systemd-run --user` on Linux and a job breakaway on Windows (with no console window, so closing a window cannot stop the run), with a plain detached start as the last fallback. While a run is active, the supervisor also holds an idle-sleep assertion (`caffeinate` on macOS, `systemd-inhibit` on Linux, `SetThreadExecutionState` on Windows), so limit retries happen on time. A sleep that you start (lid close, sleep command) still stops the run until the machine wakes. `doctor --json` shows the launch method and the sleep guard of each active session, and `AP probe host-lifetime` checks what survives the end of a chat. |
 | A Codex session is resumed | ralphex resumes a Codex session through `codex_command` as `exec <options> resume <id> -`, so the wrapper must pass every argument on. The generated wrapper does. `doctor` lists an older generated wrapper (`AP upgrade-wrapper` writes it again and keeps its doc lists) and warns about a hand-written wrapper that may drop arguments. `AP probe codex-resume` checks with the real `codex` and `agrouter` that a resume keeps the session; it needs a classifier key and Codex quota. |
@@ -718,6 +718,9 @@ codex plugin add code-explainer@svtlv-cc-stuff        # optional
 
 Local development: `claude --plugin-dir ./autopilot`.
 
+Autopilot works in any terminal and in any agent host. Orca is optional: it
+only adds one more way to wake an idle chat.
+
 Any other agent host that loads `SKILL.md` skills (Gemini CLI, OpenCode,
 Cursor, Copilot, ...): copy or symlink the five directories in
 `autopilot/skills/` side by side into the host's skills directory (they
@@ -741,7 +744,8 @@ autopilot commands; session state falls back to `.git/autopilot` (the main
 checkout's `.git`, shared by all its worktrees) when the home directory is
 not writable. The host and the executor are independent:
 a Codex or Gemini host can drive runs executed by Claude Code, and the
-other way round.
+other way round. To give another host its own tools, see "Add a New Host" in
+[hosts.md](skills/autopilot/references/hosts.md).
 
 ## Limitations
 
@@ -760,8 +764,8 @@ other way round.
 - Planning runs through the runner's numbered-answer fallback, so the
   planner's questions arrive as plain text, not a fuzzy picker.
 - Waking by typing needs a terminal that can be typed into from outside
-  (Orca, tmux, WezTerm, kitty or iTerm2). A flow in an Orca chat gets the line with
-  `orca agent send`. Elsewhere you get a desktop notification on macOS
+  (tmux, WezTerm, kitty, iTerm2 or Orca). A flow in an Orca chat gets the line with
+  `orca agent send`. In every other terminal you get a desktop notification on macOS
   and Linux, none on Windows. A closed terminal leaves the run going; the
   hooks or the `autopilot-run` skill pick it up in the next chat in the repository.
 - The wake-up at a limit reset needs a flow and the reset time of a runner

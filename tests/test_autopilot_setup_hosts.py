@@ -33,8 +33,6 @@ HOSTS_MD = SKILLS / 'autopilot/references/hosts.md'
 SETUP_TEXTS = [SKILLS / 'autopilot-setup/SKILL.md',
                *sorted((SKILLS / 'autopilot-setup/references').glob('*.md')),
                SKILLS / 'autopilot/references/preflight.md']
-HOST_TOOLS = re.compile(r'\b(AskUserQuestion|PushNotification|SendMessage|CronCreate|'
-                        r'ScheduleWakeup|run_in_background)\b')
 README = ROOT / 'autopilot/README.md'
 FINAL_CHECK = SKILLS / 'autopilot-setup/references/final-check.md'
 LIMITS = SKILLS / 'autopilot/references/limits.md'
@@ -190,15 +188,6 @@ class TextsForEachHost(unittest.TestCase):
         if text.startswith('---'):
             text = text.split('---', 2)[2]
         return ' '.join(text.split())
-
-    def test_each_host_tool_has_a_fallback_in_hosts_md(self):
-        table = HOSTS_MD.read_text(encoding='utf-8').split('## Optional, With Fallbacks')[1]
-        table = table.split('\n## ')[0]
-        used = {name for path in SETUP_TEXTS for name in HOST_TOOLS.findall(self.body(path))}
-        self.assertIn('AskUserQuestion', used)
-        for name in used:
-            with self.subTest(tool=name):
-                self.assertIn(name, table)
 
     def test_a_sandbox_decides_by_capability_and_not_by_the_host_name(self):
         for path in SETUP_TEXTS:

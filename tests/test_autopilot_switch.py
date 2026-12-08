@@ -42,8 +42,6 @@ class SwitchCase(accounts.SwitchCase):
 
     def setUp(self):
         super().setUp()
-        for name in [n for n in os.environ if n.startswith('ORCA_')]:
-            del os.environ[name]  # SwitchCase of the account tests puts the environment back
         os.environ['RALPHEX_CONFIG_DIR'] = str(self.tmp_home / 'none')
         self.repo = self.tmp_home / 'repo'
         self.repo.mkdir()

@@ -15,7 +15,7 @@ SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 ENTRY = SCRIPTS / 'autopilot.py'
 PACKAGE = SCRIPTS / 'autopilot_driver'
 sys.path.insert(0, str(SCRIPTS))
-from autopilot_driver import supervisor  # noqa: E402
+from autopilot_driver import hostenv, probe, supervisor  # noqa: E402
 from autopilot_driver.cli import build_parser  # noqa: E402
 
 SKILLS = ROOT / 'autopilot/skills'
@@ -704,6 +704,123 @@ class AccountSwitchDocs(unittest.TestCase):
         rules = self.section(ROOT / 'AGENTS.md', '## Autopilot Test Isolation')
         self.assertIn('`tests/temp_home.py`', rules)
         self.assertTrue((ROOT / 'tests/temp_home.py').is_file())
+
+
+# the modules that may name Orca, the terminal app: each one works without it too
+ORCA_MODULES = {'wake', 'account', 'hostenv', 'probe', 'jobs', 'chataccount', 'cli', 'watchdog',
+                'watchdogjob', 'wakeplan', 'wakecmd', 'supervisor/attention', 'doctor'}
+# the tools of one agent host that a text can name with no other mark
+HOST_TOOL_RE = re.compile(
+    r'\b(AskUserQuestion|CronCreate|CronDelete|CronList|PushNotification|ScheduleWakeup|SendMessage|'
+    r'TaskOutput|TaskStop|TodoWrite|ToolSearch|WebFetch|WebSearch|run_in_background|subagent_type|'
+    r'apply_patch|exec_command|request_user_input|spawn_agent|update_plan|wait_agent|write_stdin)\b')
+# a tool with a name of one common word counts as `Name` and as "the Name tool"
+WORD_TOOL_RE = re.compile(r'`(Agent|Bash|Edit|Glob|Grep|Monitor|Read|Skill|Task|Write)`|'
+                          r'\b(Agent|Bash|Edit|Glob|Grep|Monitor|Read|Skill|Task|Write) tool\b')
+# `TwoWords` in a skill is a host tool, when it is no name of the driver and none of these examples
+CODE_NAME_RE = re.compile(r'`([A-Z][a-z]+(?:[A-Z][a-z]+)+)`')
+EXAMPLE_NAMES = {'SaveDigest', 'TriggerDigest'}
+# the last column of a table in hosts.md that says what a host without the tool does
+FALLBACK_HEADS = ('Fallback', 'When missing', 'Another host or terminal')
+
+
+def host_tools(text, code):
+    """The host tools that a skill or a reference names. code: the source of the driver."""
+    found = set(HOST_TOOL_RE.findall(text))
+    found.update(a or b for a, b in WORD_TOOL_RE.findall(text))
+    found.update(name for name in CODE_NAME_RE.findall(text)
+                 if name not in EXAMPLE_NAMES and not re.search(rf'\b{name}\b', code))
+    for line in re.findall(r'(?m)^allowed-tools: (.+)$', text):
+        found.update(name.strip() for name in line.split(','))
+    return found
+
+
+def fallback_rows(text):
+    """The cells before the fallback, as one text, of each table row of hosts.md that has one."""
+    head = None
+    for line in text.splitlines():
+        if not line.startswith('|'):
+            head = None
+            continue
+        cells = [cell.strip() for cell in line.replace('\\|', '/').strip('|').split('|')]
+        if head is None:
+            head = cells[-1]
+        elif head in FALLBACK_HEADS and cells[-1].strip('-— '):
+            yield ' '.join(cells[:-1])
+
+
+class AnyTerminalAndHost(unittest.TestCase):
+    """Autopilot needs no Orca and no tool of one agent host."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def modules_with(self, pattern):
+        return {path.relative_to(SCRIPTS).with_suffix('').as_posix().replace('autopilot_driver/', '')
+                for path in [ENTRY, *package_modules()]
+                if re.search(pattern, path.read_text(encoding='utf-8'))}
+
+    def test_only_the_listed_modules_name_orca(self):
+        named = self.modules_with('(?i)orca')
+        self.assertIn('wake', named)
+        self.assertEqual(sorted(named - ORCA_MODULES), [])
+
+    def test_the_host_table_is_the_only_place_of_the_host_variables(self):
+        names = {name for host in hostenv.HOSTS
+                 for name in (*host.markers, *host.sandbox, *host.no_network, host.session_id)
+                 if name}
+        self.assertIn('CODEX_THREAD_ID', names)
+        for name in sorted(names):
+            with self.subTest(variable=name):
+                # capabilities: the sandbox check of the Codex CLI, also in another host
+                self.assertLessEqual(self.modules_with(rf'\b{name}\b'),
+                                     {'hostenv'} | ({'capabilities'} if name == 'CODEX_SANDBOX'
+                                                    else set()))
+
+    def test_each_host_tool_has_a_row_with_a_fallback(self):
+        code = '\n'.join(path.read_text(encoding='utf-8') for path in package_modules())
+        rows = list(fallback_rows(self.text('hosts.md')))
+        self.assertGreater(len(rows), 10)
+        used = {}
+        for path in sorted(SKILLS.rglob('*.md')):
+            for name in host_tools(path.read_text(encoding='utf-8'), code):
+                used.setdefault(name, path.relative_to(SKILLS).as_posix())
+        self.assertLess({'Agent', 'AskUserQuestion', 'Bash', 'CronDelete', 'SendMessage',
+                         'run_in_background'}, set(used))
+        for name, path in sorted(used.items()):
+            with self.subTest(tool=name, named_in=path):
+                self.assertTrue(any(re.search(rf'\b{name}\b', row) for row in rows),
+                                f'hosts.md has no row with a fallback for {name}')
+
+    def test_the_finder_of_host_tools(self):
+        text = ('---\nallowed-tools: Bash, CronCreate\n---\nUse `NewHostTool`, the Agent tool or '
+                '`Monitor`; run it with run_in_background. Read the file. `FlowError` and '
+                '`SaveDigest` are no tools.')
+        self.assertEqual(host_tools(text, 'class FlowError'), {
+            'Bash', 'CronCreate', 'NewHostTool', 'Agent', 'Monitor', 'run_in_background'})
+        table = ('| Tool | Use | Fallback |\n|---|---|---|\n| A | x | plain text |\n| B | x | — |\n'
+                 '\n| Tool | Use |\n|---|---|\n| C | x |\n')
+        self.assertEqual(list(fallback_rows(table)), ['A x'])
+
+    def test_the_documents_say_that_any_terminal_works(self):
+        for path in (ROOT / 'autopilot/README.md', *(SKILLS / 'autopilot/references' / name for name
+                     in ('hosts.md', 'control.md', 'recovery.md'))):
+            with self.subTest(file=path.name):
+                text = ' '.join(path.read_text(encoding='utf-8').split())
+                self.assertRegex(text, r'(?i)\bany terminal\b[^.]*\.?[^.]*Orca is optional')
+
+    def test_the_lifetime_check_ends_a_chat_of_any_host(self):
+        steps = self.section('recovery.md', '## Checking What Survives the End of a Chat')
+        self.assertRegex(steps, r'2\. End the chat, [^.]*for example [^.]*switch the profile in Orca')
+        self.assertTrue(probe.NEXT_STEP.startswith('End this chat (for example in Orca: '))
+
+    def test_hosts_md_says_how_to_add_a_host(self):
+        body = self.section('hosts.md', '## Add a New Host')
+        for field in hostenv.Host._fields:
+            with self.subTest(field=field):
+                self.assertIn(f'| `{field}` |', body)
+        self.assertIn('works with no change', body)
+        self.assertIn('Change no other code', body)
+        self.assertIn('`HOSTS` in `scripts/autopilot_driver/hostenv.py`', body)
 
 
 class InstallDocWindowsRows(unittest.TestCase):

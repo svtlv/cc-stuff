@@ -18,6 +18,9 @@ failed ─► classify ─► known fix? ──yes──► apply ─► log ─
 playbook starts where the driver gives up: fatal errors, the restart limit,
 or the same error three times.
 
+Recovery works the same in any terminal and in any agent host. Orca is
+optional.
+
 Every question of this playbook is timed (`recovery` or `limit`), unless
 the table says that only the user can fix it. Show it as plain text with a
 push notification, as the last part of the message, and end the turn
@@ -368,7 +371,8 @@ three dummy processes, so it costs no run.
 1. Run `AP probe host-lifetime`. It starts the dummies `inherited` (host
    variables kept), `clean` (clean environment) and `job` (the user job, as
    the supervisor starts) and prints their pids.
-2. End the Orca chat through a profile switch.
+2. End the chat, in the way that it ended before: for example close the
+   terminal, quit the app or switch the profile in Orca.
 3. Run `AP probe host-lifetime --report`. Read which dummies `survived`.
 4. Run `AP probe host-lifetime --stop`, so no dummy stays.
 

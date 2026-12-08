@@ -1,22 +1,25 @@
 """Wake the owner chat: its terminal tab or its Orca chat, the wake line and desktop notices.
 
 The wake line goes to one target only, in this order (`deliver`): typed into the tab, else
-`orca agent send`, else a desktop notification. A missing or failed command goes to the next.
+`orca agent send`, else a desktop notification. A missing or failed command goes to the next. So
+any terminal and any agent host works, and Orca is optional.
 """
 import contextlib
 import os
 import shutil
 import sys
 
-from . import common
+from . import common, hostenv
 
 SENT_TO_AGENT = 'sent to the Orca chat'
 NOTIFIED = 'notification'
 
 
 def host_session_id():
-    """The chat that runs this command (Claude Code or Codex), or None elsewhere."""
-    return os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID')
+    """The id of the chat that runs this command, in a host that gives one (`hostenv.HOSTS`);
+    None elsewhere."""
+    ids = (os.environ.get(host.session_id) for host in hostenv.HOSTS if host.session_id)
+    return next(filter(None, ids), None)
 
 
 # Terminals that tell a process which tab it runs in and can type a line into that tab.
