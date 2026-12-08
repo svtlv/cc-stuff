@@ -42,6 +42,8 @@ SUPERVISOR_METHODS = {
     'login': ['wait_out_login', 'wait_restored_login', 'login_flow', 'ask_login',
               'login_answered', 'login_pause', 'login_question_over', 'login_renewed',
               'end_login', 'leave_login'],
+    'network': ['wait_out_network', 'wait_restored_network', 'network_pause', 'give_up_network',
+                'note_progress', 'end_network'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
                 'review_plan_file', 'process_inbox', 'take_switch', 'take_answer',
                 'queue_answer_line', 'deliver', 'set_deadline', 'check_deadline', 'extend_pending',
@@ -266,7 +268,8 @@ class DocsMatchTheDriver(unittest.TestCase):
 
 
 TEST_ONLY_HOOKS = re.compile(
-    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE|AUTOPILOT_WATCHDOG)\b')
+    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE|AUTOPILOT_NET_CHECK|'
+    r'AUTOPILOT_WATCHDOG)\b')
 
 
 class TestOnlyHooksStayHidden(unittest.TestCase):
@@ -301,7 +304,7 @@ class TestOnlyHooksStayHidden(unittest.TestCase):
         text = DRIVER_DOC.read_text(encoding='utf-8')
         hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
         for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE',
-                     'AUTOPILOT_WATCHDOG'):
+                     'AUTOPILOT_NET_CHECK', 'AUTOPILOT_WATCHDOG'):
             self.assertIn(f'`{name}=', hooks)
 
 

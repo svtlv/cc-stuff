@@ -192,7 +192,9 @@ the effort and the `Plan:` line. The table says what to add or do on top.
 | `auto-answered` | The line (what was chosen without a reply, and why). |
 | `limit` / `limit-cleared` | The line, with the reset as a clock time. See `limits.md`. |
 | `login` / `login-restored` | The line. The user logs in, not the agent. Show the login question or `PROMPT` as it is, with no recommendation. Answer it only after the user says so. |
+| `network` / `network-restored` | The line. The driver waits for the network: do nothing. |
 | `failed`, category `limit` | Reset is hours away: pick and recommend an option per "Long Limits" in `limits.md`; `ask-timer` with `--decision limit` (30 min), shown in plain text with a push notification. |
+| `failed`, category `network` | No network for 24 hours. When the network is on, run `AP resume <session>`. Change no plan and no code. |
 | `lost` | The supervisor died. Do what the last lines of `AP next` say: `RESUMED as <id>`: watch that session. `resume:`: run that command. `no resume yet`: ask the user first. `no resume needed`: resume nothing ("After a Kill" in `recovery.md`). |
 | `ACCOUNT CHANGED` | The lines. Then run the command of the `next:` line and watch the new id. Do not run `AP resume` for a session that the driver moves ("After an Account Change" in `control.md`). |
 | `failed` | Show the error in one or two lines, then recover on your own per `recovery.md`: known fix or diagnosis (a read-only subagent may help), log every step, start again with the same `--flow`. Stop only when recovery needs the user or 3 rounds are used. |

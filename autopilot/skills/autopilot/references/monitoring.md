@@ -205,6 +205,7 @@ each, and commits outside tasks (review fixes) get their own line.
 | `stalled` (no output for 20 min) | `⚠` | Read the last lines of `log` and add one plain sentence on what it is stuck on; recover only when the process is gone |
 | `limit`, `limit-cleared` | `⏸`, `▶` | The reset as a clock time, per `limits.md` |
 | `login`, `login-restored` | `⏸`, `▶` | None. The run is paused until the login works. Show the login question (or the prompt) to the user. Never answer it yourself and never log in for the user |
+| `network`, `network-restored` | `⏸`, `▶` | None. The run waits until the network is back, then it goes on by itself ("The Lost Network" in `driver.md`) |
 | `auto-answered` | `⏱` | None |
 | `state-restored` | `⚠` | None. The run goes on. When the line says that the flow record is lost, see "A Lost State Folder and Mirror" in `recovery.md` |
 | `failed` | `✗` | One or two lines of diagnosis, then recovery (`recovery.md`) |
@@ -223,6 +224,7 @@ Final report: always, whatever the outcome, per `report.md`.
 | `failed` with category `limit` | The reset is far away: decide per "Long Limits" in `limits.md`. |
 | `failed` | Show `last_error` and `recent_errors` in one or two lines, then recover on your own per `recovery.md`: apply the known fix or diagnose, log it, start again with the same `--flow`. Stop only when recovery needs the user or the 3 rounds are used. |
 | `lost` | The supervisor died; nothing failed. Do what the last lines of `AP next` say. `resume:` gives `AP resume <session>` now; in a flow with workers run `AP flow recover --flow <flow>` ("After a Kill" in `recovery.md`). `RESUMED as <new id>`: the watchdog or another chat resumed it, so run `AP next <new id>`. `no resume yet`: ask the user first ("The Watchdog" in `recovery.md`). |
+| `failed` with category `network` | No network for 24 hours. When the network is on, run `AP resume <session>`. Change no plan and no code. |
 | `failed` with category `watchdog` | The watchdog restarted the work 3 times with no progress. Find the cause before the next resume ("The Watchdog" in `recovery.md`). |
 | `stale-answer` event | An answer arrived for an old prompt and was dropped. Run `next` and answer the current prompt. |
 | `needs-input` event | See "Unattended Defaults". |

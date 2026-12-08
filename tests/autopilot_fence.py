@@ -9,6 +9,10 @@ the fence to the temporary folder that holds their own temporary repository.
 The watchdog fence: AUTOPILOT_WATCHDOG=off (test only) stops the driver from starting a watchdog
 and from making, changing or removing its user job, in every test and every child process.
 
+The network fence: AUTOPILOT_NET_CHECK=on (test only) makes the network check of the driver pass with
+no connection, in every test and every child process. A test of a lost network patches the check or
+sets `off`.
+
 The home: `temp_home` gives the test process and its children a temporary home folder.
 
 The Orca fence: each `ORCA_*` variable and the `orca` command of the `PATH` go away. So no test
@@ -27,6 +31,7 @@ import temp_home  # noqa: F401  (a test file that runs alone gets the temporary 
 FENCE = tempfile.mkdtemp(prefix='ap-fence-')
 os.environ['AUTOPILOT_MIRROR_FENCE'] = FENCE
 os.environ['AUTOPILOT_WATCHDOG'] = 'off'
+os.environ['AUTOPILOT_NET_CHECK'] = 'on'
 atexit.register(shutil.rmtree, FENCE, True)
 
 

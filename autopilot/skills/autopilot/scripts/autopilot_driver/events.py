@@ -340,6 +340,11 @@ def event_line(e):
         why = 'you answered' if e.get('how') == 'answer' else 'the login works again'
         return (f"▶ The {e.get('tool')} login pause ended after {e.get('minutes')} min "
                 f"({why}); the work continues.")
+    if k == 'network':
+        return (f"⏸ The {e.get('tool')} CLI cannot reach its API: the network is off or blocked. The run "
+                'waits for it and goes on by itself. Finished tasks are kept.')
+    if k == 'network-restored':
+        return f"▶ The network is back after {e.get('minutes')} min; the work continues."
     if k == 'needs-input':
         return f"⚠ Still needs input: {e.get('question')}. No safe answer: reply to it."
     if k == 'auto-answered':

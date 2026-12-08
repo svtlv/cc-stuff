@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import common, hostenv, loginwait, resumematch
+from .. import common, hostenv, loginwait, netwait, resumematch
 from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
@@ -81,7 +81,8 @@ class SupervisorCore(RestoreMixin):
         self.state.setdefault('task_log', {})
         self.router_mark = None  # (agrouter.log path, size) when a codex step started
         self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
-        self.refused_login = None  # the tool whose login failed the last attempt (classify)
+        # the tool whose login, or whose network, failed the last attempt (classify)
+        self.refused_login = self.cut_off = None
         # a restored limit that the new runner has not come to yet: its start lines do not end it
         self.limit_kept = bool(self.restored and self.state.get('limit'))
         try:
@@ -123,6 +124,8 @@ class SupervisorCore(RestoreMixin):
         self.state['last_seq'] = self.state['seq']
 
     def event(self, kind, **data):
+        if self.state.get('network'):  # a wait for the network: progress ends it
+            self.note_progress(kind)
         if kind in ('done', 'failed', 'stopped'):
             self.state['ended'] = now()
         if kind not in WAIT_QUIET:
@@ -389,6 +392,9 @@ class SupervisorCore(RestoreMixin):
             lines, 'codex' if reviewer or self.codex_step(section) else 'claude')
         if self.refused_login:
             return 'login', f'the {self.refused_login} login does not work'
+        self.cut_off = netwait.failed_tool(lines)
+        if self.cut_off:
+            return 'network', netwait.error_text(self.cut_off)
         if FATAL_RE.search(text):
             return 'fatal', err
         # a runner that failed before it came to a restored limit did not fail because of it
@@ -412,7 +418,8 @@ class SupervisorCore(RestoreMixin):
             self.event('stopped', reason=problem)
             return
         self.report_restored()
-        if not self.wait_restored_limit() or not self.wait_restored_login():
+        if not self.wait_restored_limit() or not self.wait_restored_login() \
+                or not self.wait_restored_network():
             return
         max_restarts = int(self.meta.get('max_restarts', 5))
         streak, last_sig = 0, None
@@ -450,6 +457,10 @@ class SupervisorCore(RestoreMixin):
                 continue
             category, err = self.classify()
             self.state['last_error'] = err
+            if category == 'network':
+                if self.wait_out_network(self.cut_off):
+                    continue
+                return
             with self.lock:
                 recent = '\n'.join(self.buf.splitlines()[-60:])
             # a login error names its tool: the one of Claude never skips the review
