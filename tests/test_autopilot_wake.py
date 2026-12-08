@@ -244,6 +244,15 @@ class AfterAKill(WakeFlow):
         self.assertTrue(record['taken'])
         self.assertEqual(len(self.decisions()), 1)
 
+    def test_a_rerun_after_a_cancel_that_came_between_arms_it_again(self):
+        with kill_at('wake.record.done'), self.assertRaises(Killed):
+            wakeplan.arm(self.flow, self.at, 'usage limit')
+        with kill_at('wake.log.before'), self.assertRaises(Killed):
+            wakeplan.arm(self.flow, self.at, 'usage limit')
+        wakeplan.write(self.flow, dict(self.record(), at=None))
+        self.assertEqual(wakecmd.arm(self.flow, str(self.at))['at'], self.at)
+        self.assertEqual(self.open_journals(), [])
+
     def test_another_time_after_a_kill_logs_both_wake_ups(self):
         # the record is written, with and without the marker of its step
         for point in ('wake.record.done', 'wake.log.before'):

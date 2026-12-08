@@ -272,6 +272,9 @@ def arm(flow, at, reason, by='chat'):
         if changed:
             record = commit(flow, ops, new_record(info, at, reason, by,
                                                   episode_for(episodes(flow), at)))
+            if record.get('at') is None:  # cancelled between the kill and this run
+                record = commit(flow, ops, new_record(info, at, reason, by,
+                                                      episode_for(episodes(flow), at)))
         elif by == 'chat' and record.get('by') != by:
             record = dict(record, by=by)
             write(flow, record)
