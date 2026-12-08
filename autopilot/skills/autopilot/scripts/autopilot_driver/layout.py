@@ -3,7 +3,7 @@ from pathlib import Path
 
 from . import common
 from .common import die, emit
-from .ini import cli_config_paths, merged
+from .ini import cli_config_paths, runner_settings
 from .plancheck import TASK_HEADER_RE, scan
 
 DESIGNS_DIR = 'docs/designs'
@@ -48,7 +48,7 @@ def rel(repo, path):
 
 def plans_dir(repo):
     """(path relative to the repo, source) of the effective runner plans_dir."""
-    value = merged(cli_config_paths(repo)).get('', {}).get('plans_dir', '').strip().strip('"\'')
+    value = runner_settings(cli_config_paths(repo)).get('plans_dir', '')
     if not value:
         return DEFAULT_PLANS_DIR, 'default'
     path = Path(value)

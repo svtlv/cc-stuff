@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
     account, chataccount, cli, common, control, flows, hooks, jobs, limits, quota, sessions,
     supervisor, timing)
+import autopilot_ready  # noqa: E402
 from test_autopilot import FAKE, python_tool  # noqa: E402
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
@@ -49,6 +50,8 @@ class TempHome(unittest.TestCase):
                                                       'USERPROFILE': str(self.tmp_home)})
         patch.start()
         self.addCleanup(patch.stop)
+        for name in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):  # the account of the caller
+            os.environ.pop(name, None)  # patch.dict restores them
 
     def profile_dir(self, name):
         return str(self.tmp_home / 'orca' / 'claude-profiles' / name / 'home')
@@ -478,6 +481,7 @@ class DriverProcess(TempHome):
         self.repo = self.tmp / 'repo'
         self.repo.mkdir()
         subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        autopilot_ready.hidden(self.repo)
         fake = self.tmp / ('fake-cli.py' if os.name == 'nt' else 'fake-cli')
         fake.write_text(f'#!{sys.executable}\n' + FAKE, encoding='utf-8')
         fake.chmod(0o755)
@@ -497,7 +501,8 @@ class DriverProcess(TempHome):
                         AGROUTER_CONFIG_DIR=str(self.tmp / 'no-router-config'),
                         AUTOPILOT_CONFIG=str(self.tmp / 'no-autopilot-config'),
                         AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), FAKE_COUNTER=str(self.tmp / 'counter'),
-                        PATH=str(clis) + os.pathsep + os.environ['PATH'])
+                        PATH=autopilot_ready.tool_path(
+                            str(clis) + os.pathsep + os.environ['PATH']))
         for var in ('ORCA_TERMINAL_HANDLE', 'TMUX', 'TMUX_PANE', 'WEZTERM_PANE', 'KITTY_WINDOW_ID',
                     'KITTY_LISTEN_ON', 'ITERM_SESSION_ID', 'CLAUDE_CODE_SESSION_ID',
                     'CODEX_THREAD_ID', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'):

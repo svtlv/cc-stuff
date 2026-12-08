@@ -85,8 +85,8 @@ Never use a blocking dialog for a timed question.
 | Question | Kind |
 |---|---|
 | Triage (`triage`), the epic draft and the design review (`design`), the decision to implement (`decide`), every critical worker question | Timed: plain text, then the notification |
-| An update, an incomplete setup or doc drift in the setup gate (`preflight`) | Timed: plain text, then the notification |
-| The task description (Step 1), missing tools (Step 0), the offer to continue an active flow, a plan to pick (`plan_pick`), free text without a default | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
+| An optional item, an update or doc drift in the setup gate (`preflight`) | Timed: plain text, then the notification |
+| The task description (Step 1), a required setup item (Step 0), the offer to continue an active flow, a plan to pick (`plan_pick`), free text without a default | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 
 **Note:** a timed question has a response time. The recommended answer is
 taken when the time ends, so the user may be away. An untimed question
@@ -94,13 +94,12 @@ waits for the user.
 
 ## Step 0 — Setup Gate
 
-Before anything else, even before asking for a task, follow
-`references/preflight.md`. When ralphex.windows or agrouter is not
-installed, ask to run the `autopilot-setup` skill and do not continue until
-setup succeeds or the user stops. When a newer release of either tool
-exists, offer the upgrade first (it is never forced). After setup, resume
-this flow with the original arguments. The workers skip their own gate,
-since this one already ran.
+First run `AP flow list --active`. When a flow of this repository is still
+active, offer to continue it with `AP flow next --flow <flow>`. A continued
+flow has no gate. For new work, follow `references/preflight.md` before
+anything else, even before asking for a task. A required item waits for
+setup with no time limit. After "Setup is complete", continue with the
+original request and arguments. Workers and inline mode skip the gate.
 
 ## Step 1 — Route the Input
 
@@ -113,10 +112,7 @@ since this one already ran.
 Text after `--` goes to the workers: planning flags (such as
 `--plan-model=...`) to planning, execution flags (such as `--tasks-only`)
 to the run. A `--worktree` flag means "new worktree" for a SIMPLE run.
-
-First run `AP flow list --active`. When a flow of this repository is
-still active, offer to continue it with `AP flow next --flow <flow>`
-before a new one starts.
+`flow start` gets all of them, after `--`.
 
 ## Step 2 — Triage
 

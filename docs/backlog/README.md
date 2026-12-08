@@ -55,8 +55,18 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 - [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
   `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
 - [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).
+- [Isolate the resume tests from test runs of other checkouts](20261207-autopilot-resume-tests-match-other-checkouts.md) (P3).
+  A fixed plan path lets a runner of another worktree match, so the resume is refused.
+- [Keep notification secrets of a run log out of the chat](20261207-autopilot-runner-log-notification-secrets.md) (P2).
+  A ralphex send error can hold a webhook URL, and autopilot shows log lines.
+- [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).
+  Only the check of the repository tools skips the current folder today.
+- [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
+  A user config can change their results.
 
 ## Later (`worth: later`)
 
 - [Stop the runner gracefully when SIGINT is ignored by the parent shell](20261206-autopilot-stop-with-ignored-sigint.md) (P3).
 - [Keep the prompt timer and its queue question together](20261207-autopilot-held-prompt-timers.md) (P3).
+- [Simplify the agent rule and the setup lines of doctor](20261208-autopilot-simplify-setup-checks.md) (P3).
+  Four functions hold the agent rule, and doctor keys its setup lines by their text.

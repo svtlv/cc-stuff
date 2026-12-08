@@ -204,6 +204,12 @@ class EpicRepo(FlowRepo):
         git(self.repo, 'push', '-q', 'origin', self.branch)
         self.n = 0
 
+    def untrack_config(self):
+        """For a test that needs a runner config that Git does not track."""
+        git(self.repo, 'rm', '-q', '.ralphex/config')
+        git(self.repo, 'commit', '-q', '--amend', '--no-edit')  # the history keeps one commit
+        git(self.repo, 'push', '-qf', 'origin', self.branch)
+
     def start(self, text=SMALL):
         self.write(DESIGN, text)
         flow = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']
@@ -277,6 +283,7 @@ class EpicRepo(FlowRepo):
 class DesignStart(EpicRepo):
 
     def test_design_start_makes_the_epic_and_moves_no_other_dirty_file(self):
+        self.untrack_config()
         self.write('wip.txt', 'my own work\n')
         self.write('README.md', 'readme, edited\n')
         self.write('.ralphex/config', 'executor = claude\n')
@@ -693,6 +700,7 @@ class DesignStartMoves(EpicRepo):
         self.assertFalse((Path(out['worktree']) / 'later.md').exists())
 
     def test_a_new_config_and_the_runner_progress_stay(self):
+        self.untrack_config()
         flow = self.flow(**{'.ralphex/config': 'executor = claude\n',
                             '.ralphex/scripts/review.sh': 'exit 0\n',
                             '.ralphex/progress/progress-x.txt': 'log\n'})
@@ -1715,6 +1723,7 @@ class MergeCleanup(EpicRepo):
         return [d for d in common.read_jsonl(path) if d.get('cleanup')]
 
     def merged_story(self, files=None):
+        self.untrack_config()
         flow, _ = self.start()
         wt, _ = self.story(flow, '1', files or {'a.txt': 'a\n'})
         return flow, wt, self.flow_json(flow)['steps']['1']['branch']

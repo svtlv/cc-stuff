@@ -36,7 +36,7 @@ import threading
 from pathlib import Path
 
 from . import common, docsconfig
-from .ini import cli_config_paths, merged
+from .ini import cli_config_paths, runner_settings
 
 PROBE = 'codex-resume'
 RUN_TIMEOUT_S = float(os.environ.get('AUTOPILOT_PROBE_CODEX_TIMEOUT_S', 300))
@@ -70,11 +70,11 @@ def find_wrapper(wrapper_arg):
     repo = common.git_root()
     if not repo:
         common.die('not inside a git repository: pass --wrapper <path>')
-    command = merged(cli_config_paths(repo)).get('', {}).get('codex_command')
+    command = runner_settings(cli_config_paths(repo)).get('codex_command')
     wrapper = docsconfig.parse_wrapper(repo, command)
     if not wrapper:
-        common.die('no Codex wrapper is configured (codex_command): run /autopilot-setup, '
-                   'or pass --wrapper <path>')
+        common.die('no Codex wrapper is configured (codex_command): run the autopilot-setup '
+                   'skill, or pass --wrapper <path>')
     if wrapper['style'] != 'autopilot':
         common.die(f"{wrapper['path']} is hand-written: pass --wrapper <path> to probe it "
                    'anyway')

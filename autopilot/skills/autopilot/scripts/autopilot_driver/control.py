@@ -16,7 +16,7 @@ from .flows import FlowError, load_flow, record_step, step_id
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
                 'max_restarts', 'created', 'flow', 'executor', 'policy', 'created_iso',
                 'repo_hash', 'plan_review', 'baseline', 'launch', 'account',
-                'executor_fallback_reason')
+                'executor_fallback_reason', 'path_rule')
 # extras that belong to one start only (op_id: the run --step that started it, restore_from: the
 # session that it resumed)
 FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from')
@@ -42,14 +42,16 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
             {'stop_after_task': bool(after_task), 'by': by, 'reason': reason}))
         return {'ok': True, 'session': sdir.name,
                 'status': 'stop queued' if after_task else 'stop cancelled'}
-    if common.pid_alive(st.get('pid')):
+    # owner_gone, not pid_alive: after a reboot another program can have a recorded pid
+    if not common.owner_gone(st.get('pid'), st.get('pid_token')):
         common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps({'stop': True}))
         for _ in range(150):
-            if not common.pid_alive(st.get('pid')):
+            if not common.pid_alive(st.get('pid')):  # owner_gone starts ps: not at each poll
                 break
             time.sleep(0.2)
-        common.kill_tree(st.get('pid'), graceful=False)
-    if common.pid_alive(st.get('child_pid')):
+        if not common.owner_gone(st.get('pid'), st.get('pid_token')):
+            common.kill_tree(st.get('pid'), graceful=False)
+    if not common.owner_gone(st.get('child_pid'), st.get('child_token')):
         common.kill_tree(st.get('child_pid'))
     end_lost(sdir, f'stopped by {by}')  # a supervisor that was killed wrote no end
     # a supervisor that was killed could not remove its own job from the service manager

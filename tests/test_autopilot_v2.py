@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import common, layout, sessions  # noqa: E402
 from test_autopilot import python_tool  # noqa: E402
 
@@ -49,7 +50,7 @@ class Repo(unittest.TestCase):
                         AGROUTER_CONFIG_DIR=str(base / 'no-router-config'),
                         AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
                         AUTOPILOT_STATE_DIR=str(base / 'state'), PYTHONUTF8='1',
-                        AUTOPILOT_WAKE='off')
+                        AUTOPILOT_WAKE='off', **autopilot_ready.NO_SANDBOX_CHECK)
         patcher = unittest.mock.patch.dict(os.environ, {'RALPHEX_CONFIG_DIR': self.env['RALPHEX_CONFIG_DIR']})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -69,6 +70,7 @@ class Repo(unittest.TestCase):
 
     def start_plan(self, *flags, args=('--desc', 'add caching'), env_extra=None):
         """Start `plan` with a runner that records its argv; (session.json, runner argv)."""
+        autopilot_ready.configs(self.repo)
         base = Path(self.tmp.name)
         fake = base / ('fake-cli.py' if os.name == 'nt' else 'fake-cli')
         fake.write_text(f'#!{sys.executable}\n' + ARGS_RUNNER, encoding='utf-8')

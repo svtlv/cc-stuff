@@ -1012,7 +1012,8 @@ class StartResult(unittest.TestCase):
             repo.mkdir()
             subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
             job = FakeJob(Path(tmp), method='systemd-run', manager=True)
-            usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True}}
+            usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True},
+                      'codex_executor': {}}
             cwd = os.getcwd()
             self.addCleanup(os.chdir, cwd)
             os.chdir(repo)
@@ -1176,7 +1177,8 @@ class Supervise(unittest.TestCase):
         self.assertEqual(FakeSupervisor.made[0].calls, ['run', 'linger'])
 
     def test_the_launch_record_holds_the_method_the_label_and_the_names_only(self):
-        env = {**SESSION_VARS, 'CLAUDE_CODE_OAUTH_TOKEN': 'secret-oauth-token', 'PATH': '/usr/bin'}
+        env = {**SESSION_VARS, 'CLAUDE_CODE_OAUTH_TOKEN': 'secret-oauth-token', 'PATH': '/usr/bin',
+               'AUTOPILOT_STATE_DIR': self.tmp.name}  # without it, the live state folder
         with unittest.mock.patch.dict(os.environ, env, clear=True):
             supervisor.cmd_supervise(self.args(launch_method='launchd', launch_label='l1'))
         text = (self.sdir / 'session.json').read_text()
@@ -1189,7 +1191,8 @@ class Supervise(unittest.TestCase):
         self.assertNotIn('secret-spawn-token', text)
 
     def test_a_clean_process_records_an_empty_host_vars_list(self):
-        with unittest.mock.patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True):
+        env = {'PATH': '/usr/bin', 'AUTOPILOT_STATE_DIR': self.tmp.name}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
             supervisor.cmd_supervise(self.args())
         launch = common.read_json(self.sdir / 'session.json')['launch']
         launch.pop('sleep_guard')  # the guard has its own tests below
@@ -1352,6 +1355,26 @@ class ResumeAndStop(unittest.TestCase):
                 self.assertEqual(control.stop_session(sdir)['status'], 'stopped')
         release.assert_called_once_with(None, None)
 
+    def stop_with(self, **state):
+        """The kill_tree mock of one stop of a session with this state."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp)
+            common.write_json(sdir / 'session.json', {})
+            common.write_json(sdir / 'state.json', dict(state, status='running'))
+            with unittest.mock.patch.object(common, 'kill_tree') as kill:
+                self.assertEqual(control.stop_session(sdir)['status'], 'stopped')
+        return kill
+
+    def test_a_stop_never_signals_a_pid_that_another_process_has_now(self):
+        old = 'the start of an earlier process'
+        kill = self.stop_with(pid=os.getpid(), pid_token=old, child_pid=os.getpid(),
+                              child_token=old)
+        kill.assert_not_called()
+
+    def test_a_stop_ends_the_runner_that_has_the_recorded_token(self):
+        kill = self.stop_with(child_pid=os.getpid(), child_token=common.own_token())
+        kill.assert_called_once_with(os.getpid())
+
     def test_a_stop_of_a_session_without_a_launch_record_runs_no_manager_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             sdir = Path(tmp)
@@ -1421,6 +1444,7 @@ class RunnerSurvives(unittest.TestCase):
         'supervisor/survive.py': [
             'SurviveMixin.give_up_state',     # the state folder cannot be written again
             'SurviveMixin.give_up_worktree'],  # the worktree of the run is gone
+        'toolcheck.py': ['stop_tree'],        # a check or test run that timed out, never a runner
     }
 
     def setUp(self):

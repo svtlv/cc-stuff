@@ -59,7 +59,7 @@ Takes a task from description to a pull request with the [ralphex](https://githu
 - `autopilot-design` writes an epic the way the runner's plan mode writes a plan: clarifying questions, a draft you accept or revise, then a high-level design with one story per future plan; it also converts an svtlv design into an epic
 - `autopilot-plan` only plans: it relays every clarifying question and plan draft (accept, revise, edit, reject) and stops with a plan file
 - `autopilot-run` only executes an existing plan: it reports the phase, the current task and what the run is doing now, quotes every error, and restarts failed attempts automatically
-- `autopilot-setup` installs or upgrades both tools, stores the classifier key (TypeSafe or OpenAI) in the global user config, writes a repository config with routed, pinned or fixed models and efforts, and offers the docs folders (`docs/designs`, `docs/plans`, `docs/backlog`)
+- `autopilot-setup` checks the setup first. It installs or upgrades the tools after a yes and writes the repository configs, with routed, pinned or fixed models or with "No router". You put the classifier key (TypeSafe or OpenAI) into your global user config. It offers ralphex notifications and the docs folders (`docs/designs`, `docs/plans`, `docs/backlog`), and ends with a check by use. New work waits for each required item. After a new tool version, it asks about each changed setting one time
 - Real problems that the current work does not fix become backlog items in `docs/backlog/`, one file per item, listed in the report
 
 **Claude Code:** `/autopilot:autopilot [task | plan file]`, `/autopilot:autopilot-design [task]`, `/autopilot:autopilot-plan [task]`, `/autopilot:autopilot-run <plan file>`, `/autopilot:autopilot-setup`

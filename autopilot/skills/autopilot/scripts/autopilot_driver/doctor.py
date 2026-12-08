@@ -1,22 +1,26 @@
-"""Repository config states and the doctor and config-summary commands."""
+"""The repository config problems and the doctor and config-summary commands."""
 import json
-import os
 import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
 
-from . import common, jobs, sleepguard
+from . import (capabilities, classifier, common, configchanges, gate, jobs, notify, sleepguard,
+               tools)
 from .patterns import ROUTER_SOURCES_MIN
-from .common import detect_host, die, emit, find_cli, ROUTER, state_root, WRAPPER_VERSION
-from .ini import cli_config_paths, ini_active, is_false, merged, router_config_paths
+from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
+from .findcli import find_cli
+from .ini import (cli_config_paths, ini_active, is_false, merged, redact, router_config_paths,
+                  runner_settings)
 from .timing import autopilot_config_paths, load_policy, POLICY
-from .templates import CONFIG_DEST, config_state, OBSOLETE_SECTIONS
+from .templates import OBSOLETE_SECTIONS
 from .docsconfig import claude_docs, doc_drift, parse_wrapper
 from .updates import (install_via, latest_versions, pending_updates, runner_version, skip_updates,
                       tool_info)
 from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
-                           runner_has_plan_review, spec_mode, spec_problems)
+                           runner_has_plan_review, sandbox_advice, spec_mode, spec_problems)
+from .gate import repo_config_states, routes_through_router
 from .sessions import list_sessions
 from .layout import detect_layout
 
@@ -66,11 +70,6 @@ def sleep_guard_report(launches):
     reason = next((text for text in failed if text), None) or found['reason']
     return {'tool': found['tool'], 'available': found['available'], 'reason': reason,
             'note': SLEEP_NOTE}
-
-
-def routes_through_router(repo, cfg):
-    return ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', '') or \
-        codex_routed(repo, cfg)
 
 
 def routing_docs(repo, cfg):
@@ -125,24 +124,28 @@ def cmd_config_summary(args):
     if not repo:
         die('not inside a git repository')
     cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
-    glob, local = merged([cpaths[0]]).get('', {}), merged([cpaths[1]]).get('', {})
-    eff = merged(cpaths).get('', {})
+    glob, local = runner_settings(cpaths[:1]), runner_settings(cpaths[1:])
+    eff = runner_settings(cpaths)
 
     def prop(key, default=None):
         source = 'local' if key in local else 'global' if key in glob else 'default'
         return {'value': eff.get(key, default), 'source': source}
 
-    executor = eff.get('executor') or 'claude'
+    executor = capabilities.executor_of(eff)
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
     rlocal = merged([rpaths[1]])
     rall = merged(rpaths)
-    provider = rall.get('agrouter', {}).get('classifier_provider', 'typesafe')
-    policy, defaults = load_policy(), {k: v[0] for k, v in POLICY.items()}
+    classified = classifier.state(repo)
+    provider = classified['provider']
+    unreadable = []
+    policy, defaults = load_policy(unreadable), {k: v[0] for k, v in POLICY.items()}
     drift = doc_drift(repo, eff.get('claude_args', ''), eff.get('codex_command')) \
         if ROUTER in eff.get('claude_command', '') else None
     issues = (missing_repo_configs(repo, eff) if cpaths[1].exists() else []) \
         + spec_problems(executor, eff, router_catalog(repo)[0]) \
-        + ([f'doc drift: {drift}'] if drift else [])
+        + ([f'doc drift: {drift}'] if drift else []) \
+        + [f'the response time [timeouts] {key} cannot be read, so the built-in time applies: '
+           'correct the line' for key in unreadable]
     summary = {
         'configured': cpaths[1].exists(),
         'executor': dict(prop('executor', 'claude'), value=executor),
@@ -153,7 +156,7 @@ def cmd_config_summary(args):
         'codex_model': prop('codex_model'), 'codex_reasoning_effort': prop('codex_reasoning_effort'),
         'docs': {'claude_args': claude_docs(eff.get('claude_args')), 'wrapper': wrapper},
         'external_review': ('skipped (codex executor)' if executor == 'codex'
-                            else eff.get('external_review_tool', 'codex')),
+                            else capabilities.review_tool(eff)),
         'reviews': review_capability(repo, eff),
         'codex_sandbox': prop('codex_sandbox'),
         'limits': {k: prop(k) for k in ('wait_on_limit', 'idle_timeout', 'session_timeout')},
@@ -168,9 +171,8 @@ def cmd_config_summary(args):
                                     if s.startswith('cli.') and s.count('.') == 1
                                     and is_false(v.get('enabled'))),
         },
-        'classifier': {'provider': provider,
-                       'key_set': bool(rall.get(f'classifier.{provider}', {}).get('api_key')
-                                       or os.environ.get('AGROUTER_CLASSIFIER_API_KEY'))},
+        'classifier': classified,
+        'notifications': notify.state(repo)['on'],
         'response_times': {k: v['timeout'] for k, v in policy.items()
                            if v['timeout'] != defaults[k]},
         'issues': issues,
@@ -181,26 +183,20 @@ def cmd_config_summary(args):
     emit(summary)
 
 
-def repo_config_states(repo, cfg):
-    """{path: missing|partial|full} for the configs this repository needs."""
-    wanted = {'.ralphex/config': 'ralphex', '.autopilot/config': 'autopilot'}
-    if routes_through_router(repo, cfg):
-        wanted['.agrouter/config'] = 'agrouter'
-    return {path: config_state(Path(repo) / path, tool)
-            for path, tool in sorted(wanted.items(), key=lambda i: list(CONFIG_DEST.values()).index(i[0]))}
+def config_line(path, state):
+    """The line about a missing or partial repository config."""
+    what = {'.ralphex/config': 'runner config', '.agrouter/config': 'router config',
+            '.autopilot/config': 'autopilot config'}[path]
+    if state == 'missing':
+        return f'this repository has no {what} ({path}): run autopilot-setup repo'
+    return (f'the {what} ({path}) is partial (not from the template): '
+            'run autopilot-setup to upgrade it with config-init --merge')
 
 
 def missing_repo_configs(repo, cfg):
     """Repository configs setup writes so a clone runs without any global config but the key."""
-    what = {'.ralphex/config': 'runner config', '.agrouter/config': 'router config',
-            '.autopilot/config': 'autopilot config'}
-    issues = []
-    for path, state in repo_config_states(repo, cfg).items():
-        if state == 'missing':
-            issues.append(f'this repository has no {what[path]} ({path}): run autopilot-setup repo')
-        elif state == 'partial':
-            issues.append(f'the {what[path]} ({path}) is partial (not from the template): '
-                          'run autopilot-setup to upgrade it with config-init --merge')
+    issues = [config_line(path, state)
+              for path, state in repo_config_states(repo, cfg).items() if state != 'full']
     router = Path(repo) / '.agrouter/config'
     if router.exists() and not any(sec == 'agrouter' and k == 'classifier_provider'
                                    for sec, k, _ in ini_active(router.read_text(encoding='utf-8'))):
@@ -250,9 +246,126 @@ def wrapper_problems(repo, cfg):
                 'argument on (see "Codex session resume" in config-recipes.md)']
 
 
+def agent_states(info):
+    """{claude|codex: (True | False | None, reason)} for the login rule of the gate."""
+    reviews, offline = info.get('reviews'), info['host']['network_disabled']
+    states = {}
+    for row in info['tool_check']['tools']:
+        name = row['name']
+        if row['group'] != 'agents' or name not in tools.AGENTS:
+            continue
+        if not row['found']:
+            states[name] = False, f'{name} is not installed'
+        elif row['starts'] is False:
+            states[name] = False, f'{name} does not start'
+        elif row['fits'] is False:
+            states[name] = False, f'{name} is older than the runner needs'
+        elif reviews:
+            use = reviews['codex_executor' if name == 'codex' else name]
+            states[name] = capabilities.agent_state(use, offline)
+        else:  # outside a repository there are no review checks
+            states[name] = row['login'], f'{name} is not logged in'
+    return states
+
+
+def review_lines(reviews, executor):
+    """(lines, fixes, agent_lines, item_names) of setup_incomplete from the review capability.
+
+    A line of a failed Codex sandbox names the error and the commands that repair it; fixes
+    holds those commands as the fix of its item.
+    """
+    lines, fixes, agent_lines, item_names = [], {}, set(), {}
+    execution, work, review = (reviews[key] for key in ('execution', 'codex_executor', 'codex'))
+    # the repair of each use whose sandbox check failed, else None
+    work_repair, review_repair = (sandbox_advice(use) if 'fix' in use else None
+                                  for use in (work, review))
+
+    def say(text, repair=None):
+        lines.append(text)
+        if repair:
+            fixes[text] = repair
+
+    if not execution['usable'] and execution['state'] is not None:  # None: not checked
+        broken = work_repair if executor == 'codex' else None
+        action = broken or ((execution['fallback_blocker'] or 'this run can fall back to Codex')
+                            if execution['fallback'] else 'run autopilot-setup or log in')
+        say(f"{execution['reason']}: {action}", broken)
+        agent_lines.add(lines[-1])
+    code_review = reviews['code_review']
+    if code_review['tool'] == 'codex' and not code_review['usable']:
+        repair = f'{review_repair}; ' if review_repair else ''
+        say(f"external code review uses codex, but {code_review['reason']}: runs will skip it "
+            f'({repair}or set external_review_tool = none)', review_repair)
+        item_names[lines[-1]] = 'review_model'
+    # Codex cannot take over from Claude; one line for each error is enough
+    if work_repair and executor == 'claude' and (
+            not execution['usable'] or code_review['reason'] != work['reason']):
+        say(f"Codex cannot take over from Claude: {work['reason']}: {work_repair}", work_repair)
+        if not execution['usable']:
+            agent_lines.add(lines[-1])
+    return lines, fixes, agent_lines, item_names
+
+
+def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=(), item_fixes=None):
+    """setup_gate and setup_case of a doctor report.
+
+    The setup_incomplete lines become optional items, but for those that a required item says
+    already: the covered lines, and the agent_lines when the `agent` item is open. item_names:
+    {line: item name} for a line that has its own one. item_fixes: {line: fix} in the same way.
+    """
+    rows = info['tool_check']['tools']
+    required = gate.required_items(repo, cli_args=cli_args)
+    if not any(entry['item'] == 'agent' for entry in required):
+        work = (info.get('reviews') or {}).get('codex_executor') or {}
+        required += gate.login_items(repo, cfg, info['cli_config']['executor'], agent_states(info),
+                                     cli_args, sandbox_advice(work) if 'fix' in work else None)
+    listed = {entry['item'] for entry in required}
+    required += [entry for entry in gate.broken_tool_items(rows) if entry['item'] not in listed]
+    required += gate.repo_tool_items(rows)
+    if any(entry['item'] == 'agent' for entry in required):
+        covered = covered | agent_lines
+
+    item_fixes = item_fixes or {}
+    optional = [gate.item(item_names.get(text, 'advice'), text, item_fixes.get(text, gate.SETUP))
+                for text in info['setup_incomplete'] if text not in covered]
+    optional += [gate.item(f"update:{update['tool']}", f"{update['tool']} {update['installed']} "
+                           f"has a newer release: {update['latest']}",
+                           'upgrade it with autopilot-setup tools')
+                 for update in info.get('updates', [])]
+    optional += gate.change_items(repo, gate.router_needed(repo, cfg), cli_args)[1]
+    host_clis = gate.host_cli_items(rows)
+    optional += host_clis
+    if not info['notify']['on'] and not info['notify']['unknown']:
+        optional.append(gate.item('notifications', 'notifications are off',
+                                  'turn on a channel with autopilot-setup, or skip this'))
+    drift = info['cli_config'].get('doc_drift')
+    if drift:
+        files = '; '.join(f"{kind}: {', '.join(docs)}" for kind, docs in drift.items() if docs)
+        optional.append(gate.item('doc_drift', f'the --doc files of claude_args differ ({files})',
+                                  'correct claude_args with autopilot-setup'))
+    secrets = info['readable_secret_files']
+    optional += [gate.item(f'secret_file:{path}', f'other users can read the secret in {path}',
+                           f'run: chmod 600 {shlex.quote(path)}') for path in secrets]
+    configured = (info['cli_config']['global_exists'] or info['cli_config']['local_exists']
+                  or info['router_config']['global_exists'])
+    problems = bool(info['setup_incomplete'] or drift or secrets or host_clis)
+    return {'setup_gate': {'required': required, 'optional': optional, 'ready': not required},
+            'setup_case': gate.setup_case(required, configured, problems)}
+
+
 def cmd_doctor(args):
+    if args.repo_tools and not args.setup:
+        die('--repo-tools needs --setup')
+    try:
+        entries = tools.read_list(args.repo_tools) if args.repo_tools else []
+    except (OSError, ValueError) as exc:
+        die(f'cannot read the tool list {args.repo_tools}: {exc}')
     repo = common.git_root()
     cli = find_cli()
+    cli_args = getattr(args, 'cli_args', ())  # the runner flags of the request, after `--`
+    cfg = gate.effective_config(repo, cli_args)
+    # first: with --setup it reads each tool version into the cache again, for the reads below
+    tool_check = tools.report(repo, entries, full=args.setup, cfg=cfg)
     info = {
         'host': detect_host(),
         'os': sys.platform,
@@ -272,13 +385,12 @@ def cmd_doctor(args):
         info['repo_clean'] = not status
         info['branch'] = branch
         info['docs_layout'] = detect_layout(repo)
-    cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
-    cfg = merged(cpaths).get('', {})
+    cpaths, rpaths = gate.config_paths(repo, cli_args), router_config_paths(repo)
     info['cli_config'] = {
         'global': str(cpaths[0]), 'global_exists': cpaths[0].exists(),
         'local': str(cpaths[1]) if repo else None,
         'local_exists': bool(repo) and cpaths[1].exists(),
-        'effective': {k: cfg[k] for k in (
+        'effective': {k: redact(k, cfg[k]) for k in (
             'claude_command', 'claude_args', 'executor', 'codex_command', 'plan_model',
             'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
             'external_review_tool', 'wait_on_limit', 'idle_timeout', 'plans_dir') if k in cfg},
@@ -291,16 +403,10 @@ def cmd_doctor(args):
     if repo and ROUTER in cfg.get('claude_command', ''):
         info['cli_config']['doc_drift'] = doc_drift(
             repo, cfg.get('claude_args', ''), cfg.get('codex_command', ''))
-    rcfg = merged(rpaths)
-    provider = rcfg.get('agrouter', {}).get('classifier_provider', 'typesafe')
-    key_in_cfg = bool(rcfg.get(f'classifier.{provider}', {}).get('api_key'))
     info['router_config'] = {
         'global': str(rpaths[0]), 'global_exists': rpaths[0].exists(),
         'local_exists': bool(repo) and rpaths[1].exists(),
-        'provider': provider,
-        'key_set': key_in_cfg or bool(os.environ.get('AGROUTER_CLASSIFIER_API_KEY')),
-        'key_source': 'config' if key_in_cfg else (
-            'env' if os.environ.get('AGROUTER_CLASSIFIER_API_KEY') else None),
+        **classifier.state(repo),
     }
     for key in ('cli', 'router'):
         if info[key]['path']:
@@ -319,13 +425,17 @@ def cmd_doctor(args):
                 skipped = {u['tool']: u['latest'] for u in updates}
             info['updates'] = [u for u in updates if skipped.get(u['tool']) != u['latest']]
             info['updates_skipped'] = [u for u in updates if skipped.get(u['tool']) == u['latest']]
+    routed = gate.router_needed(repo, cfg)
+    # the config changes of a new tool version; the gate below reads them from the record
+    configchanges.detect(repo, routed, configchanges.config_files(repo, cpaths))
     missing = []
     if not cli:
         missing.append('plan runner (ralphex.windows) is not installed')
-    if not info['router']['path']:
+    if routed and not info['router']['path']:
         missing.append('model router (agrouter) is not installed')
     incomplete = []
     warnings = []
+    covered, agent_lines, item_names, item_fixes = set(), set(), {}, {}  # for setup_state
     if cli:
         info['cli']['plan_review'] = runner_has_plan_review(cli)
         if info['cli']['plan_review'] is False:
@@ -339,41 +449,53 @@ def cmd_doctor(args):
         # from the runner config
         info['router']['field_sources'] = None if version is None else \
             version[:3] >= ROUTER_SOURCES_MIN
-    if info['router']['path'] and not info['router_config']['key_set']:
-        incomplete.append('classifier API key is not set')
+    said = [gate.line(entry) for entry in
+            gate.key_items(repo, routed) + gate.notification_items(repo, cli_args)]
+    incomplete += said
+    covered.update(said)
     apaths = autopilot_config_paths(repo)
     info['autopilot_config'] = {'global': str(apaths[0]), 'global_exists': apaths[0].exists(),
                                 'local_exists': bool(repo) and apaths[-1].exists()}
     if repo:
         info['repo_configs'] = repo_config_states(repo, cfg)
         incomplete += missing_repo_configs(repo, cfg)
+        for path, state in info['repo_configs'].items():
+            if state == 'missing':
+                covered.add(config_line(path, state))
+            elif state == 'partial':
+                item_names[config_line(path, state)] = f'partial_config:{path}'
         wrapper_setup, wrapper_warnings = wrapper_problems(repo, cfg)
         incomplete += wrapper_setup
         warnings += wrapper_warnings
-    info['warnings'] = warnings
     info['state_dir'] = str(state_root())
     if info['host']['network_disabled']:
         incomplete.append('the shell runs in a sandbox without network: run autopilot '
                           'commands with full access (outside the sandbox)')
     for problem in info['cli_config']['spec_problems']:
         incomplete.append(problem)
-    if executor == 'codex' or cfg.get('external_review_tool', 'codex') == 'codex':
+    if executor == 'codex' or capabilities.review_tool(cfg) == 'codex':
         version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info('codex')['version'] or '')
         if shutil.which('codex') and version and tuple(map(int, version.groups())) < (0, 130, 0):
             incomplete.append('codex CLI is older than 0.130.0, which the runner needs')
+            if executor == 'codex':
+                agent_lines.add(incomplete[-1])
     if repo:
         info['reviews'] = review_capability(repo, cfg)
-        execution = info['reviews']['execution']
-        if not execution['usable']:
-            action = (execution['fallback_blocker'] or 'this run can fall back to Codex') \
-                if execution['fallback'] else 'run autopilot-setup or log in'
-            incomplete.append(f"{execution['reason']}: {action}")
-        code_review = info['reviews']['code_review']
-        if code_review['tool'] == 'codex' and not code_review['usable']:
-            incomplete.append(f"external code review uses codex, but {code_review['reason']}: "
-                              'runs will skip it (or set external_review_tool = none)')
+        lines, fixes, agent, names = review_lines(info['reviews'], executor)
+        incomplete += lines
+        item_fixes.update(fixes)
+        agent_lines.update(agent)
+        item_names.update(names)
     info['missing_tools'] = missing
     info['setup_incomplete'] = incomplete
+    info['tool_check'] = tool_check
+    info['notify'] = notify.state(repo, cpaths)
+    info['readable_secret_files'] = gate.readable_secret_files(repo)
+    info['warnings'] = warnings + [
+        f'{path} holds a secret that other users of this computer can read: run chmod 600 '
+        f'{shlex.quote(path)}' for path in info['readable_secret_files']]
+    info.update(setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args,
+                            item_fixes))
     sessions = [s for s in list_sessions(repo) if s['alive']] if repo else []
     info['active_sessions'] = sessions
     info['supervisor_launch'] = {'preferred': jobs.preferred_method(), 'note': LAUNCH_NOTE}

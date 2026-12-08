@@ -16,6 +16,7 @@ import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+import autopilot_ready  # noqa: E402
 
 import test_autopilot  # noqa: E402  (the fake runner; a name import would run its tests)
 from test_autopilot_flows import DESIGN, DRIVER, FlowRepo, git  # noqa: E402
@@ -567,6 +568,7 @@ class LiveLoss(unittest.TestCase):
         tree = self.fence / 'run-tree'
         subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'run', str(tree)], cwd=self.repo,
                        env=self.env, check=True)
+        autopilot_ready.configs(tree)  # Git ignores them, as in the main checkout
         self.repo, main = tree, self.repo
         _, sid = self.start()
         self.repo = main
