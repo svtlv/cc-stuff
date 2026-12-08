@@ -3,13 +3,17 @@
 Every test uses fake profile folders in its own temporary folder. No test reads or writes a real
 profile, a real login or the live state of the flow runner, and none starts a CLI.
 """
+import argparse
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
-import unittest.mock
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
@@ -17,11 +21,15 @@ import temp_home  # noqa: E402,F401  (no test reads the real home folder)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import account, common, quotadisk, sessioncarry  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    account, common, quotadisk, report, sessioncarry, sessions)
+import test_autopilot_kill as kill  # noqa: E402  (module imports: their tests do not run twice)
+import test_autopilot_resume as resumes  # noqa: E402
 
 START = 1_700_000_000
 ID_A = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
 ID_B = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb'
+LOST = 'exact resume lost: session not on the new account ('
 
 
 def write(path, text, at=START + 60):
@@ -59,7 +67,7 @@ class Profiles(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.tmp = Path(temp.name).resolve()
         # the carry marks go to the state folder of the test, never to a live one
-        state = unittest.mock.patch.dict(os.environ,
+        state = mock.patch.dict(os.environ,
                                          {'AUTOPILOT_STATE_DIR': str(self.tmp / 'state')})
         state.start()
         self.addCleanup(state.stop)
@@ -232,7 +240,7 @@ class Copy(Profiles):
             target.write_text('x', encoding='utf-8')
             raise FileExistsError(17, 'File exists')
 
-        with unittest.mock.patch.object(sessioncarry, 'publish', late):
+        with mock.patch.object(sessioncarry, 'publish', late):
             self.assert_result(self.carry('codex'), older=2)
         self.assertEqual(files_under(self.new), self.names)
 
@@ -251,7 +259,7 @@ class Copy(Profiles):
                 raise OSError(28, 'No space left on device')
             real(temp, target)
 
-        with unittest.mock.patch.object(sessioncarry, 'publish', publish):
+        with mock.patch.object(sessioncarry, 'publish', publish):
             self.assert_result(
                 self.carry('codex'), copied=1,
                 problems=['cannot copy rollout-1.jsonl: No space left on device'])
@@ -309,7 +317,7 @@ class CarriedRecords(Profiles):
             seen.append(account.carried_at(target))
             real(temp, target)
 
-        with unittest.mock.patch.object(sessioncarry, 'publish', publish):
+        with mock.patch.object(sessioncarry, 'publish', publish):
             self.assert_result(self.carry('codex'), copied=1)
         self.assertIsNotNone(seen[0])
         self.assert_result(self.carry('codex'), kept=1)
@@ -319,7 +327,7 @@ class CarriedRecords(Profiles):
     def test_no_copy_without_its_mark(self):
         write(self.old / self.day / 'rollout-1.jsonl', rollout(self.repo))
         full = OSError(28, 'No space left on device')
-        with unittest.mock.patch.object(account, 'record_carried', side_effect=full):
+        with mock.patch.object(account, 'record_carried', side_effect=full):
             self.assert_result(
                 self.carry('codex'),
                 problems=['cannot copy rollout-1.jsonl: No space left on device'])
@@ -334,6 +342,198 @@ class CarriedRecords(Profiles):
         self.assert_result(self.carry('claude'), copied=1)
         self.assertIsNone(self.status('claude', self.new))
         self.assertIsNone(self.status('claude', real))
+
+
+class Kill(BaseException):
+    """A stop of the process at a crash point. The error catch of the carry does not take it."""
+
+
+class ResumeCarry(resumes.ResumeCase):
+    """`resume` of a lost session in this process: the carry from account A to another one. A job
+    handle stands in for the new supervisor."""
+
+    record = resumes.SwitchedAccount.record
+    fake_job = resumes.SwitchedAccount.fake_job
+    resume_to = resumes.SwitchedAccount.resume_to
+
+    def account(self, name):
+        """The record of an account: its own Claude folder and Codex home."""
+        return self.record(name, codex=f'cx-{name}')
+
+    def lost(self, name='case', kind='run', **meta):
+        """A lost Claude session of account A that reviews with Codex."""
+        ctx = self.case(name, kind=kind, orphan=False)
+        ctx.argv = [arg for arg in ctx.argv if arg != '--codex']
+        old = common.read_json(ctx.old / 'session.json')
+        old.pop('executor_fallback_reason')
+        common.write_json(ctx.old / 'session.json', {
+            **old, 'executor': 'claude', 'argv': ctx.argv, 'cli_args': [],
+            'account': self.account('A'), 'created': START, **meta})
+        return ctx
+
+    def profile(self, name, cli='claude'):
+        return self.dir / (name if cli == 'claude' else f'cx-{name}')
+
+    @staticmethod
+    def conversation(cwd, uuid=ID_A):
+        return f'projects/{sessioncarry.project_name(str(cwd))}/{uuid}.jsonl'
+
+    def converse(self, ctx, cwd=None, uuid=ID_A, at=START + 60, account_name='A'):
+        """A Claude conversation of the folder `cwd`; its name below the Claude folder."""
+        name = self.conversation(cwd or ctx.repo, uuid)
+        write(self.profile(account_name) / name, transcript(cwd or ctx.repo), at)
+        return name
+
+    def review(self, ctx):
+        """A Codex rollout of the run folder in account A, for the review CLI; its name."""
+        name = f'sessions/2026/12/08/rollout-1-{ID_B}.jsonl'
+        write(self.profile('A', 'codex') / name, rollout(ctx.repo))
+        return name
+
+    def carried(self, name, cli='claude'):
+        folder = self.profile(name, cli)
+        return files_under(folder) if folder.exists() else []
+
+    @staticmethod
+    def lines(ctx, start):
+        return [d['text'] for d in common.read_jsonl(ctx.old / 'decisions.jsonl')
+                if d['text'].startswith(start)]
+
+    def resume_b(self, ctx, to='B'):
+        return self.resume_to(ctx, self.account(to))
+
+    def report_texts(self, ctx):
+        out = io.StringIO()
+        with self.in_case(ctx), contextlib.redirect_stdout(out):
+            report.cmd_report(argparse.Namespace(session=None, flow=ctx.flow))
+        return [d['chosen'] for d in json.loads(out.getvalue())['without_user']]
+
+    def test_the_files_are_on_the_new_account_when_the_launch_starts(self):
+        ctx = self.lost()
+        name, other = self.converse(ctx), self.review(ctx)
+        seen, launch = [], sessions.launch_reserved
+
+        def start(*args, **kwargs):
+            seen.append((self.carried('B'), self.carried('B', 'codex')))
+            return launch(*args, **kwargs)
+
+        with mock.patch.object(sessions, 'launch_reserved', side_effect=start):
+            self.resume_b(ctx)
+        self.assertEqual(seen, [([name], [other])])
+        self.assertEqual((self.carried('A'), self.carried('A', 'codex')), ([name], [other]))
+        [line] = self.lines(ctx, 'carried ')
+        self.assertIn('Claude 1 copied, 0 already there; Codex 1 copied, 0 already there', line)
+        self.assertIn(account.describe(self.account('B')), line)
+        self.assertEqual(self.lines(ctx, LOST), [])
+        self.assertIn(line, self.report_texts(ctx))
+
+    def test_the_same_folder_copies_and_logs_nothing(self):
+        login = {**self.account('A'), 'account_id': 'aaaaaaaaaaaa'}
+        for name, target in (('the same account', login),
+                             ('a new login', {**login, 'account_id': 'bbbbbbbbbbbb'})):
+            with self.subTest(name):
+                ctx = self.lost(name.replace(' ', '-'), account=login)
+                self.converse(ctx)
+                with mock.patch.object(sessioncarry, 'carry') as carry:
+                    self.resume_to(ctx, target)
+                carry.assert_not_called()
+                self.assertEqual(self.lines(ctx, 'carried ') + self.lines(ctx, LOST), [])
+
+    def test_a_plan_session_carries_the_files_since_the_first_session_of_its_chain(self):
+        first = '20261206-080000-plan-0000'
+        ctx = self.lost(kind='plan', restore_from=first, created=START + 500)
+        common.write_json(ctx.state / 'sessions' / first / 'session.json', {'created': START})
+        name = self.converse(ctx)  # older than the lost session, newer than the first one
+        self.converse(ctx, uuid=ID_B, at=START - 60)
+        self.resume_b(ctx)
+        self.assertEqual(self.carried('B'), [name])
+
+    def test_a_run_whose_worktree_is_gone_carries_its_files(self):
+        ctx = self.lost()
+        name = self.converse(ctx, cwd=ctx.repo / '.ralphex' / 'worktrees' / 'catalog')
+        self.assertFalse((ctx.repo / '.ralphex' / 'worktrees').exists())
+        self.resume_b(ctx)
+        self.assertEqual(self.carried('B'), [name])
+
+    def test_a_newer_target_after_the_mark_gets_the_files(self):
+        ctx = self.lost()
+        name = self.converse(ctx)
+        with mock.patch.object(sessions, 'launch_reserved', side_effect=common.LockTimeout('x')), \
+                self.assertRaises(common.LockTimeout):
+            self.resume_b(ctx)
+        self.assertIn('carry', common.read_json(ctx.old / 'ops' / 'resume.json')['done'])
+        meta, _ = self.resume_b(ctx, 'C')
+        self.assertEqual(meta['account'], self.account('C'))
+        self.assertEqual((self.carried('B'), self.carried('C')), ([name], [name]))
+        self.assertEqual(len(self.lines(ctx, 'carried ')), 2)  # one for each target
+
+    def test_a_kill_at_each_carry_point_gives_no_double_copy(self):
+        for point in ('resume.carry.before', 'resume.carry.file', 'resume.carry.done'):
+            with self.subTest(point):
+                ctx = self.lost(point)
+                names = sorted(self.converse(ctx, uuid=uuid) for uuid in (ID_A, ID_B))
+                before = self.carried('B')
+
+                def crash(name):
+                    if name == point:
+                        raise Kill
+
+                with mock.patch.object(common, 'crash_point', crash), self.assertRaises(Kill):
+                    self.resume_b(ctx)
+                self.assertEqual(self.new_sessions(ctx), [])
+                self.resume_b(ctx)
+                self.assertEqual(self.carried('B'), sorted({*before, *names}))  # no temp file
+                self.assertEqual(len(self.lines(ctx, 'carried ')), 1)
+                self.assertEqual(len(self.new_sessions(ctx)), 1)
+                self.assertEqual(kill.left_journals(ctx.state), [])
+                for path in self.profile('B').rglob('*.jsonl'):
+                    path.unlink()  # the next point starts with an empty target
+
+    def test_each_lost_line_is_logged_and_the_resume_goes_on(self):
+        def failed_copy(ctx):
+            self.converse(ctx)
+            return mock.patch.object(sessioncarry, 'publish',
+                                     side_effect=PermissionError(13, 'Permission denied'))
+
+        def older_copy(ctx):
+            name = self.converse(ctx)
+            write(self.profile('B') / name, 'short')
+
+        def broken(ctx):
+            return mock.patch.object(sessioncarry, 'carry', side_effect=RuntimeError('secret'))
+
+        def no_layout(ctx):
+            self.profile('A').mkdir(exist_ok=True)
+
+        def nothing(ctx):
+            (self.profile('A') / 'projects').mkdir(parents=True, exist_ok=True)
+
+        def no_review(ctx):
+            self.converse(ctx)
+            (self.profile('A', 'codex') / 'sessions').mkdir(parents=True, exist_ok=True)
+
+        def no_review_store(ctx):
+            self.converse(ctx)
+
+        for number, (arrange, reasons) in enumerate((
+                (no_layout, [sessioncarry.NO_PROJECTS]),
+                (failed_copy, [f'cannot copy {ID_A}.jsonl: Permission denied']),
+                (older_copy, [sessioncarry.OLDER_COPY]),
+                (broken, ['cannot carry the Claude files: RuntimeError',
+                          'cannot carry the Codex files: RuntimeError']),
+                (nothing, ['no Claude session file of the run folder to copy']),
+                (no_review, []), (no_review_store, []))):
+            with self.subTest(arrange.__name__):
+                for name in ('A', 'B', 'cx-A'):
+                    shutil.rmtree(self.dir / name, ignore_errors=True)  # of the case before
+                ctx = self.lost(f'case-{number}')
+                with arrange(ctx) or contextlib.nullcontext():
+                    meta, _ = self.resume_b(ctx)
+                self.assertEqual(meta['account'], self.account('B'))
+                self.assertEqual(self.lines(ctx, LOST), [f'{LOST}{why})' for why in reasons])
+                self.assertEqual(kill.left_journals(ctx.state), [])
+                if reasons:
+                    self.assertIn(f'{LOST}{reasons[0]})', self.report_texts(ctx))
 
 
 if __name__ == '__main__':

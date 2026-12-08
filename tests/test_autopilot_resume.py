@@ -437,7 +437,9 @@ class ResumeRun(ResumeCase):
                              {'resume': control.RESUME_STEPS},
                              extra=('proc.supervisor.started',), cleanup=self.cleanup)
         self.assertIn('resume.stop-orphan.done', matrix.points())
-        matrix.run()
+        # this case has no account change, so a kill at a carry point shows nothing that a kill
+        # at the next point does not show: test_autopilot_carry has them, in process
+        matrix.run([p for p in matrix.points() if not p.startswith('resume.carry.')])
         self.assertEqual(matrix.expected, {
             'sessions': 1, 'runner starts': 2, 'same arguments': True, 'argv': True,
             'restore_from': OLD, 'alive': True, 'orphan': False, 'restarts': 1,

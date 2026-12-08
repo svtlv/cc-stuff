@@ -14,6 +14,9 @@ below `sessions/` is followed.
 
 A copy holds quota records of the old account. So each copy gets a carry mark before it appears
 (`account.record_carried`), and the quota probe ignores its older records.
+
+`resume` calls the carry as its journal step `carry` (`carry_step`), before the runner starts. It
+logs the result in the old session and never stops a resume.
 """
 import json
 import os
@@ -22,7 +25,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import account, common
+from . import account, capabilities, common, place
+from .uncommitted import RESUME_LOST
 
 # a longer project name is cut by Claude, which adds a hash of its own after these characters
 NAME_LIMIT = 200
@@ -37,6 +41,11 @@ NO_PROJECTS = 'no projects/ folder in the old Claude folder'
 NO_SESSIONS = 'no sessions/ folder in the old Codex home'
 UNKNOWN_ROLLOUT = 'unknown first line in a Codex rollout'
 LINK_IN_TARGET = 'a link is in the way in the new account'
+OLDER_COPY = 'the new account keeps an older copy'
+
+# of each CLI: its name, the field of the account record and its folder under the home folder
+CLIS = {'claude': ('Claude', 'claude_config_dir', '.claude'),
+        'codex': ('Codex', 'codex_home', '.codex')}
 
 
 def project_name(path):
@@ -225,6 +234,7 @@ def copy_file(source, target):
         except FileExistsError:
             return present(source, target)
         common.fsync_dir(target.parent)
+        common.crash_point('resume.carry.file')
         return 'copied'
     finally:
         try:
@@ -264,3 +274,133 @@ def carry(cli, source, target, folders, since=None):
             problems.append(reason('cannot copy', relative.name, error))
     result['problems'] = list(dict.fromkeys(problems))
     return result
+
+
+def moved_clis(old, new):
+    """The CLIs whose account folder differs between two account records. A new login in the same
+    folder moves no file, and a missing or damaged record makes no claim."""
+    if account.fields_of(old) is None or account.fields_of(new) is None:
+        return []
+    return [cli for cli, (_name, field, _home) in CLIS.items() if old[field] != new[field]]
+
+
+def account_folder(record, cli):
+    """The folder of `cli` in an account record, as a path."""
+    _name, field, home = CLIS[cli]
+    if record[field] != account.DEFAULT:
+        return record[field]
+    return os.path.expanduser(os.path.join('~', home))
+
+
+def run_folders(meta):
+    """The folders in which the runner of a session (its session.json) can have worked.
+
+    For a run, the worktree that the runner makes for the plan counts also when it is gone: the
+    runner removes its own worktree when it ends.
+    """
+    folders = [meta['repo']]
+    if meta.get('kind') == 'run':
+        folders.append(place.run_work(meta)[1])
+        folders.append(os.path.join(meta['repo'], '.ralphex', 'worktrees', place.plan_branch(meta)))
+    return list(dict.fromkeys(folders))
+
+
+def chain_start(sdir, meta):
+    """The `created` time of the first session of the `restore_from` chain of `sdir`, or None."""
+    seen = {sdir.name}
+    while meta.get('restore_from') and meta['restore_from'] not in seen:
+        older = common.read_json(sdir.parent / meta['restore_from'] / 'session.json')
+        if not isinstance(older, dict):
+            break  # that session is gone: the chain starts here
+        sdir, meta = sdir.parent / meta['restore_from'], older
+        seen.add(sdir.name)
+    created = meta.get('created')
+    return created if isinstance(created, (int, float)) else None
+
+
+def lost_reasons(cli, result, executor):
+    """Why the new account has not all of the conversation of `cli`, after the result of a carry.
+
+    The review CLI often has no conversation yet, so only the CLI of the executor must have one.
+    """
+    reasons = list(result['problems'])
+    if cli != executor:
+        reasons = [why for why in reasons if why not in (NO_PROJECTS, NO_SESSIONS)]
+    if result['older']:
+        reasons.append(OLDER_COPY)
+    elif cli == executor and not (reasons or result['copied'] or result['kept']):
+        reasons.append(f'no {CLIS[cli][0]} session file of the run folder to copy')
+    return reasons
+
+
+def counts(cli, result):
+    """The counts of one CLI as a short text, or None when no file is on the new account."""
+    there = result['kept'] + result['older']
+    if not result['copied'] and not there:
+        return None
+    return f"{CLIS[cli][0]} {result['copied']} copied, {there} already there"
+
+
+def carry_session(sdir, meta, target):
+    """Carry the conversation files of the session in `sdir` from its account to the account
+    `target`, and log the result in its decision log. An error of the carry is a lost line.
+    """
+    old = meta.get('account')
+    moved = moved_clis(old, target)
+    if not moved:
+        return
+    done, lost = [], []
+    try:
+        clis = [cli for cli in capabilities.tools_used(meta) if cli in moved]
+        folders, since = run_folders(meta), chain_start(sdir, meta)
+    except Exception as error:
+        clis = []
+        lost.append(reason('cannot find', 'the run folders', error))
+    executor = 'codex' if meta.get('executor') == 'codex' else 'claude'
+    for cli in clis:
+        try:
+            result = carry(cli, account_folder(old, cli), account_folder(target, cli), folders,
+                           since)
+        except Exception as error:
+            lost.append(reason('cannot carry', f'the {CLIS[cli][0]} files', error))
+            continue
+        done.append(counts(cli, result))
+        lost.extend(lost_reasons(cli, result, executor))
+    try:
+        log_carry(sdir, target, [text for text in done if text], lost)
+    except OSError:
+        pass  # the log is never a reason to stop a resume
+
+
+def log_carry(sdir, target, done, lost):
+    """The carry line once for each target account, and each lost line once."""
+    lines = common.read_jsonl(sdir / 'decisions.jsonl')
+    key = account.key(target)
+    if done and all(line.get('carried') != key for line in lines):
+        common.log_decision(
+            sdir, kind='recovery', by='autopilot', carried=key,
+            text=f"carried the session files to the account {account.describe(target)}: "
+                 f"{'; '.join(done)}",
+            reason='the runner resumes the same conversation on the new account')
+    seen = {line.get('text') for line in lines}
+    for why in dict.fromkeys(lost):
+        text = f'{RESUME_LOST}session not on the new account ({why})'
+        if text not in seen:
+            common.log_decision(sdir, kind='recovery', by='autopilot', text=text,
+                                reason='the runner does the step again; no user step is needed')
+
+
+def carry_step(journal, sdir, meta, target):
+    """The step `carry` of a `resume` journal.
+
+    A newer account can replace the stored one until the new session exists. `Journal.step` returns
+    the data of a marked step, so the carry runs again for another target. It is idempotent.
+    """
+    key = account.key(target)
+
+    def do():
+        carry_session(sdir, meta, target)
+        return {'key': key}
+
+    if (journal.step('carry', do) or {}).get('key') != key:
+        do()

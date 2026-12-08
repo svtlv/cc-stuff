@@ -112,18 +112,18 @@ Not verified for row 14: codex 0.174.0, and a resume under another account. A ro
 - Modify: `references/driver.md` (the row `resume` in "The Journaled Operations")
 - Modify: `tests/test_autopilot_carry.py`, `tests/test_autopilot_resume.py`, `tests/test_autopilot_switch_run.py`, `tests/test_autopilot.py` (the start record of the fake runner)
 
-- [ ] add the step `carry` to `control.RESUME_STEPS`, before `launch`. Replace the Story 7 comment with one call
-- [ ] the step data holds the key of the target account. `Journal.step` returns the stored data of a marked step and has no unmark call. So when the stored key differs from the key of the target, call the idempotent carry again, outside `Journal.step`
-- [ ] read the old account, the CLIs, the run folders and the start time of the chain
-- [ ] add the crash point `resume.carry.file` in `sessioncarry`, after each published copy
-- [ ] log in `decisions.jsonl` of the old session (kind `recovery`, by `autopilot`): the carry line once for each target, and each `exact resume lost: session not on the new account (<reason>)` once. Log nothing when no folder changes
-- [ ] catch each error of the carry and log it as the lost line. The resume always goes on
-- [ ] in the real-process kill matrix of `test_autopilot_resume.py`, leave out the two `carry` crash points, with a comment. Test them in process
-- [ ] write in-process tests: the files are under the new profile when the launch starts; the same account and a new login in the same folder copy nothing; a Claude run with Codex review carries both; a plan session; the chain start time; a run whose own worktree is gone still carries its files; a newer target after the mark gets the files; a kill at each carry point and after the first file gives no double copy; the report holds the lines
-- [ ] write in-process tests through `resume` for each lost line: an unknown layout, a failed copy, an older copy and a carry exception. In each case, the resume goes on. Test "nothing to copy" for the CLI of the executor (lost line) and for the review CLI (no lost line)
-- [ ] for the kill cases, patch `common.crash_point` to raise at the named point. Do not set `AUTOPILOT_CRASH_AT` in process: `os._exit` ends the test run. Raise a subclass of `BaseException`, so the error catch of the carry does not take it
-- [ ] extend the existing test `test_switch_during_task_restarts_same_argv_once`: the fake runner records at its start whether the carried file exists. The second start must find it under profile B. This proves "before the runner restarts". Add no new real-process test
-- [ ] run project test suite - must pass before task 4
+- [x] add the step `carry` to `control.RESUME_STEPS`, before `launch`. Replace the Story 7 comment with one call
+- [x] the step data holds the key of the target account. `Journal.step` returns the stored data of a marked step and has no unmark call. So when the stored key differs from the key of the target, call the idempotent carry again, outside `Journal.step`
+- [x] read the old account, the CLIs, the run folders and the start time of the chain
+- [x] add the crash point `resume.carry.file` in `sessioncarry`, after each published copy
+- [x] log in `decisions.jsonl` of the old session (kind `recovery`, by `autopilot`): the carry line once for each target, and each `exact resume lost: session not on the new account (<reason>)` once. Log nothing when no folder changes
+- [x] catch each error of the carry and log it as the lost line. The resume always goes on
+- [x] in the real-process kill matrix of `test_autopilot_resume.py`, leave out the two `carry` crash points, with a comment. Test them in process
+- [x] write in-process tests: the files are under the new profile when the launch starts; the same account and a new login in the same folder copy nothing; a Claude run with Codex review carries both; a plan session; the chain start time; a run whose own worktree is gone still carries its files; a newer target after the mark gets the files; a kill at each carry point and after the first file gives no double copy; the report holds the lines
+- [x] write in-process tests through `resume` for each lost line: an unknown layout, a failed copy, an older copy and a carry exception. In each case, the resume goes on. Test "nothing to copy" for the CLI of the executor (lost line) and for the review CLI (no lost line)
+- [x] for the kill cases, patch `common.crash_point` to raise at the named point. Do not set `AUTOPILOT_CRASH_AT` in process: `os._exit` ends the test run. Raise a subclass of `BaseException`, so the error catch of the carry does not take it
+- [x] extend the existing test `test_switch_during_task_restarts_same_argv_once`: the fake runner records at its start whether the carried file exists. The second start must find it under profile B. This proves "before the runner restarts". Add no new real-process test
+- [x] run project test suite - must pass before task 4
 
 ### Task 4: Log when the runner does not find the carried session
 

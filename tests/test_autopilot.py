@@ -130,6 +130,9 @@ FAKE = textwrap.dedent('''\
                 'argv': sys.argv, 'cwd': os.getcwd(), 'pid': os.getpid(),
                 'token': common.own_token(), 'at': time.time(),
                 'account': {k: os.environ.get(k) for k in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME')},
+                # a conversation file that is in the Claude folder of this start, or not
+                'carried': os.path.isfile(os.path.join(
+                    os.environ.get('CLAUDE_CONFIG_DIR', ''), os.environ.get('FAKE_CARRIED', ''))),
                 'alive': [s['pid'] for s in before
                           if not common.owner_gone(s['pid'], s['token'])]}) + '\\n')
     def out(s, end='\\n'):
