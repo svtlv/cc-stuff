@@ -428,7 +428,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         'start_branch': start_branch or None,
         'kind': kind, 'target': target, 'repo': repo, **command,
         'owner': owner or chat, 'tab': tab or chat_tab, 'account': record,
-        'login_vars': hostenv.login_vars(),
+        'login_vars': hostenv.login_vars(), 'login_marks': hostenv.login_marks(),
         'max_restarts': max_restarts, 'created': now(),
         'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}',
         'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),

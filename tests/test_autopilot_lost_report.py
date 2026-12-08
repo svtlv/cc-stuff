@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
-from autopilot_driver import common, flows, guard, hooks, watch, watchdog  # noqa: E402
+from autopilot_driver import common, flows, guard, hooks, recover, watch, watchdog  # noqa: E402
 import test_autopilot_guard as guards  # noqa: E402  (module imports: their tests do not run twice)
 import test_autopilot_watchdog as watchdogs  # noqa: E402
 from test_autopilot_guard import FLOW, LOST, NEW, NEWER, OLD, T  # noqa: E402
@@ -378,6 +378,16 @@ class FlowHooks(LostCase):
         text = self.hook()
         self.assertIn('is on other, not on work', text)
         self.assertIn(f'Ask the user first, then run `{AP} flow recover --flow {FLOW}`', text)
+
+    def test_flow_recover_gives_no_resume_for_another_branch(self):
+        self.other_branch()
+        self.simple_flow()
+        self.session()
+        [item] = recover.plan(FLOW)['items']
+        self.assertEqual(item['action'], 'blocked')
+        self.assertIn('exact resume lost: its folder', item['why'])
+        self.assertIn('is on other, not on work', item['why'])
+        self.assertIn(f'AP resume {OLD}', item['user_step'])
 
     def test_after_a_restart_it_names_the_new_session(self):
         self.simple_flow(kind='complex', steps={'1': {'title': 'Catalog', 'state': 'running'}})

@@ -17,6 +17,7 @@ A chain is the sessions that `restore_from` links: a resumed session copies `res
 from its source. The four fields below `mark` are there only after a check wrote them.
 """
 import contextlib
+import os
 import time
 from pathlib import Path
 
@@ -146,6 +147,28 @@ def current_branch(folder):
 def branch_exists(folder, branch):
     return common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
                             cwd=folder)[0] == 0
+
+
+def folder_problem(meta, record):
+    """Why the user must look at the folder of a session first, or None: its folder or a branch
+    of its guard record is gone, or the run folder is on another branch."""
+    repo = meta.get('repo') or ''
+    if not os.path.isdir(repo):
+        return f'its folder {repo} is gone'
+    folder = run_folder(meta)
+    for branch in record.get('branches') or ():
+        if not branch_exists(folder, branch):
+            return f'its branch {branch} is gone'
+    wanted = [record.get('branch') or '']  # '' is a detached HEAD
+    if meta.get('kind') == 'run':
+        wanted.append(plan_branch(meta))
+    found = current_branch(folder)
+    if found is None:
+        return f'Git cannot read its folder {folder}'
+    if found not in wanted:
+        return (f"its folder {folder} is on {found or 'no branch'}, not on "
+                + ' or '.join(dict.fromkeys(b or 'no branch' for b in wanted)))
+    return None
 
 
 # --- the chain

@@ -20,7 +20,7 @@ import re
 import shlex
 from pathlib import Path
 
-from . import common, journal
+from . import common, guard, journal
 from .common import die, emit, read_json
 from .flows import (
     abs_state_root, claim_key, flow_questions, flow_sessions, FlowError, lapsed_workers, lease_file,
@@ -29,7 +29,7 @@ from .flowwatch import worker_quiet
 from .layout import SAFETY_RULES
 from .publish import RESULT_RE
 from .sessions import ENDED, REGISTER_WAIT_S
-from .uncommitted import resume_lost
+from .uncommitted import resume_lost, RESUME_LOST
 from .watch import lease_live, one_line
 
 # the journaled operations, the first to finish first; the stage of each (None: of its session)
@@ -217,6 +217,13 @@ class Part:
         if blocked:
             return self.block(stage_of(s), blocked)
         status = s['status']
+        # a lost session whose folder changed: the runner would work on the wrong branch
+        record = None if status in ENDED else guard.read(s['dir'])
+        problem = record and guard.folder_problem(s['meta'], record)
+        if problem:
+            return self.block(stage_of(s), f'{RESUME_LOST}{problem}\nBring the branch of the '
+                              'session back in its folder, then run AP flow recover again. If '
+                              f"the change is wanted, run AP resume {s['session']}.")
         why = {'stopped': 'was stopped',
                'failed': f"failed: {one_line(s['st'].get('last_error'))[:200] or 'no error text'}"
                }.get(status, f'is lost (its supervisor is gone, status {status})')

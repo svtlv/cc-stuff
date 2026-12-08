@@ -24,6 +24,7 @@ exception.
 
 This module reads `os.environ` only and imports nothing from the package.
 """
+import hashlib
 import json
 import os
 
@@ -76,6 +77,14 @@ def login_vars(environ=None):
     """The sorted names (no values) of the login and provider variables that are set."""
     source = os.environ if environ is None else environ
     return sorted(k for k in LOGIN_VARS if k in source)
+
+
+def login_marks(environ=None):
+    """{name: a short hash of its value} of the login and provider variables that are set. It
+    tells another value from the same one, and holds no value."""
+    source = os.environ if environ is None else environ
+    return {name: hashlib.sha256(source[name].encode('utf-8', 'surrogateescape')).hexdigest()[:16]
+            for name in login_vars(source)}
 
 
 def load_env_file(path):

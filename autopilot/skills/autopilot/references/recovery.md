@@ -86,6 +86,7 @@ user commits, check that the old runner does not work in the folder now.
 |---|---|---|
 | The `blocked` action, or an error of `AP resume` | A task has all its boxes ticked but no commit. The runner skips a ticked task, so its work would be lost. | The user commits the ticked work, or discards only the listed files. Autopilot makes no commit for it. |
 | The `blocked` action | The folder of the session is gone. | The user makes the folder again (`git worktree add`). |
+| The `blocked` action | A lost session that the watchdog guards: a branch of it is gone, or its folder is on another branch. | The user brings the branch back in the folder. If the user wants the change, run `AP resume <session>`. |
 | A `failed` session | `restarting would lose the progress on the run branch` | See "Known Problems". The driver logs the line. |
 | "Diagnosing Unknown Failures" | The fix changes the plan or the code. | Log the line before the change: `AP log <session> --kind recovery --text "exact resume lost: <reason>" --reason "<the fix>"`. |
 
@@ -130,7 +131,7 @@ It restarts no session in these cases:
 | Case | What happens |
 |---|---|
 | The session, its flow or its story ended or was stopped, or a newer session does its work (with no flow: the same folder, kind and target) | Nothing. This is correct. `AP next` says `no resume needed` with the reason. |
-| A login, provider or account variable of the session is missing in the watchdog | One wake line. Run `AP resume <session>` from a shell that has the variable. |
+| A login, provider or account variable of the session is missing in the watchdog, or has another value | One wake line. Run `AP resume <session>` from a shell that has the variable. |
 | The session is from before the watchdog, and no check saw it live | Nothing. Run `AP resume <session>`. |
 | Its folder or a branch of it is gone, or the folder is on another branch | One wake line. `AP next` says `no resume yet` with the reason. Ask the user as in "Exact Resume Lost". |
 | `AP resume` refuses, or crashes 3 times | One wake line. The reason is in the decision log of the session. Fix it, then run `AP resume <session>`. |

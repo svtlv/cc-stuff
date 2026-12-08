@@ -651,7 +651,9 @@ finishes its journal.
 **The child.** It runs with the account of the session, or with the account of
 the chat when the session started under that account. A login or provider
 variable (`hostenv.LOGIN_VARS`) that the session did not have is removed:
-a detached watchdog has the variables of the chat that started it.
+a detached watchdog has the variables of the chat that started it. For the
+same reason, `session.json` holds a short hash of each value (`login_marks`),
+and another value refuses the restart.
 
 | Result of the child | The watchdog |
 |---|---|
@@ -659,7 +661,7 @@ a detached watchdog has the variables of the chat that started it.
 | Exit code 75 | Tries again at the next check |
 | `error` | Refused: one wake line, no more tries |
 | A crash, a timeout or no JSON | Tries again, 3 times at most, then refused |
-| A login or account variable of the session (`login_vars`, `launch.kept_account_vars`) is missing | Refused: it starts no child |
+| A login or account variable of the session (`login_vars`, `launch.kept_account_vars`) is missing, or has another value (`login_marks`) | Refused: it starts no child |
 
 **The budget.** `guard.json` holds the count and the progress mark of the
 chain: the sessions that `restore_from` links. A resumed session copies both.
@@ -876,11 +878,11 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`) and of all processes (`process_list`), a child that outlives a killed parent (`run_child`) |
 | `account.py` | the account record (`current`, `label`, `same`, `key`, `env_for`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/limits`, `chataccount`, `quota` and `cli` import it |
-| `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `login_vars` (`LOGIN_VARS`), `load_env_file` |
+| `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `login_vars` (`LOGIN_VARS`), `login_marks`, `load_env_file` |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job`; the detached start of the watchdog (`spawn_detached`) |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
 | `watchdogjob.py` | the start of the watchdog and its user job, behind a fence: `auto_start_allowed` (no job for a state root in a temp folder, with the test-only switch, or on an error), the fence of a watchdog process (`require_run_allowed`), and the only functions that start or end a watchdog, call the job manager for it, or write or remove its job file; the job of each system (launchd, systemd, Task Scheduler), the job record and its repair (`job.json`), the login environment (`env.json`), the call of a session start (`session_start`), `watchdog ensure`, `watchdog stop` |
-| `guard.py` | the guard record of a session (`guard.json`: `start` at the session start, `keep` for a check of the watchdog), the run folder and its branch, the progress mark (`measure`, `advance`), the chain of resumed sessions (`newest`, `resumed_as`), the last write of a supervisor (`last_write`), the name of the move lock |
+| `guard.py` | the guard record of a session (`guard.json`: `start` at the session start, `keep` for a check of the watchdog), the run folder and its branch, why the user must look at a folder first (`folder_problem`), the progress mark (`measure`, `advance`), the chain of resumed sessions (`newest`, `resumed_as`), the last write of a supervisor (`last_write`), the name of the move lock |
 | `watchdog.py` | the watchdog: which lost session gets a restart (`decide`: `restart`, `wait`, `skip` or `needs the user`, with a reason), one pass over all sessions (`check`), the resume child and its result, the budget, the line for the chat; the process (`run`: the lock, the loop, the idle end), `watchdog status` |
 | `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` |
 | `proberesume.py` | `probe codex-resume`: the same-session check of a Codex resume through the wrapper |

@@ -87,7 +87,7 @@ def after_loss(sdir, st, everyone=None):
                 out.update(resume=None, no_resume=reason)
                 return out
             out['needs_resume'] = True
-            problem = watchdog.folder_problem(s)
+            problem = guard.folder_problem(s.meta, s.guard)
             if problem:
                 out.update(resume=None, resume_problem=problem)
     return out

@@ -35,7 +35,6 @@ import traceback
 from . import account, common, guard, hostenv, watchdogjob
 from .events import current_run
 from .flows import load_flow, step_id, STOP_STATES
-from .place import plan_branch
 from .sessions import ENDED, launched, session_lost
 from .wake import notify, wake_argv, wake_mode
 
@@ -98,7 +97,7 @@ def decide(s, everyone, t):
     reason = not_allowed(s, everyone, resuming)
     if reason:
         return Decision(SKIP, reason, False)
-    problem = folder_problem(s)
+    problem = guard.folder_problem(s.meta, s.guard)
     if problem:
         return Decision(USER, problem, False)
     if starts_runner(s) and t < limit_end(s.st):
@@ -225,27 +224,6 @@ def replaces(o, s):
                                      or o.meta.get('target') == s.meta.get('target'))
 
 
-def folder_problem(s):
-    """Why the user must look at the folder of s first (rules 8 and 9), or None."""
-    repo = s.meta.get('repo') or ''
-    if not os.path.isdir(repo):
-        return f'its folder {repo} is gone'
-    folder = guard.run_folder(s.meta)
-    for branch in s.guard.get('branches') or ():
-        if not guard.branch_exists(folder, branch):
-            return f'its branch {branch} is gone'
-    wanted = [s.guard.get('branch') or '']  # '' is a detached HEAD
-    if s.meta.get('kind') == 'run':
-        wanted.append(plan_branch(s.meta))
-    found = guard.current_branch(folder)
-    if found is None:
-        return f'Git cannot read its folder {folder}'
-    if found not in wanted:
-        return (f"its folder {folder} is on {found or 'no branch'}, not on "
-                + ' or '.join(dict.fromkeys(b or 'no branch' for b in wanted)))
-    return None
-
-
 # --- one check
 
 def check(t=None):
@@ -315,6 +293,12 @@ def resume(s, t):
         if missing:
             return refuse(s, 'the watchdog does not have a setting of its account: '
                              + ', '.join(missing))
+        marks = s.meta.get('login_marks') or {}  # an older session records none
+        other = [name for name, mark in hostenv.login_marks(env).items()
+                 if marks.get(name, mark) != mark]
+        if other:
+            return refuse(s, 'the watchdog has another value of a setting of its account: '
+                             + ', '.join(other))
         if not count(s):
             return give_up(s, t)
     common.crash_point('watchdog.restart.decided')

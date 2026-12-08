@@ -278,14 +278,15 @@ watchdog when none runs.
 | The folder or a branch of the run is gone, or the folder is on another branch | It starts nothing. You get one wake line or notification. |
 | 3 restarts with no progress | The session becomes `failed`, and you get one wake line or notification. |
 | The plugin is updated | The next session start replaces the older watchdog. The runs continue. |
-| The watchdog does not have a login variable of the run | It starts nothing. You get one wake line or notification. |
+| The watchdog does not have a login variable of the run, or has another value | It starts nothing. You get one wake line or notification. |
 
 A user job does not have the variables of your shell. The driver records the
-names, never the values, of the login and provider variables of a run, for
-example `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or `CLAUDE_CODE_USE_BEDROCK`.
+names and a short hash of each value, never a value, of the login and provider
+variables of a run, for example `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or
+`CLAUDE_CODE_USE_BEDROCK`.
 It records the kept `CLAUDE_CODE_*` settings too, for example
 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. When the watchdog does not have one of them,
-it does not restart the run. Run `AP resume <session>` from your shell then.
+or has another value, it does not restart the run. Run `AP resume <session>` from your shell then.
 
 A user job keeps the watchdog alive. It needs no admin right.
 

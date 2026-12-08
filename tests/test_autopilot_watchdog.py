@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, cli, common, control, events, flows, guard, journal, sessions, watchdog,
+    account, cli, common, control, events, flows, guard, hostenv, journal, sessions, watchdog,
     watchdogjob)
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_restore as restores  # noqa: E402
@@ -515,6 +515,20 @@ class Logins(CheckCase):
         self.assertEqual(env['ANTHROPIC_API_KEY'], 'k')
         self.assertNotIn('ANTHROPIC_BASE_URL', env)
         self.assertNotIn('CLAUDE_CODE_USE_VERTEX', env)
+
+    def test_another_value_of_a_login_variable_starts_no_child(self):
+        os.environ['ANTHROPIC_API_KEY'] = 'key of this chat'
+        self.session(login_vars=['ANTHROPIC_API_KEY'],
+                     login_marks=hostenv.login_marks({'ANTHROPIC_API_KEY': 'key of the run'}))
+        self.assert_check(watchdog.REFUSED, 'another value', work=False)
+        self.child.assert_not_called()
+
+    def test_the_same_value_of_a_login_variable_restarts(self):
+        os.environ['ANTHROPIC_API_KEY'] = 'k'
+        marks = hostenv.login_marks({'ANTHROPIC_API_KEY': 'k'})
+        self.assertNotIn('k', marks.values())
+        self.session(login_vars=['ANTHROPIC_API_KEY'], login_marks=marks)
+        self.assertEqual(self.child_env()['ANTHROPIC_API_KEY'], 'k')
 
     def test_a_session_with_no_record_of_its_logins_keeps_the_environment(self):
         os.environ['ANTHROPIC_BASE_URL'] = 'u'
