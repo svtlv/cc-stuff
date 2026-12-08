@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 
@@ -21,8 +23,9 @@ from test_autopilot_flows import DESIGN, GIT_ID, git  # noqa: E402
 import test_autopilot_gate  # noqa: E402
 import test_autopilot_steps  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    capabilities, designstart, flows, ini, place, publish, resumematch, steps, uncommitted,
-    updates, worktree)
+    capabilities, common, control, designstart, flows, ini, layout, place, publish, report,
+    resumematch, sessions, steps, supervisor, uncommitted, updates, worktree)
+from autopilot_driver.supervisor import core  # noqa: E402
 
 PLAN_REL = 'docs/plans/20261208-add-cache.md'
 PLAN = '# Plan\n\n### Task 1: First\n\n- [ ] code\n'
@@ -483,6 +486,206 @@ class DesignStartRunnerFiles(test_autopilot_steps.EpicRepo):
         self.assertFalse((wt / '.ralphex/worktrees').exists())
         self.assertTrue((self.repo / SESSION).is_file())
         self.assertTrue((self.repo / NESTED).is_file())
+
+
+class Starts(RunnerRepo):
+    """Starts and resumes of a run in this process, with no supervisor and no runner."""
+
+    def setUp(self):
+        super().setUp()
+        layout.ensure_safety_rules(self.write(PLAN_REL, PLAN))
+        git(self.repo, 'add', '--', PLAN_REL)
+        git(self.repo, 'commit', '-qm', 'add the plan')
+        usable = {'execution': {'usable': True}, 'codex_executor': {},
+                  'code_review': {'tool': None, 'usable': True}}
+        job = types.SimpleNamespace(pid=None, method='popen')
+        for name, value in (('require_tools', sys.executable), ('review_capability', usable),
+                            ('launch_supervisor', job)):
+            patcher = unittest.mock.patch.object(sessions, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+
+    def ended(self, sdir, status='stopped'):
+        common.write_json(sdir / 'state.json', {'status': status, 'seq': 0, 'events': []})
+        return sdir
+
+    def run_plan(self, *cli_args, target=PLAN_REL, status='stopped'):
+        result = sessions.start_session('run', target, list(cli_args), 5, report=False)
+        return self.ended(Path(result['state_dir']), status)
+
+    def resume(self, sdir):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            control.cmd_resume(argparse.Namespace(session=sdir.name))
+        return self.ended(Path(json.loads(out.getvalue().splitlines()[-1])['state_dir']))
+
+    def meta(self, sdir):
+        return common.read_json(sdir / 'session.json')
+
+    def lines(self, sdir, text='session not resumable: executor changed'):
+        return [(d['kind'], d['reason'])
+                for d in common.read_jsonl(sdir / 'decisions.jsonl') if d['text'] == text]
+
+
+TO_CODEX = ('recovery',
+            'before: executor claude, command claude; now: executor codex, command codex')
+
+
+class StartsThatCannotResume(Starts):
+    def test_a_new_run_with_codex_after_a_stopped_claude_run(self):
+        first = self.run_plan()
+        second = self.run_plan('--codex')
+        self.assertEqual(self.lines(first), [])
+        self.assertEqual(self.lines(second), [TO_CODEX])
+        self.assertEqual(self.meta(second)['runner_command'], 'codex')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report.cmd_report(argparse.Namespace(session=second.name, flow=None))
+        self.assertIn(('recovery', resumematch.EXECUTOR_CHANGED, TO_CODEX[1]),
+                      [(d['kind'], d['chosen'], d['reason'])
+                       for d in json.loads(out.getvalue())['without_user']])
+
+    def test_a_changed_command(self):
+        self.run_plan()
+        self.write('.ralphex/config',
+                   'claude_command = /opt/tools/agrouter\nclaude_args = exec claude --\n')
+        second = self.run_plan()
+        self.assertEqual(self.lines(second), [(
+            'recovery', 'before: executor claude, command claude; now: executor claude, '
+                        'command agrouter')])
+
+    def test_a_config_change_between_a_stop_and_a_resume(self):
+        first = self.run_plan()
+        self.write('.ralphex/config', 'executor = codex\n')
+        second = self.resume(first)
+        self.assertEqual(self.lines(second), [TO_CODEX])
+        meta = self.meta(second)
+        self.assertEqual((meta['executor'], meta['runner_command']), ('codex', 'codex'))
+        self.assertEqual(meta['argv'], self.meta(first)['argv'])  # the old executor is not forced
+
+    def test_the_same_start_and_a_finished_run_say_nothing(self):
+        self.run_plan('--codex', status='done')  # a finished run leaves no session to resume
+        self.assertEqual(self.lines(self.run_plan()), [])
+        self.assertEqual(self.lines(self.run_plan()), [])
+
+    def test_another_plan_says_nothing(self):
+        self.run_plan()
+        other = 'docs/plans/20261208-other.md'
+        self.write(other, PLAN)
+        self.assertEqual(self.lines(self.run_plan('--codex', target=other)), [])
+
+    def test_a_dotted_path_of_an_earlier_session_matches_the_absolute_path(self):
+        first = self.run_plan()
+        common.write_json(first / 'session.json', dict(self.meta(first), target='./' + PLAN_REL))
+        second = self.run_plan('--codex', target=str(self.repo / PLAN_REL))
+        self.assertEqual(self.lines(second), [TO_CODEX])
+
+    def test_a_resume_that_adds_the_safety_rules(self):
+        rules = 'exact resume lost: the plan got the safety rules'
+        self.write(PLAN_REL, PLAN)  # a plan of an earlier driver has no safety rules
+        first = self.run_plan()
+        self.assertEqual(self.lines(first, rules), [])  # a new run loses no session
+        self.write(PLAN_REL, PLAN)
+        second = self.resume(first)
+        self.assertEqual([kind for kind, _ in self.lines(second, rules)], ['recovery'])
+
+
+class SupervisorSwitch(Starts):
+    def switch(self, sdir):
+        """The restart loop with a runner that loses Claude on its first attempt."""
+        codes = [1, 0]
+
+        def attempt(sup):
+            sup.buf = 'ERROR: claude execution: not logged in\n'
+            return codes.pop(0)
+
+        with unittest.mock.patch.object(supervisor.Supervisor, 'attempt', attempt), \
+                unittest.mock.patch.object(core, 'review_capability',
+                                           return_value={'codex_executor': {'usable': True}}), \
+                unittest.mock.patch.object(core, 'codex_fallback_blocker', return_value=None):
+            sup = supervisor.Supervisor(sdir)
+            self.addCleanup(sup.log.close)
+            sup.run()
+        return sup
+
+    def test_it_says_it_and_records_the_codex_command(self):
+        self.write('.ralphex/config', 'codex_command = /opt/tools/codex-routed\n')
+        first = self.run_plan()
+        self.assertEqual(self.meta(first)['runner_command'], 'claude')
+        self.assertEqual(self.switch(first).state['status'], 'done')
+        said = [('recovery', 'before: executor claude, command claude; now: executor codex, '
+                             'command codex-routed')]
+        self.assertEqual(self.lines(first), said)
+        meta = self.meta(first)
+        self.assertEqual((meta['executor'], meta['runner_command']), ('codex', 'codex-routed'))
+        second = self.resume(self.ended(first))
+        self.assertEqual(self.lines(second), [])
+        self.assertEqual(self.meta(second)['runner_command'], 'codex-routed')
+
+
+class PlainResume(Starts):
+    def inputs(self):
+        """What ralphex compares: the branch, HEAD, the base ref, the base commit and the plan."""
+        return (git(self.repo, 'branch', '--show-current'), git(self.repo, 'rev-parse', 'HEAD'),
+                git(self.repo, 'rev-parse', 'master'),
+                git(self.repo, 'merge-base', 'master', 'HEAD'),
+                (self.repo / PLAN_REL).read_bytes())
+
+    def test_it_keeps_every_input_of_the_session(self):
+        git(self.repo, 'switch', '-qc', 'add-cache')
+        self.commit('cache.py')
+        first = self.run_plan('--base-ref', 'master')
+        base = git(self.repo, 'merge-base', 'master', 'HEAD')
+        git(self.repo, 'switch', '-q', 'master')
+        self.commit('base.py')  # the base branch moves on while the run waits
+        git(self.repo, 'switch', '-q', 'add-cache')
+        before = self.inputs()
+        calls = []
+
+        class Recorded(subprocess.Popen):
+            def __init__(self, args, *rest, **kwargs):
+                calls.append(args)
+                super().__init__(args, *rest, **kwargs)
+
+        with unittest.mock.patch.object(subprocess, 'Popen', Recorded):
+            second = self.resume(first)
+            sup = supervisor.Supervisor(second)
+            self.addCleanup(sup.log.close)
+            cwd, argv = sup.launch()
+        old, new = self.meta(first), self.meta(second)
+        self.assertEqual((new['argv'], new['repo']), (old['argv'], old['repo']))
+        self.assertEqual((cwd, argv), (old['repo'], old['argv']))
+        self.assertEqual(argv[argv.index('--base-ref') + 1], 'master')
+        self.assertEqual(self.inputs(), before)
+        self.assertEqual(git(self.repo, 'merge-base', 'master', 'HEAD'), base)
+        self.assertEqual(self.lines(second), [])
+        self.assertEqual(self.lines(second, resumematch.RULES_ADDED), [])
+        words = {str(word) for args in calls
+                 for word in (args.split() if isinstance(args, str) else args)}
+        self.assertIn('rev-parse', words)  # the recorder saw the Git calls
+        self.assertFalse(words & {'fetch', 'pull', 'rebase', 'merge'})
+
+
+class WhatAStartCompares(unittest.TestCase):
+    def test_a_session_with_no_runner_command_compares_the_executor_only(self):
+        self.assertIsNone(resumematch.executor_change({'executor': 'claude'}, 'claude',
+                                                      'agrouter'))
+        self.assertIsNone(resumematch.executor_change({}, 'codex', 'codex'))
+        self.assertEqual(resumematch.executor_change({'executor': 'claude'}, 'codex', 'codex'),
+                         'before: executor claude; now: executor codex, command codex')
+
+    def test_the_text_of_a_plan_description_stays_as_it_is(self):
+        for text in ('add caching', 'add caching ' + 'x' * 5000, None):
+            self.assertEqual(resumematch.target_key(str(ROOT), text), text)
+
+    def test_the_command_name_holds_no_secret(self):
+        for secret in ('sk-very-secret', 'sk-very/secret'):
+            cfg = {'claude_command': f'claude --api-key={secret}'}
+            with unittest.mock.patch.object(sessions.gate, 'effective_config', return_value=cfg):
+                self.assertEqual(sessions.runner_of('.', ['ralphex']),
+                                 ('claude', 'claude --api-key=<set>'))
 
 
 if __name__ == '__main__':

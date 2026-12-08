@@ -129,18 +129,18 @@ Skill references: `config-recipes.md` adds named files, and `reconfigure.md` add
 - Modify: `autopilot/skills/autopilot/scripts/autopilot_driver/supervisor/core.py`
 - Modify: `tests/test_autopilot_resume_match.py`, `tests/test_autopilot.py`
 
-- [ ] record `runner_command` in `session.json` (the base name of the command of the executor) and add it to `SESSION_KEYS`
-- [ ] in `resumematch.py`, compare executor and command with the session before: the source of a `resume`, else the newest session of the same kind, folder and target that is not `done`; `sessions` passes the `list_sessions` result into it
-- [ ] compare the targets as resolved paths (each one against its session folder), because `cmd_run` stores the plan path as the user typed it
-- [ ] when they differ, log `session not resumable: executor changed` (kind `recovery`) with the old and new values; a session with no `runner_command` compares the executor only
-- [ ] log the same line at the Claude to Codex fallback of the supervisor
-- [ ] at this fallback, update `runner_command` in `session.json` together with `argv` and `executor`, so the next `resume` does not compare the old command
-- [ ] log `exact resume lost: the plan got the safety rules` when a `resume` adds the safety section
-- [ ] write tests: a new run with `-- --codex` after a stopped Claude run logs the line and the report shows it; the supervisor fallback logs it; a changed command logs it
-- [ ] write tests: after the supervisor fallback, `session.json` has the Codex `runner_command` and a `resume` logs no line; an earlier session with `./docs/...` matches a run with the absolute plan path
-- [ ] write a test: a plain `resume` after a new commit on the base branch logs neither line. It keeps the argv (with `--base-ref`), folder, plan bytes, branch, HEAD, base ref and merge base, and calls no `git fetch`, `pull`, `rebase` or `merge`
-- [ ] update the test of the safety rules to check the new line
-- [ ] run the full test suite - must pass before task 4
+- [x] record `runner_command` in `session.json` (the base name of the command of the executor) and add it to `SESSION_KEYS`
+- [x] in `resumematch.py`, compare executor and command with the session before: the source of a `resume`, else the newest session of the same kind, folder and target that is not `done`; `sessions` passes the `list_sessions` result into it
+- [x] compare the targets as resolved paths (each one against its session folder), because `cmd_run` stores the plan path as the user typed it (only a target that is a file; the text of a plan description stays as it is)
+- [x] when they differ, log `session not resumable: executor changed` (kind `recovery`) with the old and new values; a session with no `runner_command` compares the executor only
+- [x] log the same line at the Claude to Codex fallback of the supervisor
+- [x] at this fallback, update `runner_command` in `session.json` together with `argv` and `executor`, so the next `resume` does not compare the old command
+- [x] log `exact resume lost: the plan got the safety rules` when a `resume` adds the safety section
+- [x] write tests: a new run with `-- --codex` after a stopped Claude run logs the line and the report shows it; the supervisor fallback logs it; a changed command logs it
+- [x] write tests: after the supervisor fallback, `session.json` has the Codex `runner_command` and a `resume` logs no line; an earlier session with `./docs/...` matches a run with the absolute plan path
+- [x] write a test: a plain `resume` after a new commit on the base branch logs neither line. It keeps the argv (with `--base-ref`), folder, plan bytes, branch, HEAD, base ref and merge base, and calls no `git fetch`, `pull`, `rebase` or `merge`
+- [x] update the test of the safety rules to check the new line
+- [x] run the full test suite - must pass before task 4
 
 ### Task 4: Keep the configs of setup resume-safe
 

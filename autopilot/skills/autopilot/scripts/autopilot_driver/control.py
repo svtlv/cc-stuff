@@ -16,7 +16,7 @@ from .flows import FlowError, load_flow, record_step, step_id
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
                 'max_restarts', 'created', 'flow', 'executor', 'policy', 'created_iso',
                 'repo_hash', 'plan_review', 'baseline', 'launch', 'account',
-                'executor_fallback_reason', 'path_rule')
+                'executor_fallback_reason', 'path_rule', 'runner_command')
 # extras that belong to one start only (op_id: the run --step that started it, restore_from: the
 # session that it resumed)
 FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from')

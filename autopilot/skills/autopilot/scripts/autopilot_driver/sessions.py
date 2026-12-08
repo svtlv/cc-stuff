@@ -10,15 +10,16 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, common, gate, hostenv, jobs
+from . import account, common, gate, hostenv, jobs, resumematch
 from .common import (
     die, emit, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
 from .findcli import find_cli
 from .timing import load_policy
 from .capabilities import (
-    codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review,
-    sandbox_advice)
+    base_command, codex_fallback_args, codex_fallback_blocker, review_capability,
+    runner_has_plan_review, sandbox_advice)
+from .ini import redact
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
 from .layout import context_block, detect_layout, ensure_safety_rules
@@ -399,10 +400,21 @@ def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing
             'policy': load_policy(), **fallback}, decisions
 
 
+def runner_of(repo, argv):
+    """(executor, file name of its command) that this runner argv starts with the configs of
+    now. session.json records both, and a later start compares them."""
+    cfg = gate.effective_config(repo, argv[1:])
+    executor = cfg.get('executor') or 'claude'
+    key = f'{executor}_command'
+    # redact first: a secret argument with a slash would stay in the file name
+    return executor, base_command(redact(key, cfg.get(key))) or executor
+
+
 def resumed_command(source, cli):
     """(session.json keys, decisions to log) of a session that resumes session source: the same
     runner argv (also after an executor fallback), executor and policy, with no new choice. It
-    ends the command when source has no runner command in this state folder."""
+    ends the command when source has no runner command in this state folder. launch_session then
+    records the executor that this argv starts with the configs of now."""
     old = read_json(state_root() / 'sessions' / source / 'session.json')
     if not isinstance(old, dict) or not old.get('argv'):
         die(f'cannot resume {source}: the state folder {state_root()} has no runner command of it')
@@ -442,6 +454,10 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     source = (extra or {}).get('restore_from')
     command, decisions = resumed_command(source, cli) if source else new_command(
         cli, kind, target, cli_args, repo, prompt, review_only, flow_exists(flow, repo))
+    # a resume keeps the argv, so a changed config can still change what the runner starts
+    command['executor'], command['runner_command'] = runner_of(repo, command['argv'])
+    decisions += resumematch.start_decisions(list_sessions(repo), kind, repo, target, command,
+                                             source)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
@@ -453,8 +469,9 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     if review_only and review_native is False:
         die(f"{Path(cli).name} has no --plan-review (it needs v1.7.0-windows.4 or newer): "
             'upgrade it with autopilot-setup')
-    if kind == 'run':  # also a resume: a plan of an earlier run gets the rules now
-        ensure_safety_rules(Path(repo) / target)
+    # also a resume: a plan of an earlier run gets the rules now
+    if kind == 'run' and ensure_safety_rules(Path(repo) / target) and source:
+        decisions.append(resumematch.RULES_DECISION)
     _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     # the files that had changes before this flow: a move to a new worktree leaves them here
     baseline = None if flow else dirty_snapshot(repo)

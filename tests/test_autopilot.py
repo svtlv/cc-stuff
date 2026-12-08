@@ -809,6 +809,10 @@ class AutopilotDriver(unittest.TestCase):
                         encoding='utf-8')
         resumed = self.drive('resume', sid, env=env)
         self.assertEqual(plan.read_text(encoding='utf-8').count(SAFETY_HEADING), 1)
+        texts = [d['text'] for d in
+                 common.read_jsonl(Path(resumed['state_dir']) / 'decisions.jsonl')]
+        self.assertIn('exact resume lost: the plan got the safety rules', texts)
+        self.assertNotIn('session not resumable: executor changed', texts)
         self.assertEqual(resumed['flow'], start['flow'])
         self.assertNotEqual(resumed['session'], sid)
         self.drive('stop', resumed['session'], env=env)

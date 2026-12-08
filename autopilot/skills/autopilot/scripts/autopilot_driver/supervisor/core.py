@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import common, hostenv
+from .. import common, hostenv, resumematch
 from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
@@ -19,7 +19,7 @@ from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_c
 from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
-from ..sessions import register_lock, write_shims
+from ..sessions import register_lock, runner_of, write_shims
 from ..uncommitted import RESUME_LOST
 from ..watch import tail_run, WAIT_QUIET
 from .prompts import describe_prompt
@@ -450,13 +450,19 @@ class SupervisorCore(RestoreMixin):
                 codex = review_capability(self.meta['repo'], cfg)['codex_executor']
                 blocker = codex_fallback_blocker(self.meta['repo'], cfg, self.meta['argv'])
                 if codex['usable'] and not blocker:
-                    self.meta['argv'] = codex_fallback_args(self.meta['argv'])
-                    self.meta['executor'] = 'codex'
+                    before = dict(self.meta)
+                    argv = codex_fallback_args(self.meta['argv'])
+                    executor, command = runner_of(self.meta['repo'], argv)
+                    # all three: the next resume compares this command, not the Claude one
+                    self.meta.update(argv=argv, executor=executor, runner_command=command)
                     write_json(self.sdir / 'session.json', self.meta)
                     self.state.update({'waiting': None, 'model': None, 'phase': None})
                     log_decision(self.sdir, kind='recovery', by='autopilot',
                                  text='Claude unavailable: restarted with the Codex executor; '
                                       'phase models reset to routing', reason=err)
+                    log_decision(self.sdir, kind='recovery', by='autopilot',
+                                 text=resumematch.EXECUTOR_CHANGED,
+                                 reason=resumematch.executor_change(before, executor, command))
                     self.state['restarts'].append({'t': time.strftime('%H:%M:%S'), 'error': err,
                                                    'category': 'executor-fallback', 'exit_code': rc})
                     self.event('restart', error=err, category='executor-fallback', delay_s=0,
