@@ -4,6 +4,8 @@ A lost worker is a claim with no lease for the watch gap. A lost session is a fa
 supervisor pid is dead. Nothing here starts a runner, except the real operations that the tests
 of FinishOp kill; those use the fixtures and the fake runner of test_autopilot_kill.
 """
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -18,8 +20,11 @@ SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
-from autopilot_driver import cli, common, delivery, flows, journal, questions, recover  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    account, acctswitch, chataccount, cli, common, delivery, flows, journal, questions, recover,
+    uncommitted)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
+import test_autopilot_resume as resumes  # noqa: E402
 from test_autopilot_flows import DESIGN, git  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
 from test_autopilot_questions import default_policy  # noqa: E402
@@ -76,10 +81,11 @@ class Recover(FlowState):
         if lost:
             self.lose(flow, worker)
 
-    def lose(self, flow, worker):
-        """The worker is gone: its claim and its lease are older than the watch gap."""
+    def lose(self, flow, worker, quiet=common.WATCH_GAP_S + 60):
+        """The worker is gone: its claim and its lease are older than the watch gap (or `quiet`
+        seconds old)."""
         self.gone.add(worker)
-        old = common.now() - common.WATCH_GAP_S - 60
+        old = common.now() - quiet
         info = self.flow_json(flow)
         info['workers'][worker].update(claimed=old, renewed=old)
         self.edit_flow_json(flow, workers=info['workers'])
@@ -896,7 +902,7 @@ class Journals(Recover):
         self.assertIn(f"a kill stopped the answer of {', '.join(qids)}", item['why'])
 
     def test_an_unreadable_journal_is_blocked_and_kept(self):
-        for name in ('merge-1.json', 'other.json', 'answer-q1.json'):
+        for name in ('merge-1.json', 'other.json', 'answer-q1.json', 'account-switch.json'):
             with self.subTest(name):
                 path = journal.ops_dir(flow=self.flow) / name
                 path.write_text('{', encoding='utf-8')
@@ -904,6 +910,385 @@ class Journals(Recover):
                 self.assertEqual(item['why'], f'the journal {path} cannot be read')
                 self.assertTrue(path.exists())
                 path.unlink()
+
+
+class SwitchedFlow(Recover):
+    """A flow whose chat can change its account (the moves are in test_autopilot_switch.py)."""
+
+    def record(self, name):
+        """The account record of the Claude folder `name`."""
+        return account.current({'CLAUDE_CONFIG_DIR': str(Path(self.tmp.name) / name)})
+
+    def switch(self, flow, *names, ago=10):
+        """The chat uses each of the accounts, the last one since `ago` seconds."""
+        self.edit_flow_json(flow, owner='chat-1')
+        now = common.now()
+        for n, name in enumerate(names, 1):
+            at = now - ago - 1000 * (len(names) - n)
+            with unittest.mock.patch.object(common, 'now', return_value=at):
+                self.assertTrue(chataccount.observe(flow, self.record(name), 'chat-1'))
+
+    def of_chat(self, flow, name='a', **kw):
+        """A session of the account `name` that started while the chat had its first account."""
+        return self.add_session(flow, account=self.record(name), executor='claude', **kw)
+
+    def outcome(self, flow, name, outcome, text):
+        """The outcome of a session in the newest switch."""
+        acctswitch.edit_switch(
+            flow, self.flow_json(flow)['account_switch']['id'],
+            lambda switch: switch.update(sessions={name: {'outcome': outcome, 'text': text}}))
+
+    def is_switch(self, item, *moves):
+        """The item is the one of the chat that moves these sessions."""
+        self.check(item, action='finish-op', worker='orchestrator', worker_lives=True,
+                   command=f"AP flow next --flow {item['brief']['flow']} --timeout 0")
+        what = f"move {', '.join(moves)}" if moves else 'finish the switch'
+        self.assertRegex(item['why'], rf'^the account changed \(.+ → .+\): {what}, then run AP '
+                                      'flow recover again$')
+
+
+class SwitchItem(SwitchedFlow):
+    """The sessions that an account switch moves: one item of the chat, and no second one."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow = self.simple()
+        self.write(PLAN, OPEN_PLAN)
+        git(self.repo, 'add', '.')
+        git(self.repo, 'commit', '-qm', 'add the plan')
+
+    def op(self, *moves, **done):
+        """The journal of a switch that a kill stopped, with these open moves."""
+        return self.add_op(self.flow, 'account-switch', params={'switch': 'x'}, data={
+            'moves': {**{name: {'parts': ['claude']} for name in moves}, **done}})
+
+    def tick(self):
+        self.write(PLAN, TICKED_PLAN)
+        self.write('cache.py', 'print(1)\n')
+
+    def commit(self):
+        git(self.repo, 'add', '.')
+        git(self.repo, 'commit', '-qm', 'task 1')
+
+    def test_a_ready_session_is_one_item_of_the_chat(self):
+        for name, live in (('live', True), ('lost', False)):
+            with self.subTest(name):
+                self.flow = self.simple()
+                self.claim(self.flow, 'simple-1', 'run')
+                s = self.of_chat(self.flow, live=live)
+                self.switch(self.flow, 'a')
+                self.assertIn(self.one(self.flow)['action'], ('watch', 'resume'))  # no switch yet
+                self.switch(self.flow, 'b')
+                item = self.one(self.flow)
+                self.is_switch(item, s)
+                self.assertIn(f"run here: {item['command']}",
+                              recover.recover_text(self.recover(self.flow)))
+
+    def test_the_command_moves_the_session_and_then_the_worker_goes_on(self):
+        self.claim(self.flow, 'simple-1', 'run')
+        s = self.of_chat(self.flow, live=True)
+        self.switch(self.flow, 'a', 'b')
+        words, made = ap_words(self.one(self.flow)['command']), []
+
+        def stop(sdir, message):
+            self.change(s, 'state.json', pid=self.dead)
+            return acctswitch.stopped(sdir)
+
+        def resume(sdir, target):
+            made.append(self.add_session(self.flow, live=True, age=0, restore_from=s,
+                                         account=target, executor='claude'))
+            self.change(s, 'state.json', status='stopped')
+            return {'session': made[0]}
+        out = io.StringIO()
+        with unittest.mock.patch.object(acctswitch, 'stop_supervisor', stop), \
+                unittest.mock.patch.object(acctswitch, 'resume', resume), \
+                contextlib.redirect_stdout(out):
+            cli.main(words)
+        self.assertIn('ACCOUNT CHANGED', out.getvalue())
+        self.check(self.one(self.flow), action='continue', session=made[0], worker='simple-1',
+                   command=f'AP next {made[0]} --worker simple-1 --catch-up')
+
+    def test_stories_that_move_and_one_that_does_not(self):
+        flow = self.epic()
+        for sid in ('1', '2'):
+            self.story(flow, sid, 'running', worktree=str(self.repo), plan=PLAN)
+        first, second = self.of_chat(flow, step='1', live=True), self.of_chat(flow, step='2')
+        other = self.of_chat(flow, 'c', step='3')  # a separate account
+        self.story(flow, '3', 'running', worktree=str(self.repo), plan=PLAN)
+        self.switch(flow, 'a', 'b')
+        switch, third = self.recover(flow)['items']
+        self.is_switch(switch, first, second)
+        self.check(third, action='resume', step='3', command=f'AP resume {other}')
+
+    def test_a_switch_that_is_settled_or_of_a_stopping_flow_gives_no_item(self):
+        s = self.of_chat(self.flow, 'b', live=True)
+        self.switch(self.flow, 'a', 'b')
+        self.check(self.one(self.flow), action='watch', session=s)
+        self.change(s, 'session.json', account=self.record('a'))
+        self.is_switch(self.one(self.flow), s)
+        self.edit_flow_json(self.flow, state='stopping')
+        self.check(self.one(self.flow), action='watch', session=s)
+
+    def test_an_open_journal_is_one_item(self):
+        s = self.of_chat(self.flow)
+        self.switch(self.flow, 'a', 'b')
+        path = self.op(s)
+        self.is_switch(self.one(self.flow), s)
+        # the kill came in the resume: its own journal, and then also the new session
+        self.add_op(self.flow, 'resume', params={'session': s}, data={'session': 'new'}, session=s)
+        self.is_switch(self.one(self.flow), s)
+        self.change(s, 'state.json', status='stopped')
+        new = self.of_chat(self.flow, 'b', live=True, age=300, restore_from=s)
+        self.is_switch(self.one(self.flow), s)
+        # every move is done, only the end of the journal is missing
+        path.unlink()
+        (journal.ops_dir(sdir=self.sdir(s)) / 'resume.json').unlink()
+        self.op(**{s: {'parts': ['claude'], 'outcome': 'moved'}})
+        switch, watch = self.recover(self.flow)['items']
+        self.is_switch(switch)
+        self.check(watch, action='watch', session=new)
+
+    def test_a_pass_that_runs_now_gives_no_item(self):
+        s = self.of_chat(self.flow)
+        self.switch(self.flow, 'a', 'b')
+        with journal.op_lock(journal.ops_dir(flow=self.flow), 'account-switch'):
+            self.none(self.flow)
+        self.op(s)
+        with journal.op_lock(journal.ops_dir(flow=self.flow), 'account-switch'):
+            self.none(self.flow)
+        self.is_switch(self.one(self.flow), s)
+
+    def test_a_damaged_journal_is_the_only_item(self):
+        s = self.of_chat(self.flow)
+        self.switch(self.flow, 'a', 'b')
+        path = journal.ops_dir(flow=self.flow) / 'account-switch.json'
+        path.write_text('{', encoding='utf-8')
+        self.check(self.one(self.flow), action='blocked',
+                   why=f'the journal {path} cannot be read')
+        path.unlink()
+        path = journal.ops_dir(sdir=self.sdir(s)) / 'resume.json'
+        path.write_text('{', encoding='utf-8')
+        self.assertEqual([(i['action'], i['why']) for i in self.recover(self.flow)['items']][1:],
+                         [('blocked', f'the journal {path} cannot be read')])
+
+    def test_a_blocked_session_gives_the_step_of_the_user(self):
+        for outcome in (None, 'blocked'):  # before and after the first pass
+            with self.subTest(outcome=outcome):
+                self.flow = self.simple()
+                s = self.of_chat(self.flow, live=True)
+                self.switch(self.flow, 'a', 'b')
+                if outcome:
+                    self.outcome(self.flow, s, outcome, 'exact resume lost: x')
+                self.tick()
+                item = self.one(self.flow)
+                self.check(item, action='blocked', session=s, stage='run')
+                self.assertTrue(item['why'].startswith(
+                    f'the account changed, but session {s} cannot move: exact resume lost: Task 1: '
+                    'first has all its boxes ticked but no commit.'), item['why'])
+                self.assertIn('Commit the ticked work: git -C ', item['user_step'])
+                # it still runs, so an AP resume is not the way
+                self.assertNotIn(uncommitted.RESUME_AGAIN, item['user_step'])
+                self.assertTrue(item['user_step'].endswith('Then run AP flow recover again.'))
+                self.commit()
+                self.is_switch(self.one(self.flow), s)
+                git(self.repo, 'reset', '-q', '--hard', 'HEAD~1')
+
+    def test_a_held_session_waits_for_the_commit_and_is_then_resumed(self):
+        s = self.of_chat(self.flow)
+        self.switch(self.flow, 'a', 'b')
+        self.outcome(self.flow, s, 'held', 'exact resume lost: Task 1: first')
+        self.tick()
+        item = self.one(self.flow)
+        self.check(item, action='blocked', session=s)
+        self.assertIn('Commit the ticked work: git -C ', item['user_step'])
+        self.commit()
+        self.check(self.one(self.flow), action='resume', command=f'AP resume {s}',
+                   why=f'the account changed, and session {s} did not start again')
+
+    def test_a_failed_session_is_resumed_with_its_reason(self):
+        s = self.of_chat(self.flow)
+        self.switch(self.flow, 'a', 'b')
+        self.outcome(self.flow, s, 'failed', 'claude is\nnot logged in')
+        expected = {'action': 'resume', 'command': f'AP resume {s}', 'why': 'the account changed, '
+                    f'and session {s} did not start again: claude is not logged in'}
+        self.check(self.one(self.flow), **expected)
+        self.change(s, 'state.json', pid=os.getpid())  # its supervisor does not stop
+        self.check(self.one(self.flow), **expected)
+        self.change(s, 'state.json', status='stopped')  # the user stopped it
+        self.assertEqual(self.one(self.flow)['why'], f'session {s} was stopped')
+        # the next switch tries it again
+        self.change(s, 'state.json', status='running', pid=self.dead)
+        self.switch(self.flow, 'c', ago=5)
+        self.is_switch(self.one(self.flow), s)
+
+    def test_a_source_that_a_newer_session_resumed_gives_no_item(self):
+        for outcome in ('blocked', 'held', 'failed'):
+            for status in ('stopped', 'running'):  # running: lost, before its end is marked
+                with self.subTest(outcome=outcome, status=status):
+                    self.flow = self.simple()
+                    s = self.of_chat(self.flow, status=status)
+                    self.switch(self.flow, 'a', 'b')
+                    self.outcome(self.flow, s, outcome, 'x')
+                    new = self.of_chat(self.flow, 'b', live=True, age=0, restore_from=s)
+                    common.write_json(self.sdir(new) / 'worker.json', {'pid': os.getpid()})
+                    self.tick()
+                    self.none(self.flow)
+                    self.commit()
+                    self.none(self.flow)
+                    git(self.repo, 'reset', '-q', '--hard', 'HEAD~1')
+
+    def test_a_long_limit_session_is_resumed_by_the_user(self):
+        s = self.of_chat(self.flow, status='failed')
+        self.change(s, 'state.json', last_error='usage limit', limit={'handled_by': 'agent'})
+        self.switch(self.flow, 'a', 'b')
+        self.check(self.one(self.flow), action='resume', command=f'AP resume {s}')
+
+
+class SilentWorker(SwitchedFlow):
+    """A worker with no lease since the switch: it goes on under its own label."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow = flows.start_flow('complex', 'build the digest platform',
+                                     str(self.repo))['flow']
+
+    def design(self, quiet, ago=60):
+        """A design worker that was quiet for `quiet` seconds, and a switch `ago` seconds back."""
+        self.claim(self.flow, 'design-1', 'design', lost=False)
+        self.lose(self.flow, 'design-1', quiet)
+        self.switch(self.flow, 'a', 'b', ago=ago)
+
+    def assert_silent(self, **expected):
+        item = self.one(self.flow)
+        self.check(item, action='continue', worker='design-1', worker_lives=True,
+                   worker_silent=True, replaces=[], restarts=0, **expected)
+        self.assertIn('worker design-1 was silent since the account change: send it this brief, '
+                      'or start it again under this label:',
+                      recover.recover_text(self.recover(self.flow)))
+        self.assertIn('worker: design-1 (role: design); follow references/worker.md',
+                      item['brief']['text'])
+        return item
+
+    def test_a_switch_with_no_session_continues_the_old_workers(self):
+        for name, quiet in (('a moment', 100), ('longer than the watch gap', 3600)):
+            with self.subTest(name):
+                self.flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
+                self.design(quiet)
+                self.assertNotIn('first: ', self.assert_silent(stage='design')['brief']['text'])
+
+    def test_each_worker_of_parallel_stories_continues(self):
+        flow = self.epic()
+        for sid in ('1', '2'):
+            self.story(flow, sid, 'planning', worktree=str(self.repo))
+            self.claim(flow, f'story-{sid}', 'plan', sid)
+        self.switch(flow, 'a', 'b')
+        self.assertEqual([(i['action'], i['step'], i['worker'], i['worker_silent'], i['command'])
+                          for i in self.recover(flow)['items']],
+                         [('continue', sid, f'story-{sid}', True,
+                           f'AP plan --flow {flow} --step {sid}') for sid in ('1', '2')])
+
+    def test_a_worker_that_ran_a_command_since_the_switch_is_not_silent(self):
+        self.design(quiet=3600)
+        flows.renew_lease(self.flow, 'design-1', 'question add')
+        self.check(self.one(self.flow), action='continue', worker='design-1', worker_silent=False)
+        # then it is lost for another reason
+        self.lose(self.flow, 'design-1', common.WATCH_GAP_S + 60)
+        self.switch_ago(common.WATCH_GAP_S + 120)
+        self.check(self.one(self.flow), action='new-worker', worker='design-1-r1',
+                   worker_silent=False, replaces=['design-1'])
+
+    def switch_ago(self, seconds):
+        switch = self.flow_json(self.flow)['account_switch']
+        self.edit_flow_json(self.flow, account_switch=dict(
+            switch, switched_at=common.now() - seconds))
+
+    def test_a_worker_that_claimed_after_the_switch_is_not_silent(self):
+        self.design(quiet=3600)
+        flows.claim(self.flow, 'design-2', 'design')  # it replaces design-1
+        self.check(self.one(self.flow), worker='design-2', worker_silent=False)
+
+    def test_a_worker_that_runs_a_command_gets_nothing(self):
+        self.claim(self.flow, 'design-1', 'design', lost=False)
+        with flows.worker_lease(self.flow, 'design-1', 'question wait'):
+            self.switch(self.flow, 'a', 'b', ago=-60)  # no lease since: it runs for longer
+            self.none(self.flow)
+        self.assert_silent()
+
+    def test_a_worker_whose_command_died_is_silent(self):
+        self.design(quiet=100)
+        lease = flows.lease_file(self.flow, 'design-1')
+        common.write_json(lease, dict(common.read_json(lease), holding=True))  # its pid is dead
+        self.assert_silent()
+
+    def test_a_worker_that_waits_for_an_answer_keeps_its_session(self):
+        flow = self.simple()
+        self.claim(flow, 'simple-1', 'run', lost=False)
+        s = self.of_chat(flow, 'b', live=True)
+        common.write_json(self.sdir(s) / 'worker.json', {
+            'pid': None, 'worker': 'simple-1', 'ended': common.now() - 5})
+        with flows.worker_lease(flow, 'simple-1', 'question wait'):
+            self.switch(flow, 'a', 'b', ago=-60)
+            self.none(flow)
+        self.check(self.one(flow), action='continue', session=s, worker_silent=True)
+
+    def test_the_new_session_of_a_silent_worker(self):
+        flow = self.simple()
+        self.claim(flow, 'simple-1', 'run', lost=False)
+        self.lose(flow, 'simple-1', 100)
+        self.switch(flow, 'a', 'b', ago=60)
+        s = self.of_chat(flow, 'b', live=True, age=5)
+        # no worker watched it for a moment only: that would be no news with no switch
+        self.check(self.one(flow), action='continue', stage='run', worker='simple-1',
+                   worker_silent=True, command=f'AP next {s} --worker simple-1 --catch-up')
+        common.write_json(self.sdir(s) / 'worker.json', {'pid': os.getpid(), 'worker': 'simple-1'})
+        self.none(flow)
+
+    def test_a_lost_session_of_a_silent_worker_keeps_its_own_action(self):
+        flow = self.simple()
+        self.claim(flow, 'simple-1', 'run')
+        s = self.of_chat(flow, 'c')
+        self.switch(flow, 'a', 'b')
+        self.check(self.one(flow), action='resume', worker='simple-1', worker_silent=True,
+                   command=f'AP resume {s}')
+
+    def test_a_silent_worker_with_no_work_left_is_released(self):
+        flow = self.epic('1', '2', '3')
+        self.claim(flow, 'story-1', 'merge', '1')
+        self.switch(flow, 'a', 'b')
+        self.assertEqual(self.recover(flow)['notes'], [
+            f'worker story-1 has no work left: run AP flow release --flow {flow} --worker story-1'])
+
+    def test_a_stopping_flow_keeps_the_watch_of_its_runner(self):
+        flow = self.simple()
+        self.claim(flow, 'simple-1', 'run')
+        s = self.of_chat(flow, 'b', live=True)
+        self.switch(flow, 'a', 'b')
+        self.edit_flow_json(flow, state='stopping')
+        self.check(self.one(flow), action='watch', session=s, worker_silent=False)
+
+
+class SeparateRunner(resumes.ResumeCase):
+    """The suggested `AP resume` of a lost runner that has its own account."""
+
+    START = resumes.SwitchedAccount.START
+    record = resumes.SwitchedAccount.record
+    lost = resumes.SwitchedAccount.lost
+    switch = resumes.SwitchedAccount.switch
+    fake_job = resumes.SwitchedAccount.fake_job
+
+    def test_the_suggested_resume_keeps_the_account_of_a_separate_runner(self):
+        ctx = self.lost(record=self.record('C'))
+        self.switch(ctx, self.record('A'), self.record('B'))
+        with self.in_case(ctx):
+            [item] = [i for i in recover.plan(ctx.flow)['items'] if i['step'] == '1']
+        self.assertEqual((item['action'], item['command']), ('resume', f'AP resume {resumes.OLD}'))
+        with self.in_case(ctx), self.fake_job() as env, \
+                unittest.mock.patch.dict(os.environ, account.env_for(self.record('B'), {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.main(ap_words(item['command']))
+        [new] = self.new_sessions(ctx)
+        self.assertEqual(common.read_json(new / 'session.json')['account'], self.record('C'))
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], self.record('C')['claude_config_dir'])
 
 
 class FinishOp(kill.KillCase):

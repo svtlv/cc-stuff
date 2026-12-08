@@ -302,6 +302,9 @@ def event_line(e):
                 + (f'; kept: {kept}.' if kept else '.'))
     if k == 'supervisor-restarted':
         return f"↻ The watchdog restarted the lost session {e.get('old')} as {e.get('new')}."
+    if k == 'switch':
+        return (f"↻ ACCOUNT CHANGED: {e.get('old')} → {e.get('new')}. This session stops and "
+                'continues on the new account.')
     if k == 'stopped':
         if e.get('uncommitted'):
             return uncommitted_stop_line(e)

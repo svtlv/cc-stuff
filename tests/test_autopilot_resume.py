@@ -20,8 +20,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, control, delivery, flowcmd, flows, procinfo, questions, sessions, timing, uncommitted,
-    waiting)
+    account, capabilities, chataccount, common, control, delivery, flowcmd, flows, jobs, procinfo,
+    questions, sessions, timing, uncommitted, waiting)
 import autopilot_ready  # noqa: E402
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_questions as queue  # noqa: E402
@@ -748,6 +748,272 @@ class ResumeRefused(ResumeCase):
         with self.in_case(ctx), flows.edit_flow(ctx.flow) as info:
             info['state'] = 'stopped'
         self.assertIn('starts no new runner', self.assert_refused(ctx, self.resume_here(ctx)))
+
+
+class SwitchedAccount(ResumeCase):
+    """The account of the new session, with a job handle in the place of the supervisor."""
+
+    START = 1_796_000_000.0  # the first observation of the chat; a switch comes each 1000 s
+
+    def record(self, name, codex=None):
+        """The account record of the Claude folder `name` and the Codex home `codex`."""
+        return account.current({'CLAUDE_CONFIG_DIR': str(self.dir / name),
+                                'CODEX_HOME': str(self.dir / codex) if codex else ''})
+
+    def lost(self, name='case', record=None, **meta):
+        """A lost Claude session that started under `record` after the chat came to its first
+        account. The runner reviews with Codex: no config and no argument says another tool."""
+        ctx = self.case(name, orphan=False)
+        ctx.argv = [arg for arg in ctx.argv if arg != '--codex']
+        old = common.read_json(ctx.old / 'session.json')
+        old.pop('executor_fallback_reason')
+        common.write_json(ctx.old / 'session.json', {
+            **old, 'executor': 'claude', 'argv': ctx.argv, 'cli_args': [],
+            'account': record or self.record('A'), 'created': self.START + 10, **meta})
+        return ctx
+
+    def switch(self, ctx, *records):
+        """The chat of the flow uses each of the records, in order; the id of the last switch."""
+        with self.in_case(ctx):
+            with flows.edit_flow(ctx.flow) as info:
+                info['owner'] = 'chat-1'
+            for n, record in enumerate(records):
+                with mock.patch.object(common, 'now', return_value=self.START + 1000 * n):
+                    self.assertTrue(chataccount.observe(ctx.flow, record, 'chat-1'))
+            return flows.load_flow(ctx.flow)['account_switch']['id']
+
+    @contextlib.contextmanager
+    def fake_job(self):
+        """This test process stands for each new supervisor; the environment that its job gets."""
+        seen = {}
+
+        def launch(argv, repo, log, sdir, env, force=None):
+            seen.update(env)
+            self.edit_state(sdir, status='running', pid=os.getpid(),
+                            pid_token=common.process_token(os.getpid()))
+            return types.SimpleNamespace(pid=os.getpid(), proc=object(), method='popen',
+                                         attempts=[], poll=lambda: None)
+        with mock.patch.object(jobs, 'launch_job', side_effect=launch):
+            yield seen
+
+    def resume_to(self, ctx, record=None, session=OLD, env=None):
+        """resume_session in this process; (session.json of the new session, its job environment).
+        `env` is the account record of this process."""
+        sdir = ctx.state / 'sessions' / session
+        with self.in_case(ctx), self.fake_job() as seen, \
+                mock.patch.dict(os.environ, account.env_for(env or self.record('env'), {})):
+            result = control.resume_session(sdir, common.read_json(sdir / 'session.json'), record)
+        return common.read_json(Path(result['state_dir']) / 'session.json'), seen
+
+    @staticmethod
+    def journal_account(ctx):
+        return common.read_json(ctx.old / 'ops' / 'resume.json')['data']['account']
+
+    def lose(self, ctx, session):
+        self.edit_state(ctx.state / 'sessions' / session, status='running', pid=GONE)
+
+    def test_the_target_wins_over_the_environment(self):
+        ctx, target = self.lost(), self.record('B', codex='cx')
+        meta, env = self.resume_to(ctx, target)
+        self.assertEqual((meta['account'], meta['argv']), (target, ctx.argv))
+        self.assertEqual((env['CLAUDE_CONFIG_DIR'], env['CODEX_HOME']),
+                         (target['claude_config_dir'], target['codex_home']))
+        notes = [d['text'] for d in common.read_jsonl(
+            self.new_sessions(ctx)[0] / 'decisions.jsonl') if d['text'].startswith('account:')]
+        self.assertEqual(notes, [f'account: {account.label(target)}'])
+        self.assertNotIn('follows_chat', meta)  # the chat has no switch
+        self.assertEqual(kill.left_journals(ctx.state), [])
+
+    def test_a_default_target_removes_the_variables_of_the_environment(self):
+        ctx, target = self.lost(), account.current({})
+        meta, env = self.resume_to(ctx, target, env=self.record('env', codex='cx'))
+        self.assertEqual(meta['account'], target)
+        self.assertEqual({'CLAUDE_CONFIG_DIR', 'CODEX_HOME'} & set(env), set())
+
+    def test_with_no_switch_the_account_of_this_process_counts(self):
+        ctx = self.lost()
+        meta, _ = self.resume_to(ctx)
+        self.assertEqual(meta['account'], self.record('env'))
+        self.assertNotIn('follows_chat', meta)
+
+    def observe(self, ctx, record, at, chat='chat-2'):
+        """`chat` takes the flow over and records its account at the time `at`."""
+        with self.in_case(ctx):
+            with flows.edit_flow(ctx.flow) as info:
+                info['owner'] = chat
+            with mock.patch.object(common, 'now', return_value=at):
+                self.assertTrue(chataccount.observe(ctx.flow, record, chat))
+            return flows.load_flow(ctx.flow)
+
+    def test_a_resume_before_the_first_switch_record_follows_the_next_switch(self):
+        ctx = self.lost()
+        self.observe(ctx, self.record('A'), self.START, chat='chat-1')
+        with mock.patch.object(control, 'host_session_id', return_value='chat-2'):
+            meta, _ = self.resume_to(ctx, env=self.record('B'))  # the new chat, before flow next
+        self.assertEqual((meta['account'], meta['follows_chat']),
+                         (self.record('B'), ['claude', 'codex']))
+        self.observe(ctx, self.record('B'), meta['created'] + 10)  # after the start
+        info = self.observe(ctx, self.record('C'), meta['created'] + 1000)
+        self.assertIn('claude', chataccount.following(meta, info))
+
+    def test_an_early_resume_gives_no_list_to_a_separate_account(self):
+        for name, record, chat in (('a separate runner', self.record('S'), 'chat-2'),
+                                   ('a command with no chat', self.record('A'), None)):
+            with self.subTest(name):
+                ctx = self.lost(name.replace(' ', '-'), record=record)
+                self.observe(ctx, self.record('A'), self.START, chat='chat-1')
+                with mock.patch.object(control, 'host_session_id', return_value=chat):
+                    meta, _ = self.resume_to(ctx, env=self.record('B'))
+                self.assertNotIn('follows_chat', meta)
+
+    def test_a_session_of_the_chat_goes_to_the_new_account(self):
+        ctx = self.lost()
+        self.switch(ctx, self.record('A'), self.record('B'))
+        meta, env = self.resume_to(ctx, env=self.record('A'))  # an old process: still on A
+        self.assertEqual((meta['account'], meta['argv']), (self.record('B'), ctx.argv))
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], self.record('B')['claude_config_dir'])
+        self.assertEqual(meta['follows_chat'], ['claude', 'codex'])
+
+    def test_a_separate_lost_runner_keeps_its_account_after_a_switch(self):
+        ctx = self.lost(record=self.record('C'))
+        self.switch(ctx, self.record('A'), self.record('B'))
+        meta, env = self.resume_to(ctx, env=self.record('B'))
+        self.assertEqual((meta['account'], meta['argv']), (self.record('C'), ctx.argv))
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], self.record('C')['claude_config_dir'])
+        self.assertNotIn('follows_chat', meta)  # no switch moved it
+
+    def test_each_part_follows_alone(self):
+        ctx = self.lost(record=self.record('C', codex='cx-a'))
+        self.switch(ctx, self.record('A', codex='cx-a'), self.record('B', codex='cx-b'))
+        meta, _ = self.resume_to(ctx)
+        self.assertEqual(meta['account'], self.record('C', codex='cx-b'))
+        self.assertEqual(meta['follows_chat'], ['codex'])
+
+    def test_a_session_with_no_account_record_takes_the_account_of_the_chat(self):
+        ctx = self.lost(account=None)
+        self.switch(ctx, self.record('A'), self.record('B'))
+        meta, _ = self.resume_to(ctx)
+        self.assertEqual((meta['account'], meta['follows_chat']),
+                         (self.record('B'), ['claude', 'codex']))
+
+    def test_a_manual_resume_of_a_half_switched_session_uses_switch_json(self):
+        # the holder alone says C: only the stored move of this session says D
+        for name, stored, expected in (
+                ('current', {}, 'D'), ('an older switch', {'switch': 'switch-0'}, 'C'),
+                ('a damaged target', {'target': {'codex_home': 'x'}}, 'C')):
+            with self.subTest(name):
+                ctx = self.lost(name.replace(' ', '-'), record=self.record('C'))
+                at = self.switch(ctx, self.record('A'), self.record('B'))
+                common.write_json(ctx.old / chataccount.SWITCH_FILE, {
+                    'switch': at, 'parts': ['claude'], 'target': self.record('D'), **stored})
+                ctx.env['CLAUDE_CONFIG_DIR'] = self.record('A')['claude_config_dir']
+                with self.fake_job() as env:
+                    code, out = self.resume_here(ctx)  # AP resume from an old process
+                self.assertEqual(code, 0, out)
+                meta = common.read_json(Path(out['state_dir']) / 'session.json')
+                self.assertEqual((meta['account'], meta['argv']),
+                                 (self.record(expected), ctx.argv))
+                self.assertEqual(env['CLAUDE_CONFIG_DIR'],
+                                 self.record(expected)['claude_config_dir'])
+
+    def test_a_new_argument_replaces_the_stored_target_until_the_launch(self):
+        ctx = self.lost()
+        with mock.patch.object(sessions, 'launch_reserved', side_effect=common.LockTimeout('x')):
+            for record, stored in (('B', 'B'), (None, 'B'), ('C', 'C')):
+                with self.assertRaises(common.LockTimeout):
+                    self.resume_to(ctx, record and self.record(record))
+                self.assertEqual(self.journal_account(ctx), self.record(stored))
+        meta, _ = self.resume_to(ctx)  # no argument: the stored one
+        self.assertEqual(meta['account'], self.record('C'))
+
+    def test_a_newer_switch_replaces_the_stored_target_until_the_launch(self):
+        ctx = self.lost()
+        self.switch(ctx, self.record('A'), self.record('B'))
+        with mock.patch.object(sessions, 'launch_reserved', side_effect=common.LockTimeout('x')), \
+                self.assertRaises(common.LockTimeout):
+            self.resume_to(ctx)
+        self.assertEqual(self.journal_account(ctx), self.record('B'))
+        with self.in_case(ctx):
+            self.assertTrue(chataccount.observe(ctx.flow, self.record('C'), 'chat-1'))
+        meta, _ = self.resume_to(ctx)
+        self.assertEqual(meta['account'], self.record('C'))
+
+    def test_the_stored_target_stays_after_the_launch(self):
+        ctx = self.lost()
+        with mock.patch.object(sessions, 'launch_supervisor', side_effect=common.LockTimeout('x')), \
+                self.assertRaises(common.LockTimeout):
+            self.resume_to(ctx, self.record('B'))  # session.json is there, no supervisor yet
+        new = self.new_sessions(ctx)[0].name
+        with mock.patch.object(control, 'record_step', side_effect=common.LockTimeout('busy')):
+            meta, env = self.resume_to(ctx, self.record('C'))
+        self.assertEqual((meta['account'], self.journal_account(ctx)), (self.record('B'),) * 2)
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], self.record('B')['claude_config_dir'])
+        meta, env = self.resume_to(ctx, self.record('C'))  # its supervisor runs: no second start
+        self.assertEqual((meta['account'], env), (self.record('B'), {}))
+        self.assertEqual([d.name for d in self.new_sessions(ctx)], [new])
+        self.assertEqual(kill.left_journals(ctx.state), [])
+
+    def test_the_parts_that_follow_the_chat(self):
+        for name, record, argv, expected in (
+                ('codex reviews', self.record('A'), [], ['claude', 'codex']),
+                ('no codex review', self.record('A'), ['--external-review-tool=none'], ['claude']),
+                ('a separate codex home', self.record('A', codex='cx'), [], ['claude'])):
+            with self.subTest(name):
+                ctx = self.lost(name.replace(' ', '-'), record=record)
+                meta = common.read_json(ctx.old / 'session.json')
+                common.write_json(ctx.old / 'session.json', {**meta, 'argv': ctx.argv + argv})
+                self.switch(ctx, self.record('A'), self.record('B'))
+                target = account.moved(record, self.record('B'), ['claude'])
+                meta, _ = self.resume_to(ctx, target)
+                self.assertEqual((meta['account'], meta['argv']), (target, ctx.argv + argv))
+                self.assertEqual(meta['follows_chat'], expected)
+
+    def test_a_later_resume_keeps_the_parts_that_follow_the_chat(self):
+        ctx = self.lost()
+        self.switch(ctx, self.record('A'), self.record('B'))
+        self.resume_to(ctx, self.record('B'))
+        first = self.new_sessions(ctx)[0].name
+        self.lose(ctx, first)
+        meta, _ = self.resume_to(ctx, session=first, env=self.record('A'))  # nothing moves
+        self.assertEqual((meta['account'], meta['follows_chat'], meta['restore_from']),
+                         (self.record('B'), ['claude', 'codex'], first))
+        # the Codex home of the chat changes after that: the part that the first switch left alone
+        with self.in_case(ctx):
+            chataccount.observe(ctx.flow, self.record('B', codex='cx'), 'chat-1')
+        second = next(d.name for d in self.new_sessions(ctx) if d.name != first)
+        self.lose(ctx, second)
+        meta, _ = self.resume_to(ctx, session=second, env=self.record('A'))
+        self.assertEqual((meta['account'], meta['follows_chat']),
+                         (self.record('B', codex='cx'), ['claude', 'codex']))
+
+
+class ToolsUsed(kill.KillCase):
+
+    def test_the_tools_whose_account_a_session_uses(self):
+        repo = self.dir / 'repo'
+        (repo / '.ralphex').mkdir(parents=True)
+        config = repo / '.ralphex' / 'config'
+        flag = '--external-review-tool'
+        both, claude = ['claude', 'codex'], ['claude']
+        with mock.patch.dict(os.environ, {'RALPHEX_CONFIG_DIR': str(self.dir / 'none')}):
+            for executor, lines, argv, expected in (
+                    ('claude', '', [], both), (None, '', [], both),
+                    ('claude', 'external_review_tool = none', [], claude),
+                    ('claude', 'external_review_tool = custom', [], claude),
+                    ('claude', 'codex_enabled = false', [], claude),
+                    ('claude', 'codex_enabled = false\nexternal_review_tool = codex', [], both),
+                    ('claude', '', [f'{flag}=none'], claude), ('claude', '', [flag, 'none'], claude),
+                    ('claude', 'external_review_tool = none', [f'{flag}=codex'], both),
+                    ('claude', 'external_review_tool = none', [flag, 'codex'], both),
+                    ('codex', '', [], ['codex']), ('codex', '', [f'{flag}=codex'], ['codex'])):
+                with self.subTest(executor=executor, lines=lines, argv=argv):
+                    config.write_text(lines + '\n', encoding='utf-8')
+                    self.assertEqual(capabilities.tools_used(
+                        {'executor': executor, 'repo': str(repo),
+                         'argv': ['ralphex', '--no-color', PLAN, *argv]}), expected)
+            config.unlink()
+            config.mkdir()  # a config that cannot be read sets nothing
+            self.assertEqual(capabilities.tools_used({'repo': str(repo)}), both)
 
 
 class KilledAfterSpawn(ResumeCase):

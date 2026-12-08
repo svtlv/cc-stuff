@@ -34,8 +34,8 @@ CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
-    backlog, cleanup, common, delivery, designstart, epicmerge, flows, gate, gitlock, journal,
-    procinfo, publish, questions, runcmd, sessions, steps)
+    backlog, chataccount, cleanup, common, delivery, designstart, epicmerge, flows, gate, gitlock,
+    journal, procinfo, publish, questions, runcmd, sessions, steps)
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -72,9 +72,9 @@ def run_process(argv, state, crash=None, cwd=None, env=None, timeout=120):
                           timeout=timeout, stdin=subprocess.DEVNULL)
 
 
-def run_cli(args, state, crash=None, cwd=None, env=None, program=CLI):
+def run_cli(args, state, crash=None, cwd=None, env=None, program=CLI, timeout=120):
     """The real CLI (autopilot.py), or another driver program, in a child process."""
-    return run_process([sys.executable, program, *args], state, crash, cwd, env)
+    return run_process([sys.executable, program, *args], state, crash, cwd, env, timeout)
 
 
 def explain(res):
@@ -920,7 +920,7 @@ class LockTable(KillCase):
         self.assertEqual(list(lock_table()), [
             '`run --new-worktree`', 'single-run `publish`', 'story `publish`',
             '`design start`, `design worktree`', '`run --step`', '`design merge`',
-            'queue answer', '`resume`'])
+            'queue answer', '`resume`', 'account switch'])
 
     def test_run_new_worktree(self):
         key = journal.digest('/repo', 'docs/plans/p.md')
@@ -983,6 +983,20 @@ class LockTable(KillCase):
         with journal.op_lock(ops, 'resume', wait=1), questions.queue_lock(self.FLOW):
             self.assertEqual([p.name for p in common.held_locks()],
                              ['resume.lock', 'questions.lock'])
+
+    def test_account_switch(self):
+        sdir = self.state / 'sessions' / 's1'
+        ops, resume = journal.ops_dir(flow=self.FLOW), journal.ops_dir(sdir=sdir)
+        self.check_row(ops, 'account-switch', None, ops / 'account-switch.lock')
+        self.check_row(resume, 'account-switch', None, sdir / 'ops' / 'account-switch.lock')
+        own, also = lock_table()['account switch']
+        self.assertIn('`flows/<flow>/ops/`', own)
+        self.assertIn('`sessions/<id>/move.lock`', also)
+        with journal.op_lock(ops, 'account-switch', wait=0), \
+                common.file_lock(sdir / chataccount.MOVE_LOCK, wait=0), \
+                journal.op_lock(resume, 'resume', wait=1), self.git():
+            self.assertEqual([p.name for p in common.held_locks()],
+                             ['account-switch.lock', 'move.lock', 'resume.lock', 'git.lock'])
 
     def test_an_operation_lock_inside_git_lock_names_both(self):
         with self.git(), self.assertRaisesRegex(journal.LockOrderError,

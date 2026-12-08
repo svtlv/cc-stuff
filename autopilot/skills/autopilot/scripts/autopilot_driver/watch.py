@@ -265,7 +265,7 @@ def superseded(path, me, lock):
     return held.get('pid') != me['pid']
 
 
-def watch(sdir, cursor, timeout, any_event=False, worker=None):
+def watch(sdir, cursor, timeout, any_event=False, worker=None, taken=None, until=None):
     """Block until something needs the agent; return the report, or None when superseded.
 
     cursor() gives (since, prompt_after). It runs under the watch lock, which also covers the
@@ -278,6 +278,10 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None):
     With worker (a flow worker label) the watch holds the worker lease (worker.json) instead
     of the chat's watcher lease, keeps the owner and tab of the session, moves the worker's
     own cursor (worker-seen.json) and renews the worker's flow lease while it waits.
+
+    taken() runs once, under the watch lock, after the chat became the owner of the session.
+    until() runs at each poll, before the state is read: True ends the wait, False goes on
+    whatever the state says, None leaves it to the state.
     """
     end = now() + timeout
     lease = 'worker.json' if worker else 'watcher.json'
@@ -297,24 +301,25 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None):
             meta['owner'] = me['owner'] or meta.get('owner')
             meta['tab'] = tab or meta.get('tab')
             write_json(sdir / 'session.json', meta)
+        if taken:
+            taken()
     with worker_lease(meta.get('flow'), worker, 'watch'):
         while True:
             if not (sdir / 'state.json').exists():
                 common.on_missing(sdir)  # a lost state folder: the mirror brings it back
+            report_now = until() if until else None
             st = read_json(sdir / 'state.json', {}) or {}
             fresh = [e for e in st.get('events', []) if e['seq'] > since]
             prompt = st.get('waiting') or {}
             new_prompt = st.get('status') == 'waiting' and not answer_pending(sdir, st) and (
                 prompt_after is None or prompt.get('id', 0) > prompt_after)
             ended = st.get('status') in ('done', 'failed', 'stopped')
-            if new_prompt or ended or common.owner_gone(st.get('pid'), st.get('pid_token')) \
-                    and st.get('status') != 'starting':
-                break
-            if any(e['kind'] not in WAIT_QUIET for e in fresh):
-                break
-            if any_event and fresh:
-                break
-            if now() >= end:
+            if report_now is None:
+                report_now = new_prompt or ended \
+                    or common.owner_gone(st.get('pid'), st.get('pid_token')) \
+                    and st.get('status') != 'starting' \
+                    or any(e['kind'] not in WAIT_QUIET for e in fresh) or any_event and fresh
+            if report_now or now() >= end:
                 break
             if superseded(sdir / lease, me, lock):
                 return None
@@ -410,6 +415,10 @@ def next_text(out, sdir, worker=None):
         lines.append(limit_line(limit))
     status = out.get('status')
     w = out.get('waiting')
+    changed = out.get('account_changed') or {}
+    lines += changed.get('lines') or []
+    if changed.get('new_session'):  # the rest is about the old session
+        return '\n'.join([*lines, f"seq {out.get('seq')}"])
     if out.get('heartbeat'):
         open_id = f" · prompt {w.get('id')} still open" if status == 'waiting' and w else ''
         lines += [f'NO NEWS{open_id} · run {again} again', f"seq {out.get('seq')}"]
@@ -494,25 +503,32 @@ def session_story(sdir):
     return story_label(load_flow(meta.get('flow')), meta['step'])
 
 
-def cmd_next(args):
+def cmd_next(args, switch=None):
     """The one call the chat makes: block until the runner needs it, then print short text.
 
     It continues after the last event any watch reported (seen.json), so the chat never
     tracks --since. It returns on a prompt the chat has not seen, a notable event, the end,
     or after --timeout (default 115 min, under the 2 h limit of background commands).
+
+    switch(sdir, worker): follows an account switch in this call (switchreport.SessionSwitch,
+    which cli gives: this module cannot import it).
     """
     sdir = session_dir(args.session)
     worker = getattr(args, 'worker', None)
+    follow = switch(sdir, worker) if switch else None
 
     def cursor():
         since = (read_json(sdir / seen_file(worker), {}) or {}).get('seq', 0)
         # reattaching (a new chat, after a limit): an open prompt an earlier chat saw counts too
         return since, None if args.catch_up else since
 
-    out = watch(sdir, cursor, args.timeout, worker=worker)
+    out = watch(sdir, cursor, args.timeout, worker=worker, taken=follow and follow.taken,
+                until=follow and follow.poll)
     if out is None:
         print(f'session {sdir.name}: a newer watch took over; nothing to report')
         return
+    if follow:
+        follow.add_to(out)
     if args.json:
         emit(out)
         return

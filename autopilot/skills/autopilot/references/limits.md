@@ -77,12 +77,14 @@ quiet: the runner is sleeping on purpose.
 
 The supervisor starts as a user job in a clean environment (`_supervise` in
 `driver.md`), so the end of the chat does not stop it. While the supervisor
-lives, the runner lives too: the end of the chat, a limit episode, an
-account switch, a change of owner chat and a wake do not stop it. A
-supervisor crash is a different case. It closes the pipes of the runner, and
-the runner can die. `AP resume <session>` recovers from this: it stops a
-runner that is left, and the new supervisor waits only until the old retry
-time ("After a Kill" in `recovery.md`).
+lives, the runner lives too: the end of the chat, a limit episode, a change
+of owner chat and a wake do not stop it. A change of the chat account stops
+it on purpose, and the same runner continues on the new account at once
+("Check the Account First" below). A supervisor crash is a different case.
+It closes the pipes of the runner, and the runner can die. `AP resume
+<session>` recovers from this: it stops a runner that is left, and the new
+supervisor waits only until the old retry time ("After a Kill" in
+`recovery.md`).
 
 The watchdog runs this command without the chat, so it also works while the
 chat is limited. It reads the reset time from the open limit episode of the
@@ -122,18 +124,20 @@ A limit belongs to an account, not to a chat or a run. The driver records the
 account of each session, each limit episode and the chat of each flow, so it
 can tell a limit of account A from the quota of account B.
 
-The account record has three fields: `claude_config_dir` (the path of
+The account record has four fields: `claude_config_dir` (the path of
 `CLAUDE_CONFIG_DIR`, or `default`), `codex_home` (the path of `CODEX_HOME`, or
-`default`) and `orca_profile` (the id `<id>` when the Claude folder ends in
-`claude-profiles/<id>/home`, else `default`). The record is not a token. It
-holds no token, key or other value of the environment. The profile label is the
-Orca profile id when it is not `default`, else `claude_config_dir`. A session
-from before this record has no account and shows the label `unknown`.
+`default`), `orca_profile` (the id `<id>` when the Claude folder ends in
+`claude-profiles/<id>/home`, else `default`) and `account_id`. The last one is a
+short hash of the Claude account, or `unknown` when it cannot be read. It shows
+a new `/login` in the same folder. The record is not a token. It holds no token,
+key, email or other value of the environment. The profile label is the Orca
+profile id when it is not `default`, else `claude_config_dir`. A session from
+before this record has no account and shows the label `unknown`.
 
 | Where | Key | Written by |
 |---|---|---|
-| `session.json` and the limit episode (`state.json` `limit`) | `account` | The launcher of the session, also for `resume` (the account of the chat that resumes) |
-| `flow.json` | `chat_account`, `chat_account_owner`, `chat_account_at` | `flow next`, and the hooks of the owner chat |
+| `session.json` and the limit episode (`state.json` `limit`) | `account` | The launcher of the session. A `resume` takes the account from the account change of the chat. With no change, it takes the account of the chat that resumes |
+| `flow.json`; with no flow, `chat-account.json` of the first session | `chat_account` and `account_switch` (the last account change) | `flow start`, `flow next`, `next` of a session with no flow, and the hooks of the owner chat |
 
 `AP account` prints the record and the label of the current environment.
 `AP quota-probe [--cli claude|codex] [--session ID]` asks if that account is
@@ -152,7 +156,7 @@ when both give no answer. `model_call` in the output tells which one answered.
 
 | Step | Source | Answer |
 |---|---|---|
-| 1 `limit-episode` | The newest open episode of the same account. An episode with no `account` or no reset time gives no answer | A future reset gives `limited`. A past reset gives `free` |
+| 1 `limit-episode` | The newest open episode of the same account. An episode with no `account` or no reset time gives no answer. For steps 1 and 2, a Claude record from before a new `/login` in the same folder does not count | A future reset gives `limited`. A past reset gives `free` |
 | 2 `disk-record` | Claude: `rate_limit_info` in the transcripts under `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/`. Codex: the `rate_limits` of the `token_count` events in the rollouts under `<CODEX_HOME or ~/.codex>/sessions/` | `rejected` or a window at 100 % with a future reset gives `limited`. A fresh `allowed` record (less than 15 min old) gives `free`. An older record gives no answer |
 | 3 `model-call` | One `claude -p` call: smallest model, low effort, no tools, no saved session, no MCP server, no hook, a fixed one-word prompt, a timeout | Exit 0 gives `free`. Limit wording gives `limited`. Any other failure is an `error` that names it. Codex has no step 3: with no answer it ends with an error |
 
@@ -167,7 +171,7 @@ agrouter's quota data is not a probe step now. The backlog item for a
 prompt-free `agrouter quota` command adds it later.
 
 A probe makes at most one model call in 10 minutes for one account. It keeps
-the result of step 3 in `<state>/quota/<key>.json` (`key`: a hash of the three
+the result of step 3 in `<state>/quota/<key>.json` (`key`: a hash of the
 fields). A `free` result and an `error` result are reused for 10 minutes. A
 `limited` result is reused until its reset time. The output shows `cached` and
 `checked_at`. A cached `free` can hide a limit that is less than 10 minutes
@@ -181,7 +185,57 @@ When the chat and the runner share one account, the chat hits its limit at the
 same moment as the runner and goes idle. Setup writes no config key for this.
 The user can follow the advice or ignore it.
 
+## Check the Account First
+
+A new chat, "Continue where you left off" or a wake-up can run on another
+account than the one that is limited. Then the old reset time means nothing.
+So check the account first, then the quota. Only then wait or continue.
+
+```
+ new chat · "Continue where you left off" · wake-up
+        │
+        ▼
+ 1 account    AP flow next --flow <flow> --timeout 0
+        │     ACCOUNT CHANGED: the driver moved the sessions, so forget the old reset
+        ▼
+ 2 quota      AP quota-probe ─┬─ free, or no answer ─► 3 continue: AP flow recover --flow <flow>
+                              └─ limited ────────────► wait for the reset time of the probe
+```
+**Note:** the account decides which limit counts. The reset time of an old
+account is never a reason to wait.
+
+1. **Account:** run `AP flow next --flow <flow> --timeout 0`. For a session
+   with no flow, run `AP next <session> --catch-up --timeout 0`. The call
+   records the account of this chat. When it changed, the call stops each
+   session on the old account and resumes it on the new one. Then it prints
+   `ACCOUNT CHANGED` ("After an Account Change" in `orchestrator.md`). Handle
+   all other lines of the call as usual.
+2. **Quota:** run `AP quota-probe`. It answers for the account of this chat.
+   On `limited`, wait for the reset time that it gives. With no answer (exit
+   code 1), continue: a runner on a limited account waits in place.
+3. **Continue:** run `AP flow recover --flow <flow>` and do each item. Then
+   watch the flow again.
+
+| Session | After an account change |
+|---|---|
+| It runs, or it waits on a limit of the old account | It moves at once and does not wait for the old reset |
+| It failed on a long limit (`failed`, category `limit`) | It does not move by itself. Run `AP resume <session>`: it starts on the new account |
+| It runs on a separate runner account | It stays there and keeps its own limit wait |
+| It is `done`, `stopped`, or `failed` for another reason | It stays as it is |
+
+**Note:** each row is one kind of session. Only a session that used the
+account of the chat follows the chat.
+
+The driver sees another Claude or Codex folder, and a new Claude login in the
+same folder. It does not see a new Codex login in the same `CODEX_HOME`, or a
+change of a token, an API key or a cloud provider. Such a session does not move.
+After such a Codex login, run `AP stop <session>`, then `AP resume <session>`.
+
 ## Long Limits: the Agent Decides
+
+Check the account first (the section above). After `ACCOUNT CHANGED`, ask no
+question, unless `AP quota-probe` says that the new account is `limited` too.
+Run `AP resume <session>` for a session that failed on the old limit.
 
 When the reset is far (category `limit` failure, or `resets_in_s` above
 6 hours while the runner waits in place), choose and recommend one option,

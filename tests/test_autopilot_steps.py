@@ -22,7 +22,7 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    backlog, cleanup, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
+    account, backlog, cleanup, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
     questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
@@ -966,7 +966,7 @@ class RunAndResume(EpicRepo):
         args, kwargs = start.call_args
         self.assertEqual(args[4], flow)
         self.assertEqual(args[5], {'step': '1', 'design': DESIGN, 'context': {'files': []},
-                                   'restore_from': name})
+                                   'restore_from': name, 'account': account.current()})
         self.assertEqual(Path(os.getcwd()).resolve(), wt.resolve())
         result = json.loads(out.getvalue())
         self.assertEqual((result['step'], result['session']), ('1', kwargs['sid']))

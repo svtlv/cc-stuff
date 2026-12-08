@@ -48,8 +48,8 @@ wrapper pair, Python selection and review-skip recovery.
 | `flow cleanup --flow ID` | The clean-up of a SIMPLE flow, after the user merged its pull request outside autopilot. It asks `gh` or `glab` for the state of the request that `publish` recorded. An open or closed request changes nothing (`removed: false`, `state`, `kept`). A merged one: the run worktree, the remote branch and the local branch go, as in "Clean-up of Merged Work". A squash or rebase merge leaves no ancestor, so the remote branch also counts as merged when its tip is the head commit of the merged request (`headRefOid` of `gh`, `sha` of `glab`). A tip that moved after the merge stays. A COMPLEX flow, a flow with no run worktree or with no recorded request is an `error`. |
 | `flow rebuild --flow ID [--epic epic/<slug>] [--base B]` | Bring a lost flow back. A `flow.json` that is there changes nothing (`source: state`). Else the state mirror restores it first (`source: mirror`). Else a COMPLEX flow is written again from its branches (`source: branches`), see "A Lost State Folder and Mirror" in `recovery.md`. It returns `epic`, `base`, `worktree`, `design`, `steps` (story → state), `ready` and `notes`. It is an `error`: no epic branch with the owner mark of the flow (and no `--epic`), a branch of another flow that is not stopped, a base that is no local branch or an `epic/` branch, not one design with the slug of the branch, no remote or no `gh`/`glab` login. After a stop, run the same command again. |
 | `flow status --flow ID` | What a new chat needs to carry on: `kind`, `stage` (`steps` while design steps run), `state` (`active`, `stopping`, `stopped`), `accepted_design` (`path`, `blob`, `by`, `qid`), `task`, `repo`, `base_branch`, `owner`, `state_root`, `design` (`path`, `file`, `title`), `epic` (after `design start`: `branch`, `worktree`, `base`, `remote`, `pr`), `claims` (`worker`, `stage`, `step`, `state` = `active`, `released` or `lost`, `restarts`, `claimed_iso`), `active_claims`, `restarts` (`<stage>:<step or ->` → count), `steps` (state, `blocked_by`, `reason`, `plan`, `session`, `pr`, `branch`, `worktree`, `published_sha`, `merged_sha`, `conflicts`, `worktree_removed`), `run` (the run worktree of `run --new-worktree`) and `publish` (the pull request of a SIMPLE flow), `ready` and the flow's `sessions` (with their `step`). Each active claim has `activity`: `waiting for you: <qid>` or `working`. A worker counts as waiting only when it has an open question and its lease file shows `holding: true`, `command: "question wait"` and a `t` newer than the watch gap (3 min): an open question alone does not prove that its worker waits, so a worker without that lease shows `working` and `question_open: <qid>`. `waiting_for_you` lists the waiting workers and sessions; a session whose prompt is bound to an open question has `waiting_for_you: <qid>`. An unknown flow is an `error`. |
-| `flow next --flow ID [--timeout S] [--json]` | The orchestrator chat's watch call for the whole flow. It holds the flow watcher lease (`flows/<flow>/watcher.json`; a newer `flow next` takes it over, the older prints `a newer watch took over`, reports nothing and moves no cursor; the lock `watcher.lock` covers the takeover, the owner record and the report), makes the watching chat the flow's owner in its tab and records its account (`chat_account`, see "The Account Record"), and blocks until: a new head question (the oldest open one); the head again with `replay: true` and its existing deadline for a new chat (another chat id; without chat ids, a watch more than 3 min after the last one); the reminder time of a shown head (`reminder: true`, once); a question that the queue answered by `auto` or made `stale`; a notable event of any flow session; a story state change (`Story 3: UserService: queued → planning`; a story that appears `queued` does not count); a flow state change (`FLOW stopping → stopped`); a new flow decision line `by auto` with the reason `decide = 0` (a worker did not ask the implement question: the update line `⏩ <text> (decide = 0)`, once for each line, counted in the flow cursor); a new flow decision line of a restore from the state mirror or of `flow rebuild` (the update line `♻ <text>`, once for each line, counted in the flow cursor); a `lost` session (its supervisor exited); a live session that no worker watched for the watch gap (3 min; the lease of the worker named in its `worker.json` counts, so a worker in `question wait` keeps its session); an active claim whose worker renewed no lease for the watch gap (`lapsed`); or `S` seconds (default 6900). Each problem is reported once per chat; a new chat hears about the open ones again. Every session's update lines continue after the chat's cursor of that session (`seen.json`), carry a tag (`[Story 3: UserService · run]`, or `[plan]` without a story) and go to `flows/<flow>/to-post.json` for the Stop hook; the flow cursor is `flows/<flow>/seen.json`. Prints short text: the flow line (kind, stage, the epic title, the flow state when it is not `active`, stories done and active, open questions), the `FLOW` line, the update lines, the story change lines, `⏱` (a question that `decide = 0` answered shows as `⏩ <question> → <answer> (decide = 0)` instead), `LOST`, `NO WORKER`, `QUIET WORKER` lines (each of the three names `flow recover --flow ID`), then the question (`QUESTION <qid> (from <worker>, <story>, <kind>)` with the marks `REPLAY`, `REPOST` and `NOT SHOWN`, its timer, the `show:` and `notify:` lines, the `reply:` command (`question answer --reply`), the `answer:` and `more time:` commands, details) and `NO NEWS` on a timeout. The text ends with the `next:` line and then the plain-text form of the question between two marker lines, so the form is the last block. `REPOST` is the reminder of a shown head with no reply: once, at its reminder time, or, for a policy key with no reminder, when a third of its wait is left (a built-in default; a question with no timer has none). `NOT SHOWN` marks a head that an earlier `flow next` gave to the chat, but that has no `shown` time: show it, then run `question shown`. The flow line names `waiting for you: <qid> (worker <label>)` for each waiting worker ("`flow status`"), also on `NO NEWS`. An update line of a waiting story or session adds ` · waiting for you: <qid>` to its tag. `--json` prints `state`, `flow_state`, `epic`, `titles`, `updates`, `question`, `closed`, `steps_changed`, `lost`, `unwatched`, `lapsed`, `stories`, `open_questions`, `waiting_for_you` and `heartbeat`. |
-| `flow recover --flow ID [--json]` | What continues the flow after a kill; it reads the state and changes nothing. Each story, and the flow itself, gets one item with one `action`, or none: `finish-op` (a kill stopped an operation: the same command again), `watch` (a live session that no worker watches), `resume` (a lost, stopped or failed session), `blocked` (the user must do a step first: `why` is the `exact resume lost: <reason>` text or names a journal that cannot be read, `user_step` the step), `continue` (the worker lives: send it the command of the next stage) or `new-worker` (start a worker with a new label and the brief). The first that fits counts, in this order: an open journal, a live session, a lost or stopped session, the next stage. A merged story, a published pull request and an accepted draft or epic give the stage after it. A `failed` or `stopped` run of a simple flow that is published already ends the flow: it gets no `resume`. Prints short text; `--json` prints `items` (`action`, `step`, `story`, `stage`, `why`, `command`, `folder`, `session`, `worker`, `worker_lives`, `replaces`, `restarts`, `brief`), `notes` (lost workers with no work left) and `why` (why there is no item: the flow is stopped, finished or nothing is lost). The `brief` has `stage`, `story`, `session`, `draft` (the last draft round of an epic), `open_questions`, `done` (`plan`, `pr`, `accepted_design`, `merged`) and the same as one `text`. A `stopping` flow gives only `watch` items. |
+| `flow next --flow ID [--timeout S] [--json]` | The orchestrator chat's watch call for the whole flow. It holds the flow watcher lease (`flows/<flow>/watcher.json`; a newer `flow next` takes it over, the older prints `a newer watch took over`, reports nothing and moves no cursor; the lock `watcher.lock` covers the takeover, the owner record and the report), makes the watching chat the flow's owner in its tab and records its account (`chat_account`, see "The Account Record"; during the wait only a new login in the same folders), runs the stored account switch at each poll, and blocks until: a new head question (the oldest open one); the head again with `replay: true` and its existing deadline for a new chat (another chat id; without chat ids, a watch more than 3 min after the last one); the reminder time of a shown head (`reminder: true`, once); a question that the queue answered by `auto` or made `stale`; a notable event of any flow session; a story state change (`Story 3: UserService: queued → planning`; a story that appears `queued` does not count); a flow state change (`FLOW stopping → stopped`); a new flow decision line `by auto` with the reason `decide = 0` (a worker did not ask the implement question: the update line `⏩ <text> (decide = 0)`, once for each line, counted in the flow cursor); a switch of the chat account (`switches`: the `ACCOUNT CHANGED` block; its first report gives the open head again with `REPLAY`); a new flow decision line of a restore from the state mirror or of `flow rebuild` (the update line `♻ <text>`, once for each line, counted in the flow cursor); a `lost` session (its supervisor exited; not one that an account switch moves, or that it stopped and could not start again); a live session that no worker watched for the watch gap (3 min; the lease of the worker named in its `worker.json` counts, so a worker in `question wait` keeps its session); an active claim whose worker renewed no lease for the watch gap (`lapsed`); or `S` seconds (default 6900). Each problem is reported once per chat; a new chat hears about the open ones again. Every session's update lines continue after the chat's cursor of that session (`seen.json`), carry a tag (`[Story 3: UserService · run]`, or `[plan]` without a story) and go to `flows/<flow>/to-post.json` for the Stop hook; the flow cursor is `flows/<flow>/seen.json`. Prints short text: the flow line (kind, stage, the epic title, the flow state when it is not `active`, stories done and active, open questions), the `FLOW` line, the `ACCOUNT CHANGED` block (the two accounts, the stage and the stories; for each session its outcome, the step of the user and the `resume` command), the update lines, the story change lines, `⏱` (a question that `decide = 0` answered shows as `⏩ <question> → <answer> (decide = 0)` instead), `LOST`, `NO WORKER`, `QUIET WORKER` lines (each of the three names `flow recover --flow ID`), then the question (`QUESTION <qid> (from <worker>, <story>, <kind>)` with the marks `REPLAY`, `REPOST` and `NOT SHOWN`, its timer, the `show:` and `notify:` lines, the `reply:` command (`question answer --reply`), the `answer:` and `more time:` commands, details) and `NO NEWS` on a timeout. The text ends with the `next:` line and then the plain-text form of the question between two marker lines, so the form is the last block. `REPOST` is the reminder of a shown head with no reply: once, at its reminder time, or, for a policy key with no reminder, when a third of its wait is left (a built-in default; a question with no timer has none). `NOT SHOWN` marks a head that an earlier `flow next` gave to the chat, but that has no `shown` time: show it, then run `question shown`. The flow line names `waiting for you: <qid> (worker <label>)` for each waiting worker ("`flow status`"), also on `NO NEWS`. An update line of a waiting story or session adds ` · waiting for you: <qid>` to its tag. `--json` prints `state`, `flow_state`, `epic`, `titles`, `updates`, `question`, `closed`, `steps_changed`, `switches`, `lost`, `unwatched`, `lapsed`, `stories`, `open_questions`, `waiting_for_you` and `heartbeat`. |
+| `flow recover --flow ID [--json]` | What continues the flow after a kill; it reads the state and changes nothing. Each story, and the flow itself, gets one item with one `action`, or none: `finish-op` (a kill stopped an operation: the same command again), `watch` (a live session that no worker watches), `resume` (a lost, stopped or failed session), `blocked` (the user must do a step first: `why` is the `exact resume lost: <reason>` text or names a journal that cannot be read, `user_step` the step), `continue` (the worker lives: send it the command of the next stage) or `new-worker` (start a worker with a new label and the brief). After an account switch the chat gets one more `finish-op` (`flow next --flow ID --timeout 0`) while a session must still move or the `account-switch` journal is open; the part of such a session gets no item of its own. A session that cannot move gives `blocked`, and one that did not start again gives `resume` with the reason. A worker that renewed no lease since the switch and runs no command (`worker_silent`) gets `continue` under its own label, in place of `watch` and `new-worker`. The first that fits counts, in this order: an open journal, a live session, a lost or stopped session, the next stage. A merged story, a published pull request and an accepted draft or epic give the stage after it. A `failed` or `stopped` run of a simple flow that is published already ends the flow: it gets no `resume`. Prints short text; `--json` prints `items` (`action`, `step`, `story`, `stage`, `why`, `command`, `folder`, `session`, `worker`, `worker_lives`, `worker_silent`, `replaces`, `restarts`, `brief`), `notes` (lost workers with no work left) and `why` (why there is no item: the flow is stopped, finished or nothing is lost). The `brief` has `stage`, `story`, `session`, `draft` (the last draft round of an epic), `open_questions`, `done` (`plan`, `pr`, `accepted_design`, `merged`) and the same as one `text`. A `stopping` flow gives only `watch` items. |
 | `flow list [--repo PATH] [--active]` | The flows of a repository, from the main checkout or any linked worktree (the common Git folder, `git_dir` in `flow.json`), newest first; outside a repository every flow. Each: `flow`, `kind`, `stage`, `task`, `repo`, `owner`, `created_iso`, `active` and `why_active` (active claims, open questions, live sessions, stories left in `queued`, `planning`, `running` or `merging`), `watched`, `between_watches`, `open_questions`, `head`, `stories`, `sessions` and `next` (`flow next --flow ID`). `--active` lists only the active ones. |
 | `flow publish-choice --flow ID [--mode pr\|push\|off] [--draft]` | Record what the user chose in the chat for the publish of a single run (`flow.json` key `publish_choice`, default mode `pr`). `publish` of a run of this flow without a story uses it when it has no `--mode`, and adds `--draft` from it. A story publish ignores it. A new choice replaces the old one. |
 | `flow claim --flow ID --worker LABEL --stage triage\|design\|design-review\|plan\|explain\|decide\|run\|publish\|merge\|report [--step N]` | Record a worker before any runner starts: worker, stage, step, claim time and `restarts`. An active claim of another worker for the same step belongs to a lost worker when it has the same stage or its lease lapsed: it becomes `lost` (`replaced`) and the restart count of this stage and step goes up by one. The same worker claiming the same stage and step only renews its claim; a released claim is no lost worker. Give a restarted worker a new label (for example `story-3-r1`). Refuses a step that the design does not have. |
@@ -62,7 +62,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `question extend QID (--by 30m \| --never)` | More time from now (a question that is not shown yet gets this time when it is shown), or no auto-answer. |
 | `question list --flow ID` | Every question of the flow, oldest first, with `head` and `open`, `open_block` (the short "Open question" block of the head: question, numbered options, recommendation, clock time of the default; the chat ends every reply with it while a head is open) and `default_in_s` for each question (seconds until the recommendation is taken; null when it never is). Every queue call first checks the queue: an open session question whose prompt is gone becomes `stale`, a kept answer whose prompt is open again is sent, and a shown head past its deadline takes its recommendation (`by auto`, `waited_min` since `shown`, logged). |
 | `probe host-lifetime [--report] [--stop]` | A check of what survives the end of a chat. It is a check only: no other command reads its result and it blocks no code. Without a flag it starts three dummy processes that write a heartbeat every 10 s for up to 24 h: `inherited` (detached start, host variables kept), `clean` (detached start, clean environment) and `job` (the user job, started as the supervisor is). It writes `<state>/probes/host-lifetime.json` and prints the three pids and the next step. End the chat (for Orca: switch the profile), then `--report` prints, per dummy: `method`, `pid`, `alive`, seconds since the last beat, the `host_vars` the dummy saw and `survived` (the pid is alive, its command line still names the probe, and its beat is fresh). A pid that belongs to another program shows `pid reused`, and an unreadable command line shows `identity unknown`: neither is signalled. The report also says whether the chat is the same chat (`same_chat`). `--stop` ends the dummies and releases the job. |
-| `account [--json]` | Print the account of this environment: `claude_config_dir`, `codex_home`, `orca_profile` (each a path or `default`) and the `label` (the Orca profile id, else `claude_config_dir`). It reads only `CLAUDE_CONFIG_DIR` and `CODEX_HOME`; the output holds no token, key or other value of the environment. `--json` is accepted: the output is always JSON. See "The Account Record" below and `limits.md`. |
+| `account [--json]` | Print the account of this environment: `claude_config_dir`, `codex_home`, `orca_profile` (each a path or `default`), `account_id` (a short hash of the Claude account, or `unknown`) and the `label` (the Orca profile id, else `claude_config_dir`). It reads only `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the account uuid of the Claude folder; the output holds no token, key, email or other value of the environment. `--json` is accepted: the output is always JSON. See "The Account Record" below and `limits.md`. |
 | `quota-probe [--cli claude\|codex] [--session ID]` | Is the account of this environment `free`, or `limited` until a reset time? Three steps in order, and a step with no answer goes on to the next: (1) the newest open limit episode of a session with the same account (`--session` reads that session only; an episode with no `account` or no reset time gives no answer): a future reset gives `limited`, a past one `free`, no process starts; (2) the CLI's own rate-limit record on disk, no call and no process (Claude: `rate_limit_info` in the transcripts; Codex: `rate_limits` of the `token_count` events in the rollouts); (3) Claude only: one cheap `claude -p` call (smallest model, low effort, no tools, no saved session, no MCP server, no hook, a fixed prompt, a timeout), at most once in 10 minutes for one account (cache: `<state>/quota/<key>.json`; a cached `free` can hide a limit younger than 10 minutes that has no episode and no disk record). `--cli` defaults to the executor of the repository config, else `claude`. Prints `ok`, `status` (`free` or `limited`), `resets_at`, `resets`, `resets_in_s`, `source` (`limit-episode`, `disk-record` or `model-call`), `model_call`, `account` (the record and its `label`), `cli`, `notes` (why a step gave no answer, never a raw reply) and, for step 3, `cached` and `checked_at`. With no answer (also Codex after steps 1 and 2): `ok` false, `error`, exit code 1. It never raises and never reads a credential file. |
 | `_supervise SDIR [--env-file F] [--launch-method M] [--launch-label L]` | Hidden: the supervisor process, started by `plan`, `plan-review`, `run` and `resume`; never call it by hand. `--env-file` is the clean environment of a service-manager start: the supervisor loads and deletes the file and starts itself again with it (`os.execve`, same pid; POSIX only). A start whose file is gone ends the manager job and exits 0 without a run. `--launch-method` (`launchd`, `launchctl-submit`, `systemd-run`, `job-breakaway`, `popen`) and `--launch-label` say how the launcher started it; the supervisor records them in `session.json` under `launch` with `host_vars` and `kept_account_vars`. The start result of `plan`, `plan-review`, `run` and `resume` has the same method as `launch_method`. |
 | `layout [--create]` | The docs layout: `folders` (`designs` = `docs/designs`, `plans` = the effective `plans_dir`, `completed`, `backlog` = `docs/backlog`, optional `architecture`), `files` (`CLAUDE.md`, `AGENTS.md`, the backlog `README.md`), `context_files` (`CLAUDE.md`, `AGENTS.md`, `docs/architecture/*.md` that exist), `missing` and `problems` (a plans folder that holds `docs/designs`). `--create` makes the missing folders (`.gitkeep` in empty ones) and a backlog `README.md` navigation skeleton, and lists them in `created`. It never makes `docs/architecture` and never makes the designs folder inside the plans folder. |
@@ -70,7 +70,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `backlog list [--flow ID]` | The items of `docs/backlog` (`yes`, then `later`, then `no`; oldest first), or of the flow record with `--flow` (with `exists`: the file is still in its worktree, or in the flow folder while it is `pending`). |
 | `plan-review PLAN [--flow ID] [--max-restarts N] [-- CLI ARGS]` | Start the runner's review of an existing plan file (`--plan-review PLAN`): no planner questions, no drafts, no branch. Relayed like a `plan` session. New work passes the gate first (see "The Gate for New Work"). Refuses to start when the runner has no plan review. |
 | `run --plan PATH [--new-worktree] [--worktree-path DIR] [--branch NAME] [--flow ID] [--step N] [--max-restarts N] [-- CLI ARGS]` | Start plan execution; new work passes the gate first (see "The Gate for New Work"). Default 5 restarts. Reuse the flow id of the plan and of earlier runs. `--new-worktree` makes `<parent>/workspaces/<repo>/<Summary>` (the plan title, else the branch with a capital first letter) with `git worktree add` or reuses the branch's existing worktree, copies and commits an uncommitted plan and repository configs there, and runs inside it. With `--flow`, every file changed, created or deleted since the flow started (its first session keeps a `baseline` of the files that had changes before) moves too: it is committed there in one "add plan and flow changes" commit, and this checkout gets it back as in HEAD. A file that had changes before the flow is copied but kept here. No move takes `.ralphex/progress/`. The same commit holds the `pending` backlog items of the flow with their README lines, and `flow.json` records the worktree as `run` (`path`, `branch`, `base`). The run session logs both lists as autopilot decisions; the session keeps `source_repo`, so this folder's chat, `list` and the hooks still find it. A runner `--worktree` flag is turned into `--new-worktree`. Refuses a place `place` marks unusable. `--branch` names the run branch (the runner's `--branch`). Refuses a plan that git ignores: the plans folder must not be in `.gitignore`, because the run commits the plan. `--step N` (with `--flow`) runs a story of the design: start it in the story worktree (`design worktree`), with a story in `planning` or `running`; it refuses `--new-worktree`. The session keeps `step` and `design`, and the story becomes `running` with its `session` and `plan`; the output adds `step`. A story run is a journaled operation (`run-step`: `flows/<flow>/ops/run-step-<sid>.json`; steps `reserve`, `launch`, `mark-running`). After a stop, run the same command again: it starts one runner with the reserved session id and records `running` once (`resumed: true`). When the stopped or failed launch made no session (no `session.json`), another plan or other runner flags replace its journal. A launch that is refused and makes no session leaves no journal. After the journal is gone, the same command reports the active session that it started (`op_id` in `session.json`). `--new-worktree` is a journaled operation too (`new-worktree`, see Kill Safety). After a stop, run the same command again: it continues also when the plan has already left this checkout (`resumed: true`). A moved file that changed after its copy stays in this checkout, and the output names it in `restore_problems`. Another `--branch` or `--worktree-path` is an `error` while the first run is unfinished. A child `git worktree add` of the stopped run that still runs is waited for, up to 300 s; after that the command is an `error`: run it again when that pid has ended. |
-| `next SESSION [--timeout S] [--catch-up] [--json] [--worker LABEL]` | The chat's watch call. `--catch-up` (reattach) also returns an open prompt an earlier watch reported. Blocks until a prompt the chat has not seen, a notable event, the end, or `S` seconds (default 6900, under the 2 h background limit). Continues after the last reported event on its own. Prints short text (see "The `next` Report"); `--json` prints the `wait` report. With `--worker LABEL` a flow worker watches its session: it holds the worker lease (`worker.json`), not the chat's watcher lease, keeps the session's owner and tab, continues after its own cursor (`worker-seen.json`), writes no `to-post.json` (the chat gets the update lines through `flow next`) and renews the worker's flow lease while it waits. A prompt of a queue session shows its safety answer time (`safety answer at HH:MM`, which `question add` replaces) and a `relay:` line with the `question add` command. While a queue question holds the prompt, it shows `in the question queue` and no time; with `runtime = never` it shows `no timer of its own`. A prompt with no safe answer at its deadline shows `still needs input` in place of a time; the supervisor then reads no queue for it, and only a later `recommend` answers it. |
+| `next SESSION [--timeout S] [--catch-up] [--json] [--worker LABEL]` | The chat's watch call. `--catch-up` (reattach) also returns an open prompt an earlier watch reported. Blocks until a prompt the chat has not seen, a notable event, the end, or `S` seconds (default 6900, under the 2 h background limit). Continues after the last reported event on its own. Prints short text (see "The `next` Report"); `--json` prints the `wait` report. The owner chat, and a worker with an active claim, run the stored account switch at each poll; only the chat of a session with no flow also records its account, once at the start. While a switch moves the session, nothing of it is reported (status `switching` at the timeout). After the move it prints `ACCOUNT CHANGED` and the `next` command of the new session (`account_changed` in `--json`). With `--worker LABEL` a flow worker watches its session: it holds the worker lease (`worker.json`), not the chat's watcher lease, keeps the session's owner and tab, continues after its own cursor (`worker-seen.json`), writes no `to-post.json` (the chat gets the update lines through `flow next`) and renews the worker's flow lease while it waits. A prompt of a queue session shows its safety answer time (`safety answer at HH:MM`, which `question add` replaces) and a `relay:` line with the `question add` command. While a queue question holds the prompt, it shows `in the question queue` and no time; with `runtime = never` it shows `no timer of its own`. A prompt with no safe answer at its deadline shows `still needs input` in place of a time; the supervisor then reads no queue for it, and only a later `recommend` answers it. |
 | `wait SESSION [--since SEQ] [--timeout S] [--any] [--worker LABEL]` | The full JSON report, for diagnosis and tests. Blocks like `next` or until `S` seconds pass (default 240). `--any` also returns on phase changes. `--worker` as for `next`. |
 | `answer SESSION ... [--prompt ID] [--text-file F] [--by user\|agent] [--reason TEXT]` | Answer the prompt the session waits on (see below). `--prompt` names the id of the prompt the answer is for: another open prompt refuses it, and the `answer:` line of `next` carries it. After a response time answered a prompt of the session (`auto_closed` in `state.json`), `answer`, `recommend` and `extend` need `--prompt`, so a late reply never answers the next prompt. `--text-file` reads the text from a file, so `$`, quotes and backticks reach the runner unchanged. |
 | `recommend SESSION <answer flags> --reason TEXT [--prompt ID]` | Register the answer to send when nobody replies before the prompt's deadline (policy in `response-times.md`). |
@@ -85,10 +85,10 @@ wrapper pair, Python selection and review-skip recovery.
 | `wait SESSION --catch-up` | JSON form of `next --catch-up`. Start after the last event any wait reported (`seen.json`), reading the full timeline (`events.jsonl`) when it is older than the last 40 events. Every wait holds the run's watcher lease (`watcher.json`, with the chat id); a newer wait takes it over and the older returns `{"superseded": true}`. |
 | `watch-status [SESSION]` | Per run: `alive`, `status` (`lost` when the supervisor died), `watched`, `owner`, `seen`, `seq`, `unseen_updates`, `reported`, `step`, `worker` and `worker_watched` (a live worker lease), `flow_watch`, `last_write`, `limit`, the four fields of a lost session ("The `wait` Report") and, for a resumed session, `resumed_from` (the old `session` and its `last_write`). For a session of a flow with `flow.json` (`flow_watch: true`) only the flow watcher lease of `flow next` counts as `watched` (a worker lease never does), and `owner` is the flow's owner. Without SESSION: the repository's live runs, its ended, unreported ones, and its lost ones that need a resume. |
 | `mark-reported SESSION` | The final report was posted: the hooks and the chat wake cron stop asking for it. |
-| `hook prompt\|stop\|session-start` | Plugin hook entry (stdin: hook input JSON). See `control.md`. The hooks also look up the flows of the checkout (`flow list`, any worktree of the repository): a flow that still runs, has unseen session updates or a lost session, and that no `flow next` watches, is described once (its sessions are not described one by one). Each lost session that needs a resume is named with its last write, its open limit and the command that continues it: `resume SESSION`, in a flow `flow recover --flow ID`. A live session that resumed another one names it. The Stop hook blocks the flow owner's turn with `start flow next --flow ID in the background`, and checks the update lines of `flow next` (`flows/<flow>/to-post.json`) as it checks those of `next`. A new chat finds a flow in triage or design before any runner session exists. On `session-start` and `prompt` (never `stop`) the hook also records the account of the chat in each flow that the chat owns (`chat_account`, "The Account Record"): a light scan of the 20 newest flows, a write only when the record changed, and an error gives no output. |
+| `hook prompt\|stop\|session-start` | Plugin hook entry (stdin: hook input JSON). See `control.md`. The hooks also look up the flows of the checkout (`flow list`, any worktree of the repository): a flow that still runs, has unseen session updates or a lost session, and that no `flow next` watches, is described once (its sessions are not described one by one). Each lost session that needs a resume is named with its last write, its open limit and the command that continues it: `resume SESSION`, in a flow `flow recover --flow ID`. A live session that resumed another one names it. The Stop hook blocks the flow owner's turn with `start flow next --flow ID in the background`, and checks the update lines of `flow next` (`flows/<flow>/to-post.json`) as it checks those of `next`. A new chat finds a flow in triage or design before any runner session exists. On `session-start` and `prompt` (never `stop`) the hook also records the account of the chat for each flow and each session with no flow that the chat owns, in any repository (`chat_account`, "The Account Record"): a light scan of the 20 newest flows and the 40 newest sessions, a write only when the record changed, and an error gives no output. When that account changed, the hook adds an `ACCOUNT CHANGED` line with the command that moves the work, until `flow next` (or `next` of a session with no flow) reports the switch. For work of another chat that no chat watches, it only compares the account and offers that command. The hook moves nothing. |
 | (supervisor) | Records the owner's terminal tab (`tab` in `session.json`). Unwatched for 10 min with news, it types the wake line into that tab or notifies, every 20 min; after the end it lingers up to 6 h until reported. Event `wake` (`how`, `why`). For a session of a flow with `flow.json` only the flow watcher lease counts, the tab is the flow's (`flow.json`, which `flow next` updates for a new chat), the line is `autopilot: reattach to flow <flow> (<why> in run <session>): run flow next --flow <flow>, then post the missed updates`, and one wake line serves all sessions of the flow (`flows/<flow>/woke.json`, every 20 min); the event adds `flow`. |
-| `report [SESSION] [--flow ID]` | Every session of a flow (with executor, `models_used` call counts, `steps`: each step's section, model and `how`, and `router_log`: every selection in agrouter's log during the session, matched to its step by time, the report's only source for models and efforts), the merged decision log, `timeouts` (every choice taken without a reply: question, chosen, `waited_min`, `recommended` false when the driver fell back to the first option or a blind accept, reason; `decide = 0` decisions are not timeouts), `without_user` (every decision the user did not make: by `auto`, `agent`, `autopilot`, `agrouter` or `ralphex`, notes left out), and the branch's commits and diffstat: input for the final report. |
-| `stop SESSION` | Interrupt the CLI gracefully, then kill its process tree. It signals a recorded pid only when its start token is still the recorded one. A lost session gets the status `stopped`: no `resume` restores its state, and its open question becomes stale. It holds `move.lock` of the session, so the watchdog does not resume a session that the user stops; it waits up to 15 minutes while a restart of the watchdog holds that lock. After such a restart it stops the session that goes on, and `session` in the output names that one. |
+| `report [SESSION] [--flow ID]` | Every session of a flow (with executor, `models_used` call counts, `steps`: each step's section, model and `how`, and `router_log`: every selection in agrouter's log during the session, matched to its step by time, the report's only source for models and efforts), the merged decision log, `timeouts` (every choice taken without a reply: question, chosen, `waited_min`, `recommended` false when the driver fell back to the first option or a blind accept, reason; `decide = 0` decisions are not timeouts), `without_user` (every decision the user did not make: by `auto`, `agent`, `autopilot`, `agrouter` or `ralphex`, notes and account switches left out), `switches` (each account switch once: `switch`, `t`, `old`, `new`, `stage`, `story`, and the newest outcome of each session), and the branch's commits and diffstat: input for the final report. |
+| `stop SESSION` | Interrupt the CLI gracefully, then kill its process tree. It signals a recorded pid only when its start token is still the recorded one. A lost session gets the status `stopped`: no `resume` restores its state, and its open question becomes stale. It holds `move.lock` of the session, so neither the watchdog nor an account switch resumes a session that the user stops; it waits up to 15 minutes while one of them holds that lock, and a move that does not end in time is an error. When one of them moved the session, it stops the newest one: `session` in the output names it, and the status `stop queued` says that its supervisor has not registered yet. |
 | `watchdog status` | The watchdog of this state folder. It reads only: `running`, `pid`, `started`, `last_check`, `last_work`, `sessions` (each session that the last check did not leave alone: `action` and `reason`), `job` (`python`, `driver`, `version`, `method` = `launchd`, `systemd`, `schtasks` or `detached`, and `refused`: why there is no job), `start_error` (the last start that failed; null after a start that worked), `state_root` and `log`. See "The Watchdog". |
 | `watchdog stop` | Remove the user job of the watchdog and end the watchdog: `stopped` and `pid`. The supervisors continue. The next session start can start the watchdog again; the `note` in the output says so. |
 | `watchdog run [--once] [--root DIR]` | Hidden: the watchdog process, started by its job or by `watchdog ensure`; never call it by hand. `--once` makes one check and ends. `--root` is the state folder. Prints `ended`: `no work`, `one check` or `another watchdog runs`. |
@@ -478,17 +478,33 @@ repository file changes under the config lock. Write `--value=<v>` for a value t
 
 A limit belongs to an account. So a session, its limit episode and the chat of a
 flow record the account that their process runs under. The record is
-`{claude_config_dir, codex_home, orca_profile}`. Each value is a path or
-`default`. The record is not a token: it holds no token, key or other value of
-the environment. `AP account` prints it.
+`{claude_config_dir, codex_home, orca_profile, account_id}`. Each of the first
+three values is a path, an id or `default`. The record is not a token: it holds
+no token, key, email or other value of the environment. `AP account` prints it.
+
+`account_id` tells a new `/login` in the same folder. It is the first 12 hex
+characters of the SHA-256 of `oauthAccount.accountUuid`. The source is the
+`.claude.json` of the Claude folder (`~/.claude.json` for `default`). A missing,
+damaged or unreadable file or field gives `unknown`, and an old record with no
+field reads as `unknown`. An `unknown` id never counts as another account.
+
+A record has two parts, and each one can change alone: `claude`
+(`claude_config_dir`, `orca_profile`, `account_id`) and `codex` (`codex_home`).
 
 | Where | Key | Meaning |
 |---|---|---|
-| `session.json` | `account` | The account of the launcher (`account.current()`). `resume` records the account of the chat that resumes, not the old one (`account` is in `SESSION_KEYS`). The launcher logs `account: <label>` as a `note` decision |
+| `session.json` | `account` | The account of the launcher (`account.current()`). `resume` does not copy the old one (`account` is in `SESSION_KEYS`): it records the account that its caller gives, else the one that the switch of the chat gives (`chataccount.resume_account`), else the account of the chat that resumes. The launcher logs `account: <label>` as a `note` decision |
+| `session.json` | `follows_chat` | Only in a session that an account switch started, in a session that a chat resumed on another account before the first switch was recorded (`chataccount.early_follows`), and in each later resume of them: the parts (`claude`, `codex`) that follow the chat |
 | the limit episode (`state.json` `limit`) | `account` | The account of the supervisor environment. `limit_view` shows its label as `account`; an episode with no key (an old session) shows `unknown` |
 | `flow.json` | `chat_account` | The record of the chat that watches the flow |
 | `flow.json` | `chat_account_owner` | The id of the chat that `chat_account` belongs to |
 | `flow.json` | `chat_account_at` | The time of the last change of the record |
+| `flow.json` | `chat_account_since` | `{claude, codex}`: when the chat came to the folder of that part. The first record has none |
+| `flow.json` | `account_switch` | The last change of the chat account ("The Account Switch" below) |
+
+A session with no flow has the `flow.json` keys in `chat-account.json`, in the
+folder of the first session of its resume chain (`restore_from`). So the holder
+of these keys is a flow or a resume chain, and a resume loses nothing.
 
 The supervisor starts with `account.env_for(record, hostenv.clean_env())`, so the
 supervisor and the runner run under the recorded account on purpose, not by
@@ -497,11 +513,89 @@ removed when it says `default`.
 
 The new-chat rule: the hook writes `chat_account` only for the owner chat. After a
 profile switch the new chat has a new id and is not the owner, so its hooks record
-nothing. Only `flow next` records the account of a new chat, because it makes that
-chat the owner. Until then `chat_account` is the account of the old chat. A reader
-(Story 6) compares `account.current()` of the running chat with `chat_account` only
-when `chat_account_owner` equals the chat id. A different `chat_account_owner`
-means that the stored account is stale.
+nothing. Only `flow next` (with no flow: `next`) records the account of a new chat,
+because it makes that chat the owner. Until then `chat_account` is the account of
+the old chat, and the hooks of the new chat only offer the command.
+
+### The Account Switch
+
+When the account of the chat changes, the driver stops each session on the old
+account and resumes it on the new one. It does not wait for the old reset. Two
+parts do this: `chataccount.observe` records the change, and each poll of a watch
+runs one pass of `acctswitch.switch`.
+
+```
+ flow start · flow next (start) · hooks          next of a flow session, each poll of flow next
+        │ the account of the chat                        │ no account: they only run the pass
+        ▼                                                │
+ observe ─► chat_account + account_switch (one write)    │
+        └────────────────────────┬───────────────────────┘
+                                 ▼
+ pass ─► each session on a left account: stop ─► resume on account_switch.to ─► outcome
+                                 ▼
+ decision of kind `switch` ─► ACCOUNT CHANGED (flow next, next, hooks) · flow recover · report
+```
+**Note:** only the left side reads the account of a process. A pass takes the
+account from the stored record. So an old process with the old environment cannot
+switch back.
+
+Only the owner chat records its account. A runner process (`AUTOPILOT_SESSION`) and
+any other chat record nothing. A host with no chat id is the chat of a flow or
+session with no owner only. A waiting `flow next`
+records only a new login in the folders that are stored. `next` of a session with
+no flow, without `--worker`, records too.
+
+| Key of `account_switch` | Meaning |
+|---|---|
+| `id` | The id of the change. Each new change gets a new id and empty `sessions` |
+| `switched_at` | The time of the change |
+| `to` | The newest account of the chat: the target of each move |
+| `from` | Each value that the chat left, as `{part, value, since, until}`. A second change adds to this list |
+| `sessions` | The outcome of each session, as `{outcome, text, at}` and, when there is one, `new_session` or `step` (what the user must do) |
+| `settled` | The time when no session was left to move. The key `account_switch` itself stays |
+
+A session moves when all of these are true:
+
+- One part of its account has a value that the chat left, and differs from `to`.
+- It uses that part. A Claude executor uses `claude`. A Codex executor or a Codex
+  external review uses `codex`.
+- It started while the chat used that value, or at most 120 s later
+  (`LATE_LAUNCH_S`): a launch from an old process. After a new login in the same
+  folder, the start time does not count. For a session with `follows_chat`,
+  only that list counts.
+- It is the newest session of its story and kind, and its flow does not stop.
+- It has not ended.
+- A lost session must also have work in its story. The story has no newer session
+  of any kind. It is not `done`, `failed` or `blocked` (a merge conflict is work),
+  and was not queued again after the session started.
+
+Each other session stays: above all a separate runner account.
+
+| Outcome | Meaning | Tried again |
+|---|---|---|
+| `moved` | It continues as `new_session` on the new account | no |
+| `blocked` | A resume would lose ticked work with no commit, so it is not stopped | on each pass |
+| `held` | The same, found after the stop. The session is stopped | after a new switch, or `AP resume` of the user |
+| `failed` | It did not stop, or did not start again (also when its `resume` journal is damaged): `text` has the reason | after a new switch, or `AP resume` of the user |
+| `ended` | It ended by itself, the user stopped it, or the flow stops | no |
+| `long-limit` | It failed on a long limit before (`limit.handled_by` is `agent`). It is not moved, only named with `AP resume` | no |
+
+**Note:** each row is one value of `outcome`. The switch is settled when no
+session is ready, starting, `blocked`, `held` or `failed`.
+
+| File | Holds |
+|---|---|
+| `sessions/<id>/switch.json` | `{switch, parts, target}`: the move of that session. An `AP resume` of the user takes the target from here while `switch` is the newest id |
+| `sessions/<id>/move.lock` | Held from the start of a move to the end of its resume. `AP stop` waits for it, then stops the newest session |
+| `switch-seen.json` (first session of a chain) | How many `switch` decisions the chat of a session with no flow has seen, and the id of that chat. A new chat hears again about a switch that is not settled. A flow has this count in its `seen.json` |
+| `<state>/quota/login-<key>.json` | The time of a new login in a Claude folder: `quota-probe` ignores older records of that folder |
+
+A running supervisor gets the message `{"switch": ...}` in its inbox. It logs the
+event `switch`, stops its runner and exits with no end status. It sends no more
+answers. So the session reads as lost, and the new supervisor restores it, without
+the limit of the old account ("Resume and Recovery"). A user stop wins over a
+switch, and a runner that ended with code 0 before the stop is `done`. The journal
+and its crash points are in "The Account Switch After a Kill".
 
 ## The Runner Environment
 
@@ -577,6 +671,7 @@ options of the question.
 | `PROMPT <kind> (id N)` | The runner waits for an answer. `recommended:` shows the registered answer, or asks to register one. |
 | `DONE · plan file: <path>` | The session ended well. |
 | `FAILED`, `LOST`, `STOPPED` | The last error, the recent error lines and the log path. `LOST` adds `last write:` (when the supervisor wrote last) and what to do: `resume: run AP resume <id> now, then AP next <the session that it returns>`, or `no resume yet, the user must look first: <reason>` (a folder or branch problem), or `no resume needed: <reason>` (a stop, an end or a newer session). A session that goes on as another one gives `RESUMED as <new id>: run AP next <new id>`. |
+| `ACCOUNT CHANGED ...`, then `next: run AP next <new id> --catch-up` | An account switch moved the session. Run the command: it watches the new session. A worker command keeps `--worker`. |
 | `LIMIT ...` | A rate-limit episode with the reset time. |
 | `NO NEWS · run AP next <id> again` | The timeout passed with nothing new. Post nothing. |
 
@@ -584,9 +679,9 @@ options of the question.
 
 | Field | Meaning |
 |---|---|
-| `status` | `running`, `waiting` (needs an answer), `restarting`, `done`, `failed`, `stopped`, `lost` (supervisor died) |
+| `status` | `running`, `waiting` (needs an answer), `restarting`, `done`, `failed`, `stopped`, `lost` (supervisor died), `switching` (only in `next`: an account switch moves the session now) |
 | `seq` | Event counter. Pass it back as `--since` on the next `wait`. |
-| `new_events` | Events after `--since`, each with its fixed `line` (null when the chat skips it): `task-start` (task, tasks, title, model, how, iteration, continued, steps), `task-done` (task, title, minutes, models, commit, subject, steps; only with the task's commit), `task-waiting` (task, title: all boxes ticked, the commit is not there yet; posted once, no wake), `all-tasks-done` (a task section on a plan with no open box; wakes the chat), `phase-start` (section, phase, model, how, `via: agrouter log` when read from the router's log), `commit` (outside a task), `router-fallback` (agrouter could not route: `code`, `stage`, `message`, `fields` left to the CLI and their `defaults` with value and source), `router-warning` (other `agrouter: warning:` lines, not errors), `state-restored` (`source`: `mirror` or `memory`; `flow_lost`), `stalled` (no runner output and no write to the agent's transcript, `~/.claude/projects/<cwd>/` or `~/.codex/sessions/`, for 20 min), `heartbeat` (a step without news for 30 min: minutes in the step, minutes since the last output, `active_min` since the last transcript write), `section`, `waiting`, `answered`, `auto-answered` (deadline passed; a `decide = 0` answer is `answered`, and `flow next` posts it from the question), `auto-answer` (plan's "continue?"), `plan-review` (an outcome or warning line of the runner's plan review: `text`, `warning`), `needs-input` (free-text prompt without a default), `error`, `restart`, `restored` (session, attempt, kept: a new supervisor took a lost session over), `supervisor-restarted` (old, new: the watchdog resumed the lost session `old` as `new`), `limit`, `limit-cleared` (minutes, and the step, `model`, `how` and `before` it resumed on), `failed`, `done`, `stopped`, `stale-answer` |
+| `new_events` | Events after `--since`, each with its fixed `line` (null when the chat skips it): `task-start` (task, tasks, title, model, how, iteration, continued, steps), `task-done` (task, title, minutes, models, commit, subject, steps; only with the task's commit), `task-waiting` (task, title: all boxes ticked, the commit is not there yet; posted once, no wake), `all-tasks-done` (a task section on a plan with no open box; wakes the chat), `phase-start` (section, phase, model, how, `via: agrouter log` when read from the router's log), `commit` (outside a task), `router-fallback` (agrouter could not route: `code`, `stage`, `message`, `fields` left to the CLI and their `defaults` with value and source), `router-warning` (other `agrouter: warning:` lines, not errors), `state-restored` (`source`: `mirror` or `memory`; `flow_lost`), `stalled` (no runner output and no write to the agent's transcript, `~/.claude/projects/<cwd>/` or `~/.codex/sessions/`, for 20 min), `heartbeat` (a step without news for 30 min: minutes in the step, minutes since the last output, `active_min` since the last transcript write), `section`, `waiting`, `answered`, `auto-answered` (deadline passed; a `decide = 0` answer is `answered`, and `flow next` posts it from the question), `auto-answer` (plan's "continue?"), `plan-review` (an outcome or warning line of the runner's plan review: `text`, `warning`), `needs-input` (free-text prompt without a default), `error`, `restart`, `restored` (session, attempt, kept: a new supervisor took a lost session over), `supervisor-restarted` (old, new: the watchdog resumed the lost session `old` as `new`), `switch` (switch, parts, old, new: the session stops for a change of the chat account and does not end), `limit`, `limit-cleared` (minutes, and the step, `model`, `how` and `before` it resumed on), `failed`, `done`, `stopped`, `stale-answer` |
 | `updates` | The non-null `line`s of `new_events`, in order: what the chat posts |
 | `auto_answer_in_s`, `auto_answer` | Seconds until the open prompt is answered by default, and its policy key. Null: never, a queue question holds the prompt, or no safe answer was there at the deadline (`waiting.needs_input`) |
 | `flow` | Flow id shared by the sessions of one full run |
@@ -598,6 +693,7 @@ options of the question.
 | `activity` | Last ten output lines without timestamps: the source for "what it is doing now" |
 | `limit` | Active rate-limit episode (tool, message, `resets`, `resets_in_s`, `retries`, `next_retry_in_s`, `handled_by`, `account`: the profile label, `unknown` for an old session), or null. See `limits.md`. |
 | `executor`, `model` | The run's executor (`claude` or `codex`) and what runs right now (`cli`, `model`, `effort`, from agrouter's `<log_dir>/agrouter.log` for every step; the router's selection line in the output or the Codex banner only when the log has none). Values agrouter left to the CLI are filled from the selection's `effective` part; `fallback` is set when routing failed |
+| `account_changed` | Only in `next`, after an account switch: `lines` (the `ACCOUNT CHANGED` text) and, when the session moved, `new_session` and `next` (the command that watches it) |
 | `heartbeat` | True when the timeout passed with nothing new: post nothing |
 | `last_write` | When the supervisor wrote last, as local time |
 | `resumed_as`, `resume`, `resume_problem`, `no_resume`, `needs_resume` | Set for a lost session only: the session that goes on for it, else the resume command, why the user must look before a resume, or why it needs none. `needs_resume`: the watchdog guards it, and no stop, end or newer session is in the way. `resumed_as` stays after the resume |
@@ -745,7 +841,7 @@ Each multi-step operation keeps a step journal (`journal.py`): the file
 | Folder | Operations |
 |---|---|
 | `flows/<flow>/ops/` | the operations of a flow |
-| `sessions/<id>/ops/` | the publish of a single run, the resume of the session |
+| `sessions/<id>/ops/` | the publish of a single run, the resume of the session, the account switch of a resume chain with no flow |
 | `<state>/ops/` | a `run --new-worktree` without a flow (its session folder does not exist yet) |
 
 The rule: check the side effect, never repeat it. Each step first looks
@@ -785,6 +881,7 @@ two.
 | `design merge` | `flows/<flow>/ops/merge-<sid>.lock` | `git_lock` and the story publish lock |
 | queue answer | `flows/<flow>/ops/answer-<qid>.lock`, inside the queue lock `questions.lock` | none |
 | `resume` | `sessions/<old id>/ops/resume.lock` | `git_lock` for the launch of a story run; the queue lock for `rebind` |
+| account switch | `account-switch.lock` in `flows/<flow>/ops/`, else in the `ops/` folder of the first session of the resume chain; it never waits | `sessions/<id>/move.lock` for each session that it moves, and the locks of `resume` inside it. `stop` takes `move.lock` too |
 
 **Note:** the table shows which lock each operation takes first. Every
 operation takes the other locks inside its operation lock, never before it.
@@ -809,10 +906,13 @@ takes over the lock of an exited owner at once.
 | `design merge` | `merge-<sid>.json` | `begin`, `merge`, `table`, `push`, `done`, `cleanup` |
 | queue answer | `answer-<qid>.json` | `post`, `log`, `accept`, `save` |
 | `resume` | `resume.json` in the folder of the old session | `stop-orphan`, `launch`, `rebind`, `record-step` |
+| account switch | `account-switch.json` | `stop`, `resume` |
 
 **Note:** each row is one operation. A rerun of the same command skips the
 marked steps and continues at the first open step. `design publish` has no
-journal: its push and its pull request check the remote state.
+journal: its push and its pull request check the remote state. The account
+switch has its two steps for each session that it moves (`stop-<session>` and
+`resume-<session>`), and each poll is a rerun.
 
 ### The Runner Receipt
 
@@ -857,7 +957,7 @@ takes the state of the lost one over.
 |---|---|
 | `restarts`, `attempt` | The counters go on. |
 | `stop_after`, `skip_external` | A queued stop and a review skip stay. |
-| `limit` | With `handled_by: autopilot`, the supervisor waits until the old `next_retry_at`, then starts the runner; a time in the past starts it at once. With `handled_by: ralphex`, only the record stays. |
+| `limit` | With `handled_by: autopilot`, the supervisor waits until the old `next_retry_at`, then starts the runner; a time in the past starts it at once. With `handled_by: ralphex`, only the record stays. A limit of another account is not restored (the two `session.json` differ for its `tool`, or for each part when it names none). |
 | `review_rounds`, `review_revised`, `review_reviewer` | The plan review continues in its round. |
 | `task_log`, `steps` | The report has the work of both supervisors. |
 | `waiting` | It becomes `restored_prompt`. The first prompt of the new runner is the same one (event `prompt-restored`) or another one (`prompt-dropped`). |
@@ -873,6 +973,34 @@ plan edit. When a change must come first, the text starts with `exact resume
 lost: ` (`uncommitted.RESUME_LOST`): the refusal of `resume`, the `blocked`
 action of `flow recover`, and the decision of a supervisor that cannot
 continue on the run branch.
+
+### The Account Switch After a Kill
+
+The journal `account-switch.json` has the params `{switch: <id>}` and two steps for
+each session: `stop-<session>` and `resume-<session>`. Its data `moves` has one
+entry for each session, stored before the first side effect of its move. An entry
+with no `outcome` is an open move. Each pass completes the open moves first, also
+when the session is not ready any more.
+
+| Crash point | What the kill leaves | The next pass |
+|---|---|---|
+| `account-switch.begin` | a journal, and a session that still runs | finds the session again and moves it |
+| `account-switch.stop-<session>.before` | an open move, and a session that still runs | stops it |
+| `account-switch.stop-<session>.done` | a supervisor that is gone | finds that, stops nothing and resumes |
+| `account-switch.resume-<session>.before` | the same | resumes on the newest account |
+| `account-switch.resume-<session>.done` | a new session with `restore_from` | finds it, starts nothing and writes the outcome |
+| `account-switch.end` | a journal in which each move has an outcome | deletes it |
+| `account-switch.closed` | no journal | writes `settled` |
+
+**Note:** each row is one point of a kill. No row gives a second stop or a second
+resume, because the check of each step looks for its effect first.
+
+- A resume that a kill stopped has its own journal (`resume.json`). The pass
+  calls `resume_session` again, and that finishes it.
+- A newer switch takes the open moves of the older one over. They end on the
+  newest account.
+- A busy lock is not an outcome: the move stays open for the next pass.
+- A pass writes its outcomes only while its switch id is the stored one.
 
 ### The Question of a Lost Session
 
@@ -1090,7 +1218,7 @@ The driver copies the records of each flow and session into
 | Folder | Mirrored |
 |---|---|
 | `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/` |
-| `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `guard.json`, `ops/` |
+| `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `guard.json`, `switch.json`, `chat-account.json`, `ops/` |
 
 Leases, locks and the `watchdog/` folder are not mirrored. `cli` imports `mirror`, which puts its
 functions into the hooks of `common`: `on_written` (after `atomic_write`),
@@ -1208,7 +1336,8 @@ autopilot.py
         supervisor/ · report
         hooks · recover
         flowwatch
-        flowcmd
+        switchreport · flowcmd
+        acctswitch
         qnudge · control
         questions
         waiting
@@ -1217,6 +1346,7 @@ autopilot.py
         answers
         watch · doctor · probe
         quota · watchdog
+        quotadisk
         rebuild
         runcmd · epicmerge · designstart
         cleanup
@@ -1255,7 +1385,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `mirror.py` | the state mirror in `<git common dir>/autopilot-mirror/`: the copy of each flow and session write, and the restore of lost records; it registers its functions in the hooks of `common` |
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`) and of all processes (`process_list`), a child that outlives a killed parent (`run_child`) |
-| `account.py` | the account record (`current`, `label`, `same`, `key`, `env_for`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/limits`, `chataccount`, `quota` and `cli` import it |
+| `account.py` | the account record (`current`, `label`, `same`, `switched`, `moved`, `key`, `env_for`), the time of a new login in a Claude folder (`record_login`, `login_time`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/`, `chataccount`, `control`, `acctswitch`, `switchreport`, `hooks`, `quota`, `quotadisk` and `cli` import it |
 | `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `login_vars` (`LOGIN_VARS`), `login_marks`, `load_env_file`; the `PATH` of new work without the folders that end with a chat session (`without_session_folders`) |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job`; the detached start of the watchdog (`spawn_detached`) |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
@@ -1287,7 +1417,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `docsconfig.py` | the routing wrapper and its docs arguments, `set-docs`, `upgrade-wrapper` |
 | `updates.py` | tool versions with their cache (`tool_info`), release lookup, pending and skipped updates |
 | `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`), the ssh that Git uses with a given environment (`ssh_choice`) |
-| `capabilities.py` | Claude and Codex status (also in a given environment, with the lookup on its `PATH`), the state of the selected executor for the gate, `setup-check` and the launch (`executor_state`, `command_state`), the Codex sandbox check (`sandbox_modes`, `sandbox_failure`), executor fallback, review support with one Codex state for reviews and one for the work, `catalog` |
+| `capabilities.py` | Claude and Codex status (also in a given environment, with the lookup on its `PATH`), the state of the selected executor for the gate, `setup-check` and the launch (`executor_state`, `command_state`), the Codex sandbox check (`sandbox_modes`, `sandbox_failure`), executor fallback, review support with one Codex state for reviews and one for the work, the CLIs whose account a session uses (`tools_used`), `catalog` |
 | `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the host default of a repository with no router, the flow cache (`routes.json`) and the `route` decision line |
 | `doctor.py` | repository config problems, `doctor` (also `setup_gate` and `setup_case`, and the launch method and sleep guard of active sessions, and the watchdog), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |
@@ -1295,8 +1425,11 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
 | `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
-| `chataccount.py` | the account of the chat that watches a flow: `record_chat` (`chat_account` in `flow.json`, written only on a change) and `flows_of_chat` (the light owner scan of the hooks); imports `account`, `common` and `flows`; `flowwatch` and `hooks` import it |
-| `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini` and `common`; only `cli` imports it |
+| `chataccount.py` | the account of the chat and the pending switch (`account_switch`): `observe` (one write, only on a change, only for the owner chat), the holder of a session (`holder_of`: its flow, else the first session of its resume chain with `chat-account.json`) and its folder (`folder_of`), the sessions of a resume chain (`chain`), `flows_of_chat` and `chains_of_chat` (the light owner scans of the hooks); the parts of a session that follow the chat (`following`, `follow_list`, `early_follows`) and the account of a resume (`resume_account`); the `switch` decisions (`log_change`, `log_switch`); imports `account`, `common` and `flows`; `acctswitch`, `control`, `flowcmd`, `flowwatch`, `hooks`, `report` and `switchreport` import it |
+| `acctswitch.py` | the account switch: `detect` (reads only: the switch, its point and the sessions to move), `switch` (one pass: stop and resume each session on the old account, with the `account-switch` journal and the outcome of each session), and what a pass does with a session now (`open_moves`, `in_move`, `explains_loss`) |
+| `switchreport.py` | the `ACCOUNT CHANGED` text: the switch lines that a chat has not seen (`unseen`), their block for `flow next`, the new-login check of its wait (`LoginFile`), and the account switch in one `next` call (`SessionSwitch`, which `cli` gives to `watch.cmd_next`); the line of the hooks (`hook_line`), the facts for `flow recover` (`FlowSwitch`) and the switches of the report (`all_switches`) |
+| `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini`, `common` and `quotadisk`; only `cli` imports it |
+| `quotadisk.py` | the `disk-record` step of `quota-probe` (`disk_step`) and the answer helpers of all steps; imports only `account`; only `quota` imports it |
 | `sessions.py` | `list`, shims, tool checks, which commands pass the gate (`flow_exists`, `require_setup`), the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the environment of the supervisor and its runner (`launch_env`, `path_mark`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv, executor and policy), `plan` (with `--step`), `plan-review`; the owner of a flow session |
 | `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices (`notify` returns `sent`, `no-tool` or `failed`) |
@@ -1310,7 +1443,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `delivery.py` | the delivery of a queue answer through its journal `answer-<qid>.json` (steps `post`, `log`, `accept`, `save`): the stored answer, the checks of each step, `resume_answers` for the sweep; how a session prompt stands (`open_prompt_of`: open, pending or stale), the kept answer and the move of a question to a resumed session |
 | `flowwatch.py` | the flow watcher: `flow next` (its lease, cursor, replay, reminders, update lines, story changes, lost sessions and quiet workers), `flow list` (the flows of a repository) |
 | `recover.py` | `flow recover`: the one action and the brief that continue each lost part of a flow (`plan`); it only reads the state |
-| `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat), `mark-reported` |
+| `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat, the account of the chat and its change), `mark-reported` |
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |
 | `uncommitted.py` | the plan a run ticks, the tasks with all boxes ticked but no commit, and the `resume` refusal text (`exact resume lost:`) |
@@ -1324,8 +1457,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `rebuild.py` | `flow rebuild`: the restore from the mirror, else a COMPLEX flow written again from its epic and story branches |
 | `flowcmd.py` | `flow start`, `flow kind`, `flow publish-choice`, `flow status`, `flow claim`, `flow release`, `flow stop` (`stop_flow`, `settle_stop`), `flow cleanup`, `design check` (with the lease), `design step` |
 | `routerlog.py` | the agrouter pids of a session's runner process tree, and the lines of a shared agrouter log that belong to one session |
-| `report.py` | the final report: sessions, steps, router selections, Git |
-| `control.py` | `stop` (after a watchdog restart it stops the session that goes on), `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session; `--by watchdog` gives exit code 75 for a busy lock), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
+| `report.py` | the final report: sessions, steps, router selections, account switches, Git |
+| `control.py` | `stop` (it waits for an account switch or a watchdog restart that moves the session, then stops the session that goes on), `resume` (the `resume` journal, `RESUME_STEPS`; it keeps the story of the session, and its caller can give the account; `--by watchdog` gives exit code 75 for a busy lock), the stop of the runner that a lost supervisor left (`stop_orphan_runner`), `_shim` |
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
 | `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner environment and its temp folder, the runner process, the restart loop, `ResumeBlocked` |

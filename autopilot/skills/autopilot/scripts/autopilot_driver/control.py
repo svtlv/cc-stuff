@@ -7,10 +7,13 @@ import sys
 import time
 from pathlib import Path
 
-from . import common, guard, jobs, journal, procinfo, questions, sessions, uncommitted
+from . import (
+    account, capabilities, chataccount, common, guard, jobs, journal, procinfo, questions, sessions,
+    uncommitted)
 from .common import (
     die, emit, log_decision, now, read_json, session_active, session_dir, state_root, write_json)
 from .flows import FlowError, load_flow, record_step, step_id
+from .wake import host_session_id
 
 # the keys of session.json that start_session writes itself
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
@@ -32,41 +35,63 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
     """The stop of one session: at once, or queued after the current task (or cancelled).
 
     Returns the result that `stop` prints; a queued stop of a session that does not run
-    raises FlowError. It holds the move lock of the session, so the watchdog does not resume a
-    session that the user stops. After a watchdog restart, also one that came during the wait
-    for the lock, it stops the session that goes on: the user may not know that one.
+    raises FlowError. It holds the move lock of the session, so neither the watchdog nor an account
+    switch resumes a session that the user stops. One of them can have moved it, also during the
+    wait for the lock: then it stops the session that goes on. The user may not know that one.
     """
-    sdir = Path(os.path.abspath(sdir))
+    sdir, moved = Path(os.path.abspath(sdir)), False
     while True:
         try:
             # the resume lock too: the resume child of a killed watchdog goes on without it
             with common.file_lock(sdir / guard.MOVE_LOCK, stale=0), \
                     common.file_lock(journal.ops_dir(sdir=sdir) / 'resume.lock', stale=0):
-                newer = restarted_as(sdir)
+                switched = switched_to(sdir)
+                newer = switched or restarted_as(sdir)
                 ended = (read_json(sdir / 'state.json', {}) or {}).get('status') in sessions.ENDED
-                if newer is None or not (ended or after_task or cancel):
-                    result = stop_here(sdir, after_task, cancel, by, reason)
+                # a switch resumes only what it stopped: the old session needs no stop
+                if newer is None or not (switched or ended or after_task or cancel):
+                    result = stop_here(sdir, moved, after_task, cancel, by, reason)
         except common.LockTimeout as exc:
             raise FlowError(f'another command moves session {sdir.name} now: {exc}') from exc
         if newer is None:
             return result
-        sdir = newer
+        sdir, moved = newer, bool(switched)
+
+
+def switched_to(sdir):
+    """The newest session that resumed a session which an account switch moved, else None."""
+    if not (sdir / chataccount.SWITCH_FILE).is_file():
+        return None
+    newest = chataccount.chain(sdir)[-1][0]
+    return newest if newest.name != Path(os.path.abspath(sdir)).name else None
 
 
 def restarted_as(sdir):
-    """The folder of the session that goes on for sdir after a watchdog restart, or None."""
+    """The folder of the session that goes on for sdir after a watchdog restart, also when an
+    account switch moved it later, or None."""
     metas = guard.session_metas()
     newest = sdir.with_name(guard.newest(sdir.name, metas))
-    if newest == sdir or metas[newest.name].get('restart_by') != guard.WATCHDOG or \
-            (read_json(newest / 'state.json', {}) or {}).get('status') in sessions.ENDED:
+    if newest == sdir or (read_json(newest / 'state.json', {}) or {}).get('status') in sessions.ENDED:
         return None
-    return newest
+    meta = metas[newest.name]
+    by_switch = (sdir.with_name(meta['restore_from']) / chataccount.SWITCH_FILE).is_file()
+    return newest if by_switch or meta.get('restart_by') == guard.WATCHDOG else None
 
 
-def stop_here(sdir, after_task, cancel, by, reason):
-    """stop_session, under the move lock of the session."""
+def stop_here(sdir, moved, after_task, cancel, by, reason):
+    """stop_session for this session, under its locks. moved: a switch started it, maybe a moment
+    ago, so wait until its supervisor registers; one that does not in time finds the stop in its
+    inbox."""
     st = read_json(sdir / 'state.json', {}) or {}
     meta = read_json(sdir / 'session.json', {}) or {}
+    deadline = time.monotonic() + sessions.REGISTER_WAIT_S
+    while moved and st.get('status') == 'starting' and not st.get('pid'):
+        if time.monotonic() >= deadline:
+            common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
+                                json.dumps({'stop': True}))
+            return {'ok': True, 'session': sdir.name, 'status': 'stop queued'}
+        time.sleep(0.1)
+        st = read_json(sdir / 'state.json', {}) or {}
     if after_task or cancel:
         if not session_active(st):
             raise FlowError('the session is not running')
@@ -118,7 +143,7 @@ def cmd_resume(args):
     if session_active(read_json(sdir / 'state.json', {}) or {}):
         die(f'the session is still running: stop it first with AP stop {sdir.name}')
     try:
-        result = resume_session(sdir, meta, by)
+        result = resume_session(sdir, meta, by=by)
     except (FlowError, journal.JournalError, common.LockTimeout) as exc:
         if not (by and isinstance(exc, (common.LockTimeout, journal.OrphanRunning))):
             die(str(exc))
@@ -128,9 +153,13 @@ def cmd_resume(args):
         sys.exit(guard.BUSY)
 
 
-def resume_session(sdir, meta, by=None):
+def resume_session(sdir, meta, account_record=None, by=None):
     """resume as one journaled operation (journal kind resume, in the ops/ folder of the old
     session sdir); returns the start result of the new session.
+
+    account_record: the account that the new session runs under. Without it, the account that the
+    switch of the chat gives (chataccount.resume_account); with no switch, the one of this process.
+    The journal keeps the first two. Until the new session exists, a newer account replaces it.
 
     by: guard.WATCHDOG for a watchdog restart, which waits for no other resume; the new session
     records it as restart_by.
@@ -143,6 +172,8 @@ def resume_session(sdir, meta, by=None):
     """
     old, flow, folder = sdir.name, meta.get('flow'), journal.ops_dir(sdir=sdir)
     with journal.op_lock(folder, 'resume', wait=0 if by else None):
+        switch = chataccount.switch_data(sdir)
+        wanted = account_record or chataccount.resume_account(sdir, meta, switch)
         begun = ((read_json(folder / 'resume.json', {}) or {}).get('data') or {}).get('session')
         if not (begun and sessions.launched(begun)):  # no runner of this resume yet
             newer = resumed_as(old, begun)
@@ -151,8 +182,12 @@ def resume_session(sdir, meta, by=None):
             check_resume(sdir, meta)  # before any change: a refused resume starts nothing
         os.chdir(meta['repo'])
         j = journal.begin(folder, 'resume', params={'session': old}, steps=RESUME_STEPS,
-                          data={'session': sessions.new_session_id(meta['kind'])})
+                          data={'session': sessions.new_session_id(meta['kind']),
+                                'account': wanted})
         new = j.data['session']
+        made = (state_root() / 'sessions' / new / 'session.json').is_file()
+        if wanted and not made and j.data.get('account') != wanted:
+            j.store(account=wanted)
         try:
             j.step('stop-orphan', lambda: {'pid': stop_orphan_runner(sdir, meta)})
             if not sessions.launched(new):  # again: the runner could tick a task until its stop
@@ -160,7 +195,18 @@ def resume_session(sdir, meta, by=None):
         except FlowError:
             j.finish()  # nothing has started: the next resume begins again
             raise
-        extra = dict(resume_extra(meta), restore_from=old, **({'restart_by': by} if by else {}))
+        target = j.data.get('account') or account.current()
+        # Story 7 adds the carry of the session files here, before the runner can start: from the
+        # old account meta['account'] to the new account target
+        extra = dict(resume_extra(meta), restore_from=old, account=target,
+                     **({'restart_by': by} if by else {}))
+        if switch and (account_record or chataccount.moved_parts(meta, target)):
+            extra['follows_chat'] = chataccount.follow_list(
+                meta, target, switch, capabilities.tools_used(meta))
+        elif not switch:
+            early = chataccount.early_follows(sdir, meta, target, host_session_id())
+            if early:
+                extra['follows_chat'] = early
         try:
             result = j.step('launch', lambda: sessions.launch_reserved(
                 new, meta['kind'], meta['target'], meta.get('cli_args', []),

@@ -26,6 +26,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_home  # noqa: E402,F401  (before the driver: no test reads the real home)
 from autopilot_driver import (cli, common, control, hostenv, jobs, layout,  # noqa: E402
                               plancheck, probe, procinfo, sessions, sleepguard, supervisor, watch)
 
@@ -1039,6 +1041,7 @@ class FakeSupervisor:
         self.sdir = Path(sdir)
         self.meta = common.read_json(self.sdir / 'session.json', {}) or {}
         self.state = {}
+        self.switching = self.stop_requested = False
         self.calls = []
         self.fail = None
         self.events = []
@@ -1275,6 +1278,18 @@ class Supervise(unittest.TestCase):
             supervisor.cmd_supervise(self.args())
         self.assertEqual(order, ['acquire', 'run', 'release', 'linger'])
 
+    def test_a_supervisor_that_stops_for_an_account_switch_does_not_linger(self):
+        for stopped, calls in ((False, ['run']), (True, ['run', 'linger'])):  # a user stop wins
+            with self.subTest(stopped=stopped):
+                def run(sup, stopped=stopped):
+                    sup.calls.append('run')
+                    sup.switching, sup.stop_requested = True, stopped
+
+                with unittest.mock.patch.object(FakeSupervisor, 'run', run):
+                    supervisor.cmd_supervise(self.args())
+                self.assertEqual(FakeSupervisor.made[-1].calls, calls)
+                self.assertEqual(FakeGuard.calls[-1], 'release')
+
     def test_the_supervisor_leaves_the_worktree_after_the_run_and_before_linger(self):
         supervisor.cmd_supervise(self.args())
         self.assertEqual(FakeSupervisor.made[-1].left_after, ['run'])
@@ -1415,8 +1430,9 @@ def kill_sites():
 
 
 class RunnerSurvives(unittest.TestCase):
-    """The runner stops only for a stop request, the stop-after-task point, a restart path and a
-    loss that it cannot survive (its worktree, or a state folder that cannot be written).
+    """The runner stops only for a stop request, the stop-after-task point, an account switch, a
+    restart path and a loss that it cannot survive (its worktree, or a state folder that cannot be
+    written).
 
     A chat that ends, a limit episode, a change of owner and a wake must never stop it while the
     supervisor lives. A crash of the supervisor is not covered: it closes the runner pipes and
@@ -1426,9 +1442,10 @@ class RunnerSurvives(unittest.TestCase):
     # the audit of the call sites that can end a process (Story 1, Task 3). A new site must
     # be added here with a reason, so the next reader checks it against the rule above.
     SITES = {
+        'acctswitch.py': ['stop_supervisor'],  # the account switch: a supervisor that stays, after the token check
         'common.py': ['kill_tree',            # the helper itself (os.killpg)
                       'pid_alive'],           # signal 0 only: it asks, it never stops
-        'control.py': ['stop_here',           # the stop request of the user or the flow
+        'control.py': ['stop_here',            # the stop request of the user or the flow
                        'stop_orphan_runner'],  # `resume`: the runner of a lost session, after the identity check
         'jobs.py': ['Job.stop'],              # a launch that failed: the supervisor itself
         'probe.py': ['end_process'],          # `probe --stop`: the dummy beats, never a runner
@@ -1440,7 +1457,8 @@ class RunnerSurvives(unittest.TestCase):
             'SupervisorCore.break_external_review',  # restart path: skip the external review
             'SupervisorCore.kill_child',             # the stop itself (os.killpg)
             'SupervisorCore.safe_point'],            # the stop-after-task point
-        'supervisor/prompts.py': ['PromptMixin.process_inbox'],  # the stop message
+        'supervisor/prompts.py': ['PromptMixin.process_inbox',  # the stop message
+                                  'PromptMixin.take_switch'],   # the account switch message
         'supervisor/survive.py': [
             'SurviveMixin.give_up_state',     # the state folder cannot be written again
             'SurviveMixin.give_up_worktree'],  # the worktree of the run is gone

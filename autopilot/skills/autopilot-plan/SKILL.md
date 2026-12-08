@@ -243,6 +243,10 @@ new session. `RESUMED as <id>`: watch that session. `no resume yet`: ask the
 user first. `no resume needed`: resume nothing ("After a Kill" in
 `recovery.md`).
 
+**`ACCOUNT CHANGED`** — Post the lines. Run the command of the `next:` line
+and watch the new id. Do not run `AP resume` for a session that the driver
+moves ("After an Account Change" in `control.md`).
+
 **`FAILED`** — Show the error lines, then recover per `recovery.md` and
 start `AP plan` again with the same description and `--flow`. Stop only
 when recovery needs the user or 3 rounds are used.

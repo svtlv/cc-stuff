@@ -279,9 +279,11 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
         with story_launch(flow, step):
             result = launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt,
                                     sid)
-    except (FlowError, common.LockTimeout) as exc:
-        if isinstance(exc, common.LockTimeout) and (extra or {}).get('restart_by'):
-            raise  # the watchdog tries again: resume gives its exit code
+    except common.LockTimeout as exc:
+        if sid:  # a busy lock is no refusal: the journal of the caller stays open
+            raise
+        die(str(exc))
+    except FlowError as exc:
         die(str(exc))
     if report:
         emit(result)
@@ -298,7 +300,7 @@ def launch_reserved(sid, kind, target, cli_args, max_restarts, flow=None, extra=
 
     A journal step stores sid before the launch, so a rerun after a kill starts no second
     runner: launched(sid) finds a registered supervisor, and a session.json with no registered
-    supervisor (an incomplete launch) gets only its supervisor.
+    supervisor (an incomplete launch) gets only its supervisor. A busy lock raises LockTimeout.
     """
     return start_session(kind, target, cli_args, max_restarts, flow, extra, prompt=prompt,
                          report=False, sid=sid)
@@ -468,8 +470,9 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     if source and not chat:  # no chat resumes it: it stays with the chat of its source
         old = read_json(state_root() / 'sessions' / source / 'session.json', {}) or {}
         chat, chat_tab = old.get('owner'), old.get('tab')
-    # the account of this environment, read once: a resume records the account that resumes it
-    record = account.current()
+    # the account that a resume passes, else the one of this environment: read once, and the
+    # supervisor and its runner run under it (start_job)
+    record = (extra or {}).get('account') or account.current()
     # a worker session: its prompts wait for the flow's question queue, with a safety deadline
     queued = queue_prompts(flow)
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],

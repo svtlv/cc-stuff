@@ -34,6 +34,7 @@ class SupervisorKilled(kill.KillCase):
     """A repository, the fake runner, and what a kill and a resume do to their sessions."""
 
     MODE = 'gates'  # FAKE_MODE: what the fake runner does in a run
+    WAIT_S, CLI_S = 60, 120  # the longest wait for a state, and for an autopilot command
 
     def setUp(self):
         super().setUp()
@@ -80,7 +81,7 @@ class SupervisorKilled(kill.KillCase):
     # what the test sees
 
     def wait(self, ready, what):
-        kill.wait_until(self, ready, what=what)
+        kill.wait_until(self, ready, self.WAIT_S, what)
 
     def folders(self):
         """The folders of all sessions."""
@@ -117,7 +118,8 @@ class SupervisorKilled(kill.KillCase):
 
     def cli(self, *args):
         """The result of an autopilot command that works."""
-        res = kill.run_cli(list(args), self.state, cwd=self.repo, env=self.env)
+        res = kill.run_cli(list(args), self.state, cwd=self.repo, env=self.env,
+                           timeout=self.CLI_S)
         self.assertEqual(res.returncode, 0, kill.explain(res))
         return json.loads(res.stdout.strip().splitlines()[-1])
 
@@ -195,6 +197,20 @@ class SupervisorKilled(kill.KillCase):
         self.assertEqual((meta['argv'], meta['restore_from']), (old_meta['argv'], old.name))
         self.assertEqual(len(self.decisions('stopped the runner that the lost supervisor left')),
                          1 if orphan else 0)
+
+    def prompt(self, folder):
+        """The open prompt of a session."""
+        self.wait(lambda: self.st(folder).get('status') == 'waiting', 'the prompt')
+        return self.st(folder)['waiting']
+
+    def asks_again(self, old, new):
+        """The prompt of the new session is the one of the old session."""
+        self.at(new, 'prompt-restored')
+        self.assertEqual(self.events(new, 'prompt-dropped'), [])
+        prompt, before = self.prompt(new), self.st(old)['waiting']
+        for key in ('kind', 'question', 'options'):
+            self.assertEqual(prompt[key], before[key])
+        return prompt
 
     def started_twice(self, *chain):
         """At the end: two runner starts in all sessions, where each session resumed the one
@@ -363,20 +379,6 @@ class KilledInALimitWaitOfTheRunner(SupervisorKilled):
 
 class KilledAtAPrompt(SupervisorKilled):
     """A planning session that waits for an answer. The runner ends by itself: its input is gone."""
-
-    def prompt(self, folder):
-        """The open prompt of a session."""
-        self.wait(lambda: self.st(folder).get('status') == 'waiting', 'the prompt')
-        return self.st(folder)['waiting']
-
-    def asks_again(self, old, new):
-        """The prompt of the new session is the one of the old session."""
-        self.at(new, 'prompt-restored')
-        self.assertEqual(self.events(new, 'prompt-dropped'), [])
-        prompt, before = self.prompt(new), self.st(old)['waiting']
-        for key in ('kind', 'question', 'options'):
-            self.assertEqual(prompt[key], before[key])
-        return prompt
 
     def test_at_a_planning_question(self):
         flow = self.cli('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
