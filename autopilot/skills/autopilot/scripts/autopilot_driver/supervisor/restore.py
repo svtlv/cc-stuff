@@ -88,14 +88,11 @@ class RestoreMixin:
         self.event('supervisor-restarted', old=old, new=self.sdir.name)
 
     def other_account(self, session, limit):
-        """True when this session runs its limited tool on another account than session did. A
-        limit that names no tool can be of each one, so it counts for both."""
+        """True when this session runs its limited tool on another account than session did."""
         if not limit:
             return False
         old = read_json(self.sdir.parent / session / 'session.json', {}) or {}
-        changed = account.switched(old.get('account'), self.meta.get('account'))
-        tool = limit.get('tool')
-        return tool in changed if tool in account.PARTS else bool(changed)
+        return account.leaves_limit(limit, old.get('account'), self.meta.get('account'))
 
     def report_restored(self):
         """One decision and one event for a restored state."""

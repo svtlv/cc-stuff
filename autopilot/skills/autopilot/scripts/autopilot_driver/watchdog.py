@@ -32,7 +32,7 @@ import os
 import time
 import traceback
 
-from . import account, common, guard, hostenv, watchdogjob
+from . import account, chataccount, common, guard, hostenv, watchdogjob
 from .events import current_run
 from .flows import load_flow, step_id, STOP_STATES
 from .sessions import ENDED, launched, session_lost
@@ -100,7 +100,7 @@ def decide(s, everyone, t):
     problem = guard.folder_problem(s.meta, s.guard)
     if problem:
         return Decision(USER, problem, False)
-    if starts_runner(s) and t < limit_end(s.st):
+    if starts_runner(s) and t < limit_end(s):
         return Decision(WAIT, 'its usage limit has not reset', True)
     return Decision(RESTART, f'its resume as {resuming} is not finished' if resuming
                     else 'its supervisor is lost', True)
@@ -120,10 +120,14 @@ def starts_runner(s):
     return not (reserved and launched(reserved))
 
 
-def limit_end(st):
-    """When a restart may start the runner of a session with this state: 0 for now."""
-    resets_at = (st.get('limit') or {}).get('resets_at')
-    return resets_at + LIMIT_MARGIN_S if resets_at else 0
+def limit_end(s):
+    """When a restart may start the runner of s: 0 for now, also when its chat changed the account
+    and the restart takes it to one with no such limit."""
+    limit = s.st.get('limit') or {}
+    target = chataccount.resume_account(s.dir, s.meta, chataccount.switch_data(s.dir))
+    if not limit.get('resets_at') or account.leaves_limit(limit, s.meta.get('account'), target):
+        return 0
+    return limit['resets_at'] + LIMIT_MARGIN_S
 
 
 def busy_lock(s):
@@ -231,6 +235,8 @@ def check(t=None):
     watchdogjob.require_run_allowed(common.state_root())
     t = common.now() if t is None else t
     everyone, found = load_sessions(), {}
+    if account_point(everyone):
+        everyone = load_sessions()
     for s in everyone.values():
         try:
             found[s.id] = check_session(s, everyone, t)
@@ -241,7 +247,6 @@ def check(t=None):
 
 
 def check_session(s, everyone, t):
-    account_point(s)
     if common.session_active(s.st):
         try:
             guard.keep(s.dir, s.meta)
@@ -258,9 +263,28 @@ def check_session(s, everyone, t):
     return found
 
 
-def account_point(s):
-    """Empty. Story 6 puts the account switch of a live session here: each check calls it for
-    each session, so a run can follow the account of its chat."""
+def account_point(everyone):
+    """Move the live sessions whose chat changed its account, when no watch did it: one pass of
+    the account switch, in a child, for each switch that is not settled. True when a pass ran.
+    A lost session needs no pass: its restart takes the account of the switch."""
+    holders = set()
+    for s in everyone.values():
+        with contextlib.suppress(Exception):  # a damaged session: the watch of the chat tells it
+            if s.guard is None or not common.session_active(s.st):
+                continue
+            holder = chataccount.holder_of(s.dir)
+            info = chataccount.pending(holder)
+            if holder in holders or not info or info['account_switch'].get('settled') \
+                    or info.get('state') in STOP_STATES:
+                continue
+            env = child_env(s)
+            if not login_problem(s, env):
+                holders.add(holder)
+                code, out = switch_child(s.id, env)
+                if code != 0:
+                    log(session=s.id, action='account switch',
+                        reason=f'exit code {code}: {out[-300:]}')
+    return bool(holders)
 
 
 def wake_point(found):
@@ -286,25 +310,31 @@ def resume(s, t):
     """Start the resume child of s, unless its account or its budget is in the way."""
     env = child_env(s)
     if starts_runner(s):
-        launch = s.meta.get('launch')
-        names = launch.get('kept_account_vars') if isinstance(launch, dict) else None
-        wanted = [*(names or ()), *(s.meta.get('login_vars') or ())]
-        missing = [name for name in dict.fromkeys(wanted) if name not in env]
-        if missing:
-            return refuse(s, 'the watchdog does not have a setting of its account: '
-                             + ', '.join(missing))
-        marks = s.meta.get('login_marks') or {}  # an older session records none
-        other = [name for name, mark in hostenv.login_marks(env).items()
-                 if marks.get(name, mark) != mark]
-        if other:
-            return refuse(s, 'the watchdog has another value of a setting of its account: '
-                             + ', '.join(other))
+        problem = login_problem(s, env)
+        if problem:
+            return refuse(s, problem)
         if not count(s):
             return give_up(s, t)
     common.crash_point('watchdog.restart.decided')
     result = resume_child(s.id, env)
     common.crash_point('watchdog.restart.done')
     return settle(s, *result)
+
+
+def login_problem(s, env):
+    """Why a child with the environment env cannot run s under its login, or None."""
+    launch = s.meta.get('launch')
+    names = launch.get('kept_account_vars') if isinstance(launch, dict) else None
+    wanted = [*(names or ()), *(s.meta.get('login_vars') or ())]
+    missing = [name for name in dict.fromkeys(wanted) if name not in env]
+    if missing:
+        return 'the watchdog does not have a setting of its account: ' + ', '.join(missing)
+    marks = s.meta.get('login_marks') or {}  # an older session records none
+    other = [name for name, mark in hostenv.login_marks(env).items()
+             if marks.get(name, mark) != mark]
+    if other:
+        return 'the watchdog has another value of a setting of its account: ' + ', '.join(other)
+    return None
 
 
 def child_env(s):
@@ -322,13 +352,21 @@ def child_env(s):
 
 
 def resume_child(session, env):
-    """(exit code, output) of the resume child; the code is None after a timeout, which ends the
+    """(exit code, output) of the resume child."""
+    return child(env, 'resume', session, '--by', guard.WATCHDOG)
+
+
+def switch_child(session, env):
+    """(exit code, output) of one pass of the account switch that concerns a session."""
+    return child(env, 'watchdog', 'move', session)
+
+
+def child(env, *args):
+    """(exit code, output) of an AP command; the code is None after a timeout, which ends the
     child only and not its process tree. The child goes on when the watchdog is killed."""
     return common.run_quiet(
-        [watchdogjob.console_python(), str(common.SCRIPT), 'resume', session, '--by',
-         guard.WATCHDOG],
-        timeout=CHILD_TIMEOUT_S, cwd=str(common.state_root()), env=env, stderr='on-failure',
-        label='resume')
+        [watchdogjob.console_python(), str(common.SCRIPT), *args], timeout=CHILD_TIMEOUT_S,
+        cwd=str(common.state_root()), env=env, stderr='on-failure', label=args[0])
 
 
 def settle(s, code, out):

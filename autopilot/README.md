@@ -324,8 +324,9 @@ you change the account ─► AP flow next (or AP next) ─► stop each run on 
                                                         ─► resume it on the new account
                                                         ─► ACCOUNT CHANGED in the chat
 ```
-**Note:** the watch call of the chat finds the change and moves the runs. Each
-run restarts with the same runner command.
+**Note:** the watch call of the chat finds the change and moves the runs. When no
+watch call runs, the watchdog moves a live run. Each run restarts with the same
+runner command.
 
 | Run or question | After the change |
 |---|---|

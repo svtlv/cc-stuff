@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, cli, common, control, events, flows, guard, hostenv, journal, sessions, watchdog,
+    account, acctswitch, chataccount, cli, common, control, events, flows, guard, hostenv, journal, sessions, watchdog,
     watchdogjob)
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_restore as restores  # noqa: E402
@@ -106,6 +106,15 @@ class CheckCase(guards.GuardCase):
         names = {Path(argv[0]).stem for argv in started}
         self.assertIn('git', names)
         self.assertLessEqual(names, {'git', 'ps', 'tasklist'})
+
+
+    def switch(self, old, new, **fields):
+        """The stored account switch of a chat that left the Claude profile old for new."""
+        left, to = (account.current({'CLAUDE_CONFIG_DIR': str(self.dir / name)})
+                    for name in (old, new))
+        return {'id': 'switch-1', 'switched_at': T - 60, 'to': to, 'sessions': {}, 'from': [
+            {'part': 'claude', 'value': account.part_of(left, 'claude'), 'since': None,
+             'until': T - 60}], **fields}
 
 
 class Restart(CheckCase):
@@ -227,6 +236,101 @@ class ChildEnvironment(CheckCase):
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.dir / 'run'))
 
 
+class AccountSwitch(CheckCase):
+    """The chat changed its account: the watchdog moves its live sessions with no chat."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(watchdog, 'switch_child', return_value=(0, '{}'))
+        self.pass_ = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def live(self, sid=OLD, **meta):
+        return self.session(sid, st=LIVE, account=account.current(
+            {'CLAUDE_CONFIG_DIR': str(self.dir / 'A')}), **meta)
+
+    def test_one_pass_for_all_live_sessions_of_a_flow(self):
+        self.flow(account_switch=self.switch('A', 'B'))
+        self.live()
+        self.live(NEW, target='docs/plans/other.md')
+        self.assert_check(watchdog.SKIP, 'it is live')
+        (session, env), = [call[0] for call in self.pass_.call_args_list]
+        self.assertEqual(session, OLD)
+        self.assertEqual(env['AUTOPILOT_STATE_DIR'], str(self.state))
+
+    def test_a_session_with_no_flow(self):
+        sdir = self.live()
+        common.write_json(sdir / 'chat-account.json', {'account_switch': self.switch('A', 'B')})
+        self.check()
+        self.assertEqual(self.pass_.call_count, 1)
+
+    def test_the_check_sees_what_the_pass_changed(self):
+        self.flow(account_switch=self.switch('A', 'B'))
+        self.live()
+
+        def moved(session, env):
+            common.write_json(self.folder(OLD) / 'state.json', dict(LOST, status='stopped'))
+            self.new_session(NEW, LIVE, restore_from=OLD)
+            return 0, '{}'
+        self.pass_.side_effect = moved
+        self.assert_check(watchdog.SKIP, 'it is live', sid=NEW)
+        self.child.assert_not_called()
+
+    def test_no_pass(self):
+        switch = self.switch('A', 'B')
+        for name, info, meta in (
+                ('no switch', {}, {}),
+                ('settled', {'account_switch': dict(switch, settled=T)}, {}),
+                ('the flow stops', {'account_switch': switch, 'state': 'stopping'}, {}),
+                ('no login', {'account_switch': switch}, {'login_vars': ['ANTHROPIC_API_KEY']})):
+            with self.subTest(name), mock.patch.dict(os.environ):
+                os.environ.pop('ANTHROPIC_API_KEY', None)
+                self.flow(**info)
+                self.live(**meta)
+                self.assert_check(watchdog.SKIP, 'it is live')
+                self.pass_.assert_not_called()
+
+    def test_a_lost_session_needs_no_pass(self):
+        self.flow(account_switch=self.switch('A', 'B'))
+        self.session()
+        self.assert_check(watchdog.RESTARTED)
+        self.pass_.assert_not_called()
+
+    def test_an_error_of_a_pass_stops_no_check(self):
+        self.flow(account_switch=self.switch('A', 'B'))
+        self.live()
+        for result in ([(1, 'Traceback')], OSError('no python')):
+            self.pass_.side_effect = result
+            self.assert_check(watchdog.SKIP, 'it is live')
+
+    def test_the_restart_after_a_killed_switch_takes_its_account(self):
+        """The switch stopped the supervisor, and its process was killed before the resume."""
+        switch = self.switch('A', 'B')
+        self.flow(account_switch=switch)
+        sdir = self.session(account=account.current({'CLAUDE_CONFIG_DIR': str(self.dir / 'A')}))
+        common.write_json(sdir / 'switch.json', {
+            'switch': switch['id'], 'parts': ['claude'], 'target': switch['to']})
+        self.child_here()
+        with guards.host_chat('unknown'):
+            self.assert_check(watchdog.RESTARTED)
+        [new] = self.sessions()
+        self.assertEqual(self.meta(new)['account'], switch['to'])
+        self.assertIn('claude', self.meta(new)['follows_chat'])
+
+    def test_the_command_of_the_pass(self):
+        self.flow()
+        self.session()
+        out = io.StringIO()
+        with mock.patch.object(acctswitch, 'switch', return_value=None) as run, \
+                contextlib.redirect_stdout(out):
+            cli.main(['watchdog', 'move', OLD])
+        run.assert_called_once_with(FLOW)
+        self.assertEqual(json.loads(out.getvalue()), {'switch': None})
+
+    def test_the_switch_and_the_watchdog_use_one_lock(self):
+        self.assertEqual(guard.MOVE_LOCK, chataccount.MOVE_LOCK)
+
+
 class RealChild(unittest.TestCase):
     """resume_child with a real process: a script in the place of autopilot.py."""
 
@@ -283,6 +387,16 @@ class LimitWait(CheckCase):
             with self.subTest(limit=limit):
                 self.limited(**limit)
                 self.assert_check(watchdog.RESTARTED)
+
+    def test_the_limit_of_an_account_that_the_chat_left(self):
+        left = account.current({'CLAUDE_CONFIG_DIR': str(self.dir / 'A')})
+        self.flow(account_switch=self.switch('A', 'B'))
+        for tool, action in (('claude', watchdog.RESTARTED), ('codex', watchdog.WAIT),
+                             (None, watchdog.RESTARTED)):
+            with self.subTest(tool=tool):
+                self.limited(tool=tool, resets_at=T + 600)
+                common.write_json(self.folder(OLD) / 'session.json', dict(self.meta(), account=left))
+                self.assert_check(action)
 
     def test_a_limit_that_is_over(self):
         self.session(st=dict(LOST, limit=None))
@@ -752,6 +866,16 @@ class StopAndWatchdog(CheckCase):
         self.stop()
         self.assert_nothing_lives()
         self.child.assert_not_called()
+
+    def test_a_stop_after_a_restart_and_a_later_account_switch(self):
+        """The switch moved the session that the watchdog started: the stop reaches the last one."""
+        self.session(st=dict(LOST, status='stopped'))
+        middle = self.new_session(NEW, dict(LOST, status='stopped'), restore_from=OLD,
+                                  restart_by='watchdog')
+        common.write_json(middle / 'switch.json', {'switch': 'switch-1'})
+        self.new_session(f'{NEW}-2', LIVE, restore_from=NEW)
+        self.assertEqual(self.stop()['session'], f'{NEW}-2')
+        self.assertEqual(self.stopped, [f'{NEW}-2'])
 
     def test_a_stop_between_the_decision_and_the_lock(self):
         self.session()

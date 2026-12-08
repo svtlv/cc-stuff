@@ -92,6 +92,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `watchdog status` | The watchdog of this state folder. It reads only: `running`, `pid`, `started`, `last_check`, `last_work`, `sessions` (each session that the last check did not leave alone: `action` and `reason`), `job` (`python`, `driver`, `version`, `method` = `launchd`, `systemd`, `schtasks` or `detached`, and `refused`: why there is no job), `start_error` (the last start that failed; null after a start that worked), `state_root` and `log`. See "The Watchdog". |
 | `watchdog stop` | Remove the user job of the watchdog and end the watchdog: `stopped` and `pid`. The supervisors continue. The next session start can start the watchdog again; the `note` in the output says so. |
 | `watchdog run [--once] [--root DIR]` | Hidden: the watchdog process, started by its job or by `watchdog ensure`; never call it by hand. `--once` makes one check and ends. `--root` is the state folder. Prints `ended`: `no work`, `one check` or `another watchdog runs`. |
+| `watchdog move SESSION` | Hidden: the watchdog runs it as a child; never call it by hand. One pass of the account switch that concerns the session ("The Account Switch"). Prints `switch` (null: there is none), `busy`, `sessions` and `settled`. |
 | `watchdog ensure` | Hidden: a session start runs it as a detached process; never call it by hand. It starts the watchdog of this plugin version or a newer one, unless one runs (`watchdog`: the method, or `it runs already`). It tries a second time with no job when the first start gives no watchdog. |
 | `list [--all]` | Sessions of this repository (`--all`: every repository). |
 | `config-set FILE KEY [--section S] (--value V \| --value-stdin) [--private]` | Set one INI key, uncommenting a template line when one exists. `--private` makes the file 0600 and its directory 0700. Use `--value-stdin` for secrets. In a file inside a Git repository it refuses a secret (`api_key`, tokens, passwords, `notify_webhook_urls`, an `--api-key` argument) and every `notify_*` key, also with an empty value. Refuses a line break in the key, section or value. |
@@ -522,10 +523,10 @@ the old chat, and the hooks of the new chat only offer the command.
 When the account of the chat changes, the driver stops each session on the old
 account and resumes it on the new one. It does not wait for the old reset. Two
 parts do this: `chataccount.observe` records the change, and each poll of a watch
-runs one pass of `acctswitch.switch`.
+and each check of the watchdog runs one pass of `acctswitch.switch`.
 
 ```
- flow start · flow next (start) · hooks          next of a flow session, each poll of flow next
+ flow start · flow next (start) · hooks          next of a flow session, flow next, watchdog
         │ the account of the chat                        │ no account: they only run the pass
         ▼                                                │
  observe ─► chat_account + account_switch (one write)    │
@@ -886,13 +887,13 @@ two.
 **Note:** the table shows which lock each operation takes first. Every
 operation takes the other locks inside its operation lock, never before it.
 
-`sessions/<id>/move.lock` is not an operation lock. `stop` and a restart of the
-watchdog hold it. `stop` also holds `ops/resume.lock`, because the `resume`
+`sessions/<id>/move.lock` is not an operation lock. `stop`, a restart of the
+watchdog and an account switch hold it. `stop` also holds `ops/resume.lock`, because the `resume`
 child of a killed watchdog goes on. A `stop` waits for the end of a restart, and a check of the
 watchdog skips a session that a `stop` holds. The watchdog holds the lock from
 its decision to the end of its `resume` child. That child takes the locks of
-the `resume` row. The lock has no stale time: the next command
-takes over the lock of an exited owner at once.
+the `resume` row. `stop` and the watchdog take over the lock of an exited owner
+at once.
 
 ### The Journaled Operations
 
@@ -1114,6 +1115,8 @@ session start ─► guard.json ─► no watchdog runs? ─► detached `watchd
                                                                                                    │
         ┌──────────────────────────── one check each 2 minutes ────────────────────────────────────┘
         ▼
+account switch that is not settled, live session ─► child `watchdog move <id>`
+        ▼
 each session ─► live or starts now ───────────► skip
              ─► lost, a rule forbids it ──────► skip
              ─► lost, its folder changed ─────► needs the user: one wake line
@@ -1148,6 +1151,13 @@ in `watchdog.py` holds the rules. A session gets none when:
 
 A resume that a kill left open does not count as a newer session: the check
 finishes its journal.
+
+**The account.** When the chat changed its account, the watchdog moves the live
+sessions too, in a child (`watchdog move`): one pass of "The Account Switch", with the
+account that the chat recorded. It does this when the switch is not settled and the
+watchdog has the login variables of the session. A lost session needs no pass: its
+restart takes the account of the switch, and does not wait for a limit of the old
+account.
 
 **The child.** It runs with the account of the session, or with the account of
 the chat when the session started under that account. A login or provider
@@ -1198,7 +1208,7 @@ An error of a start never fails the session start: `doctor` shows it.
 | File in the state folder | Holds |
 |---|---|
 | `sessions/<id>/guard.json` | the guard record: `follows_chat`, `branch`, `branches`, `restarts`, `mark`, and after a restart `counted`, `crashes`, `refused`, `told` |
-| `sessions/<id>/move.lock` | the lock of a stop or a watchdog restart; a stop also holds `ops/resume.lock` |
+| `sessions/<id>/move.lock` | the lock of a stop, a watchdog restart or an account switch; a stop also holds `ops/resume.lock` |
 | `watchdog/run.lock` | the watchdog that runs: a second one ends at once |
 | `watchdog/state.json` | the last check, for `watchdog status` |
 | `watchdog/watchdog.log` | JSON lines: the start, the end and each action once (over 1 MB it becomes `watchdog.log.1`) |
@@ -1391,7 +1401,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
 | `watchdogjob.py` | the start of the watchdog and its user job, behind a fence: `auto_start_allowed` (no job for a state root in a temp folder, with the test-only switch, or on an error), the fence of a watchdog process (`require_run_allowed`), and the only functions that start or end a watchdog, call the job manager for it, or write or remove its job file; the job of each system (launchd, systemd, Task Scheduler), the job record and its repair (`job.json`), the login environment (`env.json`), the call of a session start (`session_start`), `watchdog ensure`, `watchdog stop` |
 | `guard.py` | the guard record of a session (`guard.json`: `start` at the session start, `keep` for a check of the watchdog), the run folder and its branch, why the user must look at a folder first (`folder_problem`), the progress mark (`measure`, `advance`), the chain of resumed sessions (`newest`, `resumed_as`), the last write of a supervisor (`last_write`), the name of the move lock |
-| `watchdog.py` | the watchdog: which lost session gets a restart (`decide`: `restart`, `wait`, `skip` or `needs the user`, with a reason), one pass over all sessions (`check`), the resume child and its result, the budget, the line for the chat; the process (`run`: the lock, the loop, the idle end), `watchdog status` |
+| `watchdog.py` | the watchdog: which lost session gets a restart (`decide`: `restart`, `wait`, `skip` or `needs the user`, with a reason), one pass over all sessions (`check`), the pass of an account switch for the live ones (`account_point`), the resume child and its result, the budget, the line for the chat; the process (`run`: the lock, the loop, the idle end), `watchdog status` |
 | `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` |
 | `proberesume.py` | `probe codex-resume`: the same-session check of a Codex resume through the wrapper |
 | `patterns.py` | regular expressions and fixed texts that read the runner output |
@@ -1427,7 +1437,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) and whether a session sends its prompts to the queue (`queue_prompts`) |
 | `chataccount.py` | the account of the chat and the pending switch (`account_switch`): `observe` (one write, only on a change, only for the owner chat), the holder of a session (`holder_of`: its flow, else the first session of its resume chain with `chat-account.json`) and its folder (`folder_of`), the sessions of a resume chain (`chain`), `flows_of_chat` and `chains_of_chat` (the light owner scans of the hooks); the parts of a session that follow the chat (`following`, `follow_list`, `early_follows`) and the account of a resume (`resume_account`); the `switch` decisions (`log_change`, `log_switch`); imports `account`, `common` and `flows`; `acctswitch`, `control`, `flowcmd`, `flowwatch`, `hooks`, `report` and `switchreport` import it |
 | `acctswitch.py` | the account switch: `detect` (reads only: the switch, its point and the sessions to move), `switch` (one pass: stop and resume each session on the old account, with the `account-switch` journal and the outcome of each session), and what a pass does with a session now (`open_moves`, `in_move`, `explains_loss`) |
-| `switchreport.py` | the `ACCOUNT CHANGED` text: the switch lines that a chat has not seen (`unseen`), their block for `flow next`, the new-login check of its wait (`LoginFile`), and the account switch in one `next` call (`SessionSwitch`, which `cli` gives to `watch.cmd_next`); the line of the hooks (`hook_line`), the facts for `flow recover` (`FlowSwitch`) and the switches of the report (`all_switches`) |
+| `switchreport.py` | the `ACCOUNT CHANGED` text: the switch lines that a chat has not seen (`unseen`), their block for `flow next`, the new-login check of its wait (`LoginFile`), and the account switch in one `next` call (`SessionSwitch`, which `cli` gives to `watch.cmd_next`); `watchdog move`; the line of the hooks (`hook_line`), the facts for `flow recover` (`FlowSwitch`) and the switches of the report (`all_switches`) |
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini`, `common` and `quotadisk`; only `cli` imports it |
 | `quotadisk.py` | the `disk-record` step of `quota-probe` (`disk_step`) and the answer helpers of all steps; imports only `account`; only `quota` imports it |
 | `sessions.py` | `list`, shims, tool checks, which commands pass the gate (`flow_exists`, `require_setup`), the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the environment of the supervisor and its runner (`launch_env`, `path_mark`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv, executor and policy), `plan` (with `--step`), `plan-review`; the owner of a flow session |

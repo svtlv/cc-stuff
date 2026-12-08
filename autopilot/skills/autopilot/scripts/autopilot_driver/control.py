@@ -71,7 +71,8 @@ def restarted_as(sdir):
     account switch moved it later, or None."""
     metas = guard.session_metas()
     newest = sdir.with_name(guard.newest(sdir.name, metas))
-    if newest == sdir or (read_json(newest / 'state.json', {}) or {}).get('status') in sessions.ENDED:
+    st = read_json(newest / 'state.json', {}) or {}
+    if newest == sdir or st.get('status') in sessions.ENDED:
         return None
     meta = metas[newest.name]
     by_switch = (sdir.with_name(meta['restore_from']) / chataccount.SWITCH_FILE).is_file()

@@ -29,7 +29,7 @@ from .flowcmd import (
     cmd_flow_release, cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
 from .recover import cmd_flow_recover
-from .switchreport import SessionSwitch
+from .switchreport import cmd_watchdog_move, SessionSwitch
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -538,6 +538,9 @@ def build_parser(description=None):
     s.add_argument('--once', action='store_true', help='one check only')
     s.add_argument('--root', help='the state folder (its job has no environment variable for it)')
     s.set_defaults(fn=cmd_watchdog_run)
+    s = watchdog.add_parser('move')  # hidden: the watchdog runs it for an account switch
+    s.add_argument('session')
+    s.set_defaults(fn=cmd_watchdog_move)
     s = watchdog.add_parser('ensure')  # hidden: a session start runs it, detached
     s.set_defaults(fn=cmd_watchdog_ensure)
     s = sub.add_parser('_probe_beat')
