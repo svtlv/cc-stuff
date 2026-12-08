@@ -842,6 +842,8 @@ class Needed(ReportCase):
     def setUp(self):
         super().setUp()
         self.install_all(*AUTOPILOT_TOOLS, 'claude', 'codex')
+        if os.name == 'nt':  # the fallback check looks codex up as Windows does
+            self.install_all('codex', system='win32')
         self.remote.return_value = GITHUB
 
     def logged_out(self, *names):

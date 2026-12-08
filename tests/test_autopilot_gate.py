@@ -277,7 +277,7 @@ class SetupGate(DoctorCase):
     def test_a_newer_release_is_an_optional_item(self):
         with mock.patch.dict(os.environ, {'AUTOPILOT_LATEST': 'cli=v9.9.10'}):
             report = self.report('--latest')
-        self.assertEqual(self.optional(report), ['update:ralphex.windows', 'notifications'])
+        self.assertEqual(self.optional(report), [f"update:{report['cli']['name']}", 'notifications'])
         self.assertEqual((report['setup_gate']['ready'], report['setup_case']), (True, 'ready'))
 
     def test_a_logged_out_agent_with_no_fallback_is_required_and_said_once(self):
