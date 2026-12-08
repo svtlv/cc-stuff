@@ -261,10 +261,11 @@ class LimitWaits(FlowRepo):
         self.assertEqual(out['without_user'], [])
 
     def test_a_wake_time_that_the_chat_arms_after_the_watchdog_is_one_wait(self):
-        self.arm(0, 3600.4, 'usage limit (no wake-up of the chat)', by='watchdog')
+        reason = 'usage limit (no wake-up of the chat)'
+        self.arm(0, 3600, reason, by='watchdog')
         self.arm(10, 3600, 'usage limit')
         self.fire(61)
-        self.assertEqual(self.report()['waits'], [{'reason': 'usage limit', 'armed': self.at(0),
+        self.assertEqual(self.report()['waits'], [{'reason': reason, 'armed': self.at(0),
                                                    'fired': self.at(61), 'waited_min': 61}])
 
     def test_a_wake_up_that_moved_after_a_fire_gives_two_waits(self):

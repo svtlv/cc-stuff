@@ -263,9 +263,13 @@ above stays the same:
 | `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: run `AP flow recover --flow <flow>` ("Restart a Worker" in `orchestrator.md`) |
 | `ACCOUNT CHANGED` with a `next:` line | `ACCOUNT CHANGED` with one line for each session ("After an Account Change" in `orchestrator.md`) |
 | — | `Story 3: UserService: planning → running`, `FLOW stopping → stopped` |
+| — | `WORKER NEEDED <label>`: run `AP flow recover --flow <flow>` ("The Handoff" in `orchestrator.md`) |
+| — | `LIMIT`, `LONG LIMIT`, `WAKE`: the wake-up at a limit reset ("The Wake Path" in `orchestrator.md`) |
 
-Post the tagged lines as they are, with their tag. A worker watches its
-own session with `AP next <session> --worker <label>`. The `next` text of
+`flow next` holds routine lines for up to 30 minutes ("Grouped Updates" in
+`driver.md`). Post the tagged lines as they are, with their tag. A worker reads
+its own session with `AP next <session> --worker <label>`, then hands off the
+wait. The `next` text of
 a story session names the story too: `session <id> · Story 3: UserService
 · run · running` and `[Story 3: UserService] ...` lines. The worker posts
 nothing: only the orchestrator writes to the user.

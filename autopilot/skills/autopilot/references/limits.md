@@ -108,9 +108,10 @@ A reset more than 6 hours away shows as `LONG LIMIT`. Ask the user first
 
 When the chat arms none, the watchdog arms one itself from the open limit
 episode. From the wake time it sends the wake line, then 3 more times, 30
-minutes apart, until a chat takes it. Two cases get no wake-up: a limit that
-gives its reset only as text, and a limit of the chat with no runner limit
-("The Wake Record" in `driver.md`).
+minutes apart, until a chat takes it. A limit that is over before an armed
+wake-up gets its own `LIMIT` line: run its command too. Three cases get no
+wake-up: a run with no flow, a limit that gives its reset only as text, and a
+limit of the chat with no runner limit ("The Wake Record" in `driver.md`).
 
 ## While a Run Waits: the Chat and the Machine
 

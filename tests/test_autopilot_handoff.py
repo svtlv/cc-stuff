@@ -580,6 +580,63 @@ class SwitchedHandoff(Handoffs):
         self.assertIn('cannot move', item['why'])
 
 
+class EndsThatWait(Handoffs):
+    """An end that must not just start the run again."""
+
+    def test_a_wait_that_is_over_leaves_no_record(self):
+        flow, sid = self.running()
+        self.change(sid, 'state.json', status='done')
+        out = self.hand(flow, session=sid)
+        self.assertEqual((out['handoff'], out['due']), (None, f'session {sid} is done'))
+        self.assertIn('do not end', out['then'])
+        self.assertNotIn('handoff', self.flow_json(flow)['workers']['simple-1'])
+        self.assertEqual(self.next(flow)['needed'], [])
+
+    def test_a_wait_that_is_over_ends_the_handoff_before_it(self):
+        flow, sid = self.handed()
+        self.change(sid, 'state.json', status='done')
+        self.hand(flow, session=sid)
+        self.assertNotIn('handoff', self.flow_json(flow)['workers']['simple-1'])
+
+    def test_a_stopped_session_is_blocked_until_the_user_wants_it(self):
+        flow, sid = self.handed()
+        self.change(sid, 'state.json', status='stopped')
+        self.assertEqual(self.needed(self.next(flow)), [('simple-1', f'session {sid} is stopped')])
+        item = self.one(flow)
+        self.check(item, action='blocked', why=f'session {sid} was stopped', command=None)
+        self.assertIn(f'Run AP resume {sid} only when the user wants', item['user_step'])
+
+    def test_a_long_limit_is_blocked_until_its_reset(self):
+        flow, sid = self.handed()
+        self.change(sid, 'state.json', status='failed',
+                    limit={'tool': 'claude', 'handled_by': 'agent',
+                           'resets_at': self.clock + 90000})
+        item = self.one(flow)
+        self.check(item, action='blocked', command=None)
+        self.assertIn(f'session {sid} hit a usage limit that resets at', item['why'])
+        self.assertIn('Ask the user first', item['user_step'])
+        self.sleep(90001)
+        self.check(self.one(flow), action='resume', command=f'AP resume {sid}')
+
+    def test_after_3_failed_runs_the_worker_asks_before_a_new_start(self):
+        flow, sid = self.handed()
+        self.change(sid, 'state.json', status='failed')
+        self.add_session(flow, status='failed', age=300)
+        self.assertNotIn('ask a recovery question', self.one(flow)['why'])
+        self.add_session(flow, status='failed', age=200)
+        self.assertIn('3 runs of this part failed: ask a recovery question',
+                      self.one(flow)['brief']['text'])
+
+    def test_a_queued_story_gets_the_stage_of_its_answered_question(self):
+        flow = self.epic()
+        flows.claim(flow, 'story-3', 'plan', '3')
+        qid = self.ask(flow, 'story-3', 'choice')
+        self.hand(flow, 'story-3', question=qid)
+        questions.answer(qid, choice=1, by='user')
+        item = next(i for i in self.recover(flow)['items'] if i['step'] == '3')
+        self.check(item, action='new-worker', worker='story-3', stage='plan')
+
+
 class Checks(Handoffs):
     """`flow handoff --ci` with a fake gh and glab on PATH."""
 
@@ -852,6 +909,22 @@ class CheckRecovery(Checks):
 
     def story_items(self, flow):
         return [i for i in self.recover(flow)['items'] if i['step'] == '1']
+
+    def test_the_checks_of_a_stopped_run_do_not_resume_it(self):
+        flow = self.epic()
+        self.story(flow, '1', 'running', worktree=str(self.repo))
+        sid = self.published(flow, step='1')
+        self.change(sid, 'state.json', status='stopped')
+        self.story(flow, '1', 'running', pr=PR, published_session=sid,
+                   published_status='stopped', published_sha='abc')
+        self.wait_ci(worker='story-1', step='1', flow=flow)
+        self.github('OPEN', run_check('SUCCESS'))
+        self.sleep(61)
+        handoff.poll_checks(flow)
+        item, = self.story_items(flow)
+        self.check(item, action='new-worker', worker='story-1', stage='publish',
+                   why=f'the checks of {PR} passed')
+        self.assertNotIn('AP resume', item['brief']['text'])
 
     def test_no_merge_before_the_checks_end(self):
         flow, item = self.story_with_a_request()

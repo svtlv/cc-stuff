@@ -98,7 +98,8 @@ a ready gate and no optional item, ask nothing and continue.
 Autopilot cannot confirm that a host continues a limited chat on its own.
 `wake.text` of `doctor` says this and names the fallback of this terminal.
 Say it in one line, once in a conversation, after the first check. It is no
-gate item and no question: continue at once.
+gate item and no question: continue at once. Only a flow gets a wake-up at the
+reset. For a run or a plan with no flow, do not say the fallback line.
 
 | `wake.fallback` | At the reset, the watchdog |
 |---|---|

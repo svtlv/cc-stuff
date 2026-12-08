@@ -76,13 +76,17 @@ class Detection(unittest.TestCase):
                 ('Please run `codex login` to continue', 'codex'),
                 ('ERROR: claude execution: Not logged in', 'claude'),
                 ('ERROR: codex: not logged in', 'codex'),
-                ('Please run claude auth login', 'claude')]:
+                ('Please run claude auth login', 'claude'),
+                ('Invalid API key - Please run /login', 'claude'),
+                ('Not logged in \u00b7 Please run /login', 'claude')]:
             with self.subTest(text=text):
                 self.assertEqual(self.tool(text, default='codex' if tool == 'claude' else 'claude'),
                                  tool)
 
     def test_wording_with_no_name_is_of_the_tool_that_runs(self):
-        for text in ('Not logged in', 'Failed to authenticate. Try again.'):
+        for text in ('Not logged in', 'Failed to authenticate. API Error: 401 {"type":"error"}',
+                     '[26-12-08 10:00:00] Failed to authenticate: API Error: 403'):
+            text = common.clean_line(text)
             for tool in ('claude', 'codex'):
                 with self.subTest(text=text, tool=tool):
                     self.assertEqual(self.tool(text, default=tool), tool)
@@ -93,6 +97,10 @@ class Detection(unittest.TestCase):
                      'the docs say: run claude auth login first',
                      'HTTP 401 unauthorized',
                      'invalid api key',
+                     "AssertionError: 'Failed to authenticate: wrong password' != 'ok'",
+                     'Failed to authenticate: bad password',
+                     '- Please run /login to continue (README.md)',
+                     'Not logged in users get a 302',
                      WRAPPED + 'next line\n' * loginwait.LAST_LINES):
             with self.subTest(text=text[:40]):
                 self.assertIsNone(self.tool(text))
@@ -370,6 +378,60 @@ class Pause(LoginCase):
             self.assertIsNone(loginwait.status('claude', meta))
         self.assertFalse(self.calls_file.exists())
 
+    def test_the_status_check_runs_under_the_account_of_the_session(self):
+        record = dict(self.record, codex_home=str(self.dir / 'codex-home'))
+        meta = {'repo': str(self.dir / 'repo'), 'account': record}
+        seen = []
+
+        def run(argv, **kw):
+            seen.append((kw['env']['CLAUDE_CONFIG_DIR'], kw['env']['CODEX_HOME']))
+            return 0, '{"loggedIn": true, "loginExpiresAt": null}'
+
+        with mock.patch.object(common, 'run_quiet', run):
+            for tool in ('claude', 'codex'):
+                loginwait.status(tool, meta)
+        self.assertEqual(seen, [(record['claude_config_dir'], record['codex_home'])] * 2)
+
+    def test_an_answer_that_cannot_be_read_is_no_status(self):
+        meta = {'repo': str(self.dir / 'repo'), 'account': self.record}
+        for result in ((None, ''), (0, 'no json'), (0, '{}'), (0, '[]')):
+            with self.subTest(result=result), \
+                    mock.patch.object(common, 'run_quiet', return_value=result):
+                self.assertIsNone(loginwait.status('claude', meta))
+
+    def test_a_first_status_that_comes_late_is_the_one_to_compare_with(self):
+        found = [None, {'logged_in': False, 'expires': None},
+                 {'logged_in': True, 'expires': None}]
+        sup = self.session()
+        with mock.patch.object(loginwait, 'status', lambda tool, meta: found.pop(0)), \
+                mock.patch.object(login, 'CHECK_S', 0):
+            sup.run()
+        self.assertEqual((sup.state['status'], self.attempts, found), ('done', [A, A], []))
+
+    def test_a_run_that_cannot_go_on_leaves_the_pause_with_no_runner(self):
+        sup = self.session()
+        lost = []
+        self.actions = [lambda: lost.append(True)]
+        with mock.patch.object(sup, 'check_loss', lambda force=False: bool(lost)):
+            sup.run()
+        self.assertEqual((self.attempts, self.asked()[0]['state']), ([A], 'cancelled'))
+        self.assertNotIn('login', sup.state)
+
+    def test_a_question_that_cannot_be_added_gives_the_own_prompt(self):
+        sup = self.session()
+        seen = []
+
+        def stop():
+            seen.append(self.saved(A))
+            self.send(A, stop=True)
+
+        self.actions = [stop]
+        with mock.patch.object(questions, 'add', side_effect=ValueError('no room')):
+            sup.run()
+        state, = seen
+        self.assertEqual((state['status'], state['waiting']['login']), ('waiting', 'claude'))
+        self.assertIn('no room', self.event(sup, 'error')['line'])
+
 
 class LostSupervisor(LoginCase):
     def setUp(self):
@@ -445,6 +507,14 @@ class LostSupervisor(LoginCase):
         self.assertNotIn('login', sup.state)
         sup.run()
         self.assertEqual(self.attempts, [A, C])
+        self.assertEqual(self.asked()[0]['state'], 'cancelled')
+
+    def test_a_lost_session_keeps_its_question_open(self):
+        qid = self.kill_in_pause()['login']['qid']
+        loginwait.release(FLOW, qid, B, 'the login works again')
+        self.assertEqual(self.open_question()['qid'], qid)
+        loginwait.release(FLOW, qid, A, 'its run is stopped')
+        self.assertEqual(self.asked()[0]['state'], 'cancelled')
 
 
 class AccountSwitch(LoginCase):

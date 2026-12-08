@@ -14,7 +14,6 @@ status that was good already when the pause began says nothing: only the user kn
 Layer: above `questions`, below `supervisor/`.
 """
 import contextlib
-import datetime
 import json
 import os
 import re
@@ -23,6 +22,7 @@ import tempfile
 
 from . import account, common, guard, hostenv, questions, toolcheck, tools
 from .flows import flow_questions, load_flow, unanswered
+from .quotadisk import iso_epoch
 from .sessions import ENDED
 
 COMMANDS = {'claude': 'claude auth login', 'codex': 'codex login'}
@@ -37,16 +37,19 @@ LAST_LINES = 15  # the lines of a failed attempt that can name its login error
 PHRASES = {
     'claude': re.compile(r'(?i)this login reached its time limit and cannot be renewed|'
                          r'OAuth token has expired\. Please obtain a new token|'
-                         r'(?:·|-) Please run /login\b'),
+                         r'· Please run /login\b'),
     'codex': re.compile(r'(?i)your access token could not be refreshed|'
                         r'Provided authentication token is expired|'
                         r'please run `?codex login\b'),
 }
-# the prefix of both CLIs for a refused login: the tool is the one that runs now
-EITHER = re.compile(r'Failed to authenticate[.:] ')
-# a short text counts only at the start of a line of the CLI: other tools print it too
+# a refused login of both CLIs, with its API status: the tool is the one that runs now. The words
+# before it are too common alone
+EITHER = re.compile(r'Failed to authenticate[.:] API Error: 40[13]\b')
+# a short text counts only in the shape of a line of the CLI: other tools print it too
 LINE = re.compile(r'(?i)^(?:(?:ERROR|agrouter):\s*(claude|codex)\b.*\bnot logged in\b|'
-                  r'not logged in\b|please run (claude) auth login\b)')
+                  r'not logged in(?=$|\s*[·.:,]|\s+-\s)|please run (claude) auth login\b)')
+# `-` stands for `·` on some consoles. It never starts the line: that is an item of a list
+DASH = re.compile(r'(?i)^[^-\s].* - Please run /login\b')
 
 
 def failed_tool(lines, default):
@@ -62,6 +65,8 @@ def failed_tool(lines, default):
              for tool, rx in PHRASES.items() if rx.search(text)]
     if found:
         return max(found)[1]  # the last one is the error that ended the run
+    if any(map(DASH.match, lines)):
+        return 'claude'
     if EITHER.search(text):
         return default
     named = [m for m in map(LINE.match, lines) if m]
@@ -69,17 +74,6 @@ def failed_tool(lines, default):
 
 
 # --- the status
-
-def expiry(value):
-    """The epoch seconds of an ISO time text, or None."""
-    if not isinstance(value, str):
-        return None
-    try:
-        at = datetime.datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
-        return at.timestamp()
-    except (ValueError, OverflowError, OSError):
-        return None
-
 
 def status(tool, meta):
     """{logged_in, expires} of the login of `tool` that the session of `meta` runs under, or None
@@ -104,7 +98,7 @@ def status(tool, meta):
         logged_in = found['loggedIn'] is True and code == 0
     except (ValueError, LookupError, TypeError):
         return None
-    return {'logged_in': logged_in, 'expires': expiry(found.get('loginExpiresAt'))}
+    return {'logged_in': logged_in, 'expires': iso_epoch(found.get('loginExpiresAt'))}
 
 
 def good(found, t):

@@ -115,7 +115,7 @@ question wait`, because the worker needs its context for the answer.
 
 After the handoff, release no claim: the record is on the claim. Return the
 summary with `"state": "handed-off"`. When the output has a `due` reason, the
-wait is over already. Then do not end: run the claim command again and go on.
+wait is over already, and the driver keeps no handoff. Then do not end: go on.
 A refused handoff names its reason. Without `gh` or `glab`, go on with no CI
 wait. The inline chat hands off nothing ("Inline Mode" in `orchestrator.md`).
 
@@ -239,7 +239,8 @@ the change does not move by itself: run `AP resume <session>`.
 
 ## SIMPLE Worker
 
-One worker does the whole SIMPLE path. It uses the `autopilot-plan` and
+One part does the whole SIMPLE path. Its worker ends at each wait, and the next
+worker has the same label ("Hand Off a Wait"). It uses the `autopilot-plan` and
 `autopilot-run` skills in worker mode: the rules above replace every
 question to the user.
 

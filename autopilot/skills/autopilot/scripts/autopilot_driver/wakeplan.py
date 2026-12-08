@@ -294,17 +294,17 @@ def commit(flow, ops, record):
 
 def put_off(flow, armed, at, found, reason):
     """A fire that found the quota still limited: the wake-up that was armed at `armed` moves to
-    `at`. found: (session id, episode) of the limit. (record as it is now, True when this call
-    moved it). A record with this time that still waits stays as it is."""
+    `at`. found: (session id, episode) of the limit. The record as it is now: one with this time
+    that still waits stays as it is."""
     info = flows.require_flow(flow)
     with lock(flow) as ops:
         record = read(flow)
         if not can_fire(record, armed) or pending(record) and record['at'] == at:
-            return record, False
+            return record
         log_fired(flow, record, 'the quota is still limited')
         record = commit(flow, ops, new_record(info, at, reason, 'chat', found))
     watchdogjob.session_start(common.flow_dir(flow))
-    return record, True
+    return record
 
 
 # the wake pass of the watchdog ------------------------------------------------------------------
@@ -345,6 +345,26 @@ def leaves(s, limit):
     return account.leaves_limit(limit, s.meta.get('account'), target)
 
 
+def long_limit(folder, meta, st, t):
+    """The reset time that a run which handed a long limit over still waits for, or None: also
+    None when its session moves to another account."""
+    limit = st.get('limit')
+    if st.get('status') != 'failed' or not isinstance(limit, dict) \
+            or limit.get('handled_by') != 'agent':
+        return None
+    reset = epoch(limit.get('resets_at'))
+    if reset is None or reset <= t or leaves(Entry(folder.name, folder, meta, st), limit):
+        return None
+    return reset
+
+
+def sooner(record, reset):
+    """True when a limit that resets at `reset` is over before the time of a record that waits,
+    and its reset is before the one of that record."""
+    return int(reset) + MARGIN_S < record['at'] \
+        and reset < (epoch(record.get('reset')) or record['at'])
+
+
 def next_wake(record, sessions, t):
     """(reset, session id, episode) that the pass arms now, or None.
 
@@ -368,17 +388,20 @@ def next_wake(record, sessions, t):
 
 def to_arm(record, sessions, t):
     """The limit with a known reset for which the chat of a flow has armed no wake-up yet, or
-    None: {at, at_iso, reset, reset_iso, tool, long}. Of more than one, the first to come.
+    None: {at, at_iso, reset, reset_iso, tool, long}. Of more than one, the first to come. While
+    the chat has a wake-up that waits, only a limit that is over before it counts.
 
     sessions: (folder, session.json, state.json) of each session of the flow. No record of a CLI
     is read: a reset that only the disk has comes with the record of the watchdog."""
-    if pending(record) and record.get('by') == 'chat':
-        return None
     entries = [Entry(d.name, d, meta, st) for d, meta, st in sessions]
     found = [(epoch(limit.get('resets_at')), limit.get('tool'))
              for s, limit in open_episodes(entries) if not leaves(s, limit)]
-    if pending(record):  # the watchdog armed it
-        found.append((epoch(record.get('reset')), record.get('cli')))
+    if pending(record):
+        if record.get('by') == 'chat':
+            found = [(reset, tool) for reset, tool in found
+                     if reset is not None and sooner(record, reset)]
+        else:  # the watchdog armed it
+            found.append((epoch(record.get('reset')), record.get('cli')))
     found = [(reset, tool) for reset, tool in found
              if reset is not None and reset + MARGIN_S > t and not settled(record, reset, t)]
     if not found:
@@ -400,18 +423,28 @@ def cancel_reason(info, record, finished):
     return None
 
 
+def due_to_arm(record, sessions, t):
+    """The `next_wake` that the pass arms over `record` now, or None. A record that still waits
+    to be sent stays, unless the pass armed it and a limit is over before its time."""
+    if not sends_left(record):
+        return next_wake(record, sessions, t)
+    if record.get('by') != 'watchdog' or t >= record['at']:
+        return None
+    found = next_wake(record, sessions, t)
+    return found if found and sooner(record, found[0]) else None
+
+
 def auto_arm(flow, info, sessions, t):
-    """Arm a record from the open limit episodes, unless one still waits to be sent."""
-    record = read(flow)
-    if sends_left(record) or not next_wake(record, sessions, t):  # no lock file for nothing
+    """Arm a record from the open limit episodes, when the chat armed none that waits."""
+    if not due_to_arm(read(flow), sessions, t):  # no lock file for nothing
         return
     with lock(flow) as ops:
-        record = read(flow)  # again: the chat can have armed one
-        found = None if sends_left(record) else next_wake(record, sessions, t)
+        found = due_to_arm(read(flow), sessions, t)  # again: the chat can have armed one
         if found:
             reset, session, limit = found
-            commit(flow, ops, new_record(info, reset + MARGIN_S, 'usage limit (no wake-up of '
-                                         'the chat)', 'watchdog',
+            # whole seconds, as `to_arm` tells the chat: it can then take this record over
+            commit(flow, ops, new_record(info, int(reset) + MARGIN_S, 'usage limit (no wake-up '
+                                         'of the chat)', 'watchdog',
                                          (session, dict(limit, resets_at=reset))))
 
 

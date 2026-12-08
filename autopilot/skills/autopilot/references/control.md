@@ -142,8 +142,8 @@ stall ("The Wake Record" in `driver.md`).
 The tab is recorded from the terminal's own variables (`ORCA_TERMINAL_HANDLE`,
 `TMUX_PANE`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `ITERM_SESSION_ID`) by `run`
 and by every `next` or `wait`, so it always points at the chat that watched last.
-`flow start` and `flow next` also record an Orca chat (`ORCA_AGENT_SESSION_ID`)
-("The Wake Targets" in `driver.md`).
+`flow start`, `flow next` and `flow wake --fire` also record an Orca chat
+(`ORCA_AGENT_SESSION_ID`) ("The Wake Targets" in `driver.md`).
 
 ### Chat Wake Cron (Claude Code, Optional)
 
@@ -168,16 +168,17 @@ session start starts it when none runs. It calls no model and spends no tokens.
 
 ```
 watchdog ── a check each 2 minutes ──► supervisor lost? ──► AP resume ──► new supervisor
+                                   └─► limit reset in a flow? ──► wake line ──► the chat
 chat wake cron ── each 20 minutes ───► chat idle?       ──► Reattach  ──► AP next
 ```
-**Note:** the watchdog brings back a run. The cron brings back a chat. One
-does not replace the other.
+**Note:** the watchdog brings back a run, and it wakes the chat of a flow at a
+limit reset. The cron brings back an idle chat. One does not replace the other.
 
 | | Watchdog | Chat wake cron |
 |---|---|---|
-| Brings back | A lost supervisor | An idle chat |
+| Brings back | A lost supervisor, and the chat of a flow at its limit reset | An idle chat |
 | Needs | Nothing: no chat, no host tool | Claude Code, and this chat open |
-| Started by | The driver, at a session start, when none runs | The chat, with `CronCreate` |
+| Started by | The driver, at a session start or for a wake-up, when none runs | The chat, with `CronCreate` |
 | Ends | After 30 minutes without work | `CronDelete`, or with the chat |
 | Costs tokens | No | One turn each time it fires |
 
@@ -191,7 +192,7 @@ in `recovery.md`).
 | User asks | Action |
 |---|---|
 | "Does the watchdog run?" | `AP watchdog status` |
-| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that the next session start can start it again |
+| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that no wake line comes until the next session start or wake-up starts it again |
 
 ### Hooks (Claude Code, Codex)
 

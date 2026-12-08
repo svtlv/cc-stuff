@@ -5,6 +5,7 @@ Each test has its own temporary state folder. No test starts a watchdog, types i
 sends a notification; the `orca` command is a fake script. No test calls a model: the cheap call
 of the quota probe is a mock.
 """
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -21,8 +22,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    account, common, flows, flowtext, journal, mirror, quota, recover, wake, wakecmd, wakeplan,
-    watchdog)
+    account, common, flows, flowtext, flowwatch, journal, mirror, quota, recover, wake, wakecmd,
+    wakeplan, watchdog)
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot_flowwatch import Clocked, DRIVER, FlowState, TAB  # noqa: E402
@@ -489,6 +490,68 @@ class WhichLimit(PassCase):
         self.assertEqual(self.record()['at'], self.at)
 
 
+class NearerLimit(PassCase):
+    """A limit that is over before the wake-up that waits."""
+
+    def test_the_watchdog_replaces_its_own_later_wake_up(self):
+        self.limited('s1', self.reset + 90000, step='1')
+        self.tick(self.reset - 600)
+        self.assertEqual(self.record()['reset'], self.reset + 90000)
+        self.limited('s2', self.reset, step='2')
+        self.tick(self.reset - 500)
+        self.assertEqual((self.record()['reset'], self.record()['by']), (self.reset, 'watchdog'))
+        self.assertTrue(wakeplan.take(self.flow, self.at))
+        self.tick(self.at + 60)  # the later limit is still open
+        self.assertEqual(self.record()['reset'], self.reset + 90000)
+
+    def test_the_wake_up_of_the_chat_stays_also_for_a_nearer_limit(self):
+        wakeplan.arm(self.flow, self.at + 90000, 'weekly limit')
+        self.limited('s1', self.reset)
+        self.tick(self.reset - 600)
+        self.assertEqual((self.record()['at'], self.record()['by']), (self.at + 90000, 'chat'))
+
+    def test_a_later_time_for_the_same_limit_is_no_nearer_limit(self):
+        self.limited('s1', self.reset)
+        wakeplan.arm(self.flow, self.at + 3600, 'after lunch')
+        sessions = [(s.dir, s.meta, s.st) for s in watchdog.load_sessions().values()]
+        self.assertIsNone(wakeplan.to_arm(self.record(), sessions, self.reset - 600))
+
+    def test_the_watchdog_stores_whole_seconds_so_the_chat_takes_its_record_over(self):
+        self.limited('s1', self.reset + 0.4)
+        self.tick(self.reset - 600)
+        record = self.record()
+        self.assertEqual(record['at'], self.at)
+        out = wakecmd.arm(self.flow, str(self.at))
+        self.assertFalse(out['changed'])
+        self.assertEqual(self.record(), dict(record, by='chat'))
+
+
+class SecondCheck(PassCase):
+    """Another command changes the record between the first read and the lock."""
+
+    def changed_under_the_lock(self, **fields):
+        real = wakeplan.lock
+
+        @contextlib.contextmanager
+        def lock(flow):
+            with real(flow) as ops:
+                wakeplan.write(flow, dict(wakeplan.read(flow), **fields))
+                yield ops
+        return mock.patch.object(wakeplan, 'lock', lock)
+
+    def test_a_take_of_a_record_that_another_chat_took(self):
+        wakeplan.arm(self.flow, self.at, 'usage limit')
+        with self.changed_under_the_lock(taken=self.at):
+            self.assertIsNone(wakeplan.take(self.flow, self.at))
+        self.assertEqual(self.record()['handled'], [])
+
+    def test_no_line_for_a_record_that_a_chat_took(self):
+        wakeplan.arm(self.flow, self.at, 'usage limit')
+        with self.changed_under_the_lock(taken=self.at):
+            self.assertIsNone(self.tick(self.at))
+        self.assertEqual(self.sent, [])
+
+
 class Cancel(PassCase):
 
     def cancelled(self, name='s1', **info):
@@ -656,7 +719,8 @@ class SupervisorLine(WakeFlow):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def sends(self, at=None, status='running', kinds=('limit',), waiting=None, taken=False):
+    def sends(self, at=None, status='running', kinds=('limit',), waiting=None, taken=False,
+              login=None):
         """True when the supervisor of a new flow sends its line; at: the wake time of the flow
         (None: no record)."""
         n = next(self.numbers)
@@ -674,6 +738,8 @@ class SupervisorLine(WakeFlow):
         sup.state = common.read_json(sup.sdir / 'state.json')
         if waiting:
             sup.state['waiting'] = waiting
+        if login:
+            sup.state['login'] = login
         sup.event = lambda kind, **kw: None
         sup.unwatched_since = common.now() - 3600
         before = len(self.lines)
@@ -682,6 +748,10 @@ class SupervisorLine(WakeFlow):
 
     def test_a_flow_with_no_wake_up_gets_the_line_as_before(self):
         self.assertTrue(self.sends())
+
+    def test_a_login_pause_gets_the_line_with_and_with_no_wake_up(self):
+        self.assertTrue(self.sends(kinds=('login',)))
+        self.assertTrue(self.sends(at=self.at, kinds=('login',), login={'tool': 'claude'}))
 
     def test_before_the_wake_time_a_limit_or_another_update_sends_no_line(self):
         for kinds in (('limit',), ('task-done', 'phase-start', 'limit', 'limit-cleared'),
@@ -767,6 +837,24 @@ class NextAndTheWakeUp(Clocked):
         self.assertEqual(self.wake_lines(self.next()), [])
         self.assertEqual(len(common.read_jsonl(
             common.flow_dir(self.flow) / 'decisions.jsonl')), 1)
+
+    def test_a_nearer_limit_than_the_wake_up_of_the_chat_gets_its_line(self):
+        wakeplan.arm(self.flow, self.at + 90000, 'weekly limit')
+        self.limited('s1', self.reset)
+        [line] = self.wake_lines(self.next())
+        self.assertIn(self.command(), line)
+        wakecmd.arm(self.flow, str(self.at))
+        self.assertEqual(self.wake_lines(self.next()), [])
+
+    def test_a_kill_before_the_print_leaves_the_wake_up_to_the_watchdog(self):
+        wakeplan.arm(self.flow, int(self.clock) - 60, 'usage limit')
+
+        def show(out):
+            raise Killed('print')
+
+        with self.assertRaises(Killed):
+            flowwatch.flow_next(self.flow, 0, show)
+        self.assertIsNone(self.record()['taken'])
 
     def test_a_reset_more_than_6_hours_away_asks_the_user(self):
         reset = int(self.clock) + 6 * 3600 + 60

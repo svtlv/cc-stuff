@@ -20,7 +20,8 @@ under its own label, in place of `watch` and `new-worker`: it can be alive or go
 
 A part whose claim has a handoff (`flow handoff`) gets no `watch`, no `question wait` and, for a
 CI wait, no `merge` while the driver waits. When it is due, the item goes to a new worker under
-the same label, with the record in its brief, and counts no restart.
+the same label, with the record in its brief, and counts no restart. A session that was stopped,
+or that waits for the reset of a long limit, is `blocked`: only the user brings it back early.
 """
 import collections
 import os
@@ -28,7 +29,7 @@ import re
 import shlex
 from pathlib import Path
 
-from . import ciwait, common, guard, handoff, journal, switchreport
+from . import ciwait, common, guard, handoff, journal, switchreport, wakeplan
 from .common import read_json
 from .flows import (
     claim_key, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
@@ -48,6 +49,7 @@ CHAT_OPS = ('account-switch', 'wake')  # the chat finishes them (switch_item, wa
 STORY_OPS = ('design-worktree', 'run-step', 'publish', 'merge')  # the key is the story id
 JOURNAL_RE = re.compile(f"({'|'.join(OPS)})(?:-(.+))?")  # <kind>[-<key>], a journal file name
 ORCHESTRATOR = 'orchestrator'  # the chat itself: no worker runs the command
+MAX_ROUNDS = 3  # the failed runs of one part before its worker asks the user
 
 # what a part does next; no command: only the claim of the stage
 Step = collections.namedtuple('Step', 'stage why command folder', defaults=(None, None))
@@ -194,10 +196,13 @@ class Part:
         ended = self.ended()
         if ended is not None:
             return ended
-        if s and s['status'] != 'done' and not self.published_end(s):
+        # after a CI wait the result of the checks decides, not the end of the published run
+        checked = bool(self.handed and self.handed.get('ci'))
+        if s and s['status'] != 'done' and not self.published_end(s) \
+                and not (checked and s['status'] in ENDED):
             return self.resume(s)
         todo = self.next_flow_step() if self.sid is None else self.next_story_step()
-        if self.handed and self.handed.get('ci'):
+        if checked:
             todo = self.after_checks(todo)
         elif todo == '' and self.handed:  # the state names no next stage: the handoff does
             todo = Step(self.handed['stage'], self.due)
@@ -220,9 +225,10 @@ class Part:
 
     def after_checks(self, todo):
         """The next Step after a CI wait. The state can call the part finished (a published
-        run), but the result of the checks still needs a worker. And a story merge is the next
+        run), but the result of the checks still needs a worker. A run that ended with no `done`
+        is published already, so the handoff says what is next. And a story merge is the next
         step only when that result allows it."""
-        if isinstance(todo, str):
+        if isinstance(todo, str) or self.session and self.session['status'] != 'done':
             return Step(self.handed['stage'], self.due)
         if todo.stage == 'merge' and not ciwait.allows_merge(self.handed):
             return Step(self.handed['stage'], f'{self.due}: look at the request before any merge')
@@ -264,7 +270,7 @@ class Part:
 
     def resume(self, s):
         """The item of a session that ended before its work was done."""
-        blocked = resume_lost(s['meta'], s['kind'])
+        blocked = resume_lost(s['meta'], s['kind']) or self.handed and self.user_first(s)
         if blocked:
             return self.block(stage_of(s), blocked)
         status = s['status']
@@ -279,8 +285,28 @@ class Part:
                'failed': f"failed: {one_line(s['st'].get('last_error'))[:200] or 'no error text'}"
                }.get(status, f'is lost (its supervisor is gone, status {status})')
         switched = status not in ENDED and self.data.switch.why_stopped(s['session'])
-        return self.item('resume', stage_of(s), switched or f"session {s['session']} {why}",
-                         f"AP resume {s['session']}")
+        why = switched or f"session {s['session']} {why}"
+        # each handoff starts a new worker, so no worker can count the recovery rounds
+        failed = sum(x['status'] == 'failed' for x in self.sessions)
+        if self.handed and status == 'failed' and failed >= MAX_ROUNDS:
+            why += (f' · {failed} runs of this part failed: ask a recovery question before any '
+                    'new start')
+        return self.item('resume', stage_of(s), why, f"AP resume {s['session']}")
+
+    def user_first(self, s):
+        """Why a handed session that ended must not just resume, with the step of the user in
+        the next line, or None. The driver asks for a worker at each end of such a session, but
+        a stop is a choice of the user, and a long limit waits for the user or for its reset."""
+        sid = s['session']
+        if s['status'] == 'stopped' and self.handed.get('session'):
+            return (f'session {sid} was stopped\nStart no worker. Run AP resume {sid} only when '
+                    'the user wants this work to go on.')
+        reset = wakeplan.long_limit(s['dir'], s['meta'], s['st'], common.now())
+        if reset is None:
+            return None
+        return (f'session {sid} hit a usage limit that resets at {wakeplan.local_iso(reset)}\n'
+                'Start no worker. Ask the user first ("Long Limits" in references/limits.md). '
+                'After the reset, run AP flow recover again.')
 
     def block(self, stage, text):
         """The item that waits for the user: the reason, then the step in the lines below it."""

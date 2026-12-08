@@ -826,7 +826,7 @@ unchecked task.
 
 | Part | Rule |
 |---|---|
-| Detection | Long phrases of one CLI match the last 15 lines joined with one space, so wrapped text matches. A short text such as `Not logged in` counts only at the start of a line. Text that names no tool belongs to the tool of the step. |
+| Detection | Long phrases of one CLI match the last 15 lines joined with one space, so wrapped text matches. `Failed to authenticate` counts only with `API Error: 401` or `403`. A short text such as `Not logged in` counts only in the shape of a line of a CLI. Text that names no tool belongs to the tool of the step. |
 | Category | `login` comes before `fatal`. The error text of the session is fixed text, with no line of the runner. |
 | Question | One untimed question of `autopilot` for each tool and account in the flow (`login.lock`). A session of no flow with `flow.json` shows the same text as its own prompt, with no time limit. |
 | Notification | The script sends it with the login command, unless wake is `off`: the chat can have the same login problem. |
@@ -834,7 +834,7 @@ unchecked task.
 | Resume | On the user's answer, or when the status changes from the first one to a good one or to a new expiry. |
 | First status | `state.json` `login.first`. A supervisor that restores the pause keeps it. |
 | Stop or account switch | The pause ends and this supervisor starts no runner. |
-| End of the wait | The question is cancelled when no other session waits for it. |
+| End of the wait | The question is cancelled when no other session waits for it. A resume on another account drops the pause and cancels it in the same way. |
 
 **Note:** each row is one rule of the pause. A status that is good already at
 the start of the pause starts nothing: without this rule, a run could fail and
@@ -1312,7 +1312,7 @@ loss: it restores the records from the mirror and writes its lease again.
 
 ### Test-Only Hooks
 
-Five environment variables exist for the tests only. They are not user
+Eight environment variables exist for the tests only. They are not user
 settings: no `SKILL.md`, no `--help` text and no config template names
 them.
 
@@ -1321,6 +1321,9 @@ them.
 | `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened`, `watchdog.restart.decided` (the restart is counted, the child is not started), `watchdog.restart.done` (the child ended) and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started`, `proc.supervisor.started`, in the watchdog `proc.resume.started` and, in the supervisor, `proc.runner.spawned` (its pid is not saved yet) and `proc.runner.started` (the child keeps running). |
 | `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
 | `AUTOPILOT_LOGIN_CHECK_S=<seconds>` | The time from one login status check to the next in a login pause. |
+| `AUTOPILOT_HOLD_S=<seconds>` | How long `flow next` holds routine updates back. |
+| `AUTOPILOT_CI_POLL_S=<seconds>` | The time from one lookup of CI checks to the next. |
+| `AUTOPILOT_CI_NONE_S=<seconds>` | How long a CI wait waits for the first check before it has the result `none`. |
 | `AUTOPILOT_MIRROR_FENCE=<folder>` | The driver reads and writes a state mirror only in a Git folder below `<folder>`. `tests/autopilot_fence.py` sets it to an empty folder, so the mirror is off; the mirror and kill tests set it to the folder of their temporary repository. The runner environment sets it too. |
 | `AUTOPILOT_WATCHDOG=off` | The driver starts no watchdog, and it makes, changes and removes no user job of it. `tests/autopilot_fence.py` sets it for every test and every child process. A state root in a temp folder gets no watchdog either, with or without this variable. With this variable, a watchdog process works on a state root in a temp folder only. |
 
@@ -1403,6 +1406,8 @@ command goes to the next one.
 | `tab` | the terminal pane that can be typed into | `flow start`, `flow next`, `next`, `wait` |
 | `agent` | the Orca chat id (`ORCA_AGENT_SESSION_ID`) and the full path of `orca` | `flow start`, `flow next` (`flow.json` only) |
 
+`flow wake --fire` writes both records of a flow too.
+
 The record keeps the path of `orca`, because the supervisor and the watchdog
 have no `ORCA_*` variable. A new chat replaces both records, also with
 nothing, so no line goes to the pane of an earlier chat. A call of the same
@@ -1447,9 +1452,13 @@ not act.
 `flow next` asks for a wake-up (`wakeplan.to_arm`) while the chat armed none.
 It takes the first reset to come: of the open limit episodes with a reset time,
 and of a pending record that the watchdog armed. A settled reset, a limit that
-the session leaves for another account and a stopped flow give no line.
+the session leaves for another account and a stopped flow give no line. While
+the chat has a wake-up that waits, only a limit that is over before it gives a
+line. The later limit stays open, so it comes again after the fire.
 
-Two limits get no wake-up. A limit with no `resets_at` (only text such as
+Only a flow has a wake record: a run with no flow gets no wake-up.
+
+Two limits of a flow get no wake-up either. A limit with no `resets_at` (only text such as
 `resets 3pm`) and no disk record of the CLI gives no time. A limit of the chat
 alone, with no limit episode of a runner, leaves nothing to arm from. The chat
 or the user then continues after the reset.
@@ -1459,7 +1468,7 @@ or the user then continues after the reset.
 tool. It makes no model call.
 
 ```
-open limit episodes ─► arm (no record waits)  ─► wait ─► `at` ─► line ─► 30 min ─► line (3 more)
+open limit episodes ─► arm (the chat armed none) ─► wait ─► `at` ─► line ─► 30 min ─► line (3 more)
                                                   │
                   flow stopped or finished, or another account of the chat ─► cancel
 ```
@@ -1472,6 +1481,7 @@ sets `at` to null.
 | Reset time | `resets_at` of the episode, else the disk record of the CLI (`quotadisk.disk_step`) |
 | Skipped | A limit that the session leaves for another account of the chat, and a reset that passed more than 24 h ago |
 | Choice | The last passed reset, which covers the earlier ones, else the first one to come |
+| Replaced | A record of the watchdog that still waits for its time, by a limit that is over before it. A record of the chat stays |
 | Line | `wake.deliver` ("The Wake Targets"): `autopilot: wake flow <flow> (...): run flow wake --flow <flow> --fire, then flow next --flow <flow>` |
 | `handled` | The reset of a record that is taken, fired, cancelled or sent the last time. A fire adds each passed reset of the open episodes. The pass never arms a handled reset again |
 
@@ -1534,6 +1544,9 @@ flow next (no model call) ──┴─ waits ─► due ─► WORKER NEEDED <la
 | A question | The question is not open any more: answered, stale, cancelled or gone |
 | CI checks | The checks have a result ("The CI Wait") |
 
+A wait that is over already gets no record. The output has its `due` reason,
+and the worker goes on.
+
 A worker that relayed a runner prompt hands off the session, not the question:
 the queue sends that answer to the runner. "Hand Off a Wait" in `worker.md`
 says when a worker hands off. The worker releases no claim, and it reports the
@@ -1544,6 +1557,7 @@ summary `state` `handed-off`.
 | Lease | The claim keeps it: no `QUIET WORKER` line |
 | Sessions | No `NO WORKER` line for the resume chain of the session, or for a session that the worker watched last |
 | `flow recover` | No `watch`, no `question wait` and no `merge` item. A `blocked` or `resume` item of an account switch stays |
+| `flow recover` of a due session | `blocked` for a stopped session, and for a long limit before its reset: only the user brings it back early. A `resume` after 3 failed runs of the part says to ask a recovery question first |
 | Story with no work left | `done`, `failed`, or `blocked` with no merge conflicts: no `WORKER NEEDED`, and `flow recover` says to release the claim |
 
 `flow next` gives `WORKER NEEDED` once for each need: the flow cursor keeps its
@@ -1570,7 +1584,8 @@ on the handoff (`checks`). No model call and no worker.
 | Text | The reason names the URL and, on GitHub, the count of failed checks. It holds no check name and no tool error |
 
 A result stays: no later lookup changes it. After it, `flow recover` gives a new
-worker, also when the state calls the part finished. A story gets its `design
+worker, also when the state calls the part finished. It gives no `resume` of the
+published run, also when that run was stopped or failed. A story gets its `design
 merge` command only for `passed`, `none` or `merged`. For every other result the
 item has the claim only, and its reason says to look at the request.
 

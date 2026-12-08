@@ -11,7 +11,7 @@ account.
 """
 import contextlib
 
-from .. import account, questions
+from .. import account, loginwait, questions
 from ..answers import prompt_key
 from ..common import flow_dir, log_decision, read_json, read_jsonl
 from ..flows import flow_questions, load_flow
@@ -60,7 +60,9 @@ class RestoreMixin:
                 self.state[key] = prior[key]
         for key in ('limit', 'login'):  # each one names its tool
             if self.other_account(session, prior.get(key)):
-                self.state.pop(key, None)
+                dropped = self.state.pop(key, None)
+                if key == 'login':  # report_restored takes its question back
+                    self.dropped_login = dropped
         waiting = prior.get('waiting')
         if (waiting or {}).get('login'):
             waiting = None  # the prompt of a login pause: the pause asks again (login.py)
@@ -93,6 +95,14 @@ class RestoreMixin:
                              reason='its supervisor was lost')
         self.event('supervisor-restarted', old=old, new=self.sdir.name)
 
+    def release_dropped_login(self):
+        """The login pause of the old account does not count: take its question back when no
+        other session waits for it."""
+        flow, qid = self.meta.get('flow'), (self.dropped_login or {}).get('qid')
+        if qid and load_flow(flow) is not None:
+            with contextlib.suppress(OSError, ValueError):  # a busy queue never stops a run
+                loginwait.release(flow, qid, self.sdir.name, 'its run goes on with another account')
+
     def other_account(self, session, limit):
         """True when this session runs its limited tool on another account than session did."""
         if not limit:
@@ -105,6 +115,7 @@ class RestoreMixin:
         self.report_restart()
         if not self.restored:
             return
+        self.release_dropped_login()
         kept = []
         restarts = len(self.state.get('restarts') or [])
         if restarts:

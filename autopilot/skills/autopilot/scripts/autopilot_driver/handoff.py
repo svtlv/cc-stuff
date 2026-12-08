@@ -5,6 +5,8 @@ The record is `handoff` on the claim of the worker in flow.json:
     {session, seen: {session, seq}  or  question  or  ci, checks,
      next, stage, step, branch, folder, t}
 
+A wait that is over already gets no record, and the worker goes on.
+
 While a claim has one, its worker is not lapsed (`flows.lapsed_workers`) and no line asks for a
 worker of its sessions. A new claim of the part ends it. `due` says when the chat needs a worker
 again. It only reads:
@@ -24,6 +26,7 @@ import os
 from pathlib import Path
 
 from . import acctswitch, ciwait, common, guard, sessions
+from .acctswitch import session_folder
 from .common import read_json
 from .flows import (
     FlowError, edit_flow, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
@@ -32,10 +35,6 @@ from .waiting import held_claims
 from .watch import answer_pending, claimed, events_since, one_line
 
 NEXT_MAX = 500  # the --next text is a short note for the brief, not a document
-
-
-def session_folder(sid):
-    return common.state_root() / 'sessions' / sid
 
 
 def flow_metas(flow):
@@ -205,12 +204,19 @@ def record(flow, worker, text, session=None, question=None, ci=None):
     branch = guard.current_branch(folder) if folder and os.path.isdir(folder) else None
     new = {**what, 'next': text, 'stage': claim.get('stage'), 'step': step,
            'branch': branch or None, 'folder': str(folder) if folder else None, 't': common.now()}
+    # a wait that is over already gets no record: `flow next` would ask for a second worker while
+    # this one goes on
+    over = due(flow, new, flow_metas(flow))
     with edit_flow(flow) as fresh:
-        active_claim(fresh, flow, worker)['handoff'] = new
+        mine = active_claim(fresh, flow, worker)
+        if over:
+            mine.pop('handoff', None)
+        else:
+            mine['handoff'] = new
     renew_lease(flow, worker, 'flow handoff')
-    return {'flow': flow, 'worker': worker, 'handoff': new,
-            'due': due(flow, new, flow_metas(flow)),
-            'then': 'end this worker now: the driver waits, and flow next asks for a new worker'}
+    return {'flow': flow, 'worker': worker, 'handoff': None if over else new, 'due': over,
+            'then': 'do not end: the wait is over already, so go on' if over else
+            'end this worker now: the driver waits, and flow next asks for a new worker'}
 
 
 def active_claim(info, flow, worker):

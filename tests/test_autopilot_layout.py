@@ -54,7 +54,8 @@ SUPERVISOR_METHODS = {
                 'records_lost', 'check_loss', 'restore_records', 'reopen_log', 'rewrite_events',
                 'rewrite_shims', 'give_up_state', 'give_up_worktree'],
     'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restart',
-                'other_account', 'report_restored', 'match_restored', 'settle_question'],
+                'release_dropped_login', 'other_account', 'report_restored', 'match_restored',
+                'settle_question'],
 }
 
 

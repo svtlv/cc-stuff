@@ -96,7 +96,7 @@ def still_limited(flow, record, answer):
     else:
         at, reason = int(t) + wakeplan.RETRY_S, 'usage limit (no reset time)'
     found = (record.get('session'), {'tool': record.get('cli'), 'resets_at': reset})
-    current, _ = wakeplan.put_off(flow, record['armed'], at, found, reason)
+    current = wakeplan.put_off(flow, record['armed'], at, found, reason)
     if not wakeplan.can_fire(current):
         return None
     return {'tool': answer.get('cli'), 'at_iso': local_iso(current['at']),

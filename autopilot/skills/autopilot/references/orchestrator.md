@@ -269,7 +269,7 @@ state. The orchestrator only starts or informs the worker.
 | `worker <label> lives: send it this brief` | Send the brief to that subagent (Claude Code: `SendMessage`, also to one that ended). When the host cannot, start a subagent with the same brief, the same label and the agent of its `agent type` line. |
 | `worker <label> was silent since the account change` | Do the same: the subagent can be alive, or gone with the old account. |
 | `run here` | Run the command in this chat. |
-| `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>` or a journal that cannot be read. Only the user can do the step below it ("Exact Resume Lost" in `recovery.md`). |
+| `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>`, a journal that cannot be read, a stopped session or a long limit. Do the step below it. It needs the user ("Exact Resume Lost" in `recovery.md`). |
 | `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |
 | `worker <label> has no work left` | Run the `flow release` command of the line. |
 
@@ -296,7 +296,8 @@ on the claim, so a kill or a new chat loses no wait.
 
 On `WORKER NEEDED`, run `AP flow recover --flow <flow>` and start the worker
 of its item ("Restart a Worker"). This is not a restart: it counts none. Pick
-the model with `route-agent` as for each worker. When the item says that the
+the model with `route-agent` as for each worker. A stopped session and a long
+limit give `BLOCKED`: start no worker until the user wants the work to go on. When the item says that the
 part has no work left, run its `flow release` command.
 
 ## The Wake Path

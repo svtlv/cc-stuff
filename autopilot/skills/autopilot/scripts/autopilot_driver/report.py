@@ -25,9 +25,6 @@ ROUTE_KEYS = ('t', 'role', 'type', 'host', 'model', 'effort', 'source', 'cached'
 # the fields of a flow question in the report
 QUESTION_KEYS = ('qid', 'from', 'question', 'kind', 'decision', 'state', 'created_iso')
 
-# two wake-ups whose times are closer than this are one: the chat arms whole seconds
-SAME_WAKE_S = 60
-
 
 def session_steps(sdir, meta):
     """[(epoch, section, phase, task title or None)] of a session, from its event timeline.
@@ -118,8 +115,7 @@ def clock(t):
 def limit_waits(decisions):
     """The waits for a usage limit, from the decisions of kind `wake`, oldest first:
     {reason, armed, fired, waited_min}, one for each armed wake-up. `fired` and `waited_min` are
-    null for a wake-up that did not fire. The chat can arm the time of the watchdog again: the
-    two are one wait, from the first arm."""
+    null for a wake-up that did not fire."""
     records = {}
     for d in decisions:
         armed, at = epoch(d.get('armed')), epoch(d.get('at'))
@@ -128,12 +124,7 @@ def limit_waits(decisions):
         record = records.setdefault((armed, at), {'armed': armed, 'at': at, 'fired': None})
         record['reason'] = d.get('reason')
         record['fired'] = epoch(d.get('fired')) or record['fired']
-    found = []
-    for record in sorted(records.values(), key=lambda r: r['armed']):
-        if found and found[-1]['fired'] is None and \
-                abs(record['at'] - found[-1]['at']) < SAME_WAKE_S:
-            record['armed'] = found.pop()['armed']
-        found.append(record)
+    found = sorted(records.values(), key=lambda r: r['armed'])
     return [{'reason': r['reason'], 'armed': clock(r['armed']), 'fired': clock(r['fired']),
              'waited_min': None if r['fired'] is None
              else max(0, round((r['fired'] - r['armed']) / 60))} for r in found]

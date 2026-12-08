@@ -38,6 +38,7 @@ class SupervisorCore(RestoreMixin):
         self.meta = read_json(self.sdir / 'session.json')
         self.state = read_json(self.sdir / 'state.json', {}) or {}
         self.restored = None    # the lost session whose state this supervisor took over
+        self.dropped_login = None  # its login pause, when this one runs on another account
         prior = self.prior_state()
         self.drop_ended_state()
         self.state.update({'status': 'running', 'pid': os.getpid(), 'attempt': 0,

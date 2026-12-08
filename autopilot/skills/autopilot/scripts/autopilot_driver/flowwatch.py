@@ -217,8 +217,9 @@ class FlowWatch:
             found['lapsed'] = lapsed
         needed = handoff.needed(flow, info, metas)
         told = cur.get('needed') or {}
-        if any(told.get(n['worker']) != n['mark'] for n in needed):
-            found['needed'] = [n for n in needed if told.get(n['worker']) != n['mark']]
+        fresh = [n for n in needed if told.get(n['worker']) != n['mark']]
+        if fresh:
+            found['needed'] = fresh
         wake, arm = wakeplan.read(flow), None
         if state not in STOP_STATES:  # a stopped flow wakes nobody
             if wakeplan.due(wake, now()):

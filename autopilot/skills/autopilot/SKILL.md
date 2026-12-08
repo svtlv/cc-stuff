@@ -1,6 +1,6 @@
 ---
 name: autopilot
-description: This skill should be used when the user runs "/autopilot" or "$autopilot", or asks to "autopilot this", "plan and implement this autonomously", "do the full autopilot run", "take this from idea to code", "plan it, explain it, then build it", "run the whole plan-and-execute flow" or "build this while I'm away". The chat becomes the orchestrator of worker subagents on the autonomous plan runner and model router: a triage question (one story or an epic), then either one worker that plans, explains, asks to implement, runs and publishes, or an epic (design document) whose stories run in parallel worktrees, each planned, run, published and merged into the integration branch epic/<slug>, with one final pull request. It relays the critical questions of every worker one at a time, restarts lost workers, keeps going when the user is away (recommended answers after a response time: 10 minutes for questions, an hour to decide on implementation) and always ends with a short report: first every decision made without the user, then the goal and what was done.
+description: This skill should be used when the user runs "/autopilot" or "$autopilot", or asks to "autopilot this", "plan and implement this autonomously", "do the full autopilot run", "take this from idea to code", "plan it, explain it, then build it", "run the whole plan-and-execute flow" or "build this while I'm away", or when a message starts with "autopilot: wake flow". The chat becomes the orchestrator of worker subagents on the autonomous plan runner and model router: a triage question (one story or an epic), then either one worker that plans, explains, asks to implement, runs and publishes, or an epic whose stories run in parallel worktrees, each planned, run, published and merged into the integration branch epic/<slug>, with one final pull request. It relays the critical questions of every worker one at a time, restarts lost workers, takes the recommended answers when the user is away, and always ends with a short report: first every decision made without the user, then the goal and what was done.
 argument-hint: "[task description | path to an existing plan file] [-- extra runner flags]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Skill, Agent, CronCreate, CronDelete
 metadata:
@@ -68,7 +68,8 @@ The flow keeps going when the user steps away:
 - the driver keeps the flow state on disk, so a lost worker restarts and
   a new chat continues with `AP flow next` (`references/control.md`);
 - failures are recovered per `references/recovery.md`, and rate limits
-  are waited out per `references/limits.md`;
+  are waited out per `references/limits.md`. Never leave a limited flow
+  without an armed wake-up;
 - every decision lands in the decision log, every story ends in a pull
   request, and the flow always ends with the full report (Step 6).
 
@@ -131,6 +132,10 @@ question (`decide`, 60 min) with the explanation as its details file,
 runs the plan and publishes the run. The chosen implement option is the
 consent to run and to open the pull request.
 
+A worker ends at each wait, and the driver waits for it. On `WORKER NEEDED`,
+run `AP flow recover` and start the next worker ("The Handoff" in
+`references/orchestrator.md`).
+
 The exception is `[timeouts] decide = 0`. Then the worker skips the
 explanation and the question, and runs the plan right after the plan
 review ("No Implement Question" in `references/worker.md`). The setting
@@ -142,7 +147,7 @@ is the consent to run and to open the pull request.
    It asks its clarifying questions, shows the epic draft (`design`, 60
    min), writes `docs/designs/<YYYYMMDD>-<slug>.md` after acceptance and
    asks the design-review question.
-2. A yes records the approved revision. The design worker runs `design
+2. A yes records the approved revision. The next design worker runs `design
    start`: the integration branch `epic/<slug>` and its worktree.
 3. Start one story worker for each ready story, at most 3 at a time
    ("Parallel Stories" in `references/orchestrator.md`). A story starts
@@ -161,6 +166,10 @@ flow or have it changed at any time: "stop" gives `AP flow stop`, a
 request about one story goes to its session (`references/control.md`).
 Answer a status request in the layout of "The Status of All Stories" in
 `references/monitoring.md`.
+
+On `LIMIT`, `LONG LIMIT`, `WAKE` or a message that starts with `autopilot:
+wake flow`, follow "The Wake Path" in `references/orchestrator.md`. On the
+login question of `autopilot`, follow "Expired Login" there.
 
 Without subagents, use inline mode: this chat takes both roles, one story
 at a time, and never blocks in `question wait` ("Inline Mode" in

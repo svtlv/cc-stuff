@@ -68,7 +68,7 @@ chat can continue.
 |---|---|
 | A new task | The flow starts in triage. The first question is "One story or an epic?" with a recommendation: an epic when the task has two or more parts that can ship alone, needs an architecture decision first, or is too large for one plan of about ten tasks. 15 minutes without a reply takes the recommendation. |
 | Several workers ask at once | Every critical question goes into the flow's question queue. You see one question at a time, oldest first. Only the question on screen has a timer, and it starts when the chat shows it, so no queued question expires unseen. A runner prompt that no worker puts into the queue gets a safety deadline of 3 times the `runtime` time (30 minutes by default). Then the driver takes the recommendation or a safe fallback, and the report lists it. Free text without a recommendation stays open. `runtime = never` turns this off. |
-| SIMPLE path | One worker plans with ralphex, explains the plan, asks whether to implement (60 min), runs the plan and opens the pull request. With `decide = 0` it skips the explanation and the question. |
+| SIMPLE path | One worker at a time plans with ralphex, explains the plan, asks whether to implement (60 min), runs the plan and opens the pull request. With `decide = 0` it skips the explanation and the question. |
 | COMPLEX path | The design worker asks its clarifying questions, shows the epic draft (60 min), writes the file after you accept it, and asks the design-review question. Your yes records that exact revision of the file; a later change needs a new yes. Then the stories run without an implement question: the approved epic is the consent. |
 | Stories in parallel | A story starts only after all the stories it depends on are merged. At most 3 stories are active at a time. Each story has its own worktree, branch and pull request into the integration branch `epic/<slug>`. |
 | A story is finished | The driver merges it into `epic/<slug>` at once and pushes, so dependent stories do not wait for a person. Then it removes the story worktree and branches. The final pull request from `epic/<slug>` into the base branch is the review gate. |
@@ -313,7 +313,7 @@ can tell you that a new background item was added.
 | Command | Purpose |
 |---|---|
 | `AP watchdog status` | Does it run, when was its last check, which sessions does it look after |
-| `AP watchdog stop` | End the watchdog and remove its job. Your runs continue. The next session start can start it again. |
+| `AP watchdog stop` | End the watchdog and remove its job. Your runs continue. No wake line comes until the next session start or wake-up starts it again. |
 
 Before you uninstall the plugin, run `AP watchdog stop`. Otherwise the job file
 can stay on your machine.
@@ -476,14 +476,15 @@ it. See "Which Account Is Limited" in
 | `templaterecord`, `configvalid`, `configchanges`, `configwrite` | the questions after a new version: the record of the config templates, the validity check, the open changes and the write of one change |
 | `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `control` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, stop and resume |
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
-| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `flowtext`, `recover`, `recovertext`, `questions`, `steps`, `designstart`, `epicmerge`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
+| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `flowtext`, `recover`, `recoverbrief`, `recovertext`, `questions`, `steps`, `designstart`, `epicmerge`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
 | `account`, `chataccount`, `quota`, `quotadisk` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
 | `acctswitch`, `switchreport` | the account switch: move the sessions to the new account of the chat, and the `ACCOUNT CHANGED` text |
 | `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check, and the `probe codex-resume` check |
 | `guard`, `watchdog`, `watchdogjob` | the watchdog: the guard record and the progress of a session, the checks and restarts, the user job on each system |
 | `wakeplan`, `wakecmd`, `waitcli` | the wake-up at a limit reset: the wake record of a flow, `flow wake` and its parser |
+| `grouped`, `handoff`, `ciwait`, `loginwait` | less model use and the login pause: held updates, the handoff of a wait, the CI checks, the login status and its question |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
-| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor) |
+| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor), `login` (the pause on an expired login) |
 | `cli` | the argparse parser and `main` |
 
 The full module table and the import order are in "Code Layout" in
@@ -717,9 +718,9 @@ other way round.
   `orca agent send`. Elsewhere you get a desktop notification on macOS
   and Linux, none on Windows. A closed terminal leaves the run going; the
   hooks or the `autopilot-run` skill pick it up in the next chat in the repository.
-- The wake-up at a limit reset needs the reset time of a runner limit. A limit
-  that gives its reset only as text (with no record of the CLI on disk), and a
-  limit of the chat alone, get no wake-up.
+- The wake-up at a limit reset needs a flow and the reset time of a runner
+  limit. A run with no flow, a limit that gives its reset only as text (with no
+  record of the CLI on disk), and a limit of the chat alone get no wake-up.
 - Restarts rely on the runner resuming from the first unchecked task. A run
   in a new worktree restarts in place in its folder; the folder is kept
   after the run for review, until `AP flow cleanup` removes it after the
