@@ -10,9 +10,9 @@ It is a plain process. It calls no model and spends no tokens: a check reads fil
     needs the user   a lost session that the watchdog must not touch: its folder or its branch
                      is gone, or the folder is on another branch
 
-`check` does it for all sessions, then the wake pass of the flows (`wakeplan.watch_pass`): the
-wake-up of a chat after a usage limit. A restart is the child `AP resume <session> --by
-watchdog`. It ends as one of these:
+`check` does it for all sessions, then the two wake passes of the flows: the wake-up of a chat
+after a usage limit (`wakeplan`), and of a flow that no chat watches (`idlewake`). A restart is the
+child `AP resume <session> --by watchdog`. It ends as one of these:
 
     restarted        another session goes on
     retry            a lock was busy, or the child crashed: the next check tries again
@@ -33,7 +33,7 @@ import os
 import time
 import traceback
 
-from . import account, chataccount, common, guard, hostenv, wakeplan, watchdogjob
+from . import account, chataccount, common, guard, hostenv, idlewake, wakeplan, watchdogjob
 from .events import current_run
 from .flowdone import flow_finished
 from .flows import load_flow, QUIET_STATES, step_id, STOP_STATES
@@ -236,6 +236,8 @@ def check(t=None):
             found[s.id] = Decision(ERROR, f'{type(exc).__name__}: {exc}', False)
     for flow, outcome in wakeplan.watch_pass(t, everyone.values(), flow_finished).items():
         found[flow] = Decision(*outcome)
+    for flow, outcome in idlewake.watch_pass(t, everyone.values()).items():
+        found.setdefault(flow, Decision(*outcome))
     return found
 
 
@@ -506,7 +508,8 @@ def new_work(t, failed):
             if s.id not in failed and (common.session_active(s.st)
                                        or decide(s, everyone, t).work):
                 return True
-    return wakeplan.has_work(t, everyone.values(), flow_finished, failed)
+    return wakeplan.has_work(t, everyone.values(), flow_finished, failed) \
+        or idlewake.has_work(t, everyone.values(), failed)
 
 
 def save(started, t, worked, found):

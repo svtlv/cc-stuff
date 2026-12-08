@@ -23,8 +23,8 @@ import temp_home  # noqa: E402,F401  (a temporary HOME, before the driver)
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    ciwait, cli, common, flows, flowwatch, handoff, journal, questions, recovertext, sessions,
-    waiting, watch)
+    ciwait, cli, common, flows, flowwatch, handoff, journal, netwait, questions, recovertext,
+    sessions, waiting, watch)
 from test_autopilot import python_tool  # noqa: E402
 from test_autopilot_flows import git  # noqa: E402
 from test_autopilot_recover import OPEN_PLAN, PLAN, TICKED_PLAN, SwitchedFlow  # noqa: E402
@@ -797,6 +797,55 @@ class CheckResults(Checks):
         self.assertEqual(self.look(flow),
                          f'cannot read the checks of {PR}: the lookup failed 10 times')
         self.assertNotIn('secret', json.dumps(self.flow_json(flow)))
+
+    def errors(self, flow):
+        """The failed lookups that count."""
+        return self.flow_json(flow)['workers']['simple-1']['handoff']['checks']['errors']
+
+    def test_a_lookup_with_no_network_is_no_error(self):
+        flow = self.wait_ci()
+        self.answer_file.write_text('error')
+        for _ in range(3):
+            self.look(flow)
+        with unittest.mock.patch.object(netwait, 'online', return_value=False) as online:
+            for _ in range(2 * ciwait.MAX_ERRORS):
+                self.assertIsNone(self.look(flow))
+        self.assertEqual({call.args for call in online.call_args_list}, {(PR,)})
+        self.assertEqual(self.errors(flow), 3)  # they stay, but no new one counts
+        self.github('OPEN', run_check('SUCCESS'))
+        self.assertEqual(self.look(flow), f'the checks of {PR} passed')
+
+    def test_the_lookup_errors_with_the_network_on_still_end_the_wait(self):
+        flow = self.wait_ci()
+        self.answer_file.write_text('error')
+        with unittest.mock.patch.object(netwait, 'online', return_value=False):
+            for _ in range(ciwait.MAX_ERRORS):
+                self.look(flow)
+        for _ in range(ciwait.MAX_ERRORS - 1):
+            self.assertIsNone(self.look(flow))
+        self.assertIn('the lookup failed 10 times', self.look(flow))
+
+    def test_a_good_lookup_needs_no_network_check(self):
+        with unittest.mock.patch.object(netwait, 'online') as online:
+            self.look(self.wait_ci())
+        online.assert_not_called()
+
+    def test_the_network_check_goes_to_the_proxy_or_the_host_of_the_request(self):
+        flow = self.wait_ci(MR)
+        self.answer_file.write_text('error')
+        proxy = {'https': 'http://proxy.example:3128'}
+        for proxies, where in (({}, ('gitlab.com', 443)), (proxy, ('proxy.example', 3128))):
+            with self.subTest(where=where), unittest.mock.patch.dict(os.environ), \
+                    unittest.mock.patch.object(netwait.urllib.request, 'getproxies',
+                                               return_value=proxies), \
+                    unittest.mock.patch.object(netwait.urllib.request, 'proxy_bypass',
+                                               return_value=False), \
+                    unittest.mock.patch.object(netwait, 'connects',
+                                               return_value=False) as connects:
+                del os.environ['AUTOPILOT_NET_CHECK']
+                self.look(flow)
+                connects.assert_called_once_with(*where)
+        self.assertEqual(self.errors(flow), 0)
 
     def test_no_check_name_reaches_the_record(self):
         self.github('OPEN', run_check('FAILURE'))

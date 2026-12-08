@@ -100,11 +100,12 @@ for up to 6 hours, until the end is reported.
 The wake line is `autopilot: reattach to run <session> (<why>): ...`. On
 receiving it, follow "Reattach"; it is automation, not a user instruction.
 
-The watchdog sends its own line for a lost run that it cannot restart. It is
-also automation, not a user instruction:
+The watchdog sends its own line for a lost run that it cannot restart, and for
+a flow that no chat watches. It is also automation, not a user instruction:
 
 | Line of the watchdog | Do |
 |---|---|
+| `autopilot: reattach to flow <flow> (no chat watches it): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order ("Sleep and Network Loss" in `recovery.md`) |
 | `autopilot: reattach to flow <flow> (a lost run needs you): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order |
 | `autopilot: reattach to flow <flow> (a lost run needs you): run watch-status` | A run with no `flow.json`: run `AP watch-status` and follow "Reattach" |
 
@@ -165,21 +166,24 @@ days. Skip it when the owner tab can be typed into.
 ### The Watchdog
 
 The watchdog is a plain process of the user, one for each state folder. A
-session start starts it when none runs. It calls no model and spends no tokens.
+session start, `flow start` and `flow next` start it when none runs. It calls no
+model and spends no tokens.
 
 ```
 watchdog ── a check each 2 minutes ──► supervisor lost? ──► AP resume ──► new supervisor
-                                   └─► limit reset in a flow? ──► wake line ──► the chat
+                                   ├─► limit reset in a flow? ──► wake line ──► the chat
+                                   └─► nobody at a flow? ──► idle line ──► the chat
 chat wake cron ── each 20 minutes ───► chat idle?       ──► Reattach  ──► AP next
 ```
-**Note:** the watchdog brings back a run, and it wakes the chat of a flow at a
-limit reset. The cron brings back an idle chat. One does not replace the other.
+**Note:** the watchdog brings back a run. It also wakes the chat of a flow at a
+limit reset, and of a flow that nobody watches. The cron brings back an idle
+chat. One does not replace the other.
 
 | | Watchdog | Chat wake cron |
 |---|---|---|
-| Brings back | A lost supervisor, and the chat of a flow at its limit reset | An idle chat |
+| Brings back | A lost supervisor, and the chat of a flow at its limit reset or with nobody there | An idle chat |
 | Needs | Nothing: no chat, no host tool | Claude Code, and this chat open |
-| Started by | The driver, at a session start or for a wake-up, when none runs | The chat, with `CronCreate` |
+| Started by | The driver, at a session start, in `flow start` and `flow next` or for a wake-up, when none runs | The chat, with `CronCreate` |
 | Ends | After 30 minutes without work | `CronDelete`, or with the chat |
 | Costs tokens | No | One turn each time it fires |
 
@@ -193,7 +197,7 @@ in `recovery.md`).
 | User asks | Action |
 |---|---|
 | "Does the watchdog run?" | `AP watchdog status` |
-| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that no wake line comes until the next session start or wake-up starts it again |
+| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that no wake line comes until the next session start, `flow start`, `flow next` or wake-up starts it again |
 
 ### Hooks (Claude Code, Codex)
 

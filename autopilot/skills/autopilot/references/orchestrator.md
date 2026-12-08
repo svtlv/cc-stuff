@@ -241,7 +241,8 @@ default. This includes the answer to an unrelated message of the user.
 ## Restart a Worker
 
 A worker is lost when its subagent ends without a summary, or `flow
-next` reports `LOST`, `NO WORKER` or `QUIET WORKER`.
+next` reports `LOST`, `NO WORKER` or `QUIET WORKER`. A subagent that ends with a
+network or API error (for example `Can't reach the API server`) is lost too.
 
 ```
 lost worker, session or command ─► AP flow recover --flow <flow> ─► one item for each lost part
@@ -273,6 +274,17 @@ state. The orchestrator only starts or informs the worker.
 | `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>`, a journal that cannot be read, a stopped session or a long limit. Do the step below it. It needs the user ("Exact Resume Lost" in `recovery.md`). |
 | `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |
 | `worker <label> has no work left` | Run the `flow release` command of the line. |
+
+**After a network or API error.** Continue the worker: do not start its part
+from the beginning, and do not report it as failed. The error can come after the
+last step was done. So check its state first:
+
+1. Run `AP flow recover --flow <flow>` when the network is on. It reads the
+   branch, the pull request and the CI wait, and the brief says what is done.
+2. Look at the branch (`git status`, `git log`) and at the open pull request
+   when the brief does not name them.
+3. Continue the worker ("Continue a lost worker" in "The Wake Path"). Its brief
+   starts at the first step that is not done.
 
 When the user says how to publish a single plan ("push only", "keep it
 local", "open it as a draft"), record it at once with `AP flow publish-choice
@@ -500,7 +512,9 @@ and continues with `AP flow next --flow <flow>`. A flow that exists never
 waits for the setup gate, also with a restart of a worker. The head
 question comes back with `REPLAY` and its deadline. The wake line
 `autopilot: reattach to flow <flow> (...)` and the hook text name the same
-command.
+command. The line `(no chat watches it)` comes from the watchdog, for example
+after a lost network: run `AP flow recover --flow <flow>` first ("Sleep and
+Network Loss" in `recovery.md`).
 
 When a flow that must exist is not in the list, its state can be lost.
 Follow "A Lost State Folder" in `recovery.md`: a flow command with its ID

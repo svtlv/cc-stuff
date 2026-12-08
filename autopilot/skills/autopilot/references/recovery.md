@@ -152,7 +152,8 @@ session. They block nothing: report them, and ask nothing.
 The watchdog is a plain process that looks at each session every 2 minutes.
 It resumes a lost session with `AP resume`, so a run continues also when no
 chat and no worker is alive. It also sends the wake line of a limited flow
-("Wake the Chat at the Reset" in `limits.md`).
+("Wake the Chat at the Reset" in `limits.md`) and of a flow that no chat watches
+("Sleep and Network Loss" below).
 
 ```
 lost session ─► is a restart allowed? ── yes ─► limit open? ── no ──► AP resume
@@ -183,7 +184,36 @@ round or an answered question. Progress starts the count again. A resume by
 a worker or the user keeps the count and adds nothing to it.
 
 `AP watchdog status` shows whether the watchdog runs, its last check and the
-sessions that it looks after. The log is `watchdog/watchdog.log` in the state folder.
+sessions and flows that it looks after. The log is `watchdog/watchdog.log` in the
+state folder.
+
+## Sleep and Network Loss
+
+After a sleep of the laptop, the network can be off for a time. A run, a worker
+or the chat can then end with a network error, for example `Can't reach the API
+server (ENOTFOUND)`. Autopilot waits for the network and goes on by itself.
+
+```
+network off ─┬─► the run ────────► the supervisor waits ─────► same step, no restart used
+             ├─► the CI wait ────► flow next waits ──────────► next lookup
+             ├─► a worker ───────► the chat continues it ────► flow recover
+             └─► the chat ───────► the watchdog waits 10 min ► one line ─► flow recover, flow next
+```
+**Note:** each line is one part that the loss can stop, who waits for it, and how
+it goes on.
+
+| What happens | Who continues it | What the user must do |
+|---|---|---|
+| A run cannot reach its API | The supervisor. It waits up to 24 hours and starts the same step again ("The Lost Network" in `driver.md`) | Nothing. After 24 hours, the run is `failed` with the category `network`: the chat runs `AP resume <session>` when the network is on |
+| The CI checks cannot be read | `flow next`. A lookup with no network does not count as an error ("The CI Wait" in `driver.md`) | Nothing |
+| A worker subagent ends with a network or API error | The chat, with `AP flow recover --flow <flow>`. It checks the branch, the pull request and CI first ("Restart a Worker" in `orchestrator.md`) | Nothing |
+| The chat ends or stops, and a session still runs | The supervisor wakes the chat when the run needs it ("Waking the Chat" in `control.md`) | Nothing. With a notification only: open the chat |
+| The chat ends or stops, and nothing of the flow runs | The watchdog. 10 minutes after the machine is awake, with the network on, it sends one line, then 3 more, 30 minutes apart ("The Idle Wake-up" in `driver.md`) | Nothing. With a notification only: open the chat. On Windows in a terminal that cannot be typed into: write "continue" |
+| No chat came after the 4 lines, or the flow had no activity for 24 hours | Nobody | Write "continue" in the chat, or run `AP flow recover --flow <flow>` in a new one |
+
+On the line `autopilot: reattach to flow <flow> (no chat watches it): ...`, run
+`AP flow recover --flow <flow>`, do each item, then run `AP flow next --flow
+<flow>`. A usage limit has its own wake-up (`limits.md`).
 
 ## After an Account Change
 

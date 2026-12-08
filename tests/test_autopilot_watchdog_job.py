@@ -892,8 +892,8 @@ class Commands(JobCase):
                 self.assertEqual((found['stopped'], found['pid'], code),
                                  (True, os.getpid(), 0))
                 self.assertIn('the supervisors continue', found['note'])
-                self.assertIn('the next session start can start the watchdog again',
-                              found['note'])
+                self.assertIn('the next session start, flow start or flow next can start the '
+                              'watchdog again', found['note'])
                 self.assertEqual(self.words(), expected[system])
                 # a job manager ends its own process, except on Windows
                 self.assertEqual(len(self.killed), int(system in ('windows', 'other')))

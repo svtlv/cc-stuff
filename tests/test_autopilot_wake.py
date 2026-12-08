@@ -22,8 +22,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    account, common, flows, flowtext, flowwatch, journal, mirror, quota, recover, wake, wakecmd,
-    wakeplan, watchdog)
+    account, common, flows, flowtext, flowwatch, idlewake, journal, mirror, quota, recover, wake,
+    wakecmd, wakeplan, watchdog)
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot_flowwatch import Clocked, DRIVER, FlowState, TAB  # noqa: E402
@@ -303,7 +303,8 @@ class Command(WakeFlow):
 
 
 class PassCase(WakeFlow):
-    """The wake pass with the time that the test gives; the line goes into self.sent."""
+    """The wake pass with the time that the test gives; the line goes into self.sent. The wake-up of
+    an idle flow is off: test_autopilot_idlewake.py has its tests."""
 
     def setUp(self):
         super().setUp()
@@ -312,8 +313,10 @@ class PassCase(WakeFlow):
         def deliver(record, text, notice):
             self.sent.append((text, notice))
             return wake.NOTIFIED, None
-        for name, new in (('wake_mode', lambda: 'type'), ('deliver', deliver)):
-            patcher = mock.patch.object(wakeplan, name, new)
+        for module, name, new in ((wakeplan, 'wake_mode', lambda: 'type'),
+                                  (wakeplan, 'deliver', deliver),
+                                  (idlewake, 'wake_mode', lambda: 'off')):
+            patcher = mock.patch.object(module, name, new)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -784,6 +787,70 @@ class SupervisorLine(WakeFlow):
 
     def test_after_a_chat_took_it_the_line_comes_as_before(self):
         self.assertTrue(self.sends(int(time.time()) - 10, taken=True))
+
+
+class EndAfterTheLastLine(PassCase):
+    """A run that ends or fails after the last wake line, which no chat took: one line."""
+
+    def setUp(self):
+        super().setUp()
+        self.runs, self.lines, self.t = iter(range(10, 100)), [], 0
+
+        def deliver(record, text, notice):
+            self.lines.append(round((self.t - self.at) / 60))
+            return wake.NOTIFIED, None
+        for name, new in (('wake_mode', lambda: 'type'), ('deliver', deliver),
+                          ('now', lambda: self.t)):
+            patcher = mock.patch.object(attention, name, new)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def lines_of(self, status, end, idle_line=None):
+        """The minutes after the wake time at which the supervisor of a limited run sends a line,
+        while the watchdog sends its four. end: the minute at which the run ends.
+        idle_line: the minute of an idle line."""
+        n = next(self.runs)
+        self.flow = flows.start_flow('simple', f'task {n}', str(self.repo))['flow']
+        self.lines.clear()
+        self.sent.clear()
+        sup = AttentionMixin()
+        sup.sdir = self.limited(f'20261201-1000{n}-run-aaaa', self.reset, events=[
+            {'seq': 1, 'kind': 'limit', 't': '10:00:00', 'tool': 'claude'}])
+        sup.meta = common.read_json(sup.sdir / 'session.json')
+        sup.state = common.read_json(sup.sdir / 'state.json')
+        sup.event = lambda kind, **kw: None
+        for minute in range(-30, 6 * 60):
+            self.t = self.at + minute * 60
+            if minute == idle_line:
+                common.write_json(idlewake.mark_file(self.flow),
+                                  {'t': self.t, 'by': idlewake.IDLE})
+            if minute == end:
+                sup.state.update(status=status, ended=self.t)
+                common.write_json(sup.sdir / 'state.json', sup.state)
+            if minute % 2 == 0:
+                self.tick(self.t)
+            sup.check_wake()
+        self.assertEqual(len(self.sent), 4)  # at 0, 30, 60 and 90 minutes
+        return list(self.lines)
+
+    def test_one_line_after_the_last_wake_line(self):
+        for status in ('done', 'failed'):
+            with self.subTest(status):
+                self.assertEqual(self.lines_of(status, end=100), [100])
+
+    def test_no_line_for_an_end_before_it(self):
+        for status in ('done', 'failed'):
+            for end in (5, 45, 89):
+                with self.subTest(status=status, end=end):
+                    self.assertEqual(self.lines_of(status, end), [])
+
+    def test_no_line_for_a_run_that_goes_on_or_was_stopped(self):
+        self.assertEqual(self.lines_of('done', end=None), [])
+        self.assertEqual(self.lines_of('stopped', end=100), [])
+
+    def test_the_line_comes_also_after_an_idle_line(self):
+        self.assertEqual(self.lines_of('done', end=150, idle_line=102), [150])
+        self.assertTrue(idlewake.read_mark(self.flow)['session'])
 
 
 class NextAndTheWakeUp(Clocked):

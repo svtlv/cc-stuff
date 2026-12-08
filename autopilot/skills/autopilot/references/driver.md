@@ -90,14 +90,14 @@ wrapper pair, Python selection and review-skip recovery.
 | `watch-status [SESSION]` | Per run: `alive`, `status` (`lost` when the supervisor died), `watched`, `owner`, `seen`, `seq`, `unseen_updates`, `reported`, `step`, `worker` and `worker_watched` (a live worker lease), `flow_watch`, `last_write`, `limit`, the four fields of a lost session ("The `wait` Report") and, for a resumed session, `resumed_from` (the old `session` and its `last_write`). For a session of a flow with `flow.json` (`flow_watch: true`) only the flow watcher lease of `flow next` counts as `watched` (a worker lease never does), and `owner` is the flow's owner. Without SESSION: the repository's live runs, its ended, unreported ones, and its lost ones that need a resume. |
 | `mark-reported (SESSION \| --flow ID)` | The final report was posted: the hooks and the chat wake cron stop asking for it. `--flow` marks every session of the flow, also of a run with no `flow.json`, and writes the time (`reported`) in `flow.json`, also for a flow with no session. |
 | `hook prompt\|stop\|session-start` | Plugin hook entry (stdin: hook input JSON). See `control.md`. The hooks also look up the flows of the checkout (`flow list`, any worktree of the repository): a flow that still runs, has unseen session updates or a lost session, and that no `flow next` watches, is described once (its sessions are not described one by one). A `done` flow is not described. Each lost session that needs a resume is named with its last write, its open limit and the command that continues it: `resume SESSION`, in a flow `flow recover --flow ID`. A live session that resumed another one names it. The Stop hook blocks the flow owner's turn with `start flow next --flow ID in the background`, and checks the update lines of `flow next` (`flows/<flow>/to-post.json`) as it checks those of `next`. A new chat finds a flow in triage or design before any runner session exists. On `session-start` and `prompt` (never `stop`) the hook also records the account of the chat for each flow and each session with no flow that the chat owns, in any repository (`chat_account`, "The Account Record"): a light scan of the 20 newest flows and the 40 newest sessions, a write only when the record changed, and an error gives no output. When that account changed, the hook adds an `ACCOUNT CHANGED` line with the command that moves the work, until `flow next` (or `next` of a session with no flow) reports the switch. For work of another chat that no chat watches, it only compares the account and offers that command. The hook moves nothing. |
-| (supervisor) | Records the owner's terminal tab (`tab` in `session.json`). Unwatched for 10 min with news (for a flow session no routine event is news), it sends the wake line to the chat ("The Wake Targets"), every 20 min; after the end it lingers up to 6 h until reported. A session of a `done` flow sends no line and does not linger. Event `wake` (`how`, `why`). For a session of a flow with `flow.json` only the flow watcher lease counts, the targets are the flow's (`flow.json`, which `flow next` updates for a new chat), the line is `autopilot: reattach to flow <flow> (<why> in run <session>): run flow next --flow <flow>, then post the missed updates`, and one wake line serves all sessions of the flow (`flows/<flow>/woke.json`, every 20 min); the event adds `flow`. |
+| (supervisor) | Records the owner's terminal tab (`tab` in `session.json`). Unwatched for 10 min with news (for a flow session no routine event is news), it sends the wake line to the chat ("The Wake Targets"), every 20 min; after the end it lingers up to 6 h until reported. A session of a `done` flow sends no line and does not linger. Event `wake` (`how`, `why`). For a session of a flow with `flow.json` only the flow watcher lease counts, the targets are the flow's (`flow.json`, which `flow next` updates for a new chat), the line is `autopilot: reattach to flow <flow> (<why> in run <session>): run flow next --flow <flow>, then post the missed updates`, and one wake line serves all sessions of the flow (`flows/<flow>/woke.json`, every 20 min); the event adds `flow`. After an idle line of the watchdog, it sends none for an ended run ("The Idle Wake-up"). |
 | `report [SESSION] [--flow ID]` | Every session of a flow (with executor, `models_used` call counts, `steps`: each step's section, model and `how`, and `router_log`: every selection in agrouter's log during the session, matched to its step by time, the report's only source for models and efforts), the merged decision log, `timeouts` (every choice taken without a reply: question, chosen, `waited_min`, `recommended` false when the driver fell back to the first option or a blind accept, reason; `decide = 0` decisions are not timeouts), `without_user` (every decision the user did not make: by `auto`, `agent`, `autopilot`, `agrouter` or `ralphex`, notes, account switches and wake-ups left out), `waits` (the waits for a usage limit, one for each armed wake-up of the flow: `reason`, `armed`, `fired`, `waited_min`; `fired` and `waited_min` are null for one that did not fire; a wake time that the chat armed again after the watchdog is one wait, from the first arm), `switches` (each account switch once: `switch`, `t`, `old`, `new`, `stage`, `story`, and the newest outcome of each session), and the branch's commits and diffstat: input for the final report. |
 | `stop SESSION` | Interrupt the CLI gracefully, then kill its process tree. It signals a recorded pid only when its start token is still the recorded one. A lost session gets the status `stopped`: no `resume` restores its state, and its open question becomes stale. It holds `move.lock` of the session, so neither the watchdog nor an account switch resumes a session that the user stops; it waits up to 15 minutes while one of them holds that lock, and a move that does not end in time is an error. When one of them moved the session, it stops the newest one: `session` in the output names it, and the status `stop queued` says that its supervisor has not registered yet. |
 | `watchdog status` | The watchdog of this state folder. It reads only: `running`, `pid`, `started`, `last_check`, `last_work`, `sessions` (each session that the last check did not leave alone: `action` and `reason`), `job` (`python`, `driver`, `version`, `method` = `launchd`, `systemd`, `schtasks` or `detached`, and `refused`: why there is no job), `start_error` (the last start that failed; null after a start that worked), `state_root` and `log`. See "The Watchdog". |
-| `watchdog stop` | Remove the user job of the watchdog and end the watchdog: `stopped` and `pid`. The supervisors continue. The next session start can start the watchdog again; the `note` in the output says so. |
+| `watchdog stop` | Remove the user job of the watchdog and end the watchdog: `stopped` and `pid`. The supervisors continue. The next session start, `flow start` or `flow next` can start the watchdog again; the `note` in the output says so. |
 | `watchdog run [--once] [--root DIR]` | Hidden: the watchdog process, started by its job or by `watchdog ensure`; never call it by hand. `--once` makes one check and ends. `--root` is the state folder. Prints `ended`: `no work`, `one check` or `another watchdog runs`. |
 | `watchdog move SESSION` | Hidden: the watchdog runs it as a child; never call it by hand. One pass of the account switch that concerns the session ("The Account Switch"). Prints `switch` (null: there is none), `busy`, `sessions` and `settled`. |
-| `watchdog ensure` | Hidden: a session start runs it as a detached process; never call it by hand. It starts the watchdog of this plugin version or a newer one, unless one runs (`watchdog`: the method, or `it runs already`). It tries a second time with no job when the first start gives no watchdog. |
+| `watchdog ensure` | Hidden: a session start, `flow start` and `flow next` run it as a detached process; never call it by hand. It starts the watchdog of this plugin version or a newer one, unless one runs (`watchdog`: the method, or `it runs already`). It tries a second time with no job when the first start gives no watchdog. |
 | `list [--all]` | Sessions of this repository (`--all`: every repository). |
 | `config-set FILE KEY [--section S] (--value V \| --value-stdin) [--private]` | Set one INI key, uncommenting a template line when one exists. `--private` makes the file 0600 and its directory 0700. Use `--value-stdin` for secrets. In a file inside a Git repository it refuses a secret (`api_key`, tokens, passwords, `notify_webhook_urls`, an `--api-key` argument) and every `notify_*` key, also with an empty value. Refuses a line break in the key, section or value. |
 | `config-set ... --comment TEXT` | Also write full-line `# TEXT` comments right above the key (once). |
@@ -1248,8 +1248,10 @@ second supervisor, but only one of the two starts a runner.
 
 The watchdog (`watchdog.py`, `watchdogjob.py`) resumes lost sessions with no
 chat and no worker. It also wakes the chat of a limited flow at the reset
-("The Wake Record"). One process serves one state folder. It calls no model and
-makes no quota probe: a check reads files and runs Git.
+("The Wake Record"), and the chat of a flow that nobody watches ("The Idle
+Wake-up"). One process serves one state folder. It calls no model and makes no
+quota probe: a check reads files and runs Git. Before an idle line, it also
+makes one network check.
 
 ```
 session start ─► guard.json ─► no watchdog runs? ─► detached `watchdog ensure` ─► user job ─► `watchdog run`
@@ -1265,10 +1267,12 @@ each session ─► live or starts now ───────────► skip
              ─► lost ─► move.lock ─► budget ──► child `resume <id> --by watchdog`
         ▼
 each flow with a limit or a wake record ─► arm, wait, send the wake line or cancel
+        ▼
+each flow with work left ─► idle for 10 minutes ─► send the idle line
 ```
-**Note:** a session start makes the guard record and starts the watchdog. Each
-check then selects one action for each session. Last, it does the wake pass of
-the flows.
+**Note:** a session start makes the guard record and starts the watchdog. So do
+`flow start` and `flow next`, with no guard record. Each check then selects one
+action for each session. Last, it does the two wake passes of the flows.
 
 | Fixed value | Effect |
 |---|---|
@@ -1281,7 +1285,7 @@ the flows.
 | 30 min | From one wake line to the next |
 | 3 | Wake lines after the first one, then no more |
 | 24 h | The watchdog arms no reset that passed longer ago |
-| 30 min | The watchdog ends after this time with no work. A wake line still to send is work |
+| 30 min | The watchdog ends after this time with no work. A wake line still to send is work. So is a flow that can still get an idle line |
 
 **Which session.** Only a session with a guard record gets a restart. `decide`
 in `watchdog.py` holds the rules. A session gets none when:
@@ -1358,7 +1362,7 @@ An error of a start never fails the session start: `doctor` shows it.
 | `sessions/<id>/guard.json` | the guard record: `follows_chat`, `branch`, `branches`, `restarts`, `mark`, and after a restart `counted`, `crashes`, `refused`, `told` |
 | `sessions/<id>/move.lock` | the lock of a stop, a watchdog restart or an account switch; a stop also holds `ops/resume.lock` |
 | `watchdog/run.lock` | the watchdog that runs: a second one ends at once |
-| `watchdog/state.json` | the last check, for `watchdog status`; `sessions` also lists each flow whose wake pass did something, under its flow id |
+| `watchdog/state.json` | the last check, for `watchdog status`; `sessions` also lists each flow that a wake pass looks after, under its flow id |
 | `watchdog/watchdog.log` | JSON lines: the start, the end and each action once (over 1 MB it becomes `watchdog.log.1`) |
 | `watchdog/job.json` | how the watchdog was started: Python, driver, plugin version, method |
 | `watchdog/env.json` | `PATH`, `HOME`, `SHELL`, `LANG`, `AUTOPILOT_STATE_DIR`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for the job: no secret |
@@ -1650,6 +1654,50 @@ sets `at` to null.
 |---|---|
 | Before `at` | A waiting question, or a run that is `done`, `failed`, `stopped` or `stalled` |
 | From `at` until a chat takes the record | A waiting question only. The watchdog sends the wake line |
+| After the last wake line, with no chat that took the record | A waiting question. Also one line for a run that became `done` or `failed` after that wake line |
+
+### The Idle Wake-up
+
+A chat can end while work is left: the network is off, its API fails or its
+window closes. With no live session, nothing in the flow sees that. So the
+watchdog wakes the chat (`idlewake.py`). It makes no model call, and the cause
+does not matter.
+
+```
+flow with work left ─► watched, live, question or limit wake-up? ─ yes ─► count = 0
+        ▲                            │ no
+        │                            ▼
+        │             count the awake time ─► 10 min ─► network on? ─ yes ─► line 1
+        │                                                                      │
+        └──────────────── a chat watches: start again ◄─ 3 more, 30 min apart ─┘
+```
+**Note:** each check of the watchdog follows this path for each flow. A chat that
+watches the flow starts it again.
+
+| Rule | Detail |
+|---|---|
+| Work left | The flow is `active` and not finished, and no final report covers it. The report (`mark-reported --flow`) covers it until a later claim or session start |
+| No line | A stopped, `done` or finished flow, and a flow with no activity for 24 hours |
+| Activity | The flow start, each claim and release, each session start, the last write of each supervisor, and the last `flow next` |
+| Busy | A chat watches the flow, a session of it runs, a question waits for the user, or a limit wake-up still has a line to send. The 10 minutes start again |
+| Awake time | The time between two checks counts. A gap of more than 5 minutes is a sleep of the machine: the 10 minutes start again |
+| Network | The check of "The Lost Network" for the tool of the newest session. With no session, Claude or Codex must pass |
+| Line | `wake.deliver`: `autopilot: reattach to flow <flow> (no chat watches it): run flow recover --flow <flow>, then flow next --flow <flow>` |
+| Number | 4 lines at most, 30 minutes apart. A new watch starts the number again |
+| Start | `flow start` and `flow next` start the watchdog. It stays until the last line of the flow |
+
+`flows/<flow>/idle.json` holds `watch` (the last watch before the record: a new
+one makes it void), `checked`, `awake` (seconds) and `sends` (the times of the
+lines).
+
+**One series of lines.** A lingering supervisor sends lines for an ended run
+too. Both write the mark `flows/<flow>/woke.json`: `t`, and `session` or
+`by: idle`.
+
+| The mark says | Then |
+|---|---|
+| A supervisor sent the last line | The next idle line waits 5 minutes: the chat can still come |
+| An idle line was the last one | No supervisor sends a line for an ended run, until a chat watches the flow. A waiting question, a run that started later and the one line after the last wake line still get their lines |
 
 ## Grouped Updates
 
@@ -1739,6 +1787,7 @@ on the handoff (`checks`). No model call and no worker.
 | Result | `passed`, `failed`, `manual` (a GitLab pipeline that waits for a manual job), `closed` or `merged` |
 | No checks | `none`, 5 minutes after the handoff |
 | Lookup errors | `unknown`, after 10 failed lookups in a row |
+| No network | A lookup that fails while the network is off is no error. The check opens one connection to the host of the request, or to the proxy for it |
 | Text | The reason names the URL and, on GitHub, the count of failed checks. It holds no check name and no tool error |
 
 A result stays: no later lookup changes it. After it, `flow recover` gives a new
@@ -1773,6 +1822,7 @@ autopilot.py
         answers
         watch · doctor · probe
         quota · watchdog
+        idlewake
         wakeplan
         quotadisk · grouped
         rebuild
@@ -1818,8 +1868,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job`; the detached start of the watchdog (`spawn_detached`) |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
 | `watchdogjob.py` | the start of the watchdog and its user job, behind a fence: `auto_start_allowed` (no job for a state root in a temp folder, with the test-only switch, or on an error), the fence of a watchdog process (`require_run_allowed`), and the only functions that start or end a watchdog, call the job manager for it, or write or remove its job file; the job of each system (launchd, systemd, Task Scheduler), the job record and its repair (`job.json`), the login environment (`env.json`), the call of a session start (`session_start`), `watchdog ensure`, `watchdog stop` |
-| `guard.py` | the guard record of a session (`guard.json`: `start` at the session start, `keep` for a check of the watchdog), the run folder and its branch, why the user must look at a folder first (`folder_problem`), the progress mark (`measure`, `advance`), the chain of resumed sessions (`newest`, `resumed_as`), the last write of a supervisor (`last_write`), the name of the move lock |
-| `watchdog.py` | the watchdog: which lost session gets a restart (`decide`: `restart`, `wait`, `skip` or `needs the user`, with a reason), one pass over all sessions (`check`), the pass of an account switch for the live ones (`account_point`), the resume child and its result, the budget, the line for the chat, the call of the wake pass (`wakeplan.watch_pass`, `has_work`); the process (`run`: the lock, the loop, the idle end), `watchdog status` |
+| `guard.py` | the guard record of a session (`guard.json`: `start` at the session start, `keep` for a check of the watchdog), the run folder and its branch, why the user must look at a folder first (`folder_problem`), the progress mark (`measure`, `advance`), the chain of resumed sessions (`newest`, `resumed_as`), the last write of a supervisor (`write_time`, as text `last_write`), the name of the move lock |
+| `watchdog.py` | the watchdog: which lost session gets a restart (`decide`: `restart`, `wait`, `skip` or `needs the user`, with a reason), one pass over all sessions (`check`), the pass of an account switch for the live ones (`account_point`), the resume child and its result, the budget, the line for the chat, the calls of the two wake passes (`watch_pass` and `has_work` of `wakeplan` and `idlewake`); the process (`run`: the lock, the loop, the idle end), `watchdog status` |
 | `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` and `probe account-resume` to `probeaccount.py` |
 | `proberesume.py` | `probe codex-resume`: the same-session check of a Codex resume through the wrapper; the run of a CLI with a time limit (`run_wrapper`) |
 | `probeaccount.py` | `probe account-resume`: the same-session check of a Claude or Codex resume under another account folder, with the carry between the two calls |
@@ -1873,15 +1923,16 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `qnudge.py` | `question shown` with `--notify` and `--nudge`, and the detached nudge process that wakes an idle chat; imports `questions` |
 | `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions; `rebind` (the open questions of a resumed session move to the new one) |
 | `loginwait.py` | a login that stopped working: the error of the runner (`failed_tool`), the login status (`status`, `renewed`), the one question of a tool and account and its release (`ask`, `release`): see The Expired Login; imports `account`, `questions`, `sessions` and `tools`; `control` (the stop of a lost session) and `supervisor/` import it |
-| `netwait.py` | a lost network: the error of a CLI that names it (`failed_tool`) and the network check (`online`: one TCP connection to the proxy or the host of a URL; `api_url`: the URL of a tool): see The Lost Network; imports nothing from the package; `supervisor/` imports it |
+| `netwait.py` | a lost network: the error of a CLI that names it (`failed_tool`) and the network check (`online`: one TCP connection to the proxy or the host of a URL; `api_url`: the URL of a tool): see The Lost Network; imports nothing from the package; `supervisor/`, `handoff` and `idlewake` import it |
 | `delivery.py` | the delivery of a queue answer through its journal `answer-<qid>.json` (steps `post`, `log`, `accept`, `save`): the stored answer, the checks of each step, `resume_answers` for the sweep; how a session prompt stands (`open_prompt_of`: open, pending or stale), the kept answer and the move of a question to a resumed session |
 | `flowwatch.py` | the flow watcher: `flow next` (its lease, cursor, replay, reminders, update lines and their 30-minute hold, story changes, lost sessions and quiet workers), `flow list` (the flows of a repository) |
 | `flowtext.py` | the text of a `flow next` report: `flow_text`, the head question with its commands and its form, the lines of a wake-up (`wake_lines`), the story and kind tag of a session (`tag`); `flowwatch` imports `flow_text` and `tag`, `wakecmd` the text of a long limit |
 | `recover.py` | `flow recover`: the one action that continues each lost part of a flow (`plan`); it only reads the state |
-| `ciwait.py` | the checks of the pull or merge request of a CI handoff: which URL it takes (`problem`), the lookup with `gh` or `glab` (`look_up`), when the next one is due (`poll_due`), the result after a lookup (`advance`, `why`) and whether a story merge may follow (`allows_merge`); imports only `common` and `remotes`; `handoff` and `recover` import it |
+| `ciwait.py` | the checks of the pull or merge request of a CI handoff: which URL it takes (`problem`), the lookup with `gh` or `glab` (`look_up`), when the next one is due (`poll_due`), the result after a lookup (`advance`, `why`; a failed one with no network is no error) and whether a story merge may follow (`allows_merge`); imports only `common` and `remotes`; `handoff` and `recover` import it |
 | `recoverbrief.py` | the worker brief of one recover item, as a dict and as text (`brief`), and which question is an epic draft (`is_draft`); only `recover` imports it |
 | `recovertext.py` | the `flow recover` command and its text (`recover_text`), with the restart count after which the chat asks the user (`MAX_RESTARTS`); `cli` and `wakecmd` import it |
 | `wakeplan.py` | the wake record of a flow (`wake.json`: `read`, `write`, `pending`, `due`, `take`, `fire`, the margin `MARGIN_S`), the limit episode that a wake-up is for (`episodes`, `episode_for`), the journaled `arm`, the move of a wake-up to a new reset (`put_off`), the limit that `flow next` asks a wake-up for (`to_arm`), and the wake pass of the watchdog (`watch_pass`, `has_work`: arm from an open episode, send, send again, cancel); it never imports `watchdog` |
+| `idlewake.py` | the wake-up of an idle flow: the flows with work left (`work_left`, `last_activity`), why a flow is busy (`busy`), the record `idle.json`, the mark `woke.json` that it shares with the supervisors (`in_charge`), and the pass of the watchdog (`watch_pass`, `has_work`): see The Idle Wake-up; `watchdog` and `supervisor/attention` import it |
 | `wakecmd.py` | `flow wake`: the time text of `--at` (`parse_time`), the fire (account check, quota probe, new reset or recover plan) and the output; only `waitcli` imports it |
 | `waitcli.py` | the parsers of `flow wake` and `flow handoff`; only `cli` imports it |
 | `handoff.py` | `flow handoff`: the record on the claim of a worker (`record`), when it needs a worker again (`due`, `needed`), the lookups of its CI waits (`poll_checks`), the sessions that the driver waits for (`driver_waits`) and the stories with no work left (`step_ended`); `flowwatch`, `recover` and `waitcli` import it |
@@ -1912,7 +1963,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/network.py` | the wait of a run whose CLI lost its network: the pauses, the tries, the 24-hour limit, the progress that ends the wait (`network-restored`) |
 | `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (for a `queue_prompts` session, `queue: true`: a safety deadline of 3 x `runtime` that a queue question holds, and the supervisor decides an answer at it under the queue lock `questions.lock`, where `question add` checks that the prompt is open; it decides every answer at a deadline under the session lock `answer.lock`, where `answer`, `recommend`, `extend` and the queue delivery check the prompt and write, so a reply that one of them accepted is never replaced; under those locks it only puts the answer in the inbox, and it writes to the runner after it releases them), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |
 | `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
-| `supervisor/attention.py` | why the owner chat is needed (for a flow session no routine event), waking it (the flow's chat and one wake line per flow for a flow session), the line that waits for a pending wake-up (`left_to_wake_up`), lingering after the end, a later session of the same flow and step |
+| `supervisor/attention.py` | why the owner chat is needed (for a flow session no routine event), waking it (the flow's chat and one wake line per flow for a flow session), the line that waits for a pending wake-up (`left_to_wake_up`) or that the idle wake-up sends (`left_to_idle_wake`), the one line of a run that ended after the last wake line (`late_end`), lingering after the end, a later session of the same flow and step |
 | `supervisor/survive.py` | the loss checks of a live run: lost state records (restore, else write them from memory) and a lost worktree (report, stop, no restart); `leave_worktree` |
 | `supervisor/restore.py` | the state that a new supervisor takes over from a lost one (restart counters, queued stop, limit wait, login pause, network wait, open prompt, the mark of the router warning); a session that ended gives nothing; the event of a watchdog restart; the queue check at the first prompt of the new runner |
 

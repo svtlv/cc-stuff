@@ -110,6 +110,9 @@ Each feature of a long run works without a tool of one host:
 | Grouped updates of `flow next` | `flow next` in the background | Poll the same process | `flow next` in short chunks. The driver groups in each case |
 | Pause on an expired login ("Expired Login" in `orchestrator.md`) | Relay the question; the user runs `claude auth login` | The same; the user runs `codex login` | The same. The script sends a desktop notification on macOS and Linux |
 | Long waits | "Long Waits of a Worker" | The same table | The same table |
+| Wait of a run for the network ("Sleep and Network Loss" in `recovery.md`) | The supervisor waits for the API of the CLI that runs the work | The same, also for the API of Codex | The same. It needs no chat, no host tool and no Orca |
+| Wake-up of a flow that no chat watches ("The Idle Wake-up" in `driver.md`) | The watchdog sends the line to the tab or the Orca chat, else a notification | The same | The same table as "Waking a Limited Chat". In a terminal that cannot be typed into: a notification on macOS and Linux, and on Windows the next message of the user |
+| End of the watcher of a `done` flow ("End the Flow" in `orchestrator.md`) | `flow next` in the background ends by itself with `FLOW done`. Start no new one | The polled `flow next` process ends by itself. Start no new one | The next short `flow next` call prints `FLOW done`. Stop the loop |
 
 ## Showing a Question
 
@@ -249,7 +252,7 @@ A host that loads a `SKILL.md` and runs shell commands works with no change.
 | Plan, run, publish, epics | The driver does the work |
 | Watch | Short foreground calls (the row "Neither" in "Optional, With Fallbacks") |
 | Questions | Plain text, and the timer of the driver |
-| Wake-up after a limit, restart of a lost run | The watchdog |
+| Wake-up after a limit or of a flow that no chat watches, restart of a lost run | The watchdog |
 | Recovery after a kill | `AP watch-status`, then `AP flow recover --flow <flow>` |
 
 To give a host more than that, add these parts. Change no other code:

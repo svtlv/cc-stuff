@@ -992,7 +992,7 @@ class WakeTheFlowChat(FlowState):
                           status['owner']), (False, True, True, 'chat-1'))
         typed = []
         with unittest.mock.patch.object(attention, 'wake_mode', return_value='type'), \
-                unittest.mock.patch.object(attention.common, 'run_quiet',
+                unittest.mock.patch.object(common, 'run_quiet',
                                            lambda argv, **kw: typed.append(argv) or (0, '')):
             one.check_wake()
             two.check_wake()  # one wake line for the flow, not one per session

@@ -25,7 +25,7 @@ import contextlib
 import os
 from pathlib import Path
 
-from . import acctswitch, ciwait, common, guard, sessions
+from . import acctswitch, ciwait, common, guard, netwait, sessions
 from .acctswitch import session_folder
 from .common import read_json
 from .flows import (
@@ -143,7 +143,8 @@ def poll_checks(flow):
     each poll.
 
     The lookup runs outside the flow lock. Its result goes only to the handoff that asked for
-    it: a claim that came meanwhile ended that one.
+    it: a claim that came meanwhile ended that one. After a failed lookup, the network check to the
+    host of the request tells whether it counts as an error.
     """
     info = load_flow(flow) or {}
     if info.get('state') in ENDED_FLOW:
@@ -155,13 +156,14 @@ def poll_checks(flow):
                 or not ciwait.poll_due(asked, common.now()):
             continue
         seen = ciwait.look_up(asked['ci'], repo if repo and os.path.isdir(repo) else None)
+        network = seen is not None or netwait.online(asked['ci'])
         with contextlib.suppress(FlowError, common.LockTimeout):  # the next poll asks again
             with edit_flow(flow) as fresh:
                 mine = (fresh.get('workers') or {}).get(label) or {}
                 record = mine.get('handoff') or {}
                 if mine.get('state') == 'active' \
                         and (record.get('ci'), record.get('t')) == (asked['ci'], asked['t']):
-                    record['checks'] = ciwait.advance(record, seen, common.now())
+                    record['checks'] = ciwait.advance(record, seen, common.now(), network)
 
 
 def driver_waits(info, metas):

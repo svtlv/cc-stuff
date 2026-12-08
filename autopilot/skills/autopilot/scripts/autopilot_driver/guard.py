@@ -77,12 +77,18 @@ def keep(sdir, meta):
     return record
 
 
-def last_write(sdir, st):
-    """When the supervisor of a session wrote last, its state (st) or a line of the runner, as
-    text; None when nothing tells it."""
+def write_time(sdir, st):
+    """When the supervisor of a session wrote last, its state (st) or a line of the runner; 0 when
+    nothing tells it."""
     t = st.get('updated') or 0
     with contextlib.suppress(OSError):
         t = max(t, (Path(sdir) / 'output.log').stat().st_mtime)
+    return t
+
+
+def last_write(sdir, st):
+    """`write_time` as text, or None."""
+    t = write_time(sdir, st)
     return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t)) if t else None
 
 

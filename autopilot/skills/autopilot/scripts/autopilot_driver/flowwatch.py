@@ -34,7 +34,8 @@ import sys
 import time
 
 from . import (
-    acctswitch, chataccount, common, grouped, handoff, qshow, switchreport, waiting, wakeplan)
+    acctswitch, chataccount, common, grouped, handoff, qshow, switchreport, waiting, wakeplan,
+    watchdogjob)
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import NOT_ASKED
 from .events import event_line
@@ -380,6 +381,8 @@ def flow_next(flow, timeout, show=None):
         replay = new_chat(old, watch.cursor, owner)
         write_json(folder / 'watcher.json', me)  # a newer flow next replaces this one
         take_over(flow, owner, tab, agent)  # still under the lock
+    if (load_flow(flow) or {}).get('state') not in QUIET_STATES:
+        watchdogjob.session_start(folder)  # it wakes the chat when nobody watches any more
     if replay:  # a new chat hears about every open problem again
         watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={}, limits=[], needed={},
                             switch_lines=switchreport.for_new_chat(

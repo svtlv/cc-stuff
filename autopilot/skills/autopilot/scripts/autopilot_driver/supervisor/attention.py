@@ -1,7 +1,7 @@
 """Wake the owner chat when nobody watches and the run needs it."""
 import time
 
-from .. import common, grouped, wakeplan
+from .. import grouped, idlewake, wakeplan
 from ..common import (
     LINGER_S, now, read_json, WAKE_AFTER_S, WAKE_CHECK_S, WAKE_EVENTS, WAKE_EVERY_S, write_json)
 from ..wake import deliver, wake_mode
@@ -45,8 +45,8 @@ class AttentionMixin:
         an idle chat in most hosts. The supervisor is always alive, so it sends one line to the
         owner chat (wake.deliver: typed into its terminal tab, where any agent CLI reads it as a
         user message, else `orca agent send`, else a desktop notification). Repeats every
-        WAKE_EVERY_S until watched. A pending wake-up of the flow holds the line back
-        (left_to_wake_up).
+        WAKE_EVERY_S until watched. The watchdog can have the lines of a flow in place of the
+        supervisor (left_to_wake_up, left_to_idle_wake), but for the one line of a late end.
         """
         t = now()
         if t - getattr(self, 'wake_checked', 0) < WAKE_CHECK_S:
@@ -65,16 +65,19 @@ class AttentionMixin:
         meta = read_json(self.sdir / 'session.json', {}) or self.meta
         flow = meta.get('flow')
         info = load_flow(flow) if flow else None
-        if info is not None and self.left_to_wake_up(flow, t):
+        late = info is not None and self.late_end(flow)
+        if info is not None and not late and (self.left_to_wake_up(flow, t)
+                                              or self.left_to_idle_wake(flow)):
             return
         self.woke_at = t
         if info is not None:
             # the chat watches the whole flow with flow next: one wake line for all its sessions,
             # typed into the tab of the flow's chat (a replacement chat updates it)
-            mark = common.flow_dir(flow) / 'woke.json'
-            if t - ((read_json(mark, {}) or {}).get('t') or 0) < WAKE_EVERY_S:
+            if t - (idlewake.read_mark(flow).get('t') or 0) < WAKE_EVERY_S:
                 return
-            write_json(mark, {'t': t, 'session': self.sdir.name})
+            write_json(idlewake.mark_file(flow), {'t': t, 'session': self.sdir.name})
+            if late:
+                self.told_late_end = True
             record = info
             text = (f'autopilot: reattach to flow {flow} ({why} in run {self.sdir.name}): run '
                     f'flow next --flow {flow}, then post the missed updates')
@@ -106,6 +109,20 @@ class AttentionMixin:
         seen = watch_status(self.sdir)['seen']
         return not any(e['kind'] in wakeplan.REAL_EVENTS
                        for e in events_since(self.sdir, self.state, seen))
+
+    def late_end(self, flow):
+        """True when the run ended after the last wake line of a wake-up that no chat took. The
+        watchdog sends no line for it, so the supervisor sends one."""
+        record = wakeplan.read(flow)
+        return self.state.get('status') in ('done', 'failed') and wakeplan.pending(record) \
+            and not wakeplan.sends_left(record) and not getattr(self, 'told_late_end', False) \
+            and (self.state.get('ended') or 0) > record['sends'][-1]
+
+    def left_to_idle_wake(self, flow):
+        """True when the idle wake-up of the watchdog brings the lines of this ended run."""
+        return self.state.get('status') in ('done', 'failed', 'stopped') \
+            and not self.state.get('waiting') \
+            and idlewake.in_charge(flow, self.state.get('started'))
 
     def superseded_in_flow(self):
         """A later session of the same flow and step (a resume, a recovery restart) carries on.

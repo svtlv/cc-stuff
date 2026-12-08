@@ -23,6 +23,8 @@ run is never mistaken for a hung or failed one, and never waited on twice.
 the exact step and keeps the run's context. That is why the driver adds
 `--wait=900s` whenever `wait_on_limit` is not configured.
 
+A lost network is no usage limit: see "Sleep and Network Loss" in `recovery.md`.
+
 ## The Session Resume
 
 A retry can continue the agent session of the step. Then the agent does not

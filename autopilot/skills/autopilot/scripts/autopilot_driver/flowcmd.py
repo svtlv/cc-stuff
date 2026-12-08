@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import common
 from .common import die, log_decision, now
-from . import chataccount, design, gate, questions, waiting
+from . import chataccount, design, gate, questions, waiting, watchdogjob
 from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
@@ -152,6 +152,7 @@ def cmd_flow_start(args):
         # a switch before the first `flow next` is then a switch too
         if info['owner']:
             chataccount.record_chat(info['flow'], info['owner'])
+        watchdogjob.session_start(common.flow_dir(info['flow']))  # it wakes an idle flow
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],
