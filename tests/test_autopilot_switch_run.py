@@ -22,7 +22,7 @@ from autopilot_driver import common, flowwatch, sessioncarry  # noqa: E402
 import test_autopilot_account as accounts  # noqa: E402  (modules: their tests do not run twice)
 import test_autopilot_resume_kill as resumes  # noqa: E402
 
-PLAN, REVIEWS = resumes.PLAN, resumes.REVIEWS
+REVIEWS = resumes.REVIEWS
 
 
 class StoryDoneWhen(resumes.SupervisorKilled):
@@ -73,7 +73,7 @@ class StoryDoneWhen(resumes.SupervisorKilled):
         self.flow = self.cli('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
 
     def run_plan(self):
-        return self.start('run', '--plan', PLAN, '--flow', self.flow)
+        return self.start('run', '--plan', self.plan, '--flow', self.flow)
 
     # what the test sees
 

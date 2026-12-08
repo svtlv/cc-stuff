@@ -286,7 +286,7 @@ class RunHooks(LostCase):
     def test_a_new_chat_hears_of_a_lost_session_and_resumes_it(self):
         self.session()
         text = self.hook(chat='chat-2')
-        self.assertIn(f'autopilot run session {OLD} ({guards.PLAN}) is lost, its supervisor is '
+        self.assertIn(f'autopilot run session {OLD} ({self.plan}) is lost, its supervisor is '
                       f'gone (last write {STAMP}); 0 update(s) not posted yet. Another chat '
                       f'started it. Resume it first: run `{AP} resume {OLD}` and start `{AP} next '
                       '<the session that it returns>` in the background.', text)
@@ -319,7 +319,7 @@ class RunHooks(LostCase):
         self.session()
         new = self.restart()
         text = self.hook()
-        self.assertIn(f'autopilot run session {new} ({guards.PLAN}) goes on for session {OLD} '
+        self.assertIn(f'autopilot run session {new} ({self.plan}) goes on for session {OLD} '
                       f'(last write {STAMP}) and is running; no chat is watching it', text)
         self.assertNotIn(f'resume {OLD}', text)
         self.assertIn(f'start `{AP} next {new} --catch-up` in the background', self.hook('stop'))

@@ -1941,6 +1941,10 @@ class RegisteringTools(FakeTools):
 
 
 class ProbeStart(ProbeBase):
+    def setUp(self):
+        super().setUp()
+        procinfo.own_token()  # it starts `ps` once for each process: not through the fake Popen
+
     def popen_pids(self):
         pids = iter(range(101, 200))
         return lambda *a, **k: types.SimpleNamespace(pid=next(pids), poll=lambda: None)

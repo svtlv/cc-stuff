@@ -9,6 +9,8 @@ the fence to the temporary folder that holds their own temporary repository.
 The watchdog fence: AUTOPILOT_WATCHDOG=off (test only) stops the driver from starting a watchdog
 and from making, changing or removing its user job, in every test and every child process.
 
+The home: `temp_home` gives the test process and its children a temporary home folder.
+
 The Orca fence: the variables that name the Orca chat or tab of the person who runs the tests go
 away, so no test records it as a wake target or sends a line to it. A test of these targets sets
 its own values and a fake `orca`.
@@ -17,6 +19,8 @@ import atexit
 import os
 import shutil
 import tempfile
+
+import temp_home  # noqa: F401  (a test file that runs alone gets the temporary home too)
 
 FENCE = tempfile.mkdtemp(prefix='ap-fence-')
 os.environ['AUTOPILOT_MIRROR_FENCE'] = FENCE

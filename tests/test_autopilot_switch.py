@@ -1999,8 +1999,8 @@ class RealResume(resumes.ResumeCase):
 
     def test_ticked_work_with_no_commit_is_held_until_the_commit(self):
         ctx = self.switch_case()
-        (ctx.repo / resumes.PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
-                                             encoding='utf-8')
+        (ctx.repo / self.plan).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
+                                          encoding='utf-8')
         result, _ = self.poll(ctx)
         value = result['sessions'][resumes.OLD]
         self.assertEqual(value['outcome'], 'held')

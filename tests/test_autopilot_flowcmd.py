@@ -502,6 +502,7 @@ class WithRunner(unittest.TestCase):
     wait = test_autopilot.AutopilotDriver.wait
     until = test_autopilot.AutopilotDriver.until
     milestone_env = test_autopilot.AutopilotDriver.milestone_env
+    until_plan_seen = test_autopilot.AutopilotDriver.until_plan_seen
 
     def test_inline_loop_relays_its_own_question_without_question_wait(self):
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
@@ -555,7 +556,9 @@ class WithRunner(unittest.TestCase):
 
     def test_flow_stop_after_the_task_keeps_the_queue_until_the_run_stops(self):
         gate = Path(self.tmp.name) / 'gate'  # task 1 ends only after the stop request
-        env = dict(self.milestone_env(), FAKE_GATE=str(gate))
+        env = dict(self.milestone_env(), FAKE_GATE=str(gate),
+                   FAKE_GATE_2=str(gate.with_name('closed')),  # task 2 starts in no case
+                   AUTOPILOT_PROGRESS_S='3')  # the supervisor sees the commit late
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'add caching',
                           env=env)['flow']
         self.drive('flow', 'claim', '--flow', flow, '--worker', 'simple-1', '--stage', 'run',
@@ -578,6 +581,9 @@ class WithRunner(unittest.TestCase):
         # the worker can still answer what its runner needs before the task boundary
         self.assertEqual(self.drive('question', 'answer', q['qid'], '--choice', '1', '--by',
                                     'user', env=env)['state'], 'answered')
+        while not any(u.startswith('⏸') for u in rep['updates']):
+            rep = self.wait(sid, rep['seq'])
+        self.until_plan_seen(sid)
         gate.write_text('go')
         deadline = time.time() + 30
         while rep['status'] not in ('stopped', 'done', 'failed') and time.time() < deadline:

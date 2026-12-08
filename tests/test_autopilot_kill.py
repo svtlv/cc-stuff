@@ -173,13 +173,15 @@ def remove_folder(tmp):
 
 
 class KillCase(unittest.TestCase):
-    """A test with its own temporary folder and state folder."""
+    """A test with its own temporary folder, state folder and plan path. `AP resume` looks at the
+    processes of the whole machine, so a plan name that another test run has too can match."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(remove_folder, tmp)
         self.dir = Path(tmp.name).resolve()
         self.state = self.dir / 'state'
+        self.plan = f'docs/plans/20261206-catalog-{self.dir.name}.md'
         # the mirror is on for the temporary repositories below this folder only
         patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state),
                                                'AUTOPILOT_MIRROR_FENCE': str(self.dir)})

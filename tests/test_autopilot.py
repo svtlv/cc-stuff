@@ -137,10 +137,10 @@ FAKE = textwrap.dedent('''\
                           if not common.owner_gone(s['pid'], s['token'])]}) + '\\n')
     def out(s, end='\\n'):
         sys.stdout.write(s + end); sys.stdout.flush()
-    def gate():
+    def gate(name='FAKE_GATE'):
         # a test that sets FAKE_GATE decides when the run goes on: no race on a slow machine
         import time
-        path, end = os.environ.get('FAKE_GATE'), time.time() + 90
+        path, end = os.environ.get(name), time.time() + 90
         while path and not os.path.exists(path) and time.time() < end:
             time.sleep(0.05)
     def line():
@@ -350,6 +350,7 @@ FAKE = textwrap.dedent('''\
         Path('src').mkdir(exist_ok=True)
         Path('src/cache.py').write_text('x = 1\\ny = 2\\n')
         gate(); time.sleep(1.2); done('a', 'b'); commit('Task 1: one'); time.sleep(1.5)
+        gate('FAKE_GATE_2')  # a test that stops the run after task 1 keeps it closed
         out('--- task iteration 2 ---')
         # routing fails: agrouter warns, then its selection says what fell back, wrapped at spaces
         out("[26-01-01 10:00:01] agrouter: warning: Classifier routing failed at the classify stage")
@@ -796,9 +797,20 @@ class AutopilotDriver(unittest.TestCase):
                              capture_output=True, text=True, timeout=30)
         return json.loads(res.stdout) if res.stdout.strip() else None
 
+    def until_plan_seen(self, sid):
+        """Wait for the next look of the supervisor at the plan: a task that it never saw open is
+        no news when it is done. The test has seen the last event, so the next save of the state
+        comes after that look."""
+        state = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid / 'state.json'
+        saved, deadline = common.read_json(state)['updated'], time.time() + 30
+        while common.read_json(state)['updated'] == saved:
+            self.assertLess(time.time(), deadline, 'the supervisor does not read the plan')
+            time.sleep(0.1)
+
     def test_stop_after_task_then_resume_with_the_same_flow(self):
         gate = Path(self.tmp.name) / 'gate'  # task 1 ends only after the stop was announced
-        env = dict(self.milestone_env(), FAKE_GATE=str(gate))
+        env = dict(self.milestone_env(), FAKE_GATE=str(gate),
+                   FAKE_GATE_2=str(gate.with_name('closed')))  # task 2 starts in no case
         start = self.drive('run', '--plan', 'p.md', env=env)
         sid = start['session']
         rep = self.wait(sid)
@@ -810,7 +822,8 @@ class AutopilotDriver(unittest.TestCase):
         while time.time() < deadline:
             rep = self.wait(sid, rep['seq'])
             updates += rep['updates']
-            if any(u.startswith('⏸') for u in updates):
+            if any(u.startswith('⏸') for u in updates) and not gate.exists():
+                self.until_plan_seen(sid)
                 gate.write_text('go')
             if rep['status'] in ('stopped', 'done', 'failed'):
                 break

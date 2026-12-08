@@ -47,10 +47,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   Closes the gap between the driver check and the agrouter config read.
 - [Let each autopilot test class run alone](20261207-autopilot-tests-run-alone.md) (P3).
   `ProbeStart` fails alone, and two test files then use the real home folder.
-- [Let two test runs on one machine not disturb each other](20261207-autopilot-parallel-test-runs.md) (P3).
-  A fake runner of another worktree makes a resume test fail.
-- [Give the stop-after-task tests no time window](20261208-autopilot-stop-after-task-test-race.md) (P3).
-  On a loaded machine the fake runner ticks task 2 before the stop.
 - [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
   `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
 - [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).
@@ -61,8 +57,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Let `AP stop` stop a session whose supervisor has not registered yet](20261207-autopilot-stop-during-start.md) (P3).
   It prints `stopped`, but the runner starts.
 - [Keep the owner chat when a process with no chat id resumes a session](20261207-autopilot-resume-loses-owner.md) (P3).
-- [Isolate the resume tests from test runs of other checkouts](20261207-autopilot-resume-tests-match-other-checkouts.md) (P3).
-  A fixed plan path lets a runner of another worktree match, so the resume is refused.
 - [Keep notification secrets of a run log out of the chat](20261207-autopilot-runner-log-notification-secrets.md) (P2).
   A ralphex send error can hold a webhook URL, and autopilot shows log lines.
 - [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).

@@ -27,8 +27,7 @@ import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do
 import test_autopilot_questions as queue  # noqa: E402
 
 OLD = '20261206-100000-run-0001'
-# the pid: resume refuses while any process runs this plan, also one of another test run
-PLAN = f'docs/plans/20261206-catalog-{os.getpid()}.md'
+OTHER_PLAN = 'docs/plans/20261206-catalog.md'  # the plan of a runner that another test run started
 # a plan description that ps and Windows show in another form than the argument itself
 DESC = 'Add a "catalog" of crawlers\nwith one page – каталог'
 GONE = 99_999_999  # no system gives a process this pid
@@ -109,21 +108,23 @@ class ResumeCase(kill.KillCase):
         if os.name == 'nt':  # the model CLIs of the case are .py files
             env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
         kill.git_out(folder, 'init', '-q', '-b', 'master', str(repo))
-        (repo / PLAN).parent.mkdir(parents=True)
-        (repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [ ] a\n', encoding='utf-8')
+        (repo / self.plan).parent.mkdir(parents=True)
+        (repo / self.plan).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [ ] a\n',
+                                      encoding='utf-8')
         autopilot_ready.configs(repo)
         kill.git_out(repo, 'add', '.')
         kill.git_out(repo, 'commit', '-qm', 'init')
         kill.git_out(repo, 'checkout', '-qb', 'work')
         ctx = types.SimpleNamespace(
             folder=folder, repo=repo, state=folder / 'state', env=env, kind=kind,
-            runner=env['AUTOPILOT_CLI'], old=folder / 'state' / 'sessions' / OLD, orphan=None)
+            plan=self.plan, runner=env['AUTOPILOT_CLI'],
+            old=folder / 'state' / 'sessions' / OLD, orphan=None)
         with self.in_case(ctx):
             ctx.flow = flows.start_flow('complex', 'build the catalog', str(repo))['flow']
             with flows.edit_flow(ctx.flow) as info:
                 info['steps'] = {'1': {'title': 'Catalog', 'state': 'running', 'session': OLD,
                                        'depends_on': []}}
-        target, args = (PLAN, [PLAN]) if kind == 'run' else (
+        target, args = (self.plan, [self.plan]) if kind == 'run' else (
             DESC, ['--plan', DESC + ' Read AGENTS.md first.'])
         # an older start fell back to the Codex executor: a new choice would take Claude again
         ctx.argv = [ctx.runner, '--no-color', *args, '--wait=60s', '--codex']
@@ -209,7 +210,7 @@ class ResumeCase(kill.KillCase):
         """The commit, the branch, the changes and the plan of the repository."""
         return [kill.git_out(ctx.repo, *args) for args in (
             ('rev-parse', 'HEAD'), ('branch', '--show-current'), ('status', '--porcelain'),
-            ('worktree', 'list'))] + [(ctx.repo / PLAN).read_bytes()]
+            ('worktree', 'list'))] + [(ctx.repo / ctx.plan).read_bytes()]
 
     @staticmethod
     def edit_state(folder, **fields):
@@ -272,8 +273,8 @@ class OrphanRunner(kill.KillCase):
         super().setUp()
         self.sdir = self.state / 'sessions' / OLD
         self.runner = str(kill.executable(self.dir / 'runner', RUNNER))
-        self.argv = [self.runner, '--no-color', PLAN]
-        self.meta = {'kind': 'run', 'target': PLAN, 'repo': str(self.dir), 'argv': self.argv}
+        self.argv = [self.runner, '--no-color', self.plan]
+        self.meta = {'kind': 'run', 'target': self.plan, 'repo': str(self.dir), 'argv': self.argv}
 
     def lost(self, pid, **state):
         common.write_json(self.sdir / 'state.json', {'status': 'running', 'pid': GONE,
@@ -317,7 +318,7 @@ class OrphanRunner(kill.KillCase):
             look.assert_not_called()
 
     def test_what_the_token_and_the_command_line_decide(self):
-        mine, other = f'{self.runner} --no-color {PLAN}', '/usr/bin/vim notes.txt'
+        mine, other = f'{self.runner} --no-color {self.plan}', '/usr/bin/vim notes.txt'
         for saved, now, command, expected in (
                 ('a', 'a', mine, 'stop'), (None, 'a', mine, 'stop'), ('a', None, mine, 'stop'),
                 ('a', 'b', other, None), (None, 'a', other, None), ('a', None, other, None),
@@ -342,7 +343,7 @@ class OrphanRunner(kill.KillCase):
                 self.assertEqual(killed.call_count, 1 if expected == 'stop' else 0)
 
     def test_a_launcher_that_execs_the_runner_is_not_proof_to_stop_it(self):
-        command = f'/opt/real/ralphex --no-color {PLAN} --wait=900s'
+        command = f'/opt/real/ralphex --no-color {self.plan} --wait=900s'
         for saved, now, refused in (('a', 'a', True), (None, 'a', True), ('a', None, True),
                                     ('a', 'b', False)):
             with self.subTest(saved=saved, now=now):
@@ -362,8 +363,16 @@ class OrphanRunner(kill.KillCase):
                 self.assertRaisesRegex(flows.FlowError, 'process 4321'):
             self.stop()
         with mock.patch.object(procinfo, 'process_list',
-                               return_value=[(4321, f'/usr/bin/vim {PLAN}')]):
+                               return_value=[(4321, f'/usr/bin/vim {self.plan}')]):
             self.assertIsNone(self.stop())
+
+    def test_a_runner_of_another_test_run_does_not_match(self):
+        other = self.start([*SLEEPER, '--no-color', OTHER_PLAN], self.dir)
+        self.lost(None, spawning=True)
+        self.assertIsNone(self.stop())
+        self.meta['target'] = OTHER_PLAN  # the process list does hold that runner
+        with self.assertRaisesRegex(flows.FlowError, rf'\b{other.pid}\b'):
+            self.stop()
 
     def test_a_runner_that_ends_during_the_check_needs_no_stop(self):
         self.lost(4321)
@@ -382,37 +391,37 @@ class OrphanRunner(kill.KillCase):
 
     def test_the_command_line_needs_the_runner_and_the_target(self):
         runner = '/opt/bin/ralphex'
-        run = {'argv': [runner], 'repo': str(self.dir), 'target': PLAN}
+        run = {'argv': [runner], 'repo': str(self.dir), 'target': self.plan}
         plan = {'argv': [runner], 'repo': str(self.dir), 'target': DESC}
-        moved = {'argv': [runner], 'repo': str(self.dir), 'target': str(self.dir / PLAN)}
+        moved = {'argv': [runner], 'repo': str(self.dir), 'target': str(self.dir / self.plan)}
         spaced = {**run, 'kind': 'run', 'target': 'docs/plans/my plan.md'}
         for meta, command, expected in (
-                (run, f'{runner} --no-color {PLAN} --wait=900s', True),
-                (run, f'/usr/bin/python3 {runner} --no-color {PLAN}', True),
-                (run, f'cmd.exe /c "{runner}" --no-color "{PLAN}"', True),
+                (run, f'{runner} --no-color {self.plan} --wait=900s', True),
+                (run, f'/usr/bin/python3 {runner} --no-color {self.plan}', True),
+                (run, f'cmd.exe /c "{runner}" --no-color "{self.plan}"', True),
                 (run, f'{runner} --no-color docs/plans/other.md', False),
-                (run, f'/usr/bin/vim {PLAN}', False),
+                (run, f'/usr/bin/vim {self.plan}', False),
                 # ps escapes a line break and what is not ASCII; Windows escapes a quote
                 (plan, f'{runner} --plan Add a "catalog" of crawlers\\012with one page M-bM-^@', True),
                 (plan, f'"{runner}" --plan "Add a \\"catalog\\" of crawlers\nwith one page ???"', True),
                 (plan, f'{runner} --plan Add another thing', False),
                 # a run that continues in its worktree gets the path relative to it
-                (moved, f'{runner} --no-color {PLAN}', True),
-                (moved, f'{runner} --no-color {self.dir / PLAN}', True),
+                (moved, f'{runner} --no-color {self.plan}', True),
+                (moved, f'{runner} --no-color {self.dir / self.plan}', True),
                 (moved, f'{runner} --no-color docs/plans/other.md', False),
                 # the target is a whole argument, not a part of another path
-                (run, f'{runner} --no-color {PLAN}.backup', False),
-                (run, f'{runner} --no-color backup/{PLAN}', False),
-                (run, f'{runner} --no-color old-{PLAN}', False),
-                (moved, f'{runner} --no-color {PLAN}.backup', False),
-                ({**run, 'target': f'./{PLAN}'}, f'{runner} --no-color {PLAN}', True),
-                (run, f'{runner} --no-color {PLAN}+backup.md', False),
-                (run, f'{runner} --no-color {PLAN}~', False),
-                (run, f'{runner} --no-color copy+{PLAN}', False),
-                ({**run, 'kind': 'run'}, f'{runner} --no-color {PLAN} copy.md', False),
-                ({**run, 'kind': 'run'}, f'{runner} --no-color {PLAN} --wait=900s', True),
-                ({**run, 'kind': 'run'}, f'cmd.exe /c ""{runner}" --no-color "{PLAN}""', True),
-                ({**run, 'kind': 'run'}, f'"{runner}" --no-color "{PLAN}" "--codex"', True),
+                (run, f'{runner} --no-color {self.plan}.backup', False),
+                (run, f'{runner} --no-color backup/{self.plan}', False),
+                (run, f'{runner} --no-color old-{self.plan}', False),
+                (moved, f'{runner} --no-color {self.plan}.backup', False),
+                ({**run, 'target': f'./{self.plan}'}, f'{runner} --no-color {self.plan}', True),
+                (run, f'{runner} --no-color {self.plan}+backup.md', False),
+                (run, f'{runner} --no-color {self.plan}~', False),
+                (run, f'{runner} --no-color copy+{self.plan}', False),
+                ({**run, 'kind': 'run'}, f'{runner} --no-color {self.plan} copy.md', False),
+                ({**run, 'kind': 'run'}, f'{runner} --no-color {self.plan} --wait=900s', True),
+                ({**run, 'kind': 'run'}, f'cmd.exe /c ""{runner}" --no-color "{self.plan}""', True),
+                ({**run, 'kind': 'run'}, f'"{runner}" --no-color "{self.plan}" "--codex"', True),
                 # no other word comes between the words of a target
                 (spaced, f'{runner} --no-color docs/plans/my plan.md', True),
                 (spaced, f'"{runner}" --no-color "docs/plans/my plan.md"', True),
@@ -501,8 +510,8 @@ class ResumeRun(ResumeCase):
 
     def test_a_plan_session_keeps_its_command_its_story_and_its_question(self):
         ctx = self.case(kind='plan')
-        (ctx.repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
-                                     encoding='utf-8')  # a ticked plan is no reason to refuse it
+        (ctx.repo / self.plan).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
+                                          encoding='utf-8')  # a ticked plan is no reason to refuse it
         before = self.repo_state(ctx)
         out = self.resumed(ctx)
         self.assertEqual(self.repo_state(ctx), before)  # no commit, no rebase, no plan edit
@@ -654,8 +663,8 @@ class ResumeRefused(ResumeCase):
 
     def test_ticked_work_with_no_commit_is_left_to_the_user(self):
         ctx = self.case(orphan=False)
-        (ctx.repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
-                                     encoding='utf-8')
+        (ctx.repo / self.plan).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
+                                          encoding='utf-8')
         (ctx.repo / 'catalog.py').write_text('x = 1\n', encoding='utf-8')
         before = self.repo_state(ctx)
         lines = self.assert_refused(ctx, self.resume_here(ctx)).split('\n')
@@ -672,8 +681,8 @@ class ResumeRefused(ResumeCase):
 
     @staticmethod
     def tick_a_task(ctx):
-        (ctx.repo / PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
-                                     encoding='utf-8')
+        (ctx.repo / ctx.plan).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
+                                         encoding='utf-8')
         (ctx.repo / 'catalog.py').write_text('x = 1\n', encoding='utf-8')
 
     def lost_lines(self, ctx):
@@ -707,7 +716,7 @@ class ResumeRefused(ResumeCase):
     def test_a_refused_launch_leaves_no_journal(self):
         ctx = self.case(orphan=False)
         other = ctx.state / 'sessions' / '20261206-103000-run-0009'
-        common.write_json(other / 'session.json', {'kind': 'run', 'target': PLAN,
+        common.write_json(other / 'session.json', {'kind': 'run', 'target': self.plan,
                                                    'repo': str(ctx.repo), 'flow': ctx.flow})
         common.write_json(other / 'state.json', {'status': 'running', 'pid': os.getpid()})
         code, out = self.resume_here(ctx)
@@ -1014,7 +1023,7 @@ class ToolsUsed(kill.KillCase):
                     config.write_text(lines + '\n', encoding='utf-8')
                     self.assertEqual(capabilities.tools_used(
                         {'executor': executor, 'repo': str(repo),
-                         'argv': ['ralphex', '--no-color', PLAN, *argv]}), expected)
+                         'argv': ['ralphex', '--no-color', self.plan, *argv]}), expected)
             config.unlink()
             config.mkdir()  # a config that cannot be read sets nothing
             self.assertEqual(capabilities.tools_used({'repo': str(repo)}), both)
@@ -1025,7 +1034,7 @@ class KilledAfterSpawn(ResumeCase):
     def test_a_kill_before_the_started_event_leaves_a_runner_that_resume_stops(self):
         ctx = self.case(orphan=False)
         # the crash point is in the supervisor: the run command itself ends well
-        res = kill.run_cli(['run', '--plan', PLAN], ctx.state, 'proc.runner.started',
+        res = kill.run_cli(['run', '--plan', self.plan], ctx.state, 'proc.runner.started',
                            cwd=ctx.repo, env=ctx.env)
         self.assertEqual(res.returncode, 0, kill.explain(res))
         run = json.loads(res.stdout.strip().splitlines()[-1])['session']
@@ -1053,7 +1062,8 @@ class KilledInsideSpawn(ResumeCase):
 
     def test_a_runner_with_no_recorded_pid_stops_the_resume_until_it_is_gone(self):
         ctx = self.case(orphan=False)
-        res = kill.run_cli(['run', '--plan', PLAN], ctx.state, 'proc.runner.spawned',
+        self.start([*SLEEPER, '--no-color', OTHER_PLAN], self.dir)  # it does not hold this resume
+        res = kill.run_cli(['run', '--plan', self.plan], ctx.state, 'proc.runner.spawned',
                            cwd=ctx.repo, env=ctx.env)
         self.assertEqual(res.returncode, 0, kill.explain(res))
         run = json.loads(res.stdout.strip().splitlines()[-1])['session']
@@ -1718,9 +1728,9 @@ class ResumedCommand(kill.KillCase):
 
     def test_an_old_session_with_few_keys(self):
         common.write_json(self.state / 'sessions' / OLD / 'session.json',
-                          {'argv': [sys.executable, PLAN]})
+                          {'argv': [sys.executable, self.plan]})
         command, decisions = sessions.resumed_command(OLD, '/bin/ralphex')
-        self.assertEqual(command, {'argv': [sys.executable, PLAN], 'cli_args': [],
+        self.assertEqual(command, {'argv': [sys.executable, self.plan], 'cli_args': [],
                                    'policy': mock.ANY})
         self.assertTrue(command['policy'])
         self.assertEqual(decisions, [])
