@@ -2,7 +2,8 @@
 
 An open question alone does not prove that its sender waits: the worker may have died or moved
 on. A worker waits only when it holds a live `question wait` lease (flows.lease_file: `holding`,
-the command `question wait` and a time newer than the watch gap). A session waits when it is
+the command `question wait` and a time newer than the watch gap), or when its claim has a handoff
+(`flow handoff`: it ended on purpose, and the driver waits for it). A session waits when it is
 alive and its prompt is bound to an open question.
 
 `flow status` and `flow next` show the result as `waiting for you`. This module imports only
@@ -11,7 +12,7 @@ flows.py does not import it: there is no import cycle.
 """
 from . import common
 from .common import read_json
-from .flows import flow_questions, lease_file, status, step_id, unanswered
+from .flows import flow_questions, lease_file, load_flow, status, step_id, unanswered
 
 WAIT_COMMAND = 'question wait'
 
@@ -22,6 +23,13 @@ def lease_waits(flow, worker):
     lease = lease if isinstance(lease, dict) else {}
     return bool(lease.get('holding')) and lease.get('command') == WAIT_COMMAND \
         and common.now() - (lease.get('t') or 0) < common.WATCH_GAP_S
+
+
+def held_claims(info):
+    """{worker: claim} of the active claims of a flow.json that have a handoff."""
+    claims = (info or {}).get('workers') or {}
+    return {label: dict(claim, worker=label) for label, claim in claims.items()
+            if claim.get('state') == 'active' and claim.get('handoff')}
 
 
 def session_waits(q):
@@ -47,10 +55,11 @@ def waiting_map(flow, open_=None):
     """
     open_ = open_questions(flow) if open_ is None else open_
     workers, sessions, checked = {}, {}, {}
+    handed = held_claims(load_flow(flow)) if open_ else {}
     for q in open_:
         sender = q.get('from')
         if sender not in checked:
-            checked[sender] = bool(sender) and lease_waits(flow, sender)
+            checked[sender] = bool(sender) and (sender in handed or lease_waits(flow, sender))
         if checked[sender]:
             workers.setdefault(sender, q['qid'])
         if q.get('session') and q['session'] not in sessions and session_waits(q):
@@ -71,14 +80,15 @@ def waiting_stories(info, workers):
 def status_view(flow):
     """flows.status plus who waits for the user.
 
-    Each active claim gets `activity`: `waiting for you: <qid>` or `working`. A worker with an
-    open question but no live `question wait` lease is `working` and has `question_open`. The
-    top-level `waiting_for_you` lists the waiting workers and sessions; a waiting session
+    Each active claim gets `activity`: `waiting for you: <qid>`, `handed off` (also with its
+    `handoff` record) or `working`. A worker with an open question but no live `question wait`
+    lease and no handoff is `working` and has `question_open`. The top-level `waiting_for_you` lists the waiting workers and sessions; a waiting session
     entry has `waiting_for_you` too.
     """
     out = status(flow)
     open_ = open_questions(flow)
     workers, sessions = waiting_map(flow, open_)
+    handed = held_claims(load_flow(flow))
     asked = {}
     for q in open_:
         asked.setdefault(q.get('from'), q['qid'])
@@ -86,8 +96,13 @@ def status_view(flow):
         if claim.get('state') != 'active':
             continue
         label = claim['worker']
+        if label in handed:
+            claim['handoff'] = handed[label]['handoff']
         if label in workers:
             claim['activity'] = f'waiting for you: {workers[label]}'
+            continue
+        if label in handed:
+            claim['activity'] = 'handed off'
             continue
         claim['activity'] = 'working'
         if label in asked:

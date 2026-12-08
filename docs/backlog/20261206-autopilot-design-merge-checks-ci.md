@@ -15,9 +15,10 @@ priority: P2
 
 - [ ] `design merge` reads the checks of the story pull request (`gh`, `glab`) and refuses a merge while a check fails or runs.
 - [ ] A repository with no checks, and a host with no tool, merge as today.
-- [ ] The worker rules tell the story worker to wait for the checks and to fix a failure.
+- [x] The worker rules tell the story worker to wait for the checks and to fix a failure. (Story 9: "Story Worker" in `worker.md`.)
 - [ ] Tests cover passed, failed, running and missing checks.
 
 ## Related work
 
-- None recorded.
+- `ciwait.look_up` reads the checks of a pull or merge request (Story 9, `flow handoff --ci`). `design merge` can use it.
+- After a failed CI wait, `flow recover` gives no merge command. But the claim of the new worker removes that result. If this worker is then lost, `flow recover` gives the merge command again.

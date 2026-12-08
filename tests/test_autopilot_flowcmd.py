@@ -479,7 +479,8 @@ class StoryNames(FlowState):
         self.assertIn('[Story 2: Digest setups] • Commit abc123: add the cache', lines)
         common.write_json(sdir / 'seen.json', {'seq': 0})
         res = subprocess.run([sys.executable, str(DRIVER), 'flow', 'next', '--flow', flow,
-                              '--timeout', '1'], cwd=self.repo, env=self.env,
+                              '--timeout', '1'], cwd=self.repo,
+                             env=dict(self.env, AUTOPILOT_HOLD_S='0'),  # no wait for a commit
                              capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertIn('[Story 2: Digest setups · run] • Commit abc123: add the cache',
                       res.stdout.splitlines())

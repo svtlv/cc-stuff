@@ -313,6 +313,8 @@ class PromptMixin:
         if not waiting or msg.get('prompt_id') != waiting.get('id'):
             self.event('stale-answer', summary=msg.get('summary', ''))
             return True
+        if waiting.get('login'):  # a prompt of the driver: no runner waits for it
+            return self.login_answered(msg)
         return self.deliver(waiting, msg['send'], msg.get('summary', ''),
                             msg.get('by', 'user'), msg.get('reason'),
                             recommended=msg.get('recommended'), waited=msg.get('waited_min'),

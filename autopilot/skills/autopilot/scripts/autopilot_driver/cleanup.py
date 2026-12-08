@@ -17,7 +17,7 @@ from .gitlock import git_lock
 from .ini import router_log_path
 from .layout import inside
 from .publish import pr_tool
-from .remotes import git_remote, remote_sha
+from .remotes import git_remote, remote_sha, view_argv
 from .routerlog import KEPT_LOG
 from .steps import git, is_ancestor, require_step, tail, untracked_configs
 from .worktree import RUNNER_PROGRESS, branch_owner, porcelain_paths, worktree_of
@@ -195,11 +195,7 @@ def clean_story(flow, sid):
 
 def pr_state(repo, host, url):
     """(state: 'merged', 'open' or 'closed', head commit) of the pull request at url."""
-    if host == 'github':
-        argv = ['gh', 'pr', 'view', url, '--json', 'state,headRefOid']
-    else:  # glab takes only the number, so the repository is apart
-        argv = ['glab', 'mr', 'view', url.rstrip('/').rsplit('/', 1)[-1], '--repo',
-                url.split('/-/')[0], '--output', 'json']
+    argv = view_argv(host, url, 'state,headRefOid')
     code, view = common.run_quiet(argv, cwd=str(repo), timeout=60, stderr=False)
     try:
         found = json.loads(view) if code == 0 else None

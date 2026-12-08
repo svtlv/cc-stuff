@@ -2,28 +2,21 @@
 
 The linked records contain the requirements, status, and owner decisions. This order follows their recorded priorities. It does not change the feature step IDs or authorize implementation. Each item stays in `docs/backlog/<YYYYMMDD>-<slug>.md` until the fixing commit removes it.
 
-## First: supervisor survival (`worth: yes`)
-
-1. [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md) (P1).
-   Record the Orca host-lifetime probe result. The watchdog, the lost-supervisor reports and their tests are done (Story 8), and so is the account-switch restart (Story 6). The account-sharing advice is done (Story 5: `limits.md` and setup).
-
 ## Next: remaining fixes and features (`worth: yes`)
 
-2. [Continue at the limit reset](20261204-autopilot-flow-no-auto-continue-after-limit.md) (P1).
-   Arrange a wake-up outside the limited chat. Run the account and quota check before recovery.
-3. [Add background partner mode](20261201-partner-background-mode.md) (P2).
+1. [Add background partner mode](20261201-partner-background-mode.md) (P2).
    Feature step 3: select the mode in a design. Complete it before feature step 2 below.
-4. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
+2. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
    Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
-5. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
+3. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
-6. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-7. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
-    `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
-8. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
-    The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
-9. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
-    A rerun at once reports a false error; the next rerun reuses the request.
+4. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
+5. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+   `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
+6. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+   The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
+7. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+   A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
 
@@ -37,7 +30,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 
 [Autopilot 2.0.0](../plans/20261201-autopilot-2-orchestrator.md) reached the default branch in [PR #2](https://github.com/svtlv/cc-stuff/pull/2). Its post-completion checks still require real SIMPLE and COMPLEX flows, Codex with and without subagents, host plugin validation, and cross-platform CI evidence. The checked implementation tasks do not prove those manual checks.
 
-The runner-lifetime and reset-wake items have different required results. Persistent ralphex resume is a cross-repository dependency, not a duplicate or completed work on this branch. Keep their individual acceptance criteria and the owner's feature step IDs.
+Persistent ralphex session resume is a cross-repository dependency, not completed work of this repository. Keep the owner's feature step IDs.
 
 ## Actionable (`worth: yes`)
 
@@ -56,6 +49,8 @@ The runner-lifetime and reset-wake items have different required results. Persis
   `ProbeStart` fails alone, and two test files then use the real home folder.
 - [Let two test runs on one machine not disturb each other](20261207-autopilot-parallel-test-runs.md) (P3).
   A fake runner of another worktree makes a resume test fail.
+- [Give the stop-after-task tests no time window](20261208-autopilot-stop-after-task-test-race.md) (P3).
+  On a loaded machine the fake runner ticks task 2 before the stop.
 - [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
   `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
 - [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).
@@ -86,5 +81,16 @@ The runner-lifetime and reset-wake items have different required results. Persis
 - [Limit the restarts of a lost session by a worker](20261207-autopilot-worker-restart-has-no-budget.md) (P3).
 - [Simplify the agent rule and the setup lines of doctor](20261208-autopilot-simplify-setup-checks.md) (P3).
   Four functions hold the agent rule, and doctor keys its setup lines by their text.
+- [Give a run with no flow the Orca chat target](20261208-autopilot-standalone-run-no-orca-chat.md) (P3).
+  In an Orca chat, its wake line is only a desktop notification.
+- [Send a line for a run end after the last wake line](20261208-autopilot-wake-cap-silences-later-end.md) (P3).
+  After 4 wake lines that no chat took, a later run end sends no line.
+- [Arm a wake-up for a limit that gives its reset only as text](20261208-autopilot-text-reset-gets-no-wake-up.md) (P3).
+  With no disk record of the CLI, such a limit gets no wake-up.
+- [Cancel the login question when the watchdog gives up on a paused run](20261208-autopilot-login-question-after-watchdog-gives-up.md) (P3).
+- [Let the watchdog compare the selected Orca profile](20261208-autopilot-watchdog-ignores-orca-profile.md) (P3).
+  A profile switch with no new chat call moves no run.
+- [Wake a chat that hits a limit while no runner is limited](20261208-autopilot-chat-only-limit-no-wake-up.md) (P3).
+  Such a flow continues only after a message of the user.
 - [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
   The restart cannot resume the session, and no decision line says it.

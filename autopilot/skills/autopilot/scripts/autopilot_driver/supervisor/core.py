@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import common, hostenv, resumematch
+from .. import common, hostenv, loginwait, resumematch
 from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
@@ -38,6 +38,7 @@ class SupervisorCore(RestoreMixin):
         self.meta = read_json(self.sdir / 'session.json')
         self.state = read_json(self.sdir / 'state.json', {}) or {}
         self.restored = None    # the lost session whose state this supervisor took over
+        self.dropped_login = None  # its login pause, when this one runs on another account
         prior = self.prior_state()
         self.drop_ended_state()
         self.state.update({'status': 'running', 'pid': os.getpid(), 'attempt': 0,
@@ -80,6 +81,7 @@ class SupervisorCore(RestoreMixin):
         self.state.setdefault('task_log', {})
         self.router_mark = None  # (agrouter.log path, size) when a codex step started
         self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
+        self.refused_login = None  # the tool whose login failed the last attempt (classify)
         # a restored limit that the new runner has not come to yet: its start lines do not end it
         self.limit_kept = bool(self.restored and self.state.get('limit'))
         try:
@@ -377,6 +379,16 @@ class SupervisorCore(RestoreMixin):
             or next((l for l in reversed(lines) if EXIT_RE.search(l)), None)
         err = err or (lines[-1] if lines else 'exited without output')
         text = '\n'.join(lines[-30:])
+        # before `fatal`, which has "authentication": a login that stopped working pauses the
+        # run. The error is fixed text: the lines of the runner can hold an account name
+        section = self.state.get('section')
+        # in an external review each step that is not Claude's is the reviewer's
+        reviewer = self.state.get('phase') == 'external review' \
+            and not (section or '').startswith('claude')
+        self.refused_login = loginwait.failed_tool(
+            lines, 'codex' if reviewer or self.codex_step(section) else 'claude')
+        if self.refused_login:
+            return 'login', f'the {self.refused_login} login does not work'
         if FATAL_RE.search(text):
             return 'fatal', err
         # a runner that failed before it came to a restored limit did not fail because of it
@@ -400,7 +412,7 @@ class SupervisorCore(RestoreMixin):
             self.event('stopped', reason=problem)
             return
         self.report_restored()
-        if not self.wait_restored_limit():
+        if not self.wait_restored_limit() or not self.wait_restored_login():
             return
         max_restarts = int(self.meta.get('max_restarts', 5))
         streak, last_sig = 0, None
@@ -440,7 +452,10 @@ class SupervisorCore(RestoreMixin):
             self.state['last_error'] = err
             with self.lock:
                 recent = '\n'.join(self.buf.splitlines()[-60:])
-            if self.state.get('phase') == 'external review' and CODEX_DOWN_RE.search(recent) \
+            # a login error names its tool: the one of Claude never skips the review
+            codex_down = self.refused_login == 'codex' if self.refused_login \
+                else CODEX_DOWN_RE.search(recent)
+            if self.state.get('phase') == 'external review' and codex_down \
                     and not self.state.get('skip_external') and self.meta.get('executor') != 'codex':
                 self.state['skip_external'] = True
                 log_decision(self.sdir, kind='recovery', by='autopilot',
@@ -451,6 +466,7 @@ class SupervisorCore(RestoreMixin):
                 self.state['restarts'].append({'t': time.strftime('%H:%M:%S'), 'error': err,
                                                'category': 'review-skipped', 'exit_code': rc})
                 continue
+            why = None  # why no other tool takes over from a logged-out Claude
             if self.meta.get('executor') == 'claude' and category != 'limit' \
                     and self.state.get('phase') != 'external review' \
                     and CLAUDE_DOWN_RE.search('\n'.join(clean_line(l) for l in recent.splitlines())):
@@ -476,11 +492,15 @@ class SupervisorCore(RestoreMixin):
                                restart=len(self.state['restarts']), executor='codex')
                     continue
                 reason = blocker if codex['usable'] else codex['reason']
-                self.state['status'] = 'failed'
-                log_decision(self.sdir, kind='recovery', by='autopilot',
-                             text=f'Claude unavailable; Codex fallback unavailable: {reason}', reason=err)
-                self.event('failed', error=err, category='fatal', exit_code=rc,
-                           reason=f'Claude unavailable; Codex fallback unavailable: {reason}')
+                why = f'Claude unavailable; Codex fallback unavailable: {reason}'
+                if category != 'login':  # a login that stopped working waits for the user
+                    self.state['status'] = 'failed'
+                    log_decision(self.sdir, kind='recovery', by='autopilot', text=why, reason=err)
+                    self.event('failed', error=err, category='fatal', exit_code=rc, reason=why)
+                    return
+            if category == 'login':
+                if self.wait_out_login(self.refused_login, why):
+                    continue
                 return
             if category == 'limit':
                 if self.wait_out_limit(err):

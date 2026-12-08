@@ -1,9 +1,17 @@
-"""Wake the owner chat: its terminal tab, the typed wake line and desktop notices."""
+"""Wake the owner chat: its terminal tab or its Orca chat, the wake line and desktop notices.
+
+The wake line goes to one target only, in this order (`deliver`): typed into the tab, else
+`orca agent send`, else a desktop notification. A missing or failed command goes to the next.
+"""
+import contextlib
 import os
 import shutil
 import sys
 
 from . import common
+
+SENT_TO_AGENT = 'sent to the Orca chat'
+NOTIFIED = 'notification'
 
 
 def host_session_id():
@@ -74,20 +82,91 @@ def wake_argv(tab, text):
     return argv
 
 
-def notify(title, text):
-    """A desktop notification on macOS or Linux; the status: sent, no-tool or failed.
+def own_agent():
+    """The Orca chat of this command, when `orca agent send` can reach it; else None.
 
-    no-tool: no `osascript` and no `notify-send`, or Windows. failed: the tool exited with a
-    non-zero code or did not start. The title and the text reach the tool as argv items, so
-    a quote or a backslash in them cannot change an AppleScript.
+    An Orca chat has an agent id and no terminal tab. The record keeps the resolved `orca` path:
+    the supervisor and the watchdog have no ORCA_* variable.
     """
+    agent = os.environ.get('ORCA_AGENT_SESSION_ID', '').strip()
+    orca = agent and shutil.which(os.environ.get('ORCA_CLI_COMMAND') or 'orca')
+    # a relative result is a file of the current folder: another process must never start it
+    return {'id': agent, 'bin': orca} if orca and os.path.isabs(orca) else None
+
+
+def targets_of(record, owner, tab, agent):
+    """The `tab` and `agent` of a flow or session record after a call of the chat `owner`.
+
+    A new chat, and a call with a target of its own, replaces both: nothing goes to a pane or a
+    chat of an earlier owner. A call with no target of the same (or an unknown) chat keeps them.
+    """
+    if tab or agent or (owner and record.get('owner') != owner):
+        return {'tab': tab, 'agent': agent}
+    return {'tab': record.get('tab'), 'agent': record.get('agent')}
+
+
+def send_commands(record, text):
+    """[(how, argv)] for each target of record that a command can reach, in their order."""
+    tab, agent, found = record.get('tab'), record.get('agent'), []
+    with contextlib.suppress(LookupError, StopIteration, TypeError):  # a damaged record
+        if tab:
+            found.append((f"typed into the {tab['kind']} tab", wake_argv(tab, text)))
+    with contextlib.suppress(LookupError, TypeError):
+        if agent:
+            found.append((SENT_TO_AGENT, [agent['bin'], 'agent', 'send', agent['id'], text]))
+    return found
+
+
+def deliver(record, text, notice):
+    """Bring the wake line text to the chat of record (its `tab` and `agent`), else show notice.
+
+    text and notice are fixed text and ids only, never repository text: the chat reads the line
+    as a message of the user. Returns (how, error): how is `typed into the <kind> tab`,
+    SENT_TO_AGENT or NOTIFIED; error is the end of the output of the last failed command, or None.
+    """
+    error = None
+    for how, argv in send_commands(record, text):
+        code, out = common.run_quiet(argv, timeout=20)
+        if code == 0:
+            return how, error
+        error = out[-200:]
+    notify('autopilot', notice)
+    return NOTIFIED, error
+
+
+def fallback_target():
+    """The first target that `deliver` has for the chat of this command: `tab` (with the kind of
+    the terminal), `agent`, `notification` or `none`, as (target, kind or None). It sends
+    nothing."""
+    tab = own_tab()
+    if tab:
+        return 'tab', tab['kind']
+    if own_agent():
+        return 'agent', None
+    return ('notification' if notice_argv('autopilot', '') else 'none'), None
+
+
+def notice_argv(title, text):
+    """The command of a desktop notification on macOS or Linux, or None: no `osascript`, no
+    `notify-send`, or Windows. The title and the text are argv items, so a quote or a backslash
+    in them cannot change an AppleScript."""
     if sys.platform == 'darwin' and shutil.which('osascript'):
-        argv = ['osascript', '-e', 'on run argv',
+        return ['osascript', '-e', 'on run argv',
                 '-e', 'display notification (item 1 of argv) with title (item 2 of argv)',
                 '-e', 'end run', '--', text, title]  # `--`: a text with a leading dash is no option
-    elif not common.WINDOWS and shutil.which('notify-send'):
-        argv = ['notify-send', '--', title, text]
-    else:
+    if not common.WINDOWS and shutil.which('notify-send'):
+        return ['notify-send', '--', title, text]
+    return None
+
+
+def notify(title, text):
+    """Show a desktop notification; the status: sent, no-tool or failed.
+
+    no-tool: this system has no command for it (`notice_argv`). failed: the tool exited with a
+    non-zero code or did not start.
+    """
+    argv = notice_argv(title, text)
+    if not argv:
         return 'no-tool'
     code, _ = common.run_quiet(argv)
     return 'sent' if code == 0 else 'failed'

@@ -32,8 +32,10 @@ model and describe it as a review by the other model.
 
 If a Claude-configured session cannot start, the driver switches that
 session to Codex when Codex is usable and configured for implementation.
-It also recovers this way when Claude reports a missing executable or
-login failure during planning or execution. Phase model flags are reset
+It also recovers this way when Claude reports a missing executable or that it
+is not logged in during planning or execution. An expired login pauses the run
+instead, as does a missing login with no usable Codex ("The Expired Login" in
+`driver.md`). Phase model flags are reset
 to `:` so Claude model names do not reach Codex; the change is logged and
 the repository config stays unchanged. Completed checkboxes are kept.
 The interrupted agent session is not: Codex starts a new one, and the

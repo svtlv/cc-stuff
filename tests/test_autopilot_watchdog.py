@@ -20,8 +20,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, acctswitch, chataccount, cli, common, control, events, flows, guard, hostenv, journal, sessions, watchdog,
-    watchdogjob)
+    account, acctswitch, chataccount, cli, common, control, events, flows, guard, hostenv, journal, sessions, wake,
+    watchdog, watchdogjob)
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_restore as restores  # noqa: E402
 from test_autopilot_guard import FLOW, LOST, NEW, OLD, T  # noqa: E402
@@ -736,7 +736,7 @@ class WakeLine(CheckCase):
             self.typed.append(argv)
             return self.typing, ''
         for target, name, new in ((common, 'run_quiet', run),
-                                  (watchdog, 'notify', mock.Mock(return_value='sent'))):
+                                  (wake, 'notify', mock.Mock(return_value='sent'))):
             patcher = mock.patch.object(target, name, new)
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)

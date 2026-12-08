@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import (capabilities, classifier, common, configchanges, gate, jobs, notify, resumematch,
-               sleepguard, tools, watchdog)
+               sleepguard, tools, wake, watchdog)
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
 from .findcli import find_cli
@@ -39,6 +39,25 @@ LAUNCH_NOTE = ('preferred is the method a new launch tries first, from the tools
 SLEEP_NOTE = ('the assertion stops only the automatic idle sleep while a run is active; a sleep '
               'that the user starts (lid close, sleep command) still stops the run and its limit '
               'retries')
+WAKE_NOTE = 'autopilot cannot confirm that this host continues a limited chat on its own'
+# what the watchdog does at the wake time, for each target of `wake.fallback_target`
+WAKE_FALLBACKS = {'tab': 'types a line into this {} tab',
+                  'agent': 'sends a line to this Orca chat with `orca agent send`',
+                  'notification': 'shows a desktop notification'}
+
+
+def wake_report():
+    """`{auto_continue, fallback, text}` of a usage limit of the chat. No host can be asked
+    whether it continues a limited chat, so `auto_continue` is always `unconfirmed`. `fallback`
+    is the target of this terminal for the wake line of the watchdog, and `text` says both."""
+    target, kind = wake.fallback_target()
+    if target == 'none':
+        text = (f'{WAKE_NOTE}, and this terminal has no fallback (no tab to type into, no Orca '
+                'chat, no notification tool): after the reset, send a message in the chat')
+    else:
+        text = (f'{WAKE_NOTE}. Fallback: at the reset the autopilot watchdog '
+                f'{WAKE_FALLBACKS[target].format(kind)}')
+    return {'auto_continue': 'unconfirmed', 'fallback': target, 'text': text}
 
 
 def active_launches(sessions):
@@ -510,6 +529,7 @@ def cmd_doctor(args):
     info['sessions'] = active_launches(sessions)
     info['sleep_guard'] = sleep_guard_report(info['sessions'])
     info['watchdog'] = watchdog.status()
+    info['wake'] = wake_report()
     if args.json:
         emit(info)
         return

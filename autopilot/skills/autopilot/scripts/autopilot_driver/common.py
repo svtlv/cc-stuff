@@ -46,7 +46,8 @@ WAKE_EVERY_S = float(os.environ.get('AUTOPILOT_WAKE_EVERY_S', 1200))
 LINGER_S = float(os.environ.get('AUTOPILOT_LINGER_S', 6 * 3600))
 WAKE_CHECK_S = float(os.environ.get('AUTOPILOT_WAKE_CHECK_S', 15))
 WAKE_EVENTS = {'task-done', 'phase-start', 'all-tasks-done', 'restart', 'failed', 'done', 'stopped',
-               'stalled', 'router-fallback', 'limit', 'limit-cleared', 'needs-input', 'auto-answered'}
+               'stalled', 'router-fallback', 'limit', 'limit-cleared', 'needs-input', 'auto-answered',
+               'login'}
 
 # a chat restarts its watch within this time; a worker renews its lease within it too
 WATCH_GAP_S = float(os.environ.get('AUTOPILOT_WATCH_GAP_S', 180))

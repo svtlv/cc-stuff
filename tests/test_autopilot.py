@@ -264,11 +264,21 @@ FAKE = textwrap.dedent('''\
     if mode == 'gates':
         # a run that the test leads: each task and each review round ends when its gate, a file
         # in FAKE_GATES, is there. The wait prints nothing: the runner outlives its supervisor.
-        import time
+        # A file `limit` there ends one wait as a usage limit that resets after that many seconds.
+        import datetime, time
         def wait_gate(name):
             for _ in range(6000):
                 if Path(os.environ['FAKE_GATES'], name).exists():
                     return
+                limit = Path(os.environ['FAKE_GATES'], 'limit')
+                if limit.exists():
+                    when = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+                        seconds=int(limit.read_text()))
+                    limit.unlink()
+                    out("agrouter: You've hit your limit; weekly subscription quota exhausted; "
+                        'resets at ' + when.strftime('%Y-%m-%dT%H:%M:%SZ'))
+                    out('error: detected "You' + "'" + 've hit your limit" in claude output')
+                    sys.exit(1)
                 time.sleep(0.05)
             sys.exit(3)  # the test is gone
         def section(name):
@@ -1285,8 +1295,14 @@ class DoctorLaunch(unittest.TestCase):
     def test_the_text_form_of_doctor_prints_the_new_keys(self):
         res = subprocess.run([sys.executable, str(DRIVER), 'doctor'], cwd=self.repo, env=self.env,
                              capture_output=True, text=True, encoding='utf-8', timeout=60)
-        for key in ('supervisor_launch:', 'sessions:', 'sleep_guard:'):
+        for key in ('supervisor_launch:', 'sessions:', 'sleep_guard:', 'wake:'):
             self.assertIn(key, res.stdout)
+
+    def test_doctor_cannot_confirm_a_host_auto_continue_and_names_the_fallback(self):
+        wake_key = self.doctor_json()['wake']
+        self.assertEqual(wake_key['auto_continue'], 'unconfirmed')
+        self.assertIn(wake_key['fallback'], ('tab', 'agent', 'notification', 'none'))
+        self.assertIn('cannot confirm', wake_key['text'])
 
 
 class DoctorSleepGuardReport(unittest.TestCase):
@@ -3487,13 +3503,13 @@ class SupervisorUnits(unittest.TestCase):
         self.sup.unwatched_since = common.now() - 3600
         attention = supervisor.attention
         with unittest.mock.patch.object(attention, 'wake_mode', return_value='type'), \
-                unittest.mock.patch.object(attention, 'notify') as notify, \
+                unittest.mock.patch.object(wake, 'notify') as notify, \
                 unittest.mock.patch.object(attention, 'watch_status',
                                            return_value={'watched': False, 'reported': False}):
             self.sup.check_wake()
         notify.assert_called_once()
-        wake = self.sup.state['events'][-1]
-        self.assertEqual((wake['kind'], wake['how'], wake['why']),
+        event = self.sup.state['events'][-1]
+        self.assertEqual((event['kind'], event['how'], event['why']),
                          ('wake', 'notification', 'a question is waiting'))
 
     def run_supervisor(self, ralphex_cfg, cli_args=(), router_cfg='', executor='claude'):

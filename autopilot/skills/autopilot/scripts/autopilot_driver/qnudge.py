@@ -3,9 +3,9 @@
 A chat that showed a question ends its turn. Claude Code wakes again by the completion notice
 of its background `flow next`. A host without such a notice (Codex) has nothing that runs
 while the turn is over, so `question shown --nudge` starts a detached timer process. It makes
-no model call. It types one wake line into the tab of the flow's chat at the reminder time and
-at the deadline (without a tab it shows a desktop notification). At the deadline it first
-runs the queue sweep, so the recommended answer is taken even when the chat is idle.
+no model call. It sends one wake line to the flow's chat (wake.deliver) at the reminder time and
+at the deadline. At the deadline it first runs the queue sweep, so the recommended answer is
+taken even when the chat is idle.
 
 This module imports `questions`, so `questions` cannot import it.
 """
@@ -17,7 +17,7 @@ import time
 from . import common, qshow, questions, timing
 from .common import now, read_json, write_json
 from .flows import FlowError, flow_questions, load_flow, run_flow_command, watcher_state
-from .wake import notify, own_tab, wake_argv, wake_mode
+from .wake import deliver, notify, own_agent, own_tab, wake_mode
 
 POLL_S = float(os.environ.get('AUTOPILOT_NUDGE_POLL_S', 5))  # how often the nudge looks
 
@@ -80,20 +80,16 @@ def chat_knows(flow, q):
 
 
 def wake_chat(flow, qid):
-    """Type the wake line into the tab of the flow's chat; a notification without a tab.
+    """Send the wake line to the flow's chat (wake.deliver).
 
-    Returns how it woke: typed, notification, or off (AUTOPILOT_WAKE=off, for tests).
+    Returns how it woke (see wake.deliver), or off (AUTOPILOT_WAKE=off, for tests).
     """
     if wake_mode() == 'off':
         return 'off'
-    tab = (load_flow(flow) or {}).get('tab')
-    text = f'autopilot: question {qid} waits: run AP flow next --flow {flow}'
-    if tab:
-        code, _ = common.run_quiet(wake_argv(tab, text), timeout=20)
-        if code == 0:
-            return 'typed'
-    notify('autopilot', f'{flow}: question {qid} waits for you. Open the chat that runs it.')
-    return 'notification'
+    how, _ = deliver(load_flow(flow) or {},
+                     f'autopilot: question {qid} waits: run AP flow next --flow {flow}',
+                     f'{flow}: question {qid} waits for you. Open the chat that runs it.')
+    return how
 
 
 def run(flow, qid):
@@ -150,16 +146,11 @@ def launch_timer(tid):
     return 'started'
 
 
-def wake_timer(tab, tid, why):
-    """Type the wake line of ask-timer `tid` into the tab; a notification without a tab."""
-    if wake_mode() == 'off':
-        return
-    text = f'autopilot: timer {tid} {why}: run AP ask-timer wait --id {tid}'
-    if tab:
-        code, _ = common.run_quiet(wake_argv(tab, text), timeout=20)
-        if code == 0:
-            return
-    notify('autopilot', f'Timer {tid} {why}. Open the chat that asked the question.')
+def wake_timer(chat, tid, why):
+    """Send the wake line of ask-timer `tid` to chat, its tab and agent (wake.deliver)."""
+    if wake_mode() != 'off':
+        deliver(chat, f'autopilot: timer {tid} {why}: run AP ask-timer wait --id {tid}',
+                f'Timer {tid} {why}. Open the chat that asked the question.')
 
 
 def run_timer(tid):
@@ -168,7 +159,8 @@ def run_timer(tid):
     It reads the timer again at every look, so `ask-timer extend` moves its times. It ends
     when the timer is not pending or has no deadline. It never calls a model.
     """
-    tab = own_tab()  # the process runs in the environment of the chat that started it
+    # the process runs in the environment of the chat that started it
+    chat = {'tab': own_tab(), 'agent': own_agent()}
     begun, reminded_at = now(), None
     while True:
         t = read_json(timing.timer_path(tid), None)
@@ -182,9 +174,9 @@ def run_timer(tid):
             if remind_at and not t.get('reminded') and remind_at != reminded_at \
                     and now() >= remind_at:
                 reminded_at = remind_at
-                wake_timer(tab, tid, 'reminder')
+                wake_timer(chat, tid, 'reminder')
             if now() >= t['deadline']:
-                wake_timer(tab, tid, 'expired')
+                wake_timer(chat, tid, 'expired')
                 return
         time.sleep(POLL_S)
 

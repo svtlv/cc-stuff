@@ -91,7 +91,22 @@ The gate is ready when `setup_gate.ready` of `doctor` and `ready` of
 `setup-check` are both true. An item with `ready: null` is "not checked" and
 never blocks. Show each line of `warnings` (for example a hand-written
 Codex wrapper that may drop arguments) once, and ask nothing about it. With
-a ready gate and no optional item, say nothing and continue.
+a ready gate and no optional item, ask nothing and continue.
+
+## A Limit of the Chat
+
+Autopilot cannot confirm that a host continues a limited chat on its own.
+`wake.text` of `doctor` says this and names the fallback of this terminal.
+Say it in one line, once in a conversation, after the first check. It is no
+gate item and no question: continue at once. Only a flow gets a wake-up at the
+reset. For a run or a plan with no flow, do not say the fallback line.
+
+| `wake.fallback` | At the reset, the watchdog |
+|---|---|
+| `tab` | types a line into the terminal tab of the chat |
+| `agent` | sends a line to the Orca chat with `orca agent send` |
+| `notification` | shows a desktop notification |
+| `none` | cannot reach the chat: the user sends a message after the reset |
 
 ## A Required Item
 

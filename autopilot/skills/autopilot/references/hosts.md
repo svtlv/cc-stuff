@@ -35,22 +35,76 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Neither | Run `next --timeout 60` and `ask-timer wait --max 60` in the foreground in a loop, posting updates between calls | Runner prompts still auto-answer on the driver's timer |
 | Question tool (AskUserQuestion and similar) | Only for an untimed question, and only when the user wrote in the last 5 minutes ("Showing a Question") | Numbered options in plain text |
 | Push notification tool (Claude Code: `PushNotification`) | One push for each shown question and each re-post | `AP question shown <qid> --notify` or `AP notify`: a desktop notification on macOS and Linux |
-| Terminal that can be typed into (Orca tab, tmux, WezTerm, kitty or iTerm2) | The supervisor wakes the owner chat after its usage limit by typing one line: any provider (`control.md`) | Desktop notification |
-| Scheduled prompts (Claude Code: `CronCreate`) | Optional chat wake cron when the tab cannot be typed into: it wakes an idle chat (`control.md`) | Typed wake line, notification |
+| Terminal that can be typed into (Orca tab, tmux, WezTerm, kitty or iTerm2) | The supervisor wakes the owner chat after its usage limit by typing one line: any provider (`control.md`) | Orca chat message, else desktop notification |
+| Orca chat session (`ORCA_AGENT_SESSION_ID` and the `orca` command), only in a flow | The same line goes to the chat with `orca agent send` | Desktop notification. Every other terminal and Codex need no Orca |
+| Scheduled prompts (Claude Code: `CronCreate`) | The wake-up of a limited flow ("Waking a Limited Chat"). Also the optional chat wake cron when the tab cannot be typed into: it wakes an idle chat (`control.md`) | Typed wake line, notification |
 | User job manager of the system (launchd, `systemd --user`, Task Scheduler) | Keeps the watchdog alive, which restarts a lost supervisor with no chat and no tool of the host, the same in every host (`control.md`). It starts the watchdog again after a kill and at the login | A detached watchdog process: no restart after a kill and no start at the login |
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
 | Chat id in the environment (Claude Code: `CLAUDE_CODE_SESSION_ID`; Codex: `CODEX_THREAD_ID`) | Tells the owner chat from another chat; the hooks and `flow next` then see a change of its account | A flow or session with no owner counts every `flow next` and `next` call as its chat. With no hooks, the account check is the start of the next `flow next` or `next` ("Check the Account First" in `limits.md`). To continue the work of a chat with an id in a host without one, log in to the new account, then run `AP stop <session>` and `AP resume <session>` |
 | Loading a skill by name (Skill tool, `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
 | Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
+| Plugin agent `autopilot:story-worker` (Claude Code with this plugin) | Starts each story worker with a prompt cache of 1 hour ("The Story Worker Agent" in `orchestrator.md`) | A general worker with the same brief, in Codex and in every other host, also in Claude Code with copied skills. Its prompt cache keeps the default of the host |
 
 A worker subagent never talks to the user and never uses a question tool:
 it sends critical questions to the flow's queue (`worker.md`). Only the
 orchestrator chat asks the user.
 
+The story worker agent sets `experimental: {cacheTtl: 1h}`. A
+`subagentPromptCacheTtl` setting or variable of the user wins over it. The
+field is experimental: when Claude Code drops it, the worker gets the cache
+time of Claude and nothing fails.
+
 A turn that ends while a session runs is fine only when something will wake
 the agent again (a completion notice). Without one, keep the turn active
 with foreground `next` calls until the session ends; the run itself
 continues either way, and `list`/`next` reattach later.
+
+## Long Waits of a Worker
+
+A worker waits with `question wait` and `next --worker`. Each return costs a
+model call, so each wait is as long as the host permits:
+
+| Host | Command limit | The wait |
+|---|---|---|
+| Claude Code | 10 minutes in the foreground | `question wait` with its default (540 s), `next --worker --timeout 540`; Bash timeout 600000 ms |
+| Codex | None for a process that the agent polls | `--timeout 6900`; poll the same process until it exits |
+| Another host | The limit of its command tool | `--timeout` below that limit; 240 when the limit is unknown |
+
+This is only for a worker. The `next` loop of a run with no flow does not
+change.
+
+## Waking a Limited Chat
+
+A limited flow always gets a recorded wake-up (`AP flow wake --at`, "Wake the
+Chat at the Reset" in `limits.md`). Then arm the wake tool of the host. Choose
+by capability:
+
+| The host has | Do at arm time |
+|---|---|
+| Its own continue after a limit | Use it, and arm a scheduled prompt too when there is one: autopilot cannot confirm the host setting |
+| A scheduled prompt (Claude Code: `CronCreate` with `recurring: false`, or an equal tool) | Arm it once for the wake time, with the wake prompt of `limits.md` |
+| No scheduled prompt (Codex, and most other hosts) | Nothing more: the watchdog wakes the chat |
+
+The watchdog is the fallback in every host. It needs no tool of the host:
+
+| The chat runs in | At the wake time the watchdog |
+|---|---|
+| An Orca tab, tmux, WezTerm, kitty or iTerm2 | types the wake line into the tab |
+| An Orca chat | sends the line with `orca agent send` |
+| Another terminal on macOS or Linux, or a failed command above | shows a desktop notification |
+| Another terminal on Windows | cannot reach the chat: the user sends a message after the reset |
+
+## Waits, Handoffs and Logins
+
+Each feature of a long run works without a tool of one host:
+
+| Feature | Claude Code | Codex | Another host or terminal |
+|---|---|---|---|
+| Continue a lost worker ("The Wake Path" in `orchestrator.md`) | `SendMessage` the brief to the subagent | A new subagent with the brief | A new subagent; with no subagents, the chat runs the item |
+| Handoff of a wait (`worker.md`) | The subagent ends; a story worker is `autopilot:story-worker` | The subagent ends; a general worker | The same. Inline mode hands off nothing |
+| Grouped updates of `flow next` | `flow next` in the background | Poll the same process | `flow next` in short chunks. The driver groups in each case |
+| Pause on an expired login ("Expired Login" in `orchestrator.md`) | Relay the question; the user runs `claude auth login` | The same; the user runs `codex login` | The same. The script sends a desktop notification on macOS and Linux |
+| Long waits | "Long Waits of a Worker" | The same table | The same table |
 
 ## Showing a Question
 
@@ -112,7 +166,8 @@ at the reminder time and at the deadline.
 |---|---|
 | Claude Code | The completion notice of `AP flow next` that runs in the background. Start it before the text, because a tool call cannot follow the text. |
 | Codex, and every host with no completion notice | `AP question shown --nudge`. A detached timer process (no model call) types one wake line into the owner tab at the reminder time and at the deadline. At the deadline it first takes the recommended answer, so the flow goes on when the chat is idle. |
-| No tab that can be typed into | A desktop notification. The reply of the user wakes the chat. |
+| No tab that can be typed into, in an Orca chat | The same line through `orca agent send`. |
+| Neither | A desktop notification. The reply of the user wakes the chat. |
 
 A Codex poll (`write_stdin`) needs an active turn, but the turn must end
 after the text. So do not wait for a poll in that turn. For an agent timer

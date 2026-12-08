@@ -52,6 +52,11 @@ the account first, then the quota ("Check the Account First" in `limits.md`).
 The watchdog resumes a lost session too, without the chat ("The Watchdog"
 below). Do not wait for it: only one new session starts.
 
+A part whose worker handed off a wait ("The Handoff" in `orchestrator.md`)
+gets no `watch`, no `question wait` and no `merge` item while the driver
+waits. When the wait is over, its item goes to a new worker under the same
+label. A kill loses no wait.
+
 Do not remove an `ops/` file by hand. The file is the journal of a command:
 it records the steps that are done. Without it, the next run cannot tell
 which steps to skip ("Kill Safety" in `driver.md`).
@@ -142,7 +147,8 @@ session. They block nothing: report them, and ask nothing.
 
 The watchdog is a plain process that looks at each session every 2 minutes.
 It resumes a lost session with `AP resume`, so a run continues also when no
-chat and no worker is alive.
+chat and no worker is alive. It also sends the wake line of a limited flow
+("Wake the Chat at the Reset" in `limits.md`).
 
 ```
 lost session ─► is a restart allowed? ── yes ─► limit open? ── no ──► AP resume
@@ -321,12 +327,12 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 | `agrouter: ... config` / exit 2 from the router | `AP config-show` the router configs, fix the key named in the error per `config-recipes.md`. | yes, except the API key |
 | `router-fallback` with code `request_too_long` | Not a failure: the run continues on the CLI defaults. Recommend the long-context keys (setup `reconfigure`, property 8) and apply them between tasks, after a `task-done` line ("Router Fallback: request_too_long" in `limits.md`). TypeSafe only. | yes (between tasks) |
 | `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. The new command costs the exact resume. Log it as a critical decision and say so in the report. | bypass yes, key no |
-| Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps (not the interrupted session: `session not resumable: executor changed`). Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
+| Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps (not the interrupted session: `session not resumable: executor changed`). Otherwise a missing `claude` fails the run: fix the reported fallback blocker through setup. A logged-out `claude` pauses the run (next row but one). See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
-| `Not logged in` for the only usable executor | Needs the user to log in. Stop and say which CLI. | no |
+| `login` event: a login stopped working | The run is paused and no restart is used. Show the login question or prompt. The user runs the login command and replies. The driver also goes on when the login status gets good ("The Expired Login" in `driver.md`). | pause automatic; login needs user |
 | `the worktree ... is gone` | Something removed the worktree of the run. Find out what did it. Committed work is on the branch: make the worktree again (`git worktree prune`, `git worktree add <path> <branch>`), then start the same `run` with the same `--flow`. Uncommitted work of the removed folder is lost: say so. | yes |
 | `the state folder of the session cannot be written again` | Check the disk space and the rights of the state folder. Then run `AP resume <session>`. | no |
-| Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
+| Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. In a flow, a wait needs an armed wake-up ("Wake the Chat at the Reset" in `limits.md`). | yes, with the `limit` response time |
 | `lost` (supervisor died) | Run `AP flow recover --flow <flow>` and do its action, or outside a flow `AP resume <session>`: for a run and for a plan session ("After a Kill"). A worktree run continues in its worktree, as above. | yes, but not after `exact resume lost:` |
 | `the watchdog restarted this work 3 times with no progress` | The supervisor or its runner dies again and again at one point. Read the `output.log` that the error names, then "Diagnosing Unknown Failures". After the fix, run `AP resume <session>`. | per fix |
 | `exact resume lost: session not on the new account (<reason>)` | No step: the resume runs. Keep the line for the report ("The Session Files After an Account Change"). | yes (nothing to do) |
@@ -373,10 +379,12 @@ three dummy processes, so it costs no run.
 | none | The host ends every process of the chat, also a user job. Look at the host settings. |
 | all | The host is not the cause. Look at machine sleep and at `lost` sessions with another cause. |
 
-The probe is a check and blocks no code: no command reads its result. Write
-the result in the backlog item `20261202-autopilot-supervisor-dies-with-chat.md`.
-A `pid reused` or `identity unknown` line means the probe could not confirm
-the process: it never signals such a pid.
+The probe is a check and blocks no code: no command reads its result. Tell
+the user the result. Autopilot already starts the supervisor as a user job
+with a clean environment, so the first two rows need no change. For `none`,
+add a backlog item with the host and its version. A `pid reused` or `identity
+unknown` line means the probe could not confirm the process: it never signals
+such a pid.
 
 ## Checking a Resume Under Another Account
 
@@ -439,6 +447,7 @@ the workers themselves:
 | A worker subagent ends without its JSON summary | Run `AP flow recover --flow <flow>` and do the action of each item ("Restart a Worker" in `orchestrator.md`). Write no brief by hand. |
 | `flow next` reports `LOST session` | The supervisor exited. Run `AP flow recover --flow <flow>`: its worker runs `AP resume <session>`, for a run and for a plan session (the story stays on the session). |
 | `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. When its subagent ended, run `AP flow recover --flow <flow>`: it gives the new label and the brief. |
+| `flow next` reports `WORKER NEEDED` | A worker handed off a wait, and the wait is over. Run `AP flow recover --flow <flow>` and start the worker of its item. It counts no restart. |
 | `flow recover` gives `blocked` | Start no worker. Ask the user ("Exact Resume Lost"). |
 | 3 restarts of one stage and story (`flow recover` says so) | Start no new worker. Ask a `recovery` question through the queue ("Showing a Question" in `hosts.md`): retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
 | `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again from the epic worktree. |

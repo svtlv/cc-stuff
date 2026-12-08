@@ -22,7 +22,7 @@ from test_autopilot_flows import DESIGN, FlowRepo  # noqa: E402
 from test_autopilot_steps import EPIC, EpicRepo  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     account, chataccount, common, epicmerge, flows, questions, report, routerlog, steps, supervisor,
-    timing)
+    timing, wakeplan)
 
 NEW_FIELDS = ('design', 'steps', 'backlog', 'questions')
 
@@ -208,6 +208,82 @@ class FlowReport(FlowRepo):
         # a flow id with neither a flow.json nor sessions is still unknown
         code, _ = self.ap('report', '--flow', 'flow-20261201-000000-ffff', ok=False)
         self.assertNotEqual(code, 0)
+
+
+class LimitWaits(FlowRepo):
+    """The `waits` list of a report, from the wake-ups of the flow, on a fake clock."""
+
+    T0 = 1_800_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.t = self.T0
+        patcher = unittest.mock.patch.object(common, 'now', lambda: self.t)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+
+    def arm(self, minute, at, reason='usage limit', by='chat'):
+        self.t = self.T0 + minute * 60
+        return wakeplan.arm(self.flow, self.T0 + at, reason, by)[0]
+
+    def fire(self, minute):
+        self.t = self.T0 + minute * 60
+        self.assertTrue(wakeplan.fire(self.flow))
+
+    def report(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report.cmd_report(argparse.Namespace(flow=self.flow, session=None))
+        return json.loads(out.getvalue())
+
+    def at(self, minute):
+        return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.T0 + minute * 60))
+
+    def test_a_flow_with_no_wait_has_an_empty_list(self):
+        self.assertEqual(self.report()['waits'], [])
+
+    def test_a_fired_wake_up_gives_the_reason_the_times_and_the_minutes(self):
+        self.arm(0, 18000, 'weekly limit of claude')
+        self.fire(302)
+        out = self.report()
+        self.assertEqual(out['waits'], [{'reason': 'weekly limit of claude', 'armed': self.at(0),
+                                         'fired': self.at(302), 'waited_min': 302}])
+        # the arm and the fire are in the decision log, and no one of them is a choice
+        self.assertEqual([d['kind'] for d in out['decisions']], ['wake', 'wake'])
+        self.assertEqual((out['without_user'], out['timeouts']), ([], []))
+
+    def test_a_wake_up_of_the_watchdog_is_no_decision_without_the_user(self):
+        self.arm(0, 3600, 'usage limit (no wake-up of the chat)', by='watchdog')
+        out = self.report()
+        self.assertEqual(out['waits'], [{'reason': 'usage limit (no wake-up of the chat)',
+                                         'armed': self.at(0), 'fired': None, 'waited_min': None}])
+        self.assertEqual(out['without_user'], [])
+
+    def test_a_wake_time_that_the_chat_arms_after_the_watchdog_is_one_wait(self):
+        reason = 'usage limit (no wake-up of the chat)'
+        self.arm(0, 3600, reason, by='watchdog')
+        self.arm(10, 3600, 'usage limit')
+        self.fire(61)
+        self.assertEqual(self.report()['waits'], [{'reason': reason, 'armed': self.at(0),
+                                                   'fired': self.at(61), 'waited_min': 61}])
+
+    def test_a_wake_up_that_moved_after_a_fire_gives_two_waits(self):
+        record = self.arm(0, 3600)
+        self.t = self.T0 + 61 * 60  # the fire finds the quota still limited
+        wakeplan.put_off(self.flow, record['armed'], self.T0 + 7200, (None, {}), 'still limited')
+        self.fire(121)
+        self.assertEqual(
+            [(w['reason'], w['armed'], w['fired'], w['waited_min'])
+             for w in self.report()['waits']],
+            [('usage limit', self.at(0), self.at(61), 61),
+             ('still limited', self.at(61), self.at(121), 60)])
+
+    def test_another_wake_time_stays_a_wait_of_its_own(self):
+        self.arm(0, 3600, 'five hour limit')
+        self.arm(5, 18000, 'weekly limit')
+        self.assertEqual([(w['reason'], w['fired']) for w in self.report()['waits']],
+                         [('five hour limit', None), ('weekly limit', None)])
 
 
 class ComplexFlowReport(EpicRepo):

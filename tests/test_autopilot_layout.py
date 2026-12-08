@@ -39,6 +39,9 @@ SUPERVISOR_METHODS = {
              'use_selection', 'count_model', 'record_router_pids'],
     'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit',
                'restored_wait', 'wait_restored_limit'],
+    'login': ['wait_out_login', 'wait_restored_login', 'login_flow', 'ask_login',
+              'login_answered', 'login_pause', 'login_question_over', 'login_renewed',
+              'end_login', 'leave_login'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
                 'review_plan_file', 'process_inbox', 'take_switch', 'take_answer',
                 'queue_answer_line', 'deliver', 'set_deadline', 'check_deadline', 'extend_pending',
@@ -46,12 +49,13 @@ SUPERVISOR_METHODS = {
     'progress': ['plan_progress', 'task_position', 'announce_step', 'agent_activity_age',
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
                  'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
-    'attention': ['needs_chat', 'check_wake', 'superseded_in_flow', 'linger'],
+    'attention': ['needs_chat', 'check_wake', 'left_to_wake_up', 'superseded_in_flow', 'linger'],
     'survive': ['start_watch', 'watch_checkout', 'worktree_gone', 'leave_worktree',
                 'records_lost', 'check_loss', 'restore_records', 'reopen_log', 'rewrite_events',
                 'rewrite_shims', 'give_up_state', 'give_up_worktree'],
     'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restart',
-                'other_account', 'report_restored', 'match_restored', 'settle_question'],
+                'release_dropped_login', 'other_account', 'report_restored', 'match_restored',
+                'settle_question'],
 }
 
 
@@ -247,10 +251,12 @@ class DocsMatchTheDriver(unittest.TestCase):
 
     def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
         from autopilot_driver import (
-            acctswitch, control, delivery, designstart, epicmerge, publish, runcmd, steps)
+            acctswitch, control, delivery, designstart, epicmerge, publish, runcmd, steps,
+            wakeplan)
         code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, designstart.DESIGN_START_STEPS,
                 steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
-                delivery.ANSWER_STEPS, control.RESUME_STEPS, acctswitch.SWITCH_STEPS}
+                delivery.ANSWER_STEPS, control.RESUME_STEPS, acctswitch.SWITCH_STEPS,
+                wakeplan.STEPS}
         text = DRIVER_DOC.read_text(encoding='utf-8')
         table = text.split('### The Journaled Operations', 1)[1].split('\n#', 1)[0]
         rows = [line for line in table.splitlines() if line.startswith('|')][2:]
@@ -391,7 +397,7 @@ class RouteAgentDocs(unittest.TestCase):
         self.assertIn('gpt-6-luna', driver)
 
 
-# what each item of `flow recover` can ask for; recover_text writes these words
+# what each item of `flow recover` can ask for; recover.py and recovertext.py write these words
 RECOVER_ACTIONS = ('finish-op', 'watch', 'resume', 'continue', 'new-worker', 'blocked')
 RECOVER_WORDS = {'start worker': 'start worker <label> with this brief',
                  'lives: send it this brief': 'worker <label> lives: send it this brief',
@@ -438,7 +444,8 @@ class RecoveryDocs(unittest.TestCase):
                       self.section('orchestrator.md', '## Watch the Flow'))
 
     def test_the_orchestrator_knows_every_text_of_flow_recover(self):
-        code = (PACKAGE / 'recover.py').read_text(encoding='utf-8')
+        code = ''.join((PACKAGE / name).read_text(encoding='utf-8')
+                       for name in ('recover.py', 'recovertext.py'))
         body = self.section('orchestrator.md', '## Restart a Worker')
         for word, documented in RECOVER_WORDS.items():
             with self.subTest(word=word):
@@ -475,8 +482,8 @@ class RecoveryDocs(unittest.TestCase):
                 self.assertIn(f'`{key}`', driver)
 
     def test_the_worker_reads_every_line_of_the_brief(self):
-        from autopilot_driver import recover
-        names = re.findall(r"\('([a-z ]+)', ", inspect.getsource(recover.Part.brief))
+        from autopilot_driver import recoverbrief
+        names = re.findall(r"\('([a-z ]+)', ", inspect.getsource(recoverbrief.brief))
         self.assertIn('open questions', names)
         body = self.section('worker.md', '## After a Kill')
         self.assertIn('Run `AP flow recover --flow <flow>`', body)
@@ -514,6 +521,8 @@ class RecoveryDocs(unittest.TestCase):
     def test_the_code_layout_has_the_recovery_modules(self):
         levels = layout_levels()
         self.assertLess(levels['recover'], levels['flowwatch'])  # it imports flowwatch
+        self.assertLess(levels['recovertext'], levels['recover'])  # it imports recover
+        self.assertLess(levels['flowwatch'], levels['flowtext'])  # no cycle: flowtext is below
         self.assertLess(levels['supervisor'], levels['questions'])  # restore imports questions
         table = self.section('driver.md', '## Code Layout')
         for path in package_modules():

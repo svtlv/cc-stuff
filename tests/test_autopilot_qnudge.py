@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, flowwatch, qnudge, qshow, questions, timing  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, flowwatch, qnudge, qshow, questions, timing, wake)
 from test_autopilot_flowwatch import TAB, Clocked, dead_pid  # noqa: E402
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
@@ -44,7 +45,9 @@ class NudgeBase(Clocked):
         self.real_run_quiet = common.run_quiet
         for patcher in (
                 unittest.mock.patch.object(common, 'run_quiet', self.type_line),
-                unittest.mock.patch.object(qnudge, 'notify', self.notice)):
+                # `question shown --notify`, and the notice of the wake line
+                unittest.mock.patch.object(qnudge, 'notify', self.notice),
+                unittest.mock.patch.object(wake, 'notify', self.notice)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.edit_flow_json(self.flow, tab=TAB)
@@ -174,6 +177,15 @@ class TimerNudge(NudgeBase):
         with unittest.mock.patch.object(qnudge, 'own_tab', lambda: None):
             self.run_nudge()
         self.assertEqual((len(self.typed), len(self.notices)), (0, 2))
+
+    def test_an_orca_chat_gets_the_lines_with_agent_send(self):
+        agent = {'id': 'orca-chat', 'bin': TAB['bin']}  # the fake typist records it
+        with unittest.mock.patch.object(qnudge, 'own_tab', lambda: None), \
+                unittest.mock.patch.object(qnudge, 'own_agent', lambda: agent):
+            self.run_nudge()
+        self.assertEqual([argv[1:4] for _, argv in self.typed],
+                         [['agent', 'send', 'orca-chat']] * 2)
+        self.assertEqual(self.notices, [])
 
     def test_launch_gives_failed_when_the_process_does_not_start(self):
         with unittest.mock.patch.object(qnudge.subprocess, 'Popen', side_effect=OSError('no')):

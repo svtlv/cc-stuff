@@ -3,7 +3,7 @@ import contextlib
 import os
 import time
 
-from . import common, guard, watchdog
+from . import common, grouped, guard, watchdog
 from .patterns import REVIEW_ALL, REVIEW_NONE
 from .common import (
     clean_line, emit, now, read_json, read_jsonl, session_active, session_dir, write_json)
@@ -15,7 +15,8 @@ from .events import current_run, event_line, model_label
 from .flows import flow_questions, load_flow, story_label, watcher_state, worker_lease
 
 
-def report(sdir, st, since):
+def report(sdir, st, since, with_routine=True):
+    """The state of a session and its events after since (with_routine: also the routine ones)."""
     meta = read_json(sdir / 'session.json', {})
     log = sdir / 'output.log'
     activity = []
@@ -29,6 +30,7 @@ def report(sdir, st, since):
     alive = not common.owner_gone(st.get('pid'), st.get('pid_token'))
     status, waiting = st.get('status'), st.get('waiting')
     fresh = before_unsaved_prompt(st, events_since(sdir, st, since))
+    shown = fresh if with_routine else [e for e in fresh if not grouped.routine(e)]
     if answer_pending(sdir, st):
         status, waiting = 'running', None
     if status in ('running', 'waiting', 'restarting', 'starting') and not alive:
@@ -40,8 +42,8 @@ def report(sdir, st, since):
     return {
         'session': sdir.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
         'status': status, 'seq': max([st.get('seq', 0)] + [e.get('seq', 0) for e in fresh]),
-        'new_events': [dict(e, line=event_line(e)) for e in fresh],
-        'updates': [event_line(e) for e in fresh if event_line(e)],
+        'new_events': [dict(e, line=event_line(e)) for e in shown],
+        'updates': [event_line(e) for e in shown if event_line(e)],
         'phase': st.get('phase'), 'section': st.get('section'), 'tasks': st.get('tasks'),
         'waiting': waiting, 'plan_file': st.get('plan_file'), 'flow': meta.get('flow'),
         'auto_answer_in_s': max(0, int(waiting['deadline'] - now())) if timed else None,
@@ -277,13 +279,16 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None, taken=None, until
 
     With worker (a flow worker label) the watch holds the worker lease (worker.json) instead
     of the chat's watcher lease, keeps the owner and tab of the session, moves the worker's
-    own cursor (worker-seen.json) and renews the worker's flow lease while it waits.
+    own cursor (worker-seen.json) and renews the worker's flow lease while it waits. A routine
+    event (grouped) does not end its wait and is not in its report: the flow's chat gets it.
+    With any_event it gets every event.
 
     taken() runs once, under the watch lock, after the chat became the owner of the session.
     until() runs at each poll, before the state is read: True ends the wait, False goes on
     whatever the state says, None leaves it to the state.
     """
     end = now() + timeout
+    with_routine = any_event or not worker  # a worker leaves the routine events to the chat
     lease = 'worker.json' if worker else 'watcher.json'
     lock = (sdir / lease).with_suffix('.lock')
     tab = own_tab()
@@ -297,9 +302,10 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None, taken=None, until
         if not worker and meta and ((me['owner'] and meta.get('owner') != me['owner'])
                                     or (tab and meta.get('tab') != tab)):
             # the chat that watches now is the one in charge, in the tab it runs in; written
-            # under the lock, so an older watch never writes over a newer one
+            # under the lock, so an older watch never writes over a newer one. A new chat with
+            # no tab drops the old one: nothing goes to the pane of an earlier chat
             meta['owner'] = me['owner'] or meta.get('owner')
-            meta['tab'] = tab or meta.get('tab')
+            meta['tab'] = tab
             write_json(sdir / 'session.json', meta)
         if taken:
             taken()
@@ -318,7 +324,9 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None, taken=None, until
                 report_now = new_prompt or ended \
                     or common.owner_gone(st.get('pid'), st.get('pid_token')) \
                     and st.get('status') != 'starting' \
-                    or any(e['kind'] not in WAIT_QUIET for e in fresh) or any_event and fresh
+                    or any(e['kind'] not in WAIT_QUIET
+                           and (with_routine or not grouped.routine(e))
+                           for e in fresh) or any_event and fresh
             if report_now or now() >= end:
                 break
             if superseded(sdir / lease, me, lock):
@@ -331,7 +339,7 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None, taken=None, until
         # must not call that normal gap "no chat is watching"
         write_json(sdir / lease, {'pid': None, 'owner': me['owner'], 'ended': now(),
                                   **({'worker': worker} if worker else {})})
-        out = report(sdir, st, since)
+        out = report(sdir, st, since, with_routine)
         if since <= out['seq']:  # it reported everything between since and seq
             write_json(sdir / seen_file(worker), {'seq': out['seq'], 't': now(),
                                                   **({'worker': worker} if worker else {})})

@@ -10,8 +10,9 @@ It is a plain process. It calls no model and spends no tokens: a check reads fil
     needs the user   a lost session that the watchdog must not touch: its folder or its branch
                      is gone, or the folder is on another branch
 
-`check` does it for all sessions. A restart is the child `AP resume <session> --by watchdog`. It
-ends as one of these:
+`check` does it for all sessions, then the wake pass of the flows (`wakeplan.watch_pass`): the
+wake-up of a chat after a usage limit. A restart is the child `AP resume <session> --by
+watchdog`. It ends as one of these:
 
     restarted        another session goes on
     retry            a lock was busy, or the child crashed: the next check tries again
@@ -32,11 +33,11 @@ import os
 import time
 import traceback
 
-from . import account, chataccount, common, guard, hostenv, watchdogjob
+from . import account, chataccount, common, guard, hostenv, wakeplan, watchdogjob
 from .events import current_run
 from .flows import load_flow, step_id, STOP_STATES
 from .sessions import ENDED, launched, session_lost
-from .wake import notify, wake_argv, wake_mode
+from .wake import deliver, wake_mode
 
 START_GRACE_S = 120  # a younger session starts now: it is not lost
 LIMIT_MARGIN_S = 120  # how long after the reset of its usage limit a session gets a restart
@@ -231,7 +232,8 @@ def replaces(o, s):
 # --- one check
 
 def check(t=None):
-    """One pass over all sessions: {session id: Decision}, after it did what it decided."""
+    """One pass over all sessions and wake-ups: {session or flow id: Decision}, after it did what
+    it decided."""
     watchdogjob.require_run_allowed(common.state_root())
     t = common.now() if t is None else t
     everyone, found = load_sessions(), {}
@@ -242,7 +244,8 @@ def check(t=None):
             found[s.id] = check_session(s, everyone, t)
         except (Exception, SystemExit) as exc:  # a damaged session never stops the others
             found[s.id] = Decision(ERROR, f'{type(exc).__name__}: {exc}', False)
-    wake_point(found)
+    for flow, outcome in wakeplan.watch_pass(t, everyone.values(), flow_finished).items():
+        found[flow] = Decision(*outcome)
     return found
 
 
@@ -285,11 +288,6 @@ def account_point(everyone):
                     log(session=s.id, action='account switch',
                         reason=f'exit code {code}: {out[-300:]}')
     return bool(holders)
-
-
-def wake_point(found):
-    """Empty. Story 9 puts the wake-up of an idle chat at the reset of its limit here: each check
-    calls it last, with the decisions of the check."""
 
 
 def restart(s, t):
@@ -453,12 +451,7 @@ def tell(s, text, reason):
     # fixed text and the flow id only: the chat reads the line as a message of the user
     what = f'flow recover --flow {flow}, then flow next --flow {flow}' if info else 'watch-status'
     line = f'autopilot: reattach to flow {flow} (a lost run needs you): run {what}'
-    tab, typed = (info or s.meta).get('tab'), False
-    if tab:
-        with contextlib.suppress(LookupError, StopIteration, TypeError):  # a damaged record
-            typed = common.run_quiet(wake_argv(tab, line), timeout=20)[0] == 0
-    if not typed:
-        notify('autopilot', line)
+    deliver(info or s.meta, line, line)
 
 
 # --- the watchdog process
@@ -515,15 +508,15 @@ def watch(once, clock, sleep):
 
 
 def new_work(t, failed):
-    """True when a check would find work now; it changes nothing. failed: the sessions whose last
-    check failed, which are no news."""
+    """True when a check would find work now; it changes nothing. failed: the sessions and flows
+    whose last check failed, which are no news."""
     everyone = load_sessions()
     for s in everyone.values():
         with contextlib.suppress(Exception, SystemExit):  # a damaged session is no work
             if s.id not in failed and (common.session_active(s.st)
                                        or decide(s, everyone, t).work):
                 return True
-    return False
+    return wakeplan.has_work(t, everyone.values(), flow_finished, failed)
 
 
 def save(started, t, worked, found):

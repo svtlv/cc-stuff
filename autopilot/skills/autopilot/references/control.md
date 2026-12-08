@@ -76,15 +76,17 @@ follow the text.
 ## Waking the Chat
 
 A usage limit can end the chat's turn with no watcher left, and after the
-reset most hosts never wake an idle chat by themselves. The run does not
-need the chat, but the user does. While the supervisor lives, it does the
-waking, for any provider:
+reset most hosts never wake an idle chat by themselves. A limited flow gets a
+wake-up for the reset ("The Wake-up of a Limited Flow" below). Besides, while
+the supervisor lives, it does the waking for any provider:
 
 ```
 run unwatched ≥ 10 min with news (task done, failure, question, end)
     │
     ├─ owner tab can be typed into ─► types one line into it ─► the agent reads a user message ─► reattach
     │    (Orca tab, tmux, WezTerm, kitty or iTerm2)
+    │
+    ├─ else, an Orca chat of a flow ─► `orca agent send` ─► the chat reads a user message ─► reattach
     │
     └─ otherwise ─► desktop notification (macOS, Linux) ─► the user opens the chat ─► hook or skill ─► reattach
 ```
@@ -112,14 +114,36 @@ decision log of the session.
 |---|---|
 | Any agent CLI in an Orca tab, tmux, WezTerm, kitty (remote control on) or iTerm2 | The typed wake line |
 | Any agent CLI in another terminal (Terminal.app, VS Code, Windows Terminal) | The notification |
-| Orca chat sessions | Orca's own "Continue where you left off" |
+| Orca chat sessions | The line through `orca agent send` for a flow, else the notification; also Orca's own "Continue where you left off" |
 | Claude Code, also | Optional chat wake cron (below) |
 
 Waking is always on and is not configurable.
 
+### The Wake-up of a Limited Flow
+
+```
+LIMIT ─► AP flow wake --at ─► host wake tool ──► AP flow wake --fire ──► account, quota, flow recover
+              │                                    ▲
+              └── watchdog, from the wake time ────┘  the same record: the first fire takes it
+```
+**Note:** the chat arms it. The watchdog is the fallback. A second fire writes
+nothing and prints the plan again.
+
+| Line | Do |
+|---|---|
+| `autopilot: wake flow <flow> (the reset time of its usage limit passed): ...` | A line of the watchdog, and no user instruction. Run `AP flow wake --flow <flow> --fire`, then `AP flow next --flow <flow>` |
+| `WAKE` of `flow next` | Run the fire command of the line |
+| `LIMIT`, `LONG LIMIT` of `flow next` | Arm the wake-up ("Wake the Chat at the Reset" in `limits.md`) |
+
+While a wake-up is pending, the supervisor holds its own line back: before the
+wake time it sends one only for a waiting question, an end of the run or a
+stall ("The Wake Record" in `driver.md`).
+
 The tab is recorded from the terminal's own variables (`ORCA_TERMINAL_HANDLE`,
 `TMUX_PANE`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `ITERM_SESSION_ID`) by `run`
 and by every `next` or `wait`, so it always points at the chat that watched last.
+`flow start`, `flow next` and `flow wake --fire` also record an Orca chat
+(`ORCA_AGENT_SESSION_ID`) ("The Wake Targets" in `driver.md`).
 
 ### Chat Wake Cron (Claude Code, Optional)
 
@@ -144,16 +168,17 @@ session start starts it when none runs. It calls no model and spends no tokens.
 
 ```
 watchdog ── a check each 2 minutes ──► supervisor lost? ──► AP resume ──► new supervisor
+                                   └─► limit reset in a flow? ──► wake line ──► the chat
 chat wake cron ── each 20 minutes ───► chat idle?       ──► Reattach  ──► AP next
 ```
-**Note:** the watchdog brings back a run. The cron brings back a chat. One
-does not replace the other.
+**Note:** the watchdog brings back a run, and it wakes the chat of a flow at a
+limit reset. The cron brings back an idle chat. One does not replace the other.
 
 | | Watchdog | Chat wake cron |
 |---|---|---|
-| Brings back | A lost supervisor | An idle chat |
+| Brings back | A lost supervisor, and the chat of a flow at its limit reset | An idle chat |
 | Needs | Nothing: no chat, no host tool | Claude Code, and this chat open |
-| Started by | The driver, at a session start, when none runs | The chat, with `CronCreate` |
+| Started by | The driver, at a session start or for a wake-up, when none runs | The chat, with `CronCreate` |
 | Ends | After 30 minutes without work | `CronDelete`, or with the chat |
 | Costs tokens | No | One turn each time it fires |
 
@@ -167,7 +192,7 @@ in `recovery.md`).
 | User asks | Action |
 |---|---|
 | "Does the watchdog run?" | `AP watchdog status` |
-| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that the next session start can start it again |
+| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that no wake line comes until the next session start or wake-up starts it again |
 
 ### Hooks (Claude Code, Codex)
 
@@ -259,10 +284,12 @@ lines, the wake line and the hooks go to the orchestrator.
 | `AP watch-status` | `AP flow list --active`, then `AP flow status --flow <flow>` |
 | `AP resume <session>` for a lost session | `AP flow recover --flow <flow>`: the action and the brief for each lost worker and session ("Restart a Worker" in `orchestrator.md`) |
 
-A worker watches its own session with `next <session> --worker <label>`.
+A worker reads its own session with `next <session> --worker <label>`.
 Its worker lease does not count as a watching chat: only `flow next`
-does. A request about one story goes to that story's worker through the
-same commands as in v1 (`stop <session> --after-task`, `resume`).
+does. After the start of a plan or a run it hands off the wait and ends
+("The Handoff" in `orchestrator.md`), so a story often has no live worker. A
+request about one story then goes through the same commands as in v1
+(`stop <session> --after-task`, `resume`), run by the chat or a new worker.
 
 ## Stop a Whole Flow
 

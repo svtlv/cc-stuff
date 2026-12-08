@@ -3,7 +3,7 @@ import argparse
 import functools
 import sys
 
-from . import common, setupcli
+from . import common, setupcli, waitcli
 from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
@@ -28,7 +28,7 @@ from .flowcmd import (
     cmd_flow_publish_choice,
     cmd_flow_release, cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
-from .recover import cmd_flow_recover
+from .recovertext import cmd_flow_recover
 from .switchreport import cmd_watchdog_move, SessionSwitch
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
@@ -436,6 +436,7 @@ def build_parser(description=None):
     s.add_argument('--flow', required=True)
     s.add_argument('--worker', required=True)
     s.set_defaults(fn=cmd_flow_release)
+    waitcli.add_parsers(flow)
     s = sub.add_parser('question')
     question = s.add_subparsers(dest='question_cmd', required=True)
     s = question.add_parser('add', help='add a critical question of a worker to the flow\'s queue')
@@ -470,7 +471,8 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_question_shown)
     s = question.add_parser('wait', help='wait for the answer of a question (worker)')
     s.add_argument('qid')
-    s.add_argument('--timeout', type=int, default=240)
+    # below the 10-minute command limit of Claude Code
+    s.add_argument('--timeout', type=int, default=540)
     s.add_argument('--worker', metavar='LABEL',
                    help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_question_wait)

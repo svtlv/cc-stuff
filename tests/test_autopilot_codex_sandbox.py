@@ -437,7 +437,7 @@ class Launch(Fakes):
 class SupervisorFallback(Fakes):
     """The restart loop of the supervisor when Claude is gone in the middle of a run."""
 
-    def run_supervisor(self, text=''):
+    def run_supervisor(self, text='', error='ERROR: claude execution: not logged in\n'):
         self.direct(text)
         sdir = self.tmp / 'state/sessions/20261207-120000-run-abcd'
         common.write_json(sdir / 'session.json', {
@@ -447,11 +447,18 @@ class SupervisorFallback(Fakes):
         codes = [1, 0]
 
         def attempt(sup):
-            sup.buf = 'ERROR: claude execution: not logged in\n'
+            sup.buf = error
             return codes.pop(0)
 
         capabilities.SANDBOX_RESULTS.clear()
-        with mock.patch.object(supervisor.Supervisor, 'attempt', attempt):
+        self.paused = []  # (tool, note) of each login pause; the pause itself does not run
+
+        def pause(sup, tool, note=None):
+            self.paused.append((tool, note))
+            return False
+
+        with mock.patch.object(supervisor.Supervisor, 'attempt', attempt), \
+                mock.patch.object(supervisor.Supervisor, 'wait_out_login', pause):
             sup = supervisor.Supervisor(sdir)
             self.addCleanup(sup.log.close)
             sup.run()
@@ -466,8 +473,20 @@ class SupervisorFallback(Fakes):
     def test_a_failed_sandbox_of_the_work_stops_the_switch(self):
         self.sandbox = FAILED
         sup = self.run_supervisor('codex_sandbox = workspace-write\n')
-        self.assertEqual((sup.state['status'], sup.meta['executor']), ('failed', 'claude'))
-        self.assertIn(UBUNTU_ERROR, sup.state['events'][-1]['reason'])
+        self.assertEqual(sup.meta['executor'], 'claude')
+        # no other tool takes the work over, so the run waits for the Claude login
+        (tool, note), = self.paused
+        self.assertEqual(tool, 'claude')
+        self.assertIn(UBUNTU_ERROR, note)
+
+    def test_a_refused_claude_with_no_other_tool_ends_the_run(self):
+        self.sandbox = FAILED
+        sup = self.run_supervisor('codex_sandbox = workspace-write\n',
+                                  'ERROR: claude execution: unauthorized\n')
+        self.assertEqual((sup.state['status'], sup.state['restarts'], self.paused),
+                         ('failed', [], []))
+        failed, = [e for e in sup.state['events'] if e['kind'] == 'failed']
+        self.assertIn(UBUNTU_ERROR, failed['reason'])
 
 
 class NoFullAccessAsAFix(unittest.TestCase):

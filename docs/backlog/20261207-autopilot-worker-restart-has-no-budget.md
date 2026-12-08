@@ -13,7 +13,7 @@ Story 8 of the limit-recovery epic gave the watchdog a budget. After 3 restarts 
 
 `worker.md` tells a worker to run `AP resume` at once when `AP next` reports `LOST`. The worker is faster than the watchdog, which checks each 2 minutes. So when a supervisor dies again and again at one point, a live worker can resume it with no end, and each resume starts a new runner that uses quota. The restart count of a claim (`flow claim`) does not help: it counts new workers, not resumed sessions.
 
-The value is not decided: no run has shown such a loop. The known supervisor deaths (the second related item) were hours apart. A loop of worker resumes in a real run settles it.
+The value is not decided: no run has shown such a loop. The known supervisor deaths (2026-12-01 and 2026-12-02, an outside kill during a limit wait) were hours apart. A loop of worker resumes in a real run settles it.
 
 ## Acceptance criteria
 
@@ -25,4 +25,3 @@ The value is not decided: no run has shown such a loop. The known supervisor dea
 ## Related work
 
 - Story 8 of the [limit-recovery epic](../designs/20261206-autopilot-limit-recovery.md): the budget of the watchdog.
-- [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md): why a supervisor dies.

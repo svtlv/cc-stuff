@@ -180,6 +180,15 @@ class Restore(MirrorRepo):
         self.ap('flow', 'status', '--flow', flow)
         self.assertEqual(len(self.recoveries(flow)), 1)
 
+    def test_a_restore_brings_the_wake_up_back(self):
+        flow = self.new_flow()
+        self.ap('flow', 'wake', '--flow', flow, '--at', str(int(time.time()) + 3600))
+        record = common.read_json(self.state / 'flows' / flow / 'wake.json')
+        self.assertTrue(record['at'])
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual(common.read_json(self.state / 'flows' / flow / 'wake.json'), record)
+
     def test_flow_rebuild_takes_the_mirror_when_it_can(self):
         flow, _, before = self.lost_flow()
         out = self.ap('flow', 'rebuild', '--flow', flow)

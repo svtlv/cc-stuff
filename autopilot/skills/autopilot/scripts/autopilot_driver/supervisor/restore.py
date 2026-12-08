@@ -6,11 +6,12 @@ open prompt. A session that ended (done, failed, stopped) gives nothing: its que
 stop the new run at once, and its spent restart counter would fail it at once.
 
 A switch of the chat account ends a supervisor with no end status, so its session reads as lost and
-gives the same state. Only its limit does not count any more: it is a limit of the old account.
+gives the same state. Only its limit and its login pause do not count any more: they are of the old
+account.
 """
 import contextlib
 
-from .. import account, questions
+from .. import account, loginwait, questions
 from ..answers import prompt_key
 from ..common import flow_dir, log_decision, read_json, read_jsonl
 from ..flows import flow_questions, load_flow
@@ -19,9 +20,11 @@ from ..sessions import ENDED, session_lost
 
 # the keys of state.json that a new supervisor takes over
 RESTORED_KEYS = ('restarts', 'attempt', 'skip_external', 'stop_after', 'review_rounds',
-                 'review_revised', 'review_reviewer', 'task_log', 'steps', 'limit')
+                 'review_revised', 'review_reviewer', 'task_log', 'steps', 'limit',
+                 'router_warned', 'login')
 # what a new start in the folder of an ended session must not keep
-ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt')
+ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt', 'router_warned',
+              'login')
 QUEUE_WAIT_S = 10  # how long the runner may wait for the queue lock
 
 
@@ -55,9 +58,14 @@ class RestoreMixin:
         for key in RESTORED_KEYS:
             if prior.get(key) is not None:
                 self.state[key] = prior[key]
-        if self.other_account(session, prior.get('limit')):
-            self.state.pop('limit', None)
+        for key in ('limit', 'login'):  # each one names its tool
+            if self.other_account(session, prior.get(key)):
+                dropped = self.state.pop(key, None)
+                if key == 'login':  # report_restored takes its question back
+                    self.dropped_login = dropped
         waiting = prior.get('waiting')
+        if (waiting or {}).get('login'):
+            waiting = None  # the prompt of a login pause: the pause asks again (login.py)
         prompt = prior.get('restored_prompt')  # not asked again yet when that one was lost too
         if waiting:
             flow = self.meta.get('flow')
@@ -87,6 +95,14 @@ class RestoreMixin:
                              reason='its supervisor was lost')
         self.event('supervisor-restarted', old=old, new=self.sdir.name)
 
+    def release_dropped_login(self):
+        """The login pause of the old account does not count: take its question back when no
+        other session waits for it."""
+        flow, qid = self.meta.get('flow'), (self.dropped_login or {}).get('qid')
+        if qid and load_flow(flow) is not None:
+            with contextlib.suppress(OSError, ValueError):  # a busy queue never stops a run
+                loginwait.release(flow, qid, self.sdir.name, 'its run goes on with another account')
+
     def other_account(self, session, limit):
         """True when this session runs its limited tool on another account than session did."""
         if not limit:
@@ -99,6 +115,7 @@ class RestoreMixin:
         self.report_restart()
         if not self.restored:
             return
+        self.release_dropped_login()
         kept = []
         restarts = len(self.state.get('restarts') or [])
         if restarts:
@@ -110,6 +127,8 @@ class RestoreMixin:
             kept.append('the queued stop')
         if self.state.get('restored_prompt'):
             kept.append('the open question')
+        if self.state.get('login'):
+            kept.append('the login pause')
         log_decision(self.sdir, kind='recovery', by='autopilot',
                      text=f'restored state of {self.restored}',
                      reason='its supervisor was lost'

@@ -920,7 +920,7 @@ class LockTable(KillCase):
         self.assertEqual(list(lock_table()), [
             '`run --new-worktree`', 'single-run `publish`', 'story `publish`',
             '`design start`, `design worktree`', '`run --step`', '`design merge`',
-            'queue answer', '`resume`', 'account switch'])
+            'queue answer', '`resume`', 'account switch', '`flow wake`'])
 
     def test_run_new_worktree(self):
         key = journal.digest('/repo', 'docs/plans/p.md')
@@ -974,6 +974,11 @@ class LockTable(KillCase):
         with questions.queue_lock(self.FLOW), journal.op_lock(ops, 'answer', qid, wait=1):
             self.assertEqual([p.name for p in common.held_locks()],
                              ['questions.lock', f'answer-{qid}.lock'])
+
+    def test_flow_wake(self):
+        ops = journal.ops_dir(flow=self.FLOW)
+        self.check_row(ops, 'wake', None, ops / 'wake.lock')
+        self.assertEqual(lock_table()['`flow wake`'][1], 'none')
 
     def test_resume(self):
         sdir = self.state / 'sessions' / 's1'

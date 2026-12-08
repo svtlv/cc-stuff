@@ -40,6 +40,12 @@ start.
 Every mode uses the flow's queue, so each critical question has a
 recommendation, a response time and a log entry.
 
+A design worker starts no plan and no run, so it hands off no session. It
+waits for its questions with `AP question wait <qid> --worker <label>`,
+because it needs its context for the answer. It hands off only the
+design-review question (Step 6; "Hand Off a Wait" in
+`../autopilot/references/worker.md`).
+
 This skill has no dialog tool. Inline and
 standalone modes show every question in plain text, as "Showing a
 Question" in `../autopilot/references/hosts.md` says: the text is the last
@@ -244,6 +250,10 @@ Ask again after every change. Repeat as often as the user wants.
      --reason "<why>" --decision design --details-file <flow_dir>/epic-explain.md
    ```
 
+   A worker then hands off that question and ends with `"state":
+   "handed-off"`: `AP flow handoff --flow <flow> --worker <label>
+   --question <qid> --next "on a yes, run design start"`. The next worker
+   does step 3 or 4.
 3. On `yes`, run `AP design start <file> --flow <flow> --worker <label>`.
    It records the integration branch, its worktree and the `ready`
    stories. It moves the changes of the flow to that branch: report the
