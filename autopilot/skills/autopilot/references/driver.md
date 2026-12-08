@@ -240,7 +240,7 @@ session is ready, starting, `blocked`, `held` or `failed`.
 |---|---|
 | `sessions/<id>/switch.json` | `{switch, parts, target}`: the move of that session. An `AP resume` of the user takes the target from here while `switch` is the newest id |
 | `sessions/<id>/move.lock` | Held from the start of a move to the end of its resume. `AP stop` waits for it, then stops the newest session |
-| `switch-seen.json` (first session of a chain) | How many `switch` decisions the chat of a session with no flow has seen. A flow has this count in its `seen.json` |
+| `switch-seen.json` (first session of a chain) | How many `switch` decisions the chat of a session with no flow has seen, and the id of that chat. A new chat hears again about a switch that is not settled. A flow has this count in its `seen.json` |
 | `<state>/quota/login-<key>.json` | The time of a new login in a Claude folder: `quota-probe` ignores older records of that folder |
 
 A running supervisor gets the message `{"switch": ...}` in its inbox. It logs the

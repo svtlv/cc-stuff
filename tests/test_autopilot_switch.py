@@ -1840,6 +1840,18 @@ class NextWithNoFlow(WatchCase):
             self.assertIn('NO NEWS', self.next('s1', timeout=3))
         self.assertIn('- MOVED (run): session s1 continues as s1-1 on B', self.next('s1'))
 
+    def test_a_new_chat_hears_again_about_a_switch_that_is_not_settled(self):
+        self.start()
+        self.use('B')
+        with self.ticked():
+            self.next_at_once('s1')
+            self.use('B', chat='chat-2')
+            self.assertIn('- BLOCKED (run): session s1 still runs', self.next_at_once('s1'))
+            self.assertIn('NO NEWS', self.next('s1', timeout=3))
+        self.assertIn('- MOVED (run): session s1 continues as s1-1 on B', self.next('s1'))
+        self.use('B', chat='chat-3')
+        self.assertNotIn('ACCOUNT CHANGED', self.next('s1-1', '--catch-up'))
+
     def test_a_switch_that_moves_nothing_is_reported_once(self):
         self.session('s1', self.profile('C'), flow=CHAIN)
         self.use('A')

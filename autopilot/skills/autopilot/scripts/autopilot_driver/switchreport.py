@@ -11,6 +11,8 @@ lines its chat has seen (`unseen` gives the others), so each one is reported onc
   session that moved. The chat of a session with no flow has no `flow next`, so it gets the block
   here; the count is in `switch-seen.json` of the holder.
 
+A new chat hears again about a switch that is not settled (`for_new_chat`).
+
 The others keep no count. The hooks (`hook_line`) look at the count of the watch, so they are quiet
 after its report. `flow recover` (`FlowSwitch`) reads the state of the switch itself.
 
@@ -25,7 +27,7 @@ from .flows import lease_file, lease_time, story_label
 from .wake import host_session_id
 from .watch import one_line
 
-SEEN = 'switch-seen.json'  # {lines, t}, in the folder of a holder with no flow
+SEEN = 'switch-seen.json'  # {lines, chat, t}, in the folder of a holder with no flow
 
 
 def switch_lines(folder):
@@ -189,7 +191,10 @@ class SessionSwitch:
             return False
         if self.tells_chat:
             self.lines = switch_lines(self.holder)
-            seen = (common.read_json(self.holder / SEEN, {}) or {}).get('lines') or 0
+            record = common.read_json(self.holder / SEEN, {}) or {}
+            seen, chat = record.get('lines') or 0, host_session_id()
+            if chat and record.get('chat') != chat:
+                seen = for_new_chat(chataccount.pending(self.holder), self.lines, seen)
             self.news = unseen(self.lines, seen)
         return True if self.news else None
 
@@ -225,7 +230,8 @@ class SessionSwitch:
             out.update(heartbeat=False, account_changed={
                 'lines': lines, **({'new_session': newer.name, 'next': again} if newer else {})})
         if self.news:
-            common.write_json(self.holder / SEEN, {'lines': len(self.lines), 't': common.now()})
+            common.write_json(self.holder / SEEN, {
+                'lines': len(self.lines), 'chat': host_session_id(), 't': common.now()})
 
     def no_new_session(self):
         """Why the switch that stopped this lost session did not start it again."""
