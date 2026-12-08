@@ -22,7 +22,12 @@ So an empty `host_vars_in()` list proves that no session variable remains. `kept
 lists the names (never the values) of the kept values that are set, so a reader sees the
 exception.
 
-This module reads `os.environ` only and imports nothing from the package.
+New work also gets a `PATH` with no folder that ends with the chat session that starts it
+(`without_session_folders`). `clean_env()` keeps `PATH`, so work that exists already keeps its
+own.
+
+This module reads the environment and looks at `PATH` folders. It imports nothing from the
+package.
 """
 import hashlib
 import json
@@ -46,6 +51,9 @@ LOGIN_VARS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
               'CLAUDE_CODE_SKIP_VERTEX_AUTH', 'CLAUDE_CODE_SKIP_FOUNDRY_AUTH')
 # the config folders: no rule matches them, so they stay; the list names them for the reader
 KEPT_NAMES = frozenset(ACCOUNT_VARS) | {'CLAUDE_CONFIG_DIR', 'CODEX_HOME'}
+# (config folder variable, its default below the home folder, the folder whose content belongs to
+# a session): one Codex session, and the plugin folders that Claude Code puts on PATH
+SESSION_ROOTS = (('CODEX_HOME', '.codex', 'tmp'), ('CLAUDE_CONFIG_DIR', '.claude', 'plugins'))
 
 
 def is_host_var(name):
@@ -59,6 +67,40 @@ def clean_env(environ=None):
     """A copy of `environ` (default `os.environ`) without the session variables."""
     source = os.environ if environ is None else environ
     return {k: v for k, v in source.items() if not is_host_var(k)}
+
+
+def without_session_folders(path, *environs):
+    """`path` (a PATH value) with no folder that ends with a chat session.
+
+    It drops the `bin` folder beside a `session.json` (an older autopilot session), each folder
+    below `CODEX_HOME/tmp` (one Codex session) and each folder below `CLAUDE_CONFIG_DIR/plugins`,
+    with the config folders of each environment in `environs` (default `os.environ`). Every other
+    entry stays, in its order.
+    """
+    roots = set()
+    for environ in environs or (os.environ,):
+        for name, home, sub in SESSION_ROOTS:
+            base = environ.get(name) or os.path.join('~', home)
+            roots |= _forms(os.path.join(os.path.expanduser(base), sub))
+    return os.pathsep.join(entry for entry in path.split(os.pathsep)
+                           if not _of_a_session(entry, roots))
+
+
+def _forms(folder):
+    """folder as written and with its links followed, ready to compare."""
+    return {os.path.normcase(os.path.abspath(folder)), os.path.normcase(os.path.realpath(folder))}
+
+
+def _of_a_session(entry, roots):
+    folder = entry.strip('"')
+    if not os.path.isabs(folder):  # an empty or relative entry names no session folder
+        return False
+    folder = os.path.normpath(folder)
+    if os.path.normcase(os.path.basename(folder)) == 'bin' and os.path.isfile(
+            os.path.join(os.path.dirname(folder), 'session.json')):
+        return True
+    return any(form.startswith(os.path.join(root, ''))
+               for form in _forms(folder) for root in roots)
 
 
 def host_vars_in(environ=None):

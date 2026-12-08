@@ -18,7 +18,7 @@ from ..patterns import (
 from ..common import (
     clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, read_jsonl,
     write_text_atomic)
-from ..ini import cli_config_paths, merged
+from ..ini import cli_config_paths, runner_settings
 from ..timing import load_policy, NOT_ASKED
 from ..capabilities import plan_review_pick
 from ..watch import answer_lock, answer_pending, claimed, queue_lock
@@ -215,7 +215,7 @@ class PromptMixin:
         if self.state.get('plan_file'):
             return self.state['plan_file']
         repo = Path(self.meta['repo'])
-        plans = repo / (merged(cli_config_paths(str(repo))).get('', {}).get('plans_dir')
+        plans = repo / (runner_settings(cli_config_paths(str(repo))).get('plans_dir')
                         or 'docs/plans')
         since = self.meta.get('created', 0) - 2
         found = sorted((f.stat().st_mtime, f) for f in plans.glob('*.md')

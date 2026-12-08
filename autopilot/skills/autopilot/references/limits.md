@@ -175,7 +175,8 @@ old and has no episode and no disk record, because steps 1 and 2 run before
 the cache on every probe.
 
 **Advice:** use a separate account for the chat and for the runner. In long
-runs, use Codex for the runner. Then a limit of one does not stop the other.
+runs, a runner on the other agent does the same: Codex under a Claude chat,
+Claude under a Codex chat. Then a limit of one does not stop the other.
 When the chat and the runner share one account, the chat hits its limit at the
 same moment as the runner and goes idle. Setup writes no config key for this.
 The user can follow the advice or ignore it.

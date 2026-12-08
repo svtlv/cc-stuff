@@ -67,10 +67,8 @@ latest stable version.
 
 ## Step 0 — Setup Gate
 
-Before anything else, even before choosing a plan, follow `preflight.md`.
-When ralphex.windows or agrouter is not installed, ask to run the
-`autopilot-setup` skill and do not continue until setup succeeds or the user
-stops.
+For a new run, follow `preflight.md` before anything else. Skip it with a
+flow id (worker or inline mode), and to resume, watch or reattach.
 
 ## Step 1 — Pick the Plan
 
@@ -101,8 +99,8 @@ original file stays untouched.
 
 ## Step 2 — Preflight
 
-Use the Step 0 `doctor` report (rerun `AP doctor --json` from the
-repository root when setup ran in between).
+Use the Step 0 `doctor` report. Without one, or after setup, run `AP
+doctor --json` from the repository root.
 
 | Finding | Action |
 |---|---|
@@ -230,8 +228,8 @@ follows a question. Never use a blocking dialog for a timed question.
 | Question | Kind |
 |---|---|
 | The start question (`run_start`, Step 2), a critical `PROMPT` of the run (`runtime`), a long limit (`limit`), a recovery step (`recovery`) | Timed: plain text, then the notification |
-| An old plan to redesign or run (`plan_check`), a dirty tree, a model-spec fix or doc drift (`preflight`) | Timed: plain text, then the notification |
-| Missing tools (Step 0), which plan to run (`plan_pick`, Step 1), free text without a default | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
+| An old plan to redesign or run (`plan_check`), a dirty tree, a model-spec fix, an optional setup item, an update or doc drift (`preflight`) | Timed: plain text, then the notification |
+| A required setup item (Step 0), which plan to run (`plan_pick`, Step 1), free text without a default | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 
 ## Rules
 

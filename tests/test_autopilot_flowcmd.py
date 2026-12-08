@@ -19,7 +19,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, designstart, flowcmd, flows, jobs, layout, questions, sessions, steps, supervisor)
+    common, designstart, flowcmd, flows, jobs, layout, questions, sessions, supervisor)
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
@@ -359,7 +359,8 @@ class StopDuringALaunch(FlowState):
         self.flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.repo)
-        usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True}}
+        usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True},
+                  'codex_executor': {}}
         for name, value in (('require_tools', 'ralphex'), ('review_capability', usable),
                             ('runner_has_plan_review', True)):
             patcher = unittest.mock.patch.object(sessions, name, return_value=value)

@@ -183,14 +183,20 @@ class TheReferencesLinkTheRule(unittest.TestCase):
 
     def test_preflight_splits_untimed_and_timed_questions(self):
         body = text('preflight.md')
-        self.assertIn('untimed', body)
-        self.assertIn('timed', body)
-        missing = body.split('`missing_tools` is not empty', 1)[1].split('`updates` is not empty', 1)[0]
-        self.assertIn('dialog is allowed', missing)
-        for step in ('`updates` is not empty', '`setup_incomplete` is not empty'):
-            part = body.split(step, 1)[1].split('\n5. ', 1)[0]
-            with self.subTest(step=step):
+
+        def step(heading):
+            part = body.split(f'\n## {heading}\n', 1)[1].split('\n## ', 1)[0]
+            return re.sub(r'\s+', ' ', part)
+
+        for word in ('untimed', 'dialog is allowed'):
+            self.assertIn(word, step('A Required Item'))
+        for heading in ('An Update', 'Optional Items'):
+            part = step(heading)
+            with self.subTest(step=heading):
+                self.assertRegex(part, r'\btimed\b')
                 self.assertIn('plain text', part)
+                self.assertNotIn('untimed', part)
+                self.assertNotIn('dialog is allowed', part)
 
 
 class NoReferenceTellsTheChatToUseADialog(unittest.TestCase):
@@ -291,10 +297,13 @@ class EachSkillLinksTheRule(unittest.TestCase):
 
     def test_setup_questions_are_untimed_and_a_dialog_needs_a_recent_message(self):
         body = skill_flat('autopilot-setup')
-        for part in ('Every setup question is untimed', 'wrote in the last 5 minutes',
-                     'plain text with numbered options'):
+        for part in ('Every setup question is untimed, except the offer of an optional config '
+                     'change.', 'wrote in the last 5 minutes', 'plain text with numbered options',
+                     'The offer of an optional config change uses the `preflight` response time, '
+                     'plain text and no dialog'):
             with self.subTest(part=part):
                 self.assertIn(part, body)
+        self.assertEqual(body.count('except the offer'), 1)  # the one exception
         self.assertNotIn("Use the host's question tool when it has one", body)
 
 

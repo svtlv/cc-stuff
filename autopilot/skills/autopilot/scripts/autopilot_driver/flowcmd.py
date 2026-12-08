@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import common
 from .common import die, log_decision, now
-from . import design, questions, waiting
+from . import design, gate, questions, waiting
 from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
@@ -143,9 +143,12 @@ def cmd_flow_start(args):
     plan = Path(args.plan).resolve() if args.plan else None
     if plan and not plan.is_file():
         die(f'--plan: no such file: {args.plan}')
+    # a new flow is new work: before the first change, with the runner flags of the request
+    gate.require_ready(repo, getattr(args, 'cli_args', ()))
 
     def start():
-        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan)
+        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan,
+                          path_rule=True)
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],

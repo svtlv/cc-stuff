@@ -19,7 +19,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import cli, common, ini, routing  # noqa: E402
+from autopilot_driver import cli, common, ini, mirror, routing  # noqa: E402
 
 CLAUDE = [
     {'name': 'claude-opus-5-5', 'aliases': 'opus', 'efforts': ['low', 'high', 'max'], 'about': ''},
@@ -48,7 +48,9 @@ class RouteCase(unittest.TestCase):
                 unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state),
                                                       'AGROUTER_CONFIG_DIR': str(self.tmp / 'ar'),
                                                       'RALPHEX_CONFIG_DIR': str(self.tmp / 'rx')}),
-                unittest.mock.patch.object(common, 'git_root', return_value=str(self.tmp))):
+                unittest.mock.patch.object(common, 'git_root', return_value=str(self.tmp)),
+                # the state mirror starts git one time in a process: no test here counts that run
+                unittest.mock.patch.object(mirror, '_checkout', return_value=None)):
             patch.start()
             self.addCleanup(patch.stop)
         self.catalog = unittest.mock.patch.object(routing, 'router_catalog',
@@ -459,7 +461,7 @@ class Failures(RouteCase):
 
     def test_an_unreadable_runner_config_leaves_the_docs_out(self):
         self.router(decision())
-        with unittest.mock.patch.object(routing, 'merged', side_effect=OSError('denied')):
+        with unittest.mock.patch.object(routing, 'runner_settings', side_effect=OSError('denied')):
             out = self.route()
         self.assertEqual(out['model'], 'opus')
         self.assertFalse([a for a in self.runs[0]['argv'] if a.startswith('--doc')])
@@ -633,6 +635,66 @@ class WatchRule(RouteCase):
     def test_a_watch_decision_is_logged_as_a_rule(self):
         self.route(role='watcher', kind='watch')
         self.assertEqual(self.log()[0]['by'], 'rule')
+
+
+class NoRouter(RouteCase):
+    """Story 20: a repository with "No router" never reaches agrouter, also with a global key."""
+
+    def setUp(self):
+        super().setUp()
+        self.config('ar', '[classifier.typesafe]\napi_key = sk-test\n')
+        self.config('.ralphex', 'claude_command = claude\n')
+        self.router(decision())
+
+    def config(self, folder, text):
+        (self.tmp / folder).mkdir(exist_ok=True)
+        (self.tmp / folder / 'config').write_text(text, encoding='utf-8')
+
+    def test_a_direct_repository_gets_the_host_default_and_no_call(self):
+        out = self.route()
+        self.assertEqual((out['model'], out['effort'], out['source'], out['cached']),
+                         (None, None, 'host-default', False))
+        self.assertIn('no router', out['reason'])
+        self.assertEqual(self.runs, [])
+        self.assertEqual(self.log()[0]['by'], 'rule')
+
+    def test_the_repository_wins_over_a_routed_global_runner_config(self):
+        self.config('rx', 'claude_command = agrouter\n')
+        self.assertIsNone(self.route()['model'])
+        self.assertEqual(self.runs, [])
+
+    def test_a_codex_repository_with_no_router_wrapper_has_no_router(self):
+        self.config('.ralphex', 'executor = codex\nclaude_command = agrouter\n')
+        self.assertIsNone(self.route(host='codex')['model'])
+        self.assertEqual(self.runs, [])
+
+    def test_the_watch_rule_stays(self):
+        out = self.route(role='watcher', kind='watch')
+        self.assertEqual((out['model'], out['effort'], out['source']), ('haiku', 'low', 'rule'))
+        self.assertEqual(self.runs, [])
+
+    def test_a_cached_route_is_not_used_after_a_switch_to_no_router(self):
+        self.config('.ralphex', 'claude_command = agrouter\n')
+        self.assertEqual(self.route()['model'], 'opus')
+        self.config('.ralphex', 'claude_command = claude\n')
+        out = self.route()
+        self.assertEqual((out['model'], out['cached']), (None, False))
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_runner_config_that_cannot_be_read_still_asks_the_router(self):
+        with unittest.mock.patch.object(routing, 'router_needed', side_effect=OSError('denied')):
+            self.assertEqual(self.route()['model'], 'opus')
+        self.assertEqual(len(self.runs), 1)
+
+    def test_the_orchestrator_skips_the_brief_and_route_agent(self):
+        text = (ROOT / 'autopilot/skills/autopilot/references/orchestrator.md').read_text(
+            encoding='utf-8')
+        part = ' '.join(text.split('### Route the Worker', 1)[1].split('\n## ', 1)[0].split())
+        for words in ('A repository with "No router"', 'skip the brief and `route-agent`',
+                      'the host default', 'type `watch` still uses `route-agent`',
+                      '`needed: false`'):
+            with self.subTest(words=words):
+                self.assertIn(words, part)
 
 
 class RealCatalog(RouteCase):

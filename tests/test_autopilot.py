@@ -24,6 +24,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     capabilities, common, docsconfig, doctor, events, hooks, ini, jobs, patterns, place, plancheck,
     report, runcmd, sessions, sleepguard, supervisor, templates, timing, updates, wake, watch,
@@ -414,6 +416,7 @@ class AutopilotDriver(unittest.TestCase):
         self.repo = base / 'repo'
         self.repo.mkdir()
         subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        autopilot_ready.hidden(self.repo)
         fake = base / ('fake-cli.py' if os.name == 'nt' else 'fake-cli')
         fake.write_text(f'#!{sys.executable}\n' + FAKE, encoding='utf-8')
         fake.chmod(0o755)
@@ -440,7 +443,8 @@ class AutopilotDriver(unittest.TestCase):
                         AGROUTER_CONFIG_DIR=str(base / 'no-router-config'),
                         AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
                         AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), PYTHONUTF8='1',
-                        PATH=str(self.fakebin) + os.pathsep + os.environ['PATH'],
+                        PATH=autopilot_ready.tool_path(
+                            str(self.fakebin) + os.pathsep + os.environ['PATH']),
                         FAKE_COUNTER=str(base / 'counter'), AUTOPILOT_WAKE='off')
         # never type into the terminal the tests run in
         for var in ('ORCA_TERMINAL_HANDLE', 'TMUX', 'TMUX_PANE', 'WEZTERM_PANE', 'KITTY_WINDOW_ID',
@@ -449,7 +453,8 @@ class AutopilotDriver(unittest.TestCase):
 
     def commit_configs(self):
         """The runner refuses to branch from a dirty default branch; commit what a test wrote."""
-        subprocess.run(['git', 'add', '-A', '.'], cwd=self.repo, check=True)
+        # -f: also the repository configs that setUp hid from Git
+        subprocess.run(['git', 'add', '-A', '-f', '.'], cwd=self.repo, check=True)
         subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm',
                         'configs'], cwd=self.repo, check=True, capture_output=True)
 
@@ -638,14 +643,17 @@ class AutopilotDriver(unittest.TestCase):
         env = {k: v for k, v in self.env.items()
                if k not in ('AUTOPILOT_CLI', 'AUTOPILOT_NO_ROUTER')}
         env['PATH'] = system_tool_path()
+        shutil.rmtree(self.repo / '.ralphex')  # no repository config: the router is needed
         report = self.drive('doctor', '--json', env=env)
         self.assertEqual(len(report['missing_tools']), 2)
         err = self.drive('plan', '--desc', 'x', env=env)['error']
-        self.assertIn('not installed: ralphex.windows, agrouter', err)
+        self.assertIn('the plan runner (ralphex.windows) is not installed', err)
+        self.assertIn('the model router (agrouter) is not installed', err)
         self.assertIn('autopilot-setup', err)
         env['AUTOPILOT_CLI'] = self.env['AUTOPILOT_CLI']
-        self.assertIn('not installed: agrouter',
-                      self.drive('run', '--plan', 'missing.md', env=env)['error'])
+        err = self.drive('run', '--plan', 'missing.md', env=env)['error']
+        self.assertNotIn('ralphex.windows', err)
+        self.assertIn('the model router (agrouter) is not installed', err)
 
     def test_unanswered_prompts_take_recommendation_then_fallback(self):
         env = dict(self.env, AUTOPILOT_TIMEOUTS='question=2,draft=2')
@@ -1085,9 +1093,9 @@ class AutopilotDriver(unittest.TestCase):
         self.assertEqual(skip[0]['reason'], 'codex is not installed')
 
     def test_only_codex_can_run_and_claude_plan_review_is_skipped(self):
-        (self.repo / '.ralphex').mkdir()
+        (self.repo / '.ralphex').mkdir(exist_ok=True)
         (self.repo / '.ralphex/config').write_text('executor = codex\n')
-        (self.repo / '.autopilot').mkdir()
+        (self.repo / '.autopilot').mkdir(exist_ok=True)
         (self.repo / '.autopilot/config').write_text('[timeouts]\ndecide = 1h\n')
         env = dict(self.env, FAKE_CLAUDE_LOGIN='0', FAKE_MODE='env')
         cap = self.drive('doctor', '--json', env=env)['reviews']
@@ -1106,7 +1114,7 @@ class AutopilotDriver(unittest.TestCase):
         self.until(start['session'], 'done')
 
     def test_claude_unavailable_falls_back_at_start_without_changing_config(self):
-        (self.repo / '.ralphex').mkdir()
+        (self.repo / '.ralphex').mkdir(exist_ok=True)
         config = self.repo / '.ralphex/config'
         config.write_text('plan_model = opus:high\nreview_model = sonnet:medium\n')
         before = config.read_bytes()
@@ -1142,7 +1150,7 @@ class AutopilotDriver(unittest.TestCase):
         self.assertIn('ANSWER-CONTINUE: n', Path(rep['log']).read_text())
 
     def test_fallback_respects_read_only_codex_and_missing_credentials(self):
-        (self.repo / '.ralphex').mkdir()
+        (self.repo / '.ralphex').mkdir(exist_ok=True)
         (self.repo / '.ralphex/config').write_text('codex_sandbox = read-only\n')
         env = dict(self.env, FAKE_CLAUDE_LOGIN='0')
         err = self.drive('plan', '--desc', 'cache', env=env)['error']
@@ -1182,7 +1190,8 @@ class DoctorLaunch(unittest.TestCase):
         self.env = dict(os.environ, AUTOPILOT_STATE_DIR=str(self.state), AUTOPILOT_NO_ROUTER='1',
                         AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
                         RALPHEX_CONFIG_DIR=str(base / 'no-runner-config'),
-                        AGROUTER_CONFIG_DIR=str(base / 'no-router-config'), PYTHONUTF8='1')
+                        AGROUTER_CONFIG_DIR=str(base / 'no-router-config'), PYTHONUTF8='1',
+                        **autopilot_ready.NO_SANDBOX_CHECK)
 
     def doctor_json(self):
         res = subprocess.run([sys.executable, str(DRIVER), 'doctor', '--json'], cwd=self.repo,
@@ -1638,7 +1647,8 @@ class Reconfigure(unittest.TestCase):
             'claude_args = exec claude --doc=AGENTS.md --doc=gone.md -- --verbose --output-format stream-json\n'
             'task_model = :\nreview_model = opus:\n')
         self.env = dict(os.environ, RALPHEX_CONFIG_DIR=str(glob), AGROUTER_CONFIG_DIR=str(glob / 'r'),
-                        AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none')
+                        AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none',
+                        **autopilot_ready.NO_SANDBOX_CHECK)
 
     def ap(self, *args):
         res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo, env=self.env,
@@ -1655,6 +1665,16 @@ class Reconfigure(unittest.TestCase):
         self.assertEqual(d['docs']['claude_args'], ['AGENTS.md', 'gone.md'])
         self.assertTrue(any('gone.md' in i for i in d['issues']))
         self.assertEqual(d['files']['.ralphex/config'], 'untracked')
+
+    def test_an_empty_local_codex_value_replaces_the_global_one(self):
+        for path, text in ((Path(self.env['RALPHEX_CONFIG_DIR']) / 'config',
+                            'codex_model = gpt-global\nexternal_review_tool = custom\n'),
+                           (self.repo / '.ralphex/config',
+                            'codex_model =\nexternal_review_tool =\n')):
+            path.write_text(path.read_text() + text)
+        d = self.ap('config-summary')
+        self.assertEqual((d['codex_model']['value'], d['codex_model']['source']), ('', 'local'))
+        self.assertEqual(d['external_review'], 'codex')
 
     def test_unset_returns_to_inherited_value(self):
         self.ap('config-set', '.ralphex/config', 'plan_model', '--value', ':')
@@ -2082,8 +2102,9 @@ class PlanReviewPick(unittest.TestCase):
         self.assertEqual(self.pick(revised=1), 'Skip review')
 
     def test_the_external_review_is_recommended_whatever_the_config_says(self):
-        with unittest.mock.patch.object(timing, 'autopilot_config',
-                                        return_value={'plan': 'off'}), \
+        with unittest.mock.patch.dict(os.environ, autopilot_ready.NO_SANDBOX_CHECK), \
+                unittest.mock.patch.object(timing, 'autopilot_config',
+                                           return_value={'plan': 'off'}), \
                 unittest.mock.patch.object(capabilities, 'codex_status', return_value=(True, None)), \
                 unittest.mock.patch.object(capabilities, 'claude_status', return_value=(True, None)):
             plan = capabilities.review_capability('/nonexistent', {})['plan_review']
@@ -2354,8 +2375,9 @@ class ImplementationPlace(unittest.TestCase):
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.repo)
+        autopilot_ready.hidden(self.repo)
         env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
-               'GIT_COMMITTER_EMAIL': 't@t', 'RALPHEX_CONFIG_DIR': str(Path(self.tmp.name) / 'none'),
+               'GIT_COMMITTER_EMAIL': 't@t', **autopilot_ready.isolated(self.tmp.name),
                'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
         with unittest.mock.patch.dict(os.environ, env), \
                 unittest.mock.patch.object(sessions, 'require_tools'), \
@@ -2378,6 +2400,7 @@ class ImplementationPlace(unittest.TestCase):
     def test_run_refuses_a_worktree_the_runner_cannot_make(self):
         wt = Path(self.tmp.name) / 'wt'
         git(self.repo, 'worktree', 'add', '-q', '-b', 'feature-z', str(wt))
+        autopilot_ready.configs(wt)
         (wt / 'p.md').write_text('### Task 1: a\n- [ ] a\n')
         env = dict(os.environ, AUTOPILOT_STATE_DIR=str(Path(self.tmp.name) / 'state'),
                    RALPHEX_CONFIG_DIR=str(Path(self.tmp.name) / 'none'),
@@ -2386,7 +2409,9 @@ class ImplementationPlace(unittest.TestCase):
             res = subprocess.run([sys.executable, str(DRIVER), 'place', '--plan', 'p.md'],
                                  cwd=wt, capture_output=True, text=True)
         self.assertEqual(json.loads(res.stdout)['recommended'], 'here')
-        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': env['AUTOPILOT_STATE_DIR']}), \
+        state = {'AUTOPILOT_STATE_DIR': env['AUTOPILOT_STATE_DIR'],
+                 **autopilot_ready.isolated(self.tmp.name)}
+        with unittest.mock.patch.dict(os.environ, state), \
                 unittest.mock.patch.object(sessions, 'require_tools'), \
                 unittest.mock.patch.object(sessions, 'start_session') as start, \
                 unittest.mock.patch.object(common, 'git_root', return_value=str(wt)), \
@@ -2749,6 +2774,8 @@ class Publish(unittest.TestCase):
 
     def test_the_recorded_choice_of_the_user_holds_without_the_flags(self):
         self.work('add-cache')
+        autopilot_ready.configs(self.repo)
+        self.env.update(autopilot_ready.environment(self.env['PATH']))
 
         def ap(*args):
             res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo,
@@ -3013,7 +3040,8 @@ class ClaudeAvailability(unittest.TestCase):
                     self.assertEqual(ok, expected is None)
                     if expected:
                         self.assertIn(expected, reason)
-            auth.assert_called_with(['/bin/claude', 'auth', 'status', '--json'], timeout=20)
+            auth.assert_called_with(['/bin/claude', 'auth', 'status', '--json'], timeout=20,
+                                    env=None)
 
     def test_fallback_keeps_routing_and_requires_existing_codex_command(self):
         with tempfile.TemporaryDirectory() as repo, \
@@ -3406,18 +3434,35 @@ class SupervisorUnits(unittest.TestCase):
         self.sup.detect_prompt()
         self.assertIn('# Plan: cache', edited.read_text())
 
+    def read_output(self, chunks):
+        """Run the output reader on chunks. Only its pipe gets them: a subprocess that a line
+        starts also calls os.read."""
+        self.sup.proc = FakeProc(rc=None)
+        self.sup.proc.stdout.fileno.return_value = pipe = -7
+        left, read = iter(chunks), os.read
+        with unittest.mock.patch.object(
+                os, 'read', side_effect=lambda fd, n: next(left) if fd == pipe else read(fd, n)):
+            self.sup.reader()
+
     def test_lines_split_across_reads_are_scanned_whole(self):
         self.sup.state['skip_external'] = True
-        self.sup.proc = FakeProc(rc=None)
         chunks = [b'--- codex it', b'eration 1 ---\nagrouter: selection: {"cli":"codex",',
                   b'"model":"gpt-6.1-sol","effort":"high"}\n', b'tail without newline', b'']
-        with unittest.mock.patch.object(os, 'read', side_effect=chunks), \
-                unittest.mock.patch.object(self.sup, 'break_external_review') as brk:
-            self.sup.reader()
+        with unittest.mock.patch.object(self.sup, 'break_external_review') as brk:
+            self.read_output(chunks)
         self.assertEqual(self.sup.state['phase'], 'external review')
         brk.assert_called_once()
         self.assertEqual(self.sup.state['model'],
                          {'cli': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'})
+
+    def test_a_byte_that_is_not_utf_8_does_not_stop_the_reader(self):
+        # a bad byte, then a character cut by a read, then a character cut by the end
+        self.read_output([b'bad \xff byte\n', b'caf\xc3',
+                          b'\xa9\n--- codex iteration 1 ---\n', b'cut \xc3', b''])
+        self.assertEqual(self.sup.state['phase'], 'external review')
+        self.assertEqual(self.sup.buf, 'bad \ufffd byte\ncaf\u00e9\n'
+                                       '--- codex iteration 1 ---\ncut \ufffd')
+        self.assertEqual((self.sdir / 'output.log').read_text(encoding='utf-8'), self.sup.buf)
 
     def test_wake_helpers_are_patched_in_the_attention_mixin(self):
         # each mixin imports its helpers by name: a test patches the mixin module that calls them
@@ -3789,7 +3834,8 @@ class ExecutionChecks(unittest.TestCase):
         rdir.mkdir(exist_ok=True)
         (rdir / 'config').write_text(router)
         with unittest.mock.patch.dict(os.environ, {'AGROUTER_CONFIG_DIR': str(rdir),
-                                                   'AUTOPILOT_CODEX_LOGIN_OK': '1'}), \
+                                                   'AUTOPILOT_CODEX_LOGIN_OK': '1',
+                                                   **autopilot_ready.NO_SANDBOX_CHECK}), \
                 unittest.mock.patch.object(capabilities, 'tool_info',
                                            return_value={'version': 'codex-cli 0.169.0'}), \
                 unittest.mock.patch.object(capabilities, 'claude_status', return_value=(True, None)), \
@@ -3941,6 +3987,7 @@ class RunNames(unittest.TestCase):
         self.repo.mkdir()
         git(self.repo, 'init', '-q', '-b', 'master')
         (self.repo / 'README.md').write_text('x')
+        autopilot_ready.configs(self.repo)
         git(self.repo, 'add', '.')
         git(self.repo, 'commit', '-qm', 'init')
         self.plan = self.repo / 'docs/plans/20261119-user-service.md'
@@ -4000,7 +4047,8 @@ class RunNames(unittest.TestCase):
         args = argparse.Namespace(plan='docs/plans/20261119-user-service.md',
                                   cli_args=[], force=False, max_restarts=1, flow='f',
                                   new_worktree=True, worktree_path=None, branch=None)
-        state = {'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
+        state = {'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state'),
+                 **autopilot_ready.isolated(self.tmp.name)}
         with unittest.mock.patch.dict(os.environ, state), \
                 unittest.mock.patch.object(sessions, 'require_tools'), \
                 unittest.mock.patch.object(sessions, 'start_session') as start, \
@@ -4018,7 +4066,8 @@ class RunNames(unittest.TestCase):
         args = argparse.Namespace(plan='docs/plans/20261119-user-service.md',
                                   cli_args=[], force=False, max_restarts=1, flow='f',
                                   new_worktree=True, worktree_path=None, branch=None)
-        state = {'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state')}
+        state = {'AUTOPILOT_STATE_DIR': str(Path(self.tmp.name) / 'state'),
+                 **autopilot_ready.isolated(self.tmp.name)}
         orphan = runcmd.journal.OrphanRunning(
             'worktree-add (pid 1) of a stopped new-worktree still runs: wait until it ends, '
             'then run the same command again')

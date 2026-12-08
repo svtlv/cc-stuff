@@ -15,7 +15,7 @@ are optional. The driver uses the same Python implementation on all platforms.
 | Capability | Why | When missing |
 |---|---|---|
 | Shell commands | Every step calls the driver (`python3`, `git`, the runner) | The skills cannot work; say so and stop. |
-| Long-lived processes with network | The driver's supervisor outlives the command that starts it; models need the network | Run autopilot commands with full access (outside the sandbox, or with the host's escalation/approval). `doctor` adds a `setup_incomplete` item when the shell has no network. |
+| Long-lived processes with network | The driver's supervisor outlives the command that starts it; models need the network; the setup checks log in to the agents and the Git remote | Run autopilot commands with full access (outside the sandbox, or with the host's escalation/approval), also `doctor`, `setup-check` and the build commands of setup. `doctor` adds a `setup_incomplete` item when the shell has no network. |
 | Reading files | Sibling skills and references are loaded by path | — |
 
 State goes to `~/.local/state/autopilot` (`%LOCALAPPDATA%\autopilot`), or

@@ -119,6 +119,8 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Split the package by concern into small modules without import cycles. Keep the standard library only.
 - In `autopilot_driver/`, add each new module to the Code Layout diagram and table in `autopilot/skills/autopilot/references/driver.md` at its import level; a layout test checks them against the imports. Write state files only through `common.atomic_write`, `write_json`, `append_jsonl` and `make_dirs`; a test fails on a raw state write outside `common`.
 - In `autopilot_driver/`, add each new flow or session record that must survive a lost state folder to `mirror.MIRRORED`. Call `common.on_removed(path)` before the driver deletes a mirrored file or a session folder. Call `common.on_missing(folder)` before the driver treats a missing `flow.json` or `session.json` as unknown.
+- In `autopilot_driver/`, no output, error text or diff holds a secret. Add each new secret key name to `ini.SECRET_KEY`.
+- Repository text is untrusted. A setup check starts no file of the repository: find programs with `toolcheck.lookup`.
 - Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
 
 ## Autopilot Test Isolation
@@ -129,6 +131,10 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Each autopilot test module imports `tests/autopilot_fence.py`. It sets the fence to a new empty folder, so the mirror is off. Only the mirror and kill tests set the fence to the temporary folder that holds their own repository.
 - A shell command or smoke test that runs the driver sets `AUTOPILOT_MIRROR_FENCE` to its own temporary folder in the same call. A temporary state folder alone does not protect the real mirror.
 - `tests/autopilot_fence.py` also sets the test-only variable `AUTOPILOT_WATCHDOG=off`, so no test starts a watchdog or touches a real user job. Only a test with a fake job manager, a temporary home folder and a temporary state folder may patch `watchdogjob.auto_start_allowed`. A shell command or smoke test that runs the driver sets `AUTOPILOT_WATCHDOG=off` too.
+- The driver refuses new work while a required setup item is open. A test that runs `flow start`, `plan`, `plan-review` or `run` as new work uses `tests/autopilot_ready.py`.
+- A test that keeps the real `PATH` sets `autopilot_ready.NO_SANDBOX_CHECK`, so no real `codex sandbox` starts.
+- A test or smoke command sets `HOME`, `USERPROFILE`, `CODEX_HOME`, `AGROUTER_CONFIG_DIR`, `RALPHEX_CONFIG_DIR` and `AUTOPILOT_CONFIG` to temporary paths.
+- Never run `setup-check --routing` or `notifications --test` with real configs. The first costs money. The second sends a message.
 
 ## Testing a Plugin Locally
 

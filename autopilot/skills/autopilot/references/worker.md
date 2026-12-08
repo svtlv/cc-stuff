@@ -17,7 +17,8 @@ front of every `AP` command, so every worktree uses the same flow state.
    Nothing follows the question. Every queue question names the worker
    that waits (`--from <label>`), so the user knows who waits.
 2. Claim the stage first: `AP flow claim --flow <flow> --worker <label>
-   --stage <stage> [--step <id>]`.
+   --stage <stage> [--step <id>]`. Run no setup gate (`preflight.md`): a
+   worker of an existing flow never waits for it.
 3. Run `AP policy` in the folder of the brief, and run it again right
    before the implement step. Only its output decides. It wins over the
    `Implement` field of the brief, which holds the value of the flow

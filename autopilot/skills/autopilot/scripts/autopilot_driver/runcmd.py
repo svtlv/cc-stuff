@@ -20,7 +20,6 @@ from .worktree import flow_baseline
 
 def cmd_run(args):
     sessions.refuse_launch(args.flow)
-    sessions.require_tools()
     cli_args = list(args.cli_args)
     if getattr(args, 'branch', None) and not any(a == '--branch' or a.startswith('--branch=') for a in cli_args):
         cli_args += ['--branch', args.branch]  # the runner's flag: the run branch's name
@@ -32,6 +31,8 @@ def cmd_run(args):
     if new_worktree:
         run_in_new_worktree(args, cli_args)
         return
+    sessions.require_setup(args.flow, cli_args)
+    sessions.require_tools(cli_args)
     plan = Path(args.plan)
     if not plan.exists():
         die(f'plan file not found: {plan}')
@@ -202,11 +203,16 @@ def run_in_new_worktree(args, cli_args):
                     return
                 if not plan.exists():
                     die(f'plan file not found: {plan}')
+                sessions.require_setup(args.flow, cli_args)  # only here: a new operation
                 plan_checks(args, repo, plan)
                 place_check(args, repo, plan, 'worktree')
+            sessions.require_tools(cli_args)  # before the first change, also of a continued journal
             try:
+                # the PATH mark is decided here, in the source checkout, and a rerun keeps it
                 j = journal.begin(folder, 'new-worktree', key, params=params,
-                                  steps=NEW_WORKTREE_STEPS, data={'cli_args': cli_args})
+                                  steps=NEW_WORKTREE_STEPS,
+                                  data={'cli_args': cli_args,
+                                        'path_rule': sessions.path_mark(args.flow, repo)})
             except journal.JournalError as exc:
                 die(str(exc))
             if 'target' not in j.data:
@@ -222,7 +228,9 @@ def run_in_new_worktree(args, cli_args):
             result = j.step('launch', lambda: sessions.launch_reserved(
                 sid, 'run', j.data['plan_rel'], j.data.get('cli_args', cli_args),
                 args.max_restarts, args.flow,
-                {'source_repo': repo, 'worktree': wt}), check=lambda: sessions.launched(sid))
+                {'source_repo': repo, 'worktree': wt,
+                 'path_rule': j.data.get('path_rule') is True}),
+                check=lambda: sessions.launched(sid))
             resumed = j.resumed
             j.finish()
     except (common.LockTimeout, journal.JournalError, FlowError) as exc:  # OrphanRunning too

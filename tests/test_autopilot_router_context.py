@@ -15,6 +15,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import doctor  # noqa: E402
 
 SETUP = ROOT / 'autopilot/skills/autopilot-setup'
@@ -45,7 +47,8 @@ class RouterContext(unittest.TestCase):
         self.env = dict(os.environ, RALPHEX_CONFIG_DIR=str(self.glob),
                         AGROUTER_CONFIG_DIR=str(self.glob / 'r'),
                         AUTOPILOT_STATE_DIR=str(base / 'state'), AUTOPILOT_CONFIG='/none',
-                        AUTOPILOT_NO_ROUTER='1', AGROUTER_CLASSIFIER_API_KEY='')
+                        AUTOPILOT_NO_ROUTER='1', AGROUTER_CLASSIFIER_API_KEY='',
+                        **autopilot_ready.NO_SANDBOX_CHECK)
 
     def write(self, rel, text):
         path = self.repo / rel
@@ -151,20 +154,22 @@ def recipe_rows():
 
 
 class LongContextDocs(unittest.TestCase):
-    """The recipe, the setup skill, reconfigure and limits name the same four keys."""
+    """The recipe, the repository config steps and limits name the same four keys."""
 
     def test_recipe_table_matches_the_doctor_keys(self):
         self.assertEqual(recipe_rows(), set(doctor.LONG_CONTEXT_KEYS))
 
     def test_setup_skill_writes_the_same_keys_by_default(self):
-        text = (SETUP / 'SKILL.md').read_text(encoding='utf-8')
+        skill = (SETUP / 'SKILL.md').read_text(encoding='utf-8')
+        stage = skill.split('\n## Stage 4 ', 1)[1].split('\n## ', 1)[0]
+        self.assertIn('`references/repo-config.md`', stage)
+        text = (SETUP / 'references/repo-config.md').read_text(encoding='utf-8')
         step = text.split('4. Set the router keys', 1)[1].split('\n5. ', 1)[0]
         flat = ' '.join(step.split())
         for section, key, value in doctor.LONG_CONTEXT_KEYS:
             self.assertIn(f'{key} = {value}', flat)
             self.assertIn(f'[{section}]', flat)
-        self.assertNotIn('60 KB', text)
-        self.assertNotIn('Large Doc Sets', text)
+        self.assertNotIn('60 KB', skill + text)
 
     def test_large_doc_sets_wording_is_gone(self):
         for path in SETUP.rglob('*.md'):

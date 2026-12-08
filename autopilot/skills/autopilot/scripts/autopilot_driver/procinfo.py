@@ -3,6 +3,7 @@ pid, the PowerShell command of Windows, a child that outlives a killed parent.""
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ON_WINDOWS = os.name == 'nt'
@@ -86,8 +87,23 @@ def win_start_time(pid):
         return None
 
 
+def linux_start_token(pid, proc='/proc'):
+    """The boot id and the start tick of a Linux process as text; None when they cannot be read.
+    The start time that ps prints is not fixed there: it moves when the clock is set."""
+    try:
+        with open(f'{proc}/sys/kernel/random/boot_id', 'rb') as fh:
+            boot = fh.read().decode('ascii').strip()
+        with open(f'{proc}/{pid}/stat', 'rb') as fh:
+            stat = fh.read()
+        # field 22; the name in field 2 can hold spaces and brackets, so count after its end
+        tick = stat[stat.rindex(b')') + 1:].split()[19].decode('ascii')
+    except (OSError, ValueError, IndexError):
+        return None
+    return f'{boot}:{tick}'
+
+
 def process_token(pid):
-    """The start time of process pid as text: it tells the process from a later one that got
+    """The start of process pid as text: it tells the process from a later one that got
     the same pid (after a reboot). None when it cannot be read."""
     try:
         pid = int(pid)
@@ -95,6 +111,8 @@ def process_token(pid):
         return None
     if os.name == 'nt':
         return win_start_time(pid)
+    if sys.platform.startswith('linux'):
+        return linux_start_token(pid)
     # one fixed format: the token of a process must not change with the reader's locale or zone
     env = dict(os.environ, LC_ALL='C', TZ='UTC')
     try:

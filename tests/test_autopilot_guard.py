@@ -601,7 +601,8 @@ class SessionStart(GuardCase):
 
     def setUp(self):
         super().setUp()
-        usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True}}
+        usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True},
+                  'codex_executor': {'usable': True}}
         job = types.SimpleNamespace(pid=4242, method='popen')
         for name, value in (('require_tools', sys.executable), ('review_capability', usable),
                             ('runner_has_plan_review', True), ('launch_supervisor', job),
