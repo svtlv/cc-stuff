@@ -11,7 +11,7 @@ from ..patterns import (
 from ..common import clean_line, log_decision, now
 from ..ini import router_log_path
 from ..events import fallback_values, selection_model
-from .. import routerlog
+from .. import routerlog, sessioncarry
 
 
 class ScanMixin:
@@ -48,6 +48,7 @@ class ScanMixin:
             return  # the last lines of a runner that a switch stops: no news, and no limit ends
         if self.meta['kind'] == 'plan' and self.scan_review(line, raw if raw is not None else line):
             return
+        sessioncarry.log_not_found(self.sdir, self.meta, line)
         m = SECTION_RE.match(line)
         if m:
             label = m.group(1)

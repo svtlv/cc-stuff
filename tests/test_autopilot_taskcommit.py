@@ -323,7 +323,7 @@ class UncommittedWork(GitCase):
     def test_a_git_status_failure_gives_no_list(self):
         make_repo(self.repo)
         with mock.patch.object(uncommitted.common, 'run_quiet', return_value=(1, '')):
-            self.assertEqual(uncommitted.changed_files(self.repo), (None, None))
+            self.assertEqual(uncommitted.changed_files(self.repo), (None, None, None))
 
     def test_a_plan_outside_git_gives_none(self):
         folder = self.tmp / 'plain'

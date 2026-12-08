@@ -324,7 +324,8 @@ worktree, with the plan and uncommitted repository configs. It commits
 them there ("add plan and flow changes: <branch>"). This checkout then
 gets those files back as in HEAD, so it is clean of the flow's work. Files
 that had changes before the flow started stay here; when the flow changed
-them again, only a copy moves. The current folder never switches branch.
+them again, only a copy moves. The runner folders `.ralphex/progress/` and
+`.ralphex/worktrees/` never move. The current folder never switches branch.
 The run session logs what moved. The worktree is kept after the run
 for review; the report gives its path (`AP flow cleanup` removes it after
 the merge of its pull request; with no flow or no pull request, use

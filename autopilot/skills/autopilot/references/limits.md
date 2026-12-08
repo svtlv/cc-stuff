@@ -23,10 +23,57 @@ run is never mistaken for a hung or failed one, and never waited on twice.
 the exact step and keeps the run's context. That is why the driver adds
 `--wait=900s` whenever `wait_on_limit` is not configured.
 
-From ralphex.windows v1.7.0-windows.5, a review round that waits on a
-limit continues its own session after the wait. It does not repeat its
-research. A restart by the supervisor starts a new runner, which starts
-the review round again. See `reviews.md` for when the session continues.
+## The Session Resume
+
+A retry can continue the agent session of the step. Then the agent does not
+repeat its research.
+
+| Retry | Runner that continues the session |
+|---|---|
+| In place, by the same runner process (for example after a limit wait) | ralphex.windows v1.7.0-windows.5 for a code review round; v1.7.0-windows.6 for each agent step |
+| After a restart (the supervisor, `AP resume`, a new run of the plan) | v1.7.0-windows.6 |
+
+```
+restarted runner ─► does session-<stem>.json match this start? ─ yes ─► resume the session
+                                                               └ no ──► new session, full prompt
+```
+**Note:** ralphex keeps the record in `.ralphex/progress/`. Autopilot never
+moves or commits that folder. An older runner has no such record, so a
+restart repeats the interrupted step. Finished tasks stay finished in each
+version. `reviews.md` has the rules of a code review round.
+
+| Path | How ralphex resumes | What the config needs |
+|---|---|---|
+| Claude | `--resume <id>`; with the router, after the `--` of `agrouter exec claude ... --` | `claude_command` is `claude`, or `agrouter` with `exec claude ... --`; no `--no-session-persistence` |
+| Codex | `<codex_command> exec <options> resume <id> -` | a wrapper passes every argument on, as the generated wrapper does |
+
+**Note:** a configured model pin is still sent on a resume. With routing, the
+router chooses the model at that time.
+
+Autopilot keeps each input of the match the same:
+
+| Input | How autopilot keeps it |
+|---|---|
+| Plan path and folder | `AP resume` starts the same arguments in the same folder |
+| Branch and HEAD | it makes no commit before a restart |
+| Executor and command | the same arguments; it logs a change (below) |
+| Plan content | it does not edit the plan before a restart (ticked boxes do not count) |
+| Base ref and base commit (the merge base of the base ref and HEAD) | it does no fetch, pull, rebase or merge of the base before a restart. A `design merge` of another story keeps both |
+
+One exception: `AP resume` puts the safety rules into a plan of an earlier
+run that has none. The new session then logs `exact resume lost: the plan
+got the safety rules`.
+
+These changes lose the resume:
+
+| Change | Effect |
+|---|---|
+| Another executor or command (the `-- --codex` fallback, a config change, a run flag) | a new session; the driver logs `session not resumable: executor changed` |
+| A plan edit | a new session |
+| A new HEAD, for example a commit in the run folder | a new session |
+| Another base ref or base commit | a new session |
+| An account switch to another profile | `AP resume` copies the session files to the new profile. When it cannot, it logs `exact resume lost: session not on the new account (<reason>)` ("The Session Files After an Account Change" in `recovery.md`) |
+| Another external review tool, for example `--external-review-tool=none` | ralphex does not reuse the finished external review and the phases after it |
 
 ## What the Driver Reports
 
@@ -198,7 +245,7 @@ when both give no answer. `model_call` in the output tells which one answered.
 
 | Step | Source | Answer |
 |---|---|---|
-| 1 `limit-episode` | The newest open episode of the same account. An episode with no `account` or no reset time gives no answer. For steps 1 and 2, a Claude record from before a new `/login` in the same folder does not count | A future reset gives `limited`. A past reset gives `free` |
+| 1 `limit-episode` | The newest open episode of the same account. An episode with no `account` or no reset time gives no answer. For steps 1 and 2, a Claude record from before a new `/login` in the same folder does not count. In step 2, a record from before the copy of a carried conversation file does not count | A future reset gives `limited`. A past reset gives `free` |
 | 2 `disk-record` | Claude: `rate_limit_info` in the transcripts under `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/`. Codex: the `rate_limits` of the `token_count` events in the rollouts under `<CODEX_HOME or ~/.codex>/sessions/` | `rejected` or a window at 100 % with a future reset gives `limited`. A fresh `allowed` record (less than 15 min old) gives `free`. An older record gives no answer |
 | 3 `model-call` | One `claude -p` call: smallest model, low effort, no tools, no saved session, no MCP server, no hook, a fixed one-word prompt, a timeout | Exit 0 gives `free`. Limit wording gives `limited`. Any other failure is an `error` that names it. Codex has no step 3: with no answer it ends with an error |
 
@@ -293,11 +340,19 @@ use a blocking dialog. Nothing follows the question:
 | Codex executor limited, Claude available | 1. Wait (switching away from `executor = codex` needs a config change the user should approve). 2. Stop and report. |
 | Everything limited | Wait for the earliest reset: `AP timer` in steps (in the background where the host supports it), then start the same run again with the same `--flow`. Report the expected resume time. |
 
+The `-- --codex` fallback costs the exact resume. Codex starts a new session
+for the interrupted step, and the new run logs `session not resumable:
+executor changed`. The supervisor logs the same line when it changes to
+Codex itself. Say this in the question, so the user can choose to wait.
+
 When waiting days, say so plainly in the report and leave the session
 stopped rather than holding a process open: the run resumes from the first
-unchecked task whenever it is started again. In a flow, arm the wake-up for
-the reset in this case too ("Wake the Chat at the Reset" above). A worker
-never waits for a limit: it hands off its session (`worker.md`).
+unchecked task whenever it is started again. `AP resume <session>` keeps the
+arguments, so a v1.7.0-windows.6 runner can also continue the interrupted
+session.
+In a flow, arm the wake-up for the reset in this case too ("Wake the Chat
+at the Reset" above). A worker never waits for a limit: it hands off its
+session (`worker.md`).
 
 ## Planning Sessions
 

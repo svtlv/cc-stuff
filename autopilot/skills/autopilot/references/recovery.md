@@ -63,9 +63,13 @@ which steps to skip ("Kill Safety" in `driver.md`).
 
 ### What a Resume Restores
 
-`AP resume` starts the same runner again: the same arguments, executor,
-folder, flow and story. Ralphex finds its own place in the plan. A runner
-that a lost supervisor left behind is stopped first.
+`AP resume` starts the same runner again: the same arguments, folder, flow
+and story. The arguments and the configs of now give the executor and its
+command. Ralphex finds its own place in the plan, and from
+v1.7.0-windows.6 it can continue the interrupted agent session ("The
+Session Resume" in `limits.md`). A runner that a lost supervisor left behind
+is stopped first. For another account folder, `AP resume` first copies the
+conversation files ("The Session Files After an Account Change").
 
 A session is lost when its supervisor is dead and its status is not `done`,
 `failed` or `stopped`. For a lost session only, the new supervisor also
@@ -90,6 +94,14 @@ lost, and the text starts with `exact resume lost: <reason>`. `AP resume`
 logs that line in the old session; `flow recover` only shows it. Before the
 user commits, check that the old runner does not work in the folder now.
 
+One exception: `AP resume` puts the safety rules into a plan of an earlier
+run that has none. The new session then logs
+`exact resume lost: the plan got the safety rules`.
+
+Do no fetch, pull, rebase or merge of the base before a restart. Ralphex
+resumes a session only with the same base ref and base commit (the merge
+base of the base ref and HEAD).
+
 | Where | Reason | Step |
 |---|---|---|
 | The `blocked` action, or an error of `AP resume` | A task has all its boxes ticked but no commit. The runner skips a ticked task, so its work would be lost. | The user commits the ticked work, or discards only the listed files. Autopilot makes no commit for it. |
@@ -97,6 +109,10 @@ user commits, check that the old runner does not work in the folder now.
 | The `blocked` action | A lost session that the watchdog guards: a branch of it is gone, or its folder is on another branch. | The user brings the branch back in the folder. If the user wants the change, run `AP resume <session>`. |
 | A `failed` session | `restarting would lose the progress on the run branch` | See "Known Problems". The driver logs the line. |
 | "Diagnosing Unknown Failures" | The fix changes the plan or the code. | Log the line before the change: `AP log <session> --kind recovery --text "exact resume lost: <reason>" --reason "<the fix>"`. |
+
+One lost line needs no user step: `exact resume lost: session not on the new
+account (<reason>)` ("The Session Files After an Account Change"). The resume
+is already running. Do nothing, and keep the line for the report.
 
 The `blocked` action also names a journal that cannot be read: show that
 file to the user.
@@ -118,6 +134,14 @@ AP question add --flow <flow> --from <label> --question "<reason> Do the step in
 
 Outside a flow, show the error of `AP resume` in the chat. Run `AP resume
 <session>` again when the user says that the step is done.
+
+Two decisions also say that ralphex cannot continue the interrupted agent
+session. They block nothing: report them, and ask nothing.
+
+| Decision | When |
+|---|---|
+| `session not resumable: executor changed` | The executor or its command differ from the session before: a config change, a run flag or the Codex fallback. The reason names both. |
+| `exact resume lost: the plan got the safety rules` | `AP resume` put the safety section into a plan of an earlier run. Keep it: the safety rules come first. |
 
 ### The Watchdog
 
@@ -181,6 +205,37 @@ account itself ("After an Account Change" in `orchestrator.md`).
 
 **Note:** each row is one item. A session that the driver still moves has no
 other item.
+
+### The Session Files After an Account Change
+
+A CLI keeps each conversation in the folder of its account. So `AP resume`
+copies the conversation files of the run to the new folder before the runner
+starts. The account switch, the watchdog and a manual `AP resume` all do this.
+
+```
+AP resume ─► same folder ──────► copy nothing
+           ├ other folder ─────► copy, log "carried the session files ..."
+           └ not possible ─────► log "exact resume lost: session not on the new account (<reason>)"
+```
+**Note:** the resume goes on in all three cases. A new `/login` in the same
+folder is the first case.
+
+| What | Rule |
+|---|---|
+| Which CLIs | The CLIs that the session uses, and only those whose folder changed |
+| Which conversations | Those of the run folder (for a run, also its worktree, also when it is gone), changed since the first session of the resume chain started. Your own chats of that folder are among them |
+| Claude files | `<uuid>.jsonl`, `<uuid>/subagents/*` and `<uuid>/tool-results/*` in the project folder |
+| Codex files | The `rollout-*.jsonl` files of the run folder |
+| Never copied | Settings, login files, `memory/` and links |
+| A file that exists | It stays. The carry never moves, overwrites or deletes a file of a profile |
+
+**Note:** each row is one rule of the copy. A copy gets mode 0600.
+
+The lost line needs no user step. The runner does that step of the work again
+in a new conversation. For `the new account keeps an older copy`, the runner
+resumes that older conversation, without the later work. The line also comes
+when the runner prints that a previous session no longer exists, and the last
+resume changed the folder of that CLI.
 
 ## A Lost State Folder
 
@@ -271,8 +326,8 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 | `unknown flag` / `unknown option` | Remove the offending flag from the extra arguments or the config line it came from; start again. | yes |
 | `agrouter: ... config` / exit 2 from the router | `AP config-show` the router configs, fix the key named in the error per `config-recipes.md`. | yes, except the API key |
 | `router-fallback` with code `request_too_long` | Not a failure: the run continues on the CLI defaults. Recommend the long-context keys (setup `reconfigure`, property 8) and apply them between tasks, after a `task-done` line ("Router Fallback: request_too_long" in `limits.md`). TypeSafe only. | yes (between tasks) |
-| `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. Log it as a critical decision and say so in the report. | bypass yes, key no |
-| Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps. Otherwise a missing `claude` fails the run: fix the reported fallback blocker through setup. A logged-out `claude` pauses the run (next row but one). See `reviews.md`. | yes (compatible fallback); login needs user |
+| `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. The new command costs the exact resume. Log it as a critical decision and say so in the report. | bypass yes, key no |
+| Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps (not the interrupted session: `session not resumable: executor changed`). Otherwise a missing `claude` fails the run: fix the reported fallback blocker through setup. A logged-out `claude` pauses the run (next row but one). See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
 | `login` event: a login stopped working | The run is paused and no restart is used. Show the login question or prompt. The user runs the login command and replies. The driver also goes on when the login status gets good ("The Expired Login" in `driver.md`). | pause automatic; login needs user |
 | `the worktree ... is gone` | Something removed the worktree of the run. Find out what did it. Committed work is on the branch: make the worktree again (`git worktree prune`, `git worktree add <path> <branch>`), then start the same `run` with the same `--flow`. Uncommitted work of the removed folder is lost: say so. | yes |
@@ -280,7 +335,8 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 | Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. In a flow, a wait needs an armed wake-up ("Wake the Chat at the Reset" in `limits.md`). | yes, with the `limit` response time |
 | `lost` (supervisor died) | Run `AP flow recover --flow <flow>` and do its action, or outside a flow `AP resume <session>`: for a run and for a plan session ("After a Kill"). A worktree run continues in its worktree, as above. | yes, but not after `exact resume lost:` |
 | `the watchdog restarted this work 3 times with no progress` | The supervisor or its runner dies again and again at one point. Read the `output.log` that the error names, then "Diagnosing Unknown Failures". After the fix, run `AP resume <session>`. | per fix |
-| `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
+| `exact resume lost: session not on the new account (<reason>)` | No step: the resume runs. Keep the line for the report ("The Session Files After an Account Change"). | yes (nothing to do) |
+| Each other `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
 | Same task fails 3× (validation/tests fail) | Diagnose (below). | per fix |
 
 ## Diagnosing Unknown Failures
@@ -330,6 +386,33 @@ add a backlog item with the host and its version. A `pid reused` or `identity
 unknown` line means the probe could not confirm the process: it never signals
 such a pid.
 
+## Checking a Resume Under Another Account
+
+The carry rests on one fact: a CLI finds a copied conversation under another
+account. `AP probe account-resume` checks it with the real CLI. It is a manual
+check for the user. Do not run it in a run or a recovery.
+
+```
+AP probe account-resume --from <folder|default> --to <folder|default> [--cli claude|codex]
+```
+
+```
+session under --from ─► copy its files to --to ─► resume under --to ─► same id?
+```
+**Note:** the probe works in a temporary folder. Without `--cli` it uses
+`claude`.
+
+| Point | What to know |
+|---|---|
+| Before it | Unset login variables such as `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `CODEX_API_KEY`. They can override the login of both folders. |
+| Cost | Two short model calls, one on each account. Claude uses `haiku`. Codex uses the model of its config. |
+| Files that stay | The session files of the probe stay in both profiles. The probe deletes none. Each CLI also writes its own records, as for each call. |
+| Good result | `ok: true` and `same_session: true`. |
+| Other result | `error` says why. When Codex does not find the session, report it: the carry then needs more than the rollout files. |
+
+**Note:** run it one time for Claude and one time for Codex, each with two
+profiles that are logged in. No other command reads the result.
+
 ## Guardrails
 
 - At most **3 recovery rounds** per flow. After that, stop and report.
@@ -340,7 +423,9 @@ such a pid.
 - Work only on the run's branch or worktree. Never commit fixes to the
   default branch.
 - Recovery changes no file of the run folder before the resume of a lost or
-  stopped session: no commit, no rebase and no plan edit.
+  stopped session: no commit, no rebase and no plan edit. It also does no
+  fetch, pull or merge of the base. The one exception is the safety rules
+  that `AP resume` adds ("Exact Resume Lost").
 - Every recovery step is logged before the restart:
 
 ```

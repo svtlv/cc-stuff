@@ -7,7 +7,7 @@ from pathlib import Path
 from . import common
 from .place import REPO_CONFIGS, plan_branch
 from .plancheck import plan_boxes
-from .worktree import flow_baseline
+from .worktree import flow_baseline, git_ignores, runner_dirs, without_runner
 
 RESUME_LOST = 'exact resume lost: '  # then why; the user must do a step before a resume
 RESUME_AGAIN = 'Then run AP resume again.'
@@ -116,20 +116,21 @@ def open_boxes(text):
 
 
 def changed_files(cwd):
-    """(files, untracked) of the work tree around cwd, from `git status --porcelain`.
+    """(files, untracked, runner) of the work tree around cwd, from `git status --porcelain`.
 
-    (None, None) when git cannot read the work tree.
+    (None, None, None) when git cannot read the work tree.
 
     Version 2 of the format starts every entry with a letter, so the strip in
     `common.run_quiet` cannot eat the blank of a ` M path` entry. A rename lists both paths.
     `untracked` holds only the paths with no tracked change: after `git rm --cached` git lists
     the staged deletion and the untracked file under one path, and that path is tracked.
+    `runner` holds the paths of the runner folders: the other two lists leave them out.
     It only reads: the index stays as it is, and a Git command of a live runner never waits.
     """
     code, out = common.run_quiet(['git', '--no-optional-locks', 'status', '--porcelain=v2', '-z',
                                   '--untracked-files=all'], cwd=cwd, stderr=False)
     if code != 0:
-        return None, None
+        return None, None, None
     files, untracked, tracked = [], [], set()
     parts = out.split('\0')
     i = 0
@@ -149,7 +150,11 @@ def changed_files(cwd):
                 files.append(parts[i])
                 tracked.add(parts[i])
                 i += 1
-    return list(dict.fromkeys(files)), [p for p in dict.fromkeys(untracked) if p not in tracked]
+    files = list(dict.fromkeys(files))
+    kept = without_runner(files)
+    others = set(kept)
+    return (kept, [p for p in without_runner(dict.fromkeys(untracked)) if p not in tracked],
+            [p for p in files if p not in others])
 
 
 def uncommitted_work(plan_path):
@@ -157,7 +162,8 @@ def uncommitted_work(plan_path):
 
     A task counts when all its boxes are ticked in the plan on disk but not in the plan at
     HEAD. Every git call runs in the plan folder, so a run worktree and the repo both work.
-    Returns {'tasks': [...], 'files': [...], 'untracked': [...], 'dir': <work tree top>}.
+    Returns {'tasks': [...], 'files': [...], 'untracked': [...], 'runner': [...],
+    'dir': <work tree top>}; see changed_files for the lists.
     """
     plan_path = Path(plan_path)
     where = plan_path.parent
@@ -182,10 +188,10 @@ def uncommitted_work(plan_path):
     tasks = newly_finished(text, committed)
     if not tasks:
         return None
-    files, untracked = changed_files(where)
+    files, untracked, runner = changed_files(where)
     if not files:
         return None
-    return {'tasks': tasks, 'files': files, 'untracked': untracked, 'dir': top}
+    return {'tasks': tasks, 'files': files, 'untracked': untracked, 'runner': runner, 'dir': top}
 
 
 def foreign_files(meta, plan, found):
@@ -214,6 +220,12 @@ def resume_lost(meta, kind):
     return resume_block(meta) if kind == 'run' else None
 
 
+def exclude_spec(paths):
+    """The pathspec part of a Git command that takes all but these paths; '' for no path."""
+    spec = ''.join(' ' + shlex.quote(f':(exclude,literal){p}') for p in paths)
+    return f' -- .{spec}' if paths else ''
+
+
 def resume_block(meta):
     """The error text that stops `resume`, or None when no ticked work lacks its commit.
 
@@ -232,8 +244,11 @@ def resume_block(meta):
     untracked = set(found['untracked'])
     tracked = [f for f in work if f not in untracked]
     lost = [f for f in work if f in untracked]
-    spec = ''.join(' ' + shlex.quote(f':(exclude,literal){f}') for f in foreign)
-    spec = f' -- .{spec}' if foreign else ''
+    runner = runner_dirs(found['runner'])  # only the folders that Git shows
+    # git add fails on an exclude of an ignored folder. Git shows such a folder when it holds a
+    # tracked file, and the pathspec of the commit still leaves that file out.
+    add_spec = exclude_spec(foreign + [d for d in runner if not git_ignores(found['dir'], d)])
+    commit_spec = exclude_spec(foreign + runner)
     discard = []
     if tracked:
         discard.append(f"git -C {where} restore --staged --worktree -- "
@@ -245,7 +260,7 @@ def resume_block(meta):
         'The runner skips a task whose boxes are ticked, so this work would be lost.',
         'Changed files in ' + found['dir'] + ': ' + ', '.join(found['files']),
         'Commit the ticked work: '
-        + f"git -C {where} add -A{spec} && git -C {where} commit{spec}",
+        + f"git -C {where} add -A{add_spec} && git -C {where} commit{commit_spec}",
         'Or discard only these files: ' + ' ; '.join(discard),
         'Check the files before a command: a file can also hold your own changes.',
         *(['Not in the commands, because they had changes before the flow or are copied '

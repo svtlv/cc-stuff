@@ -216,6 +216,24 @@ protocols. The host running these skills does not need to match the
 executor: a Codex host can drive Claude-executed runs and the other way
 round.
 
+## Where a CLI Keeps Its Conversations
+
+A resume under another account copies the conversation files of each CLI that
+the session uses ("The Session Files After an Account Change" in
+`recovery.md`). The agent host that runs the skills does not matter here.
+
+| CLI | Place of the files |
+|---|---|
+| Claude | `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<run folder name>/` |
+| Codex | `<CODEX_HOME or ~/.codex>/sessions/<year>/<month>/<day>/rollout-*.jsonl` |
+
+**Note:** `<run folder name>` is the run folder path with each character
+outside `A-Za-z0-9` as `-`.
+
+When the executor CLI keeps its conversations in another store, the log gets
+the line `exact resume lost: session not on the new account (<reason>)`. The
+resume goes on, and the runner starts a new conversation.
+
 ## Installing Outside the Plugin Hosts
 
 Copy or symlink the five directories `autopilot`, `autopilot-design`,

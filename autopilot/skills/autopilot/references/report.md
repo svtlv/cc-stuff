@@ -108,6 +108,9 @@ choices, "model router" for `agrouter` fallbacks, "plan runner" for
 first option") and mark the row "⚠ review". "How to change it" is one
 short action: revise the plan, run the task again, revert a commit.
 When the list is empty, write "None. You made all decisions."
+An account change can add two lines of "autopilot": `carried the session
+files ...` and `exact resume lost: session not on the new account (...)`.
+For both, "How to change it" is "nothing to do". Neither is an open item.
 
 ## 2. Goal and what was done
 **Goal:** one or two sentences: the task as the user gave it, and the

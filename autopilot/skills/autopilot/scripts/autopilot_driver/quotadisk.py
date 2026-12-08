@@ -8,7 +8,6 @@ import math
 import os
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 
 from . import account
 
@@ -89,14 +88,6 @@ def tail_lines(path):
     return [line for line in reversed(lines) if line.strip()]
 
 
-def home_folder(record, field, name):
-    """The config folder of a CLI: the recorded path, else `~/<name>`."""
-    value = (record or {}).get(field)
-    if isinstance(value, str) and value and value != account.DEFAULT:
-        return Path(value)
-    return Path.home() / name
-
-
 def newest_by_time(found, count):
     found.sort(reverse=True)
     return [path for _mtime, path in found[:count]]
@@ -164,7 +155,8 @@ def newest_record(files, needle, pick, after=None):
 
     The time is the epoch of the line `timestamp` (None when it has none); a record with a time
     beats one without. A malformed line is skipped. With `after`, a record that is older than
-    this time, or has no time, is skipped too.
+    this time, or has no time, is skipped too. The same applies to the time of the carry mark of a
+    file: the older records of a copy belong to the account that it came from.
     """
     best = None
     for path in files:
@@ -172,6 +164,7 @@ def newest_record(files, needle, pick, after=None):
             lines = tail_lines(path)
         except OSError:
             continue
+        since = max((t for t in (after, account.carried_at(path)) if t is not None), default=None)
         for line in lines:
             if needle not in line:
                 continue
@@ -183,7 +176,7 @@ def newest_record(files, needle, pick, after=None):
             if record is None:
                 continue
             stamp = iso_epoch(obj.get('timestamp'))
-            if after is not None and (stamp is None or stamp < after):
+            if since is not None and (stamp is None or stamp < since):
                 continue
             if best is None or (stamp or 0) > (best[0] or 0):
                 best = (stamp, record)
@@ -257,6 +250,7 @@ def disk_step(notes, record, cli, now):
     After a new login in the Claude folder, its older records belong to the old account.
     """
     if cli == 'codex':
-        return codex_disk_answer(home_folder(record, 'codex_home', '.codex'), now, notes)
-    return claude_disk_answer(home_folder(record, 'claude_config_dir', '.claude'), now, notes,
-                              account.login_time(record))
+        home = account.home_folder(record, 'codex_home', '.codex')
+        return codex_disk_answer(home, now, notes)
+    home = account.home_folder(record, 'claude_config_dir', '.claude')
+    return claude_disk_answer(home, now, notes, account.login_time(record))
