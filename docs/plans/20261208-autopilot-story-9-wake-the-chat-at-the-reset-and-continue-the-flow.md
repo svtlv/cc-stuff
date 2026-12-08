@@ -279,11 +279,11 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 **Files:**
 - Create: `tests/test_autopilot_wake_e2e.py`
 
-- [ ] Build on `EndToEnd` of `tests/test_autopilot_e2e.py` with the fake runner, fake `gh` and fake hosts.
-- [ ] Run one story with no loss and one with a limit, a chat end, a supervisor kill, a watchdog kill and an account switch.
-- [ ] Check the same end state: one push, one pull request, one merge. Each runner argv restarts only after its loss.
-- [ ] Add a quiet run of N hours with a fake clock: at most a few chat or worker returns, and no model call by watchdog or probe.
-- [ ] Run the project test suite. It must pass before Task 13.
+- [x] Build on `EndToEnd` of `tests/test_autopilot_e2e.py` with the fake runner, fake `gh` and fake hosts.
+- [x] Run one story with no loss and one with a limit, a chat end, a supervisor kill, a watchdog kill and an account switch.
+- [x] Check the same end state: one push, one pull request, one merge. Each runner argv restarts only after its loss.
+- [x] Add a quiet run of N hours with a fake clock: at most a few chat or worker returns, and no model call by watchdog or probe.
+- [x] Run the project test suite. It must pass before Task 13.
 
 ### Task 13: Verify acceptance criteria
 

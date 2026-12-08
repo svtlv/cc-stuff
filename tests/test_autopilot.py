@@ -261,11 +261,21 @@ FAKE = textwrap.dedent('''\
     if mode == 'gates':
         # a run that the test leads: each task and each review round ends when its gate, a file
         # in FAKE_GATES, is there. The wait prints nothing: the runner outlives its supervisor.
-        import time
+        # A file `limit` there ends one wait as a usage limit that resets after that many seconds.
+        import datetime, time
         def wait_gate(name):
             for _ in range(6000):
                 if Path(os.environ['FAKE_GATES'], name).exists():
                     return
+                limit = Path(os.environ['FAKE_GATES'], 'limit')
+                if limit.exists():
+                    when = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+                        seconds=int(limit.read_text()))
+                    limit.unlink()
+                    out("agrouter: You've hit your limit; weekly subscription quota exhausted; "
+                        'resets at ' + when.strftime('%Y-%m-%dT%H:%M:%SZ'))
+                    out('error: detected "You' + "'" + 've hit your limit" in claude output')
+                    sys.exit(1)
                 time.sleep(0.05)
             sys.exit(3)  # the test is gone
         def section(name):
