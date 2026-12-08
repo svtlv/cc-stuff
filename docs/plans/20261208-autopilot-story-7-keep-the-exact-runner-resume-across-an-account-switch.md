@@ -166,14 +166,14 @@ Not verified for row 14: codex 0.174.0, and a resume under another account. A ro
 - Modify: `docs/designs/20261206-autopilot-limit-recovery.md` (only rows 13 and 14), `docs/backlog/README.md`
 - Create: `docs/backlog/20261208-autopilot-carry-older-copy-after-switch-back.md`
 
-- [ ] `recovery.md`: what the carry copies; the lost line "session not on the new account" needs no user step; the probe as a manual check, with its cost and the files that it leaves in both profiles
-- [ ] `driver.md`: the `carry` step, the carry marks and the decision lines
-- [ ] `hosts.md`: the Claude and the Codex file places, and a host with another store gets the lost line
-- [ ] `report.md` and `README.md`: the carry in short form
-- [ ] epic rows 13 and 14: add "**Settled in the Story 7 plan:**" with the answers above
-- [ ] add the backlog item for the older copy after a switch back (A, B, A), and its README line. Add other real findings in the same way
-- [ ] `AGENTS.md` needs no change unless a task adds an internal rule
-- [ ] run project test suite - must pass
+- [x] `recovery.md`: what the carry copies; the lost line "session not on the new account" needs no user step; the probe as a manual check, with its cost and the files that it leaves in both profiles
+- [x] `driver.md`: the `carry` step, the carry marks and the decision lines
+- [x] `hosts.md`: the Claude and the Codex file places, and a host with another store gets the lost line
+- [x] `report.md` and `README.md`: the carry in short form
+- [x] epic rows 13 and 14: add "**Settled in the Story 7 plan:**" with the answers above
+- [x] add the backlog item for the older copy after a switch back (A, B, A), and its README line. Add other real findings in the same way
+- [x] `AGENTS.md` needs no change unless a task adds an internal rule
+- [x] run project test suite - must pass
 
 ## Post-Completion
 

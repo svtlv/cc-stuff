@@ -28,6 +28,8 @@ The linked records contain the requirements, status, and owner decisions. This o
 ## Value decision open (`worth: later`)
 
 - [Log a missing session after a second resume on the new account](20261208-autopilot-gone-session-after-second-resume.md) (P3).
+- [Carry the newer conversation after a switch back to an earlier account](20261208-autopilot-carry-older-copy-after-switch-back.md) (P3).
+  After A, B, A, the folder of A keeps its older file.
 - [Tell apart accounts that log in with a token or an API key](20261206-autopilot-account-record-token-logins.md) (P3).
   The account record holds no token, so these logins all read as `default`. A non-secret hash label is a possible fix.
 

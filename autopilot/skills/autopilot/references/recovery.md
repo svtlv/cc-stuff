@@ -57,7 +57,9 @@ which steps to skip ("Kill Safety" in `driver.md`).
 
 `AP resume` starts the same runner again: the same arguments, executor,
 folder, flow and story. Ralphex finds its own place in the plan. A runner
-that a lost supervisor left behind is stopped first.
+that a lost supervisor left behind is stopped first. For another account
+folder, `AP resume` first copies the conversation files ("The Session Files
+After an Account Change").
 
 A session is lost when its supervisor is dead and its status is not `done`,
 `failed` or `stopped`. For a lost session only, the new supervisor also
@@ -88,6 +90,10 @@ user commits, check that the old runner does not work in the folder now.
 | The `blocked` action | The folder of the session is gone. | The user makes the folder again (`git worktree add`). |
 | A `failed` session | `restarting would lose the progress on the run branch` | See "Known Problems". The driver logs the line. |
 | "Diagnosing Unknown Failures" | The fix changes the plan or the code. | Log the line before the change: `AP log <session> --kind recovery --text "exact resume lost: <reason>" --reason "<the fix>"`. |
+
+One lost line needs no user step: `exact resume lost: session not on the new
+account (<reason>)` ("The Session Files After an Account Change"). The resume
+is already running. Do nothing, and keep the line for the report.
 
 The `blocked` action also names a journal that cannot be read: show that
 file to the user.
@@ -134,6 +140,35 @@ account itself ("After an Account Change" in `orchestrator.md`).
 
 **Note:** each row is one item. A session that the driver still moves has no
 other item.
+
+### The Session Files After an Account Change
+
+A CLI keeps each conversation in the folder of its account. So `AP resume`
+copies the conversation files of the run to the new folder before the runner
+starts. The account switch and a manual `AP resume` both do this.
+
+```
+AP resume ─► same folder ──────► copy nothing
+           ├ other folder ─────► copy, log "carried the session files ..."
+           └ not possible ─────► log "exact resume lost: session not on the new account (<reason>)"
+```
+**Note:** the resume goes on in all three cases. A new `/login` in the same
+folder is the first case.
+
+| What | Rule |
+|---|---|
+| Which CLIs | The CLIs that the session uses, and only those whose folder changed |
+| Which conversations | Those of the run folder (for a run, also its worktree, also when it is gone), changed since the first session of the resume chain started |
+| Claude files | `<uuid>.jsonl`, `<uuid>/subagents/*` and `<uuid>/tool-results/*` in the project folder |
+| Codex files | The `rollout-*.jsonl` files of the run folder |
+| Never copied | Settings, login files, `memory/` and links |
+| A file that exists | It stays. The carry never moves, overwrites or deletes a file of a profile |
+
+**Note:** each row is one rule of the copy. A copy gets mode 0600.
+
+The lost line needs no user step. The runner does that step of the work again
+in a new conversation. The line also comes when the runner prints that a
+previous session no longer exists.
 
 ## A Lost State Folder
 
@@ -232,7 +267,8 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 | `the state folder of the session cannot be written again` | Check the disk space and the rights of the state folder. Then run `AP resume <session>`. | no |
 | Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
 | `lost` (supervisor died) | Run `AP flow recover --flow <flow>` and do its action, or outside a flow `AP resume <session>`: for a run and for a plan session ("After a Kill"). A worktree run continues in its worktree, as above. | yes, but not after `exact resume lost:` |
-| `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
+| `exact resume lost: session not on the new account (<reason>)` | No step: the resume runs. Keep the line for the report ("The Session Files After an Account Change"). | yes (nothing to do) |
+| Each other `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
 | Same task fails 3× (validation/tests fail) | Diagnose (below). | per fix |
 
 ## Diagnosing Unknown Failures
@@ -279,6 +315,33 @@ The probe is a check and blocks no code: no command reads its result. Write
 the result in the backlog item `20261202-autopilot-supervisor-dies-with-chat.md`.
 A `pid reused` or `identity unknown` line means the probe could not confirm
 the process: it never signals such a pid.
+
+## Checking a Resume Under Another Account
+
+The carry rests on one fact: a CLI finds a copied conversation under another
+account. `AP probe account-resume` checks it with the real CLI. It is a manual
+check for the user. Do not run it in a run or a recovery.
+
+```
+AP probe account-resume --from <folder|default> --to <folder|default> [--cli claude|codex]
+```
+
+```
+session under --from ─► copy its files to --to ─► resume under --to ─► same id?
+```
+**Note:** the probe works in a temporary folder. Without `--cli` it uses
+`claude`.
+
+| Point | What to know |
+|---|---|
+| Before it | Unset login variables such as `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `CODEX_API_KEY`. They can override the login of both folders. |
+| Cost | Two short model calls, one on each account. Claude uses `haiku`. Codex uses the model of its config. |
+| Files that stay | The session files of the probe stay in both profiles. The probe deletes none. Each CLI also writes its own records, as for each call. |
+| Good result | `ok: true` and `same_session: true`. |
+| Other result | `error` says why. When Codex does not find the session, report it: the carry then needs more than the rollout files. |
+
+**Note:** run it one time for Claude and one time for Codex, each with two
+profiles that are logged in. No other command reads the result.
 
 ## Guardrails
 

@@ -271,6 +271,14 @@ you change the account ─► AP flow next (or AP next) ─► stop each run on 
 **Note:** the watch call of the chat finds the change and moves the runs. Each
 run restarts with the same runner command.
 
+When the new account has another folder, `AP resume` first copies the
+conversation files of the run to it. So the runner continues the same
+conversation. It copies only those files, and it never overwrites or deletes a
+file. When it cannot, the report says `exact resume lost: session not on the
+new account (<reason>)`. You need to do nothing: the runner does that step
+again. To check your two profiles by hand, use `AP probe account-resume`
+([recovery.md](skills/autopilot/references/recovery.md)).
+
 | Run or question | After the change |
 |---|---|
 | A run, plan or review on the old account | It moves, also when it waits on a limit of the old account. |
@@ -367,6 +375,7 @@ every flag.
 | `resume` | Start a stopped, failed or lost session again, a run or a plan session |
 | `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
 | `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
+| `probe account-resume` | A manual check that a session resumes under another account folder. It makes two model calls |
 | `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `tools`, `classifier`, `notifications`, `setup-check`, `config-changes` | The file work and the checks of [Setup](#setup): check the tools, write the classifier lines, set up ralphex notifications, check the setup by use, and handle the changed settings of a new version. They print no secret |
@@ -396,8 +405,8 @@ it. See "Which Account Is Limited" in
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
 | `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `recover`, `questions`, `steps`, `designstart`, `epicmerge`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
 | `account`, `chataccount`, `quota`, `quotadisk` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
-| `acctswitch`, `switchreport` | the account switch: move the sessions to the new account of the chat, and the `ACCOUNT CHANGED` text |
-| `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check, and the `probe codex-resume` check |
+| `acctswitch`, `switchreport`, `sessioncarry` | the account switch: move the sessions to the new account of the chat, the `ACCOUNT CHANGED` text, and the copy of the conversation files in `resume` |
+| `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume`, `probeaccount` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, and the checks `probe host-lifetime`, `probe codex-resume` and `probe account-resume` |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
 | `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor) |
 | `cli` | the argparse parser and `main` |

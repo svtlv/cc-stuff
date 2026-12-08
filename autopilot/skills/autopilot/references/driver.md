@@ -929,9 +929,9 @@ belongs to another process), but its status is not `done`, `failed` or
 AP flow recover ─► one action for each lost part; it only reads the state      recover.py
       │ resume
       ▼
-AP resume ─► stop-orphan ─► launch ─► rebind ─► record-step                     control.py
-                              │ restore_from = the old session
-                              ▼
+AP resume ─► stop-orphan ─► carry ─► launch ─► rebind ─► record-step           control.py
+                                       │ restore_from = the old session
+                                       ▼
 new supervisor ─► restored state ─► rest of a limit wait ─► the same runner     supervisor/restore.py
 ```
 **Note:** the right side names the module of each part. `flow recover`
@@ -958,6 +958,41 @@ plan edit. When a change must come first, the text starts with `exact resume
 lost: ` (`uncommitted.RESUME_LOST`): the refusal of `resume`, the `blocked`
 action of `flow recover`, and the decision of a supervisor that cannot
 continue on the run branch.
+
+### The Session Carry
+
+A CLI keeps each conversation in the folder of its account. The step `carry` of
+`resume` copies the conversation files to the folder of the new account, before
+the runner starts (`sessioncarry.py`). Which files it takes is in "The Session
+Files After an Account Change" in `recovery.md`.
+
+```
+carry ─► for each file: temp file ─► carry mark ─► publish ─► crash point resume.carry.file
+```
+**Note:** the mark comes before the file, so a kill leaves no copy without a
+mark. The publish call cannot replace a file (`os.link`, on Windows
+`os.rename`).
+
+| Part | Rule |
+|---|---|
+| Step data | `{key}`: the key of the target account. When a rerun has another target, the carry runs again, outside `Journal.step`. A rerun copies no file twice |
+| Errors | The carry never stops a resume. Each error becomes a lost line |
+| Carry mark | `<state>/quota/carried-<hash of the real path>.json`: the time of the copy. `quota-probe` ignores the older records of that file, because they belong to the old account |
+| Time filter | A copy keeps the time of its source, so a second switch also takes it |
+
+**Note:** each row is one rule of the step. The state mirror does not hold the
+carry marks.
+
+The decisions have the kind `recovery` and are by `autopilot`:
+
+| Line | Log | When |
+|---|---|---|
+| `carried the session files to the account <label>: <CLI> N copied, M already there` (key `carried`: the account key) | the old session | Once for each target, when a file is on the new account |
+| `exact resume lost: session not on the new account (<reason>)` | the old session | Once for each reason: an unknown store layout, a file that cannot be read or copied, a link in the way, an older copy at the target, an error of the carry, or no file of the executor CLI to copy |
+| the same, with `the runner did not find the previous <phase> session` | the new session | The runner prints `previous <phase> session no longer exists`, and the last resume changed the folder of that CLI |
+
+**Note:** each row is one line. A resume that changes no folder logs none of
+them. A review CLI with no conversation yet is normal and logs nothing.
 
 ### The Account Switch After a Kill
 
@@ -1132,7 +1167,7 @@ them.
 
 | Variable | What the tests use it for |
 |---|---|
-| `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened` and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started`, `proc.supervisor.started` and, in the supervisor, `proc.runner.started` (the child keeps running). |
+| `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened`, `resume.carry.file` and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started`, `proc.supervisor.started` and, in the supervisor, `proc.runner.started` (the child keeps running). |
 | `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
 | `AUTOPILOT_MIRROR_FENCE=<folder>` | The driver reads and writes a state mirror only in a Git folder below `<folder>`. `tests/autopilot_fence.py` sets it to an empty folder, so the mirror is off; the mirror and kill tests set it to the folder of their temporary repository. The runner environment sets it too. |
 
