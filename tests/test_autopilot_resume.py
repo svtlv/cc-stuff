@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -161,11 +162,25 @@ class ResumeCase(kill.KillCase):
         """Stop the supervisors and runners of the new sessions (the case ends its own runner),
         never another program that has the pid of one now."""
         for folder in ResumeCase.new_sessions(ctx):
-            st = common.read_json(folder / 'state.json', {}) or {}
+            st = ResumeCase.settled(folder) if os.name == 'nt' else \
+                common.read_json(folder / 'state.json', {}) or {}
             for pid, token in ((st.get('pid'), st.get('pid_token')),
                                (st.get('child_pid'), st.get('child_token'))):
                 if pid != os.getpid() and not common.owner_gone(pid, token):
                     kill.stop_pid(pid)
+
+    @staticmethod
+    def settled(folder):
+        """The state of a new session, after its supervisor saved the pid of its runner. Windows
+        stops a tree by its list of processes: a runner that starts after the list was read goes
+        on, and it holds the repository folder."""
+        end = time.monotonic() + 10
+        while True:
+            st = common.read_json(folder / 'state.json', {}) or {}
+            if st.get('child_pid') or st.get('pid') == os.getpid() \
+                    or not common.pid_alive(st.get('pid')) or time.monotonic() >= end:
+                return st
+            time.sleep(0.1)
 
     @staticmethod
     def new_sessions(ctx):
