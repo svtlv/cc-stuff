@@ -258,6 +258,8 @@ class KilledWithAQueuedStop(SupervisorKilled):
     def queue_stop(self, folder):
         self.cli('stop', folder.name, '--after-task')
         self.at(folder, 'stop-queued')
+        # the supervisor logs the decision last: a kill before that leaves no line
+        self.wait(lambda: self.decisions('stop after the current', folder), 'the logged stop')
         self.assertTrue(self.st(folder)['stop_after'])
 
     def stopped(self, old, new, after):
