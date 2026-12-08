@@ -20,7 +20,7 @@ from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .proberesume import PROBE as RESUME_PROBE
-from .probe import NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
+from .probe import ACCOUNT_PROBE, NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .flows import KINDS, STAGES, STEP_STATES
 from .flowcmd import (
@@ -508,17 +508,21 @@ def build_parser(description=None):
     s.add_argument('--session', help='read the limit episode of this session only')
     s.set_defaults(fn=cmd_quota_probe)
     s = sub.add_parser('probe')
-    s.add_argument('name', choices=[PROBE, RESUME_PROBE],
+    s.add_argument('name', choices=[PROBE, RESUME_PROBE, ACCOUNT_PROBE],
                    help=f'{PROBE}: check what survives the end of a chat (a check only): start '
                    f'three dummy processes ({", ".join(PROBE_NAMES)}) and compare them after the '
                    f'chat ends. {RESUME_PROBE}: check with the real codex and agrouter that a '
-                   'resume through the Codex wrapper keeps the session id')
+                   'resume through the Codex wrapper keeps the session id. '
+                   f'{ACCOUNT_PROBE}: check with a real CLI that a session resumes elsewhere')
     s.add_argument('--report', action='store_true',
                    help=f'({PROBE} only) read the dummies: alive, beat, host variables, survived')
     s.add_argument('--stop', action='store_true',
                    help=f'({PROBE} only) end the dummies and release the job')
     s.add_argument('--wrapper', help=f'({RESUME_PROBE} only) the Codex wrapper to probe '
                                      '(default: codex_command of the repository)')
+    s.add_argument('--from', dest='source', help=f'({ACCOUNT_PROBE} only) a folder or default')
+    s.add_argument('--to', dest='target', help=f'({ACCOUNT_PROBE} only) a folder or default')
+    s.add_argument('--cli', choices=QUOTA_CLIS, help=f'({ACCOUNT_PROBE} only) default: claude')
     s.set_defaults(fn=cmd_probe)
     s = sub.add_parser('_probe_beat')
     s.add_argument('dir')

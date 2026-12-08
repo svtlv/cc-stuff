@@ -65,10 +65,10 @@ V1_COMMANDS = {
 
 # the commands and flags that the limit-recovery epic adds (Story 1): the launch options of the
 # supervisor and the host-lifetime probe with its hidden beat process; (Story 14) the command that
-# writes an old generated Codex wrapper again
+# writes an old generated Codex wrapper again; (Story 7) the flags of the account-resume probe
 NEW_COMMANDS = {
     '_supervise': ['sdir', '--env-file', '--launch-method', '--launch-label'],
-    'probe': ['name', '--report', '--stop', '--wrapper'],
+    'probe': ['name', '--report', '--stop', '--wrapper', '--from', '--to', '--cli'],
     '_probe_beat': ['dir', '--env-file', '--launch-method', '--launch-label'],
     'upgrade-wrapper': [],
 }

@@ -37,10 +37,11 @@ Settled rules (Story 1):
 `AUTOPILOT_PROBE_BEAT_S` and `AUTOPILOT_PROBE_LIFETIME_S` change the timing. They are test
 hooks, not user settings.
 
-The other probe, `codex-resume`, lives in `proberesume.py`; `cmd_probe` hands it over.
+The other probes live in their own modules, and `cmd_probe` hands them over: `codex-resume`
+(`proberesume.py`) and `account-resume` (`probeaccount.py`).
 
-This module starts and reads processes. It imports `common`, `hostenv`, `jobs`, `proberesume`,
-`procinfo` and `wake` from the package.
+This module starts and reads processes. It imports `common`, `hostenv`, `jobs`, `probeaccount`,
+`proberesume`, `procinfo` and `wake` from the package.
 """
 import os
 import re
@@ -51,6 +52,7 @@ import time
 from pathlib import Path
 
 from . import common, hostenv, jobs, procinfo
+from .probeaccount import PROBE as ACCOUNT_PROBE, cmd_probe_account_resume
 from .proberesume import PROBE as RESUME_PROBE, cmd_probe_codex_resume
 from .wake import host_session_id
 
@@ -351,7 +353,13 @@ def stop_probe():
 
 
 def cmd_probe(args):
-    """`probe host-lifetime [--report] [--stop]` and `probe codex-resume [--wrapper <path>]`."""
+    """`probe host-lifetime [--report] [--stop]`, `probe codex-resume [--wrapper <path>]` and
+    `probe account-resume --from <folder> --to <folder> [--cli <name>]`."""
+    if args.name == ACCOUNT_PROBE:
+        cmd_probe_account_resume(args)
+        return
+    if any(getattr(args, name, None) for name in ('source', 'target', 'cli')):
+        common.die(f'--from, --to and --cli belong to `probe {ACCOUNT_PROBE}`', 2)
     if args.name == RESUME_PROBE:
         cmd_probe_codex_resume(args)
         return

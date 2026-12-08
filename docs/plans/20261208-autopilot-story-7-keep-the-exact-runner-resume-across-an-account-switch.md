@@ -143,14 +143,14 @@ Not verified for row 14: codex 0.174.0, and a resume under another account. A ro
 - Create: `tests/test_autopilot_probeaccount.py`
 - Modify: `probe.py`, `cli.py`, `proberesume.py` (an `env` argument for `run_wrapper`), `references/driver.md` (command table, Code Layout), `tests/test_autopilot_cli.py` when its command table needs it
 
-- [ ] the command is `probe account-resume --from <folder|default> --to <folder|default> [--cli claude|codex]`. Without `--cli`, the probe uses `claude`. Equal folders (after the normalization) stop it with exit code 2
-- [ ] make each of the two account records from `account.current()`, because `account.env_for` changes nothing without all of `account.FIELDS`. Replace only the folder field of the CLI (`claude_config_dir` or `codex_home`). Keep the word `default` as it is. Normalize each other value with `account.folder`
-- [ ] find the CLI with `toolcheck.lookup`. Run it in a temp folder with `account.env_for` over `hostenv.clean_env()`: the first call with the `--from` record, the second call with the `--to` record
-- [ ] Claude: `claude -p --output-format json` with the smallest model and one turn, then the same with `--resume <id>`. Codex: `codex exec`, then `codex exec ... resume <id> -`, and read the banner
-- [ ] between the two runs, carry the files with the functions of `sessioncarry`
-- [ ] print one JSON result: `ok`, `same_session`, both ids, the carry counts and the error. Delete no file of a profile
-- [ ] write tests with fake CLIs and fake profiles only: same id for Claude and for Codex; the folder of each of the two calls; no `--cli`; `default` as one of the folders; a session that is not found; another id; a missing CLI; a timeout; equal folders
-- [ ] run project test suite - must pass before task 6
+- [x] the command is `probe account-resume --from <folder|default> --to <folder|default> [--cli claude|codex]`. Without `--cli`, the probe uses `claude`. Equal folders (after the normalization) stop it with exit code 2
+- [x] make each of the two account records from `account.current()`, because `account.env_for` changes nothing without all of `account.FIELDS`. Replace only the folder field of the CLI (`claude_config_dir` or `codex_home`). Keep the word `default` as it is. Normalize each other value with `account.folder`
+- [x] find the CLI with `toolcheck.lookup`. Run it in a temp folder with `account.env_for` over `hostenv.clean_env()`: the first call with the `--from` record, the second call with the `--to` record
+- [x] Claude: `claude -p --output-format json` with the smallest model and one turn, then the same with `--resume <id>`. Codex: `codex exec`, then `codex exec ... resume <id> -`, and read the banner
+- [x] between the two runs, carry the files with the functions of `sessioncarry`
+- [x] print one JSON result: `ok`, `same_session`, both ids, the carry counts and the error. Delete no file of a profile
+- [x] write tests with fake CLIs and fake profiles only: same id for Claude and for Codex; the folder of each of the two calls; no `--cli`; `default` as one of the folders; a session that is not found; another id; a missing CLI; a timeout; equal folders
+- [x] run project test suite - must pass before task 6
 
 ### Task 6: Verify acceptance criteria
 
