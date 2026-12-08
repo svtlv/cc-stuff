@@ -297,33 +297,13 @@ class Copy(Profiles):
         self.assertEqual(short.read_text(encoding='utf-8'), 'x')
         self.assertEqual(long.read_bytes(), before)
 
-    def grow(self, path):
-        with open(path, 'a', encoding='utf-8') as handle:
-            handle.write('later\n')
-
-    def test_an_earlier_copy_of_the_carry_gets_the_new_lines(self):
+    def test_an_earlier_copy_of_the_carry_stays(self):
         self.assert_result(self.carry('codex'), copied=2)
-        self.grow(self.old / self.names[0])  # another session still wrote it
-        self.assert_result(self.carry('codex'), copied=1, kept=1)
-        self.assertEqual((self.new / self.names[0]).read_bytes(),
-                         (self.old / self.names[0]).read_bytes())
-        self.assertEqual(files_under(self.new), self.names)
-
-    def test_a_copy_with_lines_of_its_own_stays(self):
-        self.carry('codex')
-        with open(self.new / self.names[0], 'a', encoding='utf-8') as handle:
-            handle.write('mine\n')
         before = (self.new / self.names[0]).read_bytes()
-        self.grow(self.old / self.names[0])
-        self.grow(self.old / self.names[0])
+        with open(self.old / self.names[0], 'a', encoding='utf-8') as handle:
+            handle.write('later\n')  # another session still wrote it
         self.assert_result(self.carry('codex'), kept=1, older=1)
         self.assertEqual((self.new / self.names[0]).read_bytes(), before)
-
-    def test_a_start_of_the_source_that_the_carry_did_not_make_stays(self):
-        mine = write(self.new / self.names[0], rollout(self.repo))
-        self.grow(self.old / self.names[0])
-        self.assert_result(self.carry('codex'), copied=1, older=1)
-        self.assertEqual(mine.read_text(encoding='utf-8'), rollout(self.repo))
 
     def test_a_link_to_nothing_at_the_target_is_a_problem(self):
         (self.new / self.day).mkdir(parents=True)

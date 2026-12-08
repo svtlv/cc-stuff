@@ -274,11 +274,10 @@ run restarts with the same runner command.
 When the new account has another folder, `AP resume` first copies the
 conversation files of the run folder to it. So the runner continues the same
 conversation. This also copies your own chats of that folder that changed since
-the run started. It copies conversation files only and deletes no file. It
-replaces only an earlier copy of its own that has no new lines. When it cannot,
-the report says `exact resume lost: session not on the new account (<reason>)`.
-You need to do nothing: the runner goes on, in a new conversation or in an older
-one. To check your two profiles by hand, use `AP probe account-resume`
+the run started. It copies conversation files only, and it never overwrites or
+deletes a file. When it cannot, the report says `exact resume lost: session not
+on the new account (<reason>)`. You need to do nothing: the runner goes on, in a
+new conversation or in an older one. To check your two profiles by hand, use `AP probe account-resume`
 ([recovery.md](skills/autopilot/references/recovery.md)).
 
 | Run or question | After the change |

@@ -162,7 +162,7 @@ folder is the first case.
 | Claude files | `<uuid>.jsonl`, `<uuid>/subagents/*` and `<uuid>/tool-results/*` in the project folder |
 | Codex files | The `rollout-*.jsonl` files of the run folder |
 | Never copied | Settings, login files, `memory/` and links |
-| A file that exists | It stays, and the carry never moves or deletes a file of a profile. One exception: an earlier copy of the carry that has no lines of its own gets the longer source. A carry can copy a conversation that another session still writes |
+| A file that exists | It stays. The carry never moves, overwrites or deletes a file of a profile |
 
 **Note:** each row is one rule of the copy. A copy gets mode 0600.
 

@@ -8,10 +8,9 @@ file and no `memory/`.
 - Claude: `projects/<name>/<uuid>.jsonl`, `<uuid>/subagents/*` and `<uuid>/tool-results/*`.
 - Codex: `sessions/*/*/*/rollout-*.jsonl` whose first line is `session_meta` of a run folder.
 
-It never moves or deletes a file of a profile. It removes only its own temporary file. A file
-that is already at the target stays, with one exception: an earlier copy of the carry that the
-source only continued gets the longer source (`earlier_copy`). No symbolic link below a project
-folder or below `sessions/` is followed.
+It never moves, overwrites or deletes a file of a profile. It removes only its own temporary
+file. A file that is already at the target stays. No symbolic link below a project folder or
+below `sessions/` is followed.
 
 A copy holds quota records of the old account. So each copy gets a carry mark before it appears
 (`account.record_carried`), and the quota probe ignores its older records.
@@ -208,21 +207,6 @@ def present(source, target):
     return 'older' if os.path.getsize(source) > os.path.getsize(target) else 'kept'
 
 
-def earlier_copy(source, target):
-    """True when `target` is a copy that the carry made and `source` only continued.
-
-    A carry can copy a conversation that another session of the folder still writes. Such a copy
-    holds nothing that its source lacks, so the longer source can take its place.
-    """
-    if os.path.islink(target) or account.carried_at(target) is None \
-            or not os.path.isfile(target) \
-            or os.path.getsize(target) >= os.path.getsize(source):
-        return False
-    with open(source, 'rb') as new, open(target, 'rb') as old:
-        return all(new.read(len(chunk)) == chunk
-                   for chunk in iter(lambda: old.read(1 << 20), b''))
-
-
 def publish(temp, target):
     """Give the temporary file its name with a call that cannot replace a file."""
     if common.WINDOWS:
@@ -232,14 +216,12 @@ def publish(temp, target):
 
 
 def copy_file(source, target):
-    """Copy one file to a target that does not exist, or over an `earlier_copy`: `copied`,
-    `kept` or `older`.
+    """Copy one file to a target that does not exist: `copied`, `kept` or `older`.
 
     The copy has mode 0600 and the time of the source. A kill leaves no half file at `target`,
     and no copy without its carry mark.
     """
-    replace = os.path.lexists(target)
-    if replace and not earlier_copy(source, target):
+    if os.path.lexists(target):
         return present(source, target)
     common.make_dirs(target.parent)
     handle, temp = tempfile.mkstemp(prefix=TEMP_PREFIX, suffix='.tmp', dir=str(target.parent))
@@ -251,7 +233,7 @@ def copy_file(source, target):
         os.utime(temp, ns=(times.st_atime_ns, times.st_mtime_ns))
         account.record_carried(target, common.now())
         try:
-            (os.replace if replace else publish)(temp, target)
+            publish(temp, target)
         except FileExistsError:
             return present(source, target)
         common.fsync_dir(target.parent)
