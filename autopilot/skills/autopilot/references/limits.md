@@ -214,6 +214,11 @@ account is never a reason to wait.
 **Note:** each row is one kind of session. Only a session that used the
 account of the chat follows the chat.
 
+The driver sees another Claude or Codex folder, and a new Claude login in the
+same folder. It does not see a new Codex login in the same `CODEX_HOME`, or a
+change of a token, an API key or a cloud provider. Such a session does not move.
+After such a Codex login, run `AP stop <session>`, then `AP resume <session>`.
+
 ## Long Limits: the Agent Decides
 
 Check the account first (the section above). After `ACCOUNT CHANGED`, ask no

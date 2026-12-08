@@ -473,8 +473,9 @@ def build_parser(description=None):
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_question_list)
     s = sub.add_parser('account', description='print the account of this environment: the '
-                                              'Claude config folder, the Codex home and the Orca '
-                                              'profile (no token), and the profile label')
+                                              'Claude config folder, the Codex home, the Orca '
+                                              'profile and a short hash of the Claude login '
+                                              '(no token), and the profile label')
     s.add_argument('--json', action='store_true', help='accepted; the output is always JSON')
     s.set_defaults(fn=cmd_account)
     s = sub.add_parser('quota-probe', description='is the account of this environment free, or '

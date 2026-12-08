@@ -236,8 +236,10 @@ run restarts with the same runner command.
 | An open question | The chat shows it again (`REPLAY`) with the same id and deadline. |
 
 Autopilot tells two logins in one folder apart by a short hash of the Claude
-account id. It never stores the id, the email or a token. A new Codex login in
-the same `CODEX_HOME` is not detected. The report has one line for each change.
+account id. It never stores the id, the email or a token. The report has one
+line for each change. Autopilot does not detect a new Codex login in the same
+`CODEX_HOME`, or a change of a token, an API key or a cloud provider. After such
+a Codex login, run `AP stop <session>`, then `AP resume <session>`.
 
 ### How Questions Are Shown
 
@@ -284,10 +286,11 @@ chat history. For an active flow, both hooks direct the chat to `AP flow
 next --flow <flow>`, also before any runner session exists (in triage or
 at the epic), so a new chat can continue the flow. Codex runs them after
 you trust them in its hook review. Hosts without hooks still get the typed
-wake line. The hooks also keep `chat_account` in `flow.json` right for each
-flow that the chat owns: the account of the chat (the folders and a short hash
-of the login, never a token). They write only when it changes. Then they also
-tell the chat which command moves the runs (`ACCOUNT CHANGED`). See
+wake line. The prompt hook also records the account of the chat for each flow,
+and each run with no flow, that the chat owns in any repository: the folders and
+a short hash of the login, never a token. It writes only when the account
+changes. Then it also tells the chat which command moves the runs
+(`ACCOUNT CHANGED`). See
 [control.md](skills/autopilot/references/control.md) and "Which Account Is
 Limited" in [limits.md](skills/autopilot/references/limits.md).
 

@@ -185,11 +185,8 @@ def part_of(record, part):
 def moved(record, to, parts):
     """A copy of `record` with the given `parts` of the record `to`.
 
-    A missing or damaged `record` has no part to keep, so the result is `to`. A missing or damaged
-    `to` has no part to give, so the result is `record`.
+    A missing or damaged `record` has no part to keep, so the result is `to`, a good record.
     """
-    if fields_of(to) is None:
-        return dict(record) if isinstance(record, dict) else None
     if fields_of(record) is None:
         return dict(to)
     out = dict(record)

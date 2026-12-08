@@ -308,6 +308,8 @@ class WhichSessions(SwitchCase):
         for case, step, newer in (
                 ('run', {}, {'kind': 'run'}), ('plan', {}, {'kind': 'plan'}),
                 ('done', {'state': 'done'}, None),
+                ('skipped', {'state': 'failed'}, None),
+                ('set-aside', {'state': 'blocked'}, None),
                 ('again', {'history': [{'to': 'queued', 't': self.START + 50}]}, None)):
             with self.subTest(case):
                 flow = self.one('A', 'B', flow=f'flow-{case}', session=case, lost=True, step='1')
@@ -317,6 +319,25 @@ class WhichSessions(SwitchCase):
                     self.session(f'{case}-new', a, at=20, status='done', step='1', flow=flow,
                                  **newer)
                 self.assert_stays(flow)
+
+    def test_a_lost_session_whose_story_goes_on_moves(self):
+        for case, step in (
+                ('started', {'history': [{'to': 'queued', 't': self.START + 5},
+                                         {'to': 'merging', 't': self.START + 50}]}),
+                ('conflict', {'state': 'blocked', 'conflicts': ['a.py']})):
+            with self.subTest(case):
+                flow = self.one('A', 'B', flow=f'flow-{case}', session=case, lost=True, step='1')
+                with flows.edit_flow(flow) as info:
+                    info['steps'] = {'1': {'state': 'running', **step}}
+                self.poll(flow)
+                self.assertEqual(self.outcomes(flow), {case: 'moved'})
+
+    def test_a_long_limit_session_of_a_failed_story_is_still_named(self):
+        flow = self.one('A', 'B', status='failed', step='1')
+        self.set_state('s1', limit={'handled_by': 'agent'})
+        self.steps(**{'1': {'state': 'failed'}})
+        self.poll(flow)
+        self.assertEqual((self.outcomes(flow), self.resumes), ({'s1': 'long-limit'}, []))
 
     def test_only_the_newest_session_of_a_story_and_kind_moves(self):
         flow, a = self.make_flow(), self.profile('A')
@@ -373,6 +394,15 @@ class LateLaunch(SwitchCase):
         self.clock += 1000
         self.assert_stays(flow)
         self.observe(flow, self.profile('C'), 1000)  # also after one more switch
+        self.assert_stays(flow)
+
+    def test_a_run_that_starts_later_stays_also_with_two_known_logins(self):
+        a = self.profile('A', uuid=accounts.UUID_A)
+        flow = self.make_flow()
+        self.observe(flow, a)
+        self.observe(flow, self.profile('B', uuid=accounts.UUID_B), 1000)
+        self.session('s1', a, at=1000 + chataccount.LATE_LAUNCH_S + 1)
+        self.clock += 1000
         self.assert_stays(flow)
 
     def test_a_session_that_is_not_registered_waits_for_the_next_pass(self):
@@ -618,6 +648,27 @@ class Journaled(SwitchCase):
         self.assertEqual((self.stops, self.resumes), ([name], [name]))
         self.assertEqual(self.outcomes(flow), {name: 'moved'})
 
+    def test_a_kill_after_the_stop_message_and_before_the_exit_of_the_supervisor(self):
+        def sent(sdir, message):
+            common.write_json(sdir / 'inbox' / '1.json', {'switch': message})
+            raise Kill
+        for number, (case, account_name) in enumerate((
+                ('poll', 'B'), ('switch back', 'A'), ('ticked', 'B'))):
+            with self.subTest(case):
+                flow, name = self.case(number)
+                with mock.patch.object(acctswitch, 'stop_supervisor', sent), \
+                        self.assertRaises(Kill):
+                    self.poll(flow)
+                self.assertIsNone(acctswitch.stopped(self.folder(name)))  # it obeys in a moment
+                if case == 'switch back':
+                    self.observe(flow, self.profile('A'), 10)
+                with self.ticked() if case == 'ticked' else contextlib.nullcontext():
+                    self.poll(flow)
+                # the supervisor stops whatever comes, so the move goes on
+                self.assertEqual((self.stops, self.resumes), ([name], [name]))
+                self.assertEqual(self.outcomes(flow), {name: 'moved'})
+                self.assertEqual(self.account_of(f'{name}-1'), account_name)
+
     def test_a_resume_that_a_kill_stopped_is_finished(self):
         flow, name = self.case(1)
 
@@ -672,8 +723,11 @@ class Journaled(SwitchCase):
         self.poll(flow)
         for path in sorted(self.folder(name).rglob('*'), reverse=True):
             path.rmdir() if path.is_dir() else path.unlink()
+        self.folder(name).rmdir()
         self.assertIsNone(self.poll(flow)['busy'])
         self.assertEqual(journal.open_ops(self.state / 'flows' / flow / 'ops'), [])
+        self.assertEqual(self.outcomes(flow), {name: 'ended'})
+        self.assertFalse(self.folder(name).exists())
 
 
 class Decisions(SwitchCase):
@@ -694,6 +748,14 @@ class Decisions(SwitchCase):
         self.assertEqual(line['text'], 'ACCOUNT CHANGED: A → B')
         self.observe(flow, self.profile('A'), 100)
         self.assertEqual([d['text'] for d in self.lines(flow)][1:], ['ACCOUNT CHANGED: B → A'])
+
+    def test_the_line_names_only_the_part_that_changed(self):
+        flow = self.make_flow()
+        for claude, codex in (('A', 'cx-a'), ('B', 'cx-a'), ('B', 'cx-b')):
+            self.observe(flow, self.profile(claude, codex=codex), 100)
+        home = {x: f', Codex home {self.tmp_home / x}' for x in ('cx-a', 'cx-b')}
+        self.assertEqual([(d['old'], d['new']) for d in self.lines(flow)], [
+            ('A' + home['cx-a'], 'B' + home['cx-a']), ('B' + home['cx-a'], 'B' + home['cx-b'])])
 
     def test_the_line_names_the_active_stories(self):
         flow = self.make_flow()
@@ -775,12 +837,29 @@ class Detect(SwitchCase):
         flow = self.one('A', 'B')
         self.errors['s1'] = flows.FlowError(LOST_WORK)
         self.poll(flow)
-        found = acctswitch.detect(flow)
-        self.assertEqual((found['moves'], found['sessions']['s1']['outcome']), ([], 'held'))
+        self.assertEqual(self.outcomes(flow), {'s1': 'held'})
+        self.assertEqual(acctswitch.detect(flow)['moves'], [])
 
 
 class Refused(SwitchCase):
     """blocked, held, failed and ended."""
+
+    def test_a_session_or_a_flow_that_ends_before_its_move_starts_is_left_alone(self):
+        def stopping(flow):
+            with flows.edit_flow(flow) as info:
+                info['state'] = 'stopping'
+        for case, change in (('stopping', stopping),
+                             ('done', lambda flow: self.set_state('done', status='done'))):
+            with self.subTest(case):
+                flow, real = self.one('A', 'B', flow=f'flow-{case}', session=case), \
+                    acctswitch.Pass.locked
+
+                def locked(self_, name):
+                    change(flow)  # after the scan
+                    real(self_, name)
+                with mock.patch.object(acctswitch.Pass, 'locked', locked):
+                    self.poll(flow)
+                self.assertEqual((self.stops, self.resumes, self.outcomes(flow)), ([], [], {}))
 
     def test_blocked_session_is_retried_on_every_poll(self):
         flow = self.one('A', 'B')
@@ -1151,7 +1230,9 @@ class UserStop(SwitchCase):
         self.assertEqual(common.read_json(message), {'stop': True})
 
     def test_a_session_that_only_the_user_resumed_is_stopped_itself(self):
+        self.clock += 100
         self.fake_resume(self.sdir, self.profile('A'))
+        self.assertEqual(chataccount.chain(self.sdir)[-1][0].name, 's1-1')
         self.assertEqual(control.stop_session(self.sdir)['session'], 's1')
         self.assertEqual(self.state_of('s1-1')['status'], 'running')
 
@@ -1705,6 +1786,13 @@ class NextWithNoFlow(WatchCase):
         self.assertEqual(self.chat_account(holder), 'A')
         return holder
 
+    def next_at_once(self, name):
+        """The text of a `next` that can wait long and does not."""
+        before = self.clock
+        text = self.next(name, timeout=60)
+        self.assertEqual(self.clock, before)
+        return text
+
     def test_a_new_chat_on_a_new_account_is_a_switch(self):
         holder = self.start()
         self.use('B', chat='chat-2')
@@ -1748,7 +1836,7 @@ class NextWithNoFlow(WatchCase):
         self.start()
         self.use('B')
         with self.ticked():
-            self.assertIn('- BLOCKED (run): session s1 still runs', self.next('s1'))
+            self.assertIn('- BLOCKED (run): session s1 still runs', self.next_at_once('s1'))
             self.assertIn('NO NEWS', self.next('s1', timeout=3))
         self.assertIn('- MOVED (run): session s1 continues as s1-1 on B', self.next('s1'))
 
@@ -1757,7 +1845,8 @@ class NextWithNoFlow(WatchCase):
         self.use('A')
         self.next('s1')
         self.use('B')
-        self.assertEqual(self.block(self.next('s1')), ['ACCOUNT CHANGED: A → B · stage run'])
+        self.assertEqual(self.block(self.next_at_once('s1')),
+                         ['ACCOUNT CHANGED: A → B · stage run'])
         self.assertIn('NO NEWS', self.next('s1'))
         self.assertEqual(self.stops, [])
 
@@ -1855,6 +1944,25 @@ class RealResume(resumes.ResumeCase):
         with mock.patch.object(sessions, 'start_job', side_effect=OSError('no more processes')):
             result, _ = self.poll(ctx)
         self.assertEqual(result['sessions'][resumes.OLD]['outcome'], 'failed')
+
+    def test_a_damaged_resume_journal_is_a_failure_and_not_a_silent_wait(self):
+        ctx = self.switch_case()
+        path = journal.ops_dir(sdir=ctx.old) / 'resume.json'
+        path.write_text('{', encoding='utf-8')
+        result, _ = self.poll(ctx)
+        value = result['sessions'][resumes.OLD]
+        self.assertEqual((value['outcome'], result['busy']), ('failed', None))
+        self.assertIn('cannot be read', value['text'])
+        self.assertEqual(acctswitch.open_moves(ctx.flow), [])
+        self.assertTrue(path.exists())
+
+    def test_a_child_that_still_runs_is_no_failure(self):
+        ctx = self.switch_case()
+        with mock.patch.object(control, 'resume_session',
+                               side_effect=journal.OrphanRunning('git still runs')):
+            result, _ = self.poll(ctx)
+        self.assertEqual((result['busy'], result['sessions']), ('git still runs', {}))
+        self.assert_moved(ctx)
 
     def test_ticked_work_with_no_commit_is_held_until_the_commit(self):
         ctx = self.switch_case()

@@ -1211,6 +1211,12 @@ class SilentWorker(SwitchedFlow):
             self.none(self.flow)
         self.assert_silent()
 
+    def test_a_worker_whose_command_died_is_silent(self):
+        self.design(quiet=100)
+        lease = flows.lease_file(self.flow, 'design-1')
+        common.write_json(lease, dict(common.read_json(lease), holding=True))  # its pid is dead
+        self.assert_silent()
+
     def test_a_worker_that_waits_for_an_answer_keeps_its_session(self):
         flow = self.simple()
         self.claim(flow, 'simple-1', 'run', lost=False)

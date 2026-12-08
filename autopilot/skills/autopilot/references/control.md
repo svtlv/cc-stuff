@@ -125,12 +125,12 @@ days. Skip it when the owner tab can be typed into.
 ### Hooks (Claude Code, Codex)
 
 The plugin's `UserPromptSubmit` and `Stop` hooks (the schema both hosts
-share) run `autopilot.py hook` and stay silent unless a run in this
-repository needs attention:
+share) run `autopilot.py hook`. They stay silent unless a run in this
+repository needs attention, or the account of the chat changed:
 
 | Hook | Says or does |
 |---|---|
-| `UserPromptSubmit` | Adds context to the user's message: which run is live with no watcher (or ended unreported), how many updates were missed, and whether this chat started it. After a change of the chat account, it also adds an `ACCOUNT CHANGED` line with the command that moves the work. The hook itself moves nothing |
+| `UserPromptSubmit` | Adds context to the user's message: which run is live with no watcher (or ended unreported), how many updates were missed, and whether this chat started it. After a change of the chat account, it also adds an `ACCOUNT CHANGED` line with the command that moves the work of this chat, in any repository. The hook itself moves nothing |
 | `Stop` | Only in the owner chat: blocks ending the turn while its live run has no watcher, or its finished run has no report, and names the command to run. It also blocks once when update lines that `AP next` gave the chat are not in the last message of the turn, and lists them: write them as the last message |
 
 `AP next` keeps the update lines it gave the chat in `to-post.json` until
@@ -155,9 +155,11 @@ After a limit, a restart of the chat, or a new chat taking charge:
 1. `AP watch-status` (all runs of the repository) or `AP watch-status <session>`.
 2. Start `AP next <session> --catch-up` in the background: it continues
    after the last reported event and also returns an open prompt that an
-   earlier chat saw, so it returns at once with everything missed. It also
-   checks the account of this chat. Before any wait for a limit, check the
-   quota too ("Check the Account First" in `limits.md`).
+   earlier chat saw, so it returns at once with everything missed. For a
+   session with no flow, it also checks the account of this chat. For a flow
+   with workers, start `AP flow next --flow <flow>` instead: only that call
+   checks the account. Before any wait for a limit, check the quota too
+   ("Check the Account First" in `limits.md`).
 3. Post the missed lines as one block, headed `While I was away (<from>–<to>):`.
    Then continue the normal loop. Answer any open runner prompt; act on an
    expired agent timer per `response-times.md`.
@@ -176,6 +178,7 @@ left without its chat for long after a limit resets.
 The user can change the account of the chat at any time: another
 `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, or a new `/login`. The driver stops each
 session on the old account and resumes it on the new one under a new id.
+"Check the Account First" in `limits.md` has the changes that it cannot see.
 
 ```
 AP next <old id> ─► ACCOUNT CHANGED ─► next: run AP next <new id> --catch-up ─► watch the new id

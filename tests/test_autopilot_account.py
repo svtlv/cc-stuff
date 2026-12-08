@@ -289,11 +289,9 @@ class SwitchHelpers(TempHome):
         base = self.record()
         for bad in (None, {}, 'x', {'claude_config_dir': 'a'}):
             with self.subTest(bad=bad):
-                self.assertEqual(account.moved(bad, base, ['codex']), base)
-                got = account.moved(base, bad, ['claude'])
+                got = account.moved(bad, base, ['codex'])
                 self.assertEqual(got, base)
                 self.assertIsNot(got, base)
-        self.assertIsNone(account.moved(None, None, ['claude']))
 
     def test_describe_tells_two_logins_and_two_codex_homes_apart(self):
         self.assertEqual(account.describe(self.record()), f'a (login {id_for(UUID_A)})')
@@ -1506,6 +1504,14 @@ class FollowRule(SwitchCase):
                 ('C', 10, ['codex']), ('C', 1001, ['codex'])):
             with self.subTest(name=name, at=at):
                 self.assertEqual(self.follows(flow, self.profile(name), at), expected)
+
+    def test_a_late_start_on_a_left_folder_is_separate_also_with_two_known_logins(self):
+        flow, a = self.make_flow(), self.profile('A', uuid=UUID_A)
+        self.observe(flow, a)
+        self.observe(flow, self.profile('B', uuid=UUID_B), 1000)
+        late = 1000 + chataccount.LATE_LAUNCH_S
+        self.assertIn('claude', self.follows(flow, a, late))
+        self.assertNotIn('claude', self.follows(flow, a, late + 1))
 
     def test_a_session_of_a_left_account_stays_separate_when_the_chat_comes_back(self):
         flow = self.make_flow()

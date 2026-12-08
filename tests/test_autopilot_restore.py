@@ -853,6 +853,22 @@ class SwitchStop(RestoreCase):
         self.assertNotIn('switch', self.kinds(sup))
         self.assertFalse(sup.switching)  # it lingers, as after each end
 
+    def test_a_runner_that_ends_with_code_0_while_the_event_is_written_is_done(self):
+        sup = self.same_folder(None)
+
+        def end_during_the_event():
+            self.post(sup, '1', self.SWITCH)
+            real = sup.event
+
+            def event(kind, **data):
+                real(kind, **data)
+                if kind == 'switch':
+                    sup.proc.rc = sup.proc.returncode = 0
+            sup.event = event
+        self.assertEqual(self.run_it(sup, end_during_the_event), [])
+        self.assertEqual(sup.state['status'], 'done')
+        self.assertFalse(sup.switching)
+
     def test_a_runner_that_ends_with_code_0_because_of_the_stop_is_not_done(self):
         sup = self.same_folder(None)
         self.run_it(sup, lambda: self.post(sup, '1', self.SWITCH), code=0)

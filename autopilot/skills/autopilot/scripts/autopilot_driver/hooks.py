@@ -256,7 +256,7 @@ def untold(holder):
     """True when a holder has a line about its account switch that its watch did not report."""
     if not chataccount.pending(holder):
         return False
-    folder = switchreport.folder_of(holder)
+    folder = chataccount.folder_of(holder)
     file, key = (switchreport.SEEN, 'lines') if isinstance(holder, Path) \
         else (CURSOR, 'switch_lines')
     seen = (read_json(folder / file, {}) or {}).get(key) or 0

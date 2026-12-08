@@ -199,7 +199,7 @@ each, and commits outside tasks (review fixes) get their own line.
 | `task-done`, `commit` | `✓`, `•` | None |
 | `restart`, `error` | `⚠` | None; recovery follows only on `failed` |
 | `restored` | `↻` | None. A new supervisor continues a lost session |
-| `switch` | `↻ ACCOUNT CHANGED` | None. The chat account changed: the session stops and continues on the new account |
+| `switch` | `↻ ACCOUNT CHANGED` | The chat account changed: the session stops and continues on the new account. Run the command of the `next:` line, when there is one ("After an Account Change" in `control.md`) |
 | `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run. For `request_too_long`, recommend the long-context keys and apply them between tasks (`limits.md`) |
 | `stalled` (no output for 20 min) | `⚠` | Read the last lines of `log` and add one plain sentence on what it is stuck on; recover only when the process is gone |
 | `limit`, `limit-cleared` | `⏸`, `▶` | The reset as a clock time, per `limits.md` |
@@ -257,6 +257,7 @@ above stays the same:
 | Update lines as written | Update lines with a tag: `[Story 3: UserService · run] ✓ Task 2/5 done ...`, or `[plan] ...` for a session without a story |
 | `PROMPT <kind> (id N)` | `QUESTION <qid> (from <worker>, Story 3: UserService, <kind>)`: relay it ("Relay a Question" in `orchestrator.md`) |
 | `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: run `AP flow recover --flow <flow>` ("Restart a Worker" in `orchestrator.md`) |
+| `ACCOUNT CHANGED` with a `next:` line | `ACCOUNT CHANGED` with one line for each session ("After an Account Change" in `orchestrator.md`) |
 | — | `Story 3: UserService: planning → running`, `FLOW stopping → stopped` |
 
 Post the tagged lines as they are, with their tag. A worker watches its

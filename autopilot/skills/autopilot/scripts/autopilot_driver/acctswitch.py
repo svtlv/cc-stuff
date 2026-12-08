@@ -152,11 +152,14 @@ def scan(holder, info):
 
 
 def replaced(s, info):
-    """True when the story of a session is merged, or was queued again after its start."""
+    """True when the story of a lost session has no work for it: it is merged, the user skipped it
+    (a long limit is still named), or it was queued again after the start of the session."""
     story = (info.get('steps') or {}).get(s.step) or {}
+    state = story.get('state')
+    skipped = state == 'failed' or state == 'blocked' and not story.get('conflicts')
     again = max((h.get('t') or 0 for h in story.get('history') or ()
                  if h.get('to') == 'queued'), default=0)
-    return story.get('state') == 'done' or s.created < again
+    return state == 'done' or skipped and not s.long_limit or s.created < again
 
 
 def outcome_of(info, name):
@@ -189,8 +192,7 @@ def stopped(sdir):
 
 def ops_file(holder, suffix):
     """The journal (`.json`) or the operation lock (`.lock`) of a holder."""
-    base = holder if isinstance(holder, Path) else common.flow_dir(holder)
-    return base / 'ops' / f'{KIND}{suffix}'
+    return chataccount.folder_of(holder) / 'ops' / f'{KIND}{suffix}'
 
 
 def lock_held(path):
@@ -249,12 +251,10 @@ def detect(holder, current=None):
         return {'session': s.name, 'kind': s.kind, 'step': s.step, 'at': s.at, 'parts': s.parts,
                 'target': account.moved(s.meta['account'], latest['to'], s.parts)}
     moves = [entry(s) for s in found.ready if outcome_of(info, s.name) not in NO_RETRY]
-    return {'switch': latest['id'] if latest['id'] == known else None,
-            'switched_at': latest.get('switched_at'), 'old': old, 'new': new,
+    return {'switch': latest['id'] if latest['id'] == known else None, 'old': old, 'new': new,
             'point': dict(chataccount.point_of(holder, info), sessions=[
                 {key: move[key] for key in ('session', 'step', 'at')} for move in moves]),
-            'moves': moves, 'long_limit': [entry(s) for s in found.long_limit],
-            'sessions': latest.get('sessions') or {}, 'settled': latest.get('settled')}
+            'moves': moves, 'long_limit': [entry(s) for s in found.long_limit]}
 
 
 # --- the two side effects of a move
@@ -318,6 +318,10 @@ def resume(sdir, target):
                 sdir, common.read_json(sdir / 'session.json', {}) or {}, target)
     except SystemExit:  # common.die printed why
         raise FlowError(printed_error(out.getvalue())) from None
+    except journal.JournalError as exc:
+        if isinstance(exc, journal.OrphanRunning):
+            raise
+        raise FlowError(str(exc)) from None  # a damaged journal: the next pass gets it again
     finally:
         if here:
             with contextlib.suppress(OSError):
@@ -354,8 +358,7 @@ def switch(holder, current=None, chat=None):
     try:
         chataccount.log_change(holder)
         if has_work(holder, info):
-            folder = journal.ops_dir(sdir=holder) if isinstance(holder, Path) \
-                else journal.ops_dir(flow=holder)
+            folder = journal.ops_dir(sdir=chataccount.folder_of(holder))
             with journal.op_lock(folder, KIND, wait=0):
                 busy = Pass(holder, folder).run()
     except (common.LockTimeout, journal.JournalError) as exc:
@@ -398,7 +401,7 @@ class Pass:
         self.busy = None     # why a move waits for the next pass
 
     def run(self):
-        path = self.folder / f'{KIND}.json'
+        path = ops_file(self.holder, '.json')
         if path.exists():  # a kill or a busy lock left it
             record = common.read_json(path)
             record = record if isinstance(record, dict) else {}  # begin says that it is damaged

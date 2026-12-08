@@ -608,6 +608,16 @@ class AccountHook(Clocked):
             flows.claim(self.flow, 'plan-1', 'plan')
             self.assertEqual(self.changed('b'), [])
 
+    def test_the_owner_hears_of_a_flow_that_has_only_a_long_limit_session(self):
+        self.hook('a')
+        sdir = self.runner(status='failed')
+        common.write_json(sdir / 'reported.json', {'t': 1})
+        self.clock += 100
+        self.assertEqual(self.changed('b'), [])  # it failed for another reason
+        state = common.read_json(sdir / 'state.json')
+        common.write_json(sdir / 'state.json', dict(state, limit={'handled_by': 'agent'}))
+        self.assertEqual(len(self.changed('b')), 1)
+
     # --- another chat
 
     def test_another_chat_gets_an_offer_and_writes_nothing(self):

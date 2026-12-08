@@ -48,7 +48,7 @@ is a separate runner account and stays. A session that a switch started has the 
 in `session.json` (`follows_chat`, from `follow_list`).
 
 Layer: this module imports `account`, `common` and `flows`. `acctswitch`, `control`, `flowcmd`,
-`flowwatch`, `hooks` and `switchreport` import it.
+`flowwatch`, `hooks`, `report` and `switchreport` import it.
 """
 import contextlib
 import os
@@ -88,6 +88,11 @@ def holder_of(sdir):
             break  # that session is gone: the chain starts here
         sdir, meta = sdir.parent / meta['restore_from'], older
     return sdir
+
+
+def folder_of(holder):
+    """The folder of a holder: its decision log and its ops/ folder are there."""
+    return holder if isinstance(holder, Path) else common.flow_dir(holder)
 
 
 def load_holder(holder):
@@ -275,7 +280,7 @@ def log_switch(holder, switch, session=None, **entry):
     itself, or about one `session` of it. A line about a session that says the same as its last
     one (outcome, new session and text), or a second line about the switch, is left out. So a
     repeated call after a kill, or of two processes, logs once."""
-    folder = holder if isinstance(holder, Path) else common.flow_dir(holder)
+    folder = folder_of(holder)
     same = ('outcome', 'new_session', 'text') if session else ()
 
     def logged():

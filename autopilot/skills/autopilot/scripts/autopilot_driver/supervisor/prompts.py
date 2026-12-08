@@ -291,6 +291,9 @@ class PromptMixin:
         self.event('switch', switch=switch.get('id'), parts=switch.get('parts'),
                    old=account.describe(self.meta.get('account')),
                    new=account.describe(switch.get('to')))
+        if self.proc is not None and self.proc.poll() == 0:  # it ended during the write above
+            self.switching = False
+            return
         self.kill_child()
 
     def take_answer(self, msg):

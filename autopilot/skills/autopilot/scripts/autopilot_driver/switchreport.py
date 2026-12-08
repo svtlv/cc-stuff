@@ -28,11 +28,6 @@ from .watch import one_line
 SEEN = 'switch-seen.json'  # {lines, t}, in the folder of a holder with no flow
 
 
-def folder_of(holder):
-    """The folder of a holder: its decision log is there."""
-    return holder if isinstance(holder, Path) else common.flow_dir(holder)
-
-
 def switch_lines(folder):
     """The decisions of kind `switch` in the folder of a holder, oldest first."""
     return [line for line in common.read_jsonl(folder / 'decisions.jsonl')
@@ -78,7 +73,7 @@ def for_new_chat(info, lines, seen):
 
 def all_switches(holder):
     """Every switch of a holder with the newest outcome of each session, for the final report."""
-    found = unseen(switch_lines(folder_of(holder)), 0)
+    found = unseen(switch_lines(chataccount.folder_of(holder)), 0)
     return [{key: value for key, value in x.items() if key != 'first'} for x in found]
 
 
