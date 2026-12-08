@@ -155,6 +155,7 @@ a lost one, or of one that handed off a wait. Use its lines in this order:
 | Line | Use |
 |---|---|
 | `worker`, `flow`, `env` | The label, the role and the flow. Read the part for that role below. |
+| `agent type` | Only for a story. It tells the chat which agent starts this worker. The worker does nothing with it. |
 | `safety` | Obey these test rules, and put them into each brief or prompt. |
 | `at`, `done`, `draft`, `why` | Where the work stopped, and what is done. Do nothing of this again. |
 | `handoff`, `next` | What the driver waited for, and what the worker before this one left to do. |

@@ -78,7 +78,7 @@ Agent tool, in the background; Codex: a subagent). Give it a brief with:
 
 | Field | Value |
 |---|---|
-| Role | `simple`, `design` or `story <id>` |
+| Role | `simple`, `design`, `final` or `story <id>` |
 | Label | a unique worker label: `simple-1`, `design-1`, `story-3` |
 | Flow | the flow ID and the `env` line |
 | Folder | the repository root (a story worker moves to its worktree) |
@@ -91,6 +91,19 @@ Agent tool, in the background; Codex: a subagent). Give it a brief with:
 The worker claims its stage first (`AP flow claim --flow <flow> --worker
 <label> --stage <stage> [--step <id>]`). The claim records the worker
 before any runner starts, so a new chat can see it.
+
+### The Story Worker Agent
+
+A story worker is only a worker with the role `story <id>`. In Claude Code,
+start it as the agent `autopilot:story-worker` (the `subagent_type` of the
+Agent tool), with the `model` and `effort` of `route-agent` (below). The
+agent has all tools and no model of its own. It keeps the prompt cache of
+the worker for 1 hour in place of 5 minutes, so a wait costs less.
+
+The `simple`, `design` and `final` workers are general workers. Start a
+general worker for a story too when the host does not list this agent
+("Subagents" in `hosts.md`). The brief of `AP flow recover` names the agent
+in its `agent type` line.
 
 ### Route the Worker
 
@@ -243,8 +256,8 @@ state. The orchestrator only starts or informs the worker.
 
 | The item says | Do |
 |---|---|
-| `start worker <label> with this brief` | Save the brief as `<flow_dir>/briefs/<label>.md`, pick the model ("Route the Worker") and start the worker with it. Its claim marks the old one `lost` and counts one restart. |
-| `worker <label> lives: send it this brief` | Send the brief to that subagent (Claude Code: `SendMessage`, also to one that ended). When the host cannot, start a subagent with the same brief and the same label. |
+| `start worker <label> with this brief` | Save the brief as `<flow_dir>/briefs/<label>.md`, pick the model ("Route the Worker") and start the worker with it, as the agent of its `agent type` line when it has one ("The Story Worker Agent"). Its claim marks the old one `lost` and counts one restart. |
+| `worker <label> lives: send it this brief` | Send the brief to that subagent (Claude Code: `SendMessage`, also to one that ended). When the host cannot, start a subagent with the same brief, the same label and the agent of its `agent type` line. |
 | `worker <label> was silent since the account change` | Do the same: the subagent can be alive, or gone with the old account. |
 | `run here` | Run the command in this chat. |
 | `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>` or a journal that cannot be read. Only the user can do the step below it ("Exact Resume Lost" in `recovery.md`). |

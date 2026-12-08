@@ -43,10 +43,16 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Chat id in the environment (Claude Code: `CLAUDE_CODE_SESSION_ID`; Codex: `CODEX_THREAD_ID`) | Tells the owner chat from another chat; the hooks and `flow next` then see a change of its account | A flow or session with no owner counts every `flow next` and `next` call as its chat. With no hooks, the account check is the start of the next `flow next` or `next` ("Check the Account First" in `limits.md`). To continue the work of a chat with an id in a host without one, log in to the new account, then run `AP stop <session>` and `AP resume <session>` |
 | Loading a skill by name (Skill tool, `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
 | Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
+| Plugin agent `autopilot:story-worker` (Claude Code with this plugin) | Starts each story worker with a prompt cache of 1 hour ("The Story Worker Agent" in `orchestrator.md`) | A general worker with the same brief, in Codex and in every other host, also in Claude Code with copied skills. Its prompt cache keeps the default of the host |
 
 A worker subagent never talks to the user and never uses a question tool:
 it sends critical questions to the flow's queue (`worker.md`). Only the
 orchestrator chat asks the user.
+
+The story worker agent sets `experimental: {cacheTtl: 1h}`. A
+`subagentPromptCacheTtl` setting or variable of the user wins over it. The
+field is experimental: when Claude Code drops it, the worker gets the cache
+time of Claude and nothing fails.
 
 A turn that ends while a session runs is fine only when something will wake
 the agent again (a completion notice). Without one, keep the turn active

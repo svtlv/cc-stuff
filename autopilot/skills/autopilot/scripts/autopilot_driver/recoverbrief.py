@@ -7,6 +7,10 @@ from .flows import abs_state_root
 from .layout import SAFETY_RULES
 from .watch import one_line
 
+# agents/story-worker.md of this plugin: a general worker whose prompt cache lasts 1 hour. Only
+# the worker of a story starts as it, and only Claude Code has it.
+STORY_AGENT = 'autopilot:story-worker'
+
 
 def is_draft(q):
     """A draft of the epic (the drafts of a plan are prompts of its session)."""
@@ -28,6 +32,10 @@ def brief(part, item, first):
            'flow': part.flow, 'role': part.role, 'task': part.info.get('task'), 'draft': draft,
            'open_questions': [q['qid'] for q in part.questions if q['state'] == 'open'],
            'done': done}
+    agent = None
+    if part.role.startswith('story '):
+        out['agent_type'] = STORY_AGENT
+        agent = f'{STORY_AGENT} (Claude Code; another host starts a general worker)'
     env = f'AUTOPILOT_STATE_DIR={part.info.get("state_root") or abs_state_root()}'
     where = [f"stage {item['stage']}", item['story'],
              f"session {item['session']}" if item['session'] else None]
@@ -39,6 +47,7 @@ def brief(part, item, first):
     branch = f"branch {note['branch']}" if note.get('branch') else None
     place = f"; in place of {', '.join(item['replaces'])}" if item['replaces'] else ''
     rows = [('worker', f'{part.worker} (role: {part.role}{place}); follow references/worker.md'),
+            ('agent type', agent),
             ('flow', f"{part.flow}: {one_line(out['task'])}"), ('env', env),
             ('safety', ' '.join(SAFETY_RULES)),
             ('at', ' · '.join(x for x in where if x)),

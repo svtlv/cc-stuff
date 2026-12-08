@@ -255,13 +255,13 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 - Create: `autopilot/agents/story-worker.md`, `tests/test_autopilot_story_worker.py`
 - Modify: `handoff.py`, `recover.py`, `references/orchestrator.md`, `references/hosts.md`
 
-- [ ] Create the agent with `name`, `description` and the nested block `experimental:` / `cacheTtl: 1h`. Set no model and no tools.
-- [ ] A story worker is only a worker with the role `story <id>`. The `simple`, `design` and `final` workers are general workers.
-- [ ] In `orchestrator.md`, start each story worker as `autopilot:story-worker` with the model and effort of `route-agent`.
-- [ ] In `hosts.md`, start a general worker in Codex and in other hosts.
-- [ ] Name the agent type in the recover brief of a story worker. Other workers, also the `simple` worker, do not change.
-- [ ] Write tests for the frontmatter, the brief of a `story` and of a `simple` worker, and the documents. Run `python3 scripts/validate_plugins.py`.
-- [ ] Run the project test suite. It must pass before Task 11.
+- [x] Create the agent with `name`, `description` and the nested block `experimental:` / `cacheTtl: 1h`. Set no model and no tools.
+- [x] A story worker is only a worker with the role `story <id>`. The `simple`, `design` and `final` workers are general workers.
+- [x] In `orchestrator.md`, start each story worker as `autopilot:story-worker` with the model and effort of `route-agent`.
+- [x] In `hosts.md`, start a general worker in Codex and in other hosts.
+- [x] Name the agent type in the recover brief of a story worker. Other workers, also the `simple` worker, do not change.
+- [x] Write tests for the frontmatter, the brief of a `story` and of a `simple` worker, and the documents. Run `python3 scripts/validate_plugins.py`.
+- [x] Run the project test suite. It must pass before Task 11.
 
 ### Task 11: Preflight, doctor and report
 
