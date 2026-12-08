@@ -1016,11 +1016,17 @@ class ChatAccountFlow(FlowRepo):
                   AUTOPILOT_SESSION=str(self.state / 'sessions' / 's1'))
         self.assertEqual(self.flow_json(flow), before)
 
-    def test_an_unknown_chat_records_nothing(self):
-        flow = self.start(chat=None)
-        self.assertFalse(chataccount.record_chat(flow, None))
-        self.assertFalse(chataccount.record_chat(flow, ''))
-        self.assertNotIn('chat_account_owner', self.flow_json(flow))
+    def test_a_chat_with_no_id_records_only_for_a_flow_with_no_owner(self):
+        owned = self.start('chat-1')
+        before = self.flow_json(owned)
+        for chat in (None, ''):
+            self.assertFalse(chataccount.record_chat(owned, chat))
+        self.assertEqual(self.flow_json(owned), before)
+        flow = self.start(chat=None)  # a host that gives no chat id
+        self.assertTrue(chataccount.record_chat(flow, ''))
+        self.assertFalse(chataccount.record_chat(flow, None))  # the same chat: no second write
+        self.assertIsNone(self.record(flow)[1])
+        self.assertEqual(self.record(flow)[0], account.current())
 
     def test_a_new_chat_records_nothing_until_it_runs_flow_next(self):
         flow = self.start('chat-1')
