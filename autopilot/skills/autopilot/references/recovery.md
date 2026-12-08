@@ -286,7 +286,7 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 |---|---|
 | epic branch | the owner mark of the flow, else `--epic` |
 | base branch | `--base`, else the branch of the main checkout |
-| design | the file in `docs/designs/` with the slug of the branch that the epic changes |
+| design | the file in `docs/designs/` or its `completed/` folder with the slug of the branch that the epic changes |
 | story `done` | a `Merge story N:` commit of the epic |
 | story `running` | a story branch with a plan that has ticked boxes |
 | story `planning` | a story branch with no ticked box |

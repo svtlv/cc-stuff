@@ -10,6 +10,7 @@ from pathlib import Path
 from . import common, journal
 from .common import now
 from .backlog import README, land_items
+from .designmove import complete, take_back
 from .flowdone import close_epic
 from .flows import (
     FlowError, edit_flow, record_step, require_flow, run_flow_command, set_step, step_id,
@@ -397,11 +398,13 @@ def publish_epic(flow, body=None, title=None):
 
     It opens as a draft while a story is not done, and a reused draft becomes ready when
     every story is done. The stored backlog items of stories that did
-    not merge are written and committed first. The base is the recorded one; it must be on
+    not merge are written and committed first. With every story done, the design moves to the
+    completed folder before the push (designmove). The base is the recorded one; it must be on
     the remote, and an open request of the branch must go into it. No journal: a rerun after
-    a kill (DESIGN_PUBLISH_POINTS) finds the push (push_branch checks the remote) and the
-    open request (open_pr looks it up), so it pushes once and opens one request. With every
-    story done and its request open, the flow is done (flowdone).
+    a kill (DESIGN_PUBLISH_POINTS, designmove.MOVE_POINTS) finds the moved design, the push
+    (push_branch checks the remote) and the open request (open_pr looks it up), so it moves the
+    design once, pushes once and opens one request. With every story done and its request open,
+    the flow is done (flowdone).
     """
     with git_lock(flow):
         info = require_flow(flow)
@@ -409,6 +412,7 @@ def publish_epic(flow, body=None, title=None):
         wt, branch, remote = epic['worktree'], epic['branch'], epic['remote']
         base = info.get('base_branch') or epic.get('base')
         require_checkout(wt, branch)
+        take_back(wt, info['design']['path'])
         landed = land_items(flow, wt, steps=info.get('steps') or {})
         # A failed commit leaves the landed items `merged` but untracked: a retry lands nothing
         # new, so it also takes every dirty file of the backlog folder.
@@ -426,10 +430,12 @@ def publish_epic(flow, body=None, title=None):
             raise FlowError(f'the base branch {base} is not on {remote}: the final pull request '
                             f'goes only into it; push it (git push -u {remote} {base}) and '
                             'publish again')
+        waiting = [k for k, s in info['steps'].items() if s.get('state') != 'done']
+        design = None if waiting else complete(flow, info)
+        info = require_flow(flow)  # with the new path of the design
         pushed = push_branch(wt, remote, branch)
         common.crash_point('design-publish.pushed')  # a rerun finds the push and the request
         _, url = git_remote(wt, remote)  # the request goes where the branch was pushed
-        waiting = [k for k, s in info['steps'].items() if s.get('state') != 'done']
         try:
             pr, skipped = open_pr(wt, url, branch, base, title or epic.get('title') or branch,
                                   body or epic_body(info), bool(waiting), strict=True)
@@ -445,7 +451,7 @@ def publish_epic(flow, body=None, title=None):
             info['epic'].update(pr=pr['url'], published_at=now())
             done = close_epic(info)
     return {'flow': flow, 'epic': branch, 'base': base, 'pushed': pushed, 'pr': pr,
-            'skipped': skipped, 'not_done': waiting, 'flow_done': done,
+            'skipped': skipped, 'not_done': waiting, 'flow_done': done, 'design': design,
             'draft': bool(pr.get('draft')) if pr else bool(waiting),
             'backlog': {'items': landed, 'commit': backlog}}
 

@@ -153,12 +153,12 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 - Modify: `autopilot_driver/steps.py`, `layout.py`
 - Modify: `autopilot/skills/autopilot/references/driver.md`, `orchestrator.md`, `docs-layout.md`
 
-- [ ] Write `designmove.py`: `git mv` of the epic to `docs/designs/completed/`, and the link changes in the designs `README.md`, the plans, the backlog and the moved file. Filter the paths with `worktree.without_runner`. Commit only these paths.
-- [ ] `design publish` moves the epic in the epic branch before the push, only when every story is `done`. A draft publish moves nothing.
-- [ ] Record the new path in the `design` record of `flow.json`. A second publish, also after a kill, finds the design in one of the two folders and makes no second commit.
-- [ ] Make sure that each reader of the design path works with the new path, also the rebuild of a lost flow record. `AP layout` lists `designs_completed`.
-- [ ] Test in a temporary repository: the move and the links, the draft publish, a second publish, a stop between the move and the record, the rebuild and `AP layout`.
-- [ ] Run the test files of this task.
+- [x] Write `designmove.py`: `git mv` of the epic to `docs/designs/completed/`, and the link changes in the designs `README.md`, the plans, the backlog and the moved file. Filter the paths with `worktree.without_runner`. Commit only these paths.
+- [x] `design publish` moves the epic in the epic branch before the push, only when every story is `done`. A draft publish moves nothing.
+- [x] Record the new path in the `design` record of `flow.json`. A second publish, also after a kill, finds the design in one of the two folders and makes no second commit.
+- [x] Make sure that each reader of the design path works with the new path, also the rebuild of a lost flow record. `AP layout` lists `designs_completed`.
+- [x] Test in a temporary repository: the move and the links, the draft publish, a second publish, a stop between the move and the record, the rebuild and `AP layout`.
+- [x] Run the test files of this task.
 
 ### Task 4: Work in any terminal and in any agent host
 

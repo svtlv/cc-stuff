@@ -390,7 +390,8 @@ allows at most 3 active stories (planning, running or merging).
 3. When a story becomes `done`, read `ready` again and start the next
    ones.
 4. When every story is `done`, start one worker for the final pull
-   request (`design publish`). Then report and stop the flow watcher ("End the
+   request (`design publish`). It also moves the epic to
+   `docs/designs/completed/`. Then report and stop the flow watcher ("End the
    Flow").
 
 `design merge` removes the story worktree and branches. It keeps a worktree
