@@ -52,9 +52,12 @@ which steps to skip ("Kill Safety" in `driver.md`).
 
 ### What a Resume Restores
 
-`AP resume` starts the same runner again: the same arguments, executor,
-folder, flow and story. Ralphex finds its own place in the plan. A runner
-that a lost supervisor left behind is stopped first.
+`AP resume` starts the same runner again: the same arguments, folder, flow
+and story. The arguments and the configs of now give the executor and its
+command. Ralphex finds its own place in the plan, and from
+v1.7.0-windows.6 it can continue the interrupted agent session ("The
+Session Resume" in `limits.md`). A runner that a lost supervisor left behind
+is stopped first.
 
 A session is lost when its supervisor is dead and its status is not `done`,
 `failed` or `stopped`. For a lost session only, the new supervisor also
@@ -78,6 +81,10 @@ rebase and no plan edit. When a change must come first, the exact resume is
 lost, and the text starts with `exact resume lost: <reason>`. `AP resume`
 logs that line in the old session; `flow recover` only shows it. Before the
 user commits, check that the old runner does not work in the folder now.
+
+Do no fetch, pull, rebase or merge of the base before a restart. Ralphex
+resumes a session only with the same base ref and base commit (the merge
+base of the base ref and HEAD).
 
 | Where | Reason | Step |
 |---|---|---|
@@ -106,6 +113,14 @@ AP question add --flow <flow> --from <label> --question "<reason> Do the step in
 
 Outside a flow, show the error of `AP resume` in the chat. Run `AP resume
 <session>` again when the user says that the step is done.
+
+Two decisions also say that ralphex cannot continue the interrupted agent
+session. They block nothing: report them, and ask nothing.
+
+| Decision | When |
+|---|---|
+| `session not resumable: executor changed` | The executor or its command differ from the session before: a config change, a run flag or the Codex fallback. The reason names both. |
+| `exact resume lost: the plan got the safety rules` | `AP resume` put the safety section into a plan of an earlier run. Keep it: the safety rules come first. |
 
 ## A Lost State Folder
 
@@ -196,8 +211,8 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 | `unknown flag` / `unknown option` | Remove the offending flag from the extra arguments or the config line it came from; start again. | yes |
 | `agrouter: ... config` / exit 2 from the router | `AP config-show` the router configs, fix the key named in the error per `config-recipes.md`. | yes, except the API key |
 | `router-fallback` with code `request_too_long` | Not a failure: the run continues on the CLI defaults. Recommend the long-context keys (setup `reconfigure`, property 8) and apply them between tasks, after a `task-done` line ("Router Fallback: request_too_long" in `limits.md`). TypeSafe only. | yes (between tasks) |
-| `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. Log it as a critical decision and say so in the report. | bypass yes, key no |
-| Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps. Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
+| `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. The new command costs the exact resume. Log it as a critical decision and say so in the report. | bypass yes, key no |
+| Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps (not the interrupted session: `session not resumable: executor changed`). Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
 | `Not logged in` for the only usable executor | Needs the user to log in. Stop and say which CLI. | no |
 | `the worktree ... is gone` | Something removed the worktree of the run. Find out what did it. Committed work is on the branch: make the worktree again (`git worktree prune`, `git worktree add <path> <branch>`), then start the same `run` with the same `--flow`. Uncommitted work of the removed folder is lost: say so. | yes |
@@ -262,7 +277,8 @@ the process: it never signals such a pid.
 - Work only on the run's branch or worktree. Never commit fixes to the
   default branch.
 - Recovery changes no file of the run folder before the resume of a lost or
-  stopped session: no commit, no rebase and no plan edit.
+  stopped session: no commit, no rebase and no plan edit. It also does no
+  fetch, pull or merge of the base.
 - Every recovery step is logged before the restart:
 
 ```

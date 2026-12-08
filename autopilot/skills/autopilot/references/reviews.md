@@ -36,6 +36,8 @@ It also recovers this way when Claude reports a missing executable or
 login failure during planning or execution. Phase model flags are reset
 to `:` so Claude model names do not reach Codex; the change is logged and
 the repository config stays unchanged. Completed checkboxes are kept.
+The interrupted agent session is not: Codex starts a new one, and the
+driver logs `session not resumable: executor changed`.
 Quota limits still follow `limits.md`, rather than switching immediately.
 
 An explicit `codex_sandbox = read-only`, a missing Codex command, or a
@@ -150,6 +152,15 @@ next round (N+1) ─► new session
 autopilot loses the context. windows.6 can resume the session after a
 restart. Autopilot adds `--wait` in both cases, so the runner retries in
 place first.
+
+Two decision lines say that a restart cannot resume the round:
+
+| Decision | Cause |
+|---|---|
+| `session not resumable: executor changed` | another executor or command |
+| `exact resume lost: the plan got the safety rules` | `resume` changed the plan content |
+
+"The Session Resume" in `limits.md` lists each input of the match.
 
 `doctor` reports `cli.review_resume` (`resumes`, `reason`) for the
 configured executor:

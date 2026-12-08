@@ -172,16 +172,16 @@ Skill references: `config-recipes.md` adds named files, and `reconfigure.md` add
 - Modify: `autopilot/skills/autopilot/references/limits.md`, `reviews.md`, `recovery.md`, `driver.md`
 - Modify: `docs/designs/20261206-autopilot-limit-recovery.md`
 
-- [ ] in `README.md` and `limits.md`, explain the resume for both hosts: the Claude path and the Codex path
-- [ ] in the same two files, list what autopilot keeps the same: plan path, folder, branch, executor, command, HEAD, plan content, base ref and base commit (merge base of base ref and HEAD)
-- [ ] list what loses the resume: executor change, plan edit, new HEAD, another base ref or base commit, account switch to another profile (until story 7), a change of the external review tool (for example `--external-review-tool=none`: ralphex then does not reuse the finished review phases, `pkg/processor/phase/finished.go`)
-- [ ] in `limits.md`, say that the `-- --codex` fallback costs the exact resume; correct the text that a restart starts the review round again
-- [ ] in `recovery.md`, add the rule: no fetch, rebase or merge of the base before a restart; align `reviews.md` and `recovery.md` with the two log lines
-- [ ] in `driver.md`, add `cli.session_resume`, the resume warnings, `notes` and `runner_command`
-- [ ] in "Requirements" of `README.md`, name v1.7.0-windows.6 for the session resume
-- [ ] in section 7 of the epic, record the answer to question 23 in its row ("**Settled in the Story 15 plan:**" with the minimum version v1.7.0-windows.6 and `unknown`)
-- [ ] in the Story 15 text of the epic, correct "ralphex never pins a model on a resume": ralphex still sends a configured pin on a resume
-- [ ] run the full test suite - must pass
+- [x] in `README.md` and `limits.md`, explain the resume for both hosts: the Claude path and the Codex path
+- [x] in the same two files, list what autopilot keeps the same: plan path, folder, branch, executor, command, HEAD, plan content, base ref and base commit (merge base of base ref and HEAD)
+- [x] list what loses the resume: executor change, plan edit, new HEAD, another base ref or base commit, account switch to another profile (until story 7), a change of the external review tool (for example `--external-review-tool=none`: ralphex then does not reuse the finished review phases, `pkg/processor/phase/finished.go`) (the docs say "the finished external review and the phases after it": ralphex v1.7.0-windows.6 still skips the earlier review phases)
+- [x] in `limits.md`, say that the `-- --codex` fallback costs the exact resume; correct the text that a restart starts the review round again
+- [x] in `recovery.md`, add the rule: no fetch, rebase or merge of the base before a restart; align `reviews.md` and `recovery.md` with the two log lines
+- [x] in `driver.md`, add `cli.session_resume`, the resume warnings, `notes` and `runner_command`
+- [x] in "Requirements" of `README.md`, name v1.7.0-windows.6 for the session resume
+- [x] in section 7 of the epic, record the answer to question 23 in its row ("**Settled in the Story 15 plan:**" with the minimum version v1.7.0-windows.6 and `unknown`)
+- [x] in the Story 15 text of the epic, correct "ralphex never pins a model on a resume": ralphex still sends a configured pin on a resume (also corrected in section 2 and in the decision log of the epic)
+- [x] run the full test suite - must pass
 
 ## Post-Completion
 - The installed runner on this machine is v1.7.0-windows.5. `doctor` then shows `session_resume: no` until an upgrade.
