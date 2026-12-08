@@ -93,6 +93,20 @@ class CheckCase(guards.GuardCase):
         """The ids of the other sessions."""
         return sorted(set(watchdog.load_sessions()) - set(skip))
 
+    @contextlib.contextmanager
+    def no_model(self):
+        """Only Git and the process list of the system may start in this block."""
+        started, real = [], subprocess.Popen.__init__
+
+        def start(proc, *args, **kw):
+            started.append(kw.get('args') or args[0])
+            return real(proc, *args, **kw)
+        with mock.patch.object(subprocess.Popen, '__init__', start):
+            yield
+        names = {Path(argv[0]).stem for argv in started}
+        self.assertIn('git', names)
+        self.assertLessEqual(names, {'git', 'ps', 'tasklist'})
+
 
 class Restart(CheckCase):
 
@@ -144,16 +158,15 @@ class Restart(CheckCase):
         self.session(step='1', st=dict(LOST, limit={'tool': 'claude', 'resets_at': T - 900}))
         self.session(NEW, st=LIVE, flow='flow-2')
         self.child_here()
-        started, real = [], subprocess.Popen.__init__
-
-        def start(proc, *args, **kw):
-            started.append(kw.get('args') or args[0])
-            return real(proc, *args, **kw)
-        with mock.patch.object(subprocess.Popen, '__init__', start):
+        with self.no_model():
             self.assert_check(watchdog.RESTARTED)
-        names = {Path(argv[0]).stem for argv in started}
-        self.assertIn('git', names)
-        self.assertLessEqual(names, {'git', 'ps', 'tasklist'})
+
+    def test_a_session_that_goes_before_its_restart(self):
+        self.session()
+        with mock.patch.object(watchdog, 'load_sessions',
+                               side_effect=[watchdog.load_sessions(), {}]):
+            self.assert_check(watchdog.SKIP, 'it is gone', work=False)
+        self.child.assert_not_called()
 
     def test_a_resume_that_a_kill_stopped_is_finished(self):
         self.story()

@@ -16,10 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
-from autopilot_driver import common, guard, hooks, watch, watchdog  # noqa: E402
+from autopilot_driver import common, flows, guard, hooks, watch, watchdog  # noqa: E402
 import test_autopilot_guard as guards  # noqa: E402  (module imports: their tests do not run twice)
 import test_autopilot_watchdog as watchdogs  # noqa: E402
-from test_autopilot_guard import FLOW, LOST, NEW, NEWER, OLD  # noqa: E402
+from test_autopilot_guard import FLOW, LOST, NEW, NEWER, OLD, T  # noqa: E402
 
 LIVE = watchdogs.LIVE
 WROTE = 1_700_000_000.0
@@ -404,6 +404,29 @@ class FlowHooks(LostCase):
         self.assertIn(self.recover(), self.hook())
         common.write_json(self.folder(OLD) / 'reported.json', {'t': 1})
         self.assertEqual(self.hook(), '')
+
+
+class DoneWhen(LostCase):
+    """The criteria of Story 8 in one test, from the loss to the new session."""
+
+    def test_a_lost_session_goes_on_after_the_reset_and_no_model_runs(self):
+        self.story()
+        self.child_here()
+        with mock.patch.object(time, 'time', return_value=T), self.no_model():
+            self.session(step='1', limit=True)
+            lost = self.watch_status()[OLD]
+            self.assertEqual((lost['status'], lost['last_write'], lost['limit']['resets_in_s']),
+                             ('lost', STAMP, 1800))
+            for t in (T, T + 1800 + watchdog.LIMIT_MARGIN_S - 1):
+                self.assert_check(watchdog.WAIT, 'has not reset', t=t)
+            self.child.assert_not_called()
+            self.assert_check(watchdog.RESTARTED, t=T + 1800 + watchdog.LIMIT_MARGIN_S)
+            found = self.watch_status()
+        [new] = found
+        self.assertEqual(self.child.call_count, 1)
+        self.assertEqual((self.meta(new)['flow'], self.meta(new)['step']), (FLOW, '1'))
+        self.assertEqual(flows.load_flow(FLOW)['steps']['1']['session'], new)
+        self.assertEqual(found[new]['resumed_from'], {'session': OLD, 'last_write': STAMP})
 
 
 if __name__ == '__main__':

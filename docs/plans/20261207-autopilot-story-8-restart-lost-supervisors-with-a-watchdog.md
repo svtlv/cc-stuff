@@ -319,11 +319,11 @@ The Windows task shows no console window:
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] run full test suite: `python3 -m unittest discover -s tests` (it includes the layout checks)
-- [ ] run `python3 scripts/validate_plugins.py`, and `claude plugin validate ./autopilot` when the CLI exists
-- [ ] measure line coverage of the three new modules with the `trace` module in a fresh temp folder: 80% or more
-- [ ] check the Done-when criteria of Story 8 against the tests: no model call, same flow and step, after the reset, last write time
-- [ ] check that no test leaves a watchdog process or a job file (read only checks)
+- [x] run full test suite: `python3 -m unittest discover -s tests` (it includes the layout checks)
+- [x] run `python3 scripts/validate_plugins.py`, and `claude plugin validate ./autopilot` when the CLI exists
+- [x] measure line coverage of the three new modules with the `trace` module in a fresh temp folder: 80% or more
+- [x] check the Done-when criteria of Story 8 against the tests: no model call, same flow and step, after the reset, last write time
+- [x] check that no test leaves a watchdog process or a job file (read only checks)
 
 ### Task 8: Update documentation
 
