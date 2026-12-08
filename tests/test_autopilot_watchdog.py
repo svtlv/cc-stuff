@@ -126,6 +126,18 @@ class Restart(CheckCase):
         self.assert_check(watchdog.SKIP, 'it is live', sid=new)  # the next check does nothing
         self.assertEqual(self.child.call_count, 1)
 
+    def test_a_session_of_each_host_goes_on_the_same_way(self):
+        for name, owner in (('claude-code', 'chat-1'), ('codex', 'chat-1'), ('unknown', None)):
+            with self.subTest(host=name), guards.host_chat(name):
+                sid, flow = f'20270115-01-run-{name}', f'flow-{name}'
+                self.session(sid, flow=flow, owner=owner, target=f'docs/plans/{name}.md')
+                self.child_here()
+                self.assert_check(watchdog.RESTARTED, sid=sid)
+                [new] = [s for s in self.sessions() if self.meta(s).get('restore_from') == sid]
+                self.assertEqual((self.meta(new)['flow'], self.meta(new)['restart_by']),
+                                 (flow, 'watchdog'))
+                self.assertEqual(hostenv.host_vars_in(self.child.call_args[0][1]), [])
+
     def test_a_check_guards_a_live_session_only(self):
         self.session(st=LIVE, record=False)
         self.session(NEW, record=False)

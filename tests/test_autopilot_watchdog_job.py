@@ -731,6 +731,15 @@ class SessionStart(JobCase):
         self.assertEqual(kwargs['env']['AUTOPILOT_STATE_DIR'], str(self.root))
         self.assertEqual((self.calls, self.errors()), ([], []))
 
+    def test_each_host_starts_it_the_same_way(self):
+        self.starts = set()
+        for name in guards.HOSTS:
+            with self.subTest(host=name), guards.host_chat(name):
+                self.assertEqual(self.start(),
+                                 [[self.python, str(common.SCRIPT), 'watchdog', 'ensure']])
+                [(_, kwargs)] = self.processes
+                self.assertEqual(hostenv.host_vars_in(kwargs['env']), [])
+
     def test_a_watchdog_that_runs_needs_no_work(self):
         self.ensure('linux')
         before = self.files()

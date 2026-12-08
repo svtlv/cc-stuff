@@ -260,7 +260,8 @@ to commit or discard that work. The full rules are in
 
 A run can lose its supervisor while no chat is there to see it. The watchdog
 then resumes the run. It is a small process on your machine. It calls no model
-and spends no tokens.
+and spends no tokens. It works the same in Claude Code, in Codex and in every
+other host: it needs no hook and no tool of the host.
 
 ```
 you start a run ─► the watchdog starts ─► one check each 2 minutes ─► lost run? ─► AP resume

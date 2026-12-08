@@ -156,8 +156,10 @@ does not replace the other.
 | Ends | After 30 minutes without work | `CronDelete`, or with the chat |
 | Costs tokens | No | One turn each time it fires |
 
-The chat does nothing for the watchdog. After a restart, `AP next`, `AP
-watch-status` and the hooks name the new session. Sometimes the watchdog
+The chat does nothing for the watchdog, so it works the same in every host:
+Claude Code, Codex, and a host that autopilot does not know and that has no
+hooks. After a restart, `AP next`, `AP watch-status` and the hooks (where the
+host has them) name the new session. Sometimes the watchdog
 cannot restart a session. Then the chat gets one wake line ("The Watchdog"
 in `recovery.md`).
 

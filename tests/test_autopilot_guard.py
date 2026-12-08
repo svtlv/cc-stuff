@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, common, control, flows, guard, mirror, sessions, watchdog)
+    account, common, control, flows, guard, hostenv, mirror, sessions, wake, watchdog)
 
 T = 1_800_000_000.0  # the time of the check
 GONE = 99_999_999  # no system gives a process this pid
@@ -27,6 +27,23 @@ BRANCH = 'catalog'  # the branch that the runner makes for PLAN
 OLD, NEW, NEWER = '20270115-01-run-a', '20270115-02-run-b', '20270115-03-run-c'
 LOST = {'status': 'running', 'pid': GONE, 'pid_token': 'its start'}
 GIT_ID = ('-c', 'user.name=t', '-c', 'user.email=t@t')
+
+
+# the variables that each kind of host gives to the commands of its chat
+HOSTS = {'claude-code': {'CLAUDECODE': '1', 'CLAUDE_CODE_SESSION_ID': 'chat-1'},
+         'codex': {'CODEX_THREAD_ID': 'chat-1', 'CODEX_SANDBOX_NETWORK_DISABLED': '1'},
+         'unknown': {}}
+HOST_VARS = sorted({name for values in HOSTS.values() for name in values})
+
+
+@contextlib.contextmanager
+def host_chat(name):
+    """The environment of a chat in this host and in no other one."""
+    with mock.patch.dict(os.environ):
+        for var in (*HOST_VARS, *hostenv.host_vars_in()):
+            os.environ.pop(var, None)
+        os.environ.update(HOSTS[name])
+        yield
 
 
 class Killed(BaseException):
@@ -610,6 +627,16 @@ class SessionStart(GuardCase):
         self.assertEqual(record, {'follows_chat': False, 'branch': 'work', 'branches': [],
                                   'restarts': 0, 'mark': {}})
         self.assertEqual((meta['owner'], meta['tab']), (self.CHAT, self.TAB))
+
+    def test_a_session_of_each_host_has_the_same_guard_record(self):
+        self.host_session_id.side_effect = wake.host_session_id
+        records = {}
+        for name, owner in (('claude-code', 'chat-1'), ('codex', 'chat-1'), ('unknown', None)):
+            with self.subTest(host=name), host_chat(name):
+                meta, records[name] = self.start(flow=f'flow-{name}')
+                self.assertEqual(meta['owner'], owner)
+        self.assertEqual(records['codex'], records['claude-code'])
+        self.assertEqual(records['unknown'], records['claude-code'])
 
     def test_a_session_under_the_account_of_the_chat_follows_it(self):
         self.flow(kind='simple', chat_account=account.current())
