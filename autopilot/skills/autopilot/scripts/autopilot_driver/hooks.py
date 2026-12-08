@@ -1,15 +1,18 @@
-"""The Stop hook: update lines the chat must post, runs and flows that need attention."""
+"""The hooks of the chat. Stop: update lines the chat must post, runs and flows that need
+attention. Prompt and session start: the account of the chat (and what a change of it needs), and
+runs and flows that no chat watches."""
 import json
 import os
 import sys
 import time
+from pathlib import Path
 
-from . import chataccount, common
+from . import account, acctswitch, chataccount, common, switchreport
 from .common import emit, now, read_json, SCRIPT, session_dir, state_root, write_json
 from .sessions import in_repo
 from .watch import short_text, TO_POST, watch_status
 from .flows import FlowError, load_flow, watcher_state
-from .flowwatch import flow_list
+from .flowwatch import CURSOR, flow_activity, flow_list
 
 
 def squash(text):
@@ -182,20 +185,87 @@ def describe_run(w, chat):
 
 
 def record_chat_account(data, chat):
-    """Keep `chat_account` of the flows of this chat right (chataccount.py has the rules).
+    """Keep the chat account of the flows and sessions of this chat right (chataccount.py has the
+    rules); their holders. The chat of a runner (`AUTOPILOT_SESSION`) owns none of them.
 
-    Fail open: any error is ignored. A steady chat does no write, only one light scan.
+    Fail open: any error is ignored. A steady chat does no write, only two light scans.
     """
+    owned = []
+    if not chat or os.environ.get('AUTOPILOT_SESSION'):
+        return owned
     try:
         os.chdir(data.get('cwd') or os.getcwd())  # a relative state folder resolves from here
-        for flow in chataccount.flows_of_chat(chat):
-            chataccount.record_chat(flow, chat)
+        for holder in chataccount.flows_of_chat(chat) + chataccount.chains_of_chat(chat):
+            chataccount.record_chat(holder, chat)
+            owned.append(holder)
     except Exception:  # noqa: BLE001 - a hook never blocks normal work
         pass
+    return owned
+
+
+def account_lines(owned, flows, runs, chat, ap):
+    """The `ACCOUNT CHANGED` lines of a prompt. A hook has only 15 s, so it moves nothing: each
+    line names the command that does. Fail open, as record_chat_account.
+
+    owned: the holders of this chat. flows, runs: what no chat watches. For one of another chat,
+    the account of this chat is only compared with the stored one; nothing is written.
+    """
+    lines = []
+    if os.environ.get('AUTOPILOT_SESSION'):  # the account of a runner is not the one of a chat
+        return lines
+    try:
+        for holder in owned:
+            lines.append(account_line(holder, ap))
+        others = [f['flow'] for f in flows if f.get('owner') != chat] + [
+            chataccount.holder_of(state_root() / 'sessions' / w['session'])
+            for w in runs if w.get('owner') != chat]
+        for holder in dict.fromkeys(others):
+            lines.append(account_line(holder, ap, account.current()))
+    except Exception:  # noqa: BLE001 - a hook never blocks normal work
+        pass
+    return [line for line in lines if line]
+
+
+def account_line(holder, ap, current=None):
+    """The line about the account switch of a holder, or None when there is nothing to do.
+
+    current: the account of this chat when it does not own the holder: then also a switch that
+    nobody recorded yet counts. The owner gets a switch that its watch has not reported.
+    """
+    if current is None and not untold(holder):
+        return None
+    found = acctswitch.detect(holder, current)
+    if not found:
+        return None
+    if isinstance(holder, Path):
+        w = watch_status(chataccount.chain(holder)[-1][0])
+        name, works, watched = f"session {w['session']}", w['alive'], w['watched']
+        command = f"{ap} next {w['session']} --catch-up"
+    else:
+        info = load_flow(holder)
+        works = not acctswitch.stops(info) and bool(flow_activity(holder, info))
+        name, watched = f'flow {holder}', watcher_state(holder)['watched']
+        command = f'{ap} flow next --flow {holder}'
+    news = current is None or found['switch'] is None
+    if not found['moves'] and not (news and (works or found['long_limit'])):
+        return None
+    return switchreport.hook_line(name, found, command, current is None, watched)
+
+
+def untold(holder):
+    """True when a holder has a line about its account switch that its watch did not report."""
+    if not chataccount.pending(holder):
+        return False
+    folder = chataccount.folder_of(holder)
+    file, key = (switchreport.SEEN, 'lines') if isinstance(holder, Path) \
+        else (CURSOR, 'switch_lines')
+    seen = (read_json(folder / file, {}) or {}).get(key) or 0
+    return len(switchreport.switch_lines(folder)) > seen
 
 
 def cmd_hook(args):
-    """Plugin hooks: tell a chat about runs nobody watches; keep the owner chat watching.
+    """Plugin hooks: tell a chat about runs nobody watches and about a change of its account; keep
+    the owner chat watching.
 
     Fails open: any problem means no output, so a hook never blocks normal work.
     """
@@ -204,8 +274,7 @@ def cmd_hook(args):
     except ValueError:
         data = {}
     chat = data.get('session_id')
-    if args.event != 'stop':
-        record_chat_account(data, chat)
+    owned = record_chat_account(data, chat) if args.event != 'stop' else []
     if args.event == 'stop' and not data.get('stop_hook_active'):
         missing = unposted_updates(data, chat)
         if missing:
@@ -220,8 +289,6 @@ def cmd_hook(args):
     cwd = data.get('cwd') or os.getcwd()
     runs = runs_needing_attention(cwd)
     flows = flows_needing_attention(cwd)
-    if not runs and not flows:
-        return
     ap = f'python3 "{SCRIPT}"'
     if args.event == 'stop':
         if data.get('stop_hook_active'):
@@ -254,9 +321,10 @@ def cmd_hook(args):
     # a live run between two watches of its chat is watched: say nothing about it
     runs = [w for w in runs if not (w['alive'] and w.get('between_watches'))]
     flows = [f for f in flows if not (f['active'] and f.get('between_watches'))]
-    if not runs and not flows:
+    lines = account_lines(owned, flows, runs, chat, ap) + [
+        describe_flow(f, chat) for f in flows] + [describe_run(w, chat) for w in runs]
+    if not lines:
         return
-    lines = [describe_flow(f, chat) for f in flows] + [describe_run(w, chat) for w in runs]
     if flows:
         lines.append(f'To take charge of a flow, start `{ap} flow next --flow <flow>` in the '
                      'background: it shows the open question again and posts what was missed. '

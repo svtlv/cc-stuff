@@ -53,6 +53,7 @@ class SupervisorCore(RestoreMixin):
         self.consumed = 0       # buffer length when the last prompt was answered
         self.last_output = now()
         self.stop_requested = False
+        self.switching = False  # a switch of the chat account stops the runner (take_switch)
         self.restart_now = False
         self.failed_sends = set()  # (prompt id, qid) of answers whose write failed, logged once
         self.claim_read = None  # (prompt id, time): the last queue read of a prompt
@@ -342,6 +343,9 @@ class SupervisorCore(RestoreMixin):
             if self.check_loss():
                 break
             self.process_inbox()
+            if self.switching:  # the runner stops: no prompt, no answer and no wake line of it
+                time.sleep(0.2)
+                continue
             prompt = self.detect_prompt()
             if prompt:
                 self.handle_prompt(prompt)
@@ -416,10 +420,14 @@ class SupervisorCore(RestoreMixin):
                            reason='restarting would lose the progress on the run branch')
                 return
             self.state['exit_code'] = rc
+            if self.switching:
+                self.process_inbox()  # a stop that the user sent while the runner stopped
             if self.stop_requested:
                 self.state['status'] = 'stopped'
                 self.report_stop(self.state.get('stopped_after'))
                 return
+            if self.switching:
+                return  # no end status: a new supervisor restores this state (restore.py)
             if rc == 0:
                 self.state['status'] = 'done'
                 self.state['waiting'] = None
@@ -505,7 +513,7 @@ class SupervisorCore(RestoreMixin):
                 return
 
     def sleep_interruptible(self, delay):
-        """Sleep while serving the inbox; False when a stop arrived."""
+        """Sleep while serving the inbox; False when a stop or an account switch arrived."""
         end = now() + delay
         while now() < end:
             if self.check_loss():
@@ -514,6 +522,8 @@ class SupervisorCore(RestoreMixin):
             if self.stop_requested:
                 self.state['status'] = 'stopped'
                 self.report_stop(self.state.get('stopped_after'))
+                return False
+            if self.switching:
                 return False
             self.check_wake()
             time.sleep(0.5)

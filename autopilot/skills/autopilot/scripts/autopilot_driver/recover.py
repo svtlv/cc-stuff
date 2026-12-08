@@ -13,6 +13,10 @@ one item with one action, or nothing. The first that fits counts:
 
 The next stage comes from what is done: a merged story, a published pull request or an accepted
 draft never gives its own stage again.
+
+After an account switch (switchreport.FlowSwitch) the chat gets one more item, for the sessions
+that still must move: their parts get none. And a worker that was silent since then gets `continue`
+under its own label, in place of `watch` and `new-worker`: it can be alive or gone.
 """
 import collections
 import os
@@ -20,7 +24,7 @@ import re
 import shlex
 from pathlib import Path
 
-from . import common, journal
+from . import common, journal, switchreport
 from .common import die, emit, read_json
 from .flows import (
     abs_state_root, claim_key, flow_questions, flow_sessions, FlowError, lapsed_workers, lease_file,
@@ -33,8 +37,9 @@ from .uncommitted import resume_lost
 from .watch import lease_live, one_line
 
 # the journaled operations, the first to finish first; the stage of each (None: of its session)
-OPS = {'answer': None, 'resume': None, 'design-start': 'plan', 'design-worktree': 'plan',
-       'run-step': 'run', 'new-worktree': 'run', 'publish': 'publish', 'merge': 'merge'}
+OPS = {'answer': None, 'resume': None, 'account-switch': None, 'design-start': 'plan',
+       'design-worktree': 'plan', 'run-step': 'run', 'new-worktree': 'run', 'publish': 'publish',
+       'merge': 'merge'}
 STORY_OPS = ('design-worktree', 'run-step', 'publish', 'merge')  # the key is the story id
 JOURNAL_RE = re.compile(f"({'|'.join(OPS)})(?:-(.+))?")  # <kind>[-<key>], a journal file name
 ORCHESTRATOR = 'orchestrator'  # the chat itself: no worker runs the command
@@ -64,6 +69,7 @@ class Flow:
         self.steps = self.info.get('steps') or {}
         self.workers = self.info.get('workers') or {}
         self.lapsed = {w['worker'] for w in lapsed_workers(flow, self.info)}
+        self.switch = switchreport.FlowSwitch(flow, self.info)
         self.questions = flow_questions(flow)
         self.sessions = []
         for entry in flow_sessions(flow):
@@ -109,7 +115,10 @@ class Part:
                          and step_id(w.get('step')) == sid), key=lambda w: w.get('claimed') or 0)
         self.lost = [w['worker'] for w in claims if w['worker'] in data.lapsed]
         self.claim = last(claims) or {}
-        alive = last([w for w in claims if w['worker'] not in data.lapsed])
+        silent = [w for w in claims if data.switch.silent(w)]
+        alive = last([w for w in claims if w['worker'] not in data.lapsed and w not in silent])
+        self.silent = bool(silent) and not alive  # since an account switch: alive, or gone with it
+        alive = alive or last(silent)
         # a session that ended before the story was queued again belongs to an older try
         self.again = max((h.get('t') or 0 for h in self.step.get('history') or ()
                           if h.get('to') == 'queued'), default=0)
@@ -118,7 +127,9 @@ class Part:
         # the newest one carries on every older one (a resume makes a new session)
         self.session = last(self.sessions)
         self.questions = [q for q in data.questions if data.story_of(q) == sid]
-        self.ops = [op for op in data.ops if op['step'] == sid and op['kind'] != 'answer']
+        # the chat finishes an account switch (switch_item): only a damaged journal of it counts
+        self.ops = [op for op in data.ops if op['step'] == sid and op['kind'] != 'answer'
+                    and (op['kind'] != 'account-switch' or op.get('error'))]
         self.role = (f'story {sid}' if sid is not None else 'simple' if self.kind == 'simple'
                      else 'final' if self.info.get('epic') else 'design')
         self.lives = bool(alive)
@@ -132,7 +143,7 @@ class Part:
     def by_chat(self):
         """The chat does the work of this part itself."""
         self.worker = self.role = ORCHESTRATOR
-        self.lives = True
+        self.lives, self.silent = True, False
 
     def new_label(self):
         """A label that no worker of the flow has: story-3, then story-3-r1, story-3-r2."""
@@ -153,14 +164,21 @@ class Part:
         if any(op['running'] for op in self.ops):
             return None
         ops = [op for op in self.ops if not self.outdated(op)]
+        switch = self.data.switch
+        if any(s['session'] in switch.moves for s in self.sessions) \
+                and not any(op.get('error') for op in ops):
+            return None  # the item of the chat (switch_item) moves it
         if ops:
             order = list(OPS)
             return self.finish(min(ops, key=lambda op: order.index(op['kind'])
                                    if op['kind'] in order else -1))
         s = self.session
-        if s and s['alive']:
+        if s and s['session'] in switch.blocked:
+            return self.block(stage_of(s), switch.blocked[s['session']])
+        if s and s['alive'] and not switch.why_stopped(s['session']):
             return None if self.watched(s) else self.item(
-                'watch', stage_of(s), f"session {s['session']} is live, but no worker watches it",
+                'continue' if self.silent else 'watch', stage_of(s),
+                f"session {s['session']} is live, but no worker watches it",
                 f"AP next {s['session']} --worker {self.worker} --catch-up")
         ended = self.ended()
         if ended is not None:
@@ -188,7 +206,8 @@ class Part:
         """True when a worker watches the live session s, or did so a moment ago."""
         if lease_live(read_json(s['dir'] / 'worker.json', {}) or {}):
             return True
-        return not self.lost and worker_quiet(self.flow, s['dir'], s['st']) is None
+        return not self.lost and not self.silent \
+            and worker_quiet(self.flow, s['dir'], s['st']) is None
 
     def busy(self):
         """True while the worker runs a command (question wait, publish ...)."""
@@ -220,7 +239,8 @@ class Part:
         why = {'stopped': 'was stopped',
                'failed': f"failed: {one_line(s['st'].get('last_error'))[:200] or 'no error text'}"
                }.get(status, f'is lost (its supervisor is gone, status {status})')
-        return self.item('resume', stage_of(s), f"session {s['session']} {why}",
+        switched = status not in ENDED and self.data.switch.why_stopped(s['session'])
+        return self.item('resume', stage_of(s), switched or f"session {s['session']} {why}",
                          f"AP resume {s['session']}")
 
     def block(self, stage, text):
@@ -423,7 +443,7 @@ class Part:
         item = {'action': action, 'step': self.sid, 'story': self.name(), 'stage': stage,
                 'why': why, 'command': command, 'folder': folder,
                 'session': self.session['session'] if self.session else None,
-                'worker': self.worker, 'worker_lives': self.lives,
+                'worker': self.worker, 'worker_lives': self.lives, 'worker_silent': self.silent,
                 'replaces': [] if self.lives else self.lost,
                 'restarts': 0 if self.lives else restarts, **more}
         first = claim if claim != command and not (
@@ -495,6 +515,17 @@ def queue_item(data):
                      f"{', '.join(op['key'] for op in stopped)}", f'AP question list --flow {data.flow}')
 
 
+def switch_item(data):
+    """The item of the account switch: a call of the chat moves the sessions that are left."""
+    why = data.switch.due(data.ops)
+    if not why:
+        return None
+    part = Part(data)
+    part.by_chat()
+    return part.item('finish-op', data.info.get('stage'), why,
+                     f'AP flow next --flow {data.flow} --timeout 0')
+
+
 def plan(flow):
     """What continues the flow: {items, why, notes}; it reads the state and changes nothing.
 
@@ -508,14 +539,15 @@ def plan(flow):
         return dict(out, why='it is stopped')
     parts = [Part(data)] + [Part(data, sid) for sid in data.steps]
     found = [(part, part.recover()) for part in parts]
-    items = [x for x in [queue_item(data), *(x for _, x in found)] if isinstance(x, dict)]
+    items = [x for x in [switch_item(data), queue_item(data), *(x for _, x in found)]
+             if isinstance(x, dict)]
     if state == 'stopping':  # it starts nothing, but a runner that ends its task can still ask
         items = [i for i in items if i['action'] == 'watch']
         return dict(out, items=items, why=None if items else 'it is stopping')
     idle = [(part, x) for part, x in found if isinstance(x, str)]
     out.update(items=items, notes=[
         f'worker {w} has no work left: run AP flow release --flow {flow} --worker {w}'
-        for part, _ in idle if not part.lives for w in part.lost])
+        for part, _ in idle if part.silent or not part.lives for w in part.lost])
     if not items:
         out['why'] = '; '.join(text for _, text in idle if text) or \
             'no worker, session or operation is lost'
@@ -540,8 +572,10 @@ def recover_text(out):
         if i['restarts'] >= MAX_RESTARTS:
             lines.append(f"   {i['restarts']} restarts: start no new worker, ask a recovery "
                          'question first')
-        lines.append(f"   worker {i['worker']} lives: send it this brief:" if i['worker_lives']
-                     else f"   start worker {i['worker']} with this brief:")
+        lines.append(f"   worker {i['worker']} was silent since the account change: send it this "
+                     'brief, or start it again under this label:' if i['worker_silent']
+                     else f"   worker {i['worker']} lives: send it this brief:"
+                     if i['worker_lives'] else f"   start worker {i['worker']} with this brief:")
         lines += [f'     {line}' for line in i['brief']['text'].splitlines()]
     return '\n'.join(lines + out['notes'])
 

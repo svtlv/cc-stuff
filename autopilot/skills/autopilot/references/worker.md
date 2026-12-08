@@ -32,7 +32,8 @@ front of every `AP` command, so every worktree uses the same flow state.
    A worker of type `watch` (its brief says so) only watches. It blocks in
    `AP next <session> --worker <label>` with the default long timeout and
    never polls in short chunks (`--timeout 60`). It runs on the cheapest
-   model, so a long blocking call costs almost nothing.
+   model, so a long blocking call costs almost nothing. After `ACCOUNT
+   CHANGED`, follow the new session id ("After an Account Change" below).
 6. Answer a trivial prompt at once with its recommendation: `AP answer
    <session> --prompt <id> <answer flags> --by agent --reason "trivial: <why>"`
    ("Critical or Trivial" in `response-times.md`).
@@ -140,6 +141,29 @@ An item `BLOCKED`, or a refused `AP resume`, says `exact resume lost:
 <reason>`: ask the user as "Exact Resume Lost" in `recovery.md` says. On
 "not now", release the claim and return the summary with `"state":
 "blocked"`.
+
+## After an Account Change
+
+The user can change the account of the chat at any time. The driver then stops
+the session and resumes it on the new account under a new id. `AP next` says so:
+
+```
+ACCOUNT CHANGED: session <old id> continues as <new id> on <account>
+next: run AP next <new id> --worker <label> --catch-up
+```
+
+1. Run the command of the `next:` line. Use the new id in every later command
+   (`question add`, `answer`, `publish`) and in the summary.
+2. Do not run `AP resume` or `AP stop` for a session that the driver moves. It
+   is not lost. Do not start a new run or plan for it.
+3. Do not wait for the reset of the old account.
+4. An open question keeps its `qid` and its deadline. Wait for it again with
+   `AP question wait <qid> --worker <label>`. Do not ask it again.
+
+When the block has a `HELD` or `FAILED` line and no `next:` line, the session
+did not start again. Run `AP flow recover --flow <flow>` and do the item of the
+own story ("After a Kill" above). A session that failed on a long limit before
+the change does not move by itself: run `AP resume <session>`.
 
 ## SIMPLE Worker
 

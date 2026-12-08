@@ -7,10 +7,13 @@ import sys
 import time
 from pathlib import Path
 
-from . import common, jobs, journal, procinfo, questions, sessions, uncommitted
+from . import (
+    account, capabilities, chataccount, common, jobs, journal, procinfo, questions, sessions,
+    uncommitted)
 from .common import (
     die, emit, log_decision, now, read_json, session_active, session_dir, state_root, write_json)
 from .flows import FlowError, load_flow, record_step, step_id
+from .wake import host_session_id
 
 # the keys of session.json that start_session writes itself
 SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'owner', 'tab',
@@ -29,12 +32,44 @@ SHOWN_GAP = r'(?:\\[0-7]{3}|\\[nrt]|M-(?:\^.|[^^])|\^[A-Z]|[^A-Za-z0-9_./-])+?'
 
 
 def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
-    """The v1 stop of one session: at once, or queued after the current task (or cancelled).
+    """The stop of one session: at once, or queued after the current task (or cancelled).
 
     Returns the result that `stop` prints; a queued stop of a session that does not run
-    raises FlowError.
+    raises FlowError. An account switch can move the session: the stop waits for the end of the
+    move and then stops the newest session that resumed it. So no runner goes on.
     """
+    sdir, moved = Path(sdir), False
+    while True:
+        try:
+            with common.file_lock(sdir / chataccount.MOVE_LOCK):
+                newer = switched_to(sdir)
+                if newer is None:
+                    return stop_here(sdir, moved, after_task, cancel, by, reason)
+        except common.LockTimeout as exc:
+            raise FlowError(f'an account switch moves session {sdir.name} now: {exc}') from exc
+        sdir, moved = newer, True
+
+
+def switched_to(sdir):
+    """The newest session that resumed a session which an account switch moved, else None."""
+    if not (sdir / chataccount.SWITCH_FILE).is_file():
+        return None
+    newest = chataccount.chain(sdir)[-1][0]
+    return newest if newest.name != Path(os.path.abspath(sdir)).name else None
+
+
+def stop_here(sdir, moved, after_task, cancel, by, reason):
+    """stop_session for this session. moved: a switch started it, maybe a moment ago, so wait
+    until its supervisor registers; one that does not in time finds the stop in its inbox."""
     st = read_json(sdir / 'state.json', {}) or {}
+    deadline = time.monotonic() + sessions.REGISTER_WAIT_S
+    while moved and st.get('status') == 'starting' and not st.get('pid'):
+        if time.monotonic() >= deadline:
+            common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
+                                json.dumps({'stop': True}))
+            return {'ok': True, 'session': sdir.name, 'status': 'stop queued'}
+        time.sleep(0.1)
+        st = read_json(sdir / 'state.json', {}) or {}
     if after_task or cancel:
         if not session_active(st):
             raise FlowError('the session is not running')
@@ -83,9 +118,13 @@ def cmd_resume(args):
         die(str(exc))
 
 
-def resume_session(sdir, meta):
+def resume_session(sdir, meta, account_record=None):
     """resume as one journaled operation (journal kind resume, in the ops/ folder of the old
     session sdir); returns the start result of the new session.
+
+    account_record: the account that the new session runs under. Without it, the account that the
+    switch of the chat gives (chataccount.resume_account); with no switch, the one of this process.
+    The journal keeps the first two. Until the new session exists, a newer account replaces it.
 
     The session id is reserved when the journal begins. stop-orphan ends the runner that a lost
     supervisor left, launch starts the reserved session once, rebind moves the open questions
@@ -95,6 +134,8 @@ def resume_session(sdir, meta):
     """
     old, flow, folder = sdir.name, meta.get('flow'), journal.ops_dir(sdir=sdir)
     with journal.op_lock(folder, 'resume'):
+        switch = chataccount.switch_data(sdir)
+        wanted = account_record or chataccount.resume_account(sdir, meta, switch)
         begun = ((read_json(folder / 'resume.json', {}) or {}).get('data') or {}).get('session')
         if not (begun and sessions.launched(begun)):  # no runner of this resume yet
             newer = resumed_as(old, begun)
@@ -103,8 +144,12 @@ def resume_session(sdir, meta):
             check_resume(sdir, meta)  # before any change: a refused resume starts nothing
         os.chdir(meta['repo'])
         j = journal.begin(folder, 'resume', params={'session': old}, steps=RESUME_STEPS,
-                          data={'session': sessions.new_session_id(meta['kind'])})
+                          data={'session': sessions.new_session_id(meta['kind']),
+                                'account': wanted})
         new = j.data['session']
+        made = (state_root() / 'sessions' / new / 'session.json').is_file()
+        if wanted and not made and j.data.get('account') != wanted:
+            j.store(account=wanted)
         try:
             j.step('stop-orphan', lambda: {'pid': stop_orphan_runner(sdir, meta)})
             if not sessions.launched(new):  # again: the runner could tick a task until its stop
@@ -112,7 +157,17 @@ def resume_session(sdir, meta):
         except FlowError:
             j.finish()  # nothing has started: the next resume begins again
             raise
-        extra = dict(resume_extra(meta), restore_from=old)
+        target = j.data.get('account') or account.current()
+        # Story 7 adds the carry of the session files here, before the runner can start: from the
+        # old account meta['account'] to the new account target
+        extra = dict(resume_extra(meta), restore_from=old, account=target)
+        if switch and (account_record or chataccount.moved_parts(meta, target)):
+            extra['follows_chat'] = chataccount.follow_list(
+                meta, target, switch, capabilities.tools_used(meta))
+        elif not switch:
+            early = chataccount.early_follows(sdir, meta, target, host_session_id())
+            if early:
+                extra['follows_chat'] = early
         try:
             result = j.step('launch', lambda: sessions.launch_reserved(
                 new, meta['kind'], meta['target'], meta.get('cli_args', []),

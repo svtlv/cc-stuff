@@ -10,6 +10,7 @@ from .plancheck import plan_boxes
 from .worktree import flow_baseline
 
 RESUME_LOST = 'exact resume lost: '  # then why; the user must do a step before a resume
+RESUME_AGAIN = 'Then run AP resume again.'
 
 
 def locate_plan(meta, target, archived=False):
@@ -249,4 +250,4 @@ def resume_block(meta):
         'Check the files before a command: a file can also hold your own changes.',
         *(['Not in the commands, because they had changes before the flow or are copied '
            'configs (check each one yourself): ' + ', '.join(foreign)] if foreign else []),
-        'Then run AP resume again.'])
+        RESUME_AGAIN])
