@@ -719,10 +719,12 @@ last line back to the last newline, then writes the new line and syncs
 it. `common.read_jsonl` skips a torn or bad line, also one that ends inside
 a UTF-8 character. So a log never keeps a bad line in its middle.
 
-`file_lock` stores the owner pid and its process start token. After the
-stale time (60 s) it takes over the lock of an exited owner, a lock whose
-pid now belongs to another process, and an empty or torn lock file. It
-never takes over the lock of a live owner. The supervisor appends each event to `events.jsonl`
+`file_lock` stores the owner pid and its process start token. On Linux the
+token is the boot id and the start tick, because the start time that `ps`
+prints moves when the clock is set. After the stale time (60 s) it takes
+over the lock of an exited owner, a lock whose pid now belongs to another
+process, and an empty or torn lock file. It never takes over the lock of a
+live owner. The supervisor appends each event to `events.jsonl`
 before it saves `state.json`. At start it replays the events that a kill
 kept out of `state.json`.
 

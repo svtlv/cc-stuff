@@ -3423,18 +3423,35 @@ class SupervisorUnits(unittest.TestCase):
         self.sup.detect_prompt()
         self.assertIn('# Plan: cache', edited.read_text())
 
+    def read_output(self, chunks):
+        """Run the output reader on chunks. Only its pipe gets them: a subprocess that a line
+        starts also calls os.read."""
+        self.sup.proc = FakeProc(rc=None)
+        self.sup.proc.stdout.fileno.return_value = pipe = -7
+        left, read = iter(chunks), os.read
+        with unittest.mock.patch.object(
+                os, 'read', side_effect=lambda fd, n: next(left) if fd == pipe else read(fd, n)):
+            self.sup.reader()
+
     def test_lines_split_across_reads_are_scanned_whole(self):
         self.sup.state['skip_external'] = True
-        self.sup.proc = FakeProc(rc=None)
         chunks = [b'--- codex it', b'eration 1 ---\nagrouter: selection: {"cli":"codex",',
                   b'"model":"gpt-6.1-sol","effort":"high"}\n', b'tail without newline', b'']
-        with unittest.mock.patch.object(os, 'read', side_effect=chunks), \
-                unittest.mock.patch.object(self.sup, 'break_external_review') as brk:
-            self.sup.reader()
+        with unittest.mock.patch.object(self.sup, 'break_external_review') as brk:
+            self.read_output(chunks)
         self.assertEqual(self.sup.state['phase'], 'external review')
         brk.assert_called_once()
         self.assertEqual(self.sup.state['model'],
                          {'cli': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'})
+
+    def test_a_byte_that_is_not_utf_8_does_not_stop_the_reader(self):
+        # a bad byte, then a character cut by a read, then a character cut by the end
+        self.read_output([b'bad \xff byte\n', b'caf\xc3',
+                          b'\xa9\n--- codex iteration 1 ---\n', b'cut \xc3', b''])
+        self.assertEqual(self.sup.state['phase'], 'external review')
+        self.assertEqual(self.sup.buf, 'bad \ufffd byte\ncaf\u00e9\n'
+                                       '--- codex iteration 1 ---\ncut \ufffd')
+        self.assertEqual((self.sdir / 'output.log').read_text(encoding='utf-8'), self.sup.buf)
 
     def test_wake_helpers_are_patched_in_the_attention_mixin(self):
         # each mixin imports its helpers by name: a test patches the mixin module that calls them

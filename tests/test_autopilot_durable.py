@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 PACKAGE = SCRIPTS / 'autopilot_driver'
 sys.path.insert(0, str(SCRIPTS))
-from autopilot_driver import answers, common, report, watch  # noqa: E402
+from autopilot_driver import answers, common, procinfo, report, watch  # noqa: E402
 from autopilot_driver.supervisor.core import SupervisorCore  # noqa: E402
 
 KILLED = 137
@@ -407,6 +407,26 @@ class FileLockTakeOver(TempDir):
         self.assertEqual(owner['proc'], common.process_token(os.getpid()))
         if not common.WINDOWS:
             self.assertTrue(owner['proc'])
+
+    def test_the_linux_token_is_the_boot_and_the_start_tick(self):
+        random = self.dir / 'sys/kernel/random'
+        random.mkdir(parents=True)
+        (random / 'boot_id').write_text('boot-1\n')
+        (self.dir / '42').mkdir()
+        fields = ['S'] + [str(n) for n in range(4, 22)] + ['8765', '23']  # fields 3 to 23
+        (self.dir / '42/stat').write_text('42 (a) b) c) ' + ' '.join(fields) + '\n')
+        self.assertEqual(procinfo.linux_start_token(42, str(self.dir)), 'boot-1:8765')
+        self.assertIsNone(procinfo.linux_start_token(43, str(self.dir)))  # no such process
+        (self.dir / '42/stat').write_text('42 (cut) S 1')
+        self.assertIsNone(procinfo.linux_start_token(42, str(self.dir)))
+
+    def test_linux_never_takes_the_token_from_the_clock_time_of_ps(self):
+        with mock.patch.object(procinfo.sys, 'platform', 'linux'), \
+                mock.patch.object(procinfo.os, 'name', 'posix'), \
+                mock.patch.object(procinfo, 'linux_start_token', return_value=None), \
+                mock.patch.object(procinfo.subprocess, 'run') as ps:
+            self.assertIsNone(procinfo.process_token(42))
+        ps.assert_not_called()
 
     def test_a_live_pid_with_another_start_token_is_taken_over(self):
         if not common.process_token(os.getpid()):
