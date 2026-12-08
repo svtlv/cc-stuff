@@ -46,6 +46,7 @@ the restart budget or the "same error three times" rule.
 |---|---|
 | 15 min | `--wait` added to the runner, and the supervisor's wait when no reset time is known |
 | 1 min | Margin added after a known reset time (and the shortest wait) |
+| 2 min | Margin of the watchdog after a known reset time, before it resumes a lost session |
 | 6 h | Longest wait the supervisor takes alone |
 
 ## What to Tell the User
@@ -83,7 +84,18 @@ it on purpose, and the same runner continues on the new account at once
 It closes the pipes of the runner, and the runner can die. `AP resume
 <session>` recovers from this: it stops a runner that is left, and the new
 supervisor waits only until the old retry time ("After a Kill" in
-`recovery.md`). No automatic restart exists yet.
+`recovery.md`).
+
+The watchdog runs this command without the chat, so it also works while the
+chat is limited. It reads the reset time from the open limit episode of the
+lost session. It calls no model and no quota probe.
+
+| Reset time of the lost session | The watchdog resumes it |
+|---|---|
+| In the future | 2 minutes after the reset |
+| In the past, or no open limit | At its next check (it checks each 2 minutes) |
+| In the future, but the chat changed to another account | At its next check, on the new account |
+| Not known | At its next check. The restored limit wait then applies ("What a Resume Restores" in `recovery.md`) |
 
 A sleeping machine stops the in-place retries. So the supervisor holds an
 idle-sleep assertion from the start of the run to its end. It releases the

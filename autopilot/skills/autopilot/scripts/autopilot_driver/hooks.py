@@ -7,12 +7,15 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, acctswitch, chataccount, common, switchreport
+from . import account, acctswitch, chataccount, common, switchreport, watchdog
 from .common import emit, now, read_json, SCRIPT, session_dir, state_root, write_json
 from .sessions import in_repo
-from .watch import short_text, TO_POST, watch_status
-from .flows import FlowError, load_flow, watcher_state
+from .watch import (
+    limit_line, recent_sessions, short_text, TO_POST, unreported_end, watch_status)
+from .flows import FlowError, load_flow, step_id, watcher_state
 from .flowwatch import CURSOR, flow_activity, flow_list
+
+AP = f'python3 "{SCRIPT}"'
 
 
 def squash(text):
@@ -107,33 +110,33 @@ def unposted_updates(data, chat):
 
 
 def runs_needing_attention(cwd):
-    """watch_status of this repo's runs that are live and unwatched, or ended unseen."""
+    """watch_status of this repo's runs that are live and unwatched, ended unseen, or lost."""
     try:
         os.chdir(cwd)
     except OSError:
         return []
     repo = common.git_root()
-    root = state_root() / 'sessions'
-    if not repo or not root.exists():
+    if not repo:
         return []
-    out = []
-    for d in sorted(root.iterdir(), reverse=True)[:40]:
-        meta = read_json(d / 'session.json', {}) or {}
+    out, everyone = [], watchdog.load_sessions()
+    for s in recent_sessions(everyone):
         # runs started before owners and watcher leases existed cannot tell who watches them
-        if not in_repo(meta, repo) or 'owner' not in meta:
+        if not in_repo(s.meta, repo) or 'owner' not in s.meta:
             continue
-        w = watch_status(d)
+        w = watch_status(s.dir, everyone)
         if w['flow_watch']:
             continue  # the chat watches a flow with flow.json as a whole: flows_needing_attention
-        if (w['alive'] and not w['watched']) or (
-                not w['alive'] and w['unseen_updates'] and not w['reported']):
+        if (w['alive'] and not w['watched']) or unreported_end(w):
             out.append(w)
     return out
 
 
 def flows_needing_attention(cwd):
     """The flows of this repository (any of its worktrees) that no chat watches although they
-    still run or their sessions have updates the chat has not seen.
+    still run, or their sessions have updates the chat has not seen, or one of them is lost.
+
+    `lost` and `resumed` are the watch_status of their lost sessions and of their live sessions
+    that resumed another one.
 
     A flow in triage or design has no runner session yet: its claims and questions keep it
     active, so a new chat finds it here too.
@@ -148,16 +151,16 @@ def flows_needing_attention(cwd):
         flows = flow_list(limit=40)[:20]
     except (FlowError, OSError):
         return []
-    out = []
+    out, everyone = [], watchdog.load_sessions()
     for f in flows:
         if f['watched']:
             continue
-        unseen = 0
-        for sid in f['sessions']:
-            w = watch_status(state_root() / 'sessions' / sid)
-            unseen += 0 if w['reported'] else w['unseen_updates']
-        if f['active'] or unseen:
-            out.append(dict(f, unseen_updates=unseen))
+        seen = [watch_status(state_root() / 'sessions' / sid, everyone) for sid in f['sessions']]
+        unseen = sum(w['unseen_updates'] for w in seen if not w['reported'])
+        lost = [w for w in seen if w['needs_resume'] and not w['reported']]
+        if f['active'] or unseen or lost:
+            out.append(dict(f, unseen_updates=unseen, lost=lost,
+                            resumed=[w for w in seen if w['alive'] and w['resumed_from']]))
     return out
 
 
@@ -166,10 +169,37 @@ def describe_flow(f, chat):
         else 'Another chat started it'
     stories = f"; stories {f['stories']['done']}/{f['stories']['total']} done" \
         if f.get('stories') else ''
-    why = '; '.join(f.get('why_active') or []) or 'it ended'
-    return (f"autopilot {f['kind']} flow {f['flow']} ({short_text(f['task'])}) is at stage "
+    lost = f.get('lost') or []
+    why = '; '.join([*(f.get('why_active') or []),
+                     *([f'{len(lost)} lost session(s)'] if lost else [])]) or 'it ended'
+    text = (f"autopilot {f['kind']} flow {f['flow']} ({short_text(f['task'])}) is at stage "
             f"{f['stage']}{stories} ({why}); no chat is watching it; "
             f"{f.get('unseen_updates', 0)} update(s) not posted yet. {who}.")
+    for w in [*lost, *(f.get('resumed') or [])]:
+        story = f" of Story {step_id(w['step'])}" if w.get('step') is not None else ''
+        text += (f" The {w['kind']} session {w['session']}{story} "
+                 + (lost_state(w) if w['needs_resume'] else resumed_state(w)) + '.')
+    if lost:
+        first = 'Ask the user first, then' if any(w['resume_problem'] for w in lost) \
+            else 'Resume first:'
+        text += f" {first} run `{AP} flow recover --flow {f['flow']}` and do its action."
+    return text
+
+
+def lost_state(w):
+    """What the hooks say of a lost session (its watch_status)."""
+    facts = [f"last write {w['last_write'] or 'unknown'}"]
+    if w['limit']:
+        facts.append(limit_line(w['limit']))
+    if w['resume_problem']:
+        facts.append(w['resume_problem'])
+    return f"is lost, its supervisor is gone ({'; '.join(facts)})"
+
+
+def resumed_state(w):
+    """What the hooks say of a live session that resumed another one."""
+    old = w['resumed_from']
+    return f"goes on for session {old['session']} (last write {old['last_write'] or 'unknown'})"
 
 
 def describe_run(w, chat):
@@ -178,10 +208,20 @@ def describe_run(w, chat):
         if tasks.get('current_task') else ''
     who = 'This chat started it' if w.get('owner') and w.get('owner') == chat \
         else 'Another chat started it'
-    state = (f"is {w['status']}{where}; no chat is watching it" if w['alive']
-             else f"ended ({w['status']}) and its end was not reported yet")
+    more = ''
+    if w['alive']:
+        state = f"is {w['status']}{where}; no chat is watching it"
+        if w['resumed_from']:
+            state = f'{resumed_state(w)} and {state}'
+    elif w['needs_resume']:
+        state = lost_state(w)
+        first = 'Ask the user first, then' if w['resume_problem'] else 'Resume it first:'
+        more = (f" {first} run `{AP} resume {w['session']}` and start `{AP} next <the session that "
+                'it returns>` in the background.')
+    else:
+        state = f"ended ({w['status']}) and its end was not reported yet"
     return (f"autopilot {w['kind']} session {w['session']} ({short_text(w['target'])}) {state}; "
-            f"{w['unseen_updates']} update(s) not posted yet. {who}.")
+            f"{w['unseen_updates']} update(s) not posted yet. {who}.{more}")
 
 
 def record_chat_account(data, chat):
@@ -203,7 +243,7 @@ def record_chat_account(data, chat):
     return owned
 
 
-def account_lines(owned, flows, runs, chat, ap):
+def account_lines(owned, flows, runs, chat):
     """The `ACCOUNT CHANGED` lines of a prompt. A hook has only 15 s, so it moves nothing: each
     line names the command that does. Fail open, as record_chat_account.
 
@@ -215,18 +255,18 @@ def account_lines(owned, flows, runs, chat, ap):
         return lines
     try:
         for holder in owned:
-            lines.append(account_line(holder, ap))
+            lines.append(account_line(holder))
         others = [f['flow'] for f in flows if f.get('owner') != chat] + [
             chataccount.holder_of(state_root() / 'sessions' / w['session'])
             for w in runs if w.get('owner') != chat]
         for holder in dict.fromkeys(others):
-            lines.append(account_line(holder, ap, account.current()))
+            lines.append(account_line(holder, account.current()))
     except Exception:  # noqa: BLE001 - a hook never blocks normal work
         pass
     return [line for line in lines if line]
 
 
-def account_line(holder, ap, current=None):
+def account_line(holder, current=None):
     """The line about the account switch of a holder, or None when there is nothing to do.
 
     current: the account of this chat when it does not own the holder: then also a switch that
@@ -240,12 +280,12 @@ def account_line(holder, ap, current=None):
     if isinstance(holder, Path):
         w = watch_status(chataccount.chain(holder)[-1][0])
         name, works, watched = f"session {w['session']}", w['alive'], w['watched']
-        command = f"{ap} next {w['session']} --catch-up"
+        command = f"{AP} next {w['session']} --catch-up"
     else:
         info = load_flow(holder)
         works = not acctswitch.stops(info) and bool(flow_activity(holder, info))
         name, watched = f'flow {holder}', watcher_state(holder)['watched']
-        command = f'{ap} flow next --flow {holder}'
+        command = f'{AP} flow next --flow {holder}'
     news = current is None or found['switch'] is None
     if not found['moves'] and not (news and (works or found['long_limit'])):
         return None
@@ -289,7 +329,6 @@ def cmd_hook(args):
     cwd = data.get('cwd') or os.getcwd()
     runs = runs_needing_attention(cwd)
     flows = flows_needing_attention(cwd)
-    ap = f'python3 "{SCRIPT}"'
     if args.event == 'stop':
         if data.get('stop_hook_active'):
             return
@@ -303,36 +342,44 @@ def cmd_hook(args):
         if mine_flows:
             f = mine_flows[0]
             print(json.dumps({'decision': 'block', 'reason': describe_flow(f, chat) + (
-                f" Before ending the turn, start `{ap} flow next --flow {f['flow']}` in the "
+                f" Before ending the turn, start `{AP} flow next --flow {f['flow']}` in the "
                 'background (Bash timeout 7200000 ms), post its updates and show its question '
                 '(autopilot skill: the orchestrator watches its flow).')}))
             return
         if not mine:
             return
         w = mine[0]
-        todo = (f"start `{ap} next {w['session']} --catch-up` in the background (Bash timeout 7200000 ms) "
-                'and post its updates') if w['alive'] else \
-            (f"run `{ap} next {w['session']} --catch-up`, post its updates and the final report, "
-             f"then `{ap} mark-reported {w['session']}`")
+        if w['alive']:
+            todo = (f"start `{AP} next {w['session']} --catch-up` in the background (Bash timeout "
+                    '7200000 ms) and post its updates')
+        elif w['needs_resume']:
+            todo = ('do this (Bash timeout 7200000 ms), or tell the user why it cannot go on, '
+                    f"run `{AP} stop {w['session']}` so that the watchdog does not restart it, and "
+                    f"run `{AP} mark-reported {w['session']}`")
+        else:
+            todo = (f"run `{AP} next {w['session']} --catch-up`, post its updates and the final "
+                    f"report, then `{AP} mark-reported {w['session']}`")
         print(json.dumps({'decision': 'block',
                           'reason': describe_run(w, chat) + f' Before ending the turn, {todo} '
                           '(autopilot-run skill, "Staying in Charge").'}))
         return
-    # a live run between two watches of its chat is watched: say nothing about it
-    runs = [w for w in runs if not (w['alive'] and w.get('between_watches'))]
-    flows = [f for f in flows if not (f['active'] and f.get('between_watches'))]
-    lines = account_lines(owned, flows, runs, chat, ap) + [
+    # a run between two watches of its chat is watched, also a lost one, which the last watch
+    # reported: say nothing about it
+    runs = [w for w in runs if not ((w['alive'] or w['needs_resume'])
+                                    and w.get('between_watches'))]
+    flows = [f for f in flows if not ((f['active'] or f['lost']) and f.get('between_watches'))]
+    lines = account_lines(owned, flows, runs, chat) + [
         describe_flow(f, chat) for f in flows] + [describe_run(w, chat) for w in runs]
     if not lines:
         return
     if flows:
-        lines.append(f'To take charge of a flow, start `{ap} flow next --flow <flow>` in the '
+        lines.append(f'To take charge of a flow, start `{AP} flow next --flow <flow>` in the '
                      'background: it shows the open question again and posts what was missed. '
                      'Answer the user first; in a chat that did not start the flow, offer this '
                      'instead of doing it.')
     if runs:
         lines.append(f'To take charge here, follow "Staying in Charge" in the autopilot-run '
-                     f'skill: `{ap} next <session> --catch-up` posts what was missed. Answer the '
+                     f'skill: `{AP} next <session> --catch-up` posts what was missed. Answer the '
                      'user first; in a chat that did not start the run, offer this instead of '
                      'doing it.')
     print(json.dumps({'hookSpecificOutput': {

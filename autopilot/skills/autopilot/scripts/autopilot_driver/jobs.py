@@ -32,6 +32,7 @@ tests set it, so no test calls a real `launchctl`.
 This module starts processes and reads `state.json` only. It imports nothing but `common` and
 `hostenv` from the package.
 """
+import contextlib
 import json
 import os
 import plistlib
@@ -56,6 +57,8 @@ MANAGER_METHODS = ('launchd', 'launchctl-submit', 'systemd-run')
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 DETACHED_PROCESS = 0x00000008
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+# a detached start outside the job object of the chat
+BREAKAWAY = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB
 
 _LABEL_CHARS = re.compile(r'[^A-Za-z0-9_.-]+')
 
@@ -248,6 +251,15 @@ def spawn(argv, cwd, log, env, **kwargs):
                                 stdout=handle, stderr=subprocess.STDOUT, **kwargs)
 
 
+def spawn_detached(argv, cwd, log, env):
+    """Start argv with no job manager, for the watchdog; on Windows outside the job object of the
+    chat, unless that job forbids it. Returns the process."""
+    if system() == 'windows':
+        with contextlib.suppress(OSError):
+            return spawn(argv, cwd, log, env, creationflags=BREAKAWAY)
+    return spawn(argv, cwd, log, env, **common.detach_kwargs())
+
+
 def launch_launchd(argv, cwd, log, sdir, env):
     """macOS: a LaunchAgent plist loaded with `launchctl bootstrap`. Returns (Job, reason)."""
     label = make_label(sdir)
@@ -330,9 +342,8 @@ def launch_systemd(argv, cwd, log, sdir, env):
 def launch_breakaway(argv, cwd, log, sdir, env):
     """Windows: leave the job object of the chat. A job that forbids it raises `OSError`."""
     command = supervise_argv(argv, 'job-breakaway', '')
-    flags = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB
     try:
-        proc = spawn(command, cwd, log, env, creationflags=flags)
+        proc = spawn(command, cwd, log, env, creationflags=BREAKAWAY)
     except OSError as exc:
         return None, f'the job forbids a breakaway: {exc}'
     return Job('job-breakaway', '', sdir, proc=proc), None

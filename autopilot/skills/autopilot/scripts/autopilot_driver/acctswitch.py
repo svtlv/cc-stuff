@@ -35,8 +35,8 @@ pass completes it first, also when its session is not ready any more. The visibl
 checks: the supervisor is gone, and a session with `restore_from` is there. A newer switch takes the
 open moves over, and they end on the newest account. A busy lock is no outcome: the move stays open.
 
-Who runs a pass: `flow next`, and `next` of the owner chat or of a worker with a claim. Each other
-command can ask what a pass does with a session (`in_move`, `explains_loss`); both only read.
+Who runs a pass: `flow next`, `next` of the owner chat or of a worker with a claim, and the watchdog.
+Each other command can ask what a pass does with a session (`in_move`, `explains_loss`).
 
 Layer: above `control`, below `flowcmd`.
 """

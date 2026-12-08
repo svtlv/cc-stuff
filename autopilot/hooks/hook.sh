@@ -3,9 +3,9 @@
 #
 # Delegates to autopilot.py hook, which reads the hook input from stdin. It
 # prints nothing unless a run in this repository needs a chat (a live run that
-# no chat is watching, or a finished run whose end was not reported), or the
-# account of the chat changed and its runs must follow. Fails open:
-# no working Python or no driver script -> nothing happens.
+# no chat is watching, a lost run that needs a resume, or a finished run whose
+# end was not reported), or the account of the chat changed and its runs must
+# follow. Fails open: no working Python or no driver script -> nothing happens.
 set -uo pipefail
 
 py=""

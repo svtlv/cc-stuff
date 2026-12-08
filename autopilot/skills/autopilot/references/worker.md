@@ -114,11 +114,26 @@ and return `"state": "stopped"`.
 
 ## After a Kill
 
-A kill can stop the session (`AP next` reports `LOST`), a driver command or
-the worker itself. Run `AP flow recover --flow <flow>` and do the item of
+A kill can stop the supervisor of the session, a driver command or the
+worker itself. `AP next` reports `LOST` when the supervisor is gone. Do what
+its last lines say, at once:
+
+| Line of `AP next` | Do |
+|---|---|
+| `resume: run AP resume <session> now` | Run it at once. Then watch the session that it returns: `AP next <new session> --worker <label>`. |
+| `RESUMED as <new session>` | The session goes on already. Watch the new session: `AP next <new session> --worker <label>`. |
+| `no resume yet, the user must look first: <reason>` | Do not run `AP resume`. Ask the user with the recovery question of "Exact Resume Lost" in `recovery.md`. |
+| `no resume needed: <reason>` | Do not run `AP resume` and ask no question. A stop, an end or a newer session is the reason. For a newer session, watch that one. For a `merging` story, run `design merge`. |
+
+**Note:** the watchdog can resume the same session at the same time. Only one
+new session starts, and `AP resume` returns that session.
+
+`AP resume <session>` takes a run or a plan session, so a lost planner
+continues too. Commit nothing and edit no plan first.
+
+Run `AP flow recover --flow <flow>` after each other kill, and do the item of
 the own story (in a SIMPLE flow, the only item). Leave the other items to
-the orchestrator. `AP resume <session>` takes a run or a plan session, so a
-lost planner continues too. Commit nothing and edit no plan first.
+the orchestrator.
 
 `flow recover` also writes the brief of a worker that continues the work of
 a lost one. Use its lines in this order:

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import (capabilities, classifier, common, configchanges, gate, jobs, notify, sleepguard,
-               tools)
+               tools, watchdog)
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
 from .findcli import find_cli
@@ -501,6 +501,7 @@ def cmd_doctor(args):
     info['supervisor_launch'] = {'preferred': jobs.preferred_method(), 'note': LAUNCH_NOTE}
     info['sessions'] = active_launches(sessions)
     info['sleep_guard'] = sleep_guard_report(info['sessions'])
+    info['watchdog'] = watchdog.status()
     if args.json:
         emit(info)
         return

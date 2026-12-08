@@ -13,14 +13,10 @@ A new session has the status `starting` and no pid until its supervisor register
 
 Checked on 2026-12-07 with `stop_session` on such a state file: the status stays `starting`, and the inbox stays empty. The time window is short: a job start takes at most 60 s (`REGISTER_WAIT_S`).
 
-A session that an account switch started has the fix already: `stop_here(moved=True)` waits for the registration, else it leaves the stop in the inbox.
+A session that an account switch started has the fix already: `stop_here(moved=True)` waits for the registration, else it leaves the stop in the inbox. A session that the watchdog restarted gets the stop in its inbox too.
 
 ## Acceptance criteria
 
 - [ ] `AP stop` of a `starting` session leaves no runner behind.
 - [ ] It does not print `stopped` before that is true.
 - [ ] `flow stop` gives the same result for a session that starts.
-
-## Related work
-
-- [Check the process identity before `AP stop` sends a signal](20261206-autopilot-stop-checks-process-identity.md): the same function.

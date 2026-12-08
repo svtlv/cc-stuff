@@ -1162,6 +1162,7 @@ class UserStop(SwitchCase):
     def setUp(self):
         super().setUp()
         self.sdir = self.session('s1', self.profile('A'))
+        self.live.add(os.getpid())  # it holds the locks: a stop takes over no lock of a live process
         for patch in (mock.patch.object(common, 'pid_alive', self.alive),
                       mock.patch.object(common, 'kill_tree', lambda *a, **kw: None),
                       mock.patch.object(jobs, 'release_job')):
@@ -1240,7 +1241,7 @@ class UserStop(SwitchCase):
     def test_a_move_that_does_not_end_is_an_error(self):
         with common.file_lock(self.sdir / chataccount.MOVE_LOCK), \
                 mock.patch.object(common, 'LOCK_WAIT_S', 0.1), \
-                self.assertRaisesRegex(flows.FlowError, 'an account switch moves session s1 now'):
+                self.assertRaisesRegex(flows.FlowError, 'another command moves session s1 now'):
             control.stop_session(self.sdir)
 
     def test_flow_stop_stops_a_session_that_moves(self):

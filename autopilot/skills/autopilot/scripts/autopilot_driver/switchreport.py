@@ -243,6 +243,14 @@ class SessionSwitch:
                 *session_lines(session_entry({**value, 'session': self.sdir.name}))]
 
 
+# --- the watchdog
+
+def cmd_watchdog_move(args):
+    """One pass of the switch that concerns a session. Hidden: the watchdog runs it as a child."""
+    holder = chataccount.holder_of(common.session_dir(args.session))
+    common.emit(acctswitch.switch(holder) or {'switch': None})
+
+
 # --- flow recover
 
 class FlowSwitch:
