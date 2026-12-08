@@ -175,6 +175,40 @@ class Claude(Profiles):
         link(self.old / self.project, self.new / self.project, folder=True)
         self.assert_result(self.carry('claude'), kept=1)
 
+    def test_a_shared_side_folder_counts_as_already_there(self):
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(self.repo))
+        write(self.old / self.project / ID_A / 'subagents/agent-1.jsonl', 'x')
+        (self.new / self.project / ID_A).mkdir(parents=True)
+        link(self.old / self.project / ID_A / 'subagents',
+             self.new / self.project / ID_A / 'subagents', folder=True)
+        self.assert_result(self.carry('claude'), copied=1, kept=1)
+
+    def test_a_folder_behind_a_link_finds_the_project_of_its_real_path(self):
+        alias = self.tmp / 'alias'
+        link(self.repo, alias, folder=True)
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(self.repo))
+        self.assert_result(self.carry('claude', [str(alias)]), copied=1)
+
+    def test_a_temporary_file_of_a_killed_copy_is_not_carried(self):
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(self.repo))
+        write(self.old / self.project / ID_A / 'subagents/.ap-carry-x.tmp', 'half')
+        self.assert_result(self.carry('claude'), copied=1)
+        self.assertEqual(files_under(self.new), [f'{self.project}/{ID_A}.jsonl'])
+
+    def test_a_transcript_that_cannot_be_read_does_not_stop_the_others(self):
+        for uuid in (ID_A, ID_B):
+            write(self.old / self.project / f'{uuid}.jsonl', transcript(self.repo))
+        real = sessioncarry.recorded_cwd
+
+        def read(path):
+            if ID_A in path:
+                raise PermissionError(13, 'Permission denied')
+            return real(path)
+
+        with mock.patch.object(sessioncarry, 'recorded_cwd', read):
+            self.assert_result(self.carry('claude'), copied=1,
+                               problems=[f'cannot read {ID_A}.jsonl: Permission denied'])
+
     def test_an_unknown_layout_gives_a_reason(self):
         self.old.mkdir()
         self.assert_result(self.carry('claude'), problems=[sessioncarry.NO_PROJECTS])
@@ -205,6 +239,29 @@ class Codex(Profiles):
         write(self.old / self.day / 'rollout-3.jsonl', rollout(self.repo))
         self.assert_result(self.carry('codex'), copied=1,
                            problems=[sessioncarry.UNKNOWN_ROLLOUT])
+
+    def test_a_linked_day_folder_in_the_new_account_is_not_followed(self):
+        write(self.old / self.day / 'rollout-1.jsonl', rollout(self.repo))
+        elsewhere = self.tmp / 'elsewhere'
+        elsewhere.mkdir()
+        (self.new / 'sessions').mkdir(parents=True)
+        link(elsewhere, self.new / 'sessions/2026', folder=True)
+        self.assert_result(self.carry('codex'), problems=[sessioncarry.LINK_IN_TARGET])
+        self.assertEqual(files_under(elsewhere), [])
+
+    def test_a_folder_that_cannot_be_read_does_not_stop_the_others(self):
+        write(self.old / self.day / 'rollout-1.jsonl', rollout(self.repo))
+        write(self.old / 'sessions/2026/11/01/rollout-2.jsonl', rollout(self.repo))
+        real = os.scandir
+
+        def scan(path):
+            if Path(path).name == '11':
+                raise PermissionError(13, 'Permission denied')
+            return real(path)
+
+        with mock.patch.object(sessioncarry.os, 'scandir', scan):
+            self.assert_result(self.carry('codex'), copied=1,
+                               problems=['cannot read 11: Permission denied'])
 
     def test_no_sessions_folder_gives_a_reason(self):
         self.old.mkdir()
@@ -239,6 +296,43 @@ class Copy(Profiles):
         self.assert_result(self.carry('codex'), kept=1, older=1)
         self.assertEqual(short.read_text(encoding='utf-8'), 'x')
         self.assertEqual(long.read_bytes(), before)
+
+    def grow(self, path):
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write('later\n')
+
+    def test_an_earlier_copy_of_the_carry_gets_the_new_lines(self):
+        self.assert_result(self.carry('codex'), copied=2)
+        self.grow(self.old / self.names[0])  # another session still wrote it
+        self.assert_result(self.carry('codex'), copied=1, kept=1)
+        self.assertEqual((self.new / self.names[0]).read_bytes(),
+                         (self.old / self.names[0]).read_bytes())
+        self.assertEqual(files_under(self.new), self.names)
+
+    def test_a_copy_with_lines_of_its_own_stays(self):
+        self.carry('codex')
+        with open(self.new / self.names[0], 'a', encoding='utf-8') as handle:
+            handle.write('mine\n')
+        before = (self.new / self.names[0]).read_bytes()
+        self.grow(self.old / self.names[0])
+        self.grow(self.old / self.names[0])
+        self.assert_result(self.carry('codex'), kept=1, older=1)
+        self.assertEqual((self.new / self.names[0]).read_bytes(), before)
+
+    def test_a_start_of_the_source_that_the_carry_did_not_make_stays(self):
+        mine = write(self.new / self.names[0], rollout(self.repo))
+        self.grow(self.old / self.names[0])
+        self.assert_result(self.carry('codex'), copied=1, older=1)
+        self.assertEqual(mine.read_text(encoding='utf-8'), rollout(self.repo))
+
+    def test_a_link_to_nothing_at_the_target_is_a_problem(self):
+        (self.new / self.day).mkdir(parents=True)
+        link(self.tmp / 'nothing', self.new / self.names[0])
+        result = self.carry('codex')
+        self.assertEqual((result['copied'], result['kept']), (1, 0))
+        [problem] = result['problems']
+        self.assertTrue(problem.startswith('cannot copy rollout-1.jsonl: '), problem)
+        self.assertFalse((self.tmp / 'nothing').exists())
 
     def test_a_file_that_appears_during_the_copy_stays(self):
         def late(temp, target):
@@ -337,6 +431,18 @@ class CarriedRecords(Profiles):
                 self.carry('codex'),
                 problems=['cannot copy rollout-1.jsonl: No space left on device'])
         self.assertEqual(files_under(self.new), [])
+
+    def test_a_later_login_wins_over_the_carry_mark(self):
+        name = f'{self.project}/{ID_A}.jsonl'
+        write(self.old / name, transcript(self.repo))
+        self.assert_result(self.carry('claude'), copied=1)
+        with open(self.new / name, 'a', encoding='utf-8') as handle:
+            handle.write(self.claude_limit(self.now + 60))  # after the copy
+        self.assertEqual(self.status('claude', self.new), 'limited')
+        record = {'claude_config_dir': str(self.new), 'codex_home': str(self.new),
+                  'orca_profile': 'default', 'account_id': 'aaaaaaaaaaaa'}
+        account.record_login(record, self.now + 120)
+        self.assertIsNone(quotadisk.disk_step([], record, 'claude', self.now))
 
     def test_the_mark_applies_through_a_linked_profile_folder(self):
         real = self.tmp / 'real'
@@ -506,6 +612,34 @@ class ResumeCarry(resumes.ResumeCase):
                 for path in self.profile('B').rglob('*.jsonl'):
                     path.unlink()  # the next point starts with an empty target
 
+    def test_an_unknown_run_folder_is_a_lost_line_and_the_resume_goes_on(self):
+        ctx = self.lost()
+        self.converse(ctx)
+        with mock.patch.object(sessioncarry, 'run_folders', side_effect=RuntimeError('x')):
+            meta, _ = self.resume_b(ctx)
+        self.assertEqual(meta['account'], self.account('B'))
+        self.assertEqual(self.lines(ctx, LOST),
+                         [f'{LOST}cannot find the run folders: RuntimeError)'])
+
+    def test_a_codex_executor_session_carries_its_rollouts(self):
+        for number, (arrange, copied, reasons) in enumerate((
+                ('rollout', 1, []),
+                ('empty', 0, ['no Codex session file of the run folder to copy']),
+                ('missing', 0, [sessioncarry.NO_SESSIONS]))):
+            with self.subTest(arrange):
+                shutil.rmtree(self.dir / 'cx-A', ignore_errors=True)
+                shutil.rmtree(self.dir / 'cx-B', ignore_errors=True)
+                ctx = self.lost(f'codex-{number}', executor='codex')
+                if arrange == 'rollout':
+                    self.review(ctx)
+                else:
+                    store = self.profile('A', 'codex')
+                    (store / 'sessions' if arrange == 'empty' else store).mkdir(parents=True)
+                self.resume_b(ctx)
+                self.assertEqual(len(self.carried('B', 'codex')), copied)
+                self.assertEqual(self.carried('B'), [])
+                self.assertEqual(self.lines(ctx, LOST), [f'{LOST}{why})' for why in reasons])
+
     def test_each_lost_line_is_logged_and_the_resume_goes_on(self):
         def failed_copy(ctx):
             self.converse(ctx)
@@ -551,6 +685,56 @@ class ResumeCarry(resumes.ResumeCase):
                 self.assertEqual(kill.left_journals(ctx.state), [])
                 if reasons:
                     self.assertIn(f'{LOST}{reasons[0]})', self.report_texts(ctx))
+
+
+class Chain(Profiles):
+    """The `restore_from` chain, the run folders and a decision log that cannot be written."""
+
+    def session(self, name, **meta):
+        folder = self.tmp / 'sessions' / name
+        common.write_json(folder / 'session.json', meta)
+        return folder
+
+    def test_the_chain_starts_at_its_first_session(self):
+        self.session('one', created=START)
+        self.session('two', created=START + 10, restore_from='one')
+        last = {'created': START + 20, 'restore_from': 'two'}
+        self.assertEqual(sessioncarry.chain_start(self.session('three', **last), last), START)
+
+    def test_a_cycle_in_the_chain_ends(self):
+        self.session('one', created=START, restore_from='two')
+        last = {'created': START + 10, 'restore_from': 'one'}
+        self.assertEqual(sessioncarry.chain_start(self.session('two', **last), last), START)
+
+    def test_a_lost_older_session_is_asked_back_from_the_mirror(self):
+        last = {'created': START, 'restore_from': 'gone'}
+        sdir = self.session('two', **last)
+        with mock.patch.object(common, 'on_missing') as missing:
+            self.assertEqual(sessioncarry.chain_start(sdir, last), START)
+        missing.assert_called_once_with(sdir.parent / 'gone')
+
+    def test_the_worktree_of_a_run_is_a_run_folder(self):
+        work = str(self.tmp / 'work')
+        folders = sessioncarry.run_folders({
+            'kind': 'run', 'repo': str(self.repo), 'target': '20261208-plan.md', 'argv': [],
+            'worktree': {'branch': 'b', 'path': work, 'base': 'main'}})
+        self.assertEqual(folders, [str(self.repo), work,
+                                   os.path.join(str(self.repo), '.ralphex', 'worktrees', 'plan')])
+
+    def test_a_log_that_cannot_be_written_stops_nothing(self):
+        before = {'account': account.current({'CLAUDE_CONFIG_DIR': str(self.old)})}
+        target = account.current({'CLAUDE_CONFIG_DIR': str(self.new)})
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(self.repo))
+        self.session('one', **before)
+        meta = {'repo': str(self.repo), 'kind': 'plan', 'executor': 'claude',
+                'account': before['account']}
+        full = OSError(28, 'No space left on device')
+        with mock.patch.object(common, 'log_decision', side_effect=full) as log:
+            sessioncarry.carry_session(self.session('two', **meta), meta, target)
+            resumed = {'restore_from': 'one', 'account': target}
+            sessioncarry.log_not_found(self.session('three', **resumed), resumed, gone('task'))
+        self.assertEqual(log.call_count, 2)
+        self.assertEqual(files_under(self.new), [f'{self.project}/{ID_A}.jsonl'])
 
 
 def gone(phase, new=True):

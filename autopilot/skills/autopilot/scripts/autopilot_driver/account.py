@@ -47,6 +47,7 @@ import hashlib
 import json
 import os
 import re
+from pathlib import Path
 
 from . import common
 
@@ -59,6 +60,14 @@ ENV_NAMES = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME')
 PARTS = {'claude': ('claude_config_dir', 'orca_profile', 'account_id'), 'codex': ('codex_home',)}
 # the folder of each CLI under the home folder, when no variable is set
 HOME_FOLDERS = ('.claude', '.codex')
+
+
+def home_folder(record, field, name):
+    """The config folder of a CLI: the recorded path, else `~/<name>`."""
+    value = (record or {}).get(field)
+    if isinstance(value, str) and value and value != DEFAULT:
+        return Path(value)
+    return Path.home() / name
 
 
 def folder(value, home_name):

@@ -513,7 +513,7 @@ def build_parser(description=None):
                    f'three dummy processes ({", ".join(PROBE_NAMES)}) and compare them after the '
                    f'chat ends. {RESUME_PROBE}: check with the real codex and agrouter that a '
                    'resume through the Codex wrapper keeps the session id. '
-                   f'{ACCOUNT_PROBE}: check with a real CLI that a session resumes elsewhere')
+                   f'{ACCOUNT_PROBE}: two model calls check a resume under another account folder')
     s.add_argument('--report', action='store_true',
                    help=f'({PROBE} only) read the dummies: alive, beat, host variables, survived')
     s.add_argument('--stop', action='store_true',

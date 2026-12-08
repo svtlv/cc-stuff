@@ -145,7 +145,7 @@ when both give no answer. `model_call` in the output tells which one answered.
 
 | Step | Source | Answer |
 |---|---|---|
-| 1 `limit-episode` | The newest open episode of the same account. An episode with no `account` or no reset time gives no answer. For steps 1 and 2, a Claude record from before a new `/login` in the same folder does not count | A future reset gives `limited`. A past reset gives `free` |
+| 1 `limit-episode` | The newest open episode of the same account. An episode with no `account` or no reset time gives no answer. For steps 1 and 2, a Claude record from before a new `/login` in the same folder does not count. In step 2, a record from before the copy of a carried conversation file does not count | A future reset gives `limited`. A past reset gives `free` |
 | 2 `disk-record` | Claude: `rate_limit_info` in the transcripts under `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/`. Codex: the `rate_limits` of the `token_count` events in the rollouts under `<CODEX_HOME or ~/.codex>/sessions/` | `rejected` or a window at 100 % with a future reset gives `limited`. A fresh `allowed` record (less than 15 min old) gives `free`. An older record gives no answer |
 | 3 `model-call` | One `claude -p` call: smallest model, low effort, no tools, no saved session, no MCP server, no hook, a fixed one-word prompt, a timeout | Exit 0 gives `free`. Limit wording gives `limited`. Any other failure is an `error` that names it. Codex has no step 3: with no answer it ends with an error |
 

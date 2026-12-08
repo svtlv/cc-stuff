@@ -8,7 +8,6 @@ import math
 import os
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 
 from . import account
 
@@ -87,14 +86,6 @@ def tail_lines(path):
     if start > 0:
         lines = lines[1:]
     return [line for line in reversed(lines) if line.strip()]
-
-
-def home_folder(record, field, name):
-    """The config folder of a CLI: the recorded path, else `~/<name>`."""
-    value = (record or {}).get(field)
-    if isinstance(value, str) and value and value != account.DEFAULT:
-        return Path(value)
-    return Path.home() / name
 
 
 def newest_by_time(found, count):
@@ -259,6 +250,7 @@ def disk_step(notes, record, cli, now):
     After a new login in the Claude folder, its older records belong to the old account.
     """
     if cli == 'codex':
-        return codex_disk_answer(home_folder(record, 'codex_home', '.codex'), now, notes)
-    return claude_disk_answer(home_folder(record, 'claude_config_dir', '.claude'), now, notes,
-                              account.login_time(record))
+        home = account.home_folder(record, 'codex_home', '.codex')
+        return codex_disk_answer(home, now, notes)
+    home = account.home_folder(record, 'claude_config_dir', '.claude')
+    return claude_disk_answer(home, now, notes, account.login_time(record))

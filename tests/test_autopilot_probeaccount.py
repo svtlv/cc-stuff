@@ -54,6 +54,8 @@ def fail(result, stderr):
 
 if os.environ.get('FAKE_FAIL'):
     fail('Not logged in - Please run /login', 'token=sk-secret-value')
+if os.environ.get('FAKE_UNKNOWN'):
+    fail('boom token=sk-secret-value', 'token=sk-secret-value')
 if old:
     if not list(home.rglob(f'*{old}.jsonl')):
         fail('', f'No conversation found with session ID: {old}')
@@ -69,11 +71,13 @@ else:
     if not os.environ.get('FAKE_NO_FILE'):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record) + '\n', encoding='utf-8')
+session = os.environ.get('FAKE_PRINT_ID') or session
 if codex:
     sys.stderr.write(f'OpenAI Codex v0\nsession id: {session}\n')
     print('ready')
 else:
-    result = {'type': 'result', 'is_error': False, 'session_id': session, 'result': 'ready'}
+    result = {'type': 'result', 'is_error': bool(os.environ.get('FAKE_IS_ERROR')),
+              'session_id': session, 'result': 'ready'}
     if os.environ.get('FAKE_VERBOSE'):
         result = [{'type': 'system', 'session_id': session}, result]
     print(json.dumps(result))
@@ -194,6 +198,43 @@ class Probe(unittest.TestCase):
         self.assertNotIn('sk-secret', json.dumps(out))
         self.assertEqual(len(self.calls()), 1)
 
+    def test_an_unknown_failure_shows_no_output_of_the_cli(self):
+        self.environ(FAKE_UNKNOWN='1')
+        for name in ('claude', 'codex'):
+            with self.subTest(cli=name):
+                _code, out = self.between('--cli', name)
+                self.assertEqual(out['error'], 'the first call: the CLI failed (exit code 1)')
+                self.assertNotIn('sk-secret', json.dumps(out))
+
+    def test_an_error_result_with_exit_code_0_is_a_failure(self):
+        self.environ(FAKE_IS_ERROR='1')
+        _code, out = self.between()
+        self.assertFalse(out['ok'], out)
+        self.assertEqual(out['error'], 'the first call: the CLI failed (exit code 0)')
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_text_that_is_no_session_id_reaches_no_command_line(self):
+        self.environ(FAKE_PRINT_ID='--dangerously-skip-permissions')
+        for name in ('claude', 'codex'):
+            with self.subTest(cli=name):
+                _code, out = self.between('--cli', name)
+                self.assertEqual(out['error'], 'the first call: no session id in the output')
+                self.assertIsNone(out['session_id'])
+        self.assertEqual(len(self.calls()), 2)  # no resume call
+
+    @unittest.skipIf(os.name == 'nt', 'the fake CLI on PATH is a POSIX script')
+    def test_a_cli_of_the_repository_does_not_start(self):
+        tools = self.tmp / 'repo' / 'bin'
+        tools.mkdir(parents=True)
+        self.program(tools)
+        self.environ(PATH=str(tools))
+        with mock.patch.object(probeaccount.common, 'git_root',
+                               return_value=str(self.tmp / 'repo')):
+            code, out = self.between(found=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn('claude not found on PATH', out['error'])
+        self.assertEqual(self.calls(), [])
+
     def test_a_run_over_the_time_limit_stops(self):
         self.environ(FAKE_SLEEP='60')
         with mock.patch.object(proberesume, 'RUN_TIMEOUT_S', 1):
@@ -214,12 +255,16 @@ class Probe(unittest.TestCase):
     def test_the_cli_comes_from_path(self):
         tools = self.tmp / 'bin'
         tools.mkdir()
-        program = tools / 'claude'
+        self.program(tools)
+        self.environ(PATH=str(tools))  # no real CLI can answer
+        with mock.patch.object(probeaccount.common, 'git_root', return_value=None):
+            _code, out = self.between(found=False)
+        self.assertTrue(out['ok'], out)
+
+    def program(self, folder):
+        program = folder / 'claude'
         program.write_text(f'#!{sys.executable}\n{FAKE}', encoding='utf-8')
         program.chmod(0o755)
-        self.environ(PATH=str(tools) + os.pathsep + os.environ['PATH'])
-        _code, out = self.between(found=False)
-        self.assertTrue(out['ok'], out)
 
     def test_equal_folders_stop_with_exit_code_2(self):
         for source, target in ((self.a, self.a), (self.a, self.b / '..' / 'a'),
@@ -241,9 +286,10 @@ class Probe(unittest.TestCase):
                 self.assertIn(part, out['error'])
         for name in ('host-lifetime', 'codex-resume'):
             with self.subTest(probe=name):
-                code, out = self.run_probe('--cli', 'codex', name=name)
-                self.assertEqual(code, 2, out)
-                self.assertIn('account-resume', out['error'])
+                for argv in (['--cli', 'codex'], ['--from', self.a], ['--to', self.b]):
+                    code, out = self.run_probe(*argv, name=name)
+                    self.assertEqual(code, 2, out)
+                    self.assertIn('account-resume', out['error'])
         self.assertFalse((self.tmp / 'none').exists())
         self.assertEqual(self.calls(), [])
 

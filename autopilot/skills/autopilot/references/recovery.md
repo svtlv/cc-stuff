@@ -158,17 +158,19 @@ folder is the first case.
 | What | Rule |
 |---|---|
 | Which CLIs | The CLIs that the session uses, and only those whose folder changed |
-| Which conversations | Those of the run folder (for a run, also its worktree, also when it is gone), changed since the first session of the resume chain started |
+| Which conversations | Those of the run folder (for a run, also its worktree, also when it is gone), changed since the first session of the resume chain started. Your own chats of that folder are among them |
 | Claude files | `<uuid>.jsonl`, `<uuid>/subagents/*` and `<uuid>/tool-results/*` in the project folder |
 | Codex files | The `rollout-*.jsonl` files of the run folder |
 | Never copied | Settings, login files, `memory/` and links |
-| A file that exists | It stays. The carry never moves, overwrites or deletes a file of a profile |
+| A file that exists | It stays, and the carry never moves or deletes a file of a profile. One exception: an earlier copy of the carry that has no lines of its own gets the longer source. A carry can copy a conversation that another session still writes |
 
 **Note:** each row is one rule of the copy. A copy gets mode 0600.
 
 The lost line needs no user step. The runner does that step of the work again
-in a new conversation. The line also comes when the runner prints that a
-previous session no longer exists.
+in a new conversation. For `the new account keeps an older copy`, the runner
+resumes that older conversation, without the later work. The line also comes
+when the runner prints that a previous session no longer exists, and the last
+resume changed the folder of that CLI.
 
 ## A Lost State Folder
 

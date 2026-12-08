@@ -358,7 +358,7 @@ def cmd_probe(args):
     if args.name == ACCOUNT_PROBE:
         cmd_probe_account_resume(args)
         return
-    if any(getattr(args, name, None) for name in ('source', 'target', 'cli')):
+    if args.source or args.target or args.cli:
         common.die(f'--from, --to and --cli belong to `probe {ACCOUNT_PROBE}`', 2)
     if args.name == RESUME_PROBE:
         cmd_probe_codex_resume(args)

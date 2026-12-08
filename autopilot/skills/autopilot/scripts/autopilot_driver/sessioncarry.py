@@ -8,9 +8,10 @@ file and no `memory/`.
 - Claude: `projects/<name>/<uuid>.jsonl`, `<uuid>/subagents/*` and `<uuid>/tool-results/*`.
 - Codex: `sessions/*/*/*/rollout-*.jsonl` whose first line is `session_meta` of a run folder.
 
-It never moves, overwrites or deletes a file of a profile. It removes only its own temporary
-file. A file that is already at the target stays. No symbolic link below a project folder or
-below `sessions/` is followed.
+It never moves or deletes a file of a profile. It removes only its own temporary file. A file
+that is already at the target stays, with one exception: an earlier copy of the carry that the
+source only continued gets the longer source (`earlier_copy`). No symbolic link below a project
+folder or below `sessions/` is followed.
 
 A copy holds quota records of the old account. So each copy gets a carry mark before it appears
 (`account.record_carried`), and the quota probe ignores its older records.
@@ -46,8 +47,8 @@ LINK_IN_TARGET = 'a link is in the way in the new account'
 OLDER_COPY = 'the new account keeps an older copy'
 
 # of each CLI: its name, the field of the account record and its folder under the home folder
-CLIS = {'claude': ('Claude', 'claude_config_dir', '.claude'),
-        'codex': ('Codex', 'codex_home', '.codex')}
+CLIS = {'claude': ('Claude', 'claude_config_dir', account.HOME_FOLDERS[0]),
+        'codex': ('Codex', 'codex_home', account.HOME_FOLDERS[1])}
 
 
 def project_name(path):
@@ -123,7 +124,7 @@ def claude_files(root, folders, since=None):
     except OSError as error:
         return [], [reason('cannot read', 'projects', error)]
     for name in matches:
-        long_name = os.path.normcase(name).startswith(starts) if starts else False
+        long_name = os.path.normcase(name).startswith(starts)
         if not long_name and os.path.normcase(name) not in names:
             continue
         inside = {e.name: e for e in entries(projects / name, problems)}
@@ -148,7 +149,8 @@ def claude_files(root, folders, since=None):
                 if sub.name in SIDE_FOLDERS and sub.is_dir():
                     files.extend(base / uuid / sub.name / item.name
                                  for item in entries(sub.path, problems)
-                                 if changed(item, since, problems))
+                                 if not item.name.startswith(TEMP_PREFIX)  # left by a kill
+                                 and changed(item, since, problems))
     return files, problems
 
 
@@ -197,13 +199,28 @@ SELECTIONS = {'claude': claude_files, 'codex': codex_files}
 
 
 def present(source, target):
-    """`kept`, or `older` when the file at the target holds less than the source."""
-    try:
-        if os.path.samefile(source, target):
-            return 'kept'
-        return 'older' if os.path.getsize(source) > os.path.getsize(target) else 'kept'
-    except FileNotFoundError:
-        return 'kept'  # a link to nothing: it is not ours to replace
+    """`kept`, or `older` when the file at the target holds less than the source.
+
+    A link to nothing at the target raises OSError: the new account has no conversation there.
+    """
+    if os.path.samefile(source, target):
+        return 'kept'
+    return 'older' if os.path.getsize(source) > os.path.getsize(target) else 'kept'
+
+
+def earlier_copy(source, target):
+    """True when `target` is a copy that the carry made and `source` only continued.
+
+    A carry can copy a conversation that another session of the folder still writes. Such a copy
+    holds nothing that its source lacks, so the longer source can take its place.
+    """
+    if os.path.islink(target) or account.carried_at(target) is None \
+            or not os.path.isfile(target) \
+            or os.path.getsize(target) >= os.path.getsize(source):
+        return False
+    with open(source, 'rb') as new, open(target, 'rb') as old:
+        return all(new.read(len(chunk)) == chunk
+                   for chunk in iter(lambda: old.read(1 << 20), b''))
 
 
 def publish(temp, target):
@@ -215,12 +232,14 @@ def publish(temp, target):
 
 
 def copy_file(source, target):
-    """Copy one file to a target that does not exist: `copied`, `kept` or `older`.
+    """Copy one file to a target that does not exist, or over an `earlier_copy`: `copied`,
+    `kept` or `older`.
 
     The copy has mode 0600 and the time of the source. A kill leaves no half file at `target`,
     and no copy without its carry mark.
     """
-    if os.path.lexists(target):
+    replace = os.path.lexists(target)
+    if replace and not earlier_copy(source, target):
         return present(source, target)
     common.make_dirs(target.parent)
     handle, temp = tempfile.mkstemp(prefix=TEMP_PREFIX, suffix='.tmp', dir=str(target.parent))
@@ -232,7 +251,7 @@ def copy_file(source, target):
         os.utime(temp, ns=(times.st_atime_ns, times.st_mtime_ns))
         account.record_carried(target, common.now())
         try:
-            publish(temp, target)
+            (os.replace if replace else publish)(temp, target)
         except FileExistsError:
             return present(source, target)
         common.fsync_dir(target.parent)
@@ -289,9 +308,7 @@ def moved_clis(old, new):
 def account_folder(record, cli):
     """The folder of `cli` in an account record, as a path."""
     _name, field, home = CLIS[cli]
-    if record[field] != account.DEFAULT:
-        return record[field]
-    return os.path.expanduser(os.path.join('~', home))
+    return account.home_folder(record, field, home)
 
 
 def run_folders(meta):
@@ -404,8 +421,10 @@ def log_lost(sdir, lines, lost):
     for why in dict.fromkeys(lost):
         text = f'{RESUME_LOST}session not on the new account ({why})'
         if text not in seen:
+            effect = 'a conversation can miss the later work' if why == OLDER_COPY \
+                else 'the resume goes on'
             common.log_decision(sdir, kind='recovery', by='autopilot', text=text,
-                                reason='the runner does the step again; no user step is needed')
+                                reason=f'{effect}; no user step is needed')
 
 
 def log_not_found(sdir, meta, line):
@@ -438,5 +457,5 @@ def carry_step(journal, sdir, meta, target):
         carry_session(sdir, meta, target)
         return {'key': key}
 
-    if (journal.step('carry', do) or {}).get('key') != key:
+    if journal.step('carry', do)['key'] != key:
         do()
