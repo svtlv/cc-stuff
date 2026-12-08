@@ -43,6 +43,7 @@ Autopilot must run well on small subscriptions such as Claude Pro, where the 5-h
 - No new config. `.autopilot/config` and `~/.config/autopilot/config` keep only the `[timeouts]` section, as today. The epic adds no section, key or user-facing environment variable, and setup adds no key to `.ralphex/config` or `.agrouter/config`. Every new value is a fixed built-in default in the code: the watchdog check interval, the wake margin, the wake re-send interval and cap, the restart budget, the re-post at the reminder time, the quota-probe order, the session-carry rules, the journal paths and the `route-agent` cache. The safety deadline derives from the existing `runtime` timeout.
 - No change to agrouter. A problem that agrouter must fix becomes a note for the agrouter repository.
 - No dependency on Orca. Autopilot runs in any terminal: Terminal.app, iTerm2, tmux, a VS Code terminal, Windows Terminal or a plain SSH shell. Orca is only one optional wake target and one optional source of the profile id. No story may need the `orca` command, an `ORCA_*` variable or an Orca profile to reach its goal, and each Orca feature has a path without Orca.
+- No dependency on one agent host. Autopilot is one plugin for every host: it installs from the Claude Code marketplace and from the Codex marketplace, and other hosts can follow. The chat that runs the skill can be any of them, and the runner can use another one. No story may need a tool, a hook, a variable or a folder of one host to reach its goal. Each such feature has a path for the other hosts in `hosts.md`, chosen by capability and not by host name.
 - No headless orchestrator. The watchdog wakes the existing chat. It never starts a new hidden chat that uses quota.
 - No partner or Jev work: `20261201-partner-background-mode.md`, `20261201-autopilot-partner-flow-expert.md` and `20261201-autopilot-jev-flow-decisions.md` stay in the backlog.
 
@@ -444,21 +445,41 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - Autopilot works in any terminal, without Orca:
   - The test run removes every `ORCA_*` variable and the `orca` command from `PATH`; only the tests of the Orca targets add a fake one. A layout test lists the modules that may name Orca (`wake`, `account`, `hostenv`, `probe`, `jobs`, `chataccount`, `cli` and the Story 8 and 9 wake and watchdog modules) and fails on a new one.
   - `autopilot/README.md`, `hosts.md`, `control.md` and `recovery.md` say that autopilot runs in any terminal and that Orca is optional. `recovery.md` and `probe host-lifetime` name "end the chat" first, with the Orca profile switch only as an example.
+- Autopilot works in any agent host (user, 2026-12-07 23:18):
+  - A layout test reads the autopilot skills and references. Each tool of one host that they name (for example `AskUserQuestion`, `SendMessage`, `PushNotification`, `CronCreate`, `ScheduleWakeup`, `run_in_background`) has a row with a fallback in `hosts.md`. The test fails on a name with no row.
+  - The host facts of the driver (the name, the session id variable and the variables that the clean environment removes) are in one table. A new host needs one entry there and its rows in `hosts.md`. A test adds an invented host and needs no other code change.
+  - The main flow tests (hooks, watch, question, limit wake-up and recover) run with a Claude Code chat, a Codex chat and an unknown host with no hooks.
+  - `hosts.md` has a short part "Add a new host": what to add, and what works with no change.
 - Run the test files in parallel in CI, only if that affects nothing else (user, 2026-12-07):
   - A standard-library script runs each test file in its own process, with its own temp folder, and prints the full log of a failed file. `.github/workflows/tests.yml` uses it. `python3 -m unittest discover -s tests` stays the local command and still passes.
   - It changes no driver code, weakens or skips no test, and does not raise a time limit in a test to get a pass. Timing tests that fail under load (for example the worker lease test) run alone, after the parallel files.
   - Keep it only with this proof: the parallel and sequential runs have the same number of tests and the same skips on each system, and three CI runs in a row of the same code pass on Ubuntu, macOS and Windows. Without the proof, keep the sequential run, and record the reason in the backlog.
+- Use one style for every report (user, 2026-12-07 17:40 and 17:41). Each report that explains something to the user uses the style of the code-explainer `explain-summarize` skill and ASD-STE100 Simplified Technical English. Only the style changes. The content of each report stays as it is today: for example, the final report keeps all its parts, with the goal, what was done, and who decided what and why:
+
+  | Report | Today | Change |
+  |---|---|---|
+  | Epic (design) and plan explanation | `explain-summarize` | None |
+  | Final report | `summarize` for "what was done" | The style of `explain-summarize`: a short linked Summary, then the explanation with diagrams and Notes. Every part, table and field of `report.md` stays, in the same order; "Decided without you" stays first |
+  | Report of a setup, failure, recovery, limit, plan check or review, and "what did it build?" | Free text, or `explain-summarize` for some | `explain-summarize` |
+  | Status of all stories | Its own short layout in `monitoring.md` | None: it stays short |
+  | Update lines, questions, short answers and the pull request description | Their own formats | None: they are not reports for the user |
+
+  - Put the rule and this table in one place ("Reports for the User" in `report.md`). Every autopilot skill and reference that makes a report links to it, for Claude Code, Codex and other hosts.
+  - Keep "Finding explain-summarize" in `hosts.md`. Without the skill, the built-in fallback has the same layout: a short linked Summary, then an Explanation with diagrams, each with a **Note:**, and tables.
+  - The length follows the size of the subject: a small report has a few bullets and one short explanation. The rule adds no new report: `decide = 0` still skips the plan explanation.
+  - Update the `code-explainer` lines in `autopilot/README.md` and the reason in the `optionalDependencies` of `plugin.json`.
 - Delete `20261202-autopilot-review-test-gaps.md` and `20261206-autopilot-finished-flow-stays-active.md` and their README lines.
-- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated. The full test suite passes with no `ORCA_*` variable and no `orca` command. CI runs the test files in parallel with the proof above, or stays sequential with a backlog item that gives the reason.
+- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated. The full test suite passes with no `ORCA_*` variable and no `orca` command. The host tests above pass. CI runs the test files in parallel with the proof above, or stays sequential with a backlog item that gives the reason. A layout test shows that each autopilot skill has the ASD-STE100 rule and that each report in the table links to the one report rule; the status layout is unchanged, and the final report keeps every part and field that it has today.
 
 ### Story 19 — Release autopilot 2.1.0
 **Depends on:** 18
 
 - Set version 2.1.0 in both manifests, in the `metadata.version` of every autopilot skill and in the root `README.md` plugin table.
 - Add a "What is new in 2.1.0" part to `autopilot/README.md`: the limit recovery path for both hosts, the watchdog, the account check and switch, the ralphex session resume support, the visible plain-text questions with notifications, the clear setup (Story 20) and the new commands.
+- Check the install from both marketplaces, each into a temp folder (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`), never into the real one. Each host must list all five autopilot skills in version 2.1.0. `autopilot/README.md` gives the install, update and start commands for Claude Code and Codex, and the manual install for other hosts.
 - Check that `docs/backlog/README.md` lists only the three partner and Jev items.
 - Check that the autopilot config template (`templates.py`, `config-recipes.md`) still has only the `[timeouts]` section.
-- **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 -m unittest discover -s tests` pass with version 2.1.0, the backlog keeps only the three excluded items, and the autopilot config template has only `[timeouts]`.
+- **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 -m unittest discover -s tests` pass with version 2.1.0, both marketplaces install all five skills, the backlog keeps only the three excluded items, and the autopilot config template has only `[timeouts]`.
 
 ### Story 20 — Make the setup clear for new and existing users
 **Depends on:** none
@@ -633,3 +654,5 @@ The plan of each story settles the questions of its rows and records the answer.
 | Setup ends with a final check by use, in the environment of the runner, before the design or the plan starts | Check only that the files exist | A flow must not stop later for a setup problem | user, 2026-12-07 11:34; the content of the check: agent |
 | When a new version of a tool changes its config, setup asks the user about the new settings (with or without agrouter, Claude or Codex, and others) | Leave the built-in values silently | The user must know and choose new options | user, 2026-12-07 11:45; ask once for each change: agent |
 | `doctor` proves with `codex sandbox -- true` that Codex works, and setup shows the Ubuntu 24.04 fix, never `danger-full-access` | Check only that `codex` is installed and logged in | Codex was installed but its sandbox did not start on a new host | user, 2026-12-07 12:09 |
+| Every report that explains something to the user (epic, plan, final report and others) uses the style of `explain-summarize` in ASD-STE100; its content stays the same; the status of all stories keeps its own short layout (in Story 18) | `summarize` in the final report and free text in the others; a new content | One readable style for all reports | user, 2026-12-07 17:40 and 17:41 |
+| No dependency on one agent host: autopilot installs from the Claude Code and Codex marketplaces, and other hosts can follow; tests in Story 18, the install check in Story 19 | Claude Code as the main host, checked only with `claude plugin validate` | Users run autopilot in Claude Code, in Codex and later in other hosts | user, 2026-12-07 23:18; the tests and the install check: agent |
