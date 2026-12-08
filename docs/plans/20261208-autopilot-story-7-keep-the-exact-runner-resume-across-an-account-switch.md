@@ -98,12 +98,12 @@ Not verified for row 14: codex 0.174.0, and a resume under another account. A ro
 - Modify: `references/driver.md` (the importers of `account`)
 - Modify: `tests/test_autopilot_carry.py`
 
-- [ ] `account.record_carried(path, at)` writes `<state>/quota/carried-<hash of the path>.json`; `account.carried_at(path)` reads it
-- [ ] both functions normalize the path in the same way before the hash (`os.path.realpath`, then `os.path.normcase`). `sessioncarry` compares real paths, but `quotadisk` scans the unresolved account folder
-- [ ] the carry records the mark before it publishes a copy, so a kill leaves no copy without a mark
-- [ ] `quotadisk.newest_record` skips the records of a marked file that are older than its mark
-- [ ] write tests: a copied `rejected` record of Claude and a copied full window of Codex do not make the new account `limited`; a record that comes after the copy counts; the mark also applies through a linked profile folder (skip when the system cannot make a link)
-- [ ] run project test suite - must pass before task 3
+- [x] `account.record_carried(path, at)` writes `<state>/quota/carried-<hash of the path>.json`; `account.carried_at(path)` reads it
+- [x] both functions normalize the path in the same way before the hash (`os.path.realpath`, then `os.path.normcase`). `sessioncarry` compares real paths, but `quotadisk` scans the unresolved account folder
+- [x] the carry records the mark before it publishes a copy, so a kill leaves no copy without a mark
+- [x] `quotadisk.newest_record` skips the records of a marked file that are older than its mark
+- [x] write tests: a copied `rejected` record of Claude and a copied full window of Codex do not make the new account `limited`; a record that comes after the copy counts; the mark also applies through a linked profile folder (skip when the system cannot make a link)
+- [x] run project test suite - must pass before task 3
 
 ### Task 3: `resume` carries the files and logs the result
 

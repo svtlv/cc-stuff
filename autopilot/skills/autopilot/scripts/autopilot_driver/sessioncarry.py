@@ -11,6 +11,9 @@ file and no `memory/`.
 It never moves, overwrites or deletes a file of a profile. It removes only its own temporary
 file. A file that is already at the target stays. No symbolic link below a project folder or
 below `sessions/` is followed.
+
+A copy holds quota records of the old account. So each copy gets a carry mark before it appears
+(`account.record_carried`), and the quota probe ignores its older records.
 """
 import json
 import os
@@ -19,7 +22,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import common
+from . import account, common
 
 # a longer project name is cut by Claude, which adds a hash of its own after these characters
 NAME_LIMIT = 200
@@ -203,7 +206,8 @@ def publish(temp, target):
 def copy_file(source, target):
     """Copy one file to a target that does not exist: `copied`, `kept` or `older`.
 
-    The copy has mode 0600 and the time of the source. A kill leaves no half file at `target`.
+    The copy has mode 0600 and the time of the source. A kill leaves no half file at `target`,
+    and no copy without its carry mark.
     """
     if os.path.lexists(target):
         return present(source, target)
@@ -215,6 +219,7 @@ def copy_file(source, target):
             common.fsync_file(out)
             times = os.fstat(data.fileno())
         os.utime(temp, ns=(times.st_atime_ns, times.st_mtime_ns))
+        account.record_carried(target, common.now())
         try:
             publish(temp, target)
         except FileExistsError:

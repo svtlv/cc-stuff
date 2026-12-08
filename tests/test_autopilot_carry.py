@@ -17,7 +17,7 @@ import temp_home  # noqa: E402,F401  (no test reads the real home folder)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import sessioncarry  # noqa: E402
+from autopilot_driver import account, common, quotadisk, sessioncarry  # noqa: E402
 
 START = 1_700_000_000
 ID_A = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
@@ -58,6 +58,11 @@ class Profiles(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.tmp = Path(temp.name).resolve()
+        # the carry marks go to the state folder of the test, never to a live one
+        state = unittest.mock.patch.dict(os.environ,
+                                         {'AUTOPILOT_STATE_DIR': str(self.tmp / 'state')})
+        state.start()
+        self.addCleanup(state.stop)
         self.old, self.new = self.tmp / 'old', self.tmp / 'new'
         self.repo = self.tmp / 'repo'
         self.repo.mkdir()
@@ -252,6 +257,83 @@ class Copy(Profiles):
                 problems=['cannot copy rollout-1.jsonl: No space left on device'])
         self.assertEqual(files_under(self.new), [self.names[1]])  # no temporary file stays
         self.assertEqual(files_under(self.old), self.names)
+
+
+class CarriedRecords(Profiles):
+    """The quota probe of the new account does not count the records of the old account."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = common.now()
+
+    def claude_limit(self, at):
+        return json.dumps({'timestamp': quotadisk.iso_text(at), 'cwd': str(self.repo),
+                           'rate_limit_info': {'status': 'rejected',
+                                               'resetsAt': self.now + 3600}}) + '\n'
+
+    def codex_limit(self, at):
+        window = {'used_percent': 100, 'resets_at': self.now + 3600}
+        return json.dumps({'timestamp': quotadisk.iso_text(at), 'type': 'event_msg',
+                           'payload': {'type': 'token_count',
+                                       'rate_limits': {'primary': window}}}) + '\n'
+
+    def status(self, cli, folder):
+        record = {'claude_config_dir': str(folder), 'codex_home': str(folder),
+                  'orca_profile': 'default'}
+        answer = quotadisk.disk_step([], record, cli, self.now)
+        return answer and answer['status']
+
+    def check(self, cli, name, head, limit):
+        write(self.old / name, head + limit(self.now - 120))
+        self.assertEqual(self.status(cli, self.old), 'limited')
+        self.assert_result(self.carry(cli), copied=1)
+        self.assertIsNone(self.status(cli, self.new))
+        self.assertEqual(self.status(cli, self.old), 'limited')  # the old account keeps it
+        with open(self.new / name, 'a', encoding='utf-8') as handle:
+            handle.write(limit(self.now + 60))
+        self.assertEqual(self.status(cli, self.new), 'limited')
+
+    def test_a_copied_claude_limit_does_not_limit_the_new_account(self):
+        self.check('claude', f'{self.project}/{ID_A}.jsonl', transcript(self.repo),
+                   self.claude_limit)
+
+    def test_a_copied_codex_window_does_not_limit_the_new_account(self):
+        self.check('codex', f'{self.day}/rollout-1.jsonl', rollout(self.repo), self.codex_limit)
+
+    def test_the_mark_is_there_before_the_copy_and_a_second_carry_keeps_it(self):
+        name = f'{self.day}/rollout-1.jsonl'
+        write(self.old / name, rollout(self.repo))
+        real, seen = sessioncarry.publish, []
+
+        def publish(temp, target):
+            seen.append(account.carried_at(target))
+            real(temp, target)
+
+        with unittest.mock.patch.object(sessioncarry, 'publish', publish):
+            self.assert_result(self.carry('codex'), copied=1)
+        self.assertIsNotNone(seen[0])
+        self.assert_result(self.carry('codex'), kept=1)
+        self.assertEqual(account.carried_at(self.new / name), seen[0])
+        self.assertIsNone(account.carried_at(self.old / name))
+
+    def test_no_copy_without_its_mark(self):
+        write(self.old / self.day / 'rollout-1.jsonl', rollout(self.repo))
+        full = OSError(28, 'No space left on device')
+        with unittest.mock.patch.object(account, 'record_carried', side_effect=full):
+            self.assert_result(
+                self.carry('codex'),
+                problems=['cannot copy rollout-1.jsonl: No space left on device'])
+        self.assertEqual(files_under(self.new), [])
+
+    def test_the_mark_applies_through_a_linked_profile_folder(self):
+        real = self.tmp / 'real'
+        real.mkdir()
+        link(real, self.new, folder=True)
+        write(self.old / self.project / f'{ID_A}.jsonl',
+              transcript(self.repo) + self.claude_limit(self.now - 120))
+        self.assert_result(self.carry('claude'), copied=1)
+        self.assertIsNone(self.status('claude', self.new))
+        self.assertIsNone(self.status('claude', real))
 
 
 if __name__ == '__main__':

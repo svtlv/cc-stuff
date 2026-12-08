@@ -35,6 +35,11 @@ that folder. So the detection of the new login (`chataccount.observe`) writes
 `<state>/quota/login-<key>.json` (`record_login`), and the quota probe ignores each older record of
 the folder (`login_time`). The key comes from the Claude folder only.
 
+The carry mark: a conversation file that is copied to another account folder (`sessioncarry`) holds
+limit records of the old account. So the carry writes `<state>/quota/carried-<hash>.json` for the
+copy (`record_carried`), and the quota probe ignores each older record of that file (`carried_at`).
+The hash comes from the real path of the file, so a linked profile folder gives the same mark.
+
 Layer: this module imports only `common` and `hostenv`, so `limits`, `sessions`, `control`,
 `supervisor/` and `quota` can import it. It must not import any of them.
 """
@@ -239,13 +244,35 @@ def record_login(record, at):
         common.write_json(path, {'t': at, 'account_id': id_of(record)})
 
 
+def time_in(path):
+    """The time `t` of a mark file, or None."""
+    data = common.read_json(path)
+    at = data.get('t') if isinstance(data, dict) else None
+    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+
+
 def login_time(record):
     """The time of the last new login in the Claude folder of a record, or None."""
     if fields_of(record) is None:
         return None
-    data = common.read_json(login_file(record))
-    at = data.get('t') if isinstance(data, dict) else None
-    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+    return time_in(login_file(record))
+
+
+def carried_file(path):
+    """The file with the time at which the file `path` was copied from another account folder."""
+    real = os.path.normcase(os.path.realpath(path))
+    name = hashlib.sha256(os.fsencode(real)).hexdigest()[:16]
+    return common.state_root() / 'quota' / f'carried-{name}.json'
+
+
+def record_carried(path, at):
+    """Keep `at` as the time of the copy at `path`."""
+    common.write_json(carried_file(path), {'t': at})
+
+
+def carried_at(path):
+    """The time at which the file `path` was copied from another account folder, or None."""
+    return time_in(carried_file(path))
 
 
 def env_for(record, base):
