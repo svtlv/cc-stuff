@@ -46,20 +46,35 @@ def copy_access(src, dst):
     shutil.copymode(src, dst)
 
 
-def write_atomic(path, data, newline=None):
+def make_private_folder(folder):
+    """Create a missing config folder with mode 0700; a folder that exists keeps its mode."""
+    if folder.is_dir():
+        return
+    common.make_dirs(folder)
+    if not common.WINDOWS:
+        os.chmod(folder, 0o700)  # the umask does not decide
+
+
+def write_atomic(path, data, newline=None, private=False):
     """Write str or bytes to path through a temporary file, so a failed write keeps the old file.
 
     A symbolic link at path stays a link: the file it points to is replaced. The temporary file
     is created owner-only and gets the mode and the ACLs of the old file (see copy_access). A new
     file gets the default mode. newline='' stops the platform line-end translation of a str. When the write
     fails, the temporary file is removed and path is as it was before the call.
+
+    private is for a file that can hold a secret: a new file and an empty file that the write
+    fills get mode 0600, and a missing folder is created with mode 0700.
     """
     path = Path(os.path.realpath(path))
     tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
     existed = path.exists()
+    fill = private and (not existed or not path.read_bytes().strip())
+    if private:
+        make_private_folder(path.parent)
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0),
-                     0o600 if existed else 0o666)
+                     0o600 if existed or private else 0o666)
         if isinstance(data, str):
             handle = os.fdopen(fd, 'w', encoding='utf-8', newline=newline)
         else:
@@ -68,6 +83,8 @@ def write_atomic(path, data, newline=None):
             handle.write(data)
         if existed:
             copy_access(path, tmp)
+        if fill and not common.WINDOWS:
+            os.chmod(tmp, 0o600)
         replace_file(tmp, path)
     except BaseException:
         try:

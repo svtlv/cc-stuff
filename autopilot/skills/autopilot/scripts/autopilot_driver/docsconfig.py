@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import common, configfile
 from .common import die, emit, ROUTER, SCRIPT, WRAPPER_VERSION, is_generated_wrapper, wrapper_version
-from .ini import LINE_BREAK, LOCK_HELD_ENV, cli_config_paths, config_lock, ini_set, merged
+from .ini import (LINE_BREAK, LOCK_HELD_ENV, SECRET_ARG, cli_config_paths, config_lock, ini_set,
+                  runner_settings)
 
 
 # agrouter reads both `--doc=PATH` and `--doc PATH`
@@ -187,7 +188,7 @@ def locked(command):
 def set_docs(args, repo):
     """Change the routing docs in claude_args and the Codex wrapper together."""
     local = Path(repo) / '.ralphex/config'
-    eff = merged(cli_config_paths(repo)).get('', {})
+    eff = runner_settings(cli_config_paths(repo))
     missing = [d for d in args.docs if not (Path(repo) / d).is_file()] + \
         [d for d in args.doc_dirs if not (Path(repo) / d).is_dir()]
     if missing:
@@ -216,6 +217,10 @@ def set_docs(args, repo):
             die(f'a name with a line break is not allowed: {", ".join(map(repr, bad))}')
         new_args = ' '.join([head] + [f'--doc={runner_arg(f)}' for f in dict.fromkeys(files)]) \
             + ' -- ' + tail
+        if SECRET_ARG.search(new_args):  # the effective value can come from the global config
+            die('claude_args holds an --api-key value, and set-docs writes claude_args into '
+                '.ralphex/config, which is committed: remove it from claude_args and store the '
+                'key in the global agrouter config')
         result['claude_args'] = new_args
     before = local.read_text(encoding='utf-8') if local.exists() else None
     if new_args is not None:
@@ -358,7 +363,7 @@ def upgrade_wrapper(args, repo):
     A hand-written wrapper and a current one stay as they are. The doc lists come from the
     wrapper itself, so no list is lost.
     """
-    eff = merged(cli_config_paths(repo)).get('', {})
+    eff = runner_settings(cli_config_paths(repo))
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
     if not wrapper:
         emit({'ok': True, 'upgraded': False, 'wrapper': None,

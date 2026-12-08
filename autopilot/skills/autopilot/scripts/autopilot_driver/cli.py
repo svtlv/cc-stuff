@@ -3,7 +3,7 @@ import argparse
 import functools
 import sys
 
-from . import common
+from . import common, setupcli
 from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
@@ -60,7 +60,11 @@ def build_parser(description=None):
                    help='report newer releases of the runner and router (looked up once a day)')
     s.add_argument('--skip-updates', action='store_true',
                    help='stop offering the releases --updates reports now')
+    s.add_argument('--setup', action='store_true', help='run each tool version and login check')
+    s.add_argument('--repo-tools', metavar='FILE|-',
+                   help='with --setup: the tool list of this repository (JSON, as `tools --list`)')
     s.set_defaults(fn=cmd_doctor)
+    setupcli.add_parsers(sub)
     s = sub.add_parser('plan')
     s.add_argument('--desc', help='what to plan (required unless --flow and --step)')
     s.add_argument('--max-restarts', type=int, default=2)

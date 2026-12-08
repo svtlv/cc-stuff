@@ -22,8 +22,10 @@ a plan (`docs-layout.md`).
 
 ## Start the Flow
 
-1. Run `AP flow start --task "<task in one line>"` from the repository
-   root. Without `--kind` the flow starts in triage: kind `pending`, stage
+1. Run `AP flow start --task "<task in one line>" -- <runner flags>` from
+   the repository root, after the setup gate (`preflight.md`). The runner
+   flags are those after `--` in the request; with none, leave out `--`.
+   Without `--kind` the flow starts in triage: kind `pending`, stage
    `triage`. Keep `flow` and the `env` line
    (`AUTOPILOT_STATE_DIR=<absolute state root>`) of the result.
 2. Ask the triage question through the queue, so it has a flow ID, a
@@ -46,8 +48,8 @@ a plan (`docs-layout.md`).
    refuse a `pending` flow.
 
 A plan file as the input skips triage: run `AP flow start --kind simple
---task "<plan title>" --plan <plan file>` and start a SIMPLE worker with the
-plan.
+--task "<plan title>" --plan <plan file> -- <runner flags>` and start a
+SIMPLE worker with the plan.
 
 At the start of each flow, also with a plan file, run `AP policy` from
 the repository root. It sets the `Implement` field of every worker brief:
@@ -94,6 +96,13 @@ before any runner starts, so a new chat can see it.
 
 Before each worker starts, pick its model and effort with agrouter. The
 router decides, so this costs no Claude tokens.
+
+A repository with "No router" has no router to ask: its `.ralphex/config`
+does not use agrouter, and the `agrouter` row of `tool_check.tools` in `AP
+doctor --json` has `needed: false`. Then skip the brief and `route-agent`:
+start the worker with the host default. Only a worker of type `watch` still
+uses `route-agent`: its rule starts no agrouter and gives the cheapest
+model.
 
 1. Write the brief to `<flow_dir>/briefs/<label>.md` (`flow_dir` is in the
    result of `flow start`).
@@ -381,9 +390,11 @@ the host tool. See "Stop a Whole Flow" in `control.md`.
 ## Reattach
 
 A new chat finds the flows of the repository with `AP flow list --active`
-and continues with `AP flow next --flow <flow>`. The head question comes
-back with `REPLAY` and its deadline. The wake line `autopilot: reattach to
-flow <flow> (...)` and the hook text name the same command.
+and continues with `AP flow next --flow <flow>`. A flow that exists never
+waits for the setup gate, also with a restart of a worker. The head
+question comes back with `REPLAY` and its deadline. The wake line
+`autopilot: reattach to flow <flow> (...)` and the hook text name the same
+command.
 
 When a flow that must exist is not in the list, its state can be lost.
 Follow "A Lost State Folder" in `recovery.md`: a flow command with its ID

@@ -44,7 +44,7 @@ class HelperScriptLayout(unittest.TestCase):
         self.assertIn('common.run_quiet(...)', self.text)
         sessions = (package / 'sessions.py').read_text(encoding='utf-8')
         self.assertIn('def require_tools(', sessions)
-        self.assertRegex(sessions, r'\n\s+cli = require_tools\(\)')
+        self.assertRegex(sessions, r'\n\s+cli = require_tools\(')
         self.assertIn('def run_quiet(', (package / 'common.py').read_text(encoding='utf-8'))
 
 

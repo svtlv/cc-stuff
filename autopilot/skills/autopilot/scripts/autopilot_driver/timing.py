@@ -63,9 +63,14 @@ def parse_duration(text):
     return value
 
 
+def global_autopilot_config():
+    """The autopilot config of the user."""
+    return Path(os.environ.get('AUTOPILOT_CONFIG') or Path.home() / '.config/autopilot/config')
+
+
 def autopilot_config_paths(repo=None):
     """Global then repository autopilot config; the repository file wins."""
-    paths = [Path(os.environ.get('AUTOPILOT_CONFIG') or Path.home() / '.config/autopilot/config')]
+    paths = [global_autopilot_config()]
     repo = repo or common.git_root()
     if repo:
         paths.append(Path(repo) / '.autopilot/config')
@@ -83,8 +88,12 @@ def autopilot_config(section):
     return values
 
 
-def load_policy():
-    """{key: {'timeout': s|None, 'remind_before': s|None, 'about': str}} after overrides."""
+def load_policy(bad=None):
+    """{key: {'timeout': s|None, 'remind_before': s|None, 'about': str}} after overrides.
+
+    A value that cannot be read raises ValueError. With a list `bad`, its key goes into the list
+    and keeps the built-in time.
+    """
     policy = {k: {'timeout': t, 'remind_before': r, 'about': a} for k, (t, r, a) in POLICY.items()}
     overrides = dict(autopilot_config('timeouts'))
     for item in os.environ.get('AUTOPILOT_TIMEOUTS', '').split(','):
@@ -92,11 +101,17 @@ def load_policy():
             key, value = item.split('=', 1)
             overrides[key.strip()] = value.strip()
     for key, value in overrides.items():
-        if key.endswith('.remind') and key[:-7] in policy:
-            policy[key[:-7]]['remind_before'] = parse_duration(value) or 0  # 0: reminder off
+        name, field = (key[:-7], 'remind_before') if key.endswith('.remind') else (key, 'timeout')
+        if name not in policy:
             continue
-        if key in policy:
-            policy[key]['timeout'] = parse_duration(value)
+        try:
+            seconds = parse_duration(value)
+        except ValueError:
+            if bad is None:
+                raise
+            bad.append(key)
+            continue
+        policy[name][field] = seconds or 0 if field == 'remind_before' else seconds  # 0: off
     for rule in policy.values():
         if rule['remind_before'] and (rule['timeout'] is None
                                       or rule['remind_before'] >= rule['timeout']):

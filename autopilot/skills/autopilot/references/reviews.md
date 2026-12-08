@@ -14,7 +14,8 @@ the main one produced, so it catches what that model missed.
 
 | Field | Meaning |
 |---|---|
-| `codex.usable`, `codex.reason` | Installed, ≥ 0.130.0, logged in (`codex login status`), not disabled in the agrouter config. The login check is skipped when `~/.codex/config.toml` sets a non-OpenAI `model_provider` (a company gateway has its own key), or with `AUTOPILOT_CODEX_LOGIN_OK=1` |
+| `codex.usable`, `codex.reason` | Codex for reviews: installed, ≥ 0.130.0, logged in (`codex login status`), not disabled in the agrouter config, and its sandbox works. The login check is skipped when `~/.codex/config.toml` sets a non-OpenAI `model_provider` (a company gateway has its own key), or with `AUTOPILOT_CODEX_LOGIN_OK=1` |
+| `codex_executor.usable`, `codex_executor.reason` | Codex for the work: the same checks, with the sandbox of the work (see "The Codex Sandbox Check") |
 | `claude.usable`, `claude.reason` | Installed, logged in (`claude auth status --json`), not disabled in the agrouter config |
 | `execution` | Configured executor, whether it is usable, its reason, possible Codex fallback and any configuration blocker |
 | `code_review` | `tool` (`codex`, `custom`, `none`), `usable`, `reason` |
@@ -38,10 +39,67 @@ the repository config stays unchanged. Completed checkboxes are kept.
 Quota limits still follow `limits.md`, rather than switching immediately.
 
 An explicit `codex_sandbox = read-only`, a missing Codex command, or a
-missing routing wrapper blocks this fallback. Use setup's Codex recipe
-to configure execution first. Do not silently relax a configured sandbox.
+missing routing wrapper blocks this fallback, and so does a failed sandbox
+check of the work. Use setup's Codex recipe to configure execution first.
+Do not silently relax a configured sandbox.
 Explicit external-only or external-review flags also block fallback:
 honor the requested review, or let the user skip it before switching.
+
+## The Codex Sandbox Check
+
+An installed Codex with a login can still fail at each command, because its
+sandbox does not work. So the driver tries the sandbox one time.
+
+```
+Codex reviews or works ─► sandbox of that use ─ no sandbox ─► no check
+                                  │
+                                  ▼
+                  codex sandbox -- true ─► works ─► usable
+                                  ├──────► fails ─► not usable, with the error and the fix
+                                  └──────► cannot tell ─► nothing changes
+```
+**Note:** the check makes no model call. It uses no shell, has a timeout of
+10 seconds and starts in a new empty folder. On Windows the command is
+`codex sandbox -- cmd /c exit 0`.
+
+| Use | Sandbox of the check | Field | Who reads it |
+|---|---|---|---|
+| Review | `codex_sandbox`; else `read-only` in the Claude setup, and no sandbox (`danger-full-access`) in the Codex setup | `codex` | `code_review` |
+| Work | `codex_sandbox`; else no sandbox (`danger-full-access`) | `codex_executor` | `execution`, the Codex fallback (also of the supervisor), the agent state of `doctor` and `setup-check` |
+
+No check runs in these cases:
+
+- the use has `danger-full-access`: it has no sandbox;
+- Codex does no review (for the review use);
+- `RALPHEX_DOCKER=1`: the runner turns the sandbox off;
+- `codex_command` is a command of your own (the check starts only `codex`
+  from `PATH`, never a wrapper);
+- Codex is missing, too old or logged out.
+
+| Answer of the check | State of that use |
+|---|---|
+| exit code 0 | usable |
+| another exit code, but not 2 | `usable: false`. `reason` is `codex sandbox:` and the last error line. `fix` holds the commands that the driver knows, else `[]` |
+| exit code 2 (this Codex has no such command), a timeout, "not supported on this system", or the driver runs inside a Codex sandbox (`CODEX_SANDBOX*`) | unknown: `usable` does not change and nothing blocks |
+
+For the error `bwrap: loopback: Failed RTM_NEWADDR` (Ubuntu 24.04), `fix`
+holds these commands, in this order:
+
+```
+sudo apt install -y bubblewrap apparmor-profiles
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Never suggest `danger-full-access` as a fix.
+
+| When | Effect of a failed check |
+|---|---|
+| New work, and another agent can do it | optional item; runs skip a Codex review |
+| New work, and no other agent can do it | required item; `plan`, `plan-review` and `run` start nothing |
+| A new session of an existing flow | the configured executor and the Codex fallback start as without the check. The session logs a note with the error and the fix |
+| A resume or a runner restart | no check |
+| Claude fails during a run | the supervisor reads `codex_executor`: a failed check stops the switch to Codex |
 
 ## External Code Review: Skipping and Recovering
 
@@ -61,7 +119,7 @@ finished tasks are kept either way.
 
 | Situation | What happens | Who acts |
 |---|---|---|
-| Codex not installed, too old, logged out, or disabled for routing | `run` adds `--external-review-tool=none` and logs the reason | driver, automatically |
+| Codex not installed, too old, logged out, disabled for routing, or its review sandbox fails | `run` adds `--external-review-tool=none` and logs the reason | driver, automatically |
 | Codex fails during the review | The run restarts with the review skipped (`restart`, category `review-skipped`) | driver, automatically |
 | Codex hits a long rate limit during the review | Decide per "Long Limits" in `limits.md`; skipping is one option | agent, with `limit` response time |
 | User: "skip the external review" before the run | Start with `-- --external-review-tool=none` | agent |

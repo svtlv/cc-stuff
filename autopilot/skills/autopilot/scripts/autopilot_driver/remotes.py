@@ -54,19 +54,30 @@ def safe_url(url):
     return re.sub(r'(?<=://)[^/?#]*@', '', url).split('?')[0].split('#')[0]
 
 
-def git_ssh(folder=None):
-    """The argv start of the ssh that Git uses in folder.
+def ssh_choice(environ, folder=None):
+    """(command, shell) of the ssh that Git uses in folder with the environment environ.
 
-    The order of Git: GIT_SSH_COMMAND, core.sshCommand, GIT_SSH, ssh. The first two are shell
-    commands, so a Git alias runs them in the same shell as Git does.
+    The order of Git: GIT_SSH_COMMAND, core.sshCommand, GIT_SSH, ssh. shell: command is a
+    shell command line (the first two), else the name or path of a program.
     """
-    command = os.environ.get('GIT_SSH_COMMAND')
+    command = environ.get('GIT_SSH_COMMAND')
     if not command:
-        code, out = common.run_quiet(['git', 'config', '--get', 'core.sshCommand'], cwd=folder)
+        env = {} if environ is os.environ else {'env': dict(environ)}
+        code, out = common.run_quiet(['git', 'config', '--get', 'core.sshCommand'], cwd=folder,
+                                     **env)
         command = out if code == 0 else ''
     if command:
+        return command, True
+    return environ.get('GIT_SSH') or 'ssh', False
+
+
+def git_ssh(folder=None):
+    """The argv start of the ssh that Git uses in folder. A Git alias runs a shell command in
+    the same shell as Git does."""
+    command, shell = ssh_choice(os.environ, folder)
+    if shell:
         return ['git', '-c', f'alias.autopilot-ssh=!{command}', 'autopilot-ssh']
-    return [os.environ.get('GIT_SSH') or 'ssh']
+    return [command]
 
 
 def ssh_hostname(alias, user=None, port=None, folder=None):

@@ -27,7 +27,7 @@ critical prompt waits for the user.
 | The scope: what is in or out, behavior the user sees | A choice the codebase, the task or an earlier answer settles |
 | Two or more good options with real trade-offs and no clear winner | Yes/no questions with one safe answer that keeps work moving |
 | A recommendation that goes against an earlier wish of the user | A runtime prompt with one safe answer |
-| Recovery steps, long rate limits, plan redesign, active sessions | Preflight: a worktree for a dirty tree, doc drift, a model-spec fix |
+| Recovery steps, long rate limits, plan redesign, active sessions | Preflight: a worktree for a dirty tree, a model-spec fix |
 | Free text without a safe default, and the plan to run (`plan_pick`) | |
 
 When in doubt, the question is critical. A trivial answer must be easy to
@@ -60,7 +60,7 @@ To answer a trivial prompt:
 | `runtime` | Runner prompt during execution (the run is blocked) | 10 min | — | safe answer |
 | `limit` | Long rate limit: switch executor or wait | 30 min | — | recommended (waiting continues meanwhile) |
 | `recovery` | Recovery step that needs a choice | 15 min | — | recommended safe fix |
-| `preflight` | Worktree for a dirty tree, model-spec override, doc drift, active session, incomplete config, newer tool release (timeout keeps the installed versions) | 10 min | — | recommended |
+| `preflight` | Worktree for a dirty tree, model-spec override, active session; in the setup gate: an optional item, doc drift, a newer tool release (a timeout continues and changes nothing; for a config change of a new version it also records `keep`) | 10 min | — | recommended |
 | `plan_pick` | Which plan to run when several exist | never | — | waits |
 | `plan_review` | "Any changes?" after plan-only planning | 30 min | — | no changes |
 | `review_pick` | The runner's "Review the plan before implementation?": External reviewer, Same agent or Skip review | 10 min | — | External reviewer, else Same agent (after a revision: Skip review) |
@@ -70,9 +70,9 @@ To answer a trivial prompt:
 | `design` | Design (epic) draft review | 60 min | 15 min before | accept, or revise with the gaps found |
 | `text` | Free-text prompt without a safe default | never | — | waits |
 
-Never timed, always waiting for the user: the task description, missing
-tools, setup (installs, keys, logins) and anything the recovery guardrails
-forbid.
+Never timed, always waiting for the user: the task description, a required
+item of the setup gate (`preflight.md`), setup (installs, keys, logins) and
+anything the recovery guardrails forbid.
 
 ### Implement Without Asking
 

@@ -99,13 +99,14 @@ def abs_state_root():
     return Path(os.path.abspath(common.state_root()))
 
 
-def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, record=None):
+def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, record=None,
+               path_rule=False):
     """Make the flow folder and its flow.json; the dirty files of repo become the baseline.
 
     No kind (or `pending`) starts the flow in triage: the triage question gets a flow id for
     the queue, and flow kind records the result. plan: the input plan file, for flow recover.
     record holds more fields of flow.json (flow rebuild): one write, so no other command sees
-    the flow without them.
+    the flow without them. path_rule: the PATH mark of its new sessions.
     """
     kind = kind or PENDING
     if kind not in KINDS + (PENDING,):
@@ -120,7 +121,7 @@ def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, record=
             'tab': own_tab(), 'repo': str(repo), 'base_branch': base_branch,
             'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
             'state_root': str(root), 'stage': FIRST_STAGE[kind], 'state': 'active',
-            'design': None, 'steps': {},
+            'design': None, 'steps': {}, 'path_rule': path_rule,
             'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo),
             'git_dir': str(common.git_common_dir(repo) or '') or None, 'plan': plan and str(plan),
             **(record or {})}

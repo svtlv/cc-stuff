@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import common
 from .common import die, emit, state_root
-from .ini import cli_config_paths, merged
+from .ini import cli_config_paths, runner_settings
 
 
 # the runner's own plan grammar (pkg/plan/parse.go)
@@ -218,7 +218,7 @@ def check_plan(path, plans_dir='docs/plans'):
 
 
 def cmd_check_plan(args):
-    plans_dir = merged(cli_config_paths(common.git_root())).get('', {}).get('plans_dir', 'docs/plans')
+    plans_dir = runner_settings(cli_config_paths(common.git_root())).get('plans_dir', 'docs/plans')
     emit(dict(check_plan(args.plan, plans_dir), plan=args.plan))
 
 

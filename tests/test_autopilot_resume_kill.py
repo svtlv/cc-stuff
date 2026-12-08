@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+import autopilot_ready  # noqa: E402
 from autopilot_driver import common, sessions  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 import test_autopilot_kill as kill  # noqa: E402
@@ -54,10 +55,11 @@ class SupervisorKilled(kill.KillCase):
             'AUTOPILOT_WAKE': 'off', 'AUTOPILOT_TIMEOUTS': '', 'PYTHONUTF8': '1',
             'RALPHEX_CONFIG_DIR': none, 'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none,
             'TMUX': None, 'KITTY_LISTEN_ON': None,
-            'PATH': str(tools) + os.pathsep + os.environ['PATH']}
+            'PATH': autopilot_ready.tool_path(str(tools) + os.pathsep + os.environ['PATH'])}
         kill.git_out(self.dir, 'init', '-q', '-b', 'master', str(self.repo))
         (self.repo / PLAN).parent.mkdir(parents=True)
         (self.repo / PLAN).write_text(PLAN_TEXT, encoding='utf-8')
+        autopilot_ready.configs(self.repo)
         kill.git_out(self.repo, 'add', '.')
         kill.git_out(self.repo, 'commit', '-qm', 'init')
         kill.git_out(self.repo, 'checkout', '-qb', 'work')
@@ -272,6 +274,8 @@ class KilledWithAQueuedStop(SupervisorKilled):
     def queue_stop(self, folder):
         self.cli('stop', folder.name, '--after-task')
         self.at(folder, 'stop-queued')
+        # the supervisor logs the decision last: a kill before that leaves no line
+        self.wait(lambda: self.decisions('stop after the current', folder), 'the logged stop')
         self.assertTrue(self.st(folder)['stop_after'])
 
     def stopped(self, old, new, after):

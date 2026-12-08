@@ -34,11 +34,12 @@ CLI = SCRIPTS / 'autopilot.py'
 DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
-    backlog, chataccount, cleanup, common, delivery, designstart, epicmerge, flows, gitlock,
+    backlog, chataccount, cleanup, common, delivery, designstart, epicmerge, flows, gate, gitlock,
     journal, procinfo, publish, questions, runcmd, sessions, steps)
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_steps import EPIC, GH, GLAB, PLAN, SMALL  # noqa: E402
 
@@ -152,21 +153,22 @@ def reap(pids):
 
 def remove_folder(tmp):
     """Remove a TemporaryDirectory. Windows: a process that was just stopped can hold its files
-    for a moment after its end, so try again for a short time. Halfway, stop what the case left
-    running: a supervisor that is killed while it starts its runner leaves that runner."""
-    start, reaped = time.monotonic(), False
+    for a moment after its end, so try again for a short time. A supervisor that was stopped
+    while it started its runner leaves a runner that no state.json names: stop it too."""
+    start, looked = time.monotonic(), False
     while True:
         try:
             return tmp.cleanup()
         except PermissionError:
             waited = time.monotonic() - start
-            if os.name != 'nt' or reaped and waited >= 20:
+            if os.name != 'nt' or waited >= 20:
                 raise
-            if not reaped and waited >= 5:
-                reaped = True
-                name = Path(tmp.name).name  # unique, and the same in a short (8.3) path
-                reap(pid for pid, command in procinfo.process_list() or ()
-                     if name in command and pid != os.getpid())
+            if waited >= 2 and not looked:
+                looked = True
+                name = Path(tmp.name).name  # its random name: only this case uses it
+                for pid, command in procinfo.process_list() or ():
+                    if name in command and pid != os.getpid():
+                        stop_pid(pid)
             time.sleep(0.1)
 
 
@@ -477,7 +479,8 @@ class Harness(KillCase):
     def repo(self):
         repo = self.dir / 'repo'
         repo.mkdir()
-        for argv in (['init', '-q'], ['commit', '-q', '--allow-empty', '-m', 'init']):
+        autopilot_ready.configs(repo)
+        for argv in (['init', '-q'], ['add', '.'], ['commit', '-q', '-m', 'init']):
             subprocess.run(['git', *argv], cwd=repo, check=True, capture_output=True,
                            env={**os.environ, **GIT_ID})
         return repo
@@ -485,10 +488,11 @@ class Harness(KillCase):
     def test_run_killed_ends_the_real_cli_at_a_point_and_the_state_stays_sound(self):
         repo = self.repo()
         args = ['flow', 'start', '--kind', 'simple', '--task', 'add caching']
-        self.run_killed(args, 'state-write.tmp', cwd=repo)
+        env = autopilot_ready.isolated(self.dir)
+        self.run_killed(args, 'state-write.tmp', cwd=repo, env=env)
         self.assert_state_sound()
         self.assertEqual(list(self.state.rglob('flow.json')), [])  # killed before the rename
-        res = run_cli(args, self.state, cwd=repo)
+        res = run_cli(args, self.state, cwd=repo, env=env)
         self.assertEqual(res.returncode, 0, explain(res))
         flow = json.loads(res.stdout.strip().splitlines()[-1])['flow']
         self.assertTrue((self.state / 'flows' / flow / 'flow.json').is_file())
@@ -1105,10 +1109,11 @@ class RunNewWorktree(KillCase):
                'AUTOPILOT_BACKOFF': '0', 'AUTOPILOT_WAKE': 'off', 'RALPHEX_CONFIG_DIR': none,
                'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none, 'PYTHONUTF8': '1',
                'TMUX': None, 'KITTY_LISTEN_ON': None,
-               'PATH': str(tools) + os.pathsep + os.environ['PATH']}
+               'PATH': autopilot_ready.tool_path(str(tools) + os.pathsep + os.environ['PATH'])}
         if os.name == 'nt':  # the model CLIs of the case are .py files
             env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
         git_out(folder, 'init', '-q', '-b', 'master', str(repo))
+        autopilot_ready.configs(repo)
         (repo / 'README.md').write_text('readme\n', encoding='utf-8')
         (repo / 'gone.txt').write_text('gone\n', encoding='utf-8')
         git_out(repo, 'add', '.')
@@ -1458,8 +1463,9 @@ class ReservedLaunch(KillCase):
         for target, name, value in (
                 (sessions, 'require_tools', mock.Mock(return_value='/fake/ralphex')),
                 (sessions, 'review_capability',
-                 mock.Mock(return_value={'execution': ok, 'code_review': ok})),
-                (sessions, 'cli_config_paths', mock.Mock(return_value=[])),
+                 mock.Mock(return_value={'execution': ok, 'code_review': ok,
+                                        'codex_executor': ok})),
+                (gate, 'cli_config_paths', mock.Mock(return_value=[])),
                 (sessions, 'launch_supervisor', self.supervisor)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()

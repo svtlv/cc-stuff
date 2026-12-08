@@ -12,8 +12,12 @@ from .common import die, emit
 LINE_BREAK = re.compile(r'[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
 
 
-# secret keys: api_key, *_token (not bytes_per_token), *secret*, *password*
-SECRET_KEY = re.compile(r'(?i)(api_key|(?<!_per)_token$|^token$|secret|password|passwd)')
+# secret keys: api_key, *_token (not bytes_per_token), *secret*, *password*, *webhook_urls
+SECRET_KEY = re.compile(
+    r'(?i)(api_key|(?<!_per)_token$|^token$|secret|password|passwd|webhook_urls)')
+# a secret in an argument line, such as the `--api-key=<key>` of agrouter in claude_args
+SECRET_ARG = re.compile(
+    r'''(?i)(--api[-_]?key(?:=|\s+))("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+)''')
 
 HEADER_RE = re.compile(r'^\s*([#;]\s*)?\[([^\]]+)\]\s*$')
 
@@ -80,12 +84,13 @@ def ini_set(text, key, value, section=None, comment=None):
     return '\n'.join(lines) + '\n'
 
 
-def split_key(line):
+def split_key(line, delimiters='='):
     """(key, value) of a stripped config line the way the agrouter INI parser reads it, or None.
 
     A key in double quotes, triple double quotes or backticks ends at its closing quote, and
     text may follow that quote before the `=`. Any other key is the text before the first `=`.
-    A line with no `=` gives None (the agrouter parser rejects it).
+    A line with no `=` gives None (the agrouter parser rejects it). delimiters names the
+    characters that end a key, for a tool that reads more than `=`.
     """
     quote = ''
     if line[:1] == '"':
@@ -98,7 +103,7 @@ def split_key(line):
         if end < 0:
             return None
         key, start = line[len(quote):end].strip(), end + len(quote)
-    cut = line.find('=', start)
+    cut = min((i for i in (line.find(d, start) for d in delimiters) if i >= 0), default=-1)
     if cut < 0:
         return None
     return (key if quote else line[:cut].strip()), line[cut + 1:].strip()
@@ -129,15 +134,17 @@ def config_lines(text):
     return text.split('\n')
 
 
-def ini_active(text):
-    """Yield (section, key, value) for active lines.
+def ini_items(text, delimiters='='):
+    """Yield (start, stop, section, key, value) for section headers and active key lines.
 
-    A value that ends in a backslash continues on the next lines, as the agrouter parser reads it.
+    config_lines(text)[start:stop] holds the item; a header has the key None. A value that ends
+    in a backslash continues on the next lines, as the agrouter parser reads it.
     """
     section = None
     lines = config_lines(text)
     i = 0
     while i < len(lines):
+        start = i
         line = lines[i].strip()
         i += 1
         if not line or line[0] in '#;':
@@ -145,8 +152,9 @@ def ini_active(text):
         name = section_name(line)
         if name is not None:
             section = name
+            yield start, i, section, None, None
             continue
-        pair = split_key(line)
+        pair = split_key(line, delimiters)
         if not pair:
             continue
         key, value = pair
@@ -161,7 +169,52 @@ def ini_active(text):
                 if not value.endswith('\\'):
                     break
                 value = value[:-1]
-        yield section, key, value
+        yield start, i, section, key, value
+
+
+def ralphex_items(text):
+    """ini_items the way ralphex reads its config.
+
+    A key also ends at a `:`, and the keys of a `[DEFAULT]` section are top keys (section None).
+    """
+    for start, stop, section, key, value in ini_items(text, '=:'):
+        yield start, stop, None if section == 'DEFAULT' else section, key, value
+
+
+def reader(tool):
+    """The function that reads the lines of a config as tool does."""
+    return ralphex_items if tool == 'ralphex' else ini_items
+
+
+def quoted_rest(lines, stop, value):
+    """The lines that a value in triple quotes or backquotes takes after its first line."""
+    for quote in ('"""', '`'):
+        if value.startswith(quote) and quote not in value[len(quote):]:
+            end = next((i for i in range(stop, len(lines)) if quote in lines[i]), len(lines))
+            return range(stop, end + 1)
+    return range(0)
+
+
+def setting_spans(text, section, key, items=ini_items):
+    """[(start, end, value)] of each active line of key in section; config_lines(text)[start:end]
+    holds all lines of the setting, also those of a continued or quoted value."""
+    lines = config_lines(text)
+    found = []
+    for start, stop, where, name, value in items(text):
+        if (where, name) != (section, key):
+            continue
+        end = min(max(stop, quoted_rest(lines, stop, value).stop), len(lines))
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+        found.append((start, end, value))
+    return found
+
+
+def ini_active(text):
+    """Yield (section, key, value) for active lines (see ini_items)."""
+    for _, _, section, key, value in ini_items(text):
+        if key is not None:
+            yield section, key, value
 
 
 GO_FALSE = ('0', 'f', 'F', 'FALSE', 'false', 'False')  # what agrouter's Go ParseBool reads as false
@@ -192,8 +245,46 @@ def is_false(value):
     return unquote(value) in GO_FALSE
 
 
+def key_as_read(key):
+    """The name that a tool reads from key: no quotes, and no text from a `=` or a `:` on.
+
+    ralphex also ends a key name at a `:`.
+    """
+    return re.split('[=:]', key, maxsplit=1)[0].strip().strip('"\'`').strip()
+
+
+def names_secret(line):
+    """True when a word of a broken line names a secret."""
+    return any(map(SECRET_KEY.search, line.split()))
+
+
+def is_secret_key(key):
+    return bool(SECRET_KEY.search(key) or SECRET_KEY.search(key_as_read(key)))
+
+
 def redact(key, value):
-    return '<set>' if value and SECRET_KEY.search(key) else value
+    """value as an output can show it: a secret value and a secret argument read `<set>`."""
+    if not value:
+        return value
+    return '<set>' if is_secret_key(key) else SECRET_ARG.sub(r'\1<set>', value)
+
+
+def shown_line(key, value):
+    """The `key = value` line of config-show, with no secret.
+
+    A `name: value` line of ralphex with a `=` in its value reaches the driver with the start of
+    the value inside the key, so a secret one shows only its name.
+    """
+    if ':' in key and is_secret_key(key):
+        return f'{key_as_read(key)} = <set>'
+    return f'{key} = {redact(key, value)}'
+
+
+def is_private(key, value):
+    """True for a line that no repository file gets: a notify_* key (also empty) or a secret."""
+    if key_as_read(key).lower().startswith('notify_'):
+        return True
+    return bool(value) and (is_secret_key(key) or bool(SECRET_ARG.search(value)))
 
 
 LOCK_HELD_ENV = 'AUTOPILOT_CONFIG_LOCK_HELD'
@@ -208,6 +299,12 @@ def _repo_above(folder):
 def file_repo(path):
     """The git root of the repository that holds path, found from the file and not from the cwd."""
     return _repo_above(Path(path).expanduser().resolve().parent)
+
+
+def in_repository(path):
+    """True when path, with its links followed, is a file inside a Git repository."""
+    repo = file_repo(path)
+    return bool(repo) and Path(path).expanduser().resolve().is_relative_to(Path(repo).resolve())
 
 
 def lock_repo(path):
@@ -255,11 +352,14 @@ def config_set(args):
         value = args.value if args.value is not None else ''
     if args.value_stdin and not value:
         die('no value on stdin')
-    repo = file_repo(path)
-    if value and SECRET_KEY.search(args.key) and repo and \
-            path.resolve().is_relative_to(Path(repo).resolve()):
-        die(f'refusing to write the secret {args.key} into {path}: repository configs are '
-            'committed; store it in the global config or the environment')
+    # the messages name the argument only: its text can be a secret
+    for name, text in (('key', args.key), ('section', args.section), ('value', value)):
+        if text and LINE_BREAK.search(text):
+            die(f'refusing a line break in the {name}: it would add a second line to {path}')
+    if is_private(args.key, value) and in_repository(path):
+        die(f'refusing to write {key_as_read(args.key)} into {path}: repository configs are '
+            'committed, and a secret or a notify_* setting is personal; store it in the global '
+            'config (edit that file by hand when it is in a repository) or the environment')
     text = path.read_text(encoding='utf-8') if path.exists() else ''
     path.parent.mkdir(parents=True, exist_ok=True)
     if args.private and not common.WINDOWS:
@@ -282,7 +382,7 @@ def cmd_config_show(args):
         if section != last and section:
             out.append(f'[{section}]')
         last = section
-        out.append(f'{key} = {redact(key, value)}')
+        out.append(shown_line(key, value))
     print('\n'.join(out) if out else '(no active settings: template only)')
 
 
@@ -342,6 +442,28 @@ def merged(paths):
         if path.exists():
             for section, key, value in ini_active(read_config(path)):
                 data.setdefault(section or '', {})[key] = value
+    return data
+
+
+# ralphex takes an empty value of these keys as a value, so it replaces an earlier file
+EMPTY_REPLACES = ('executor', 'codex_model', 'codex_reasoning_effort', 'codex_sandbox',
+                  'external_review_tool')
+
+
+def runner_settings(paths):
+    """{key: value} of the runner config files paths as ralphex reads them; a later file wins.
+
+    See ralphex_items for the lines. Quotes around a value are dropped. An empty value sets
+    nothing, so the value of an earlier file stays, except for the keys of EMPTY_REPLACES.
+    """
+    data = {}
+    for path in paths:
+        if path.exists():
+            layer = {key: unquote(value).strip()
+                     for _, _, section, key, value in ralphex_items(read_config(path))
+                     if section is None and key is not None}
+            data.update((key, value) for key, value in layer.items()
+                        if value or key in EMPTY_REPLACES)
     return data
 
 

@@ -14,7 +14,7 @@ from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_R
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
     write_json)
-from ..ini import cli_config_paths, merged
+from ..ini import cli_config_paths, runner_settings
 from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
 from ..place import plan_branch
 from ..events import model_setup
@@ -140,7 +140,7 @@ class SupervisorCore(RestoreMixin):
         argv = self.meta['argv']
         if '--worktree' in argv:
             return 'flag'
-        cfg = merged(cli_config_paths(self.meta['repo'])).get('', {})
+        cfg = runner_settings(cli_config_paths(self.meta['repo']))
         return 'config' if cfg.get('use_worktree', '').lower() == 'true' else None
 
     def run_branch(self):
@@ -176,8 +176,8 @@ class SupervisorCore(RestoreMixin):
             code, out = common.run_quiet(['git', 'worktree', 'add', str(wt), branch], cwd=repo, timeout=60)
             if code != 0:
                 raise ResumeBlocked(f'cannot check out {branch} in {wt}: {out}')
-        if mode == 'config' or merged([cli_config_paths(None)[0], wt / '.ralphex/config']).get(
-                '', {}).get('use_worktree', '').lower() == 'true':
+        paths = [cli_config_paths(None)[0], wt / '.ralphex/config']
+        if mode == 'config' or runner_settings(paths).get('use_worktree', '').lower() == 'true':
             raise ResumeBlocked(
                 f'use_worktree = true would make the runner copy the unticked plan over the '
                 f'progress on {branch}; set use_worktree = false (or remove it) and start the run '
@@ -454,10 +454,10 @@ class SupervisorCore(RestoreMixin):
             if self.meta.get('executor') == 'claude' and category != 'limit' \
                     and self.state.get('phase') != 'external review' \
                     and CLAUDE_DOWN_RE.search('\n'.join(clean_line(l) for l in recent.splitlines())):
-                cfg = merged(cli_config_paths(self.meta['repo'])).get('', {})
-                cap = review_capability(self.meta['repo'], cfg)
+                cfg = runner_settings(cli_config_paths(self.meta['repo']))
+                codex = review_capability(self.meta['repo'], cfg)['codex_executor']
                 blocker = codex_fallback_blocker(self.meta['repo'], cfg, self.meta['argv'])
-                if cap['codex']['usable'] and not blocker:
+                if codex['usable'] and not blocker:
                     self.meta['argv'] = codex_fallback_args(self.meta['argv'])
                     self.meta['executor'] = 'codex'
                     write_json(self.sdir / 'session.json', self.meta)
@@ -470,7 +470,7 @@ class SupervisorCore(RestoreMixin):
                     self.event('restart', error=err, category='executor-fallback', delay_s=0,
                                restart=len(self.state['restarts']), executor='codex')
                     continue
-                reason = blocker if cap['codex']['usable'] else cap['codex']['reason']
+                reason = blocker if codex['usable'] else codex['reason']
                 self.state['status'] = 'failed'
                 log_decision(self.sdir, kind='recovery', by='autopilot',
                              text=f'Claude unavailable; Codex fallback unavailable: {reason}', reason=err)

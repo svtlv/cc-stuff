@@ -64,6 +64,14 @@ The runner-lifetime and reset-wake items have different required results. Persis
 - [Let `AP stop` stop a session whose supervisor has not registered yet](20261207-autopilot-stop-during-start.md) (P3).
   It prints `stopped`, but the runner starts.
 - [Keep the owner chat when a process with no chat id resumes a session](20261207-autopilot-resume-loses-owner.md) (P3).
+- [Isolate the resume tests from test runs of other checkouts](20261207-autopilot-resume-tests-match-other-checkouts.md) (P3).
+  A fixed plan path lets a runner of another worktree match, so the resume is refused.
+- [Keep notification secrets of a run log out of the chat](20261207-autopilot-runner-log-notification-secrets.md) (P2).
+  A ralphex send error can hold a webhook URL, and autopilot shows log lines.
+- [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).
+  Only the check of the repository tools skips the current folder today.
+- [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
+  A user config can change their results.
 
 ## Later (`worth: later`)
 
@@ -73,3 +81,5 @@ The runner-lifetime and reset-wake items have different required results. Persis
   First decide if autopilot may read the account id from `auth.json`.
 - [Settle an account switch after a resume of its half-started session](20261207-autopilot-switch-failed-not-settled.md) (P3).
 - [Register the `session-start` hook, or remove it](20261207-autopilot-session-start-hook.md) (P3).
+- [Simplify the agent rule and the setup lines of doctor](20261208-autopilot-simplify-setup-checks.md) (P3).
+  Four functions hold the agent rule, and doctor keys its setup lines by their text.

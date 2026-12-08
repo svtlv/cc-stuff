@@ -1,4 +1,5 @@
 """Read the runner's output: sections, plan review lines, model and router selections."""
+import codecs
 import json
 import os
 import re
@@ -18,19 +19,17 @@ class ScanMixin:
 
     def reader(self):
         fd = self.proc.stdout.fileno()
-        pending = b''
+        # a read can end inside a character; a bad byte becomes U+FFFD and holds nothing back
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
         partial = ''  # an unfinished line: a pipe read can end anywhere
-        while True:
+        chunk = True
+        while chunk:
             try:
                 chunk = os.read(fd, 4096)
             except OSError:
-                break
-            if not chunk:
-                break
-            pending += chunk
-            try:
-                text, pending = pending.decode('utf-8'), b''
-            except UnicodeDecodeError:
+                chunk = b''
+            text = decoder.decode(chunk, final=not chunk)
+            if not text:
                 continue
             with self.lock:  # survive.py swaps the log handle under this lock
                 self.buf += text

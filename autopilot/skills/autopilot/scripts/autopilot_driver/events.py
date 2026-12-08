@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from .common import ROUTER
-from .ini import cli_config_paths, merged
+from .ini import cli_config_paths, runner_settings
 from .docsconfig import parse_wrapper
 
 
@@ -30,7 +30,7 @@ def model_setup(repo, cli_args=(), executor='claude'):
     names = [str(paths[0]).replace(str(Path.home()), '~'), '.ralphex/config']
     specs = {}
     for path, name in zip(paths, names):
-        for key, value in merged([path]).get('', {}).items():
+        for key, value in runner_settings([path]).items():
             if key in SPEC_FLAGS or key in ('codex_model', 'codex_reasoning_effort'):
                 specs[key] = {'value': value, 'where': f'{key} = {value} in {name}'}
     args = list(cli_args or [])
@@ -40,7 +40,7 @@ def model_setup(repo, cli_args=(), executor='claude'):
                 args[i + 1] if arg == flag and i + 1 < len(args) else None
             if value is not None:
                 specs[key] = {'value': value, 'where': f'{flag}={value} on the run'}
-    eff = merged(paths).get('', {})
+    eff = runner_settings(paths)
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
     return {'specs': specs, 'executor': executor or 'claude',
             'routed': {'claude': ROUTER in eff.get('claude_command', ''),

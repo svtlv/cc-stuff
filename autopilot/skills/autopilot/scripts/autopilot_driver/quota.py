@@ -90,7 +90,7 @@ import sys
 from pathlib import Path
 
 from . import account, common, hostenv, limits, sessions
-from .ini import cli_config_paths, merged
+from .ini import cli_config_paths, runner_settings
 from .patterns import LIMIT_LINE_RE, STRONG_LIMIT_RE
 from .quotadisk import (  # noqa: F401
     by_time, CLOCK_SKEW_S, disk_step, epoch, free, fresh, iso_epoch, limited, number,
@@ -115,7 +115,7 @@ FAILURES = ((re.compile(r'(?i)not logged in|/login|invalid api key|authenticatio
 def default_cli():
     """The executor of the repository config, else `claude`."""
     try:
-        effective = merged(cli_config_paths(common.git_root())).get('', {})
+        effective = runner_settings(cli_config_paths(common.git_root()))
         value = effective.get('executor')
     except (OSError, ValueError):
         value = None

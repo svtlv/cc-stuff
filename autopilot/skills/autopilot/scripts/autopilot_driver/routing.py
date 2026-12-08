@@ -19,6 +19,9 @@ Settled answers of Story 16 (built in, no config key):
 - A worker of type `watch` only waits. It skips agrouter: the cheapest model, effort `low`
   (`haiku` for Claude, `gpt-6-luna` for Codex), only when the router catalog enables it. The
   catalog has no prices, so the two names are fixed here.
+- A repository that uses no router (`gate.router_needed`, the "No router" setup) gets the host
+  default with no agrouter call, also when the user has a global classifier key. The check comes
+  after the watch rule and before the cache, so a switch of the router takes effect at once.
 - The agrouter call has a fixed timeout of 20 seconds, so a hung router delays a worker start
   by that time at most, once for each role and type.
 - An effort passes only when the router catalog lists it for that model.
@@ -34,8 +37,8 @@ Settled answers of Story 16 (built in, no config key):
   agrouter sends the doc text to the classifier of the user. Paths of the global config of the
   user may point anywhere (shared docs).
 
-Layer: this module sits with `capabilities`. It imports `capabilities`, `docsconfig`, `ini`
-and `common`.
+Layer: this module sits above `gate`. It imports `gate`, `capabilities`, `classifier`,
+`docsconfig`, `ini` and `common`.
 """
 import argparse
 import json
@@ -44,9 +47,12 @@ from pathlib import Path
 
 from . import common
 from .capabilities import router_catalog
+# `autopilot-setup` writes one of these providers into the repository
+from .classifier import PROVIDERS as KNOWN_PROVIDERS
 from .docsconfig import claude_docs
-from .ini import (cli_config_paths, config_lines, key_name, merged, read_config, section_name,
-                  split_key, unquote)
+from .gate import router_needed
+from .ini import (cli_config_paths, config_lines, key_name, read_config, runner_settings,
+                  section_name, split_key, unquote)
 
 HOSTS = ('claude', 'codex')
 TYPES = ('watch', 'plan', 'run', 'review')
@@ -127,6 +133,15 @@ def watch_route(host, catalog):
             'by': 'rule', 'reason': 'watch-only worker: cheapest model, no agrouter call'}
 
 
+def uses_router(repo):
+    """False for a repository with "No router". True when the driver cannot read the runner
+    config: agrouter then decides, as without this check."""
+    try:
+        return router_needed(repo)
+    except (OSError, ValueError):
+        return True
+
+
 def decision_json(text):
     """The decision object of the router output (the whole text, else its last line)."""
     lines = [text] + [line for line in reversed((text or '').splitlines()) if line.strip()]
@@ -180,7 +195,7 @@ def routing_docs(repo):
     try:
         paths = cli_config_paths(repo)
         # read each layer once: the check of the source and the doc paths use the same text
-        layers = [merged([path]).get('', {}) for path in paths]
+        layers = [runner_settings([path]) for path in paths]
         cfg = {}
         for layer in layers:
             cfg.update(layer)
@@ -203,7 +218,6 @@ def failure_text(reason):
 
 
 UNSAFE_KEYS = ('url', 'api_key', 'classifier_provider')
-KNOWN_PROVIDERS = ('typesafe', 'openai')  # `autopilot-setup` writes one of them into the repository
 
 
 def known_provider_line(line):
@@ -341,6 +355,9 @@ def route_agent(flow, role, kind, brief, host, repo):
     catalog = catalog_or_none(repo)
     if kind == 'watch':
         return watch_route(host, catalog), False
+    if not uses_router(repo):
+        return host_default('this repository uses no router: agrouter was not called',
+                            by='rule'), False
     brief = str(Path(brief).absolute())
     try:
         found = Path(brief).is_file()

@@ -10,14 +10,15 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, common, hostenv, jobs
+from . import account, common, gate, hostenv, jobs
 from .common import (
-    die, emit, find_cli, log_decision, now, read_json, ROUTER, SCRIPT,
+    die, emit, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
-from .ini import cli_config_paths, merged
+from .findcli import find_cli
 from .timing import load_policy
 from .capabilities import (
-    codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review)
+    codex_fallback_args, codex_fallback_blocker, review_capability, runner_has_plan_review,
+    sandbox_advice)
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
 from .layout import context_block, detect_layout, ensure_safety_rules
@@ -61,6 +62,49 @@ def cmd_list(args):
     emit({'sessions': list_sessions(common.git_root(), args.all)[:20]})
 
 
+def standalone_sessions(flow, repo):
+    """The session.json of each session of this repository that records the flow id."""
+    root = state_root() / 'sessions'
+    if not flow or not root.is_dir():
+        return []
+    metas = (read_json(d / 'session.json') for d in root.iterdir())
+    return [m for m in metas
+            if isinstance(m, dict) and m.get('flow') == flow and in_repo(m, repo)]
+
+
+def flow_exists(flow, repo):
+    """A flow with flow.json, or a standalone flow: a session.json of this repository records
+    the id that the driver made, and a later command passes it on."""
+    return load_flow(flow) is not None or bool(standalone_sessions(flow, repo))
+
+
+def path_mark(flow, repo, source=None):
+    """True when a new session gets the PATH rule of new work (launch_env).
+
+    A resume takes the mark of its source session. A session of a flow takes the mark of its
+    flow.json, and of a standalone flow the mark of its newest session. A new session with no
+    flow has the mark. A flow or session of an older version has none, so its PATH stays.
+    """
+    if source:
+        marked = read_json(state_root() / 'sessions' / source / 'session.json', {}) or {}
+    else:
+        marked = load_flow(flow)
+        if marked is None:
+            found = standalone_sessions(flow, repo)
+            if not found:
+                return True
+            marked = max(found, key=lambda m: m.get('created') or 0)
+    return marked.get('path_rule') is True
+
+
+def require_setup(flow, cli_args):
+    """The setup gate (gate.require_ready) of plan, plan-review and run with no existing flow.
+    Outside a repository the launch refuses anyway."""
+    repo = common.git_root()
+    if repo and not flow_exists(flow, repo):
+        gate.require_ready(repo, cli_args)
+
+
 def write_shims(sdir, bindir):
     """The fzf and editor shims of a runner, in bindir. Each one holds the session folder in
     its own text, so the runner environment never names it."""
@@ -80,13 +124,15 @@ def write_shims(sdir, bindir):
     return bindir
 
 
-def require_tools():
-    """Stop before anything starts when the runner or the router is missing."""
+def require_tools(cli_args=()):
+    """Stop before anything starts when the runner, or a router that is needed, is missing."""
     cli = find_cli()
     missing = [] if cli else ['ralphex.windows']
     # AUTOPILOT_NO_ROUTER=1 skips the router check (tests with a fake runner)
     if not shutil.which(ROUTER) and not os.environ.get('AUTOPILOT_NO_ROUTER'):
-        missing.append(ROUTER)
+        repo = common.git_root()
+        if gate.router_needed(repo, gate.effective_config(repo, cli_args)):
+            missing.append(ROUTER)
     if missing:
         die(f"not installed: {', '.join(missing)}; run the autopilot-setup skill first")
     return cli
@@ -135,16 +181,29 @@ def wait_for_registration(job, sdir, wait_s):
     return exited, read_json(sdir / 'state.json', {})
 
 
+def launch_env(record, path_rule):
+    """The environment of a supervisor and its runner under the account record.
+
+    start_job uses it, and so does a check that must see what a run gets. path_rule: the PATH
+    has no folder that ends with the chat session (path_mark).
+    """
+    env = account.env_for(record, hostenv.clean_env())
+    if path_rule and 'PATH' in env:
+        # the chat and the account that runs can have different config folders
+        env['PATH'] = hostenv.without_session_folders(env['PATH'], os.environ, env)
+    # the launcher may use the fallback root below .git when the home folder is read-only for
+    # it; the supervisor (no sandbox) must then look at the same folder for flows and questions
+    env['AUTOPILOT_STATE_DIR'] = str(common.state_root())
+    return env
+
+
 def start_job(sdir, repo, force=None):
     """Start `_supervise` as a user job (see jobs.py); the handle knows how it started."""
     argv = [sys.executable, str(SCRIPT), '_supervise', str(sdir)]
     # the supervisor and its runner run under the account that session.json records: it is passed
     # on purpose and not left to inheritance (a session with no record keeps the environment)
-    record = (read_json(sdir / 'session.json', {}) or {}).get('account')
-    env = account.env_for(record, hostenv.clean_env())
-    # the launcher may use the fallback root below .git when the home folder is read-only for
-    # it; the supervisor (no sandbox) must then look at the same folder for flows and questions
-    env['AUTOPILOT_STATE_DIR'] = str(common.state_root())
+    meta = read_json(sdir / 'session.json', {}) or {}
+    env = launch_env(meta.get('account'), meta.get('path_rule') is True)
     return jobs.launch_job(argv, repo, sdir / 'supervisor.log', sdir, env, force=force)
 
 
@@ -288,24 +347,39 @@ def finish_launch(sdir, meta, flow):
     return session_result(sdir, meta, st)
 
 
-def new_command(cli, kind, target, cli_args, repo, prompt, review_only):
+def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing=False):
     """(session.json keys, decisions to log) of a new session: the runner argv with the flags
-    that autopilot adds, and the executor that is usable now (none ends the command)."""
-    effective = merged(cli_config_paths(repo)).get('', {})
-    executor = 'codex' if '--codex' in cli_args else (effective.get('executor') or 'claude')
-    capabilities = review_capability(repo, dict(effective, executor=executor))
+    that autopilot adds, and the executor that is usable now (none ends the command). A login
+    that the driver cannot check never ends it. existing: a session of an existing flow, which
+    a failed Codex sandbox never stops. A decision is (text, reason[, kind])."""
+    effective = gate.effective_config(repo, cli_args)
+    executor = effective.get('executor') or 'claude'
+    capabilities = review_capability(repo, dict(effective, executor=executor), existing)
     execution = capabilities['execution']
+    codex = capabilities['codex_executor']  # Codex as the one that does the work
     fallback, decisions = {}, []
     if not execution['usable']:
-        if not execution['fallback']:
-            die(f"{execution['reason']}; run autopilot-setup or log in before starting")
-        blocker = codex_fallback_blocker(repo, effective, cli_args)
-        if blocker:
+        blocker = codex_fallback_blocker(repo, effective, cli_args) \
+            if execution['fallback'] else None
+        if execution['fallback'] and not blocker:
+            cli_args = codex_fallback_args(cli_args)
+            executor, fallback = 'codex', {'executor_fallback_reason': execution['reason']}
+            decisions.append(('switched this session to the Codex executor; phase models reset '
+                              'to routing', execution['reason']))
+        elif execution['state'] is None:
+            decisions.append((f'started the {executor} executor with a login that is not checked',
+                              execution['reason'], 'note'))
+        elif blocker:
             die(f"{execution['reason']}; {blocker}")
-        cli_args = codex_fallback_args(cli_args)
-        executor, fallback = 'codex', {'executor_fallback_reason': execution['reason']}
-        decisions.append(('switched this session to the Codex executor; phase models reset to '
-                          'routing', execution['reason']))
+        elif 'fix' in codex:  # the sandbox check failed
+            other = '' if executor == 'codex' else f"; Codex cannot take over: {codex['reason']}"
+            die(f"{execution['reason']}{other}; {sandbox_advice(codex)}")
+        else:
+            die(f"{execution['reason']}; run autopilot-setup or log in before starting")
+    if executor == 'codex' and codex.get('sandbox'):
+        failed = codex['sandbox']
+        decisions.append(('started the Codex executor although its sandbox check failed',
+                          f"{failed['reason']}; {sandbox_advice(failed)}", 'note'))
     argv = [cli, '--no-color']
     if kind == 'plan':
         argv += ['--plan-review', target] if review_only else ['--plan', prompt or target]
@@ -354,7 +428,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     folder without it is a launch that a kill stopped early, and nothing reads it. With
     restore_from in extra (a resume), the runner command is the one of that session.
     """
-    cli = require_tools()
+    cli = require_tools(cli_args)
     repo = common.git_root()
     if not repo:
         die('not inside a git repository')
@@ -371,7 +445,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     review_only = (extra or {}).get('mode') == 'review'
     source = (extra or {}).get('restore_from')
     command, decisions = resumed_command(source, cli) if source else new_command(
-        cli, kind, target, cli_args, repo, prompt, review_only)
+        cli, kind, target, cli_args, repo, prompt, review_only, flow_exists(flow, repo))
     stamp = time.strftime('%Y%m%d-%H%M%S')
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
@@ -405,8 +479,9 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
                      text='the runner has no plan review: the plan gets no review by another model',
                      reason=f'{Path(cli).name} is older than v1.7.0-windows.4; upgrade it with '
                             'autopilot-setup')
-    for text, reason in decisions:
-        log_decision(sdir, kind='decision', by='autopilot', text=text, reason=reason)
+    for text, reason, *noted in decisions:
+        log_decision(sdir, kind=noted[0] if noted else 'decision', by='autopilot', text=text,
+                     reason=reason)
     wt = (extra or {}).get('worktree') or {}
     if wt.get('moved'):
         names = ', '.join(wt['moved'][:8]) + (f" (+{len(wt['moved']) - 8} more)"
@@ -431,6 +506,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}',
         'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
+        'path_rule': path_mark(flow, repo, source),  # extra wins: the mark of an open journal
         **({'baseline': baseline} if baseline is not None else {}),
         **({'queue_prompts': True} if queued else {}), **(extra or {})})
     job = launch_supervisor(sdir, repo, flow)
@@ -468,6 +544,7 @@ def cmd_plan(args):
         desc = desc or brief
     if not desc:
         die('plan needs --desc, or --flow and --step for a story of a design')
+    require_setup(args.flow, args.cli_args)
     prompt, extra = plan_prompt(desc, repo, getattr(args, 'no_context', False))
     start_session('plan', desc, args.cli_args, args.max_restarts, args.flow,
                   extra={**step_extra, **extra}, prompt=prompt)
@@ -478,6 +555,7 @@ def cmd_plan_review(args):
     plan = Path(args.plan)
     if not plan.is_file():
         die(f'plan file not found: {plan}')
+    require_setup(args.flow, args.cli_args)
     start_session('plan', args.plan, args.cli_args, args.max_restarts, args.flow,
                   extra={'mode': 'review'})
 

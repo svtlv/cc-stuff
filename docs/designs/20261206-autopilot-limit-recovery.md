@@ -16,9 +16,9 @@
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
 | 4 | Resume every autopilot process at its exact step | 2 | done | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | [#14](https://github.com/svtlv/cc-stuff/pull/14) |
 | 5 | Record the account and probe the quota | 1 | done | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | [#7](https://github.com/svtlv/cc-stuff/pull/7) |
-| 6 | Follow an account switch at any stage | 4, 5 | running | `docs/plans/20261207-autopilot-story-6-follow-an-account-switch-at-any-stage.md` | `feature/autopilot-limit-recovery-6-follow-an-account-switch-at-any-stage` | — |
+| 6 | Follow an account switch at any stage | 4, 5 | running | `docs/plans/20261207-autopilot-story-6-follow-an-account-switch-at-any-stage.md` | `feature/autopilot-limit-recovery-6-follow-an-account-switch-at-any-stage` | [#17](https://github.com/svtlv/cc-stuff/pull/17) |
 | 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
-| 8 | Restart lost supervisors with a watchdog | 1, 4 | queued | — | — | — |
+| 8 | Restart lost supervisors with a watchdog | 1, 4 | running | `docs/plans/20261207-autopilot-story-8-restart-lost-supervisors-with-a-watchdog.md` | `feature/autopilot-limit-recovery-8-restart-lost-supervisors-with-a-watchdog` | [#18](https://github.com/svtlv/cc-stuff/pull/18) |
 | 9 | Wake the chat at the reset and continue the flow | 6, 8 | queued | — | — | — |
 | 10 | Count a task as done only with its commit | none | done | `docs/plans/20261206-autopilot-story-10-count-a-task-as-done-only-with-its-commit.md` | `feature/autopilot-limit-recovery-10-count-a-task-as-done-only-with-its-commi` | [#6](https://github.com/svtlv/cc-stuff/pull/6) |
 | 11 | Open a ready pull request when a stopped run finished | 2, 10 | done | `docs/plans/20261206-autopilot-story-11-ready-pr-after-stopped-run.md` | `feature/autopilot-limit-recovery-11-open-a-ready-pull-request-when-a-stopped` | [#13](https://github.com/svtlv/cc-stuff/pull/13) |
@@ -30,7 +30,7 @@
 | 17 | Clean Windows process launches | 1 | done | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | [#11](https://github.com/svtlv/cc-stuff/pull/11) |
 | 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17, 20 | queued | — | — | — |
 | 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
-| 20 | Make the setup clear for new and existing users | none | running | `docs/plans/20261207-autopilot-story-20-make-the-setup-clear.md` | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | — |
+| 20 | Make the setup clear for new and existing users | none | done | `docs/plans/20261207-autopilot-story-20-make-the-setup-clear.md` | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | [#16](https://github.com/svtlv/cc-stuff/pull/16) |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
@@ -542,7 +542,7 @@ setup ─▶ check ─────┼─ existing user, all ready ────�
   The user can make an item not required with a changed setup (for example run without the router, or remove a wrong tool from the list), never by a silent skip. After the last item, setup says that all is ready and continues with the original request. The gate is only at the start of new work: it never stops a running flow, a resume or a limit recovery.
 - **Final check before the start.** The last step of setup proves that nothing of the setup will stop the flow later. It checks by use, not only by "the file exists", and in the environment that the runner gets (the clean environment of Story 1), because the `PATH` of the chat can differ:
   - each required tool starts and gives its version;
-  - the agents are logged in, and the router makes one real decision with the key (one paid classifier request, after a yes; a refused key goes back to the key question);
+  - the agents are logged in, and the router makes one real decision with the key (one paid router decision, after a yes; the yes covers the retries of agrouter after an overload answer, so it can be more than one paid request; a refused key goes back to the key question);
   - Git can reach the remote without a password prompt, and `gh` or `glab` is logged in when pull requests are on;
   - the repository is ready to build: its dependencies are installed, and its build or its shortest check passes once (setup names the command and asks first when it is slow or changes files). A failure of the project's own code is reported, but it is not a setup problem and does not block.
 
@@ -612,9 +612,9 @@ The plan of each story settles the questions of its rows and records the answer.
 | 23 | 15 | How does `doctor` detect ralphex session resume? | A minimum version constant, as `PLAN_REVIEW_MIN`, set when the ralphex epic ships; `unknown` when the version cannot be read. |
 | 24 | 16 | How to map an agrouter model id to a Claude Code `Agent` model | By family (`opus`, `sonnet`, `haiku`, `fable`); else the host default. |
 | 25 | 16 | How long does the `route-agent` cache keep a decision? | For the flow, per worker role and brief type. Built-in default, not a config key. |
-| 26 | 20 | Does a repository that is configured without the router need the key? | No. `doctor` does not list the key when the repository config exists and does not use agrouter. |
-| 27 | 20 | Does setup still offer to paste the key in the chat? | No: a pasted key stays in the chat history. The editor is the default and the environment variable is the other way. A key that the user pastes anyway is stored and never printed. |
-| 28 | 20 | Where does setup remember the last template of each tool? | In the autopilot state folder, per tool and version: the key names and built-in values of the template, never a value of the user. With no record (the first start after 2.1.0), it records the installed version and asks only about settings that are not valid now. |
+| 26 | 20 | Does a repository that is configured without the router need the key? | No. `doctor` does not list the key when the repository config exists and does not use agrouter. **Settled in the Story 20 plan:** as proposed. A repository with a `.ralphex/config` that does not use agrouter needs neither agrouter nor the key, and `plan` and `run` do not ask for agrouter. Without a repository config, both are needed. |
+| 27 | 20 | Does setup still offer to paste the key in the chat? | No: a pasted key stays in the chat history. The editor is the default and the environment variable is the other way. A key that the user pastes anyway is stored and never printed. **Settled in the Story 20 plan:** as proposed. Setup stores a pasted key with `--value-stdin`. The same rule covers notification secrets. |
+| 28 | 20 | Where does setup remember the last template of each tool? | In the autopilot state folder, per tool and version: the key names and built-in values of the template, never a value of the user. With no record (the first start after 2.1.0), it records the installed version and asks only about settings that are not valid now. **Settled in the Story 20 plan:** the record is `config-templates.json` in the autopilot state folder. It also holds the comment text of each template, which shows a new choice of a setting. It never holds a value of the user, a secret or the error text of a tool. |
 | 29 | 20 | Does a failed Codex sandbox block a setup that uses `danger-full-access`? | **Settled by the user (12:11, 12:13):** no, that mode works without a block. The Codex reviews of a Claude setup run in a sandbox, so a failed check makes Codex not usable for them. |
 
 ## 8. Decision log

@@ -283,17 +283,6 @@ def command_kwargs(argv):
     return {'args': argv}
 
 
-def find_cli():
-    override = os.environ.get('AUTOPILOT_CLI')
-    if override:
-        return shutil.which(override) or override
-    for name in CLI_NAMES:
-        path = shutil.which(name)
-        if path:
-            return path
-    return None
-
-
 def git_root(start=None):
     code, out = run_quiet(['git', 'rev-parse', '--show-toplevel'], cwd=start)
     return str(Path(out).resolve()) if code == 0 and out else None

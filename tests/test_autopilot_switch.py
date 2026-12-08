@@ -1961,7 +1961,7 @@ class RealResume(resumes.ResumeCase):
     def test_a_refused_launch_gives_its_reason_and_the_user_resumes(self):
         ctx = self.switch_case()
         with mock.patch.object(sessions, 'require_tools',
-                               side_effect=lambda: common.die('not installed: agrouter')):
+                               side_effect=lambda *_: common.die('not installed: agrouter')):
             for _ in range(2):
                 result, _ = self.poll(ctx)
         value = result['sessions'][resumes.OLD]
