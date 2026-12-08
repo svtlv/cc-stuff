@@ -138,6 +138,18 @@ def repo_args(url, folder=None):
     return ['--repo', repo] if repo else []
 
 
+def view_argv(host, url, fields):
+    """The command that reads the pull or merge request at url ('github' or 'gitlab').
+
+    fields: what gh puts in its JSON; glab prints all of them. The URL names the repository; glab
+    takes only the number, so the repository is apart.
+    """
+    if host == 'github':
+        return ['gh', 'pr', 'view', url, '--json', fields]
+    return ['glab', 'mr', 'view', url.rstrip('/').rsplit('/', 1)[-1], '--repo',
+            url.split('/-/')[0], '--output', 'json']
+
+
 def remote_url(folder, remote, push=True):
     """The URL that Git uses for remote, '' when there is none.
 

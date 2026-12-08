@@ -18,9 +18,9 @@ After an account switch (switchreport.FlowSwitch) the chat gets one more item, f
 that still must move: their parts get none. And a worker that was silent since then gets `continue`
 under its own label, in place of `watch` and `new-worker`: it can be alive or gone.
 
-A part whose claim has a handoff (`flow handoff`) gets no `watch` and no `question wait` while the
-driver waits. When it is due, the item goes to a new worker under the same label, with the record
-in its brief, and counts no restart.
+A part whose claim has a handoff (`flow handoff`) gets no `watch`, no `question wait` and, for a
+CI wait, no `merge` while the driver waits. When it is due, the item goes to a new worker under
+the same label, with the record in its brief, and counts no restart.
 """
 import collections
 import os
@@ -28,7 +28,7 @@ import re
 import shlex
 from pathlib import Path
 
-from . import common, guard, handoff, journal, switchreport
+from . import ciwait, common, guard, handoff, journal, switchreport
 from .common import read_json
 from .flows import (
     claim_key, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
@@ -197,7 +197,9 @@ class Part:
         if s and s['status'] != 'done' and not self.published_end(s):
             return self.resume(s)
         todo = self.next_flow_step() if self.sid is None else self.next_story_step()
-        if todo == '' and self.handed:  # the state names no next stage: the handoff does
+        if self.handed and self.handed.get('ci'):
+            todo = self.after_checks(todo)
+        elif todo == '' and self.handed:  # the state names no next stage: the handoff does
             todo = Step(self.handed['stage'], self.due)
         if isinstance(todo, str):
             return todo
@@ -215,6 +217,16 @@ class Part:
         lost = s and self.handed.get('question') and session_lost(s['st'])
         return self.resume(s) if s and (lost or self.data.switch.why_stopped(s['session'])) \
             else None
+
+    def after_checks(self, todo):
+        """The next Step after a CI wait. The state can call the part finished (a published
+        run), but the result of the checks still needs a worker. And a story merge is the next
+        step only when that result allows it."""
+        if isinstance(todo, str):
+            return Step(self.handed['stage'], self.due)
+        if todo.stage == 'merge' and not ciwait.allows_merge(self.handed):
+            return Step(self.handed['stage'], f'{self.due}: look at the request before any merge')
+        return todo
 
     def outdated(self, op):
         """True when a newer session, which the operation did not start, carries on the work. A

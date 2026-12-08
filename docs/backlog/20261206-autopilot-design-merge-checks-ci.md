@@ -20,4 +20,5 @@ priority: P2
 
 ## Related work
 
-- None recorded.
+- `ciwait.look_up` reads the checks of a pull or merge request (Story 9, `flow handoff --ci`). `design merge` can use it.
+- After a failed CI wait, `flow recover` gives no merge command. But the claim of the new worker removes that result. If this worker is then lost, `flow recover` gives the merge command again.

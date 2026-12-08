@@ -2,7 +2,8 @@
 
 The record is `handoff` on the claim of the worker in flow.json:
 
-    {session, seen: {session, seq}  or  question,  next, stage, step, branch, folder, t}
+    {session, seen: {session, seq}  or  question  or  ci, checks,
+     next, stage, step, branch, folder, t}
 
 While a claim has one, its worker is not lapsed (`flows.lapsed_workers`) and no line asks for a
 worker of its sessions. A new claim of the part ends it. `due` says when the chat needs a worker
@@ -13,17 +14,20 @@ again. It only reads:
                A lost one counts only when no resume and no account switch explains the loss.
     question   it is not open any more. A question of a session prompt gets no handoff of its
                own: the queue sends that answer to the runner, so its worker hands off the session.
+    ci         the checks of the pull request have a result (ciwait). `flow next` looks them
+               up (`poll_checks`) and keeps the result in `checks`.
 
 Layer: above `acctswitch`, below `flowwatch`.
 """
+import contextlib
 import os
 from pathlib import Path
 
-from . import acctswitch, common, guard, sessions
+from . import acctswitch, ciwait, common, guard, sessions
 from .common import read_json
 from .flows import (
-    FlowError, edit_flow, flow_questions, renew_lease, require_flow, run_flow_command, step_id,
-    story_label)
+    FlowError, edit_flow, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
+    step_id, story_label)
 from .waiting import held_claims
 from .watch import answer_pending, claimed, events_since, one_line
 
@@ -55,6 +59,8 @@ def due(flow, record, metas):
     """
     if record.get('question'):
         return question_due(flow, record['question'])
+    if record.get('ci'):
+        return ciwait.why(record)
     return session_due(flow, record, metas)
 
 
@@ -132,6 +138,32 @@ def needed(flow, info, metas):
     return out
 
 
+def poll_checks(flow):
+    """Look up the checks of each CI handoff whose next lookup is due; `flow next` calls it at
+    each poll.
+
+    The lookup runs outside the flow lock. Its result goes only to the handoff that asked for
+    it: a claim that came meanwhile ended that one.
+    """
+    info = load_flow(flow) or {}
+    if info.get('state') == 'stopped':
+        return
+    repo, steps = info.get('repo'), info.get('steps') or {}
+    for label, claim in held_claims(info).items():
+        asked = claim['handoff']
+        if not asked.get('ci') or step_ended(steps.get(step_id(claim.get('step'))) or {}) \
+                or not ciwait.poll_due(asked, common.now()):
+            continue
+        seen = ciwait.look_up(asked['ci'], repo if repo and os.path.isdir(repo) else None)
+        with contextlib.suppress(FlowError, common.LockTimeout):  # the next poll asks again
+            with edit_flow(flow) as fresh:
+                mine = (fresh.get('workers') or {}).get(label) or {}
+                record = mine.get('handoff') or {}
+                if mine.get('state') == 'active' \
+                        and (record.get('ci'), record.get('t')) == (asked['ci'], asked['t']):
+                    record['checks'] = ciwait.advance(record, seen, common.now())
+
+
 def driver_waits(info, metas):
     """The sessions whose wait the driver took over: no line asks for a worker of them.
 
@@ -153,7 +185,7 @@ def driver_waits(info, metas):
 
 # --- the record
 
-def record(flow, worker, text, session=None, question=None):
+def record(flow, worker, text, session=None, question=None, ci=None):
     """`flow handoff`: store on the claim of worker what it waits for and what comes next."""
     info = require_flow(flow)
     if info.get('state') == 'stopped':
@@ -166,6 +198,8 @@ def record(flow, worker, text, session=None, question=None):
     step = step_id(claim.get('step'))
     if session:
         what, folder = session_target(flow, info, session, step, worker)
+    elif ci is not None:
+        what, folder = ci_target(info, ci, step)
     else:
         what, folder = question_target(flow, info, question, step)
     branch = guard.current_branch(folder) if folder and os.path.isdir(folder) else None
@@ -209,8 +243,22 @@ def question_target(flow, info, qid, step):
     if q.get('session'):
         raise FlowError(f"question {qid} holds a prompt of session {q['session']}, and the queue "
                         f"sends its answer to the runner: use --session {q['session']}")
+    return {'question': qid}, work_folder(info, step)
+
+
+def ci_target(info, url, step):
+    """(the record fields of a CI handoff, the folder of its work)."""
+    folder = work_folder(info, step)
+    problem = ciwait.problem(url.strip(), folder)
+    if problem:
+        raise FlowError(problem)
+    return {'ci': url.strip()}, folder
+
+
+def work_folder(info, step):
+    """The worktree of the story of step, else a checkout of the flow."""
     story = (info.get('steps') or {}).get(step) or {}
-    return {'question': qid}, story.get('worktree') or checkout_of(info)
+    return story.get('worktree') or checkout_of(info)
 
 
 def checkout_of(info):
@@ -222,4 +270,5 @@ def checkout_of(info):
 
 
 def cmd_flow_handoff(args):
-    run_flow_command(record, args.flow, args.worker, args.next, args.session, args.question)
+    run_flow_command(record, args.flow, args.worker, args.next, args.session, args.question,
+                     args.ci)

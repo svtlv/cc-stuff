@@ -218,13 +218,13 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 - Create: `ciwait.py`
 - Modify: `handoff.py`, `waitcli.py`, `flowwatch.py`, `recover.py`, `references/driver.md`, `tests/test_autopilot_handoff.py`
 
-- [ ] Add `--ci <pull request URL>` to `flow handoff`.
-- [ ] Read checks with `gh pr view <url> --json state,statusCheckRollup`, or with `glab mr view` and its pipeline status. Reuse the `remotes` helpers.
-- [ ] Poll about once a minute inside `flow next`, with no model call. Store the result.
-- [ ] Due on passed, failed, closed or merged, on no checks after 5 minutes, and after 10 lookup errors.
-- [ ] While a CI handoff is not due, `flow recover` gives no `merge` item for its open pull request.
-- [ ] Write tests with fake `gh` and `glab`: each result, a long CI wait with no worker, no `merge` item before the checks end.
-- [ ] Run the project test suite. It must pass before Task 9.
+- [x] Add `--ci <pull request URL>` to `flow handoff`.
+- [x] Read checks with `gh pr view <url> --json state,statusCheckRollup`, or with `glab mr view` and its pipeline status. Reuse the `remotes` helpers.
+- [x] Poll about once a minute inside `flow next`, with no model call. Store the result.
+- [x] Due on passed, failed, closed or merged, on no checks after 5 minutes, and after 10 lookup errors.
+- [x] While a CI handoff is not due, `flow recover` gives no `merge` item for its open pull request.
+- [x] Write tests with fake `gh` and `glab`: each result, a long CI wait with no worker, no `merge` item before the checks end.
+- [x] Run the project test suite. It must pass before Task 9.
 
 ### Task 9: Expired login
 
@@ -320,3 +320,4 @@ These checks are manual:
 - Check a Codex chat with the watchdog fallback.
 - Check the login pause at the next real expired login.
 - Check that a real story worker gets the 1-hour cache.
+- Check the CI wait with a real pull request (`gh`) and a real merge request (`glab`). The tests use fake tools.

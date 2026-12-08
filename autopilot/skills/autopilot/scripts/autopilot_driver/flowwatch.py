@@ -17,6 +17,7 @@ that was limited can be older than that time, so it reports the wake-up and take
 
 The account of the chat: the start of the call records it; the wait records only a new login in
 the same folders. Each poll runs the stored switch (acctswitch), also one that a hook recorded.
+It also looks up the checks that a handoff waits for (handoff.poll_checks), about once a minute.
 
 The cursors move only after the report is printed.
 
@@ -381,6 +382,7 @@ def flow_next(flow, timeout, show=None):
     end = now() + timeout
     while True:
         acctswitch.switch(flow)  # with the stored account: an old process does no harm
+        handoff.poll_checks(flow)  # the CI waits of the handoffs, about once a minute each
         found = watch.check(replay)
         if found or now() >= end:
             break

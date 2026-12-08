@@ -1,7 +1,9 @@
-"""`flow handoff`: a worker ends and the driver waits for its session or its question.
+"""`flow handoff`: a worker ends and the driver waits for its session, its question or the checks
+of its pull request.
 
 The sessions are fake ones (no supervisor): a live one has the pid of this process, a lost one a
-dead pid. The clock of the driver moves only with the polls of `flow next` and with `sleep`.
+dead pid. The clock of the driver moves only with the polls of `flow next` and with `sleep`. The
+checks come from a fake `gh` and `glab` on PATH.
 """
 import contextlib
 import io
@@ -21,13 +23,39 @@ import temp_home  # noqa: E402,F401  (a temporary HOME, before the driver)
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    cli, common, flows, flowwatch, handoff, journal, questions, recovertext, sessions, waiting,
-    watch)
+    ciwait, cli, common, flows, flowwatch, handoff, journal, questions, recovertext, sessions,
+    waiting, watch)
+from test_autopilot import python_tool  # noqa: E402
 from test_autopilot_flows import git  # noqa: E402
 from test_autopilot_recover import OPEN_PLAN, PLAN, TICKED_PLAN, SwitchedFlow  # noqa: E402
 
 PROMPT = {'id': 5, 'kind': 'yesno', 'question': 'Continue?'}
 NEXT = 'publish the run'
+PR = 'https://github.com/o/r/pull/7'
+MR = 'https://gitlab.com/o/r/-/merge_requests/7'
+# a gh or glab that logs its call and prints the answer file; `error` makes it fail
+FAKE_CHECKS = '''\
+import json, os, sys
+from pathlib import Path
+with open(os.environ['FAKE_CI_CALLS'], 'a') as f:
+    f.write(json.dumps([Path(sys.argv[0]).stem] + sys.argv[1:]) + '\\n')
+answer = Path(os.environ['FAKE_CI_ANSWER']).read_text()
+if answer == 'error':
+    print('HTTP 401: bad token secret-token', file=sys.stderr)
+    sys.exit(1)
+print(answer)
+'''
+
+
+def run_check(conclusion='', status='COMPLETED'):
+    """A check run of statusCheckRollup, as gh prints it."""
+    return {'__typename': 'CheckRun', 'name': 'secret-check-name', 'status': status,
+            'conclusion': conclusion}
+
+
+def commit_status(state):
+    """A commit status of statusCheckRollup."""
+    return {'__typename': 'StatusContext', 'context': 'secret-check-name', 'state': state}
 
 
 class Handoffs(SwitchedFlow):
@@ -550,6 +578,314 @@ class SwitchedHandoff(Handoffs):
         item = self.one(self.flow)
         self.assertEqual(item['action'], 'blocked')
         self.assertIn('cannot move', item['why'])
+
+
+class Checks(Handoffs):
+    """`flow handoff --ci` with a fake gh and glab on PATH."""
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name)
+        fakebin = base / 'ci-bin'
+        fakebin.mkdir()
+        for tool in ('gh', 'glab'):
+            python_tool(fakebin / tool, FAKE_CHECKS)
+        self.calls_file, self.answer_file = base / 'ci-calls.jsonl', base / 'ci-answer'
+        patcher = unittest.mock.patch.dict(os.environ, {
+            'PATH': f"{fakebin}{os.pathsep}{os.environ['PATH']}",
+            'FAKE_CI_CALLS': str(self.calls_file), 'FAKE_CI_ANSWER': str(self.answer_file)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.github('OPEN', run_check(status='IN_PROGRESS'))
+
+    def github(self, state, *rows):
+        self.answer_file.write_text(json.dumps({'state': state, 'statusCheckRollup': list(rows)}))
+
+    def gitlab(self, state, pipeline=None):
+        self.answer_file.write_text(json.dumps(
+            {'state': state, 'head_pipeline': pipeline and {'status': pipeline}}))
+
+    def calls(self):
+        """The command lines that the fake tools got."""
+        if not self.calls_file.exists():
+            return []
+        return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+
+    def wait_ci(self, url=PR, worker='simple-1', step=None, flow=None):
+        """The flow of a worker that handed off the checks of url after its publish."""
+        flow = flow or self.simple()
+        flows.claim(flow, worker, 'publish', step)
+        self.hand(flow, worker, ci=url, then='report the checks')
+        return flow
+
+    def look(self, flow, after=61):
+        """One poll of the checks `after` seconds from now; why a worker is needed, or None."""
+        self.sleep(after)
+        handoff.poll_checks(flow)
+        return self.due(flow)
+
+    def published(self, flow, step=None):
+        """A done run whose pull request is published; its session."""
+        sid = self.add_session(flow, status='done', plan=PLAN, step=step)
+        common.log_decision(self.sdir(sid), kind='decision', by='autopilot',
+                            text=f'Opened pull request {PR} (feature into master)')
+        return sid
+
+
+class CheckRecord(Checks):
+
+    def test_the_record(self):
+        flow = self.simple()
+        flows.claim(flow, 'simple-1', 'publish')
+        out = self.hand(flow, ci=f' {PR} ', then='report the checks')
+        record = self.flow_json(flow)['workers']['simple-1']['handoff']
+        self.assertEqual(record, {
+            'ci': PR, 'next': 'report the checks', 'stage': 'publish', 'step': None,
+            'branch': self.branch, 'folder': str(self.repo), 't': self.clock})
+        self.assertEqual((out['handoff'], out['due'], self.calls()), (record, None, []))
+
+    def test_what_is_refused(self):
+        flow = self.simple()
+        flows.claim(flow, 'simple-1', 'publish')
+        for url, text in (
+                ('', 'needs the URL'), ('--repo=x', 'needs the URL'),
+                ('https://github.com/o/r', 'needs the URL'),
+                ('https://secret@github.com/o/r/pull/7', 'needs the URL'),
+                (f'{PR}?token=secret', 'needs the URL'),
+                ('https://example.com/o/r/pull/7', 'not GitHub or GitLab')):
+            with self.subTest(url=url), self.assertRaises(flows.FlowError) as caught:
+                self.hand(flow, ci=url)
+            self.assertIn(text, str(caught.exception))
+            self.assertNotIn('secret', str(caught.exception))
+        with unittest.mock.patch.object(ciwait.shutil, 'which', return_value=None):
+            for url, tool in ((PR, 'gh'), (MR, 'glab')):
+                with self.assertRaisesRegex(flows.FlowError, f'install {tool} and log in'):
+                    self.hand(flow, ci=url)
+        self.assertNotIn('handoff', self.flow_json(flow)['workers']['simple-1'])
+
+    def test_the_command(self):
+        flow = self.simple()
+        flows.claim(flow, 'simple-1', 'publish')
+        words = ['flow', 'handoff', '--flow', flow, '--worker', 'simple-1', '--next', NEXT]
+        parser = cli.build_parser()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(words + ['--ci', PR, '--session', 'x'])
+        args, out = parser.parse_args(words + ['--ci', PR]), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            args.fn(args)
+        self.assertEqual(json.loads(out.getvalue())['handoff']['ci'], PR)
+
+
+class CheckResults(Checks):
+
+    def test_each_github_result(self):
+        passed, failed = f'the checks of {PR} passed', f'the checks of {PR} failed'
+        for state, rows, why in (
+                ('OPEN', [run_check(status='IN_PROGRESS')], None),
+                ('OPEN', [run_check('FAILURE'), run_check(status='QUEUED')], None),  # one runs
+                ('OPEN', [commit_status('PENDING')], None),
+                ('OPEN', [commit_status('EXPECTED')], None),
+                ('OPEN', [run_check('SUCCESS'), run_check('SKIPPED'), run_check('NEUTRAL'),
+                          commit_status('SUCCESS')], passed),
+                ('OPEN', [run_check('SUCCESS'), run_check('FAILURE')], f'{failed} (1 of 2)'),
+                ('OPEN', [run_check('CANCELLED'), commit_status('ERROR')], f'{failed} (2 of 2)'),
+                ('OPEN', [run_check('TIMED_OUT')], f'{failed} (1 of 1)'),
+                ('MERGED', [run_check(status='IN_PROGRESS')], f'{PR} is merged'),
+                ('CLOSED', [], f'{PR} is closed with no merge')):
+            with self.subTest(state=state, rows=rows):
+                self.github(state, *rows)
+                self.assertEqual(self.look(self.wait_ci()), why)
+        self.assertEqual(self.calls()[0],
+                         ['gh', 'pr', 'view', PR, '--json', 'state,statusCheckRollup'])
+
+    def test_each_gitlab_result(self):
+        passed, failed = f'the checks of {MR} passed', f'the checks of {MR} failed'
+        for state, pipeline, why in (
+                ('opened', 'created', None), ('opened', 'pending', None),
+                ('opened', 'running', None), ('locked', 'running', None),
+                ('opened', 'success', passed), ('opened', 'skipped', passed),
+                ('opened', 'failed', failed), ('opened', 'canceled', failed),
+                ('opened', 'manual', f'the pipeline of {MR} waits for a manual job'),
+                ('merged', 'success', f'{MR} is merged'),
+                ('closed', None, f'{MR} is closed with no merge')):
+            with self.subTest(state=state, pipeline=pipeline):
+                self.gitlab(state, pipeline)
+                self.assertEqual(self.look(self.wait_ci(MR)), why)
+        self.assertEqual(self.calls()[0], [
+            'glab', 'mr', 'view', '7', '--repo', 'https://gitlab.com/o/r', '--output', 'json'])
+
+    def test_no_checks_count_after_5_minutes(self):
+        for answer, url in ((lambda: self.github('OPEN'), PR),
+                            (lambda: self.gitlab('opened'), MR)):
+            with self.subTest(url=url):
+                answer()
+                flow = self.wait_ci(url)
+                self.assertIsNone(self.look(flow))
+                self.assertIsNone(self.look(flow, after=200))
+                self.assertEqual(self.look(flow), f'{url} has no checks')
+
+    def test_ten_lookup_errors_in_a_row(self):
+        flow = self.wait_ci()
+        for answer in ('error', 'not json', '[]'):
+            self.answer_file.write_text(answer)
+            for _ in range(3):
+                self.assertIsNone(self.look(flow))
+        self.github('OPEN', run_check(status='IN_PROGRESS'))
+        self.assertIsNone(self.look(flow))  # a good lookup starts the count again
+        self.answer_file.write_text('error')
+        for _ in range(ciwait.MAX_ERRORS - 1):
+            self.assertIsNone(self.look(flow))
+        self.assertEqual(self.look(flow),
+                         f'cannot read the checks of {PR}: the lookup failed 10 times')
+        self.assertNotIn('secret', json.dumps(self.flow_json(flow)))
+
+    def test_no_check_name_reaches_the_record(self):
+        self.github('OPEN', run_check('FAILURE'))
+        flow = self.wait_ci()
+        self.look(flow)
+        self.assertNotIn('secret', json.dumps(self.flow_json(flow)))
+
+
+class CheckPolls(Checks):
+
+    def test_one_lookup_a_minute_until_the_result(self):
+        flow = self.wait_ci()
+        handoff.poll_checks(flow)
+        self.look(flow, after=59)
+        self.assertEqual(len(self.calls()), 0)  # the first one comes a minute after the handoff
+        for after, count in ((1, 1), (30, 1), (30, 2), (59, 2), (1, 3)):
+            self.look(flow, after=after)
+            self.assertEqual(len(self.calls()), count)
+        self.github('OPEN', run_check('SUCCESS'))
+        self.look(flow)
+        self.github('OPEN', run_check('FAILURE'))
+        self.assertEqual(self.look(flow, after=3600), f'the checks of {PR} passed')
+        self.assertEqual(len(self.calls()), 4)  # a result stays
+
+    def test_a_long_wait_needs_no_worker(self):
+        flow = self.simple()
+        self.published(flow)
+        self.wait_ci(flow=flow)
+        self.next(flow)  # the first call of the chat
+        for n in range(1, 4):  # hours pass; the checks still run
+            self.sleep(3 * 3600)
+            out = self.next(flow)
+            self.assertEqual((out['needed'], out['lapsed'], out['unwatched']), ([], [], []))
+            self.assertEqual(len(self.calls()), n)
+            self.assertEqual(self.none(flow), 'no worker, session or operation is lost')
+        self.github('OPEN', run_check('SUCCESS'))
+        self.sleep(61)
+        out = self.next(flow, timeout=60)
+        why = f'the checks of {PR} passed'
+        self.assertEqual(self.needed(out), [('simple-1', why)])
+        self.assertIn(f'WORKER NEEDED simple-1 (publish): {why} · run AP flow recover --flow '
+                      f'{flow}', flowwatch.flow_text(out))
+        self.assertTrue(self.next(flow)['heartbeat'])
+        claim = waiting.status_view(flow)['claims'][0]
+        self.assertEqual((claim['activity'], claim['handoff']['checks']['result']),
+                         ('handed off', 'passed'))
+
+    def test_an_ended_story_and_a_stopped_flow_get_no_lookup(self):
+        flow = self.epic()
+        self.wait_ci(worker='story-1', step='1', flow=flow)
+        self.story(flow, '1', 'failed')
+        other = self.wait_ci()
+        self.edit_flow_json(other, state='stopped')
+        self.sleep(61)
+        handoff.poll_checks(flow)
+        handoff.poll_checks(other)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_claim_during_the_lookup_gets_no_result(self):
+        flow = self.wait_ci()
+
+        def hands_off_again(url, folder=None):
+            self.sleep(1)
+            flows.claim(flow, 'simple-1', 'publish')
+            self.hand(flow, ci=PR)
+            return {'result': 'passed'}
+        with unittest.mock.patch.object(ciwait, 'look_up', hands_off_again):
+            self.look(flow)
+        self.assertNotIn('checks', self.flow_json(flow)['workers']['simple-1']['handoff'])
+
+
+class CheckRecovery(Checks):
+
+    def test_a_published_simple_flow_gets_a_worker_for_the_result(self):
+        flow = self.simple()
+        self.published(flow)
+        self.assertIn('it is finished', self.none(flow))
+        self.wait_ci(flow=flow)
+        self.assertEqual(self.none(flow), 'no worker, session or operation is lost')
+        self.github('OPEN', run_check('FAILURE'))
+        why = f'the checks of {PR} failed (1 of 1)'
+        self.assertEqual(self.look(flow), why)
+        item = self.one(flow)
+        self.check(item, action='new-worker', worker='simple-1', stage='publish', restarts=0,
+                   why=why, folder=str(self.repo),
+                   command=f'AP flow claim --flow {flow} --worker simple-1 --stage publish')
+        for line in (f'handoff: {why} · branch {self.branch}', 'next: report the checks'):
+            self.assertIn(line, item['brief']['text'])
+
+    def test_the_final_pull_request_gets_a_worker_for_the_result(self):
+        flow = self.epic('1', '2', '3')
+        info = self.flow_json(flow)
+        self.edit_flow_json(flow, epic=dict(info['epic'], pr=PR, published_at=self.clock))
+        flows.claim(flow, 'final-1', 'report')
+        self.hand(flow, 'final-1', ci=PR, then='report the epic')
+        self.none(flow)
+        self.github('OPEN', run_check('SUCCESS'))
+        self.sleep(61)
+        handoff.poll_checks(flow)
+        self.check(self.one(flow), action='new-worker', worker='final-1', stage='report')
+
+    def story_with_a_request(self):
+        """(flow, the merge item) of a story whose published run has an open pull request."""
+        flow = self.epic()
+        self.story(flow, '1', 'running', worktree=str(self.repo))
+        sid = self.published(flow, step='1')
+        self.story(flow, '1', 'running', pr=PR, published_session=sid, published_status='done',
+                   published_sha='abc')
+        flows.claim(flow, 'story-1', 'publish', '1')
+        items = [i for i in self.recover(flow)['items'] if i['step'] == '1']
+        return flow, items[0]
+
+    def story_items(self, flow):
+        return [i for i in self.recover(flow)['items'] if i['step'] == '1']
+
+    def test_no_merge_before_the_checks_end(self):
+        flow, item = self.story_with_a_request()
+        merge = f'AP design merge 1 --flow {flow} --worker story-1'
+        self.assertEqual((item['stage'], item['command']), ('merge', merge))
+        self.hand(flow, 'story-1', ci=PR, then='merge the story')
+        for _ in range(3):
+            self.sleep(3600)
+            handoff.poll_checks(flow)
+            self.assertEqual(self.story_items(flow), [])
+        self.github('OPEN', run_check('SUCCESS'))
+        self.sleep(61)
+        handoff.poll_checks(flow)
+        item, = self.story_items(flow)
+        self.check(item, action='new-worker', worker='story-1', stage='merge', command=merge,
+                   restarts=0)
+        self.assertIn(f'handoff: the checks of {PR} passed', item['brief']['text'])
+
+    def test_which_results_give_the_merge(self):
+        flow, _ = self.story_with_a_request()
+        self.hand(flow, 'story-1', ci=PR, then='merge the story')
+        claim = f'AP flow claim --flow {flow} --worker story-1 --stage publish --step 1'
+        merge = f'AP design merge 1 --flow {flow} --worker story-1'
+        for result in ciwait.WHY:
+            with self.subTest(result=result):
+                workers = self.flow_json(flow)['workers']
+                workers['story-1']['handoff']['checks'] = {'result': result}
+                self.edit_flow_json(flow, workers=workers)
+                item, = self.story_items(flow)
+                if result in ('passed', 'none', 'merged'):
+                    self.assertEqual(item['command'], merge)
+                else:
+                    self.assertEqual(item['command'], claim)
+                    self.assertIn('look at the request before any merge', item['why'])
 
 
 if __name__ == '__main__':
