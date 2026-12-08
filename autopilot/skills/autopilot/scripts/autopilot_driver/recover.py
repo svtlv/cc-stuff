@@ -17,6 +17,10 @@ draft never gives its own stage again.
 After an account switch (switchreport.FlowSwitch) the chat gets one more item, for the sessions
 that still must move: their parts get none. And a worker that was silent since then gets `continue`
 under its own label, in place of `watch` and `new-worker`: it can be alive or gone.
+
+A part whose claim has a handoff (`flow handoff`) gets no `watch` and no `question wait` while the
+driver waits. When it is due, the item goes to a new worker under the same label, with the record
+in its brief, and counts no restart.
 """
 import collections
 import os
@@ -24,15 +28,15 @@ import re
 import shlex
 from pathlib import Path
 
-from . import common, guard, journal, switchreport
+from . import common, guard, handoff, journal, switchreport
 from .common import read_json
 from .flows import (
-    abs_state_root, claim_key, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING,
-    ready_steps, require_flow, step_id, story_label)
+    claim_key, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
+    require_flow, step_id, story_label)
 from .flowwatch import worker_quiet
-from .layout import SAFETY_RULES
 from .publish import RESULT_RE
-from .sessions import ENDED, REGISTER_WAIT_S
+from .recoverbrief import brief, is_draft
+from .sessions import ENDED, REGISTER_WAIT_S, session_lost
 from .uncommitted import resume_lost, RESUME_LOST
 from .watch import lease_live, one_line
 
@@ -81,6 +85,7 @@ class Flow:
                 s['alive'] = common.now() - created(s) < REGISTER_WAIT_S
             self.sessions.append(s)
         self.sessions.sort(key=lambda s: (created(s), s['session']))
+        self.metas = {s['session']: s['meta'] for s in self.sessions}
         self.ops = [self.op(op) for op in journal.open_ops(common.flow_dir(flow) / 'ops')]
         for s in self.sessions:
             self.ops += [self.op(op, s) for op in journal.open_ops(s['dir'] / 'ops')]
@@ -134,6 +139,10 @@ class Part:
                      else 'final' if self.info.get('epic') else 'design')
         self.lives = bool(alive)
         self.worker = alive['worker'] if alive else self.new_label()
+        self.handed = self.claim.get('handoff')  # its worker ended: the driver waits for it
+        self.due = self.handed and handoff.due(self.flow, self.handed, data.metas)
+        if self.handed:
+            self.lives, self.silent, self.worker = False, False, self.claim['worker']
         if self.kind == PENDING:
             self.by_chat()
 
@@ -143,7 +152,7 @@ class Part:
     def by_chat(self):
         """The chat does the work of this part itself."""
         self.worker = self.role = ORCHESTRATOR
-        self.lives, self.silent = True, False
+        self.lives, self.silent, self.handed = True, False, None
 
     def new_label(self):
         """A label that no worker of the flow has: story-3, then story-3-r1, story-3-r2."""
@@ -175,10 +184,12 @@ class Part:
         s = self.session
         if s and s['session'] in switch.blocked:
             return self.block(stage_of(s), switch.blocked[s['session']])
+        if self.handed and not self.due:
+            return self.while_driver_waits(s)
         if s and s['alive'] and not switch.why_stopped(s['session']):
             return None if self.watched(s) else self.item(
                 'continue' if self.silent else 'watch', stage_of(s),
-                f"session {s['session']} is live, but no worker watches it",
+                self.due or f"session {s['session']} is live, but no worker watches it",
                 f"AP next {s['session']} --worker {self.worker} --catch-up")
         ended = self.ended()
         if ended is not None:
@@ -186,11 +197,24 @@ class Part:
         if s and s['status'] != 'done' and not self.published_end(s):
             return self.resume(s)
         todo = self.next_flow_step() if self.sid is None else self.next_story_step()
+        if todo == '' and self.handed:  # the state names no next stage: the handoff does
+            todo = Step(self.handed['stage'], self.due)
         if isinstance(todo, str):
             return todo
         if self.lives and self.busy():
             return None
         return self.item('continue' if self.lives else 'new-worker', *todo)
+
+    def while_driver_waits(self, s):
+        """The result for a handoff that is not due: no `watch` and no `question wait`. Only a
+        session that nothing brings back by itself gets its item: one that an account switch
+        could not start again, or one that is lost while the handoff waits for a question."""
+        ended = self.ended()
+        if ended is not None:
+            return ended
+        lost = s and self.handed.get('question') and session_lost(s['st'])
+        return self.resume(s) if s and (lost or self.data.switch.why_stopped(s['session'])) \
+            else None
 
     def outdated(self, op):
         """True when a newer session, which the operation did not start, carries on the work. A
@@ -206,7 +230,7 @@ class Part:
         """True when a worker watches the live session s, or did so a moment ago."""
         if lease_live(read_json(s['dir'] / 'worker.json', {}) or {}):
             return True
-        return not self.lost and not self.silent \
+        return not (self.lost or self.silent or self.handed) \
             and worker_quiet(self.flow, s['dir'], s['st']) is None
 
     def busy(self):
@@ -216,13 +240,9 @@ class Part:
 
     def ended(self):
         """Why a story has no work for a worker, or None."""
-        if self.sid is None:
+        if self.sid is None or not handoff.step_ended(self.step):
             return None
-        if self.state == 'done':
-            return ''
-        if self.state == 'failed' or self.state == 'blocked' and not self.step.get('conflicts'):
-            return f'{self.name()} is {self.state}'
-        return None
+        return '' if self.state == 'done' else f'{self.name()} is {self.state}'
 
     def published_end(self, s):
         """True for a failed or stopped run of a simple flow that is published already: the
@@ -452,54 +472,19 @@ class Part:
                 'session': self.session['session'] if self.session else None,
                 'worker': self.worker, 'worker_lives': self.lives, 'worker_silent': self.silent,
                 'replaces': [] if self.lives else self.lost,
-                'restarts': 0 if self.lives else restarts, **more}
+                'restarts': 0 if self.lives or self.handed else restarts, **more}
+        if self.handed:
+            item.update(folder=folder or self.handed.get('folder'),
+                        handoff=dict(self.handed, due=self.due))
         first = claim if claim != command and not (
             self.lives and self.claim.get('stage') == stage) else None
-        item['brief'] = self.brief(item, first)
+        item['brief'] = brief(self, item, first)
         return item
-
-    def brief(self, item, first):
-        """What the worker needs to go on: a dict, and the same as one text."""
-        drafts = [q for q in self.questions if is_draft(q)]
-        draft = {'round': len(drafts), 'qid': drafts[-1]['qid'], 'state': drafts[-1]['state'],
-                 'answer': (drafts[-1].get('answer') or {}).get('summary')} if drafts else None
-        done = {'plan': self.plan_file(), 'pr': self.step.get('pr'),
-                'accepted_design': (self.info.get('accepted_design') or {}).get('path'),
-                'merged': [k for k, s in self.data.steps.items() if s.get('state') == 'done']}
-        out = {**{k: item[k] for k in ('worker', 'stage', 'step', 'story', 'session')},
-               'flow': self.flow, 'role': self.role, 'task': self.info.get('task'), 'draft': draft,
-               'open_questions': [q['qid'] for q in self.questions if q['state'] == 'open'],
-               'done': done}
-        env = f'AUTOPILOT_STATE_DIR={self.info.get("state_root") or abs_state_root()}'
-        where = [f"stage {item['stage']}", item['story'],
-                 f"session {item['session']}" if item['session'] else None]
-        facts = [f"plan {done['plan']}" if done['plan'] else None,
-                 f"pull request {done['pr']}" if done['pr'] else None,
-                 f"accepted epic {done['accepted_design']}" if done['accepted_design'] else None,
-                 f"merged stories {', '.join(done['merged'])}" if done['merged'] else None]
-        place = f"; in place of {', '.join(item['replaces'])}" if item['replaces'] else ''
-        rows = [('worker', f'{self.worker} (role: {self.role}{place}); follow references/worker.md'),
-                ('flow', f"{self.flow}: {one_line(out['task'])}"), ('env', env),
-                ('safety', ' '.join(SAFETY_RULES)),
-                ('at', ' · '.join(x for x in where if x)),
-                ('done', ' · '.join(x for x in facts if x)),
-                ('draft', draft and f"round {draft['round']}, {draft['qid']}: {draft['state']}"
-                 + (f" ({draft['answer']})" if draft['answer'] else '')),
-                ('open questions', ', '.join(out['open_questions'])),
-                ('why', item['why']), ('first', first), ('folder', item['folder']),
-                ('run', item['command'])]
-        out['text'] = '\n'.join(f'{name}: {value}' for name, value in rows if value)
-        return out
 
 
 def stage_of(s):
     """The stage of a session."""
     return 'run' if s['kind'] == 'run' else 'plan'
-
-
-def is_draft(q):
-    """A draft of the epic (the drafts of a plan are prompts of its session)."""
-    return q.get('kind') == 'draft' and not q.get('session')
 
 
 def publish_result(s):
@@ -566,7 +551,8 @@ def plan(flow):
     idle = [(part, x) for part, x in found if isinstance(x, str)]
     out.update(items=items, notes=[
         f'worker {w} has no work left: run AP flow release --flow {flow} --worker {w}'
-        for part, _ in idle if part.silent or not part.lives for w in part.lost])
+        for part, _ in idle if part.silent or not part.lives
+        for w in part.lost + ([part.worker] if part.handed else [])])
     if not items:
         out['why'] = '; '.join(text for _, text in idle if text) or \
             'no worker, session or operation is lost'

@@ -478,8 +478,8 @@ class RecoveryDocs(unittest.TestCase):
                 self.assertIn(f'`{key}`', driver)
 
     def test_the_worker_reads_every_line_of_the_brief(self):
-        from autopilot_driver import recover
-        names = re.findall(r"\('([a-z ]+)', ", inspect.getsource(recover.Part.brief))
+        from autopilot_driver import recoverbrief
+        names = re.findall(r"\('([a-z ]+)', ", inspect.getsource(recoverbrief.brief))
         self.assertIn('open questions', names)
         body = self.section('worker.md', '## After a Kill')
         self.assertIn('Run `AP flow recover --flow <flow>`', body)

@@ -75,6 +75,11 @@ def named(out):
     return {'steps': {sid: {'title': t} for sid, t in (out.get('titles') or {}).items()}}
 
 
+def place_of(w):
+    """The stage of a worker line, with its story."""
+    return w['stage'] + (f", Story {w['step']}" if w.get('step') is not None else '')
+
+
 def wake_lines(out):
     """The line of a wake-up that reached its time, and of a limit that has none armed."""
     ap, flow, lines = 'AP', out['flow'], []
@@ -142,9 +147,10 @@ def flow_text(out):
         lines.append(f"NO WORKER session {s['session']} ({tag(s, named(out))[1:-1]}){who}: "
                      f"no worker watched it for {round(s['quiet_s'] / 60)} min · {recover}")
     for w in out.get('lapsed') or []:
-        where = w['stage'] + (f", Story {w['step']}" if w.get('step') is not None else '')
-        lines.append(f"QUIET WORKER {w['worker']} ({where}): no lease for "
+        lines.append(f"QUIET WORKER {w['worker']} ({place_of(w)}): no lease for "
                      f"{round(w['quiet_s'] / 60)} min · check it, then {recover}")
+    for w in out.get('needed') or []:
+        lines.append(f"WORKER NEEDED {w['worker']} ({place_of(w)}): {w['why']} · {recover}")
     lines += wake_lines(out)
     if out.get('question'):
         lines += question_lines(out['question'])

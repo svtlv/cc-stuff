@@ -192,6 +192,9 @@ def claim(flow, worker, stage, step=None):
     An active claim of another worker for the same step belongs to a lost worker when it has
     the same stage or its lease lapsed: it becomes `lost` and the restart count of this stage
     and step goes up by one. A claim of the same worker for the same stage and step renews it.
+
+    A new claim ends each handoff of the step: the record of its own claim goes, and another
+    claim with one becomes `released` and counts no restart, because its worker ended on purpose.
     """
     if stage not in STAGES:
         raise FlowError(f"bad stage {stage!r}: use {', '.join(STAGES)}")
@@ -205,10 +208,14 @@ def claim(flow, worker, stage, step=None):
         workers = info.setdefault('workers', {})
         restarts = info.setdefault('restarts', {})
         key = claim_key(stage, step)
-        replaced, gone = [], {w['worker'] for w in lapsed_workers(flow, info)}
+        replaced, handed, gone = [], [], {w['worker'] for w in lapsed_workers(flow, info)}
         for label, other in workers.items():
-            if label != worker and other.get('state') == 'active' and other.get('step') == step \
-                    and (other.get('stage') == stage or label in gone):
+            if label == worker or other.get('state') != 'active' or other.get('step') != step:
+                continue
+            if other.get('handoff'):
+                other.update(state='released', ended=now(), replaced_by=worker)
+                handed.append(label)
+            elif other.get('stage') == stage or label in gone:
                 other.update(state='lost', ended=now(), replaced_by=worker)
                 replaced.append(label)
         if replaced:
@@ -216,6 +223,7 @@ def claim(flow, worker, stage, step=None):
         mine = workers.get(worker) or {}
         if mine.get('state') == 'active' and (mine.get('stage'), mine.get('step')) == (stage, step):
             mine['renewed'] = now()
+            mine.pop('handoff', None)
         else:
             mine = {'worker': worker, 'stage': stage, 'step': step, 'claimed': now(),
                     'claimed_iso': time.strftime('%Y-%m-%dT%H:%M:%S'), 'state': 'active'}
@@ -223,7 +231,7 @@ def claim(flow, worker, stage, step=None):
         workers[worker] = mine
         info['stage'] = 'steps' if step is not None else stage
     renew_lease(flow, worker, 'flow claim')
-    return dict(mine, flow=flow, replaced=replaced)
+    return dict(mine, flow=flow, replaced=replaced + handed)
 
 
 def release(flow, worker):
@@ -536,11 +544,13 @@ def lease_time(flow, claim_info):
 
 
 def lapsed_workers(flow, info=None):
-    """The active claims whose worker renewed no lease for longer than the watch gap."""
+    """The active claims whose worker renewed no lease for longer than the watch gap.
+
+    A claim with a handoff keeps its lease: the driver waits in place of its worker."""
     info = info or load_flow(flow) or {}
     out = []
     for label, w in (info.get('workers') or {}).items():
-        if w.get('state') != 'active':
+        if w.get('state') != 'active' or w.get('handoff'):
             continue
         quiet = now() - lease_time(flow, dict(w, worker=label))
         if quiet > common.WATCH_GAP_S:

@@ -4,9 +4,10 @@ list` finds the flows of a repository.
 It holds the flow watcher lease (flows/<flow>/watcher.json) and blocks until the head of the
 question queue is new (or is replayed to a new chat, or was reported but never shown), the
 reminder time of the head comes, a session of the flow has notable news, a story changes its state, a session is lost or no
-worker watches it, a claimed worker renews no lease for the watch gap, a worker logs an
-implement decision that `decide = 0` made, the account of the chat changes, a limit with a known
-reset has no wake-up of the chat, the wake-up of the flow reaches its time, or the timeout ends.
+worker watches it, a claimed worker renews no lease for the watch gap, a handoff needs a new
+worker, a worker logs an implement decision that `decide = 0` made, the account of the chat
+changes, a limit with a known reset has no wake-up of the chat, the wake-up of the flow reaches
+its time, or the timeout ends.
 
 A routine update (grouped) ends no wait by itself: it waits for one of the findings above, or for
 grouped.HOLD_S. The flow cursor keeps when that wait began (`held`).
@@ -20,8 +21,9 @@ the same folders. Each poll runs the stored switch (acctswitch), also one that a
 The cursors move only after the report is printed.
 
 The flow cursor (flows/<flow>/seen.json) keeps what was reported: the head, the story states,
-the closed questions, the problems, the counts of the `decide = 0` lines and the switch lines, and
-the limit resets whose wake-up command it gave (`limits`).
+the closed questions, the problems, the counts of the `decide = 0` lines and the switch lines, the
+limit resets whose wake-up command it gave (`limits`) and the worker requests of the handoffs
+(`needed`).
 The update lines of each session continue after the chat's cursor of that session (its seen.json),
 are tagged with the story and kind, and go to flows/<flow>/to-post.json for the Stop hook.
 """
@@ -30,7 +32,8 @@ import os
 import sys
 import time
 
-from . import acctswitch, chataccount, common, grouped, qshow, switchreport, waiting, wakeplan
+from . import (
+    acctswitch, chataccount, common, grouped, handoff, qshow, switchreport, waiting, wakeplan)
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import NOT_ASKED
 from .events import event_line
@@ -174,7 +177,10 @@ class FlowWatch:
             if changed:
                 found['steps'] = changed
         lost, unwatched, sessions, quiet_sessions = [], [], [], set()
-        for d, meta in flow_session_dirs(flow, self.cache):
+        folders = flow_session_dirs(flow, self.cache)
+        metas = {d.name: meta for d, meta in folders}
+        driven = handoff.driver_waits(info, metas)
+        for d, meta in folders:
             st = read_json(d / 'state.json', {}) or {}
             seen = (read_json(d / 'seen.json', {}) or {}).get('seq', 0)
             fresh = before_unsaved_prompt(st, events_since(d, st, seen))
@@ -188,7 +194,7 @@ class FlowWatch:
                                  'last_error': st.get('last_error'),
                                  'log': str(d / 'output.log')})
                 continue
-            quiet = worker_quiet(flow, d, st)
+            quiet = None if d.name in driven else worker_quiet(flow, d, st)
             if quiet is not None:
                 quiet_sessions.add(d.name)
             if quiet is not None and d.name not in (cur.get('unwatched') or {}):
@@ -208,6 +214,10 @@ class FlowWatch:
                   if (cur.get('lapsed') or {}).get(w['worker']) != w['since']]
         if lapsed:
             found['lapsed'] = lapsed
+        needed = handoff.needed(flow, info, metas)
+        told = cur.get('needed') or {}
+        if any(told.get(n['worker']) != n['mark'] for n in needed):
+            found['needed'] = [n for n in needed if told.get(n['worker']) != n['mark']]
         wake, arm = wakeplan.read(flow), None
         if state not in STOP_STATES:  # a stopped flow wakes nobody
             if wakeplan.due(wake, now()):
@@ -218,7 +228,7 @@ class FlowWatch:
         self.last = {'info': info, 'questions': questions, 'head': head, 'steps': steps,
                      'state': state, 'not_asked': len(skipped), 'restored': len(restored),
                      'switch_lines': len(switch_lines), 'wake_to_arm': arm,
-                     'sessions': sessions, 'quiet_sessions': quiet_sessions}
+                     'sessions': sessions, 'quiet_sessions': quiet_sessions, 'needed': needed}
         return found
 
     def hold_over(self, held):
@@ -283,14 +293,15 @@ class FlowWatch:
                           for q in found.get('closed') or []],
                'steps_changed': found.get('steps') or [], 'lost': found.get('lost') or [],
                'unwatched': found.get('unwatched') or [], 'lapsed': found.get('lapsed') or [],
+               'needed': found.get('needed') or [],
                'wake_due': wake and {'at_iso': wakeplan.local_iso(wake['at']),
                                      'reset_iso': wakeplan.local_iso(wake['reset'])},
                'wake_to_arm': arm,
                'titles': {sid: st.get('title') for sid, st in steps.items()}}
         # a wake-up that is not armed stays in each report, but it is news only once
         out['heartbeat'] = not (updates or found.get('wake_to_arm') or any(out[k] for k in (
-            'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed', 'flow_state',
-            'switches', 'wake_due')))
+            'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed', 'needed',
+            'flow_state', 'switches', 'wake_due')))
         # the cursor: what this chat has now; problems that went away may be reported again
         lapsed_now = {w['worker']: w['since'] for w in lapsed_workers(self.flow, info)}
         reported_lapsed = dict(cur.get('lapsed') or {}, **{w['worker']: w['since']
@@ -307,6 +318,7 @@ class FlowWatch:
                 **{x['session']: now() for x in out['unwatched']}).items()
                 if sid in last['quiet_sessions']},
             lapsed={k: v for k, v in reported_lapsed.items() if lapsed_now.get(k) == v},
+            needed={n['worker']: n['mark'] for n in last['needed']},
             limits=sorted({*(cur.get('limits') or []), *([arm['reset']] if arm else [])})[-20:],
             held=cur.get('held') if held else None, t=now())
         self.updates = updates
@@ -362,7 +374,7 @@ def flow_next(flow, timeout, show=None):
         write_json(folder / 'watcher.json', me)  # a newer flow next replaces this one
         take_over(flow, owner, tab, agent)  # still under the lock
     if replay:  # a new chat hears about every open problem again
-        watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={}, limits=[],
+        watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={}, limits=[], needed={},
                             switch_lines=switchreport.for_new_chat(
                                 load_flow(flow) or {}, switchreport.switch_lines(folder),
                                 watch.cursor.get('switch_lines') or 0))

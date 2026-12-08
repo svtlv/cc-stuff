@@ -150,13 +150,14 @@ the own story (in a SIMPLE flow, the only item). Leave the other items to
 the orchestrator.
 
 `flow recover` also writes the brief of a worker that continues the work of
-a lost one. Use its lines in this order:
+a lost one, or of one that handed off a wait. Use its lines in this order:
 
 | Line | Use |
 |---|---|
 | `worker`, `flow`, `env` | The label, the role and the flow. Read the part for that role below. |
 | `safety` | Obey these test rules, and put them into each brief or prompt. |
 | `at`, `done`, `draft`, `why` | Where the work stopped, and what is done. Do nothing of this again. |
+| `handoff`, `next` | What the driver waited for, and what the worker before this one left to do. |
 | `first` | Run this claim first. |
 | `folder` | Go to this folder. |
 | `run` | Run this command, then go on with the next step of the role. When `why` asks for the `run_args` of a place, add them to this command. |

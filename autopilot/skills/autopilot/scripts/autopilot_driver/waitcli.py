@@ -1,4 +1,6 @@
-"""The parsers of the commands of a flow that wait for a later time: `flow wake`."""
+"""The parsers of the commands of a flow that wait for a later time: `flow wake` and
+`flow handoff`."""
+from .handoff import cmd_flow_handoff
 from .wakecmd import cmd_flow_wake
 
 
@@ -17,3 +19,16 @@ def add_parsers(flow):
     s.add_argument('--reason', help='with --at: why, in one line (default: usage limit)')
     s.add_argument('--json', action='store_true', help='with --fire: print the result as JSON')
     s.set_defaults(fn=cmd_flow_wake)
+
+    s = flow.add_parser('handoff', help='end a worker that waits: the driver waits for its '
+                                        'session or question, and flow next asks for a new one')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--worker', required=True, help='the label of the claim that hands off')
+    what = s.add_mutually_exclusive_group(required=True)
+    what.add_argument('--session', help='wait for this runner session, also after a resume; also '
+                                        'for a runner prompt that went to the queue')
+    what.add_argument('--question', metavar='QID',
+                      help='wait for this question (one with no session prompt)')
+    s.add_argument('--next', required=True, metavar='TEXT',
+                   help='one line: what the next worker does')
+    s.set_defaults(fn=cmd_flow_handoff)

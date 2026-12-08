@@ -200,17 +200,17 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 - Create: `handoff.py`, `tests/test_autopilot_handoff.py`
 - Modify: `waitcli.py`, `flows.py`, `flowwatch.py`, `flowtext.py`, `recover.py`, `references/driver.md`
 
-- [ ] Add `AP flow handoff --flow <flow> --worker <label> (--session <id> | --question <id>) --next "<text>"`. Store it on the worker claim with stage, step, branch and folder.
-- [ ] A claim with a handoff keeps its lease. It never shows as `QUIET WORKER` or `NO WORKER`.
-- [ ] A session handoff is due on done, failed, stopped, lost, stalled or an open prompt without a question. It follows the resume chain. A question handoff is due when the question closes. A worker that relayed a runner prompt hands off the session, not the question, because the queue sends that answer to the runner.
-- [ ] Refuse `--question` for a question that holds a `session`. The error names `--session`.
-- [ ] Before a lost session makes the handoff due, follow the resume chain and check `acctswitch.explains_loss`. An account switch stops a session with no end status.
-- [ ] `flow next` prints `WORKER NEEDED <label>` once. `flow recover` gives a brief with the handoff record and the same label. It counts no restart.
-- [ ] Reset the `WORKER NEEDED` mark for a new chat, as `flow_next` does for `lost` and `lapsed`.
-- [ ] While a handoff is not due, `flow recover` gives no `watch` or `question wait` item for it. A `blocked` item of an account switch stays.
-- [ ] Write tests: no worker between start and end of a long run, each due state, a relayed runner prompt, a new claim clears the handoff.
-- [ ] Test `flow recover` with a live session and with an open question: no item. Test a new chat and an account switch.
-- [ ] Run the project test suite. It must pass before Task 8.
+- [x] Add `AP flow handoff --flow <flow> --worker <label> (--session <id> | --question <id>) --next "<text>"`. Store it on the worker claim with stage, step, branch and folder.
+- [x] A claim with a handoff keeps its lease. It never shows as `QUIET WORKER` or `NO WORKER`.
+- [x] A session handoff is due on done, failed, stopped, lost, stalled or an open prompt without a question. It follows the resume chain. A question handoff is due when the question closes. A worker that relayed a runner prompt hands off the session, not the question, because the queue sends that answer to the runner.
+- [x] Refuse `--question` for a question that holds a `session`. The error names `--session`.
+- [x] Before a lost session makes the handoff due, follow the resume chain and check `acctswitch.explains_loss`. An account switch stops a session with no end status.
+- [x] `flow next` prints `WORKER NEEDED <label>` once. `flow recover` gives a brief with the handoff record and the same label. It counts no restart.
+- [x] Reset the `WORKER NEEDED` mark for a new chat, as `flow_next` does for `lost` and `lapsed`.
+- [x] While a handoff is not due, `flow recover` gives no `watch` or `question wait` item for it. A `blocked` item of an account switch stays.
+- [x] Write tests: no worker between start and end of a long run, each due state, a relayed runner prompt, a new claim clears the handoff.
+- [x] Test `flow recover` with a live session and with an open question: no item. Test a new chat and an account switch.
+- [x] Run the project test suite. It must pass before Task 8.
 
 ### Task 8: The driver waits for CI
 
