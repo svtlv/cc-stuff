@@ -54,6 +54,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `flow publish-choice --flow ID [--mode pr\|push\|off] [--draft]` | Record what the user chose in the chat for the publish of a single run (`flow.json` key `publish_choice`, default mode `pr`). `publish` of a run of this flow without a story uses it when it has no `--mode`, and adds `--draft` from it. A story publish ignores it. A new choice replaces the old one. |
 | `flow claim --flow ID --worker LABEL --stage triage\|design\|design-review\|plan\|explain\|decide\|run\|publish\|merge\|report [--step N]` | Record a worker before any runner starts: worker, stage, step, claim time and `restarts`. An active claim of another worker for the same step belongs to a lost worker when it has the same stage or its lease lapsed: it becomes `lost` (`replaced`) and the restart count of this stage and step goes up by one. The same worker claiming the same stage and step only renews its claim; a released claim is no lost worker. Give a restarted worker a new label (for example `story-3-r1`). Refuses a step that the design does not have. |
 | `flow release --flow ID --worker LABEL` | End the claim of a worker (`released`). |
+| `flow wake --flow ID --at TIME [--reason T]` | Record the time at which the chat of a limited flow must wake ("The Wake Record"). `TIME` is the limit reset plus 2 minutes, as epoch seconds or ISO text (a time with no zone is local time). The command is journaled. The same time again changes nothing (`changed: false`). Another time replaces the record. It writes one decision of kind `wake` for each armed wake-up and starts the watchdog when none runs. A `stopping` or `stopped` flow is refused. Prints `changed`, `pending`, `at`, `at_iso` (local time with its zone), `reset`, `reason`, `cli` and `session`. The command arms no wake tool of the host: the chat does that. |
 | `question add --flow ID --from LABEL --question T [--option O...] [--kind question\|choice\|yesno\|draft] [--recommend N\|--recommend-text T] --reason T --decision KEY [--details-file F] [--session SID --prompt PID] [--approve-design FILE]` | A worker sends a critical question to the flow's queue (`<state>/flows/<flow>/questions/q<N>.json`); the orchestrator shows it to the user. Prints the question with `qid` (`<flow>.q<N>`), `position`, `head`, `recommended` and `never_expires`. With `--session` and `--prompt` the question is bound to that open prompt of a session of the flow: it takes the prompt's kind and options (yes/no: `yes`, `no`; draft: `accept`, `revise`, `edited`, `reject`). Without them the kind is `--kind`, else `choice` with options, else `question` (free text). `choice`, `yesno` and `draft` need a recommendation; a `question` without one never expires. A draft recommends `--recommend 2 --recommend-text "revision text"` for revise; `edited` is never a recommendation. A recommendation the answer flags cannot send is an `error`. `--decision` is a policy key (its response time and reminder). The question records its `story` (`Story 3: UserService`): the story of its session, else of the sender's claim. `--approve-design FILE` makes the design-review question of a complex flow: a yes/no question that records the file's path and Git blob hash (`design_review`); a yes (by the user, the agent or `auto`) stores them as the flow's `accepted_design`, and the answer shows `accepted`. The design-review question needs the explanation of the epic as its `--details-file`: the output has a `warning` when the file is missing, not found or empty. The question is still added. With `[timeouts] decide = 0` (also `0s`, `now`), a `--decision decide` question with a recommendation is not asked: `add` answers it at once (`state: answered`, `by: auto`, reason `decide = 0`), at any place in the queue. If a kill stops `add` after it saved the question, the next queue call answers it before it shows a head. Without a recommendation the question waits. |
 | `question shown QID` | The orchestrator showed the head question to the user: its timer starts now (the `--decision` timeout and reminder; `remind_at` is stored). Only the head (the oldest open question) can be shown, one question at a time; a head that is not shown never expires. A second `shown` keeps the deadline (`already_shown`). It returns `text`: the final plain-text form that the chat shows as the last part of its message ("Showing a Question" in `hosts.md`). `--notify` also sends one driver notification (one line of the question and the clock time of the default; `notified` holds the status of `AP notify`), also for a question shown before (a `REPOST` or a `REPLAY`). `--nudge` starts a detached timer process, with no model call, so a host with no completion notice wakes: it types the wake line `autopilot: question <qid> waits: run AP flow next --flow <id>` into the owner tab at the reminder time and at the deadline (at the deadline it first runs the queue sweep, so the recommendation is taken even when the chat is idle), or sends it with `orca agent send` to an Orca chat, or sends a desktop notification ("The Wake Targets"). One nudge runs for each question and timer (`nudges/<qid>.json` with a lock); `nudge` is `started`, `running`, `failed` (the process did not start; the form is still shown) or `none`. The nudge ends when the question is no longer open; `question extend` moves its times. |
 | `question answer QID (--choice N \| --action accept\|revise\|edited\|reject \| --text T \| --reply TEXT) [--text T] [--text-file F] [--by user\|agent] [--reason T]` | Answer an open question (any position). `--reply TEXT` reads the free reply of the user: a number, an option text, or a word (a draft's `accept`, `revise: <text>`, `edited`, `reject`; `yes`, `no`; `recommended` or `default`; `wait` or `more time`, 30 minutes more through `extend`; `never` or `no auto-answer`). `--by` defaults to `user` with `--reply`, else it is required. A free-text question (kind `question`, kind `text`, or a `choice` with the `Other` option) takes any text. Any other reply is refused: the output is `{"understood": false, "reason": ..., "text": <the form again>}` and the exit code is 2. An answer `--by agent` to a critical question (`triage`, `design`, `decide`, `limit`, `recovery`) that was never shown still goes through, but the output has a `warning`, and a decision-log line (kind `note`) keeps the `--reason`. `--action revise` takes the revision text in `--text`. A session question goes to its prompt through the same rules as `answer` (`sent: true`); when the session waits on another prompt or none, the question becomes `stale` and nothing is sent. When the session is lost, the question keeps the answer until the resumed runner asks again (`state: open`, `sent: false`, `kept_answer`; see "The Question of a Lost Session"). Answers of questions without a session are logged in the flow's `decisions.jsonl`; the supervisor logs the others when it sends them (with `qid`). The answer goes through its journal `flows/<flow>/ops/answer-<qid>.json`: after a kill, the next queue call (`question answer`, `list`, `poll`, the deadline sweep) delivers the stored answer, and the first answer wins. The same command again reports the answer and sends nothing; another answer to an answered question is an error. |
@@ -883,6 +884,7 @@ two.
 | queue answer | `flows/<flow>/ops/answer-<qid>.lock`, inside the queue lock `questions.lock` | none |
 | `resume` | `sessions/<old id>/ops/resume.lock` | `git_lock` for the launch of a story run; the queue lock for `rebind` |
 | account switch | `account-switch.lock` in `flows/<flow>/ops/`, else in the `ops/` folder of the first session of the resume chain; it never waits | `sessions/<id>/move.lock` for each session that it moves, and the locks of `resume` inside it. `stop` takes `move.lock` too |
+| `flow wake` | `flows/<flow>/ops/wake.lock`, for each change of `wake.json` | none |
 
 **Note:** the table shows which lock each operation takes first. Every
 operation takes the other locks inside its operation lock, never before it.
@@ -908,6 +910,7 @@ at once.
 | queue answer | `answer-<qid>.json` | `post`, `log`, `accept`, `save` |
 | `resume` | `resume.json` in the folder of the old session | `stop-orphan`, `launch`, `rebind`, `record-step` |
 | account switch | `account-switch.json` | `stop`, `resume` |
+| `flow wake` | `wake.json` in `flows/<flow>/ops/` | `record`, `log` |
 
 **Note:** each row is one operation. A rerun of the same command skips the
 marked steps and continues at the first open step. `design publish` has no
@@ -1227,7 +1230,7 @@ The driver copies the records of each flow and session into
 
 | Folder | Mirrored |
 |---|---|
-| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/` |
+| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`, `wake.json` |
 | `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `guard.json`, `switch.json`, `chat-account.json`, `ops/` |
 
 Leases, locks and the `watchdog/` folder are not mirrored. `cli` imports `mirror`, which puts its
@@ -1354,6 +1357,29 @@ have no `ORCA_*` variable. A new chat replaces both records, also with
 nothing, so no line goes to the pane of an earlier chat. A call of the same
 chat with no target keeps them. The line holds fixed text and ids only.
 
+### The Wake Record
+
+`flows/<flow>/wake.json` records when the chat of a limited flow must wake
+(`wakeplan.py`).
+
+| Key | Holds |
+|---|---|
+| `at` | The wake time in epoch seconds: the limit reset plus 2 minutes |
+| `reset` | The reset time of the limit that the wake-up is for |
+| `reason`, `by`, `armed` | Why, who (`chat`) and when it was armed |
+| `account` | The account of the chat at that time, with no token |
+| `cli`, `session` | The tool and the session of the limit episode; null with no episode |
+| `sends` | The times at which the wake line was sent |
+| `taken`, `fired` | When a chat took it, and when a fire ran; null while it waits |
+| `handled` | The reset times that are settled; a new wake time keeps them |
+
+The record is pending while it has a time, no chat took it and no fire ran.
+Of the open limit episodes of the flow, the last reset up to `at` gives
+`reset`, `cli` and `session`. With no such reset, `reset` is `at` minus the
+margin, and the newest episode gives `cli` and `session`. A chat takes a due
+wake-up only with a watch that started after `at` (`wakeplan.take`), so an old
+watch of a limited chat takes nothing.
+
 ## Code Layout
 
 `scripts/autopilot.py` is the entry file only: it puts its folder on
@@ -1363,7 +1389,8 @@ and the hook start this file (`common.SCRIPT`), never a package module.
 ```
 autopilot.py
   └─► cli
-        setupcli
+        setupcli · waitcli
+        wakecmd
         supervisor/ · report · recovertext
         hooks · recover
         flowwatch
@@ -1378,6 +1405,7 @@ autopilot.py
         answers
         watch · doctor · probe
         quota · watchdog
+        wakeplan
         quotadisk
         rebuild
         runcmd · epicmerge · designstart
@@ -1417,7 +1445,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `mirror.py` | the state mirror in `<git common dir>/autopilot-mirror/`: the copy of each flow and session write, and the restore of lost records; it registers its functions in the hooks of `common` |
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, `HOST_SESSION_VARS`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`) and of all processes (`process_list`), a child that outlives a killed parent (`run_child`) |
-| `account.py` | the account record (`current`, `label`, `same`, `switched`, `moved`, `key`, `env_for`), the time of a new login in a Claude folder (`record_login`, `login_time`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/`, `chataccount`, `control`, `acctswitch`, `switchreport`, `hooks`, `quota`, `quotadisk` and `cli` import it |
+| `account.py` | the account record (`current`, `label`, `same`, `switched`, `moved`, `key`, `env_for`), the time of a new login in a Claude folder (`record_login`, `login_time`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/`, `chataccount`, `control`, `acctswitch`, `switchreport`, `hooks`, `quota`, `quotadisk`, `wakeplan` and `cli` import it |
 | `hostenv.py` | the clean environment: which variables are session variables of the host, `clean_env`, `host_vars_in`, `kept_account_vars`, `login_vars` (`LOGIN_VARS`), `login_marks`, `load_env_file`; the `PATH` of new work without the folders that end with a chat session (`without_session_folders`) |
 | `jobs.py` | the user job that holds the supervisor: the launch methods and their fallback order, the env file, the handle (`poll`, `stop`), `release_job`; the detached start of the watchdog (`spawn_detached`) |
 | `sleepguard.py` | the idle-sleep assertion while a run is active (`caffeinate`, `systemd-inhibit`, `SetThreadExecutionState`) |
@@ -1477,6 +1505,9 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flowtext.py` | the text of a `flow next` report: `flow_text`, the head question with its commands and its form, the story and kind tag of a session (`tag`); `flowwatch` imports `flow_text` and `tag` |
 | `recover.py` | `flow recover`: the one action and the brief that continue each lost part of a flow (`plan`); it only reads the state |
 | `recovertext.py` | the `flow recover` command and its text (`recover_text`), with the restart count after which the chat asks the user (`MAX_RESTARTS`); only `cli` imports it |
+| `wakeplan.py` | the wake record of a flow (`wake.json`: `read`, `write`, `pending`, `due`, `take`, the margin `MARGIN_S`), the limit episode that a wake-up is for (`episodes`, `episode_for`) and the journaled `arm` |
+| `wakecmd.py` | `flow wake`: the time text of `--at` (`parse_time`) and the output; only `waitcli` imports it |
+| `waitcli.py` | the parsers of `flow wake`; only `cli` imports it |
 | `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat, the account of the chat and its change), `mark-reported` |
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |

@@ -247,10 +247,12 @@ class DocsMatchTheDriver(unittest.TestCase):
 
     def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
         from autopilot_driver import (
-            acctswitch, control, delivery, designstart, epicmerge, publish, runcmd, steps)
+            acctswitch, control, delivery, designstart, epicmerge, publish, runcmd, steps,
+            wakeplan)
         code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, designstart.DESIGN_START_STEPS,
                 steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
-                delivery.ANSWER_STEPS, control.RESUME_STEPS, acctswitch.SWITCH_STEPS}
+                delivery.ANSWER_STEPS, control.RESUME_STEPS, acctswitch.SWITCH_STEPS,
+                wakeplan.STEPS}
         text = DRIVER_DOC.read_text(encoding='utf-8')
         table = text.split('### The Journaled Operations', 1)[1].split('\n#', 1)[0]
         rows = [line for line in table.splitlines() if line.startswith('|')][2:]

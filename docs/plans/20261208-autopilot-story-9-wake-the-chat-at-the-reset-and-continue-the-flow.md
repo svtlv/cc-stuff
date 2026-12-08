@@ -129,13 +129,13 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 - Create: `wakeplan.py`, `wakecmd.py`, `waitcli.py`, `tests/test_autopilot_wake.py`
 - Modify: `cli.py`, `mirror.py`, `references/driver.md`
 
-- [ ] Add the wake record in `wakeplan.py`: read, write, due check, taken, margin of 2 minutes.
-- [ ] Add `AP flow wake --flow <flow> --at <time> [--reason <text>]` as a journaled operation. The same time again changes nothing.
-- [ ] Store in `cli` and `session` the tool and the session of the limit episode that arms the wake-up.
-- [ ] Write a decision of kind `wake` (time, reason) once for each armed wake-up.
-- [ ] Add `wake.json` to `mirror.MIRRORED`. Ensure the watchdog through the existing fenced path.
-- [ ] Write tests: arm, arm twice, a kill between the journal steps, bad time text, a stopped flow.
-- [ ] Run the project test suite. It must pass before Task 4.
+- [x] Add the wake record in `wakeplan.py`: read, write, due check, taken, margin of 2 minutes.
+- [x] Add `AP flow wake --flow <flow> --at <time> [--reason <text>]` as a journaled operation. The same time again changes nothing.
+- [x] Store in `cli` and `session` the tool and the session of the limit episode that arms the wake-up.
+- [x] Write a decision of kind `wake` (time, reason) once for each armed wake-up.
+- [x] Add `wake.json` to `mirror.MIRRORED`. Ensure the watchdog through the existing fenced path.
+- [x] Write tests: arm, arm twice, a kill between the journal steps, bad time text, a stopped flow.
+- [x] Run the project test suite. It must pass before Task 4.
 
 ### Task 4: The watchdog wakes the chat
 

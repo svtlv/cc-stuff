@@ -458,6 +458,7 @@ it. See "Which Account Is Limited" in
 | `acctswitch`, `switchreport` | the account switch: move the sessions to the new account of the chat, and the `ACCOUNT CHANGED` text |
 | `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check, and the `probe codex-resume` check |
 | `guard`, `watchdog`, `watchdogjob` | the watchdog: the guard record and the progress of a session, the checks and restarts, the user job on each system |
+| `wakeplan`, `wakecmd`, `waitcli` | the wake-up at a limit reset: the wake record of a flow, `flow wake` and its parser |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
 | `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor) |
 | `cli` | the argparse parser and `main` |

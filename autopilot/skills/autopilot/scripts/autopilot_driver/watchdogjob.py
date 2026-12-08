@@ -12,9 +12,9 @@ The watchdog restarts lost supervisors. A user job keeps it alive, one job for e
 A normal end of the watchdog (code 0) gets no restart. On Windows the watchdog removes its task
 at its idle end, because the task would start it again.
 
-A session start calls `session_start`. When the watchdog needs work, that starts the detached
-command `AP watchdog ensure`, which starts the watchdog. The files, in the folder watchdog/ of
-the state root:
+A session start calls `session_start`, and so does an armed wake-up (`wakeplan.arm`). When the
+watchdog needs work, that starts the detached `AP watchdog ensure`, which starts the watchdog.
+The files, in the folder watchdog/ of the state root:
 
     job.json         how the watchdog was started: its Python, its driver and the plugin version
     env.json         the login environment: a job starts with a poor one. It holds no secret
@@ -543,9 +543,9 @@ def ensure(root):
 
 
 def session_start(sdir):
-    """A session started: start the watchdog of its state root when it needs that. The start of
-    the session reads two files here; a detached process does the rest. No error leaves this
-    function: a session with no watchdog runs too."""
+    """A session started, or a flow armed a wake-up (sdir: its folder): start the watchdog of the
+    state root when it needs that. The caller reads two files here; a detached process does the
+    rest. No error leaves this function: a session with no watchdog runs too."""
     root = Path(sdir).parents[1]
     try:
         if auto_start_allowed(root) and needs_ensure(root):
