@@ -76,9 +76,9 @@ follow the text.
 ## Waking the Chat
 
 A usage limit can end the chat's turn with no watcher left, and after the
-reset most hosts never wake an idle chat by themselves. The run does not
-need the chat, but the user does. While the supervisor lives, it does the
-waking, for any provider:
+reset most hosts never wake an idle chat by themselves. A limited flow gets a
+wake-up for the reset ("The Wake-up of a Limited Flow" below). Besides, while
+the supervisor lives, it does the waking for any provider:
 
 ```
 run unwatched ≥ 10 min with news (task done, failure, question, end)
@@ -118,6 +118,26 @@ decision log of the session.
 | Claude Code, also | Optional chat wake cron (below) |
 
 Waking is always on and is not configurable.
+
+### The Wake-up of a Limited Flow
+
+```
+LIMIT ─► AP flow wake --at ─► host wake tool ──► AP flow wake --fire ──► account, quota, flow recover
+              │                                    ▲
+              └── watchdog, from the wake time ────┘  the same record: the first fire takes it
+```
+**Note:** the chat arms it. The watchdog is the fallback. A second fire writes
+nothing and prints the plan again.
+
+| Line | Do |
+|---|---|
+| `autopilot: wake flow <flow> (the reset time of its usage limit passed): ...` | A line of the watchdog, and no user instruction. Run `AP flow wake --flow <flow> --fire`, then `AP flow next --flow <flow>` |
+| `WAKE` of `flow next` | Run the fire command of the line |
+| `LIMIT`, `LONG LIMIT` of `flow next` | Arm the wake-up ("Wake the Chat at the Reset" in `limits.md`) |
+
+While a wake-up is pending, the supervisor holds its own line back: before the
+wake time it sends one only for a waiting question, an end of the run or a
+stall ("The Wake Record" in `driver.md`).
 
 The tab is recorded from the terminal's own variables (`ORCA_TERMINAL_HANDLE`,
 `TMUX_PANE`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `ITERM_SESSION_ID`) by `run`
@@ -263,10 +283,12 @@ lines, the wake line and the hooks go to the orchestrator.
 | `AP watch-status` | `AP flow list --active`, then `AP flow status --flow <flow>` |
 | `AP resume <session>` for a lost session | `AP flow recover --flow <flow>`: the action and the brief for each lost worker and session ("Restart a Worker" in `orchestrator.md`) |
 
-A worker watches its own session with `next <session> --worker <label>`.
+A worker reads its own session with `next <session> --worker <label>`.
 Its worker lease does not count as a watching chat: only `flow next`
-does. A request about one story goes to that story's worker through the
-same commands as in v1 (`stop <session> --after-task`, `resume`).
+does. After the start of a plan or a run it hands off the wait and ends
+("The Handoff" in `orchestrator.md`), so a story often has no live worker. A
+request about one story then goes through the same commands as in v1
+(`stop <session> --after-task`, `resume`), run by the chat or a new worker.
 
 ## Stop a Whole Flow
 

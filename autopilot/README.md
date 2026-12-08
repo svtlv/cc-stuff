@@ -73,6 +73,7 @@ chat can continue.
 | Stories in parallel | A story starts only after all the stories it depends on are merged. At most 3 stories are active at a time. Each story has its own worktree, branch and pull request into the integration branch `epic/<slug>`. |
 | A story is finished | The driver merges it into `epic/<slug>` at once and pushes, so dependent stories do not wait for a person. Then it removes the story worktree and branches. The final pull request from `epic/<slug>` into the base branch is the review gate. |
 | A merge conflict | The story and every story that needs it become `blocked`. Its worker merges `epic/<slug>` into the story branch, resolves the conflict and publishes again; when it cannot, you get a `recovery` question. |
+| A worker would wait | A worker ends after it starts a plan, a run or a CI wait. The driver waits with no model call and keeps the lease of the worker. When the wait is over, the chat starts a new worker with a short brief. A story is merged after its pull request checks pass, or when it has none. |
 | A worker is lost | Every worker holds a lease. The chat runs `AP flow recover`, which gives one action and a brief for each lost part. The chat sends the brief to the worker, or starts a new one with it. A live runner session continues, a lost or stopped one resumes, and a finished stage is not repeated. After 3 restarts of one story, you choose: retry, skip the story or stop the flow. |
 | The chat is lost | A new chat finds the flow with `AP flow list --active` and continues with `AP flow next`. The open question comes back with its old deadline. |
 | No subagents in the host | Inline mode: the chat takes both roles with the same commands, one story at a time, and never blocks on its own question. |
@@ -183,11 +184,12 @@ finishes, with the model agrouter picked, a review, a commit, a router
 fallback, a problem, or a runner prompt it has not shown yet) and replies
 with `answer`. Each milestone is one fixed chat line; nothing is posted on a
 timer. `next` prints a few lines of plain text and returns only on news, so
-a waiting chat costs no tokens. In a flow, workers watch their sessions with
-`next --worker` and post nothing; the orchestrator watches the whole flow
-with `flow next`, which gives the update lines of every session tagged with
-the story (`[Story 3: UserService · run]`), the head question, story state
-changes and lost workers.
+a waiting chat costs no tokens. In a flow, a worker reads its session with
+`next --worker`, hands off the wait and ends. The orchestrator watches the
+whole flow with `flow next`, which gives the update lines of every session
+tagged with the story (`[Story 3: UserService · run]`), the head question,
+story state changes and lost workers. Routine lines (tasks, review rounds,
+commits) come together: with the next important event, or after 30 minutes.
 
 | Situation | Behavior |
 |---|---|
@@ -211,7 +213,8 @@ changes and lost workers.
 | A long step | Every 30 minutes without news, a step gets a "still running" line with the time since the last output and since the agent last wrote its transcript. A run is stalled only when both are old. |
 | Only Codex is available | Setup recommends Codex. Under the Codex executor, ralphex offers no External reviewer, so the plan review is a same-agent review. Claude availability includes login and router checks. A Claude-configured session can fall back to Codex when its sandbox and routing support execution; otherwise setup explains what to change. |
 | You want to skip a plan review | Say "skip the Claude review", "skip the Codex review", or "skip the plan review". The plan is kept as written and the skip is logged. A missing or logged-out reviewer is skipped automatically. |
-| Usage limit | ralphex retries the same step every 15 minutes (autopilot adds `--wait` when your config lacks `wait_on_limit`); if ralphex exits instead, autopilot waits until the reported reset time and restarts. You see which tool is limited and when it resets, never a false "hung" or error. A reset hours away gets a decision with a 5-minute default: continue on Codex, skip the limited external review, or wait. |
+| Usage limit | ralphex retries the same step every 15 minutes (autopilot adds `--wait` when your config lacks `wait_on_limit`); if ralphex exits instead, autopilot waits until the reported reset time and restarts. You see which tool is limited and when it resets, never a false "hung" or error. A flow gets a wake-up for the reset, so the chat continues without a message from you ("The Watchdog" below). A reset more than 6 hours away gets a decision with a 30-minute default: continue on Codex, skip the limited external review, or wait. |
+| A Claude or Codex login stops working | The run pauses at its step and no restart is used. You get one question with the login command, and a desktop notification. Log in and reply `done`; the run also continues by itself when the login status is good again. |
 | Same error three times with no progress | The driver stops; the agent diagnoses and fixes. |
 | Driver gives up (fatal error, restart limit) | The agent recovers on its own: known fixes (worktree instead of a dirty tree, a restart in the worktree that the run already has, config fixes, router bypass when the key fails) or a diagnosed code/plan fix committed on the run's branch, then starts again. Up to 3 rounds; never destructive git commands. |
 | Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan draft (accept or revise), the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
@@ -325,9 +328,12 @@ question or an end of the run sends you a line. A stalled run does too.
 
 The chat arms its own wake-up too. `AP flow next` prints the exact
 `AP flow wake ... --at <time>` command, and the chat then sets the wake tool of
-its host. At that time the chat runs `AP flow wake --flow <flow> --fire`. It
-checks the account and the quota. It then records the new reset or prints what
-to continue. For a reset more than 6 hours away, the chat asks you first.
+its host (Claude Code: `CronCreate`). In Codex and in other hosts with no such
+tool, the watchdog line above wakes the chat. At that time the chat runs
+`AP flow wake --flow <flow> --fire`. It checks the account and the quota. It
+then records the new reset or prints what to continue: the chat sends the
+brief to each lost worker (Claude Code) or starts a new one. For a reset more
+than 6 hours away, the chat asks you first.
 
 For the other wake lines, see "Waking the Chat" in
 [control.md](skills/autopilot/references/control.md).
@@ -434,6 +440,7 @@ every flag.
 | `flow publish-choice` | Record that the user wants a push only, no push or a draft pull request; `publish` applies it, also after a kill |
 | `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
 | `flow next` | The orchestrator's watch call for the whole flow |
+| `flow handoff` | A worker ends, and the driver waits for its session, its question or the checks of its pull request |
 | `flow wake` | Record when the chat of a limited flow must wake (`--at`), or fire that wake-up: account check, quota probe, then the new reset or the `flow recover` plan (`--fire`) |
 | `flow cleanup` | Remove the run worktree and branches of a SIMPLE flow after the merge of its pull request |
 | `flow rebuild` | Bring a lost flow back: from the state mirror, else an epic flow from its Git branches |
@@ -710,6 +717,9 @@ other way round.
   `orca agent send`. Elsewhere you get a desktop notification on macOS
   and Linux, none on Windows. A closed terminal leaves the run going; the
   hooks or the `autopilot-run` skill pick it up in the next chat in the repository.
+- The wake-up at a limit reset needs the reset time of a runner limit. A limit
+  that gives its reset only as text (with no record of the CLI on disk), and a
+  limit of the chat alone, get no wake-up.
 - Restarts rely on the runner resuming from the first unchecked task. A run
   in a new worktree restarts in place in its folder; the folder is kept
   after the run for review, until `AP flow cleanup` removes it after the

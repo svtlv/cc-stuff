@@ -27,10 +27,11 @@ front of every `AP` command, so every worktree uses the same flow state.
 4. Pass `--worker <label>` to every command that takes it (`question
    wait`, `design ...`, `publish`, `backlog add`). The lease shows that the
    worker is alive.
-5. Watch a runner session with `AP next <session> --worker <label>` in a
-   loop, with the timeout of the host ("Long Waits" below). It holds a
-   worker lease, keeps the owner chat and posts nothing. It does not return
-   for a routine update (a task, a phase, a commit): the chat gets those.
+5. Read a runner session with `AP next <session> --worker <label>`, with the
+   timeout of the host ("Long Waits" below). It holds a worker lease, keeps
+   the owner chat and posts nothing. It does not return for a routine update
+   (a task, a phase, a commit): the chat gets those. Do not wait for the end
+   of a plan or a run: hand off the wait ("Hand Off a Wait" below).
    A worker of type `watch` (its brief says so) only watches. It blocks in
    `AP next <session> --worker <label>` with the long timeout of its host
    and never polls in short chunks (`--timeout 60`). It runs on the cheapest
@@ -50,11 +51,12 @@ front of every `AP` command, so every worktree uses the same flow state.
    `--recommend-text`. Without a recommendation, drop that flag: the
    question then has no timer.
 
-   Then run `AP question wait <qid> --worker <label>` in a loop, with the
-   timeout of the host ("Long Waits" below), until it returns `answered`,
-   `stale` or `cancelled`. An answered session question
-   is already sent to the runner. For a question without a session, use
-   `--option` values and act on the answer yourself.
+   After a relayed runner prompt, hand off the session ("Hand Off a Wait"
+   below). Do not wait for the answer: the queue sends it to the runner. For
+   a question without a session, use `--option` values. Wait for it with `AP
+   question wait <qid> --worker <label>` in a loop, with the timeout of the
+   host ("Long Waits" below), until it returns `answered`, `stale` or
+   `cancelled`. Then act on the answer yourself.
 8. Write a side finding (a real problem outside the task) as a backlog
    item: `AP backlog add ... --flow <flow> --worker <label>` (`backlog.md`).
    Run it in the epic, story or run worktree when the flow has one: the
@@ -77,8 +79,45 @@ front of every `AP` command, so every worktree uses the same flow state.
      "questions": ["<qid>"], "backlog": ["docs/backlog/<file>.md"], "notes": "<one line>"}
     ```
 
+    A worker that handed off a wait releases nothing ("Hand Off a Wait").
+
 A cancelled question means the flow stops (`flow stop`): end the stage,
 release the claim and return the summary with `"state": "stopped"`.
+
+### Hand Off a Wait
+
+A wait needs no model. So end the worker after it starts a plan, a run or a CI
+wait. The driver waits with no model call. The chat starts a new worker with a
+brief when the wait is over.
+
+```
+AP plan | run | resume ─► AP flow handoff ─► the worker ends
+                                │  the driver waits
+        new worker, same label ◄┘  its brief has the lines `handoff` and `next`
+```
+**Note:** the new worker knows only the brief. So `--next` says in one line
+what is left to do.
+
+```
+AP flow handoff --flow <flow> --worker <label> --session <session> \
+  --next "<what the next worker does>"
+```
+
+| The worker waits for | Hand off with |
+|---|---|
+| A plan or a run that it started or resumed | `--session <session>` |
+| The answer of a runner prompt that it relayed | `--session <session>`, never `--question`: the queue sends the answer to the runner |
+| The checks of a pull request | `--ci <pull request URL>` |
+| The decide question, or the design-review question | `--question <qid>`: the next worker only starts the work |
+
+Each other own question keeps the worker, such as a design draft: use `AP
+question wait`, because the worker needs its context for the answer.
+
+After the handoff, release no claim: the record is on the claim. Return the
+summary with `"state": "handed-off"`. When the output has a `due` reason, the
+wait is over already. Then do not end: run the claim command again and go on.
+A refused handoff names its reason. Without `gh` or `glab`, go on with no CI
+wait. The inline chat hands off nothing ("Inline Mode" in `orchestrator.md`).
 
 ### Long Waits
 
@@ -143,7 +182,8 @@ its last lines say, at once:
 new session starts, and `AP resume` returns that session.
 
 `AP resume <session>` takes a run or a plan session, so a lost planner
-continues too. Commit nothing and edit no plan first.
+continues too. Commit nothing and edit no plan first. After the first read of
+the new session, hand off its wait ("Hand Off a Wait").
 
 Run `AP flow recover --flow <flow>` after each other kill, and do the item of
 the own story (in a SIMPLE flow, the only item). Leave the other items to
@@ -162,7 +202,7 @@ a lost one, or of one that handed off a wait. Use its lines in this order:
 | `first` | Run this claim first. |
 | `folder` | Go to this folder. |
 | `run` | Run this command, then go on with the next step of the role. When `why` asks for the `run_args` of a place, add them to this command. |
-| `open questions` | Questions that still wait for the user. Do not ask them again. After `run`, wait for each one with `AP question wait <qid> --worker <label>`. |
+| `open questions` | Questions that still wait for the user. Do not ask them again. After `run`, wait for each one with `AP question wait <qid> --worker <label>`. For a runner prompt, hand off the session instead. |
 
 **Note:** the table shows the order of the work. The `run` command comes
 before the wait: only a resumed runner can take the answer. A line that has
@@ -189,7 +229,8 @@ next: run AP next <new id> --worker <label> --catch-up
    is not lost. Do not start a new run or plan for it.
 3. Do not wait for the reset of the old account.
 4. An open question keeps its `qid` and its deadline. Wait for it again with
-   `AP question wait <qid> --worker <label>`. Do not ask it again.
+   `AP question wait <qid> --worker <label>`. Do not ask it again. For a
+   runner prompt, hand off the new session instead.
 
 When the block has a `HELD` or `FAILED` line and no `next:` line, the session
 did not start again. Run `AP flow recover --flow <flow>` and do the item of the
@@ -203,8 +244,10 @@ One worker does the whole SIMPLE path. It uses the `autopilot-plan` and
 question to the user.
 
 1. Claim the stage `plan`. Run `AP plan --desc "<task>" --flow <flow>`
-   and watch it. Relay the critical planner questions. The plan draft and
-   the plan review questions are trivial: answer them at once.
+   and hand off the session. Each new worker reads it with `AP next
+   <session> --worker <label> --catch-up`. It relays the critical planner
+   questions. The plan draft and the plan review questions are trivial:
+   answer them at once. Hand off again until the planner is done.
 
    With `decide = 0`, go from the plan review (for a plan file as the
    input: from the plan check) to step 4. Skip steps 2 and 3: no
@@ -223,10 +266,12 @@ question to the user.
      --reason "<why>" --decision decide --details-file <explanation.md>
    ```
 
+   Then hand off the question (`--question <qid>`).
 4. Claim the stage `run`. Run `AP run --plan <plan> --flow <flow>` with
    the `run_args` of the chosen place (with `decide = 0`: of the
-   recommended place), and watch it to the end.
-5. Run `AP publish <run-session> --worker <label> --body-file <file>`.
+   recommended place). Then hand off the session.
+5. When the run ends, run `AP publish <run-session> --worker <label>
+   --body-file <file>`.
 6. Release the claim and return the summary.
 
 ### The Decide Question
@@ -343,14 +388,19 @@ worktree as the place ("No Implement Question" above).
 1. Claim the stage `plan` with `--step <id>`. Run `AP design worktree
    <id> --flow <flow> --worker <label>` and go to the returned worktree.
 2. Run `AP plan --flow <flow> --step <id>` there. The description comes
-   from the epic. Answer the trivial planner prompts at once. A plan that
-   changes the scope of the story asks a critical question through the
-   queue.
+   from the epic. Hand off the session, also after each relayed prompt.
+   Answer the trivial planner prompts at once. A plan that changes the
+   scope of the story asks a critical question through the queue.
 3. Claim the stage `run` with `--step <id>`. Run `AP run --plan <plan>
-   --flow <flow> --step <id>` in the worktree and watch it to the end.
-4. Run `AP publish <run-session> --step <id> --worker <label>`. The pull
-   request goes into `epic/<slug>`.
-5. Run `AP design merge <id> --flow <flow> --worker <label>` from the epic
+   --flow <flow> --step <id>` in the worktree. Then hand off the session.
+4. When the run ends, run `AP publish <run-session> --step <id> --worker
+   <label>`. The pull request goes into `epic/<slug>`. Then hand off its
+   checks (`--ci <url>`), with `--next "merge when the checks pass, else fix
+   and publish again"`. With no pull request, go on to step 5.
+5. Merge when the checks passed, or when the request has none. On failed
+   checks, fix the cause in the story worktree, commit, publish again and
+   hand off the checks again. On another result, look at the request first.
+   Run `AP design merge <id> --flow <flow> --worker <label>` from the epic
    worktree (`epic.worktree` of `AP flow status`), not from the story
    worktree. A conflict blocks the story: follow "Flows, Workers and
    Conflicts" in `recovery.md`. A merged story loses its worktree and
@@ -381,7 +431,8 @@ same explanation as a details file of its `draft` question.
 Then it asks the design-review question with `--approve-design <file>` and
 `--details-file <flow_dir>/epic-explain.md`, the design-review details file
 ("The Design-Review Question" in `orchestrator.md`). The driver warns when
-that file is missing or empty: write it first. On a yes it runs
+that file is missing or empty: write it first. Then it hands off that
+question ("Hand Off a Wait"). On a yes, the next worker runs
 `AP design start <file> --flow <flow> --worker <label>`, releases its
 claim and returns the summary with the `ready` stories.
 

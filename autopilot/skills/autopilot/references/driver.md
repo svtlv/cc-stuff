@@ -1449,6 +1449,11 @@ It takes the first reset to come: of the open limit episodes with a reset time,
 and of a pending record that the watchdog armed. A settled reset, a limit that
 the session leaves for another account and a stopped flow give no line.
 
+Two limits get no wake-up. A limit with no `resets_at` (only text such as
+`resets 3pm`) and no disk record of the CLI gives no time. A limit of the chat
+alone, with no limit episode of a runner, leaves nothing to arm from. The chat
+or the user then continues after the reset.
+
 **The wake pass.** The watchdog does it last in each check
 (`wakeplan.watch_pass`). It is the fallback for a chat that has no host wake
 tool. It makes no model call.
@@ -1530,7 +1535,9 @@ flow next (no model call) ──┴─ waits ─► due ─► WORKER NEEDED <la
 | CI checks | The checks have a result ("The CI Wait") |
 
 A worker that relayed a runner prompt hands off the session, not the question:
-the queue sends that answer to the runner.
+the queue sends that answer to the runner. "Hand Off a Wait" in `worker.md`
+says when a worker hands off. The worker releases no claim, and it reports the
+summary `state` `handed-off`.
 
 | While the driver waits | Detail |
 |---|---|

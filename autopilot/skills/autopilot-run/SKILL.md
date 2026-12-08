@@ -20,13 +20,22 @@ brief (`../autopilot/references/worker.md`). In worker mode:
 
 - never ask the user: answer trivial prompts at once (`--by agent`) and
   send the critical ones to the flow's queue with `AP question add
-  --session <session> --prompt <id>`, then `AP question wait <qid> --worker
-  <label>`;
-- watch with `AP next <session> --worker <label>`, and post nothing;
+  --session <session> --prompt <id>`;
+- read the session with `AP next <session> --worker <label>`, and post
+  nothing;
+- wait for no run and no CI: after `AP run` starts, and after each relayed
+  prompt, run `AP flow handoff --flow <flow> --worker <label> --session
+  <session> --next "<what is left>"`, then end with `"state":
+  "handed-off"` ("Hand Off a Wait" in `worker.md`). The queue sends the
+  answer to the runner;
+- wait for an own question (one with no session) with `AP question wait
+  <qid> --worker <label>`, never with a background command, a timer or a
+  loop of `AP next`. This replaces the loop of Step 4;
 - pass the brief's `--flow`; for a story of an epic run `AP run --plan
   <plan> --flow <flow> --step <id>` in the story's worktree, then `AP
-  publish <session> --step <id> --worker <label>` and `AP design merge
-  <id> --flow <flow> --worker <label>`;
+  publish <session> --step <id> --worker <label>`, hand off the checks of
+  its pull request (`--ci <url>`), and `AP design merge <id> --flow <flow>
+  --worker <label>` only when they pass or there are none;
 - skip Step 0 and the start question of Step 2 (the decide question,
   `decide = 0` or the approved epic is the consent), recover per
   `recovery.md`, and return the JSON summary of `worker.md` instead of

@@ -302,15 +302,15 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 - Delete: `docs/backlog/20261204-autopilot-flow-no-auto-continue-after-limit.md`, `docs/backlog/20261202-autopilot-supervisor-dies-with-chat.md`
 - Create: two backlog items in `docs/backlog/`
 
-- [ ] In `limits.md` and `orchestrator.md`: never leave a limited flow without an armed wake-up. Record it, then arm the host tool. A reset more than 6 hours away still asks the user.
-- [ ] Document the wake path (`SendMessage` in Claude Code, a new worker with the brief in Codex), the handoff, grouped updates, the login pause and long waits.
-- [ ] In `worker.md`, a worker ends after it starts a plan, run or CI wait. After a relayed runner prompt, it hands off the session.
-- [ ] Put the same handoff rule in the three `SKILL.md` files. Replace each worker wait with `question wait` or `next --worker`.
-- [ ] In `hosts.md`, give each feature a path for Codex and for other terminals.
-- [ ] Delete the two backlog files and their README lines. Fix each link to them. Mark rows 18 and 19 of epic section 7 as settled.
-- [ ] Add a P3 backlog item: the watchdog does not compare the selected Orca profile (Story 6 "Detection", only with Orca). Do not build it.
-- [ ] Add a P3 backlog item: a chat-only limit with no runner limit episode gets no wake-up.
-- [ ] Run the project test suite and the validator.
+- [x] In `limits.md` and `orchestrator.md`: never leave a limited flow without an armed wake-up. Record it, then arm the host tool. A reset more than 6 hours away still asks the user.
+- [x] Document the wake path (`SendMessage` in Claude Code, a new worker with the brief in Codex), the handoff, grouped updates, the login pause and long waits.
+- [x] In `worker.md`, a worker ends after it starts a plan, run or CI wait. After a relayed runner prompt, it hands off the session.
+- [x] Put the same handoff rule in the three `SKILL.md` files. Replace each worker wait with `question wait` or `next --worker`.
+- [x] In `hosts.md`, give each feature a path for Codex and for other terminals.
+- [x] Delete the two backlog files and their README lines. Fix each link to them. Mark rows 18 and 19 of epic section 7 as settled.
+- [x] Add a P3 backlog item: the watchdog does not compare the selected Orca profile (Story 6 "Detection", only with Orca). Do not build it.
+- [x] Add a P3 backlog item: a chat-only limit with no runner limit episode gets no wake-up.
+- [x] Run the project test suite and the validator.
 
 ## Post-Completion
 
@@ -321,3 +321,4 @@ These checks are manual:
 - Check the login pause at the next real expired login.
 - Check that a real story worker gets the 1-hour cache.
 - Check the CI wait with a real pull request (`gh`) and a real merge request (`glab`). The tests use fake tools.
+- Run `AP probe host-lifetime` in a real Orca chat (`references/recovery.md`). It was the one open check of the removed supervisor backlog item.

@@ -73,6 +73,45 @@ runner wraps them) belong to the limit: they are not errors and do not end it.
 Never call a limited run hung, and never stop or restart it because it is
 quiet: the runner is sleeping on purpose.
 
+## Wake the Chat at the Reset
+
+**Never leave a limited flow without an armed wake-up.** The chat can hit the
+same limit, and then nothing in the chat wakes it. So arm the wake-up before
+the chat goes idle: record it, then arm the wake tool of the host.
+
+```
+flow next: LIMIT ─► AP flow wake --flow <flow> --at <time> ─► host wake tool for <time>
+                                                                   │ at <time>
+     the watchdog sends a wake line when no chat takes it ───► AP flow wake --flow <flow> --fire
+                                                                   │
+                 still limited ─► new <time>: arm the tool again ◄─┴─► free ─► the flow recover plan
+```
+**Note:** the record is for the watchdog and the report. The host tool is for
+the chat. The line `LIMIT` of `flow next` has the exact command.
+
+1. **Record:** run the `AP flow wake ... --at <time>` command of the `LIMIT`
+   line. `<time>` is the reset plus 2 minutes.
+2. **Arm the host tool** for that time, with this prompt: `autopilot: wake
+   flow <flow>: run AP flow wake --flow <flow> --fire, then AP flow next
+   --flow <flow>`. Choose by capability ("Waking a Limited Chat" in
+   `hosts.md`).
+3. **Fire:** at the time, on a `WAKE` line of `flow next`, or on the wake line
+   of the watchdog, run `AP flow wake --flow <flow> --fire`. It checks the
+   account and the quota ("Check the Account First" below).
+4. **Continue:** do each item of the plan that it prints ("The Wake Path" in
+   `orchestrator.md`). When it says `still limited`, arm the host tool for the
+   new time.
+
+A reset more than 6 hours away shows as `LONG LIMIT`. Ask the user first
+("Long Limits" below). When the choice is to wait, arm the wake-up as above.
+`NO NEWS` before the wake time needs no chat text.
+
+When the chat arms none, the watchdog arms one itself from the open limit
+episode. From the wake time it sends the wake line, then 3 more times, 30
+minutes apart, until a chat takes it. Two cases get no wake-up: a limit that
+gives its reset only as text, and a limit of the chat with no runner limit
+("The Wake Record" in `driver.md`).
+
 ## While a Run Waits: the Chat and the Machine
 
 The supervisor starts as a user job in a clean environment (`_supervise` in
@@ -88,7 +127,8 @@ supervisor waits only until the old retry time ("After a Kill" in
 
 The watchdog runs this command without the chat, so it also works while the
 chat is limited. It reads the reset time from the open limit episode of the
-lost session. It calls no model and no quota probe.
+lost session. It calls no model and no quota probe. It also sends the wake
+line of a limited flow ("Wake the Chat at the Reset" above).
 
 | Reset time of the lost session | The watchdog resumes it |
 |---|---|
@@ -254,7 +294,9 @@ use a blocking dialog. Nothing follows the question:
 
 When waiting days, say so plainly in the report and leave the session
 stopped rather than holding a process open: the run resumes from the first
-unchecked task whenever it is started again.
+unchecked task whenever it is started again. In a flow, arm the wake-up for
+the reset in this case too ("Wake the Chat at the Reset" above). A worker
+never waits for a limit: it hands off its session (`worker.md`).
 
 ## Planning Sessions
 

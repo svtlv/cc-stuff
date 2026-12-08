@@ -154,6 +154,7 @@ Rules for the flags:
 - A worker of type `watch` only blocks in `AP next --worker`. It gets the
   cheapest model with no agrouter call (`source: rule`). The "short chunks"
   text (`--timeout 60`) in "Inline Mode" does not apply to it (`worker.md`).
+  A plan or a run needs no such worker: its worker hands off the wait.
 
 The report lists the model and effort of each subagent (`report.md`).
 
@@ -161,7 +162,9 @@ The report lists the model and effort of each subagent (`report.md`).
 
 Run `AP flow next --flow <flow>` in the background (Bash timeout
 7200000 ms) and end the turn. Run it again after each return. It holds
-the flow watcher lease and returns when the flow needs the chat:
+the flow watcher lease and returns when the flow needs the chat. Routine
+updates (task, review and plan rounds, commits) come together: with the next
+important event, or after 30 minutes ("Grouped Updates" in `driver.md`).
 
 | Line | Action |
 |---|---|
@@ -173,12 +176,18 @@ the flow watcher lease and returns when the flow needs the chat:
 | `waiting for you: <qid> (worker <label>)` in the flow line, or ` · waiting for you: <qid>` in an update tag | A worker or a session waits for the answer of the user. Say so when the user asks what the flow does. |
 | `ACCOUNT CHANGED: <old> → <new> ...` | Post the block. Do not wait for the reset of the old account. See "After an Account Change". |
 | `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`, which the line names ("Restart a Worker"). |
+| `WORKER NEEDED <label> (<stage>): <why>` | A worker handed off a wait, and the wait is over. Run `AP flow recover --flow <flow>` and start the worker of its item ("The Handoff"). |
+| `LIMIT (...)`, `LONG LIMIT (...)` | Arm the wake-up before the turn ends ("The Wake Path"). For `LONG LIMIT`, ask the user first. |
+| `WAKE: the usage limit reset ...` | Run `AP flow wake --flow <flow> --fire` and do its plan ("The Wake Path"). |
+| `⏸ The <tool> login does not work any more ...` | Post it. Relay the untimed question of `autopilot` ("Expired Login"). |
 | `FLOW stopping → stopped` | The flow stopped: stop the finished worker subagents, then report. |
 | `NO NEWS` | Post nothing. Run `flow next` again. |
 
 A worker subagent that returns gives a short JSON summary (`worker.md`).
 Read it, release nothing (the worker released its claim), and start the
-next worker of the flow.
+next worker of the flow. A summary with `"state": "handed-off"` is
+different: the driver now waits for that part. Start no worker for it
+("The Handoff").
 
 A design worker that returns `"state": "rejected"` (the user rejected
 the epic draft) or `"stopped"` (no to the design-review question) ends
@@ -268,6 +277,70 @@ When the user says how to publish a single plan ("push only", "keep it
 local", "open it as a draft"), record it at once with `AP flow publish-choice
 --flow <flow>` ("Publish" in `worker.md`). `publish` reads this record, so a
 restarted worker keeps the choice.
+
+## The Handoff
+
+A wait needs no model. So a worker ends after it starts a plan, a run or a CI
+wait ("Hand Off a Wait" in `worker.md`). The driver waits for it, and it holds
+the lease of the worker: no `QUIET WORKER` shows.
+
+```
+worker: AP flow handoff, ends ─► AP flow next waits (no model call)
+                                      │ the wait is over
+       AP flow recover ◄── WORKER NEEDED <label> (<stage>): <why>
+              │
+              └─► start a new worker, same label, with the brief (`handoff` and `next` lines)
+```
+**Note:** between the two workers no model runs. The driver keeps the record
+on the claim, so a kill or a new chat loses no wait.
+
+On `WORKER NEEDED`, run `AP flow recover --flow <flow>` and start the worker
+of its item ("Restart a Worker"). This is not a restart: it counts none. Pick
+the model with `route-agent` as for each worker. When the item says that the
+part has no work left, run its `flow release` command.
+
+## The Wake Path
+
+**Never leave a limited flow without an armed wake-up** ("Wake the Chat at the
+Reset" in `limits.md`).
+
+```
+LIMIT line ─► AP flow wake --at <time> ─► host wake tool ─► AP flow wake --fire ─► flow recover plan
+                                                                                        │
+                                             workers continue, lost sessions resume ◄───┘
+```
+**Note:** the fire checks the account and the quota first. Only then the chat
+continues the work.
+
+1. On `LIMIT`, run the command of the line, then arm the wake tool of the host
+   for that time. Do both before the turn ends.
+2. On `LONG LIMIT` (a reset more than 6 hours away), ask the user first
+   ("Long Limits" in `limits.md`). When the choice is to wait, do step 1.
+3. At the time, on `WAKE`, or on the wake line `autopilot: wake flow <flow>
+   ...`, run `AP flow wake --flow <flow> --fire`. A second fire writes nothing
+   and prints the plan again.
+4. When it says `still limited`, arm the wake tool for the new time.
+5. Else do each item of the plan. Continue each lost worker (below). Run each
+   `resume` item. Then run `flow next` again.
+
+| Host | Continue a lost worker |
+|---|---|
+| Claude Code | Send the brief to its subagent with `SendMessage`, also when the item names a new label `in place of` it: it keeps its context. When the subagent is gone, start a new worker with the brief. |
+| Codex, and a host that cannot send a message to a subagent | Start a new worker with the brief. |
+
+## Expired Login
+
+A Claude or Codex login can stop working during a run. The driver pauses the
+session, spends no restart and asks one question for each tool and account.
+It also sends a notification, because the chat can have the same problem.
+
+1. Relay the question of `autopilot` as each question ("Relay a Question").
+   It has no recommendation and no timer.
+2. The user runs the login command of the question and replies `done`. Run
+   `AP question answer <qid> --reply "<reply>"`. Never log in for the user.
+3. The run continues at its step. The driver also continues by itself when the
+   login status gets good, and then it cancels the question ("The Expired
+   Login" in `driver.md`).
 
 ## After an Account Change
 
@@ -392,7 +465,8 @@ line) starts.
 Run `flow next` in short chunks (`--timeout 60`) while a session works.
 Post the update lines between the chunks.
 This is for the inline chat only. A worker of type `watch` never uses short
-chunks ("Route the Worker").
+chunks ("Route the Worker"). The inline chat runs no `flow handoff`: it is
+also the chat that watches.
 
 ## Stop the Flow
 
