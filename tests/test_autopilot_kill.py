@@ -35,7 +35,7 @@ DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
     backlog, chataccount, cleanup, common, delivery, designstart, epicmerge, flows, gitlock,
-    journal, publish, questions, runcmd, sessions, steps)
+    journal, procinfo, publish, questions, runcmd, sessions, steps)
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -152,14 +152,21 @@ def reap(pids):
 
 def remove_folder(tmp):
     """Remove a TemporaryDirectory. Windows: a process that was just stopped can hold its files
-    for a moment after its end, so try again for a short time."""
-    end = time.monotonic() + 10
+    for a moment after its end, so try again for a short time. Halfway, stop what the case left
+    running: a supervisor that is killed while it starts its runner leaves that runner."""
+    start, reaped = time.monotonic(), False
     while True:
         try:
             return tmp.cleanup()
         except PermissionError:
-            if os.name != 'nt' or time.monotonic() >= end:
+            waited = time.monotonic() - start
+            if os.name != 'nt' or reaped and waited >= 20:
                 raise
+            if not reaped and waited >= 5:
+                reaped = True
+                name = Path(tmp.name).name  # unique, and the same in a short (8.3) path
+                reap(pid for pid, command in procinfo.process_list() or ()
+                     if name in command and pid != os.getpid())
             time.sleep(0.1)
 
 
