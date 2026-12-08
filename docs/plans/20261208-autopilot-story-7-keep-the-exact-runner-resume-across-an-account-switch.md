@@ -154,10 +154,10 @@ Not verified for row 14: codex 0.174.0, and a resume under another account. A ro
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] run `python3 -m unittest discover -s tests` and `python3 scripts/validate_plugins.py`
-- [ ] run `claude plugin validate ./autopilot` when the `claude` CLI is present
-- [ ] check that each scope, test and "Done when" item of Story 7 has a test
-- [ ] check that the new tests use only temp paths, a temp `HOME`, no real login, and no POSIX call without a Windows branch
+- [x] run `python3 -m unittest discover -s tests` and `python3 scripts/validate_plugins.py`
+- [x] run `claude plugin validate ./autopilot` when the `claude` CLI is present
+- [x] check that each scope, test and "Done when" item of Story 7 has a test
+- [x] check that the new tests use only temp paths, a temp `HOME`, no real login, and no POSIX call without a Windows branch
 
 ### Task 7: Update documentation and the backlog
 

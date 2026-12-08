@@ -127,7 +127,12 @@ class Claude(Profiles):
     def test_a_long_project_name_matches_its_start_and_needs_the_cwd(self):
         folder = self.tmp / ('a' * 120) / ('b' * 120)
         cut = sessioncarry.project_name(str(folder))[:sessioncarry.NAME_LIMIT]
-        write(self.old / 'projects' / f'{cut}-1x2y3z/{ID_A}.jsonl', transcript(folder))
+        try:
+            write(self.old / 'projects' / f'{cut}-1x2y3z/{ID_A}.jsonl', transcript(folder))
+        except OSError as error:
+            if os.name != 'nt':
+                raise
+            raise unittest.SkipTest(f'no long path here: {error}')
         write(self.old / 'projects' / f'{cut}-4w5v/{ID_B}.jsonl', '{"type": "summary"}\n')
         self.assert_result(self.carry('claude', [str(folder)]), copied=1)
         self.assertEqual(files_under(self.new), [f'projects/{cut}-1x2y3z/{ID_A}.jsonl'])
@@ -438,6 +443,18 @@ class ResumeCarry(resumes.ResumeCase):
                     self.resume_to(ctx, target)
                 carry.assert_not_called()
                 self.assertEqual(self.lines(ctx, 'carried ') + self.lines(ctx, LOST), [])
+
+    def test_only_the_cli_whose_folder_changed_is_carried(self):
+        ctx = self.lost()
+        name = self.converse(ctx)
+        self.review(ctx)
+        with mock.patch.object(sessioncarry, 'carry', wraps=sessioncarry.carry) as carry:
+            self.resume_to(ctx, self.record('B', codex='cx-A'))
+        self.assertEqual([call.args[0] for call in carry.call_args_list], ['claude'])
+        self.assertEqual(self.carried('B'), [name])
+        [line] = self.lines(ctx, 'carried ')
+        self.assertTrue(line.endswith(': Claude 1 copied, 0 already there'), line)
+        self.assertEqual(self.lines(ctx, LOST), [])
 
     def test_a_plan_session_carries_the_files_since_the_first_session_of_its_chain(self):
         first = '20261206-080000-plan-0000'
