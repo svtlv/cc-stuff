@@ -94,3 +94,4 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   Such a flow continues only after a message of the user.
 - [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
   The restart cannot resume the session, and no decision line says it.
+- [Keep the wake-up of a limited runner on a separate account](20261208-autopilot-wake-up-separate-runner-account.md) (P3).
