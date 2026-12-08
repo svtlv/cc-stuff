@@ -87,3 +87,5 @@ The runner-lifetime and reset-wake items have different required results. Persis
   In an Orca chat, its wake line is only a desktop notification.
 - [Send a line for a run end after the last wake line](20261208-autopilot-wake-cap-silences-later-end.md) (P3).
   After 4 wake lines that no chat took, a later run end sends no line.
+- [Arm a wake-up for a limit that gives its reset only as text](20261208-autopilot-text-reset-gets-no-wake-up.md) (P3).
+  With no disk record of the CLI, such a limit gets no wake-up.

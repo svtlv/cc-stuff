@@ -39,7 +39,8 @@ from .watch import lease_live, one_line
 # the journaled operations, the first to finish first; the stage of each (None: of its session)
 OPS = {'answer': None, 'resume': None, 'account-switch': None, 'design-start': 'plan',
        'design-worktree': 'plan', 'run-step': 'run', 'new-worktree': 'run', 'publish': 'publish',
-       'merge': 'merge'}
+       'merge': 'merge', 'wake': None}
+CHAT_OPS = ('account-switch', 'wake')  # the chat finishes them (switch_item, wake_item)
 STORY_OPS = ('design-worktree', 'run-step', 'publish', 'merge')  # the key is the story id
 JOURNAL_RE = re.compile(f"({'|'.join(OPS)})(?:-(.+))?")  # <kind>[-<key>], a journal file name
 ORCHESTRATOR = 'orchestrator'  # the chat itself: no worker runs the command
@@ -126,9 +127,9 @@ class Part:
         # the newest one carries on every older one (a resume makes a new session)
         self.session = last(self.sessions)
         self.questions = [q for q in data.questions if data.story_of(q) == sid]
-        # the chat finishes an account switch (switch_item): only a damaged journal of it counts
+        # of an operation that the chat finishes, only a damaged journal counts here
         self.ops = [op for op in data.ops if op['step'] == sid and op['kind'] != 'answer'
-                    and (op['kind'] != 'account-switch' or op.get('error'))]
+                    and (op['kind'] not in CHAT_OPS or op.get('error'))]
         self.role = (f'story {sid}' if sid is not None else 'simple' if self.kind == 'simple'
                      else 'final' if self.info.get('epic') else 'design')
         self.lives = bool(alive)
@@ -532,6 +533,18 @@ def switch_item(data):
                      f'AP flow next --flow {data.flow} --timeout 0')
 
 
+def wake_item(data):
+    """The item of a `flow wake` that a kill stopped: the chat runs the same command again."""
+    op = next((op for op in data.ops if op['kind'] == 'wake' and not op['running']
+               and not op.get('error')), None)
+    if not op:
+        return None
+    part = Part(data)
+    part.by_chat()
+    return part.item('finish-op', data.info.get('stage'), 'a kill stopped the record of a wake-up',
+                     f"AP flow wake --flow {data.flow} --at {(op.get('params') or {}).get('at')}")
+
+
 def plan(flow):
     """What continues the flow: {items, why, notes}; it reads the state and changes nothing.
 
@@ -545,8 +558,8 @@ def plan(flow):
         return dict(out, why='it is stopped')
     parts = [Part(data)] + [Part(data, sid) for sid in data.steps]
     found = [(part, part.recover()) for part in parts]
-    items = [x for x in [switch_item(data), queue_item(data), *(x for _, x in found)]
-             if isinstance(x, dict)]
+    items = [x for x in [switch_item(data), queue_item(data), wake_item(data),
+                         *(x for _, x in found)] if isinstance(x, dict)]
     if state == 'stopping':  # it starts nothing, but a runner that ends its task can still ask
         items = [i for i in items if i['action'] == 'watch']
         return dict(out, items=items, why=None if items else 'it is stopping')

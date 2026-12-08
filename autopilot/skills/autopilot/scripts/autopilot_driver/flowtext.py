@@ -7,6 +7,9 @@ from .flows import story_label
 from .timing import clock, NOT_ASKED
 from .watch import one_line
 
+ASK_LONG = ('more than 6 h away: ask the user first, with the limit response time ("Long Limits" '
+            'in references/limits.md)')
+
 
 def tag(meta, info=None, waiting_qid=None):
     """The tag of a session's update lines: its story ("Story 3: UserService") and kind.
@@ -72,6 +75,24 @@ def named(out):
     return {'steps': {sid: {'title': t} for sid, t in (out.get('titles') or {}).items()}}
 
 
+def wake_lines(out):
+    """The line of a wake-up that reached its time, and of a limit that has none armed."""
+    ap, flow, lines = 'AP', out['flow'], []
+    due = out.get('wake_due')
+    if due:
+        lines.append(f"WAKE: the usage limit reset at {due['reset_iso']} · run {ap} flow wake "
+                     f'--flow {flow} --fire')
+    limit = out.get('wake_to_arm')
+    if limit:
+        head = f"({limit.get('tool') or 'model'}): resets at {limit['reset_iso']}"
+        command = f"{ap} flow wake --flow {flow} --at {limit['at_iso']}"
+        lines.append(f'LONG LIMIT {head}, {ASK_LONG} · to wait for the reset, run {command}'
+                     if limit['long'] else
+                     f'LIMIT {head} · before you go idle, run {command}, then set the wake tool '
+                     'of your host for that time')
+    return lines
+
+
 def flow_text(out):
     """The `flow next` report as short plain text: one line per fact, the question last."""
     ap, flow = 'AP', out['flow']
@@ -124,6 +145,7 @@ def flow_text(out):
         where = w['stage'] + (f", Story {w['step']}" if w.get('step') is not None else '')
         lines.append(f"QUIET WORKER {w['worker']} ({where}): no lease for "
                      f"{round(w['quiet_s'] / 60)} min · check it, then {recover}")
+    lines += wake_lines(out)
     if out.get('question'):
         lines += question_lines(out['question'])
     if out.get('heartbeat'):

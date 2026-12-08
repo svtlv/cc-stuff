@@ -5,20 +5,26 @@ It holds the flow watcher lease (flows/<flow>/watcher.json) and blocks until the
 question queue is new (or is replayed to a new chat, or was reported but never shown), the
 reminder time of the head comes, a session of the flow has notable news, a story changes its state, a session is lost or no
 worker watches it, a claimed worker renews no lease for the watch gap, a worker logs an
-implement decision that `decide = 0` made, the account of the chat changes, or the timeout ends.
+implement decision that `decide = 0` made, the account of the chat changes, a limit with a known
+reset has no wake-up of the chat, the wake-up of the flow reaches its time, or the timeout ends.
+
+The wake-up (wakeplan): only a call that started after the wake time takes it. A call of a chat
+that was limited can be older than that time, so it reports the wake-up and takes nothing.
 
 The account of the chat: the start of the call records it; the wait records only a new login in
 the same folders. Each poll runs the stored switch (acctswitch), also one that a hook recorded.
 
 The flow cursor (flows/<flow>/seen.json) keeps what was reported: the head, the story states,
-the closed questions, the problems and the counts of the `decide = 0` lines and the switch lines.
+the closed questions, the problems, the counts of the `decide = 0` lines and the switch lines, and
+the limit resets whose wake-up command it gave (`limits`).
 The update lines of each session continue after the chat's cursor of that session (its seen.json),
 are tagged with the story and kind, and go to flows/<flow>/to-post.json for the Stop hook.
 """
+import contextlib
 import os
 import time
 
-from . import acctswitch, chataccount, common, qshow, switchreport, waiting
+from . import acctswitch, chataccount, common, qshow, switchreport, waiting, wakeplan
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import NOT_ASKED
 from .events import event_line
@@ -28,8 +34,9 @@ from .wake import host_session_id, own_agent, own_tab, targets_of
 from pathlib import Path
 
 from .flows import (
-    FlowError, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow, queue_summary,
-    require_flow, run_flow_command, session_entry, step_id, unanswered, watcher_state)
+    FlowError, STOP_STATES, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow,
+    queue_summary, require_flow, run_flow_command, session_entry, step_id, unanswered,
+    watcher_state)
 from .flowcmd import settle_stop
 from .flowtext import flow_text, tag
 from .questions import poll as poll_queue, unmark_reminder
@@ -192,9 +199,16 @@ class FlowWatch:
                   if (cur.get('lapsed') or {}).get(w['worker']) != w['since']]
         if lapsed:
             found['lapsed'] = lapsed
+        wake, arm = wakeplan.read(flow), None
+        if state not in STOP_STATES:  # a stopped flow wakes nobody
+            if wakeplan.due(wake, now()):
+                found['wake_due'] = wake
+            arm = wakeplan.to_arm(wake, [(d, meta, st) for d, meta, st, _ in sessions], now())
+            if arm and arm['reset'] not in (cur.get('limits') or []):
+                found['wake_to_arm'] = True
         self.last = {'info': info, 'questions': questions, 'head': head, 'steps': steps,
                      'state': state, 'not_asked': len(skipped), 'restored': len(restored),
-                     'switch_lines': len(switch_lines),
+                     'switch_lines': len(switch_lines), 'wake_to_arm': arm,
                      'sessions': sessions, 'quiet_sessions': quiet_sessions}
         return found
 
@@ -222,6 +236,7 @@ class FlowWatch:
                   if s.get('state') in ('planning', 'running', 'merging', 'blocked', 'failed')}
         questions = last['questions']
         head = last['head']
+        wake, arm = found.get('wake_due'), last['wake_to_arm']
         out = {'flow': self.flow, 'kind': info.get('kind'), 'stage': info.get('stage'),
                'state': last['state'], 'flow_state': found.get('flow_state'),
                'task': info.get('task'), 'switches': found.get('switches') or [],
@@ -237,10 +252,14 @@ class FlowWatch:
                           for q in found.get('closed') or []],
                'steps_changed': found.get('steps') or [], 'lost': found.get('lost') or [],
                'unwatched': found.get('unwatched') or [], 'lapsed': found.get('lapsed') or [],
+               'wake_due': wake and {'at_iso': wakeplan.local_iso(wake['at']),
+                                     'reset_iso': wakeplan.local_iso(wake['reset'])},
+               'wake_to_arm': arm,
                'titles': {sid: st.get('title') for sid, st in steps.items()}}
-        out['heartbeat'] = not (updates or any(out[k] for k in (
+        # a wake-up that is not armed stays in each report, but it is news only once
+        out['heartbeat'] = not (updates or found.get('wake_to_arm') or any(out[k] for k in (
             'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed', 'flow_state',
-            'switches')))
+            'switches', 'wake_due')))
         # the cursor: what this chat has now; problems that went away may be reported again
         lapsed_now = {w['worker']: w['since'] for w in lapsed_workers(self.flow, info)}
         reported_lapsed = dict(cur.get('lapsed') or {}, **{w['worker']: w['since']
@@ -257,6 +276,7 @@ class FlowWatch:
                 **{x['session']: now() for x in out['unwatched']}).items()
                 if sid in last['quiet_sessions']},
             lapsed={k: v for k, v in reported_lapsed.items() if lapsed_now.get(k) == v},
+            limits=sorted({*(cur.get('limits') or []), *([arm['reset']] if arm else [])})[-20:],
             t=now())
         write_json(self.folder / CURSOR, cur)
         note_to_post(self.folder, updates)
@@ -273,6 +293,21 @@ def holds_watch(folder):
     return (read_json(folder / 'watcher.json', {}) or {}).get('pid') == os.getpid()
 
 
+def take_over(flow, owner, tab, agent):
+    """The chat of this call is in charge of the flow now: it is the owner, at its wake targets,
+    and its account is recorded. The caller holds watch_lock, so an older call never writes its
+    chat over that of a newer one."""
+    info = require_flow(flow)
+    if (owner and info.get('owner') != owner) or any(
+            info.get(key) != value
+            for key, value in targets_of(info, owner, tab, agent).items()):
+        with edit_flow(flow) as fresh:
+            fresh.update(targets_of(fresh, owner, tab, agent))  # reads the old owner
+            fresh['owner'] = owner or fresh.get('owner')
+    # outside the block above: a flow whose owner is already right still gets its record
+    chataccount.record_chat(flow, owner)
+
+
 def flow_next(flow, timeout):
     """Block until something in the flow needs the chat; the report, or None when superseded."""
     require_flow(flow)
@@ -285,18 +320,9 @@ def flow_next(flow, timeout):
         old = read_json(folder / 'watcher.json', {}) or {}
         replay = new_chat(old, watch.cursor, owner)
         write_json(folder / 'watcher.json', me)  # a newer flow next replaces this one
-        # still under the lock: an older call never writes its chat over that of a newer one
-        info = require_flow(flow)
-        if (owner and info.get('owner') != owner) or any(
-                info.get(key) != value
-                for key, value in targets_of(info, owner, tab, agent).items()):
-            with edit_flow(flow) as fresh:  # the chat that watches now is in charge, at its targets
-                fresh.update(targets_of(fresh, owner, tab, agent))  # reads the old owner
-                fresh['owner'] = owner or fresh.get('owner')
-        # outside the block above: a flow whose owner is already right still gets its record
-        chataccount.record_chat(flow, owner)
+        take_over(flow, owner, tab, agent)  # still under the lock
     if replay:  # a new chat hears about every open problem again
-        watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={},
+        watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={}, limits=[],
                             switch_lines=switchreport.for_new_chat(
                                 load_flow(flow) or {}, switchreport.switch_lines(folder),
                                 watch.cursor.get('switch_lines') or 0))
@@ -320,7 +346,12 @@ def flow_next(flow, timeout):
             return None
         # the chat starts the next watch in a moment: the hooks must not call that gap unwatched
         write_json(folder / 'watcher.json', {'pid': None, 'owner': owner, 'ended': now()})
-        return watch.report(found)
+        out = watch.report(found)
+        if found.get('wake_due'):
+            # after the report, so a kill leaves it to the watchdog; a held lock to the next call
+            with contextlib.suppress(common.LockTimeout):
+                wakeplan.take(flow, me['started'])
+        return out
 
 
 def sessions_by_flow(limit=200):

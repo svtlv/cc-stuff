@@ -1,8 +1,9 @@
-"""The wake-up at a limit reset: the wake record, `flow wake --at`, the wake pass of the watchdog
-and the line that a supervisor holds back for it.
+"""The wake-up at a limit reset: the wake record, `flow wake --at`, the wake pass of the watchdog,
+the line that a supervisor holds back for it, the wake lines of `flow next` and `flow wake --fire`.
 
 Each test has its own temporary state folder. No test starts a watchdog, types into a terminal or
-sends a notification; the `orca` command is a fake script.
+sends a notification; the `orca` command is a fake script. No test calls a model: the cheap call
+of the quota probe is a mock.
 """
 import json
 import os
@@ -20,10 +21,11 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    account, common, flows, journal, mirror, quota, wake, wakecmd, wakeplan, watchdog)
+    account, common, flows, flowtext, journal, mirror, quota, recover, wake, wakecmd, wakeplan,
+    watchdog)
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
-from test_autopilot_flowwatch import DRIVER, FlowState, TAB  # noqa: E402
+from test_autopilot_flowwatch import Clocked, DRIVER, FlowState, TAB  # noqa: E402
 from test_autopilot_wake_targets import FakeOrca  # noqa: E402
 
 
@@ -217,6 +219,20 @@ class AfterAKill(WakeFlow):
                 self.assertEqual(len(self.decisions()), 1)
                 self.assertEqual(self.open_journals(), [])
 
+    def test_flow_recover_gives_the_command_that_ends_it(self):
+        with kill_at('wake.record.done'), self.assertRaises(Killed):
+            wakeplan.arm(self.flow, self.at, 'usage limit')
+
+        def items():
+            return [i for i in recover.plan(self.flow)['items'] if 'flow wake' in i['command']]
+        [item] = items()
+        self.assertEqual((item['action'], item['worker'], item['why'], item['command']), (
+            'finish-op', 'orchestrator', 'a kill stopped the record of a wake-up',
+            f'AP flow wake --flow {self.flow} --at {self.at}'))
+        wakecmd.arm(self.flow, item['command'].split()[-1])
+        self.assertEqual((items(), self.open_journals()), ([], []))
+        self.assertEqual(len(self.decisions()), 1)
+
     def test_a_rerun_does_not_undo_a_take_that_came_between(self):
         with kill_at('wake.record.done'), self.assertRaises(Killed):
             wakeplan.arm(self.flow, self.at, 'usage limit')
@@ -257,7 +273,7 @@ class Command(WakeFlow):
 
     def test_the_command_arms_once(self):
         self.limited('s1', self.reset)
-        when = wakecmd.local_iso(self.at)
+        when = wakeplan.local_iso(self.at)
         out = self.ap('flow', 'wake', '--flow', self.flow, '--at', when, '--reason', ' 5h\nlimit ')
         self.assertEqual(out, {
             'flow': self.flow, 'changed': True, 'pending': True, 'at': self.at, 'at_iso': when,
@@ -689,6 +705,386 @@ class SupervisorLine(WakeFlow):
 
     def test_after_a_chat_took_it_the_line_comes_as_before(self):
         self.assertTrue(self.sends(int(time.time()) - 10, taken=True))
+
+
+class NextAndTheWakeUp(Clocked):
+    """`flow next` with the clock of the test: the command of a limit, LONG LIMIT and WAKE."""
+
+    limited = WakeFlow.limited
+    record = WakeFlow.record
+
+    def setUp(self):
+        super().setUp()
+        self.clock = 1_800_000_000.0
+        self.reset = int(self.clock) + 3600
+        self.at = self.reset + wakeplan.MARGIN_S
+        patcher = mock.patch.object(wakeplan.watchdogjob, 'session_start')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def wake_lines(self, out):
+        return [x for x in flowtext.flow_text(out).splitlines()
+                if x.startswith(('WAKE', 'LIMIT', 'LONG LIMIT'))]
+
+    def command(self, at=None):
+        return f'AP flow wake --flow {self.flow} --at {wakeplan.local_iso(at or self.at)}'
+
+    def test_a_limit_with_a_known_reset_gives_the_exact_command(self):
+        self.limited('s1', self.reset)
+        started = self.clock
+        out = self.next(timeout=60)
+        self.assertEqual(self.clock, started)  # at once
+        self.assertFalse(out['heartbeat'])
+        line = (f'LIMIT (claude): resets at {wakeplan.local_iso(self.reset)} · before you go '
+                f'idle, run {self.command()}, then set the wake tool of your host for that time')
+        self.assertEqual(self.wake_lines(out), [line])
+        again = self.next()  # it stays in the report, but it is news only once
+        self.assertTrue(again['heartbeat'])
+        self.assertEqual(self.wake_lines(again), [line])
+        words = line.split('run ')[1].split(',')[0].split()
+        wakecmd.arm(words[words.index('--flow') + 1], words[words.index('--at') + 1])
+        self.assertEqual((self.record()['at'], self.record()['reset']), (self.at, self.reset))
+        armed = self.next()
+        self.assertEqual((self.wake_lines(armed), armed['heartbeat']), ([], True))
+
+    def test_a_new_chat_hears_of_the_limit_again(self):
+        self.limited('s1', self.reset)
+        self.next()
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'chat-2'
+        out = self.next(timeout=60)
+        self.assertFalse(out['heartbeat'])
+        self.assertEqual(len(self.wake_lines(out)), 1)
+
+    def test_a_wake_up_that_the_watchdog_armed_still_wants_the_host_tool(self):
+        wakeplan.arm(self.flow, self.at, 'usage limit', by='watchdog')
+        out = self.next()
+        [line] = self.wake_lines(out)
+        self.assertIn(self.command(), line)
+        armed = self.record()
+        again = wakecmd.arm(self.flow, str(self.at))  # the chat runs that command
+        self.assertFalse(again['changed'])
+        self.assertEqual(self.record(), dict(armed, by='chat'))
+        self.assertEqual(self.wake_lines(self.next()), [])
+        self.assertEqual(len(common.read_jsonl(
+            common.flow_dir(self.flow) / 'decisions.jsonl')), 1)
+
+    def test_a_reset_more_than_6_hours_away_asks_the_user(self):
+        reset = int(self.clock) + 6 * 3600 + 60
+        self.handed_over(reset)
+        out = self.next(timeout=60)
+        self.assertFalse(out['heartbeat'])
+        [line] = self.wake_lines(out)
+        self.assertEqual(line, (
+            f'LONG LIMIT (claude): resets at {wakeplan.local_iso(reset)}, more than 6 h away: '
+            'ask the user first, with the limit response time ("Long Limits" in '
+            'references/limits.md) · to wait for the reset, run '
+            f'{self.command(reset + wakeplan.MARGIN_S)}'))
+
+    def handed_over(self, reset):
+        self.limited('s1', reset, status='failed', handled_by='agent')
+
+    def test_exactly_6_hours_away_is_no_long_limit(self):
+        self.handed_over(int(self.clock) + wakeplan.LONG_S)
+        [line] = self.wake_lines(self.next())
+        self.assertTrue(line.startswith('LIMIT '), line)
+
+    def test_the_first_reset_to_come_of_the_open_episodes(self):
+        self.limited('s1', self.reset + 3600, step='1')
+        self.limited('s2', self.reset, step='2', tool='codex')
+        self.limited('s3', int(self.clock) - 3600, step='3')
+        self.assertEqual((self.next()['wake_to_arm'] or {}).get('reset'), self.reset)
+
+    def test_no_line_for_a_settled_reset_or_a_stopped_flow(self):
+        self.limited('s1', self.reset)
+        wakeplan.arm(self.flow, self.at, 'usage limit')
+        wakeplan.write(self.flow, dict(self.record(), taken=1, handled=[self.reset]))
+        self.assertIsNone(self.next()['wake_to_arm'])
+        wakeplan.write(self.flow, dict(self.record(), taken=None, handled=[]))
+        with flows.edit_flow(self.flow) as info:
+            info['state'] = 'stopped'
+        self.clock = self.at + 10
+        out = self.next()
+        self.assertEqual((out['wake_due'], out['wake_to_arm']), (None, None))
+        self.assertIsNone(self.record()['taken'])
+
+    def test_no_news_before_the_wake_time(self):
+        self.clock = self.at - 100  # first: the session starts now, so a worker is not due yet
+        self.limited('s1', self.reset)
+        wakeplan.arm(self.flow, self.at, 'usage limit')
+        out = self.next(timeout=30)
+        self.assertTrue(out['heartbeat'])
+        text = flowtext.flow_text(out)
+        self.assertIn('NO NEWS', text)
+        self.assertEqual(self.wake_lines(out), [])
+        self.assertTrue(wakeplan.pending(self.record()))
+
+    def test_it_returns_at_the_wake_time_and_only_a_later_call_takes_it(self):
+        self.clock = self.at - 5
+        self.limited('s1', self.reset)
+        wakeplan.arm(self.flow, self.at, 'usage limit')
+        out = self.next(timeout=3600)  # a call from before the wake time: it can be an old one
+        self.assertLess(self.clock, self.at + 5)
+        line = (f'WAKE: the usage limit reset at {wakeplan.local_iso(self.reset)} · run AP flow '
+                f'wake --flow {self.flow} --fire')
+        self.assertEqual((self.wake_lines(out), out['heartbeat']), ([line], False))
+        self.assertIsNone(self.record()['taken'])
+        self.clock = self.at + 60
+        later = self.next(timeout=3600)
+        self.assertEqual((self.clock, self.wake_lines(later)), (self.at + 60, [line]))
+        self.assertEqual((self.record()['taken'], self.record()['handled']),
+                         (self.at + 60, [self.reset]))
+        self.assertIsNone(self.record()['fired'])
+        taken = self.next()
+        self.assertEqual((self.wake_lines(taken), taken['heartbeat']), ([], True))
+
+
+class FireCase(WakeFlow):
+    """A due wake-up of one limit episode; the quota probe runs, its model call is a mock."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(quota, 'run_call', return_value=(0, ''))
+        self.model = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def episode(self, reset, name='s1', tool='claude'):
+        sdir = self.handed_over(name, reset)
+        st = common.read_json(sdir / 'state.json')
+        st['limit'].update(account=account.current(), tool=tool)
+        common.write_json(sdir / 'state.json', st)
+
+    def due(self, ago=60, **change):
+        """Arm a wake-up whose time passed `ago` seconds ago."""
+        wakeplan.arm(self.flow, int(time.time()) - ago, 'usage limit')
+        if change:
+            wakeplan.write(self.flow, dict(self.record(), **change))
+        return self.record()
+
+    def files(self):
+        folder = common.flow_dir(self.flow)
+        return [(folder / name).read_bytes() for name in ('wake.json', 'decisions.jsonl', 'flow.json')]
+
+    def probe(self, status='free', resets_at=None, **more):
+        """A quota answer in place of the probe."""
+        answer = {'status': status, 'cli': 'claude', 'resets_at': resets_at,
+                  'source': 'limit-episode', 'error': None, **more}
+        patcher = mock.patch.object(quota, 'probe', return_value=answer)
+        found = patcher.start()
+        self.addCleanup(patcher.stop)
+        return found
+
+
+class FireFree(FireCase):
+
+    def test_a_free_quota_settles_the_record_and_prints_the_plan(self):
+        reset = int(time.time()) - 300
+        self.episode(reset)
+        armed = int(time.time()) - 3600
+        self.due(armed=armed)
+        out = wakecmd.fire(self.flow)
+        self.assertEqual((out['fired'], out['why'], out['limited']), (True, None, None))
+        self.assertEqual((out['quota']['status'], out['quota']['source']),
+                         ('free', 'limit-episode'))
+        self.model.assert_not_called()
+        record = self.record()
+        self.assertTrue(record['fired'] and record['taken'])
+        self.assertEqual(record['handled'], [record['reset']])
+        [fired] = [d for d in self.decisions() if d.get('fired')]
+        self.assertEqual((fired['by'], fired['waited_min'], fired['armed'], fired['reason']),
+                         ('agent', 60, armed, 'usage limit'))
+        self.assertIn('after 60 min', fired['text'])
+        self.assertEqual(out['recover']['flow'], self.flow)
+        lines = wakecmd.fire_text(out).splitlines()
+        self.assertEqual(lines[0], f'flow {self.flow} · the wake-up fired · the quota is free '
+                                   '(limit-episode)')
+        self.assertTrue(lines[1].startswith(f'flow {self.flow} · simple · stage plan'), lines[1])
+        self.assertEqual(lines[-1],
+                         f'next: do each item, then run AP flow next --flow {self.flow}')
+
+    def test_a_second_fire_writes_nothing_and_prints_the_plan_again(self):
+        self.episode(int(time.time()) - 300)
+        self.due()
+        first = wakecmd.fire(self.flow)
+        before = self.files()
+        with mock.patch.object(quota, 'probe') as probe, \
+                mock.patch.object(wakecmd, 'check_account') as check:
+            again = wakecmd.fire(self.flow)
+        probe.assert_not_called()
+        check.assert_not_called()
+        self.assertEqual(self.files(), before)
+        self.assertFalse(again['fired'])
+        self.assertTrue(again['why'].startswith('it fired at '), again['why'])
+        self.assertEqual(again['recover'], first['recover'])
+        self.assertIn('no wake-up fired: it fired at ', wakecmd.fire_text(again))
+
+    def test_the_probe_gets_the_tool_and_the_session_of_the_limit_episode(self):
+        self.episode(int(time.time()) - 300, tool='codex')
+        self.due()
+        probe = self.probe()
+        wakecmd.fire(self.flow)
+        probe.assert_called_once_with('codex', 's1')
+
+    def test_a_probe_with_no_answer_continues(self):
+        self.due()
+        self.probe(status=None, error='no answer from the disk record')
+        out = wakecmd.fire(self.flow)
+        self.assertTrue(out['fired'])
+        self.assertIn('no quota answer (no answer from the disk record), so continue',
+                      wakecmd.fire_text(out))
+        [fired] = [d for d in self.decisions() if d.get('fired')]
+        self.assertIn('gave no answer', fired['text'])
+
+    def test_a_kill_before_the_mark_logs_the_fire_once(self):
+        self.due()
+        self.probe()
+        with mock.patch.object(wakeplan, 'write', side_effect=Killed), \
+                self.assertRaises(Killed):
+            wakecmd.fire(self.flow)
+        self.assertIsNone(self.record()['fired'])
+        self.assertTrue(wakecmd.fire(self.flow)['fired'])
+        self.assertEqual(len([d for d in self.decisions() if d.get('fired')]), 1)
+        self.assertEqual(len(self.decisions()), 2)
+
+    def test_a_wake_up_that_another_command_replaced_is_left_alone(self):
+        record = self.due()
+        self.assertIsNone(wakeplan.fire(self.flow, record['armed'] - 1))
+        self.assertEqual(self.record(), record)
+
+    def test_nothing_to_fire(self):
+        probe = self.probe()
+
+        def why():
+            out = wakecmd.fire(self.flow)
+            self.assertEqual((out['fired'], out['recover']['flow']), (False, self.flow))
+            return out['why']
+        self.assertEqual(why(), 'no wake-up is armed')
+        self.due(at=None)
+        self.assertEqual(why(), 'it was cancelled')
+        self.due()
+        with flows.edit_flow(self.flow) as info:
+            info['state'] = 'stopped'
+        self.assertEqual(why(), 'the flow is stopped')
+        probe.assert_not_called()
+        self.assertIsNone(self.record()['fired'])
+
+
+class FireLimited(FireCase):
+
+    def test_a_limited_quota_moves_the_wake_up_to_the_new_reset(self):
+        reset = int(time.time()) + 3600
+        self.episode(reset)
+        old = self.due()
+        self.watchdog.reset_mock()
+        out = wakecmd.fire(self.flow)
+        self.assertEqual((out['fired'], out['recover'], out['quota']['status']),
+                         (False, None, 'limited'))
+        self.model.assert_not_called()
+        record = self.record()
+        self.assertEqual(
+            (record['at'], record['reset'], record['by'], record['cli'], record['session']),
+            (reset + wakeplan.MARGIN_S, reset, 'chat', 'claude', 's1'))
+        self.assertTrue(wakeplan.pending(record))
+        self.watchdog.assert_called_once()
+        self.assertEqual([(d['at'], bool(d.get('fired'))) for d in self.decisions()],
+                         [(old['at'], False), (old['at'], True), (record['at'], False)])
+        when = wakeplan.local_iso(record['at'])
+        self.assertEqual(wakecmd.fire_text(out).splitlines(), [
+            f'flow {self.flow} · still limited (claude): resets at {wakeplan.local_iso(reset)} · '
+            f'wake-up at {when}',
+            f'next: set the wake tool of your host for {when}, then run AP flow next --flow '
+            f'{self.flow}'])
+        before = self.files()
+        again = wakecmd.fire(self.flow)  # before the new time: the same wake-up stays
+        self.assertEqual(again['limited'], out['limited'])
+        self.assertEqual(self.files(), before)
+
+    def test_a_new_reset_more_than_6_hours_away_asks_the_user(self):
+        self.episode(int(time.time()) + 7 * 3600)
+        self.due()
+        out = wakecmd.fire(self.flow)
+        self.assertTrue(out['limited']['long'])
+        self.assertIn('LONG LIMIT: more than 6 h away: ask the user first',
+                      wakecmd.fire_text(out))
+
+    def test_a_limit_with_no_reset_time_tries_again_later(self):
+        self.due()
+        self.probe(status='limited', source='model-call')
+        out = wakecmd.fire(self.flow)
+        record = self.record()
+        self.assertAlmostEqual(record['at'], time.time() + wakeplan.RETRY_S, delta=60)
+        self.assertIsNone(out['limited']['reset_iso'])
+        self.assertIn('reset time unknown', wakecmd.fire_text(out))
+        before = self.files()
+        wakecmd.fire(self.flow)
+        self.assertEqual(self.files(), before)
+
+    def test_a_past_reset_of_the_call_is_no_reset_time(self):
+        self.due()
+        self.probe(status='limited', resets_at=time.time() - 600, source='model-call')
+        out = wakecmd.fire(self.flow)
+        self.assertIsNone(out['limited']['reset_iso'])
+        self.assertGreater(self.record()['at'], time.time())
+
+
+class FireAfterAnAccountSwitch(FireCase):
+
+    def test_the_account_is_checked_before_the_quota(self):
+        homes = [str(self.state.parent / name) for name in ('claude-A', 'claude-B')]
+        old = account.current({'CLAUDE_CONFIG_DIR': homes[0]})
+        self.edit_flow_json(self.flow, owner='chat-1', chat_account=old,
+                            chat_account_owner='chat-1')
+        self.episode(int(time.time()) + 3600)
+        st = common.read_json(self.state / 'sessions' / 's1' / 'state.json')
+        st['limit']['account'] = old
+        common.write_json(self.state / 'sessions' / 's1' / 'state.json', st)
+        self.due(account=old)
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': homes[1],
+                                          'CLAUDE_CODE_SESSION_ID': 'chat-1'}):
+            out = wakecmd.fire(self.flow)
+            new = account.current()
+        self.assertTrue(out['account_changed'])
+        self.assertEqual(flows.load_flow(self.flow)['chat_account'], new)
+        # the limit of the old account does not count: the model call of the new one says free
+        self.assertEqual((out['quota']['status'], out['fired']), ('free', True))
+        self.assertTrue(wakecmd.fire_text(out).startswith(
+            'ACCOUNT CHANGED: the old reset time does not count · AP flow next --flow '
+            f'{self.flow} shows what moved\n'))
+
+    def test_the_chat_that_fires_is_in_charge(self):
+        self.edit_flow_json(self.flow, owner='chat-1')
+        self.due()
+        self.probe()
+        with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'chat-2'}):
+            self.assertFalse(wakecmd.fire(self.flow)['account_changed'])
+        self.assertEqual(flows.load_flow(self.flow)['owner'], 'chat-2')
+
+
+class FireCommand(FireCase):
+
+    def test_the_command_prints_text_or_json(self):
+        run = subprocess.run([sys.executable, str(DRIVER), 'flow', 'wake', '--flow', self.flow,
+                              '--fire'], cwd=self.repo, env=self.env, capture_output=True,
+                             text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines()[0],
+                         f'flow {self.flow} · no wake-up fired: no wake-up is armed')
+        out = self.ap('flow', 'wake', '--flow', self.flow, '--fire', '--json')
+        self.assertEqual((out['why'], out['recover']['flow']), ('no wake-up is armed', self.flow))
+
+    def test_it_needs_one_of_at_and_fire(self):
+        for more in ((), ('--fire', '--at', str(self.at))):
+            with self.subTest(more=more):
+                run = subprocess.run(
+                    [sys.executable, str(DRIVER), 'flow', 'wake', '--flow', self.flow, *more],
+                    cwd=self.repo, env=self.env, capture_output=True, timeout=60)
+                self.assertEqual(run.returncode, 2)
+        self.assertIsNone(self.record())
+
+    def test_an_unknown_flow_is_an_error(self):
+        code, out = self.ap('flow', 'wake', '--flow', 'flow-20990101-000000-0000', '--fire',
+                            ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('unknown flow', out['error'])
 
 
 class TimeText(unittest.TestCase):

@@ -322,6 +322,12 @@ limit with a known reset ─► reset + 2 minutes ─► wake line ─► again 
 **Note:** the lines stop when a chat takes the flow. Before the reset, only a
 question or an end of the run sends you a line. A stalled run does too.
 
+The chat arms its own wake-up too. `AP flow next` prints the exact
+`AP flow wake ... --at <time>` command, and the chat then sets the wake tool of
+its host. At that time the chat runs `AP flow wake --flow <flow> --fire`. It
+checks the account and the quota. It then records the new reset or prints what
+to continue. For a reset more than 6 hours away, the chat asks you first.
+
 For the other wake lines, see "Waking the Chat" in
 [control.md](skills/autopilot/references/control.md).
 
@@ -427,6 +433,7 @@ every flag.
 | `flow publish-choice` | Record that the user wants a push only, no push or a draft pull request; `publish` applies it, also after a kill |
 | `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
 | `flow next` | The orchestrator's watch call for the whole flow |
+| `flow wake` | Record when the chat of a limited flow must wake (`--at`), or fire that wake-up: account check, quota probe, then the new reset or the `flow recover` plan (`--fire`) |
 | `flow cleanup` | Remove the run worktree and branches of a SIMPLE flow after the merge of its pull request |
 | `flow rebuild` | Bring a lost flow back: from the state mirror, else an epic flow from its Git branches |
 | `flow recover` | What continues a flow after a kill: one action (`finish-op`, `watch`, `resume`, `continue`, `new-worker` or `blocked`) and a brief for each lost part. It changes nothing |

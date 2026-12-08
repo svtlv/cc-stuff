@@ -163,17 +163,17 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 **Files:**
 - Modify: `flowwatch.py`, `flowtext.py`, `wakecmd.py`, `waitcli.py`, `tests/test_autopilot_wake.py`
 
-- [ ] On a limit with a known reset, `flow next` prints the exact `AP flow wake ... --at <time>` command.
-- [ ] On a reset more than 6 hours away, `flow next` prints `LONG LIMIT` and tells the chat to ask the user.
-- [ ] `flow next` returns at the due time with a `WAKE` line. Such a start after `at` marks the record taken.
-- [ ] Add `AP flow wake --flow <flow> --fire`: account check, then quota probe. When still limited, arm the new reset. Else print the `flow recover` plan.
-- [ ] Call `quota.probe(cli, session)` with the values of the wake record. With no arguments it reads other tools and other flows.
-- [ ] Record each fire once, with the wait in minutes.
-- [ ] A second fire writes nothing and prints the read-only `flow recover` plan again. So a kill before the output loses no plan.
-- [ ] Write tests: free quota, limited quota, account switch, double fire, `NO NEWS` before the due time.
-- [ ] Test the printed `flow wake` command, and `LONG LIMIT` for a reset more than 6 hours away.
-- [ ] Test that the probe gets the tool and the session of the limit episode.
-- [ ] Run the project test suite. It must pass before Task 6.
+- [x] On a limit with a known reset, `flow next` prints the exact `AP flow wake ... --at <time>` command.
+- [x] On a reset more than 6 hours away, `flow next` prints `LONG LIMIT` and tells the chat to ask the user.
+- [x] `flow next` returns at the due time with a `WAKE` line. Such a start after `at` marks the record taken.
+- [x] Add `AP flow wake --flow <flow> --fire`: account check, then quota probe. When still limited, arm the new reset. Else print the `flow recover` plan.
+- [x] Call `quota.probe(cli, session)` with the values of the wake record. With no arguments it reads other tools and other flows.
+- [x] Record each fire once, with the wait in minutes.
+- [x] A second fire writes nothing and prints the read-only `flow recover` plan again. So a kill before the output loses no plan.
+- [x] Write tests: free quota, limited quota, account switch, double fire, `NO NEWS` before the due time.
+- [x] Test the printed `flow wake` command, and `LONG LIMIT` for a reset more than 6 hours away.
+- [x] Test that the probe gets the tool and the session of the limit episode.
+- [x] Run the project test suite. It must pass before Task 6.
 
 ### Task 6: Grouped updates and long waits
 

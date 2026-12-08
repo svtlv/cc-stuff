@@ -19,6 +19,11 @@ It is pending while it has a time, no chat took it and no fire ran. `arm` is a j
 operation (kind `wake`), so a kill never loses or doubles an armed wake-up. Each change of the
 record holds the lock of that operation (`lock`).
 
+A fire (`flow wake --fire`) that finds the quota free settles the record (`fire`). One that finds
+it still limited moves the wake-up to the new reset (`put_off`). Both write one decision of kind
+`wake` with `fired` and the minutes that the record waited. `to_arm` finds the limit for which
+the chat has armed no wake-up yet, for `flow next`.
+
 The wake pass of the watchdog (`watch_pass`) is the fallback for a chat that armed no host tool.
 It calls no model:
 
@@ -33,7 +38,9 @@ Layer: this module imports `account`, `chataccount`, `common`, `flows`, `guard`,
 `quotadisk`, `wake` and `watchdogjob`. It never imports `watchdog`: the caller gives it the
 sessions and the test of a finished flow.
 """
+import collections
 import contextlib
+from datetime import datetime
 import time
 
 from . import account, chataccount, common, flows, guard, journal, quotadisk, watchdogjob
@@ -45,6 +52,8 @@ RESEND_S = 30 * 60  # from one wake line to the next
 RESENDS = 3  # the wake lines after the first one, while no chat takes the record
 OLD_S = 24 * 3600  # the pass arms no reset that passed longer ago: an old flow that was left
 STEPS = ('record', 'log')  # of the journaled operation `wake`
+LONG_S = 6 * 3600  # a reset farther away than this: the chat asks the user first
+RETRY_S = 15 * 60  # the next wake-up of a limit that names no reset time
 # before `at`, only these events of a run (and a waiting question) are worth a line to the chat
 REAL_EVENTS = ('done', 'failed', 'stopped', 'stalled')
 # the actions of the wake pass, for the watchdog log
@@ -84,6 +93,11 @@ def due(record, t=None):
     return pending(record) and (common.now() if t is None else t) >= record['at']
 
 
+def local_iso(at):
+    """`at` as local ISO text with its zone, for the wake tool of the host."""
+    return datetime.fromtimestamp(at).astimezone().isoformat(timespec='seconds')
+
+
 def handle(record, reset):
     """Add a settled reset time to the record."""
     handled = record.get('handled') or []
@@ -119,13 +133,20 @@ def take(flow, started):
         return record
 
 
-def fire(flow):
+def can_fire(record, armed=None):
+    """True when a fire can settle the record. armed: only the record that was armed then."""
+    return bool(record) and not record.get('fired') and epoch(record.get('at')) is not None \
+        and armed in (None, record.get('armed'))
+
+
+def fire(flow, armed=None, result='the quota is free'):
     """The first fire of a wake-up takes it: the record when this call fired it, else None. Each
     reset of the open limit episodes that has passed is settled with it."""
     with lock(flow):
         record = read(flow)
-        if not record or record.get('fired') or epoch(record.get('at')) is None:
+        if not can_fire(record, armed):
             return None
+        log_fired(flow, record, result)  # before the mark: a kill between the two loses no line
         t = common.now()
         record.update(fired=t, taken=record.get('taken') or t)
         handle(record, record.get('reset'))
@@ -138,6 +159,9 @@ def fire(flow):
 
 
 # the limit episode of a wake-up ---------------------------------------------------------------
+
+Entry = collections.namedtuple('Entry', 'id dir meta st')  # a session of `to_arm`
+
 
 def episodes(flow):
     """[(session id, limit episode)] of the sessions of a flow that are not done, oldest first."""
@@ -183,9 +207,14 @@ def new_record(info, at, reason, by, found):
 
 def logged(flow, record):
     """True when the decision log has the line of this armed record, else None."""
-    return any(d.get('kind') == 'wake' and d.get('at') == record['at']
-               and d.get('armed') == record['armed']
-               for d in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')) or None
+    return any(not d.get('fired') for d in decisions_of(flow, record)) or None
+
+
+def decisions_of(flow, record):
+    """The decisions of kind `wake` of one armed record: its arm line and its fire line."""
+    return [d for d in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')
+            if d.get('kind') == 'wake' and d.get('at') == record['at']
+            and d.get('armed') == record['armed']]
 
 
 def log_armed(flow, record):
@@ -199,6 +228,20 @@ def log_armed(flow, record):
             at=record['at'], armed=record['armed'],
             op=journal.op_id('wake', None, {'at': record['at']}))
     return True
+
+
+def log_fired(flow, record, result):
+    """The decision of a fire: one line for each armed record, with the minutes it waited."""
+    if any(d.get('fired') for d in decisions_of(flow, record)):
+        return
+    log_armed(flow, record)  # a command that a kill stopped can leave it with no line
+    t = common.now()
+    waited = max(0, round((t - record['armed']) / 60))
+    common.log_decision(
+        common.flow_dir(flow), kind='wake', by='agent',
+        text=f'the wake-up of the chat fired after {waited} min: {result}',
+        reason=record['reason'], at=record['at'], armed=record['armed'], fired=t,
+        waited_min=waited)
 
 
 def store(flow, record):
@@ -217,7 +260,8 @@ def stored(flow, record):
 
 def arm(flow, at, reason, by='chat'):
     """Arm the wake-up of a flow at `at` (epoch seconds): (record, True) when this call armed it,
-    (record, False) when the record has this time already. A stopped flow arms none."""
+    (record, False) when the record has this time already. A stopped flow arms none. A chat that
+    arms the time of the watchdog makes the record its own, so `flow next` asks it no more."""
     info = flows.require_flow(flow)
     if info.get('state') in flows.STOP_STATES:
         raise flows.FlowError(f"flow {flow} is {info['state']}: it arms no wake-up")
@@ -228,6 +272,9 @@ def arm(flow, at, reason, by='chat'):
         if changed:
             record = commit(flow, ops, new_record(info, at, reason, by,
                                                   episode_for(episodes(flow), at)))
+        elif by == 'chat' and record.get('by') != by:
+            record = dict(record, by=by)
+            write(flow, record)
     if pending(record):  # a pending wake-up needs the watchdog, also on a repeat
         watchdogjob.session_start(common.flow_dir(flow))
     return record, changed
@@ -243,6 +290,21 @@ def commit(flow, ops, record):
     j.step('log', do=lambda: log_armed(flow, fresh), check=lambda: logged(flow, fresh))
     j.finish()
     return read(flow)
+
+
+def put_off(flow, armed, at, found, reason):
+    """A fire that found the quota still limited: the wake-up that was armed at `armed` moves to
+    `at`. found: (session id, episode) of the limit. (record as it is now, True when this call
+    moved it). A record with this time that still waits stays as it is."""
+    info = flows.require_flow(flow)
+    with lock(flow) as ops:
+        record = read(flow)
+        if not can_fire(record, armed) or pending(record) and record['at'] == at:
+            return record, False
+        log_fired(flow, record, 'the quota is still limited')
+        record = commit(flow, ops, new_record(info, at, reason, 'chat', found))
+    watchdogjob.session_start(common.flow_dir(flow))
+    return record, True
 
 
 # the wake pass of the watchdog ------------------------------------------------------------------
@@ -277,6 +339,12 @@ def disk_reset(meta, limit, t):
     return None
 
 
+def leaves(s, limit):
+    """True when the session of an episode moves to another account: its limit counts no more."""
+    target = chataccount.resume_account(s.dir, s.meta, chataccount.switch_data(s.dir))
+    return account.leaves_limit(limit, s.meta.get('account'), target)
+
+
 def next_wake(record, sessions, t):
     """(reset, session id, episode) that the pass arms now, or None.
 
@@ -285,8 +353,7 @@ def next_wake(record, sessions, t):
     account counts no more."""
     found = []
     for s, limit in open_episodes(sessions):
-        target = chataccount.resume_account(s.dir, s.meta, chataccount.switch_data(s.dir))
-        if account.leaves_limit(limit, s.meta.get('account'), target):
+        if leaves(s, limit):
             continue
         reset = epoch(limit.get('resets_at'))
         if reset is None:
@@ -297,6 +364,29 @@ def next_wake(record, sessions, t):
     if passed:
         return max(passed, key=lambda x: x[0])
     return min(found, key=lambda x: x[0]) if found else None
+
+
+def to_arm(record, sessions, t):
+    """The limit with a known reset for which the chat of a flow has armed no wake-up yet, or
+    None: {at, at_iso, reset, reset_iso, tool, long}. Of more than one, the first to come.
+
+    sessions: (folder, session.json, state.json) of each session of the flow. No record of a CLI
+    is read: a reset that only the disk has comes with the record of the watchdog."""
+    if pending(record) and record.get('by') == 'chat':
+        return None
+    entries = [Entry(d.name, d, meta, st) for d, meta, st in sessions]
+    found = [(epoch(limit.get('resets_at')), limit.get('tool'))
+             for s, limit in open_episodes(entries) if not leaves(s, limit)]
+    if pending(record):  # the watchdog armed it
+        found.append((epoch(record.get('reset')), record.get('cli')))
+    found = [(reset, tool) for reset, tool in found
+             if reset is not None and reset + MARGIN_S > t and not settled(record, reset, t)]
+    if not found:
+        return None
+    reset, tool = min(found, key=lambda x: x[0])
+    at = int(reset) + MARGIN_S
+    return {'at': at, 'at_iso': local_iso(at), 'reset': reset, 'reset_iso': local_iso(reset),
+            'tool': tool, 'long': reset - t > LONG_S}
 
 
 def cancel_reason(info, record, finished):
