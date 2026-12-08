@@ -505,7 +505,7 @@ def extend(qid, by='30m', never=False):
         return view(q, questions)
 
 
-def wait(qid, timeout=240):
+def wait(qid, timeout=540):
     """Block until the question is answered, stale or cancelled, or timeout seconds pass."""
     flow, _ = parse_qid(qid)
     end = time.monotonic() + max(0, timeout)

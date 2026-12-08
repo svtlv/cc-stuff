@@ -28,10 +28,12 @@ front of every `AP` command, so every worktree uses the same flow state.
    wait`, `design ...`, `publish`, `backlog add`). The lease shows that the
    worker is alive.
 5. Watch a runner session with `AP next <session> --worker <label>` in a
-   loop. It holds a worker lease, keeps the owner chat and posts nothing.
+   loop, with the timeout of the host ("Long Waits" below). It holds a
+   worker lease, keeps the owner chat and posts nothing. It does not return
+   for a routine update (a task, a phase, a commit): the chat gets those.
    A worker of type `watch` (its brief says so) only watches. It blocks in
-   `AP next <session> --worker <label>` with the default long timeout and
-   never polls in short chunks (`--timeout 60`). It runs on the cheapest
+   `AP next <session> --worker <label>` with the long timeout of its host
+   and never polls in short chunks (`--timeout 60`). It runs on the cheapest
    model, so a long blocking call costs almost nothing. After `ACCOUNT
    CHANGED`, follow the new session id ("After an Account Change" below).
 6. Answer a trivial prompt at once with its recommendation: `AP answer
@@ -48,8 +50,9 @@ front of every `AP` command, so every worktree uses the same flow state.
    `--recommend-text`. Without a recommendation, drop that flag: the
    question then has no timer.
 
-   Then run `AP question wait <qid> --worker <label>` in a loop until it
-   returns `answered`, `stale` or `cancelled`. An answered session question
+   Then run `AP question wait <qid> --worker <label>` in a loop, with the
+   timeout of the host ("Long Waits" below), until it returns `answered`,
+   `stale` or `cancelled`. An answered session question
    is already sent to the runner. For a question without a session, use
    `--option` values and act on the answer yourself.
 8. Write a side finding (a real problem outside the task) as a backlog
@@ -76,6 +79,17 @@ front of every `AP` command, so every worktree uses the same flow state.
 
 A cancelled question means the flow stops (`flow stop`): end the stage,
 release the claim and return the summary with `"state": "stopped"`.
+
+### Long Waits
+
+Each return of a wait costs a model call. So make each wait as long as the
+host permits, for `AP question wait` and for `AP next --worker`.
+
+| Host | `AP question wait` | `AP next --worker` |
+|---|---|---|
+| Claude Code (Bash timeout 600000 ms for both) | No `--timeout`: the default is 540 s | `--timeout 540` |
+| Codex (poll the same process until it exits) | `--timeout 6900` | `--timeout 6900` |
+| Another host | `--timeout` below its command limit; 240 when the limit is unknown | The same |
 
 ### No Implement Question (`decide = 0`)
 

@@ -19,9 +19,10 @@ from ..sessions import ENDED, session_lost
 
 # the keys of state.json that a new supervisor takes over
 RESTORED_KEYS = ('restarts', 'attempt', 'skip_external', 'stop_after', 'review_rounds',
-                 'review_revised', 'review_reviewer', 'task_log', 'steps', 'limit')
+                 'review_revised', 'review_reviewer', 'task_log', 'steps', 'limit',
+                 'router_warned')
 # what a new start in the folder of an ended session must not keep
-ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt')
+ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt', 'router_warned')
 QUEUE_WAIT_S = 10  # how long the runner may wait for the queue lock
 
 

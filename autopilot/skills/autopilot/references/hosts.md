@@ -53,6 +53,20 @@ the agent again (a completion notice). Without one, keep the turn active
 with foreground `next` calls until the session ends; the run itself
 continues either way, and `list`/`next` reattach later.
 
+## Long Waits of a Worker
+
+A worker waits with `question wait` and `next --worker`. Each return costs a
+model call, so each wait is as long as the host permits:
+
+| Host | Command limit | The wait |
+|---|---|---|
+| Claude Code | 10 minutes in the foreground | `question wait` with its default (540 s), `next --worker --timeout 540`; Bash timeout 600000 ms |
+| Codex | None for a process that the agent polls | `--timeout 6900`; poll the same process until it exits |
+| Another host | The limit of its command tool | `--timeout` below that limit; 240 when the limit is unknown |
+
+This is only for a worker. The `next` loop of a run with no flow does not
+change.
+
 ## Showing a Question
 
 This part is the single source of the rule. Other files link to it.

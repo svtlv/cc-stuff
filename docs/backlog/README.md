@@ -53,6 +53,8 @@ The runner-lifetime and reset-wake items have different required results. Persis
   `ProbeStart` fails alone, and two test files then use the real home folder.
 - [Let two test runs on one machine not disturb each other](20261207-autopilot-parallel-test-runs.md) (P3).
   A fake runner of another worktree makes a resume test fail.
+- [Give the stop-after-task tests no time window](20261208-autopilot-stop-after-task-test-race.md) (P3).
+  On a loaded machine the fake runner ticks task 2 before the stop.
 - [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
   `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
 - [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).

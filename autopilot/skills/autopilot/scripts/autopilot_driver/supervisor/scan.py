@@ -81,8 +81,11 @@ class ScanMixin:
             return
         m = ROUTER_WARNING_RE.match(line)
         if m:
-            # the classifier-failure warning repeats the selection JSON's fallback: reported there
-            if not m.group(1).startswith('Classifier routing failed'):
+            # the classifier-failure warning repeats the selection JSON's fallback: reported there.
+            # A router warning comes at every step: one for each run is enough
+            if not m.group(1).startswith('Classifier routing failed') \
+                    and not self.state.get('router_warned'):
+                self.state['router_warned'] = True  # the event saves it
                 self.event('router-warning', text=m.group(1)[:300])
             return
         if line and ERROR_RE.search(line):

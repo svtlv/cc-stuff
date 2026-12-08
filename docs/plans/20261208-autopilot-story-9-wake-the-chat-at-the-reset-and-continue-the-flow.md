@@ -181,18 +181,18 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 - Create: `grouped.py`, `tests/test_autopilot_grouped.py`
 - Modify: `flowwatch.py`, `watch.py`, `cli.py`, `supervisor/scan.py`, `supervisor/restore.py`, `supervisor/attention.py`, `references/driver.md`, `references/worker.md`, `references/hosts.md`, `tests/test_autopilot_layout.py` (for a new supervisor method)
 
-- [ ] Define the routine kinds: task, phase, commit, plan review rounds, review skip, router and heartbeat events. Each other kind that is not quiet is important and returns at once: a question, an `error`, a restart, a failure, a stop, a limit, a login problem, a stall, an automatic answer, a lost process, a story state change and a finished run.
-- [ ] Use these routine event kinds: `task-start`, `task-done`, `task-waiting`, `all-tasks-done`, `phase-start`, `commit`, `plan-review`, `review-skip-queued`, `review-skipped`, `router-warning`, `router-fallback`, `heartbeat`. A `plan-review` event with `warning` set is important.
-- [ ] Hold routine updates for 30 minutes or until an important finding. Do not move a session cursor before the lines are printed.
-- [ ] Print the router warning once for each run (`router_warned`, restored after a restart).
-- [ ] In `attention.needs_chat`, ignore `task-done`, `phase-start`, `all-tasks-done` and `router-fallback` for a flow session, although `WAKE_EVENTS` holds them.
-- [ ] Set the `question wait` default to 540 seconds, below the 10-minute command limit of Claude Code. `next --worker` returns no routine events.
-- [ ] In `worker.md` and `hosts.md`, give the timeout for each host. Claude Code: the default, with a Bash timeout of 600000 ms.
-- [ ] Codex: `--timeout 6900`, and poll the same process. Other hosts: a `--timeout` below the command limit, 240 when the limit is unknown.
-- [ ] Leave `next` of a standalone chat run unchanged.
-- [ ] Write tests: order, 30-minute flush, each important case returns at once, a kill keeps held lines, `--timeout 0` does not flush, one router warning.
-- [ ] Test that an unwatched flow session wakes no chat for the four routine kinds, and test the `question wait` default.
-- [ ] Run the project test suite. It must pass before Task 7.
+- [x] Define the routine kinds: task, phase, commit, plan review rounds, review skip, router and heartbeat events. Each other kind that is not quiet is important and returns at once: a question, an `error`, a restart, a failure, a stop, a limit, a login problem, a stall, an automatic answer, a lost process, a story state change and a finished run.
+- [x] Use these routine event kinds: `task-start`, `task-done`, `task-waiting`, `all-tasks-done`, `phase-start`, `commit`, `plan-review`, `review-skip-queued`, `review-skipped`, `router-warning`, `router-fallback`, `heartbeat`. A `plan-review` event with `warning` set is important.
+- [x] Hold routine updates for 30 minutes or until an important finding. Do not move a session cursor before the lines are printed.
+- [x] Print the router warning once for each run (`router_warned`, restored after a restart).
+- [x] In `attention.needs_chat`, ignore `task-done`, `phase-start`, `all-tasks-done` and `router-fallback` for a flow session, although `WAKE_EVENTS` holds them.
+- [x] Set the `question wait` default to 540 seconds, below the 10-minute command limit of Claude Code. `next --worker` returns no routine events.
+- [x] In `worker.md` and `hosts.md`, give the timeout for each host. Claude Code: the default, with a Bash timeout of 600000 ms.
+- [x] Codex: `--timeout 6900`, and poll the same process. Other hosts: a `--timeout` below the command limit, 240 when the limit is unknown.
+- [x] Leave `next` of a standalone chat run unchanged.
+- [x] Write tests: order, 30-minute flush, each important case returns at once, a kill keeps held lines, `--timeout 0` does not flush, one router warning.
+- [x] Test that an unwatched flow session wakes no chat for the four routine kinds, and test the `question wait` default.
+- [x] Run the project test suite. It must pass before Task 7.
 
 ### Task 7: The driver waits for runners and questions
 

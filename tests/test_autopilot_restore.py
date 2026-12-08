@@ -129,7 +129,7 @@ class RestoredState(RestoreCase):
     STATE = {'restarts': [restart(), restart('limit')], 'attempt': 3, 'skip_external': True,
              'stop_after': True, 'review_rounds': 2, 'review_revised': 1,
              'review_reviewer': 'Same agent', 'task_log': {'Task 1': {'index': 1, 'models': []}},
-             'steps': [{'section': 'task iteration 1'}], 'limit': limit()}
+             'steps': [{'section': 'task iteration 1'}], 'limit': limit(), 'router_warned': True}
 
     @both_ways
     def test_every_key_of_a_lost_session_is_restored(self, start):
@@ -539,12 +539,12 @@ class NothingToRestore(RestoreCase):
 
     ENDED = {'attempt': 4, 'restarts': [restart()] * 5, 'stop_after': True, 'limit': limit(),
              'stopped_after': 'Task 1/5', 'waiting': {**CHOICE, 'id': 3},
-             'restored_prompt': {'key': CHOICE, 'prompt_id': 2, 'qid': None}}
+             'restored_prompt': {'key': CHOICE, 'prompt_id': 2, 'qid': None}, 'router_warned': True}
 
     def assert_fresh(self, sup):
         self.assertIsNone(sup.restored)
         self.assertEqual((sup.state['attempt'], sup.state['restarts']), (0, []))
-        for key in ('stop_after', 'stopped_after', 'limit', 'restored_prompt'):
+        for key in ('stop_after', 'stopped_after', 'limit', 'restored_prompt', 'router_warned'):
             self.assertFalse(sup.state.get(key), key)
 
     @both_ways

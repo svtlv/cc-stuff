@@ -321,7 +321,8 @@ class FlowNext(Clocked):
                                  events=[dict(commit, subject='add the plan')])
         run = self.make_session(self.flow, '20261201-100001-run-bbbb', step='2',
                                 events=[commit])
-        out = self.next()
+        with unittest.mock.patch.object(flowwatch.grouped, 'HOLD_S', 0):  # no wait for commits
+            out = self.next()
         self.assertEqual(out['updates'], ['[plan] • Commit abc123: add the plan',
                                           '[Story 2 · run] • Commit abc123: add the cache'])
         self.assertFalse(out['heartbeat'])
@@ -848,14 +849,13 @@ class WorkerWatch(FlowState):
 
     def test_next_worker_keeps_the_owner_and_leaves_the_update_lines_to_the_chat(self):
         sdir = self.make_session(self.flow, '20261201-100000-run-aaaa', step='1', owner='chat-1',
-                                 tab=TAB, events=[{'seq': 3, 'kind': 'commit', 'commit': 'abc',
-                                                   'subject': 'add x'}])
+                                 tab=TAB, events=[{'seq': 3, 'kind': 'error', 'line': 'boom'}])
         os.environ['CLAUDE_CODE_SESSION_ID'] = 'worker-chat'
         args = argparse.Namespace(session=str(sdir), timeout=5, json=False, catch_up=False,
                                   worker='run-1')
         with contextlib.redirect_stdout(io.StringIO()) as out:
             watch.cmd_next(args)
-        self.assertIn('• Commit abc: add x', out.getvalue())
+        self.assertIn('⚠ boom', out.getvalue())
         meta = common.read_json(sdir / 'session.json')
         self.assertEqual((meta['owner'], meta['tab']), ('chat-1', TAB))
         lease = common.read_json(sdir / 'worker.json')
@@ -868,7 +868,7 @@ class WorkerWatch(FlowState):
         self.assertEqual((lease['command'], lease['holding']), ('watch', False))
         # the chat still gets the line through flow next
         self.assertEqual(flowwatch.flow_next(self.flow, 1)['updates'],
-                         ['[Story 1 · run] • Commit abc: add x'])
+                         ['[Story 1 · run] ⚠ boom'])
         # wait --worker --catch-up continues after the worker's own cursor
         args = argparse.Namespace(session=str(sdir), timeout=0, since=None, any=False,
                                   catch_up=True, worker='run-1')

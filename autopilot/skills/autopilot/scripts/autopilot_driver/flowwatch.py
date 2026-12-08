@@ -8,11 +8,16 @@ worker watches it, a claimed worker renews no lease for the watch gap, a worker 
 implement decision that `decide = 0` made, the account of the chat changes, a limit with a known
 reset has no wake-up of the chat, the wake-up of the flow reaches its time, or the timeout ends.
 
+A routine update (grouped) ends no wait by itself: it waits for one of the findings above, or for
+grouped.HOLD_S. The flow cursor keeps when that wait began (`held`).
+
 The wake-up (wakeplan): only a call that started after the wake time takes it. A call of a chat
 that was limited can be older than that time, so it reports the wake-up and takes nothing.
 
 The account of the chat: the start of the call records it; the wait records only a new login in
 the same folders. Each poll runs the stored switch (acctswitch), also one that a hook recorded.
+
+The cursors move only after the report is printed.
 
 The flow cursor (flows/<flow>/seen.json) keeps what was reported: the head, the story states,
 the closed questions, the problems, the counts of the `decide = 0` lines and the switch lines, and
@@ -22,9 +27,10 @@ are tagged with the story and kind, and go to flows/<flow>/to-post.json for the 
 """
 import contextlib
 import os
+import sys
 import time
 
-from . import acctswitch, chataccount, common, qshow, switchreport, waiting, wakeplan
+from . import acctswitch, chataccount, common, grouped, qshow, switchreport, waiting, wakeplan
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import NOT_ASKED
 from .events import event_line
@@ -189,7 +195,10 @@ class FlowWatch:
                 unwatched.append({'session': d.name, 'kind': meta.get('kind'),
                                   'step': meta.get('step'), 'quiet_s': int(quiet),
                                   'worker': (read_json(d / 'worker.json', {}) or {}).get('worker')})
-        if any(e['kind'] not in WAIT_QUIET for _, _, _, fresh in sessions for e in fresh):
+        unseen = [e for _, _, _, fresh in sessions for e in fresh]
+        held_long = self.hold_over(grouped.holds(unseen))
+        if held_long or any(e['kind'] not in WAIT_QUIET and not grouped.routine(e)
+                            for e in unseen):
             found['news'] = True
         if lost:
             found['lost'] = lost
@@ -212,15 +221,37 @@ class FlowWatch:
                      'sessions': sessions, 'quiet_sessions': quiet_sessions}
         return found
 
+    def hold_over(self, held):
+        """True when the routine lines that wait for the chat are HOLD_S old.
+
+        The flow cursor gets the start of that wait at once: a kill does not start it again."""
+        if not held:
+            self.cursor.pop('held', None)
+            return False
+        since = self.cursor.get('held')
+        if not since:
+            since = self.cursor['held'] = now()
+            with watch_lock(self.folder):
+                if holds_watch(self.folder):
+                    path = self.folder / CURSOR
+                    write_json(path, dict(read_json(path, {}) or {}, held=since))
+        return now() - since >= grouped.HOLD_S
+
     def report(self, found):
-        """The report of found plus the update lines of every session; moves the cursors."""
+        """The report of found plus the update lines of every session; commit() moves the cursors.
+
+        With nothing found (the timeout), a session that has routine lines stays as it is."""
         last, cur = self.last, self.cursor
+        self.moves, held = [], False
         workers, waiting_sessions = waiting.waiting_map(
             self.flow, [q for q in last['questions'] if unanswered(q)])
         stories = waiting.waiting_stories(last['info'], workers)
         updates = [f"⏩ {d.get('text')} ({NOT_ASKED})" for d in found.get('not_asked') or []]
         updates += [f"♻ {d.get('text')}" for d in found.get('restored') or []]
         for d, meta, st, fresh in last['sessions']:
+            if not found and grouped.holds(fresh):
+                held = True
+                continue
             step = step_id(meta.get('step'))
             label = tag(meta, last['info'],
                         waiting_sessions.get(d.name) or (stories.get(step) if step else None))
@@ -228,8 +259,8 @@ class FlowWatch:
             updates += lines
             if fresh:
                 # past every event shown here, also one that the state does not hold yet
-                write_json(d / 'seen.json', {'seq': max(
-                    [st.get('seq', 0)] + [e.get('seq', 0) for e in fresh]), 't': now()})
+                self.moves.append((d / 'seen.json', {'seq': max(
+                    [st.get('seq', 0)] + [e.get('seq', 0) for e in fresh]), 't': now()}))
         info, steps = last['info'], last['info'].get('steps') or {}
         states = [s.get('state') for s in steps.values()]
         active = {sid: s.get('state') for sid, s in steps.items()
@@ -277,10 +308,17 @@ class FlowWatch:
                 if sid in last['quiet_sessions']},
             lapsed={k: v for k, v in reported_lapsed.items() if lapsed_now.get(k) == v},
             limits=sorted({*(cur.get('limits') or []), *([arm['reset']] if arm else [])})[-20:],
-            t=now())
-        write_json(self.folder / CURSOR, cur)
-        note_to_post(self.folder, updates)
+            held=cur.get('held') if held else None, t=now())
+        self.updates = updates
         return out
+
+    def commit(self):
+        """Move the cursors past the last report. Call it after the report is printed: a kill
+        before that loses no line."""
+        for path, seen in self.moves:
+            write_json(path, seen)
+        write_json(self.folder / CURSOR, self.cursor)
+        note_to_post(self.folder, self.updates)
 
 
 def watch_lock(folder):
@@ -308,8 +346,10 @@ def take_over(flow, owner, tab, agent):
     chataccount.record_chat(flow, owner)
 
 
-def flow_next(flow, timeout):
-    """Block until something in the flow needs the chat; the report, or None when superseded."""
+def flow_next(flow, timeout, show=None):
+    """Block until something in the flow needs the chat; the report, or None when superseded.
+
+    show(report) prints it; the cursors move after it returns."""
     require_flow(flow)
     folder = common.flow_dir(flow)
     owner, tab, agent = host_session_id(), own_tab(), own_agent()
@@ -347,6 +387,9 @@ def flow_next(flow, timeout):
         # the chat starts the next watch in a moment: the hooks must not call that gap unwatched
         write_json(folder / 'watcher.json', {'pid': None, 'owner': owner, 'ended': now()})
         out = watch.report(found)
+        if show:
+            show(out)
+        watch.commit()
         if found.get('wake_due'):
             # after the report, so a kill leaves it to the watchdog; a held lock to the next call
             with contextlib.suppress(common.LockTimeout):
@@ -455,14 +498,16 @@ def cmd_flow_list(args):
 
 def cmd_flow_next(args):
     """The one call of the orchestrator chat: block until the flow needs it, then print text."""
+    def show(out):
+        if args.json:
+            emit(out)
+        else:
+            print(flow_text(out))
+        sys.stdout.flush()  # out of this process before the cursors move
+
     try:
-        out = flow_next(args.flow, args.timeout)
+        out = flow_next(args.flow, args.timeout, show)
     except (FlowError, common.LockTimeout) as exc:
         die(str(exc))
     if out is None:
         print(f'flow {args.flow}: a newer watch took over; nothing to report')
-        return
-    if args.json:
-        emit(out)
-        return
-    print(flow_text(out))

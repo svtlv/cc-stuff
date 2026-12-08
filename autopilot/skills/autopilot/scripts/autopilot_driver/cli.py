@@ -471,7 +471,8 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_question_shown)
     s = question.add_parser('wait', help='wait for the answer of a question (worker)')
     s.add_argument('qid')
-    s.add_argument('--timeout', type=int, default=240)
+    # below the 10-minute command limit of Claude Code
+    s.add_argument('--timeout', type=int, default=540)
     s.add_argument('--worker', metavar='LABEL',
                    help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_question_wait)

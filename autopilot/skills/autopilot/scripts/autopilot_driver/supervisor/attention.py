@@ -1,7 +1,7 @@
 """Wake the owner chat when nobody watches and the run needs it."""
 import time
 
-from .. import common, wakeplan
+from .. import common, grouped, wakeplan
 from ..common import (
     LINGER_S, now, read_json, WAKE_AFTER_S, WAKE_CHECK_S, WAKE_EVENTS, WAKE_EVERY_S, write_json)
 from ..wake import deliver, wake_mode
@@ -21,7 +21,8 @@ class AttentionMixin:
         """Why the owner chat is needed now, or None: unseen news, an open prompt, an unreported end.
 
         For a session of a flow with flow.json, only the flow watcher lease (`flow next`) counts
-        as a watching chat (watch_status); a worker lease does not.
+        as a watching chat (watch_status); a worker lease does not. Its routine events wake no
+        chat: `flow next` holds them (grouped).
         """
         w = watch_status(self.sdir)
         if w['watched'] or w['reported'] or self.superseded_in_flow():
@@ -31,7 +32,8 @@ class AttentionMixin:
         if self.state.get('status') in ('done', 'failed', 'stopped'):
             return f"the run ended ({self.state['status']})"
         important = [e for e in events_since(self.sdir, self.state, w['seen'])
-                     if e['kind'] in WAKE_EVENTS]
+                     if e['kind'] in WAKE_EVENTS
+                     and not (w['flow_watch'] and grouped.routine(e))]
         return f'{len(important)} update(s) not seen' if important else None
 
     def check_wake(self):
