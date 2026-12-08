@@ -237,11 +237,12 @@ def installed(arg, out, err):
     return [match.group()] if match else None
 
 
-def probe(path, host, version_args=None, known=False):
+def probe(path, host, version_args=None, known=False, own=False):
     """(starts, versions) of the program path.
 
     starts: True, False, or None when the check cannot tell. known: ralphex, agrouter, Git,
-    Python or an agent, whose version arguments the driver knows.
+    Python or an agent, whose version arguments the driver knows. own: a command of the user
+    in place of an agent, whose arguments the driver does not know.
     """
     for arg in [version_args] if version_args else TRIED_ARGS:
         try:
@@ -255,7 +256,7 @@ def probe(path, host, version_args=None, known=False):
         if code < 0 or code in CANNOT_START or (host.system == 'win32' and code >= LOADER_ERROR):
             return False, None
     # the tool runs and refuses the argument: for another tool the chat can name the right one
-    return (False if known or version_args else None), None
+    return (False if (known or version_args) and not own else None), None
 
 
 def number(version):

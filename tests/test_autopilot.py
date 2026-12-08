@@ -1665,6 +1665,16 @@ class Reconfigure(unittest.TestCase):
         self.assertTrue(any('gone.md' in i for i in d['issues']))
         self.assertEqual(d['files']['.ralphex/config'], 'untracked')
 
+    def test_an_empty_local_codex_value_replaces_the_global_one(self):
+        for path, text in ((Path(self.env['RALPHEX_CONFIG_DIR']) / 'config',
+                            'codex_model = gpt-global\nexternal_review_tool = custom\n'),
+                           (self.repo / '.ralphex/config',
+                            'codex_model =\nexternal_review_tool =\n')):
+            path.write_text(path.read_text() + text)
+        d = self.ap('config-summary')
+        self.assertEqual((d['codex_model']['value'], d['codex_model']['source']), ('', 'local'))
+        self.assertEqual(d['external_review'], 'codex')
+
     def test_unset_returns_to_inherited_value(self):
         self.ap('config-set', '.ralphex/config', 'plan_model', '--value', ':')
         self.assertEqual(self.ap('config-summary')['phases']['plan_model']['source'], 'local')

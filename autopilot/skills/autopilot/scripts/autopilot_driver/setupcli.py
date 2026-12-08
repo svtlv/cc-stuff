@@ -30,11 +30,13 @@ def fail(error, path, **fields):
 
 
 def write_provider(path, provider):
-    """Select provider in the global router config path; True when the file changed."""
+    """Select provider in the global router config path; True when the file changed. When the
+    repository file selects it already, the global file gets only the key line."""
     refuse_repository(path)
     if userconfig.needs_template(path) and not shutil.which(common.ROUTER):
         fail('agrouter_missing', path, fix=ROUTER_FIX)
-    return userconfig.apply(path, classifier.provider_lines(provider, path), 'agrouter',
+    own = classifier.state(common.git_root())['repo_provider']
+    return userconfig.apply(path, classifier.provider_lines(provider, path, own), 'agrouter',
                             templates.router_template,
                             replace={('agrouter', 'classifier_provider')})
 

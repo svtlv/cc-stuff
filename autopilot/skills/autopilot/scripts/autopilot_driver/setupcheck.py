@@ -82,7 +82,7 @@ def program(command, host, repo, version_args=None, custom=False, never_start=Fa
     found = bool(path) or repo_only
     starts, versions = None, None
     if path and not (repo_only or never_start or (custom and routing_script(path))):
-        starts, versions = toolcheck.probe(path, host, version_args, known=True)
+        starts, versions = toolcheck.probe(path, host, version_args, known=True, own=custom)
     return {'path': path, 'found': found, 'repo_only': repo_only, 'starts': starts,
             'version': versions[0] if versions else None}
 

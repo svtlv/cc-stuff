@@ -275,6 +275,7 @@ Checked with the installed tools, with temporary config folders only.
     | Exit code 0 | `true` |
     | The process cannot start, exit code 126 or 127, a signal, a Windows loader error | `false` |
     | Another exit code for ralphex, agrouter, Git, Python, an agent, or an entry with `version_args` | `false` |
+    | Another exit code for a command of the user in place of an agent CLI | `null`: the driver does not know its arguments |
     | Another exit code for a repository tool without `version_args` | `null`; the chat sets `version_args` and checks again |
     | Timeout | `null` |
 

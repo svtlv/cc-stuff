@@ -53,7 +53,8 @@ follow "No Router" in `repo-config.md` at once.
 After Stage 3 installed agrouter, run `AP classifier --provider typesafe` (or
 `openai`). It creates the global config when it is missing, and adds only
 the missing lines to a file with content. Skip it when the provider stays
-and `line` is not null.
+and `line` is not null. When `repo_provider` is this provider already, it
+adds only the key line, so the other repositories keep their provider.
 
 | Result | Action |
 |---|---|

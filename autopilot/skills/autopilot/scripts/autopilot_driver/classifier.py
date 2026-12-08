@@ -14,11 +14,14 @@ def section_of(provider):
     return f'classifier.{provider}'
 
 
-def provider_lines(provider, path):
+def provider_lines(provider, path, repo_provider=None):
     """The (section, key, value) lines that select provider in the router config path and take
     its key. The built-in provider needs no classifier_provider line, only a change of an active
-    one."""
+    one. repo_provider: the one of the repository file. When it is provider already, only the key
+    is necessary, and the other repositories keep their provider."""
     lines = [(section_of(provider), 'api_key', '')]
+    if provider == (repo_provider or '').lower():
+        return lines
     if provider != PROVIDERS[0] or _value(merged([path]), 'agrouter', 'classifier_provider'):
         lines.insert(0, ('agrouter', 'classifier_provider', provider))
     return lines

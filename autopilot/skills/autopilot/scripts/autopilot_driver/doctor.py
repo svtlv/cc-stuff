@@ -156,7 +156,7 @@ def cmd_config_summary(args):
         'codex_model': prop('codex_model'), 'codex_reasoning_effort': prop('codex_reasoning_effort'),
         'docs': {'claude_args': claude_docs(eff.get('claude_args')), 'wrapper': wrapper},
         'external_review': ('skipped (codex executor)' if executor == 'codex'
-                            else eff.get('external_review_tool', 'codex')),
+                            else capabilities.review_tool(eff)),
         'reviews': review_capability(repo, eff),
         'codex_sandbox': prop('codex_sandbox'),
         'limits': {k: prop(k) for k in ('wait_on_limit', 'idle_timeout', 'session_timeout')},
@@ -473,7 +473,7 @@ def cmd_doctor(args):
                           'commands with full access (outside the sandbox)')
     for problem in info['cli_config']['spec_problems']:
         incomplete.append(problem)
-    if executor == 'codex' or cfg.get('external_review_tool', 'codex') == 'codex':
+    if executor == 'codex' or capabilities.review_tool(cfg) == 'codex':
         version = re.search(r'(\d+)\.(\d+)\.(\d+)', tool_info('codex')['version'] or '')
         if shutil.which('codex') and version and tuple(map(int, version.groups())) < (0, 130, 0):
             incomplete.append('codex CLI is older than 0.130.0, which the runner needs')

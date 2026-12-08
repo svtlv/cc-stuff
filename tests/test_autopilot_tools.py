@@ -214,6 +214,14 @@ class Starts(ToolCase):
         self.assertEqual(self.starts(any=REFUSED),
                          (None, ['--version', '-version', 'version']))
 
+    def test_a_command_of_the_user_that_refuses_the_argument_is_unknown(self):
+        for outcome, starts in ((REFUSED, None), ((127, '', ''), False), ((-9, '', ''), False)):
+            with self.subTest(outcome=outcome), self.runs(any=outcome) as calls:
+                found = toolcheck.probe(str(self.bin / 'tool'), self.host(), '--version',
+                                        known=True, own=True)
+                self.assertEqual(found, (starts, None))
+                self.assertEqual([arg for _, arg in calls], ['--version'])
+
     def test_a_timeout_is_unknown_also_for_a_known_tool(self):
         for known in (False, True):
             with self.subTest(known=known):

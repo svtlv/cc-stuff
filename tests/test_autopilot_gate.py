@@ -617,6 +617,19 @@ class Agents(GateCase):
                 self.direct(text)
                 self.assertEqual(self.names(), ['agent'])
 
+    def test_an_empty_value_of_some_codex_keys_replaces_the_global_one(self):
+        keys = ('executor', 'codex_model', 'codex_reasoning_effort', 'codex_sandbox',
+                'external_review_tool')
+        self.global_ralphex('executor = codex\ncodex_model = gpt-global\n'
+                            'codex_reasoning_effort = high\ncodex_sandbox = read-only\n'
+                            'external_review_tool = custom\n')
+        for empty in (' =', ' = ""'):
+            with self.subTest(empty=empty):
+                self.direct(''.join(f'{key}{empty}\n' for key in keys))
+                cfg = gate.effective_config(str(self.repo))
+                self.assertEqual([cfg.get(key) for key in keys], [''] * len(keys))
+                self.assertEqual(capabilities.review_tool(cfg), 'codex')
+
     def test_a_configured_claude_command_is_the_checked_one(self):
         self.direct('claude_command = tools/my-claude\n')
         self.remove('codex')

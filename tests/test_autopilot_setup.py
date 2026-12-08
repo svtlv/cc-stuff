@@ -258,6 +258,22 @@ class FilesWithContent(SetupCase):
                          (0, 'typesafe', 'global'))
         self.assertIn(('agrouter', 'classifier_provider', 'typesafe'), self.active())
 
+    def test_a_provider_of_the_repository_changes_no_provider_of_the_global_file(self):
+        self.git_init(self.work)
+        for chosen, other in (('openai', 'typesafe'), ('typesafe', 'openai')):
+            with self.subTest(repository=chosen):
+                before = (f'[agrouter]\nclassifier_provider = {other}\n'
+                          f'[classifier.{other}]\napi_key = {KEY}\n')
+                self.write(before)
+                self.write(f'[agrouter]\nclassifier_provider = {chosen}\n',
+                           path=self.work / '.agrouter' / 'config')
+                code, out, raw = self.ap('--provider', chosen)
+                self.assertEqual(code, 0)
+                self.assertEqual(self.text(), before + f'\n[classifier.{chosen}]\napi_key =\n')
+                self.assertEqual((out['provider'], out['provider_source'], out['key_set']),
+                                 (chosen, 'repository', False))
+                self.assertNotIn(KEY, raw)
+
     def test_a_second_run_changes_nothing(self):
         for start in (None, TEMPLATE, self.CONTENT):
             for provider in PROVIDERS:

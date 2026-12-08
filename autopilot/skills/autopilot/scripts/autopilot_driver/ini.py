@@ -445,11 +445,16 @@ def merged(paths):
     return data
 
 
+# ralphex takes an empty value of these keys as a value, so it replaces an earlier file
+EMPTY_REPLACES = ('executor', 'codex_model', 'codex_reasoning_effort', 'codex_sandbox',
+                  'external_review_tool')
+
+
 def runner_settings(paths):
     """{key: value} of the runner config files paths as ralphex reads them; a later file wins.
 
-    See ralphex_items for the lines. Quotes around a value are dropped, and an empty value
-    sets nothing, so the value of an earlier file stays.
+    See ralphex_items for the lines. Quotes around a value are dropped. An empty value sets
+    nothing, so the value of an earlier file stays, except for the keys of EMPTY_REPLACES.
     """
     data = {}
     for path in paths:
@@ -457,7 +462,8 @@ def runner_settings(paths):
             layer = {key: unquote(value).strip()
                      for _, _, section, key, value in ralphex_items(read_config(path))
                      if section is None and key is not None}
-            data.update((key, value) for key, value in layer.items() if value)
+            data.update((key, value) for key, value in layer.items()
+                        if value or key in EMPTY_REPLACES)
     return data
 
 

@@ -344,6 +344,9 @@ UNCHECKED = (1, 'cannot read the keychain')
 ASSET = ROOT / 'autopilot/skills/autopilot-setup/assets/codex-agrouter.sh'
 
 
+REAL_PROBE = toolcheck.probe
+
+
 class FakeTools(GateCase):
     """No program starts: each version run and each login check gets a fake answer."""
 
@@ -386,7 +389,7 @@ class FakeTools(GateCase):
         self.routes.append((argv, env, folder, config))
         return self.router
 
-    def probe(self, path, host, version_args=None, known=False):
+    def probe(self, path, host, version_args=None, known=False, own=False):
         self.probed.append((str(path), version_args))
         return self.probes.get(tool_name(path), (True, ['9.9.9']))
 
@@ -927,6 +930,20 @@ class SelectedCommands(CheckCase):
                     self.assertEqual(self.state(items, f'agent:{name}'), (True, ready))
                     self.assertEqual(report['ready'], case == 'good')
                     (self.own / f'my-agent{EXE}').unlink(missing_ok=True)
+
+    def test_a_command_of_the_user_that_refuses_the_version_argument_does_not_block(self):
+        command = f'{(self.own / "my-agent").as_posix()}{EXE}'
+        self.own_program('my-agent')
+        self.global_ralphex(f'claude_command = {command}\n')
+        self.direct()
+        self.patch(toolcheck, 'probe', new=REAL_PROBE)  # only the version run is a fake
+        for code, ready in ((1, None), (127, False)):
+            with self.subTest(code=code):
+                self.patch(toolcheck, 'run_version', new=lambda path, arg, host, code=code:
+                           (code if tool_name(path) == 'my-agent' else 0, '9.9.9\n', ''))
+                report, items = self.check()
+                self.assertEqual(self.state(items, 'agent:claude'), (True, ready))
+                self.assertEqual(report['ready'], ready is None)
 
     def test_no_command_of_a_repository_file_starts(self):
         self.program(self.repo / 'tools/my-agent')
