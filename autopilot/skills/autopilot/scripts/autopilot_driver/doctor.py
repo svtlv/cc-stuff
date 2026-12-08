@@ -6,8 +6,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import (capabilities, classifier, common, configchanges, gate, jobs, notify, sleepguard,
-               tools)
+from . import (capabilities, classifier, common, configchanges, gate, jobs, notify, resumematch,
+               sleepguard, tools)
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
 from .findcli import find_cli
@@ -441,8 +441,13 @@ def cmd_doctor(args):
         if info['cli']['plan_review'] is False:
             incomplete.append(f"{info['cli']['name']} {info['cli']['version']} has no plan review "
                               '(v1.7.0-windows.4 or newer): upgrade it with autopilot-setup')
-        info['cli']['review_resume'] = review_resume(
-            runner_version(info['cli']['version']), cfg, executor)
+        version = runner_version(info['cli']['version'])
+        info['cli']['review_resume'] = review_resume(version, cfg, executor, repo)
+        info['cli']['session_resume'] = resumematch.session_resume(version)
+        if info['cli']['session_resume'] == 'no':
+            warnings.append(f"{info['cli']['name']} {info['cli']['version']} has no session resume "
+                            f'({resumematch.SESSION_RESUME_RELEASE} or newer): a restart repeats '
+                            'the interrupted step; upgrade it with autopilot-setup')
     if info['router']['path']:
         version = runner_version(info['router']['version'])
         # older routers name the source only for a value left to the CLI: the rest is rebuilt
@@ -467,6 +472,9 @@ def cmd_doctor(args):
         wrapper_setup, wrapper_warnings = wrapper_problems(repo, cfg)
         incomplete += wrapper_setup
         warnings += wrapper_warnings
+        warnings += resumematch.setting_warnings(
+            repo, cfg, capabilities.executor_of(cfg),
+            capabilities.base_command(cfg.get('claude_command')))
     info['state_dir'] = str(state_root())
     if info['host']['network_disabled']:
         incomplete.append('the shell runs in a sandbox without network: run autopilot '
@@ -494,6 +502,7 @@ def cmd_doctor(args):
     info['warnings'] = warnings + [
         f'{path} holds a secret that other users of this computer can read: run chmod 600 '
         f'{shlex.quote(path)}' for path in info['readable_secret_files']]
+    info['notes'] = resumematch.model_notes(cfg)  # to know, with nothing to change
     info.update(setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args,
                             item_fixes))
     sessions = [s for s in list_sessions(repo) if s['alive']] if repo else []

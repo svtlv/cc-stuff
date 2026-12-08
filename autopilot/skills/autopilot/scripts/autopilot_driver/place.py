@@ -5,7 +5,7 @@ from pathlib import Path
 
 from . import common
 from .common import die, emit
-from .ini import cli_config_paths, runner_settings
+from .ini import cli_config_paths, is_true, runner_settings
 from .worktree import (
     dirty_snapshot, file_state, flow_baseline, porcelain_paths, restore_paths, session_changes,
     staged_paths, without_runner, worktree_of)
@@ -114,7 +114,7 @@ def implementation_place(repo, cfg=None, plan=None, baseline=None, branch_name=N
         except ValueError:
             plan_rel = None
     dirty = [path for path in without_runner(porcelain_paths(repo)) if path != plan_rel]
-    use_worktree = str(cfg.get('use_worktree', '')).lower() == 'true'
+    use_worktree = is_true(cfg.get('use_worktree'))
     checkout = 'worktree' if linked else 'main checkout'
     here_text = (f'this worktree, branch {branch}' if linked and not on_default
                  else f'this checkout, branch {branch}' if not on_default

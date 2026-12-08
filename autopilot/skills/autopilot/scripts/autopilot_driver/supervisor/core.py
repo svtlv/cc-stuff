@@ -14,7 +14,7 @@ from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_R
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
     write_json)
-from ..ini import cli_config_paths, runner_settings
+from ..ini import cli_config_paths, is_true, runner_settings
 from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
 from ..place import plan_branch
 from ..events import model_setup
@@ -140,7 +140,7 @@ class SupervisorCore(RestoreMixin):
         if '--worktree' in argv:
             return 'flag'
         cfg = runner_settings(cli_config_paths(self.meta['repo']))
-        return 'config' if cfg.get('use_worktree', '').lower() == 'true' else None
+        return 'config' if is_true(cfg.get('use_worktree')) else None
 
     def run_branch(self):
         """The branch the runner uses for this plan (--branch, or the plan name sans date)."""
@@ -176,7 +176,7 @@ class SupervisorCore(RestoreMixin):
             if code != 0:
                 raise ResumeBlocked(f'cannot check out {branch} in {wt}: {out}')
         paths = [cli_config_paths(None)[0], wt / '.ralphex/config']
-        if mode == 'config' or runner_settings(paths).get('use_worktree', '').lower() == 'true':
+        if mode == 'config' or is_true(runner_settings(paths).get('use_worktree')):
             raise ResumeBlocked(
                 f'use_worktree = true would make the runner copy the unticked plan over the '
                 f'progress on {branch}; set use_worktree = false (or remove it) and start the run '

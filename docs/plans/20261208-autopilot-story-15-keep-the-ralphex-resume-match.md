@@ -108,18 +108,18 @@ Skill references: `config-recipes.md` adds named files, and `reconfigure.md` add
 - Modify: `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_resume_match.py`, `tests/test_autopilot.py`
 
-- [ ] create `resumematch.py` with `SESSION_RESUME_MIN` and `session_resume(version)`; it imports only `common`, `ini` and `patterns`
-- [ ] add it to the Code Layout table of `driver.md`, and to the diagram at a level below `capabilities`
-- [ ] make `doctor` report `cli.session_resume`; with `no`, warn that a restart repeats the interrupted step, and name v1.7.0-windows.6
-- [ ] add the settings check in `resumematch.py`; `doctor` passes the executor (`executor_of`) and the command name (`base_command`) into it. For the Claude executor, warn when `claude_command` is `agrouter` and `claude_args` has no `--` or does not start with `exec claude`. Warn also for `--no-session-persistence`, and for a `claude_command` other than `claude` or `agrouter`
-- [ ] warn when `use_worktree` is true. Add `is_true` in `ini.py` with the true values of ralphex (`true`, `1`, `t`, `y`, `yes`, `on`, any case), and use it also in `place.py` and `supervisor/core.py`
-- [ ] warn when the repository has `.ralphex/` but no `.ralphex/.gitignore`; say in the warning that ralphex writes the file on its next run (the file ignores itself, so a new clone or worktree has none before that run)
-- [ ] add `notes` to the report: one note for each phase key that pins a model (`opus`, `opus:high`; not `:` or `:high`)
-- [ ] keep the warning texts free of config values that can hold a secret
-- [ ] make `review_resume` use `session_resume`: from this version, a Codex round resumes with every `codex_command`, with one exception; correct the docstring about a restarted runner
-- [ ] the exception: when `parse_wrapper` shows `forwards` false, return `resumes` false with the reason that the wrapper does not forward the resume arguments; `review_resume` gets `repo` for this check
-- [ ] write tests: old, new and unknown version; `review_resume` with a wrapper with and without the forward; one test for each warning and for the note; a test repository with all breaking settings shows `session_resume` and every warning, also the wrapper warning, with `setup_gate` unchanged
-- [ ] run the full test suite - must pass before task 3
+- [x] create `resumematch.py` with `SESSION_RESUME_MIN` and `session_resume(version)`; it imports only `common`, `ini` and `patterns`
+- [x] add it to the Code Layout table of `driver.md`, and to the diagram at a level below `capabilities`
+- [x] make `doctor` report `cli.session_resume`; with `no`, warn that a restart repeats the interrupted step, and name v1.7.0-windows.6
+- [x] add the settings check in `resumematch.py`; `doctor` passes the executor (`executor_of`) and the command name (`base_command`) into it. For the Claude executor, warn when `claude_command` is `agrouter` and `claude_args` has no `--` or does not start with `exec claude`. Warn also for `--no-session-persistence`, and for a `claude_command` other than `claude` or `agrouter`
+- [x] warn when `use_worktree` is true. Add `is_true` in `ini.py` with the true values of ralphex (`true`, `1`, `t`, `y`, `yes`, `on`, any case), and use it also in `place.py` and `supervisor/core.py`
+- [x] warn when the repository has `.ralphex/` but no `.ralphex/.gitignore`; say in the warning that ralphex writes the file on its next run (the file ignores itself, so a new clone or worktree has none before that run)
+- [x] add `notes` to the report: one note for each phase key that pins a model (`opus`, `opus:high`; not `:` or `:high`)
+- [x] keep the warning texts free of config values that can hold a secret
+- [x] make `review_resume` use `session_resume`: from this version, a Codex round resumes with every `codex_command`, with one exception; correct the docstring about a restarted runner
+- [x] the exception: when `parse_wrapper` shows `forwards` false, return `resumes` false with the reason that the wrapper does not forward the resume arguments; `review_resume` gets `repo` for this check (a command with the base name `codex` is the CLI itself, so it is not read as a wrapper)
+- [x] write tests: old, new and unknown version; `review_resume` with a wrapper with and without the forward; one test for each warning and for the note; a test repository with all breaking settings shows `session_resume` and every warning, also the wrapper warning, with `setup_gate` unchanged
+- [x] run the full test suite - must pass before task 3
 
 ### Task 3: Say when a restart cannot resume the session
 

@@ -18,9 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from test_autopilot import prepare_worktree  # noqa: E402
 from test_autopilot_flows import DESIGN, GIT_ID, git  # noqa: E402
+import test_autopilot_gate  # noqa: E402
 import test_autopilot_steps  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    designstart, flows, place, publish, steps, uncommitted, worktree)
+    capabilities, designstart, flows, ini, place, publish, resumematch, steps, uncommitted,
+    updates, worktree)
 
 PLAN_REL = 'docs/plans/20261208-add-cache.md'
 PLAN = '# Plan\n\n### Task 1: First\n\n- [ ] code\n'
@@ -268,6 +270,197 @@ class ResumeHint(RunnerRepo):
         self.assertNotIn('.ralphex', add)
         self.assertIn(':(exclude,literal).ralphex/progress/', commit)
         self.assertEqual(git(self.repo, 'diff', 'HEAD', '--name-only'), SESSION)
+
+
+class SessionResumeVersion(unittest.TestCase):
+    def test_old_new_and_unknown_runner_versions(self):
+        for line, want in (('ralphex v1.7.0-windows.5', 'no'), ('ralphex v1.7.0', 'no'),
+                           ('ralphex v1.7.0-windows.6', 'yes'), ('ralphex v1.8.0', 'yes'),
+                           ('ralphex (devel)', 'unknown'), (None, 'unknown')):
+            with self.subTest(line=line):
+                version = updates.runner_version(line)
+                self.assertEqual(resumematch.session_resume(version), want)
+        self.assertEqual(resumematch.SESSION_RESUME_RELEASE, 'v1.7.0-windows.6')
+
+
+class ReviewResumeThroughAWrapper(unittest.TestCase):
+    """A Codex review round through a wrapper of the repository."""
+
+    OLD, NEW = (1, 7, 0, 5), (1, 7, 0, 6)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+
+    def resumes(self, version, command, text=None, repo='own'):
+        if text is not None:
+            (self.repo / command).write_text(text, encoding='utf-8')
+        return capabilities.review_resume(version, {'codex_command': command}, 'codex',
+                                          str(self.repo) if repo == 'own' else repo)
+
+    def test_a_wrapper_that_forwards_the_arguments_resumes(self):
+        text = 'exec agrouter exec codex -- "$@"\n'
+        self.assertEqual(self.resumes(self.NEW, 'wrap.sh', text), {'resumes': True, 'reason': None})
+        self.assertIs(self.resumes(self.OLD, 'wrap.sh', text)['resumes'], False)
+
+    def test_a_wrapper_that_drops_the_arguments_does_not(self):
+        found = self.resumes(self.NEW, 'wrap.sh', 'exec agrouter exec codex --\n')
+        self.assertIs(found['resumes'], False)
+        self.assertIn('does not forward the resume arguments', found['reason'])
+
+    def test_the_codex_cli_itself_and_a_command_with_no_file_are_not_read(self):
+        (self.repo / 'bin').mkdir()
+        # a binary of this name holds no "$@": it is Codex, not a wrapper
+        self.assertIs(self.resumes(self.NEW, 'bin/codex', 'binary\n')['resumes'], True)
+        self.assertIs(self.resumes(self.NEW, 'my-codex')['resumes'], True)
+        self.assertIs(self.resumes(self.NEW, 'wrap.sh', 'codex\n', repo=None)['resumes'], True)
+
+
+class ResumeSettings(RunnerRepo):
+    """The runner settings that break the session resume, and the notes about model pins."""
+
+    SAFE = {'claude_command': 'agrouter',
+            'claude_args': 'exec claude --doc=CLAUDE.md -- --output-format stream-json'}
+
+    def warnings(self, cfg, executor='claude'):
+        command = capabilities.base_command(cfg.get('claude_command'))
+        return resumematch.setting_warnings(str(self.repo), cfg, executor, command)
+
+    def only(self, cfg, text):
+        found = self.warnings(cfg)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(text, found[0])
+
+    def test_safe_settings_give_no_warning(self):
+        for cfg in ({}, self.SAFE, {'claude_command': 'C:\\bin\\claude.cmd'},
+                    {'use_worktree': 'false'}):
+            with self.subTest(cfg=cfg):
+                self.assertEqual(self.warnings(cfg), [])
+
+    def test_the_router_needs_exec_claude_and_the_separator(self):
+        for args in ('exec claude --doc=CLAUDE.md', '--doc=CLAUDE.md -- --verbose',
+                     'exec codex -- x', ''):
+            with self.subTest(args=args):
+                self.only(dict(self.SAFE, claude_args=args), 'must start with "exec claude"')
+
+    def test_no_session_persistence(self):
+        for cfg in ({'claude_args': '--no-session-persistence'},
+                    dict(self.SAFE, claude_args=self.SAFE['claude_args']
+                         + ' --no-session-persistence')):
+            with self.subTest(cfg=cfg):
+                self.only(cfg, '--no-session-persistence')
+
+    def test_another_claude_command(self):
+        self.only({'claude_command': '.ralphex/scripts/codex-as-claude.sh'},
+                  'claude_command is not claude or agrouter')
+
+    def test_the_codex_executor_reads_no_claude_setting(self):
+        cfg = {'claude_command': 'my-claude', 'claude_args': '--no-session-persistence'}
+        self.assertEqual(self.warnings(cfg, 'codex'), [])
+
+    def test_use_worktree_with_each_true_value_of_ralphex(self):
+        for value in ('true', 'TRUE', '1', 't', 'y', 'Yes', 'on', '"true"'):
+            with self.subTest(value=value):
+                self.assertTrue(ini.is_true(value))
+                self.only({'use_worktree': value}, 'use_worktree is true')
+                self.assertIs(place.implementation_place(
+                    str(self.repo), {'use_worktree': value})['use_worktree'], True)
+        for value in (None, '', 'false', '0', 'no', 'off', 'maybe'):
+            with self.subTest(value=value):
+                self.assertFalse(ini.is_true(value))
+
+    def test_a_ralphex_folder_with_no_gitignore(self):
+        self.write('.ralphex/config', '')
+        self.only({}, '.ralphex/.gitignore is missing')
+        self.assertIn('ralphex writes the file on its next run', self.warnings({})[0])
+        self.write('.ralphex/.gitignore', 'progress/\n')
+        self.assertEqual(self.warnings({}), [])
+
+    def test_a_note_for_each_phase_key_that_pins_a_model(self):
+        cfg = {'plan_model': 'opus', 'task_model': 'opus:high', 'review_model': ':high'}
+        notes = resumematch.model_notes(cfg)
+        self.assertEqual([note.split()[0] for note in notes], ['plan_model', 'task_model'])
+        self.assertIn('ralphex still sends a configured pin on a resume.', notes[0])
+        for spec in (None, '', ':', ':high'):
+            with self.subTest(spec=spec):
+                self.assertEqual(resumematch.model_notes({'task_model': spec}), [])
+
+    def test_no_text_holds_a_config_value(self):
+        secret = 'sk-value-of-a-secret'
+        cfg = {'claude_command': f'/opt/{secret}', 'use_worktree': 'on', 'task_model': secret,
+               'claude_args': f'--api-key={secret} --no-session-persistence'}
+        routed = dict(cfg, claude_command='agrouter')
+        found = self.warnings(cfg) + self.warnings(routed) + resumematch.model_notes(cfg)
+        self.assertGreater(len(found), 4)
+        self.assertNotIn(secret, ' '.join(found))
+
+
+class DoctorSessionResume(test_autopilot_gate.DoctorCase):
+    """`doctor` reports the session resume and its warnings, and blocks nothing with them."""
+
+    RUNNER = 'ralphex v1.7.0-windows.5'
+
+    def tool_info(self, name):
+        info = super().tool_info(name)
+        if info['path'] and Path(info['path']).name.startswith('ralphex'):
+            info['version'] = self.RUNNER
+        return info
+
+    def breaking(self):
+        self.write(self.repo / '.ralphex/scripts/old.sh',
+                   'exec agrouter exec codex --\n').chmod(0o755)
+        self.routed('claude_args = --no-session-persistence\nuse_worktree = true\n'
+                    'codex_command = .ralphex/scripts/old.sh\ntask_model = opus\n')
+
+    def assert_warnings(self, report, texts):
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(len([w for w in report['warnings'] if text in w]), 1,
+                                 report['warnings'])
+
+    def test_every_breaking_setting_is_a_warning(self):
+        self.breaking()
+        report = self.report()
+        self.assertEqual(report['cli']['session_resume'], 'no')
+        self.assert_warnings(report, (
+            'has no session resume (v1.7.0-windows.6 or newer): a restart repeats the '
+            'interrupted step', 'must start with "exec claude"', '--no-session-persistence',
+            'use_worktree is true', '.ralphex/.gitignore is missing',
+            'the hand-written Codex wrapper'))
+        self.assertEqual([note.split()[0] for note in report['notes']], ['task_model'])
+        self.routed('claude_command = my-claude\n')
+        self.assert_warnings(self.report(), ('claude_command is not claude or agrouter',))
+
+    def test_the_warnings_and_notes_do_not_change_the_gate(self):
+        self.breaking()
+        report = self.report()
+        with unittest.mock.patch.object(resumematch, 'setting_warnings', return_value=[]), \
+                unittest.mock.patch.object(resumematch, 'model_notes', return_value=[]), \
+                unittest.mock.patch.object(resumematch, 'session_resume', return_value='yes'):
+            without = self.report()
+        self.assertEqual(without['notes'], [])
+        self.assertLess(len(without['warnings']), len(report['warnings']))
+        for key in ('setup_gate', 'setup_case', 'setup_incomplete'):
+            with self.subTest(key=key):
+                self.assertEqual(report[key], without[key])
+
+    def test_a_new_runner_and_safe_settings_give_no_warning(self):
+        self.RUNNER = 'ralphex v1.7.0-windows.6'
+        self.routed('claude_args = exec claude -- --verbose\n')
+        self.write(self.repo / '.ralphex/.gitignore', 'progress/\nworktrees/\n')
+        report = self.report()
+        self.assertEqual((report['cli']['session_resume'], report['warnings'], report['notes']),
+                         ('yes', [], []))
+
+    def test_an_unknown_version_and_no_runner(self):
+        self.RUNNER = 'ralphex (devel)'
+        self.direct()
+        report = self.report()
+        self.assertEqual(report['cli']['session_resume'], 'unknown')
+        self.assertEqual([w for w in report['warnings'] if 'session resume' in w], [])
+        self.remove('ralphex.windows')
+        self.assertNotIn('session_resume', self.report()['cli'])
 
 
 class DesignStartRunnerFiles(test_autopilot_steps.EpicRepo):

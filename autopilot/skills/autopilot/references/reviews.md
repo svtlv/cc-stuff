@@ -141,12 +141,15 @@ review round N ─► session S (full prompt)
      ├─ rate-limit wait, transient API error ─► resume S ("continue") ─► ...
      ├─ session timeout ─► resume S once ─► second timeout ─► new session, full prompt
      ├─ HEAD moved (the round committed) ─► new session, full prompt
-     └─ runner exits ─► autopilot restarts the runner ─► review round again, new session
+     └─ runner exits ─► autopilot restarts the runner ─► review round again
+          ├─ windows.6 or newer, same inputs ─► resume S
+          └─ older runner ─► new session, full prompt
 next round (N+1) ─► new session
 ```
-**Note:** the session id lives only in the runner's memory. An in-place
-retry keeps the context; a restart by autopilot loses it. This is one more
-reason why autopilot adds `--wait` and lets the runner retry first.
+**Note:** windows.5 keeps the session id only in memory, so a restart by
+autopilot loses the context. windows.6 can resume the session after a
+restart. Autopilot adds `--wait` in both cases, so the runner retries in
+place first.
 
 `doctor` reports `cli.review_resume` (`resumes`, `reason`) for the
 configured executor:
@@ -158,13 +161,15 @@ configured executor:
 | `claude_args` has `--no-session-persistence` | no |
 | Another `claude_command` wrapper | no |
 | `executor = codex`, `codex_command = codex` | yes |
-| `executor = codex` through `.ralphex/scripts/codex-agrouter.sh` | no: routing has priority |
+| `executor = codex` through a wrapper, runner windows.6 or newer | yes |
+| The same, but the wrapper does not forward all arguments | no |
+| `executor = codex` through a wrapper, runner windows.5 | no: routing has priority |
 | Runner older than v1.7.0-windows.5 | no |
 
 The runner prints nothing when it resumes a session. Do not report a
 resume as a restart. Never trade routing for the resume without the
 user. When the user asks why a retried Codex review repeated its research,
-explain the wrapper limit from this table.
+explain the row of this table that applies.
 
 ## Plan Review
 

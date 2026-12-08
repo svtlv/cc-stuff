@@ -3715,6 +3715,8 @@ class SupervisorUnits(unittest.TestCase):
             (new, {'claude_command': '.ralphex/scripts/codex-as-claude.sh'}, 'claude', False),
             (new, {'codex_command': '/usr/local/bin/codex'}, 'codex', True),
             (new, {'codex_command': '.ralphex/scripts/codex-agrouter.sh'}, 'codex', False),
+            # from the session resume on, every codex_command resumes (no repository to read)
+            ((1, 7, 0, 6), {'codex_command': '.ralphex/scripts/codex-agrouter.sh'}, 'codex', True),
             (old, routed, 'claude', False),
             (None, routed, 'claude', None),
         ]
@@ -3826,6 +3828,22 @@ class WorktreeResume(unittest.TestCase):
         (self.repo / '.ralphex/config').write_text('use_worktree = true\n')
         with self.assertRaises(supervisor.ResumeBlocked):
             self.supervisor().launch()
+
+    def test_every_true_value_of_ralphex_turns_the_worktree_mode_on(self):
+        self.make_branch_with_progress()
+        (self.repo / '.ralphex').mkdir(exist_ok=True)
+        config = self.repo / '.ralphex/config'
+        for value, mode in (('1', 'config'), ('"Yes"', 'config'), ('On', 'config'), ('0', None)):
+            with self.subTest(value=value):
+                config.write_text(f'use_worktree = {value}\n')
+                self.assertEqual(self.supervisor().worktree_mode(), mode)
+        # a --worktree run, and a config of the branch worktree turns the key on
+        config.unlink()
+        glob = Path(os.environ['RALPHEX_CONFIG_DIR'])
+        glob.mkdir()
+        (glob / 'config').write_text('use_worktree = y\n')
+        with self.assertRaises(supervisor.ResumeBlocked):
+            self.supervisor('--worktree').launch()
 
 
 class ExecutionChecks(unittest.TestCase):

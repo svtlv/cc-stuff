@@ -1107,7 +1107,7 @@ autopilot.py
         flows
         design
         uncommitted
-        timing · place · docsconfig · layout · routerlog · classifier · notify
+        timing · place · docsconfig · layout · routerlog · classifier · notify · resumematch
         plancheck · toolcheck
         ini · configfile · journal · limits · mirror · remotes · updates · wake · worktree · findcli
         sleepguard · templaterecord
@@ -1139,6 +1139,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `patterns.py` | regular expressions and fixed texts that read the runner output |
 | `timing.py` | durations, the response-time policy, `policy`, `timer`, `ask-timer` |
 | `limits.py` | usage-limit reset times, the limit view of a session |
+| `resumematch.py` | the ralphex session resume: the runner versions that have it (`session_resume`), the warnings about settings that break it (`setting_warnings`) and the notes about model pins (`model_notes`); imports only `common`, `ini` and `patterns` |
 | `ini.py` | INI files and config paths, the line readers of agrouter (`ini_items`) and ralphex (`ralphex_items`), the runner settings as ralphex reads them (`runner_settings`), all lines of one setting (`setting_spans`), the reader of a tool (`reader`), the test for a file inside a repository (`in_repository`), `config-set`, `config-show`, `config-unset` |
 | `templates.py` | config templates and states, the readers of the tool templates (they raise `TemplateError`), the parser of a template (`parse_template`: keys, built-in values, comment text), `config-init`, `install-wrapper` |
 | `configfile.py` | the atomic write of a config file of the user (`write_atomic`): it keeps a link, the mode and the ACLs; with `private`, a new or empty file gets mode 0600 and a missing folder mode 0700 |
