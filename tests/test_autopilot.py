@@ -898,8 +898,15 @@ class AutopilotDriver(unittest.TestCase):
         return self.drive('run', '--plan', 'p.md', env=env), env
 
     def state(self, sid):
-        return json.loads((Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
-                           / 'state.json').read_text())
+        path = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid / 'state.json'
+        end = time.monotonic() + 5
+        while True:
+            try:
+                return json.loads(path.read_text(encoding='utf-8'))
+            except PermissionError:  # Windows: the supervisor replaces the file just now
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.05)
 
     def test_runner_limit_wait_is_tracked_not_reported_as_errors(self):
         start, _ = self.start_run('limit-wait')
