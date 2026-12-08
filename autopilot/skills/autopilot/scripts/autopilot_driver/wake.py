@@ -134,20 +134,39 @@ def deliver(record, text, notice):
     return NOTIFIED, error
 
 
-def notify(title, text):
-    """A desktop notification on macOS or Linux; the status: sent, no-tool or failed.
+def fallback_target():
+    """The first target that `deliver` has for the chat of this command: `tab` (with the kind of
+    the terminal), `agent`, `notification` or `none`, as (target, kind or None). It sends
+    nothing."""
+    tab = own_tab()
+    if tab:
+        return 'tab', tab['kind']
+    if own_agent():
+        return 'agent', None
+    return ('notification' if notice_argv('autopilot', '') else 'none'), None
 
-    no-tool: no `osascript` and no `notify-send`, or Windows. failed: the tool exited with a
-    non-zero code or did not start. The title and the text reach the tool as argv items, so
-    a quote or a backslash in them cannot change an AppleScript.
-    """
+
+def notice_argv(title, text):
+    """The command of a desktop notification on macOS or Linux, or None: no `osascript`, no
+    `notify-send`, or Windows. The title and the text are argv items, so a quote or a backslash
+    in them cannot change an AppleScript."""
     if sys.platform == 'darwin' and shutil.which('osascript'):
-        argv = ['osascript', '-e', 'on run argv',
+        return ['osascript', '-e', 'on run argv',
                 '-e', 'display notification (item 1 of argv) with title (item 2 of argv)',
                 '-e', 'end run', '--', text, title]  # `--`: a text with a leading dash is no option
-    elif not common.WINDOWS and shutil.which('notify-send'):
-        argv = ['notify-send', '--', title, text]
-    else:
+    if not common.WINDOWS and shutil.which('notify-send'):
+        return ['notify-send', '--', title, text]
+    return None
+
+
+def notify(title, text):
+    """Show a desktop notification; the status: sent, no-tool or failed.
+
+    no-tool: this system has no command for it (`notice_argv`). failed: the tool exited with a
+    non-zero code or did not start.
+    """
+    argv = notice_argv(title, text)
+    if not argv:
         return 'no-tool'
     code, _ = common.run_quiet(argv)
     return 'sent' if code == 0 else 'failed'

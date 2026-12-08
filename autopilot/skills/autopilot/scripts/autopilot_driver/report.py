@@ -1,4 +1,4 @@
-"""The final report of a flow: sessions, steps, router selections and Git."""
+"""The final report of a flow: sessions, steps, router selections, limit waits and Git."""
 import json
 import time
 
@@ -15,6 +15,7 @@ from .timing import NOT_ASKED
 from .backlog import load_record, pending_path
 from .layout import inside
 from .publish import RESULT_RE
+from .quotadisk import epoch
 from .routerlog import KEPT_LOG, SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_filter
 
 
@@ -23,6 +24,9 @@ ROUTE_KEYS = ('t', 'role', 'type', 'host', 'model', 'effort', 'source', 'cached'
 
 # the fields of a flow question in the report
 QUESTION_KEYS = ('qid', 'from', 'question', 'kind', 'decision', 'state', 'created_iso')
+
+# two wake-ups whose times are closer than this are one: the chat arms whole seconds
+SAME_WAKE_S = 60
 
 
 def session_steps(sdir, meta):
@@ -104,6 +108,35 @@ def read_decisions(path, session):
     runner (its `answer` line is the record), so it is left out."""
     return [{'session': session, **entry} for entry in common.read_jsonl(path)
             if entry.get('kind') != 'sending']
+
+
+def clock(t):
+    """A time in epoch seconds in the form of the decision log; None stays None."""
+    return None if t is None else time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t))
+
+
+def limit_waits(decisions):
+    """The waits for a usage limit, from the decisions of kind `wake`, oldest first:
+    {reason, armed, fired, waited_min}, one for each armed wake-up. `fired` and `waited_min` are
+    null for a wake-up that did not fire. The chat can arm the time of the watchdog again: the
+    two are one wait, from the first arm."""
+    records = {}
+    for d in decisions:
+        armed, at = epoch(d.get('armed')), epoch(d.get('at'))
+        if d.get('kind') != 'wake' or armed is None or at is None:
+            continue
+        record = records.setdefault((armed, at), {'armed': armed, 'at': at, 'fired': None})
+        record['reason'] = d.get('reason')
+        record['fired'] = epoch(d.get('fired')) or record['fired']
+    found = []
+    for record in sorted(records.values(), key=lambda r: r['armed']):
+        if found and found[-1]['fired'] is None and \
+                abs(record['at'] - found[-1]['at']) < SAME_WAKE_S:
+            record['armed'] = found.pop()['armed']
+        found.append(record)
+    return [{'reason': r['reason'], 'armed': clock(r['armed']), 'fired': clock(r['fired']),
+             'waited_min': None if r['fired'] is None
+             else max(0, round((r['fired'] - r['armed']) / 60))} for r in found]
 
 
 def session_report(d, home=None):
@@ -249,7 +282,7 @@ def cmd_report(args):
                      'chosen': d.get('answer') or d.get('text'), 'reason': d.get('reason'),
                      'waited_min': d.get('waited_min'), 'recommended': d.get('recommended')}
                     for d in decisions if d.get('by', 'user') != 'user'
-                    and d.get('kind') not in ('note', 'route', 'switch')]
+                    and d.get('kind') not in ('note', 'route', 'switch', 'wake')]
     # every switch of the account of the chat, once, from the log of each flow or resume chain
     holders = dict.fromkeys([*map(chataccount.holder_of, dirs), *([flow] if info else [])])
     switches = sorted((x for holder in holders for x in switchreport.all_switches(holder)),
@@ -262,4 +295,5 @@ def cmd_report(args):
     linked = [{'session': d.name, 'step': m.get('step')} for d, m in zip(dirs, metas)]
     emit({'flow': flow, 'sessions': sessions, 'decisions': decisions, 'timeouts': timeouts,
           'without_user': without_user, 'switches': switches, 'subagents': subagents, 'git': git,
+          'waits': limit_waits(decisions),
           **flow_parts(flow, info, linked)})

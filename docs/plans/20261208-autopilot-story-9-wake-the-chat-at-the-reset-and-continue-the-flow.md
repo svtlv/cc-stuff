@@ -268,11 +268,11 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 **Files:**
 - Modify: `doctor.py`, `report.py`, `references/preflight.md`, `references/report.md`, the doctor and report tests
 
-- [ ] Add a `wake` key to `doctor`. State that autopilot cannot confirm a host auto continue, and name the fallback target of this terminal.
-- [ ] In `preflight.md`, say this once and name the fallback.
-- [ ] Add a `waits` list to the report: reason, armed time, fire time, minutes waited. Do not count `wake` decisions as decisions without the user.
-- [ ] Write tests for both outputs, with and without a wait.
-- [ ] Run the project test suite. It must pass before Task 12.
+- [x] Add a `wake` key to `doctor`. State that autopilot cannot confirm a host auto continue, and name the fallback target of this terminal.
+- [x] In `preflight.md`, say this once and name the fallback.
+- [x] Add a `waits` list to the report: reason, armed time, fire time, minutes waited. Do not count `wake` decisions as decisions without the user.
+- [x] Write tests for both outputs, with and without a wait.
+- [x] Run the project test suite. It must pass before Task 12.
 
 ### Task 12: End-to-end test
 

@@ -1278,8 +1278,14 @@ class DoctorLaunch(unittest.TestCase):
     def test_the_text_form_of_doctor_prints_the_new_keys(self):
         res = subprocess.run([sys.executable, str(DRIVER), 'doctor'], cwd=self.repo, env=self.env,
                              capture_output=True, text=True, encoding='utf-8', timeout=60)
-        for key in ('supervisor_launch:', 'sessions:', 'sleep_guard:'):
+        for key in ('supervisor_launch:', 'sessions:', 'sleep_guard:', 'wake:'):
             self.assertIn(key, res.stdout)
+
+    def test_doctor_cannot_confirm_a_host_auto_continue_and_names_the_fallback(self):
+        wake_key = self.doctor_json()['wake']
+        self.assertEqual(wake_key['auto_continue'], 'unconfirmed')
+        self.assertIn(wake_key['fallback'], ('tab', 'agent', 'notification', 'none'))
+        self.assertIn('cannot confirm', wake_key['text'])
 
 
 class DoctorSleepGuardReport(unittest.TestCase):

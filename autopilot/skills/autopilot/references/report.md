@@ -22,11 +22,14 @@ duration, attempts, restarts, errors, `task_log`, `router_fallbacks`,
 during the session: time, `section`, `phase`, `task`, `model`, `how`,
 `fallback`); the full decision log in time order; `without_user`, every
 decision that the user did not make (by `auto`, `agent`, `autopilot`,
-`agrouter` or `ralphex`; user answers, notes, account changes and
+`agrouter` or `ralphex`; user answers, notes, account changes, wake-ups and
 `subagents` entries are not in it);
 `timeouts`, the subset taken on a timeout; `switches`, one entry for each
 change of the chat account (`t`, `old`, `new`, `stage`, `story` and, in
 `sessions`, the last `outcome` of each session that it touched);
+`waits`, one entry for each wake-up that a usage limit armed (`reason`,
+`armed`, `fired`, `waited_min`; `fired` and `waited_min` are null for one
+that did not fire);
 `subagents`, one entry for each worker start that `AP route-agent` decided
 (`role`, `type`, `host`, `model`, `effort`, `source`, `cached`, `reason`);
 and, on the run's branch, the commits and a diffstat against the default
@@ -89,6 +92,7 @@ which task stopped and why, at the top.
 **Pull request:** <link> into <base> (a draft with its reasons, or ready) | pushed only: <reason> | not published: <reason>
 **Worktree:** <path> (kept for review; after the merge: `AP flow cleanup --flow <flow>` for a flow with a pull request, else `git worktree remove <path>`), only for a run in a new worktree
 **Account change:** <time> · <old> → <new> · <stage>, <stories> · <N> sessions moved; one line for each entry of `switches`, none when the list is empty
+**Limit wait:** <waited_min> min · <armed> → <fired> · <reason>; one line for each entry of `waits` ("did not fire" in place of the minutes and the fire time when `fired` is null), none when the list is empty
 **Decided without you:** <N> decisions. Review them below.
 
 ## 1. Decided without you

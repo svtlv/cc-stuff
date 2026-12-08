@@ -17,7 +17,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from test_autopilot import python_tool  # noqa: E402  (also the temporary home of the tests)
-from autopilot_driver import common, flows, qnudge, wake, watchdog  # noqa: E402
+from autopilot_driver import common, doctor, flows, qnudge, wake, watchdog  # noqa: E402
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot_flowwatch import TAB, Clocked  # noqa: E402
@@ -176,6 +176,52 @@ class Deliver(Folder):
                 self.notify.reset_mock()
                 self.assertEqual(wake.deliver(record, LINE, NOTICE), ('notification', None))
                 self.notify.assert_called_once()
+
+
+class FallbackTarget(unittest.TestCase):
+    """The `wake` key of `doctor`: no host is confirmed, and the target of this terminal."""
+
+    def report(self, tab=None, agent=None, notice=None):
+        with mock.patch.object(wake, 'own_tab', return_value=tab), \
+                mock.patch.object(wake, 'own_agent', return_value=agent), \
+                mock.patch.object(wake, 'notice_argv', return_value=notice), \
+                mock.patch.object(common, 'run_quiet') as run:
+            found = doctor.wake_report()
+        run.assert_not_called()  # a check sends no line and no notification
+        self.assertEqual(sorted(found), ['auto_continue', 'fallback', 'text'])
+        self.assertEqual(found['auto_continue'], 'unconfirmed')
+        self.assertIn('cannot confirm that this host continues a limited chat', found['text'])
+        return found['fallback'], found['text']
+
+    def test_a_tab_comes_before_the_orca_chat_and_the_notification(self):
+        target, text = self.report(tab=TAB, agent={'id': 'a', 'bin': '/x/orca'}, notice=['n'])
+        self.assertEqual(target, 'tab')
+        self.assertIn('types a line into this tmux tab', text)
+
+    def test_an_orca_chat_comes_before_the_notification(self):
+        target, text = self.report(agent={'id': 'a', 'bin': '/x/orca'}, notice=['n'])
+        self.assertEqual(target, 'agent')
+        self.assertIn('`orca agent send`', text)
+
+    def test_a_plain_terminal_has_the_notification(self):
+        target, text = self.report(notice=['notify-send'])
+        self.assertEqual(target, 'notification')
+        self.assertIn('desktop notification', text)
+
+    def test_with_no_target_the_user_must_send_a_message(self):
+        target, text = self.report()
+        self.assertEqual(target, 'none')
+        self.assertIn('this terminal has no fallback', text)
+        self.assertIn('send a message in the chat', text)
+
+    def test_the_orca_chat_of_the_environment_is_found(self):
+        with tempfile.TemporaryDirectory() as folder:
+            orca = FakeOrca(folder)
+            env = {'ORCA_AGENT_SESSION_ID': 'chat-9', 'ORCA_CLI_COMMAND': orca.bin}
+            tabs = {var: '' for _, var, _ in wake.WAKE_TERMINALS}
+            with mock.patch.dict(os.environ, {**tabs, **env}):
+                self.assertEqual(wake.fallback_target(), ('agent', None))
+            self.assertEqual(orca.calls(), [])
 
 
 class FlowTargets(Clocked):
