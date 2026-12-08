@@ -25,7 +25,8 @@ import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do
 import test_autopilot_questions as queue  # noqa: E402
 
 OLD = '20261206-100000-run-0001'
-PLAN = 'docs/plans/20261206-catalog.md'
+# the pid: resume refuses while any process runs this plan, also one of another test run
+PLAN = f'docs/plans/20261206-catalog-{os.getpid()}.md'
 # a plan description that ps and Windows show in another form than the argument itself
 DESC = 'Add a "catalog" of crawlers\nwith one page – каталог'
 GONE = 99_999_999  # no system gives a process this pid

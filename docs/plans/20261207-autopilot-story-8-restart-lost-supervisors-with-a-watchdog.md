@@ -327,16 +327,16 @@ The Windows task shows no console window:
 
 ### Task 8: Update documentation
 
-- [ ] Keep the Claude cron, because it wakes an idle chat and the new watchdog does not (Story 9); rename it to "chat wake cron"
-- [ ] Use the new name in `control.md` (diagram, table, section, cron prompt, "Reattach") and `hosts.md`
-- [ ] Use the new name in `autopilot/SKILL.md`, `autopilot-run/SKILL.md` and the `mark-reported` row of `driver.md`
-- [ ] `control.md` and `hosts.md`: describe the new watchdog beside the chat wake cron
-- [ ] `recovery.md`, `limits.md` (remove "No automatic restart exists yet.") and `monitoring.md` (event and `lost` rows)
-- [ ] `driver.md`: command rows (also `watchdog run --once`, `ensure`, `status`, `stop`), state files, `move.lock`, event, crash points, mirror table
-- [ ] `autopilot/README.md`: the watchdog, its job on each system, `status` and `stop`
-- [ ] Epic question table, rows 15 to 17: add `**Settled in the Story 8 plan:**` with the answers; do not edit the story table
-- [ ] Add `docs/backlog/20261207-autopilot-worker-restart-has-no-budget.md` and its README line; keep `20261202-autopilot-supervisor-dies-with-chat.md`
-- [ ] run project test suite - must pass
+- [x] Keep the Claude cron, because it wakes an idle chat and the new watchdog does not (Story 9); rename it to "chat wake cron"
+- [x] Use the new name in `control.md` (diagram, table, section, cron prompt, "Reattach") and `hosts.md`
+- [x] Use the new name in `autopilot/SKILL.md`, `autopilot-run/SKILL.md` and the `mark-reported` row of `driver.md`
+- [x] `control.md` and `hosts.md`: describe the new watchdog beside the chat wake cron
+- [x] `recovery.md`, `limits.md` (remove "No automatic restart exists yet.") and `monitoring.md` (event and `lost` rows)
+- [x] `driver.md`: command rows (also `watchdog run --once`, `ensure`, `status`, `stop`), state files, `move.lock`, event, crash points, mirror table
+- [x] `autopilot/README.md`: the watchdog, its job on each system, `status` and `stop`
+- [x] Epic question table, rows 15 to 17: add `**Settled in the Story 8 plan:**` with the answers; do not edit the story table
+- [x] Add `docs/backlog/20261207-autopilot-worker-restart-has-no-budget.md` and its README line; keep `20261202-autopilot-supervisor-dies-with-chat.md`
+- [x] run project test suite - must pass
 
 ## Post-Completion
 

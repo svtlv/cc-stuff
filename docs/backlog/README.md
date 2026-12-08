@@ -5,7 +5,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 ## First: supervisor survival (`worth: yes`)
 
 1. [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md) (P1).
-   Record the Orca host-lifetime probe result. Still open: the watchdog restart, the account-switch restart, lost-supervisor reporting and the watchdog tests. The account-sharing advice is done (Story 5: `limits.md` and setup).
+   Record the Orca host-lifetime probe result. Still open: the account-switch restart. The watchdog, the lost-supervisor reports and their tests are done (Story 8). The account-sharing advice is done (Story 5: `limits.md` and setup).
 
 ## Next: remaining fixes and features (`worth: yes`)
 
@@ -60,3 +60,4 @@ The runner-lifetime, account-switch, and reset-wake items have different require
 
 - [Stop the runner gracefully when SIGINT is ignored by the parent shell](20261206-autopilot-stop-with-ignored-sigint.md) (P3).
 - [Keep the prompt timer and its queue question together](20261207-autopilot-held-prompt-timers.md) (P3).
+- [Limit the restarts of a lost session by a worker](20261207-autopilot-worker-restart-has-no-budget.md) (P3).

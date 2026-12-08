@@ -50,7 +50,7 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Plan check and redesign | `../autopilot/references/plan-check.md` |
 | Changing a finished plan | `../autopilot/references/plan-revision.md` |
 | Self-recovery | `../autopilot/references/recovery.md` |
-| Mid-run control, watchdog, reattach | `../autopilot/references/control.md` |
+| Mid-run control, chat wake cron, watchdog, reattach | `../autopilot/references/control.md` |
 | Final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
@@ -202,7 +202,7 @@ Changes to code, the plan or models go through a safe point: `AP stop
 `next` in flight ("One Watcher"). If the chat goes quiet (its own usage
 limit), the supervisor wakes it by typing a line into its terminal tab, for
 any provider ("Waking the Chat"); on Claude Code in a terminal that cannot
-be typed into, arm the watchdog cron when the run starts. On a wake line, in
+be typed into, arm the chat wake cron when the run starts. On a wake line, in
 a new chat, or after any interruption, reattach with `AP next <session>
 --catch-up` ("Reattach").
 
@@ -218,7 +218,7 @@ made without the user (`without_user`), then the goal and what was done
 (summarize on the branch changes when available, plan tasks and their
 status), then only the open items that need the user. Note where the plan went when the runner moved it to `completed/`.
 Then `AP mark-reported <session>` (the supervisor stops waking) and delete
-the watchdog cron job if one was made.
+the chat wake cron job if one was made.
 
 ## Showing Questions
 

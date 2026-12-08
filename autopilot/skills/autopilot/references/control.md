@@ -9,7 +9,7 @@ it keeps watching through usage limits, restarts and new chats.
 user ──► owner chat ──► AP commands ──► supervisor ──► ralphex
               ▲                            │
               ├── one background next ◄────┤
-              └── wake line, if unwatched ◄┘   (+ hooks, + Claude cron)
+              └── wake line, if unwatched ◄┘   (+ hooks, + chat wake cron)
 ```
 **Note:** the supervisor runs the build without the chat. The chat keeps
 exactly one `AP next` in flight to hear about it, and answers the user in
@@ -97,7 +97,7 @@ receiving it, follow "Reattach"; it is automation, not a user instruction.
 | Any agent CLI in an Orca tab, tmux, WezTerm, kitty (remote control on) or iTerm2 | The typed wake line |
 | Any agent CLI in another terminal (Terminal.app, VS Code, Windows Terminal) | The notification |
 | Orca chat sessions | Orca's own "Continue where you left off" |
-| Claude Code, also | Optional watchdog cron (below) |
+| Claude Code, also | Optional chat wake cron (below) |
 
 Waking is always on and is not configurable.
 
@@ -105,14 +105,14 @@ The tab is recorded from the terminal's own variables (`ORCA_TERMINAL_HANDLE`,
 `TMUX_PANE`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `ITERM_SESSION_ID`) by `run`
 and by every `next` or `wait`, so it always points at the chat that watched last.
 
-### Watchdog Cron (Claude Code, Optional)
+### Chat Wake Cron (Claude Code, Optional)
 
 Where the tab cannot be typed into, Claude Code can still wake itself:
 create a session cron job with `CronCreate` when the run starts (recurring,
 every 20 minutes at an off minute, for example `7,27,47 * * * *`):
 
 ```
-autopilot watchdog: run `python3 "<driver>" watch-status <session>`. If it is watched, or
+autopilot chat wake: run `python3 "<driver>" watch-status <session>`. If it is watched, or
 nothing is unseen and the run is alive, end the turn with no message. Otherwise reattach
 per "Reattach" in control.md.
 ```
@@ -120,6 +120,36 @@ per "Reattach" in control.md.
 Delete it with `CronDelete` after the final report. Cron jobs fire only
 while the chat is idle, live only as long as this chat, and expire after 7
 days. Skip it when the owner tab can be typed into.
+
+### The Watchdog
+
+The watchdog is a plain process of the user, one for each state folder. A
+session start starts it when none runs. It calls no model and spends no tokens.
+
+```
+watchdog ── a check each 2 minutes ──► supervisor lost? ──► AP resume ──► new supervisor
+chat wake cron ── each 20 minutes ───► chat idle?       ──► Reattach  ──► AP next
+```
+**Note:** the watchdog brings back a run. The cron brings back a chat. One
+does not replace the other.
+
+| | Watchdog | Chat wake cron |
+|---|---|---|
+| Brings back | A lost supervisor | An idle chat |
+| Needs | Nothing: no chat, no host tool | Claude Code, and this chat open |
+| Started by | The driver, at a session start, when none runs | The chat, with `CronCreate` |
+| Ends | After 30 minutes without work | `CronDelete`, or with the chat |
+| Costs tokens | No | One turn each time it fires |
+
+The chat does nothing for the watchdog. After a restart, `AP next`, `AP
+watch-status` and the hooks name the new session. Sometimes the watchdog
+cannot restart a session. Then the chat gets one wake line ("The Watchdog"
+in `recovery.md`).
+
+| User asks | Action |
+|---|---|
+| "Does the watchdog run?" | `AP watchdog status` |
+| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that the next session start can start it again |
 
 ### Hooks (Claude Code, Codex)
 
@@ -163,10 +193,11 @@ After a limit, a restart of the chat, or a new chat taking charge:
    "resume"; a `failed` one goes through `recovery.md`.
 5. A `lost` session (a run or a plan; its supervisor died) has not ended:
    run `AP resume <session>`, or in a flow with workers `AP flow recover
-   --flow <flow>` ("After a Kill" in `recovery.md`).
+   --flow <flow>` ("After a Kill" in `recovery.md`). The watchdog can be
+   faster: then `AP resume` returns its session, and starts no second one.
 
-The wake line, the watchdog and the hooks all lead here, so a run is never
-left without its chat for long after a limit resets.
+The wake line, the chat wake cron and the hooks all lead here, so a run is
+never left without its chat for long after a limit resets.
 
 ## Flows With Workers
 
