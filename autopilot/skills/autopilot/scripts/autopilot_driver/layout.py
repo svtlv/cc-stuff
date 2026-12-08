@@ -122,6 +122,15 @@ def create_layout(repo):
     return dict(detect_layout(repo), created=created)
 
 
+def lacks_safety_rules(plan):
+    """True when the plan file has no safety section."""
+    plan = Path(plan)
+    if not plan.is_file():
+        return False
+    lines = plan.read_bytes().decode('utf-8', 'surrogateescape').splitlines()
+    return not any(line.rstrip() == SAFETY_HEADING for line in lines)
+
+
 def ensure_safety_rules(plan):
     """Put the safety section into the plan, before its first task, once. True when it did.
 
@@ -129,11 +138,9 @@ def ensure_safety_rules(plan):
     tasks: the section goes above it. The line ends of the file stay as they are.
     """
     plan = Path(plan)
-    if not plan.is_file():
+    if not lacks_safety_rules(plan):
         return False
     lines = plan.read_bytes().decode('utf-8', 'surrogateescape').splitlines(keepends=True)
-    if any(line.rstrip() == SAFETY_HEADING for line in lines):
-        return False
     end = '\r\n' if lines and lines[0].endswith('\r\n') else '\n'
     at = next((number - 1 for number, line, fenced in scan(lines)
                if not fenced and TASK_HEADER_RE.match(line.rstrip('\r\n'))), len(lines))

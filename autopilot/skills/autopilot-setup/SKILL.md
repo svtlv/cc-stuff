@@ -111,7 +111,8 @@ Python cannot start the driver, follow "When the Driver Cannot Start" in
 
 Show the state in one table (item, installed, latest, action): each tool of
 `tool_check`, `router_config` (provider, `key_set`), `repo_configs`,
-`cli_config.doc_drift`, and `cli.review_resume` as information only. Offer an
+`cli_config.doc_drift`, and `cli.review_resume` and `cli.session_resume` as
+information only. Below it, show each `warnings` and `notes` line. Offer an
 upgrade when `cli.plan_review` or `router.field_sources` is false. When
 `latest` is null (offline), say so and continue with the installed versions.
 
@@ -157,11 +158,8 @@ instead. Offer to disable a missing or unwanted CLI for routing in Stage 4.
 
 1. With TypeSafe or OpenAI, run `AP classifier --provider <answer>` now
    ("Write the Provider" in `references/classifier-key.md`).
-2. Follow `references/repo-config.md`. It asks, one at a time: executor,
-   model selection, pinned or fixed models, inherited globals, routing docs,
-   reviews by the other model, limit waits and publish. It then writes the
-   configs, checks them, recommends a commit and offers the docs folders.
-   Skip it with a note when not inside a Git repository.
+2. Follow `references/repo-config.md`. Before and after it writes the files,
+   show `cli.session_resume`, `warnings` and `notes` of `AP doctor --json`.
 3. After "No router", `repo-config.md` writes the direct recipe ("No
    Router"). Run the `doctor` command of Stage 1 again: it must list no
    `agrouter` and no `classifier_key` item.

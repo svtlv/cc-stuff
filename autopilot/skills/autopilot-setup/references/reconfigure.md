@@ -92,7 +92,9 @@ odd; mention them instead.
 1. Show what changed: `git diff -- .ralphex .agrouter .autopilot` for tracked files,
    `AP config-show` for untracked ones.
 2. `AP doctor --json`: `spec_problems` empty, `doc_drift` null, executor as
-   chosen. When `doctor` reports an old generated Codex wrapper, run
+   chosen. Show `cli.session_resume` and each `warnings` and `notes` line
+   ("The Session Resume" in `repo-config.md`), also before the first write.
+   When `doctor` reports an old generated Codex wrapper, run
    `AP upgrade-wrapper`. It keeps the doc lists and leaves a hand-written
    wrapper untouched. Reconfigure and `set-docs` also write an older
    generated wrapper again with its doc lists kept, and never overwrite a

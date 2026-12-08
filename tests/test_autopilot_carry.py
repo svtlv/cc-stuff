@@ -553,7 +553,8 @@ class ResumeCarry(resumes.ResumeCase):
 
     def test_a_run_whose_worktree_is_gone_carries_its_files(self):
         ctx = self.lost()
-        name = self.converse(ctx, cwd=ctx.repo / '.ralphex' / 'worktrees' / 'catalog')
+        branch = Path(resumes.PLAN).stem.split('-', 1)[1]  # the runner drops the date
+        name = self.converse(ctx, cwd=ctx.repo / '.ralphex' / 'worktrees' / branch)
         self.assertFalse((ctx.repo / '.ralphex' / 'worktrees').exists())
         self.resume_b(ctx)
         self.assertEqual(self.carried('B'), [name])

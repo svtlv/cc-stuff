@@ -401,6 +401,15 @@ class FileLockTakeOver(TempDir):
             with common.file_lock(self.lock, wait=0.2, stale=60):
                 pass
 
+    def test_a_lock_file_that_its_owner_did_not_write_yet_is_kept(self):
+        self.lock.write_text('')  # also with no stale time: the owner writes it right now
+        with self.assertRaises(common.LockTimeout):
+            with common.file_lock(self.lock, wait=0.2, stale=0):
+                pass
+        self.old_lock('', age=2)
+        with common.file_lock(self.lock, wait=0.2, stale=0):
+            pass
+
     def test_the_lock_file_stores_the_process_start_token(self):
         with common.file_lock(self.lock):
             owner = json.loads(self.lock.read_text())

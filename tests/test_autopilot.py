@@ -814,6 +814,10 @@ class AutopilotDriver(unittest.TestCase):
                         encoding='utf-8')
         resumed = self.drive('resume', sid, env=env)
         self.assertEqual(plan.read_text(encoding='utf-8').count(SAFETY_HEADING), 1)
+        texts = [d['text'] for d in
+                 common.read_jsonl(Path(resumed['state_dir']) / 'decisions.jsonl')]
+        self.assertIn('exact resume lost: the plan got the safety rules', texts)
+        self.assertNotIn('session not resumable: executor changed', texts)
         self.assertEqual(resumed['flow'], start['flow'])
         self.assertNotEqual(resumed['session'], sid)
         self.drive('stop', resumed['session'], env=env)
@@ -999,6 +1003,7 @@ class AutopilotDriver(unittest.TestCase):
         start, meta, log = self.run_from_a_chat(CLAUDE_CODE_OAUTH_TOKEN='secret-oauth-token')
         self.assertEqual(meta['launch']['host_vars'], [])
         self.assertEqual(meta['launch']['kept_account_vars'], ['CLAUDE_CODE_OAUTH_TOKEN'])
+        self.assertIn('CLAUDE_CODE_OAUTH_TOKEN', meta['login_vars'])  # the names only
         self.assertIn('HOSTVARS=\n', log)
         self.assertIn('KEPT=CLAUDE_CODE_OAUTH_TOKEN\n', log)
         self.assertNotIn('secret-oauth-token', json.dumps(meta))
@@ -2582,7 +2587,8 @@ class Publish(unittest.TestCase):
     def test_a_plan_or_a_work_tree_that_cannot_be_read_is_a_reason(self):
         from autopilot_driver import readiness
         sid, folder, _ = self.run_of()
-        with unittest.mock.patch.object(readiness, 'changed_files', return_value=(None, None)):
+        with unittest.mock.patch.object(readiness, 'changed_files',
+                                        return_value=(None, None, None)):
             self.assertEqual(self.reasons(sid, folder),
                              ['cannot read the changed files of the run folder'])
         with unittest.mock.patch.object(Path, 'read_text', autospec=True,
@@ -3726,6 +3732,8 @@ class SupervisorUnits(unittest.TestCase):
             (new, {'claude_command': '.ralphex/scripts/codex-as-claude.sh'}, 'claude', False),
             (new, {'codex_command': '/usr/local/bin/codex'}, 'codex', True),
             (new, {'codex_command': '.ralphex/scripts/codex-agrouter.sh'}, 'codex', False),
+            # from the session resume on, every codex_command resumes (no repository to read)
+            ((1, 7, 0, 6), {'codex_command': '.ralphex/scripts/codex-agrouter.sh'}, 'codex', True),
             (old, routed, 'claude', False),
             (None, routed, 'claude', None),
         ]
@@ -3837,6 +3845,22 @@ class WorktreeResume(unittest.TestCase):
         (self.repo / '.ralphex/config').write_text('use_worktree = true\n')
         with self.assertRaises(supervisor.ResumeBlocked):
             self.supervisor().launch()
+
+    def test_every_true_value_of_ralphex_turns_the_worktree_mode_on(self):
+        self.make_branch_with_progress()
+        (self.repo / '.ralphex').mkdir(exist_ok=True)
+        config = self.repo / '.ralphex/config'
+        for value, mode in (('1', 'config'), ('"Yes"', 'config'), ('On', 'config'), ('0', None)):
+            with self.subTest(value=value):
+                config.write_text(f'use_worktree = {value}\n')
+                self.assertEqual(self.supervisor().worktree_mode(), mode)
+        # a --worktree run, and a config of the branch worktree turns the key on
+        config.unlink()
+        glob = Path(os.environ['RALPHEX_CONFIG_DIR'])
+        glob.mkdir()
+        (glob / 'config').write_text('use_worktree = y\n')
+        with self.assertRaises(supervisor.ResumeBlocked):
+            self.supervisor('--worktree').launch()
 
 
 class ExecutionChecks(unittest.TestCase):

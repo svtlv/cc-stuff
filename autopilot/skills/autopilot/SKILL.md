@@ -176,7 +176,7 @@ was done. A COMPLEX flow adds the "Epic" line and the "Stories" table.
 Every flow adds the "Subagents" and "Backlog items added" sections.
 
 After the report, run `AP mark-reported <session>` for each run session
-and delete the watchdog cron job, when one exists.
+and delete the chat wake cron job, when one exists.
 
 ## Rules
 

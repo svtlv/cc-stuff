@@ -1463,6 +1463,7 @@ class RunnerSurvives(unittest.TestCase):
             'SurviveMixin.give_up_state',     # the state folder cannot be written again
             'SurviveMixin.give_up_worktree'],  # the worktree of the run is gone
         'toolcheck.py': ['stop_tree'],        # a check or test run that timed out, never a runner
+        'watchdogjob.py': ['end_watchdog'],   # the watchdog itself, never a supervisor or a runner
     }
 
     def setUp(self):

@@ -27,8 +27,8 @@ FENCE = 'AUTOPILOT_MIRROR_FENCE'
 MIRRORED = {
     'flows': ('flow.json', ('flow.json', 'decisions.jsonl', 'backlog.json', 'seen.json',
                             'accepted-design.md'), ('questions', 'ops', 'backlog')),
-    'sessions': ('session.json', ('session.json', 'state.json', 'decisions.jsonl', 'switch.json',
-                                  'chat-account.json'), ('ops',)),
+    'sessions': ('session.json', ('session.json', 'state.json', 'decisions.jsonl', 'guard.json',
+                                  'switch.json', 'chat-account.json'), ('ops',)),
 }
 
 _mirrors = {}  # state folder of a flow or session: its mirror folder

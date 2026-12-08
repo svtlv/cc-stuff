@@ -114,11 +114,26 @@ and return `"state": "stopped"`.
 
 ## After a Kill
 
-A kill can stop the session (`AP next` reports `LOST`), a driver command or
-the worker itself. Run `AP flow recover --flow <flow>` and do the item of
+A kill can stop the supervisor of the session, a driver command or the
+worker itself. `AP next` reports `LOST` when the supervisor is gone. Do what
+its last lines say, at once:
+
+| Line of `AP next` | Do |
+|---|---|
+| `resume: run AP resume <session> now` | Run it at once. Then watch the session that it returns: `AP next <new session> --worker <label>`. |
+| `RESUMED as <new session>` | The session goes on already. Watch the new session: `AP next <new session> --worker <label>`. |
+| `no resume yet, the user must look first: <reason>` | Do not run `AP resume`. Ask the user with the recovery question of "Exact Resume Lost" in `recovery.md`. |
+| `no resume needed: <reason>` | Do not run `AP resume` and ask no question. A stop, an end or a newer session is the reason. For a newer session, watch that one. For a `merging` story, run `design merge`. |
+
+**Note:** the watchdog can resume the same session at the same time. Only one
+new session starts, and `AP resume` returns that session.
+
+`AP resume <session>` takes a run or a plan session, so a lost planner
+continues too. Commit nothing and edit no plan first.
+
+Run `AP flow recover --flow <flow>` after each other kill, and do the item of
 the own story (in a SIMPLE flow, the only item). Leave the other items to
-the orchestrator. `AP resume <session>` takes a run or a plan session, so a
-lost planner continues too. Commit nothing and edit no plan first.
+the orchestrator.
 
 `flow recover` also writes the brief of a worker that continues the work of
 a lost one. Use its lines in this order:
@@ -247,7 +262,8 @@ worktree, with the plan and uncommitted repository configs. It commits
 them there ("add plan and flow changes: <branch>"). This checkout then
 gets those files back as in HEAD, so it is clean of the flow's work. Files
 that had changes before the flow started stay here; when the flow changed
-them again, only a copy moves. The current folder never switches branch.
+them again, only a copy moves. The runner folders `.ralphex/progress/` and
+`.ralphex/worktrees/` never move. The current folder never switches branch.
 The run session logs what moved. The worktree is kept after the run
 for review; the report gives its path (`AP flow cleanup` removes it after
 the merge of its pull request; with no flow or no pull request, use

@@ -15,6 +15,7 @@ from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, 
                   redact, router_config_paths, runner_settings, unquote)
 from .docsconfig import parse_wrapper
 from .updates import runner_version, tool_info
+from .resumematch import session_resume
 
 
 # reasons that a caller reads: an unchecked login is not a logged-out one
@@ -374,25 +375,36 @@ def base_command(command):
     return re.sub(r'(?i)\.(exe|cmd|bat)$', '', name)
 
 
-def review_resume(version, cfg, executor='claude'):
+def review_resume(version, cfg, executor='claude', repo=None):
     """Whether a retried review round resumes its session: {'resumes', 'reason'}.
 
-    The runner (v1.7.0-windows.5+) keeps one session per review round in memory and resumes it
-    on a rate-limit wait, a transient retry or a session timeout. It does so only for the real
-    CLIs: claude, agrouter with "exec claude" first in claude_args, and codex. A wrapper starts
-    a new session with the full prompt, and so does --no-session-persistence. A restarted
-    runner always starts the round again. resumes is None when the runner version is unknown.
+    The runner (v1.7.0-windows.5+) resumes the session of a review round on a rate-limit wait, a
+    transient retry or a session timeout. For Claude it does so only with claude, or agrouter
+    with "exec claude" first in claude_args, and not with --no-session-persistence. For Codex,
+    v1.7.0-windows.5 needs codex itself. A runner with the session resume (resumematch) resumes
+    with every codex_command, but not through a wrapper of repo that drops the resume arguments;
+    a restart of such a runner can also resume the round. resumes is None when the runner version
+    is unknown.
     """
     if version is None:
         return {'resumes': None, 'reason': 'the runner version is unknown'}
     if tuple(version) < REVIEW_RESUME_MIN:
         return {'resumes': False, 'reason': 'the runner is older than v1.7.0-windows.5'}
     if executor == 'codex':
-        name = base_command(cfg.get('codex_command'))
-        if name in ('', 'codex'):
+        command = cfg.get('codex_command')
+        name = base_command(command)
+        if name in ('', 'codex'):  # the CLI itself: no wrapper to read
             return {'resumes': True, 'reason': None}
-        return {'resumes': False, 'reason': f'codex_command runs {name}, not codex: routed Codex '
-                                            'review rounds start a new session on a retry'}
+        if session_resume(version) != 'yes':
+            return {'resumes': False, 'reason': f'codex_command runs {name}, not codex: routed '
+                                                'Codex review rounds start a new session on a '
+                                                'retry'}
+        wrapper = parse_wrapper(repo, command) if repo else None
+        if wrapper and not wrapper['forwards']:
+            return {'resumes': False, 'reason': 'the Codex wrapper does not forward the resume '
+                                                'arguments, so a review round starts a new '
+                                                'session'}
+        return {'resumes': True, 'reason': None}
     args = (cfg.get('claude_args') or '').split()
     if '--no-session-persistence' in args:
         return {'resumes': False, 'reason': 'claude_args has --no-session-persistence'}

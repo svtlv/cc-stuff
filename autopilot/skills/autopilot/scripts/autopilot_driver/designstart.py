@@ -20,7 +20,8 @@ from .steps import (
     EPIC_PREFIX, begin_op, check_epic_branch, commit_on, copy_configs, design_slug, epic_lock,
     git, git_ok, live_worktree, own_worktree, publish_access, push_branch, write_text)
 from .worktree import (
-    bytes_state, dirty_snapshot, file_state, flow_baseline, restore_paths, session_changes)
+    bytes_state, dirty_snapshot, file_state, flow_baseline, restore_paths, session_changes,
+    staged_paths, without_runner)
 
 DESIGN_START_STEPS = ('branch', 'files', 'commit', 'restore', 'push', 'record')
 ACCEPTED = 'accepted-design.md'  # in the flow folder: the bytes of the accepted revision
@@ -275,13 +276,13 @@ def commit_files(wt, files, message):
     """The one commit of the files step in wt; None when nothing is staged.
 
     Only the copied and written files are added: git rm staged the deletions already, and
-    git add of such a path fails.
+    git add of such a path fails. A file of the runner folders is never taken.
     """
-    added = list(dict.fromkeys(files['copied'] + files['written']))
+    added = without_runner(dict.fromkeys(files['copied'] + files['written']))
     git_ok(wt, 'add', '--', *added)
-    staged = parsed(wt, 'diff', '--cached', '--name-only', '--no-renames', '-z', '--',
-                    *added, *files['removed'])
-    staged = [p for p in staged.split('\0') if p]
+    staged, error = staged_paths(wt, added + without_runner(files['removed']))
+    if staged is None:
+        raise FlowError(f'git diff failed in {wt}: {error.strip()[-300:]}')
     if not staged:
         return None
     git_ok(wt, 'commit', '-q', '--only', '-m', message, '--', *staged, timeout=120,

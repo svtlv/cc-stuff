@@ -20,7 +20,8 @@ from autopilot_driver.cli import build_parser  # noqa: E402
 
 SKILLS = ROOT / 'autopilot/skills'
 DRIVER_DOC = SKILLS / 'autopilot/references/driver.md'
-GROUPS = ('flow', 'question', 'design', 'backlog')  # commands with their own subcommands
+# the commands with their own subcommands
+GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog')
 # a path in a SKILL.md that the skill reads: its references, sibling skills and scripts
 SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
@@ -49,8 +50,8 @@ SUPERVISOR_METHODS = {
     'survive': ['start_watch', 'watch_checkout', 'worktree_gone', 'leave_worktree',
                 'records_lost', 'check_loss', 'restore_records', 'reopen_log', 'rewrite_events',
                 'rewrite_shims', 'give_up_state', 'give_up_worktree'],
-    'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'other_account',
-                'report_restored', 'match_restored', 'settle_question'],
+    'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restart',
+                'other_account', 'report_restored', 'match_restored', 'settle_question'],
 }
 
 
@@ -259,12 +260,12 @@ class DocsMatchTheDriver(unittest.TestCase):
 
 
 TEST_ONLY_HOOKS = re.compile(
-    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE)\b')
+    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE|AUTOPILOT_WATCHDOG)\b')
 
 
 class TestOnlyHooksStayHidden(unittest.TestCase):
-    """AUTOPILOT_CRASH_AT, AUTOPILOT_LOCK_STALE and AUTOPILOT_MIRROR_FENCE are for the tests:
-    driver.md documents them as test-only hooks, and no skill, --help text or config template offers them to a user."""
+    """The hooks of TEST_ONLY_HOOKS are for the tests: driver.md documents them as test-only
+    hooks, and no skill, --help text or config template offers them to a user."""
 
     def test_no_skill_names_a_test_only_hook(self):
         skills = sorted(SKILLS.glob('*/SKILL.md'))
@@ -293,7 +294,8 @@ class TestOnlyHooksStayHidden(unittest.TestCase):
     def test_driver_md_documents_each_hook_as_test_only(self):
         text = DRIVER_DOC.read_text(encoding='utf-8')
         hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
-        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE'):
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE',
+                     'AUTOPILOT_WATCHDOG'):
             self.assertIn(f'`{name}=', hooks)
 
 
@@ -519,6 +521,79 @@ class RecoveryDocs(unittest.TestCase):
             if name != '__init__.py':
                 with self.subTest(module=name):
                     self.assertIn(f'| `{name}` |', table)
+
+
+class WatchdogDocs(unittest.TestCase):
+    """The references and the README describe the watchdog as the code has it."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def test_driver_md_has_each_watchdog_command(self):
+        documented = {' '.join(words) for words, _ in documented_commands()}
+        commands = subparsers(subparsers(build_parser())['watchdog'])
+        self.assertEqual({c for c in documented if c.startswith('watchdog ')},
+                         {f'watchdog {name}' for name in commands})
+
+    def test_driver_md_has_the_fixed_values(self):
+        from autopilot_driver import watchdog
+        body = self.section('driver.md', '### The Watchdog')
+        for row in (f'| {watchdog.CHECK_S // 60} min | From one check to the next |',
+                    f'| {watchdog.START_GRACE_S // 60} min | A younger session starts now',
+                    f'| {watchdog.LIMIT_MARGIN_S // 60} min | Margin after the reset',
+                    f'| {watchdog.CHILD_TIMEOUT_S // 60} min | Longest time of the `resume`',
+                    f'| {watchdog.MAX_RESTARTS} | Restarts with no progress',
+                    f'| {watchdog.MAX_CRASHES} | Crashes of the child',
+                    f'| {watchdog.IDLE_S // 60} min | The watchdog ends'):
+            with self.subTest(row=row):
+                self.assertIn(row, body)
+
+    def test_driver_md_has_the_state_files(self):
+        from autopilot_driver import guard, watchdogjob
+        body = self.section('driver.md', '### The Watchdog')
+        for name in (f'sessions/<id>/{guard.GUARD_FILE}', f'sessions/<id>/{guard.MOVE_LOCK}',
+                     *(f'watchdog/{name}' for name in (
+                         'run.lock', 'state.json', 'watchdog.log', 'job.json', 'env.json',
+                         'install.lock', 'errors.json', 'output.log'))):
+            with self.subTest(file=name):
+                self.assertIn(f'| `{name}` |', body)
+        for name in watchdogjob.ENV_NAMES:
+            with self.subTest(variable=name):
+                self.assertIn(f'`{name}`', body)
+
+    def test_driver_md_has_the_event_the_lock_and_the_crash_points(self):
+        driver = self.text('driver.md')
+        self.assertIn('`supervisor-restarted` (old, new', driver)
+        self.assertIn('move.lock', self.section('driver.md', '### Journals and Step Markers'))
+        hooks = self.section('driver.md', '### Test-Only Hooks')
+        code = (PACKAGE / 'watchdog.py').read_text(encoding='utf-8')
+        points = re.findall(r"crash_point\('([^']+)'\)", code)
+        self.assertEqual(len(points), 2)
+        for point in points:
+            with self.subTest(point=point):
+                self.assertIn(f'`{point}`', hooks)
+
+    def test_the_chat_wake_cron_is_not_the_watchdog(self):
+        docs = sorted((ROOT / 'autopilot').rglob('*.md'))
+        self.assertGreater(len(docs), 20)
+        for path in docs:
+            with self.subTest(file=path.name):
+                text = ' '.join(path.read_text(encoding='utf-8').split())
+                self.assertNotIn('watchdog cron', text.lower())
+                self.assertNotIn('No automatic restart exists', text)
+        self.assertIn('chat wake cron', self.section('control.md', '### The Watchdog'))
+        self.assertIn('chat wake cron', self.text('hosts.md'))
+
+    def test_the_readme_has_the_job_of_each_system_and_the_two_commands(self):
+        body = self.section(ROOT / 'autopilot/README.md', '### The Watchdog')
+        for text in ('| macOS |', '| Linux |', '| Windows |', '`AP watchdog status`',
+                     '`AP watchdog stop`'):
+            with self.subTest(text=text):
+                self.assertIn(text, body)
+
+    def test_the_fixed_error_of_a_used_budget_has_its_recovery_row(self):
+        from autopilot_driver import watchdog
+        self.assertIn(f'| `the watchdog restarted this work {watchdog.MAX_RESTARTS} times with no '
+                      'progress` |', self.section('recovery.md', '## Known Problems'))
 
 
 class AccountSwitchDocs(unittest.TestCase):

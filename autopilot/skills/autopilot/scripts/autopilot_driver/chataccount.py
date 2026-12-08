@@ -50,7 +50,7 @@ in `session.json` (`follows_chat`, from `follow_list`). So has a session that a 
 another account before the first switch is stored (`early_follows`).
 
 Layer: this module imports `account`, `common` and `flows`. `acctswitch`, `control`, `flowcmd`,
-`flowwatch`, `hooks`, `report` and `switchreport` import it.
+`flowwatch`, `hooks`, `report`, `switchreport` and `watchdog` import it.
 """
 import contextlib
 import os

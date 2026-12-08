@@ -49,17 +49,22 @@ the account first, then the quota ("Check the Account First" in `limits.md`).
 | `continue`, `new-worker` | The worker, or a new one, runs the given command of the next stage. |
 | `blocked` | The user must do a step first ("Exact Resume Lost"). |
 
+The watchdog resumes a lost session too, without the chat ("The Watchdog"
+below). Do not wait for it: only one new session starts.
+
 Do not remove an `ops/` file by hand. The file is the journal of a command:
 it records the steps that are done. Without it, the next run cannot tell
 which steps to skip ("Kill Safety" in `driver.md`).
 
 ### What a Resume Restores
 
-`AP resume` starts the same runner again: the same arguments, executor,
-folder, flow and story. Ralphex finds its own place in the plan. A runner
-that a lost supervisor left behind is stopped first. For another account
-folder, `AP resume` first copies the conversation files ("The Session Files
-After an Account Change").
+`AP resume` starts the same runner again: the same arguments, folder, flow
+and story. The arguments and the configs of now give the executor and its
+command. Ralphex finds its own place in the plan, and from
+v1.7.0-windows.6 it can continue the interrupted agent session ("The
+Session Resume" in `limits.md`). A runner that a lost supervisor left behind
+is stopped first. For another account folder, `AP resume` first copies the
+conversation files ("The Session Files After an Account Change").
 
 A session is lost when its supervisor is dead and its status is not `done`,
 `failed` or `stopped`. For a lost session only, the new supervisor also
@@ -84,10 +89,19 @@ lost, and the text starts with `exact resume lost: <reason>`. `AP resume`
 logs that line in the old session; `flow recover` only shows it. Before the
 user commits, check that the old runner does not work in the folder now.
 
+One exception: `AP resume` puts the safety rules into a plan of an earlier
+run that has none. The new session then logs
+`exact resume lost: the plan got the safety rules`.
+
+Do no fetch, pull, rebase or merge of the base before a restart. Ralphex
+resumes a session only with the same base ref and base commit (the merge
+base of the base ref and HEAD).
+
 | Where | Reason | Step |
 |---|---|---|
 | The `blocked` action, or an error of `AP resume` | A task has all its boxes ticked but no commit. The runner skips a ticked task, so its work would be lost. | The user commits the ticked work, or discards only the listed files. Autopilot makes no commit for it. |
 | The `blocked` action | The folder of the session is gone. | The user makes the folder again (`git worktree add`). |
+| The `blocked` action | A lost session that the watchdog guards: a branch of it is gone, or its folder is on another branch. | The user brings the branch back in the folder. If the user wants the change, run `AP resume <session>`. |
 | A `failed` session | `restarting would lose the progress on the run branch` | See "Known Problems". The driver logs the line. |
 | "Diagnosing Unknown Failures" | The fix changes the plan or the code. | Log the line before the change: `AP log <session> --kind recovery --text "exact resume lost: <reason>" --reason "<the fix>"`. |
 
@@ -115,6 +129,51 @@ AP question add --flow <flow> --from <label> --question "<reason> Do the step in
 
 Outside a flow, show the error of `AP resume` in the chat. Run `AP resume
 <session>` again when the user says that the step is done.
+
+Two decisions also say that ralphex cannot continue the interrupted agent
+session. They block nothing: report them, and ask nothing.
+
+| Decision | When |
+|---|---|
+| `session not resumable: executor changed` | The executor or its command differ from the session before: a config change, a run flag or the Codex fallback. The reason names both. |
+| `exact resume lost: the plan got the safety rules` | `AP resume` put the safety section into a plan of an earlier run. Keep it: the safety rules come first. |
+
+### The Watchdog
+
+The watchdog is a plain process that looks at each session every 2 minutes.
+It resumes a lost session with `AP resume`, so a run continues also when no
+chat and no worker is alive.
+
+```
+lost session ─► is a restart allowed? ── yes ─► limit open? ── no ──► AP resume
+                   │          │                     └── yes ─► wait: reset + 2 minutes
+                   │          └ the user must look first ─► one wake line, no restart
+                   └ no (stopped, finished, replaced) ─► nothing
+```
+**Note:** the watchdog selects one action for each lost session. It never
+starts a session that the user stopped.
+
+It restarts no session in these cases:
+
+| Case | What happens |
+|---|---|
+| The session, its flow or its story ended or was stopped, or a newer session does its work (with no flow: the same folder, kind and target) | Nothing. This is correct. `AP next` says `no resume needed` with the reason. |
+| A login, provider or account variable of the session is missing in the watchdog, or has another value | One wake line. Run `AP resume <session>` from a shell that has the variable. |
+| The session is from before the watchdog, and no check saw it live | Nothing. Run `AP resume <session>`. |
+| Its folder or a branch of it is gone, or the folder is on another branch | One wake line. `AP next` says `no resume yet` with the reason. Ask the user as in "Exact Resume Lost". |
+| `AP resume` refuses, or crashes 3 times | One wake line. The reason is in the decision log of the session. Fix it, then run `AP resume <session>`. |
+| 3 watchdog restarts of the work with no progress | The session is `failed` and the chat gets one wake line. See "Known Problems". |
+
+**Note:** each row is one reason why a lost session stays lost. The last two
+rows are final: the watchdog does not try that session again.
+
+Progress of a run is a finished task, a new commit or a finished phase.
+Progress of a planning session is a finished phase, the plan file, a review
+round or an answered question. Progress starts the count again. A resume by
+a worker or the user keeps the count and adds nothing to it.
+
+`AP watchdog status` shows whether the watchdog runs, its last check and the
+sessions that it looks after. The log is `watchdog/watchdog.log` in the state folder.
 
 ## After an Account Change
 
@@ -145,7 +204,7 @@ other item.
 
 A CLI keeps each conversation in the folder of its account. So `AP resume`
 copies the conversation files of the run to the new folder before the runner
-starts. The account switch and a manual `AP resume` both do this.
+starts. The account switch, the watchdog and a manual `AP resume` all do this.
 
 ```
 AP resume ─► same folder ──────► copy nothing
@@ -261,14 +320,15 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 | `unknown flag` / `unknown option` | Remove the offending flag from the extra arguments or the config line it came from; start again. | yes |
 | `agrouter: ... config` / exit 2 from the router | `AP config-show` the router configs, fix the key named in the error per `config-recipes.md`. | yes, except the API key |
 | `router-fallback` with code `request_too_long` | Not a failure: the run continues on the CLI defaults. Recommend the long-context keys (setup `reconfigure`, property 8) and apply them between tasks, after a `task-done` line ("Router Fallback: request_too_long" in `limits.md`). TypeSafe only. | yes (between tasks) |
-| `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. Log it as a critical decision and say so in the report. | bypass yes, key no |
-| Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps. Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
+| `authentication`, `invalid api key`, classifier `401` | The classifier key is wrong or missing; only the user can fix it (`autopilot-setup key`). To keep going meanwhile, bypass the router for this run only: start again with `-- --claude-command=claude "--claude-args=--dangerously-skip-permissions --output-format stream-json --verbose" --task-model=opus:medium --review-model=opus:medium --external-review-tool=none`. The new command costs the exact resume. Log it as a critical decision and say so in the report. | bypass yes, key no |
+| Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps (not the interrupted session: `session not resumable: executor changed`). Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
 | `Not logged in` for the only usable executor | Needs the user to log in. Stop and say which CLI. | no |
 | `the worktree ... is gone` | Something removed the worktree of the run. Find out what did it. Committed work is on the branch: make the worktree again (`git worktree prune`, `git worktree add <path> <branch>`), then start the same `run` with the same `--flow`. Uncommitted work of the removed folder is lost: say so. | yes |
 | `the state folder of the session cannot be written again` | Check the disk space and the rights of the state folder. Then run `AP resume <session>`. | no |
 | Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
 | `lost` (supervisor died) | Run `AP flow recover --flow <flow>` and do its action, or outside a flow `AP resume <session>`: for a run and for a plan session ("After a Kill"). A worktree run continues in its worktree, as above. | yes, but not after `exact resume lost:` |
+| `the watchdog restarted this work 3 times with no progress` | The supervisor or its runner dies again and again at one point. Read the `output.log` that the error names, then "Diagnosing Unknown Failures". After the fix, run `AP resume <session>`. | per fix |
 | `exact resume lost: session not on the new account (<reason>)` | No step: the resume runs. Keep the line for the report ("The Session Files After an Account Change"). | yes (nothing to do) |
 | Each other `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
 | Same task fails 3× (validation/tests fail) | Diagnose (below). | per fix |
@@ -355,7 +415,9 @@ profiles that are logged in. No other command reads the result.
 - Work only on the run's branch or worktree. Never commit fixes to the
   default branch.
 - Recovery changes no file of the run folder before the resume of a lost or
-  stopped session: no commit, no rebase and no plan edit.
+  stopped session: no commit, no rebase and no plan edit. It also does no
+  fetch, pull or merge of the base. The one exception is the safety rules
+  that `AP resume` adds ("Exact Resume Lost").
 - Every recovery step is logged before the restart:
 
 ```

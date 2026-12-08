@@ -23,10 +23,57 @@ run is never mistaken for a hung or failed one, and never waited on twice.
 the exact step and keeps the run's context. That is why the driver adds
 `--wait=900s` whenever `wait_on_limit` is not configured.
 
-From ralphex.windows v1.7.0-windows.5, a review round that waits on a
-limit continues its own session after the wait. It does not repeat its
-research. A restart by the supervisor starts a new runner, which starts
-the review round again. See `reviews.md` for when the session continues.
+## The Session Resume
+
+A retry can continue the agent session of the step. Then the agent does not
+repeat its research.
+
+| Retry | Runner that continues the session |
+|---|---|
+| In place, by the same runner process (for example after a limit wait) | ralphex.windows v1.7.0-windows.5 for a code review round; v1.7.0-windows.6 for each agent step |
+| After a restart (the supervisor, `AP resume`, a new run of the plan) | v1.7.0-windows.6 |
+
+```
+restarted runner ─► does session-<stem>.json match this start? ─ yes ─► resume the session
+                                                               └ no ──► new session, full prompt
+```
+**Note:** ralphex keeps the record in `.ralphex/progress/`. Autopilot never
+moves or commits that folder. An older runner has no such record, so a
+restart repeats the interrupted step. Finished tasks stay finished in each
+version. `reviews.md` has the rules of a code review round.
+
+| Path | How ralphex resumes | What the config needs |
+|---|---|---|
+| Claude | `--resume <id>`; with the router, after the `--` of `agrouter exec claude ... --` | `claude_command` is `claude`, or `agrouter` with `exec claude ... --`; no `--no-session-persistence` |
+| Codex | `<codex_command> exec <options> resume <id> -` | a wrapper passes every argument on, as the generated wrapper does |
+
+**Note:** a configured model pin is still sent on a resume. With routing, the
+router chooses the model at that time.
+
+Autopilot keeps each input of the match the same:
+
+| Input | How autopilot keeps it |
+|---|---|
+| Plan path and folder | `AP resume` starts the same arguments in the same folder |
+| Branch and HEAD | it makes no commit before a restart |
+| Executor and command | the same arguments; it logs a change (below) |
+| Plan content | it does not edit the plan before a restart (ticked boxes do not count) |
+| Base ref and base commit (the merge base of the base ref and HEAD) | it does no fetch, pull, rebase or merge of the base before a restart. A `design merge` of another story keeps both |
+
+One exception: `AP resume` puts the safety rules into a plan of an earlier
+run that has none. The new session then logs `exact resume lost: the plan
+got the safety rules`.
+
+These changes lose the resume:
+
+| Change | Effect |
+|---|---|
+| Another executor or command (the `-- --codex` fallback, a config change, a run flag) | a new session; the driver logs `session not resumable: executor changed` |
+| A plan edit | a new session |
+| A new HEAD, for example a commit in the run folder | a new session |
+| Another base ref or base commit | a new session |
+| An account switch to another profile | `AP resume` copies the session files to the new profile. When it cannot, it logs `exact resume lost: session not on the new account (<reason>)` ("The Session Files After an Account Change" in `recovery.md`) |
+| Another external review tool, for example `--external-review-tool=none` | ralphex does not reuse the finished external review and the phases after it |
 
 ## What the Driver Reports
 
@@ -46,6 +93,7 @@ the restart budget or the "same error three times" rule.
 |---|---|
 | 15 min | `--wait` added to the runner, and the supervisor's wait when no reset time is known |
 | 1 min | Margin added after a known reset time (and the shortest wait) |
+| 2 min | Margin of the watchdog after a known reset time, before it resumes a lost session |
 | 6 h | Longest wait the supervisor takes alone |
 
 ## What to Tell the User
@@ -83,7 +131,18 @@ it on purpose, and the same runner continues on the new account at once
 It closes the pipes of the runner, and the runner can die. `AP resume
 <session>` recovers from this: it stops a runner that is left, and the new
 supervisor waits only until the old retry time ("After a Kill" in
-`recovery.md`). No automatic restart exists yet.
+`recovery.md`).
+
+The watchdog runs this command without the chat, so it also works while the
+chat is limited. It reads the reset time from the open limit episode of the
+lost session. It calls no model and no quota probe.
+
+| Reset time of the lost session | The watchdog resumes it |
+|---|---|
+| In the future | 2 minutes after the reset |
+| In the past, or no open limit | At its next check (it checks each 2 minutes) |
+| In the future, but the chat changed to another account | At its next check, on the new account |
+| Not known | At its next check. The restored limit wait then applies ("What a Resume Restores" in `recovery.md`) |
 
 A sleeping machine stops the in-place retries. So the supervisor holds an
 idle-sleep assertion from the start of the run to its end. It releases the
@@ -240,9 +299,16 @@ use a blocking dialog. Nothing follows the question:
 | Codex executor limited, Claude available | 1. Wait (switching away from `executor = codex` needs a config change the user should approve). 2. Stop and report. |
 | Everything limited | Wait for the earliest reset: `AP timer` in steps (in the background where the host supports it), then start the same run again with the same `--flow`. Report the expected resume time. |
 
+The `-- --codex` fallback costs the exact resume. Codex starts a new session
+for the interrupted step, and the new run logs `session not resumable:
+executor changed`. The supervisor logs the same line when it changes to
+Codex itself. Say this in the question, so the user can choose to wait.
+
 When waiting days, say so plainly in the report and leave the session
 stopped rather than holding a process open: the run resumes from the first
-unchecked task whenever it is started again.
+unchecked task whenever it is started again. `AP resume <session>` keeps the
+arguments, so a v1.7.0-windows.6 runner can also continue the interrupted
+session.
 
 ## Planning Sessions
 

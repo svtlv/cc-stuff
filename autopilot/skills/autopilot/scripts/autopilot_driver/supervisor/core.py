@@ -9,17 +9,17 @@ import threading
 import time
 from pathlib import Path
 
-from .. import common, hostenv
+from .. import common, hostenv, resumematch
 from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
     write_json)
-from ..ini import cli_config_paths, runner_settings
+from ..ini import cli_config_paths, is_true, runner_settings
 from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
 from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
-from ..sessions import register_lock, write_shims
+from ..sessions import register_lock, runner_of, write_shims
 from ..uncommitted import RESUME_LOST
 from ..watch import tail_run, WAIT_QUIET
 from .prompts import describe_prompt
@@ -141,7 +141,7 @@ class SupervisorCore(RestoreMixin):
         if '--worktree' in argv:
             return 'flag'
         cfg = runner_settings(cli_config_paths(self.meta['repo']))
-        return 'config' if cfg.get('use_worktree', '').lower() == 'true' else None
+        return 'config' if is_true(cfg.get('use_worktree')) else None
 
     def run_branch(self):
         """The branch the runner uses for this plan (--branch, or the plan name sans date)."""
@@ -177,7 +177,7 @@ class SupervisorCore(RestoreMixin):
             if code != 0:
                 raise ResumeBlocked(f'cannot check out {branch} in {wt}: {out}')
         paths = [cli_config_paths(None)[0], wt / '.ralphex/config']
-        if mode == 'config' or runner_settings(paths).get('use_worktree', '').lower() == 'true':
+        if mode == 'config' or is_true(runner_settings(paths).get('use_worktree')):
             raise ResumeBlocked(
                 f'use_worktree = true would make the runner copy the unticked plan over the '
                 f'progress on {branch}; set use_worktree = false (or remove it) and start the run '
@@ -458,13 +458,18 @@ class SupervisorCore(RestoreMixin):
                 codex = review_capability(self.meta['repo'], cfg)['codex_executor']
                 blocker = codex_fallback_blocker(self.meta['repo'], cfg, self.meta['argv'])
                 if codex['usable'] and not blocker:
-                    self.meta['argv'] = codex_fallback_args(self.meta['argv'])
-                    self.meta['executor'] = 'codex'
+                    argv = codex_fallback_args(self.meta['argv'])
+                    executor, command = runner_of(self.meta['repo'], argv)
+                    changed = resumematch.executor_change(self.meta, executor, command)
+                    # all three: the next resume compares this command, not the Claude one
+                    self.meta.update(argv=argv, executor=executor, runner_command=command)
                     write_json(self.sdir / 'session.json', self.meta)
                     self.state.update({'waiting': None, 'model': None, 'phase': None})
                     log_decision(self.sdir, kind='recovery', by='autopilot',
                                  text='Claude unavailable: restarted with the Codex executor; '
                                       'phase models reset to routing', reason=err)
+                    log_decision(self.sdir, kind='recovery', by='autopilot',
+                                 text=resumematch.EXECUTOR_CHANGED, reason=changed)
                     self.state['restarts'].append({'t': time.strftime('%H:%M:%S'), 'error': err,
                                                    'category': 'executor-fallback', 'exit_code': rc})
                     self.event('restart', error=err, category='executor-fallback', delay_s=0,

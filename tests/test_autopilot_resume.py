@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -26,7 +27,8 @@ import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do
 import test_autopilot_questions as queue  # noqa: E402
 
 OLD = '20261206-100000-run-0001'
-PLAN = 'docs/plans/20261206-catalog.md'
+# the pid: resume refuses while any process runs this plan, also one of another test run
+PLAN = f'docs/plans/20261206-catalog-{os.getpid()}.md'
 # a plan description that ps and Windows show in another form than the argument itself
 DESC = 'Add a "catalog" of crawlers\nwith one page – каталог'
 GONE = 99_999_999  # no system gives a process this pid
@@ -162,11 +164,25 @@ class ResumeCase(kill.KillCase):
         """Stop the supervisors and runners of the new sessions (the case ends its own runner),
         never another program that has the pid of one now."""
         for folder in ResumeCase.new_sessions(ctx):
-            st = common.read_json(folder / 'state.json', {}) or {}
+            st = ResumeCase.settled(folder) if os.name == 'nt' else \
+                common.read_json(folder / 'state.json', {}) or {}
             for pid, token in ((st.get('pid'), st.get('pid_token')),
                                (st.get('child_pid'), st.get('child_token'))):
                 if pid != os.getpid() and not common.owner_gone(pid, token):
                     kill.stop_pid(pid)
+
+    @staticmethod
+    def settled(folder):
+        """The state of a new session, after its supervisor saved the pid of its runner. Windows
+        stops a tree by its list of processes: a runner that starts after the list was read goes
+        on, and it holds the repository folder."""
+        end = time.monotonic() + 10
+        while True:
+            st = common.read_json(folder / 'state.json', {}) or {}
+            if st.get('child_pid') or st.get('pid') == os.getpid() \
+                    or not common.pid_alive(st.get('pid')) or time.monotonic() >= end:
+                return st
+            time.sleep(0.1)
 
     @staticmethod
     def new_sessions(ctx):
@@ -440,10 +456,12 @@ class ResumeRun(ResumeCase):
         # this case has no account change, so a kill at a carry point shows nothing that a kill
         # at the next point does not show: test_autopilot_carry has them, in process
         matrix.run([p for p in matrix.points() if not p.startswith('resume.carry.')])
+        # the plan of the case is older than the safety rules: the resume of a run adds them
+        rules = ['exact resume lost: the plan got the safety rules'] if kind == 'run' else []
         self.assertEqual(matrix.expected, {
             'sessions': 1, 'runner starts': 2, 'same arguments': True, 'argv': True,
             'restore_from': OLD, 'alive': True, 'orphan': False, 'restarts': 1,
-            'restored qid': True, 'restored': [f'restored state of {OLD}'], 'stopped': 1,
+            'restored qid': True, 'restored': [*rules, f'restored state of {OLD}'], 'stopped': 1,
             'question': True, 'story': True, 'reported': 'resume'})
 
     def test_a_kill_at_every_point_gives_one_runner_and_one_rebind(self):
@@ -1703,7 +1721,7 @@ class ResumedCommand(kill.KillCase):
                           {'argv': [sys.executable, PLAN]})
         command, decisions = sessions.resumed_command(OLD, '/bin/ralphex')
         self.assertEqual(command, {'argv': [sys.executable, PLAN], 'cli_args': [],
-                                   'executor': None, 'policy': mock.ANY})
+                                   'policy': mock.ANY})
         self.assertTrue(command['policy'])
         self.assertEqual(decisions, [])
 

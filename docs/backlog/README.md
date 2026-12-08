@@ -5,7 +5,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 ## First: supervisor survival (`worth: yes`)
 
 1. [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md) (P1).
-   Record the Orca host-lifetime probe result. Still open: the watchdog restart, lost-supervisor reporting and the watchdog tests. The account-sharing advice is done (Story 5: `limits.md` and setup), and so is the account-switch restart (Story 6).
+   Record the Orca host-lifetime probe result. The watchdog, the lost-supervisor reports and their tests are done (Story 8), and so is the account-switch restart (Story 6). The account-sharing advice is done (Story 5: `limits.md` and setup).
 
 ## Next: remaining fixes and features (`worth: yes`)
 
@@ -46,7 +46,6 @@ The runner-lifetime and reset-wake items have different required results. Persis
 - [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
-- [Check the process identity before `AP stop` sends a signal](20261206-autopilot-stop-checks-process-identity.md) (P2).
 - [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
   `publish` records `published_status` `stopped`, and `check_run` needs `done`.
 - [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
@@ -84,5 +83,8 @@ The runner-lifetime and reset-wake items have different required results. Persis
   First decide if autopilot may read the account id from `auth.json`.
 - [Settle an account switch after a resume of its half-started session](20261207-autopilot-switch-failed-not-settled.md) (P3).
 - [Register the `session-start` hook, or remove it](20261207-autopilot-session-start-hook.md) (P3).
+- [Limit the restarts of a lost session by a worker](20261207-autopilot-worker-restart-has-no-budget.md) (P3).
 - [Simplify the agent rule and the setup lines of doctor](20261208-autopilot-simplify-setup-checks.md) (P3).
   Four functions hold the agent rule, and doctor keys its setup lines by their text.
+- [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
+  The restart cannot resume the session, and no decision line says it.

@@ -196,6 +196,13 @@ def part_of(record, part):
             for name in PARTS[part]}
 
 
+def leaves_limit(limit, old, new):
+    """True when the tool of a limit episode runs on another account in the record new than in
+    old. A limit that names no tool can be of each one, so it counts for both."""
+    changed, tool = switched(old, new), limit.get('tool')
+    return tool in changed if tool in PARTS else bool(changed)
+
+
 def moved(record, to, parts):
     """A copy of `record` with the given `parts` of the record `to`.
 
