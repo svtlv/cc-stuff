@@ -282,6 +282,7 @@ class AccountSwitch(CheckCase):
                 ('no switch', {}, {}),
                 ('settled', {'account_switch': dict(switch, settled=T)}, {}),
                 ('the flow stops', {'account_switch': switch, 'state': 'stopping'}, {}),
+                ('the flow is done', {'account_switch': switch, 'state': 'done'}, {}),
                 ('no login', {'account_switch': switch}, {'login_vars': ['ANTHROPIC_API_KEY']})):
             with self.subTest(name), mock.patch.dict(os.environ):
                 os.environ.pop('ANTHROPIC_API_KEY', None)

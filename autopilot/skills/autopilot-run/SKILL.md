@@ -226,8 +226,9 @@ follow `report.md` with `AP report --flow <id>`: first every decision
 made without the user (`without_user`), then the goal and what was done
 (summarize on the branch changes when available, plan tasks and their
 status), then only the open items that need the user. Note where the plan went when the runner moved it to `completed/`.
-Then `AP mark-reported <session>` (the supervisor stops waking) and delete
-the chat wake cron job if one was made.
+Then run `AP mark-reported --flow <flow>` (the supervisor stops waking) and
+delete the chat wake cron job if one was made. Stop the watcher of the run and
+do not start a new one.
 
 ## Showing Questions
 

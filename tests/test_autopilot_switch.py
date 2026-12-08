@@ -289,8 +289,8 @@ class WhichSessions(SwitchCase):
             self.session(f's{n}', self.profile('A'), status=status, step=str(n))
         self.assert_stays(self.switched('A', 'B', holder=flow))
 
-    def test_a_flow_that_stops_moves_nothing(self):
-        for state in flows.STOP_STATES:
+    def test_a_flow_that_stops_or_is_done_moves_nothing(self):
+        for state in flows.QUIET_STATES:
             with self.subTest(state):
                 flow = self.one('A', 'B')
                 with flows.edit_flow(flow) as info:

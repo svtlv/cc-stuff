@@ -10,6 +10,7 @@ from .readiness import branch_tip, draft_reasons
 from .worktree import branch_owner, porcelain_paths, without_runner
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
+from .flowdone import close_run
 from .flows import FlowError, edit_flow, load_flow, record_step, step_id, with_lease
 from .gitlock import git_guard, publish_lock
 from .remotes import git_remote, remote_host, remote_sha, repo_args, safe_url
@@ -340,16 +341,27 @@ def push_run(args, sdir, meta, st, story, ops):
                 if d.get('op_id') == j.op_id and 'result' in d]
         return bool(mine) and mine[-1]['result'] == result_id(skipped)
 
-    def finish(skipped=None, note=None, **extra):
+    def end_flow(complete):
+        """The publish of a done run ends its simple flow (flowdone). A publish that the user must
+        repeat (complete False) does not."""
+        if complete and not story and st.get('status') == 'done':
+            try:
+                out['flow_done'] = close_run(meta.get('flow'))
+            except (FlowError, common.LockTimeout) as exc:
+                die(f'published, but could not record it in flow.json: {exc}')
+
+    def finish(skipped=None, note=None, complete=True, **extra):
         # note shows as skipped, outside result_id: a rerun has none and must find the old line
         out.update(extra, skipped=skipped or note)
         if j is None:  # stopped before any change: nothing to journal
             record(skipped)
+            end_flow(complete)
             return emit(out)
         recorded = j.mark('record')
         j.step('record', lambda: record(skipped))
         if recorded:  # stopped at the end: the request can be closed or replaced since then
             record(skipped)
+        end_flow(complete)  # before the journal ends: a rerun after a kill does it too
         resumed = j.resumed
         j.finish()
         emit(dict(out, resumed=True) if resumed else out)
@@ -449,7 +461,7 @@ def push_run(args, sdir, meta, st, story, ops):
     try:
         j.step('push', push, check=on_remote)
     except PushFailed as exc:
-        return finish(str(exc))
+        return finish(str(exc), complete=False)
     except common.LockTimeout as exc:
         die(str(exc))
 
@@ -525,4 +537,4 @@ def push_run(args, sdir, meta, st, story, ops):
         pr = dict(pr, draft=bool(skipped))
     if reasons and pr and pr.get('created') and pr.get('draft'):
         note = 'opened as a draft: ' + '; '.join(reasons)
-    return finish(skipped, note=note, pr=pr)
+    return finish(skipped, note=note, complete=bool(pr or why), pr=pr)

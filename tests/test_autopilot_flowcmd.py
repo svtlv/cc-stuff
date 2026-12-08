@@ -351,8 +351,8 @@ class RecoverCommand(FlowState):
         self.assertFalse((self.state / 'flows' / 'flow-none').exists())
 
 
-class StopDuringALaunch(FlowState):
-    """flow stop while start_session prepares or registers its runner."""
+class LaunchCase(FlowState):
+    """A simple flow (self.flow), and start_session with a fake supervisor process."""
 
     def setUp(self):
         super().setUp()
@@ -374,6 +374,10 @@ class StopDuringALaunch(FlowState):
     def fake_processes(self, popen):
         return unittest.mock.patch.object(jobs, 'subprocess', types.SimpleNamespace(
             Popen=popen, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT))
+
+
+class StopDuringALaunch(LaunchCase):
+    """flow stop while start_session prepares or registers its runner."""
 
     def test_a_stop_before_the_launch_starts_no_runner(self):
         popen = unittest.mock.Mock()

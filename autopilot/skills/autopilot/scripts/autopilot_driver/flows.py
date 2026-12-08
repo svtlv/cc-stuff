@@ -19,6 +19,8 @@ from .worktree import dirty_snapshot
 KINDS = ('simple', 'complex')
 PENDING = 'pending'  # a flow in triage: its kind comes with flow kind
 STOP_STATES = ('stopping', 'stopped')
+DONE = 'done'  # its work is finished (flowdone)
+QUIET_STATES = (*STOP_STATES, DONE)  # a flow that nothing restarts, moves or wakes
 STAGES = ('triage', 'design', 'design-review', 'plan', 'explain', 'decide', 'run', 'publish',
           'merge', 'report')
 FIRST_STAGE = {'simple': 'plan', 'complex': 'design', PENDING: 'triage'}

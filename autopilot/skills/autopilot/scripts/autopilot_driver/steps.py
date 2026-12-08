@@ -10,6 +10,7 @@ from pathlib import Path
 from . import common, journal
 from .common import now
 from .backlog import README, land_items
+from .flowdone import close_epic
 from .flows import (
     FlowError, edit_flow, record_step, require_flow, run_flow_command, set_step, step_id,
     with_lease)
@@ -399,7 +400,8 @@ def publish_epic(flow, body=None, title=None):
     not merge are written and committed first. The base is the recorded one; it must be on
     the remote, and an open request of the branch must go into it. No journal: a rerun after
     a kill (DESIGN_PUBLISH_POINTS) finds the push (push_branch checks the remote) and the
-    open request (open_pr looks it up), so it pushes once and opens one request.
+    open request (open_pr looks it up), so it pushes once and opens one request. With every
+    story done and its request open, the flow is done (flowdone).
     """
     with git_lock(flow):
         info = require_flow(flow)
@@ -437,11 +439,13 @@ def publish_epic(flow, body=None, title=None):
             skipped = mark_ready(wt, remote_host(url, wt), pr['url'])
             pr['draft'] = bool(skipped)
         common.crash_point('design-publish.opened')
+    done = False
     with edit_flow(flow) as info:
         if pr:
             info['epic'].update(pr=pr['url'], published_at=now())
+            done = close_epic(info)
     return {'flow': flow, 'epic': branch, 'base': base, 'pushed': pushed, 'pr': pr,
-            'skipped': skipped, 'not_done': waiting,
+            'skipped': skipped, 'not_done': waiting, 'flow_done': done,
             'draft': bool(pr.get('draft')) if pr else bool(waiting),
             'backlog': {'items': landed, 'commit': backlog}}
 

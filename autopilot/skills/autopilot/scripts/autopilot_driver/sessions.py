@@ -23,6 +23,7 @@ from .ini import redact
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
 from .layout import context_block, detect_layout, ensure_safety_rules, lacks_safety_rules
+from .flowdone import reopen
 from .flows import (
     FlowError, launch_problem, load_flow, queue_prompts, session_owner, step_description)
 from .gitlock import story_launch
@@ -235,6 +236,7 @@ def launch_supervisor(sdir, repo, flow):
             shutil.rmtree(sdir, ignore_errors=True)  # nothing started: no session to report
             die(problem + (f"; the files of this run are in {moved['path']}"
                            if moved.get('moved') else ''))
+        reopen(flow)  # first: after a kill, the flow of an orphan supervisor is open
         job = start_job(sdir, repo)
         common.crash_point('proc.supervisor.started')  # the supervisor runs on: an orphan
         for retry in (True, False):

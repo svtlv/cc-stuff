@@ -184,8 +184,9 @@ decision made without the user (`without_user`), then the goal and what
 was done. A COMPLEX flow adds the "Epic" line and the "Stories" table.
 Every flow adds the "Subagents" and "Backlog items added" sections.
 
-After the report, run `AP mark-reported <session>` for each run session
-and delete the chat wake cron job, when one exists.
+After the report, also of a SIMPLE flow, run `AP mark-reported --flow <flow>`
+and delete the chat wake cron job, when one exists. Stop the flow watcher and
+do not start a new one ("End the Flow" in `references/orchestrator.md`).
 
 ## Rules
 

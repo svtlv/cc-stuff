@@ -16,7 +16,7 @@ import time
 
 from . import common, qshow, questions, timing
 from .common import now, read_json, write_json
-from .flows import FlowError, flow_questions, load_flow, run_flow_command, watcher_state
+from .flows import DONE, FlowError, flow_questions, load_flow, run_flow_command, watcher_state
 from .wake import deliver, notify, own_agent, own_tab, wake_mode
 
 POLL_S = float(os.environ.get('AUTOPILOT_NUDGE_POLL_S', 5))  # how often the nudge looks
@@ -82,11 +82,12 @@ def chat_knows(flow, q):
 def wake_chat(flow, qid):
     """Send the wake line to the flow's chat (wake.deliver).
 
-    Returns how it woke (see wake.deliver), or off (AUTOPILOT_WAKE=off, for tests).
+    Returns how it woke (see wake.deliver), or off (a done flow, or AUTOPILOT_WAKE=off in tests).
     """
-    if wake_mode() == 'off':
+    info = load_flow(flow) or {}
+    if wake_mode() == 'off' or info.get('state') == DONE:
         return 'off'
-    how, _ = deliver(load_flow(flow) or {},
+    how, _ = deliver(info,
                      f'autopilot: question {qid} waits: run AP flow next --flow {flow}',
                      f'{flow}: question {qid} waits for you. Open the chat that runs it.')
     return how

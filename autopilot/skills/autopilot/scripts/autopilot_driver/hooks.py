@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 
 from . import account, acctswitch, chataccount, common, switchreport, watchdog
-from .common import emit, now, read_json, SCRIPT, session_dir, state_root, write_json
+from .common import read_json, SCRIPT, state_root
 from .sessions import in_repo
 from .watch import (
     limit_line, recent_sessions, short_text, TO_POST, unreported_end, watch_status)
-from .flows import FlowError, load_flow, step_id, watcher_state
+from .flows import DONE, FlowError, load_flow, step_id, watcher_state
 from .flowwatch import CURSOR, flow_activity, flow_list
 
 AP = f'python3 "{SCRIPT}"'
@@ -133,7 +133,8 @@ def runs_needing_attention(cwd):
 
 def flows_needing_attention(cwd):
     """The flows of this repository (any of its worktrees) that no chat watches although they
-    still run, or their sessions have updates the chat has not seen, or one of them is lost.
+    still run, or their sessions have updates the chat has not seen, or one of them is lost. A
+    done flow needs no chat.
 
     `lost` and `resumed` are the watch_status of their lost sessions and of their live sessions
     that resumed another one.
@@ -153,7 +154,7 @@ def flows_needing_attention(cwd):
         return []
     out, everyone = [], watchdog.load_sessions()
     for f in flows:
-        if f['watched']:
+        if f['watched'] or f['state'] == DONE:
             continue
         seen = [watch_status(state_root() / 'sessions' / sid, everyone) for sid in f['sessions']]
         unseen = sum(w['unseen_updates'] for w in seen if not w['reported'])
@@ -385,8 +386,3 @@ def cmd_hook(args):
     print(json.dumps({'hookSpecificOutput': {
         'hookEventName': 'SessionStart' if args.event == 'session-start' else 'UserPromptSubmit',
         'additionalContext': ' '.join(lines)}}))
-
-
-def cmd_mark_reported(args):
-    write_json(session_dir(args.session) / 'reported.json', {'t': now()})
-    emit({'ok': True})

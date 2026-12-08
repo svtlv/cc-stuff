@@ -3,7 +3,7 @@ import argparse
 import functools
 import sys
 
-from . import common, setupcli, waitcli
+from . import common, flowdone, setupcli, waitcli
 from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
@@ -31,7 +31,7 @@ from .flowwatch import cmd_flow_list, cmd_flow_next
 from .recovertext import cmd_flow_recover
 from .switchreport import cmd_watchdog_move, SessionSwitch
 from .watch import cmd_next, cmd_wait, cmd_watch_status
-from .hooks import cmd_hook, cmd_mark_reported
+from .hooks import cmd_hook
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
 from .questions import (
     cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
@@ -116,9 +116,6 @@ def build_parser(description=None):
     s = sub.add_parser('watch-status')
     s.add_argument('session', nargs='?')
     s.set_defaults(fn=cmd_watch_status)
-    s = sub.add_parser('mark-reported')
-    s.add_argument('session')
-    s.set_defaults(fn=cmd_mark_reported)
     s = sub.add_parser('resume')
     s.add_argument('session')
     s.add_argument('--by', choices=['watchdog'],
@@ -437,6 +434,7 @@ def build_parser(description=None):
     s.add_argument('--worker', required=True)
     s.set_defaults(fn=cmd_flow_release)
     waitcli.add_parsers(flow)
+    flowdone.add_parsers(sub, flow)
     s = sub.add_parser('question')
     question = s.add_subparsers(dest='question_cmd', required=True)
     s = question.add_parser('add', help='add a critical question of a worker to the flow\'s queue')

@@ -131,19 +131,19 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 - Modify: `tests/test_autopilot_watchdog.py`, `test_autopilot_wake.py`
 - Modify: `docs/backlog/README.md`
 
-- [ ] Write `flowdone.py`: set `done`, open the flow again, `flow done` and `mark-reported --flow`, with their argument parsers. `cli.py` gets only an import and one call, and the old `mark-reported` parser moves out. `flows.py` and `sessions.py` get only short calls.
-- [ ] Add the flow state `done`. `design publish` sets it when every story is `done` and the epic pull request exists. A new run in a `done` flow, or in a flow that `flow_finished` calls finished, sets `active` again and writes `reopened` (the time) in `flow.json`.
-- [ ] Move `flow_finished` to `flowdone.py`; `watchdog.py` imports the name. It is true for a `done` flow. It is false for another flow with `reopened`, also with an old `publish` record or `epic.pr`. Other flows keep the rules of today.
-- [ ] A simple flow gets `done` when its publish ends and the status of its run is `done`. This applies to a pull request, "push only" (`--mode push`) and "keep local" (`--mode off`). A publish with no remote or no new commit also counts. Do not use `record_simple` for this: it runs only with a pull request URL.
-- [ ] A `failed` or `stopped` run does not set `done`, also with a draft pull request. A failed `git push` and a publish that stops with an error do not set it.
-- [ ] Add `flow done --flow ID`. It refuses while a session of the flow is live.
-- [ ] `flow next` prints one `FLOW done` line and exits at once, also when the flow becomes `done` while it waits. It asks for no new watcher.
-- [ ] The Stop and UserPromptSubmit hooks ask for no watcher and report no missing watcher for a `done` flow. Add `mark-reported --flow ID` for all sessions of a flow. It also writes `reported` (the time) in `flow.json`, also for a flow with no session.
-- [ ] Check each other user of `STOP_STATES` (watchdog, wake-up, handoff, delivery). A `done` flow gets no restart, no wake-up and no wake line.
-- [ ] A lingering supervisor sends its own lines until `reported.json` exists. Make `needs_chat` in `supervisor/attention.py` return nothing for a `done` flow, so `check_wake` sends no line and `linger` ends.
-- [ ] `orchestrator.md` ("Parallel Stories", the publish step) and the simple flow say: after the publish and the final report, stop the flow watcher. Do not start a new one. Add the commands to `driver.md`.
-- [ ] In `autopilot/SKILL.md` (Step 6, also the simple path) and `autopilot-run/SKILL.md` (Step 5), use `AP mark-reported --flow <flow>` in place of one call for each session. Add the same "stop the watcher" rule there.
-- [ ] Test: a waiting watcher exits with `FLOW done` when the last story publishes; the hooks stay quiet; `mark-reported --flow` marks all sessions; `flow done`; a new run opens the flow again; "push only" and "keep local" set `done`; a failed run and a failed push do not; a lingering supervisor of a `done` flow sends no line. Test a reopened simple flow and a reopened complex flow: `flow_finished` is false, the watchdog restarts a lost session of the new run, and its limit wake-up sends a line. Delete `20261206-autopilot-finished-flow-stays-active.md` and its README line. Run the test files of this task.
+- [x] Write `flowdone.py`: set `done`, open the flow again, `flow done` and `mark-reported --flow`, with their argument parsers. `cli.py` gets only an import and one call, and the old `mark-reported` parser moves out. `flows.py` and `sessions.py` get only short calls.
+- [x] Add the flow state `done`. `design publish` sets it when every story is `done` and the epic pull request exists. A new run in a `done` flow, or in a flow that `flow_finished` calls finished, sets `active` again and writes `reopened` (the time) in `flow.json`.
+- [x] Move `flow_finished` to `flowdone.py`; `watchdog.py` imports the name. It is true for a `done` flow. It is false for another flow with `reopened`, also with an old `publish` record or `epic.pr`. Other flows keep the rules of today.
+- [x] A simple flow gets `done` when its publish ends and the status of its run is `done`. This applies to a pull request, "push only" (`--mode push`) and "keep local" (`--mode off`). A publish with no remote or no new commit also counts. Do not use `record_simple` for this: it runs only with a pull request URL.
+- [x] A `failed` or `stopped` run does not set `done`, also with a draft pull request. A failed `git push` and a publish that stops with an error do not set it.
+- [x] Add `flow done --flow ID`. It refuses while a session of the flow is live.
+- [x] `flow next` prints one `FLOW done` line and exits at once, also when the flow becomes `done` while it waits. It asks for no new watcher.
+- [x] The Stop and UserPromptSubmit hooks ask for no watcher and report no missing watcher for a `done` flow. Add `mark-reported --flow ID` for all sessions of a flow. It also writes `reported` (the time) in `flow.json`, also for a flow with no session.
+- [x] Check each other user of `STOP_STATES` (watchdog, wake-up, handoff, delivery). A `done` flow gets no restart, no wake-up and no wake line.
+- [x] A lingering supervisor sends its own lines until `reported.json` exists. Make `needs_chat` in `supervisor/attention.py` return nothing for a `done` flow, so `check_wake` sends no line and `linger` ends.
+- [x] `orchestrator.md` ("Parallel Stories", the publish step) and the simple flow say: after the publish and the final report, stop the flow watcher. Do not start a new one. Add the commands to `driver.md`.
+- [x] In `autopilot/SKILL.md` (Step 6, also the simple path) and `autopilot-run/SKILL.md` (Step 5), use `AP mark-reported --flow <flow>` in place of one call for each session. Add the same "stop the watcher" rule there.
+- [x] Test: a waiting watcher exits with `FLOW done` when the last story publishes; the hooks stay quiet; `mark-reported --flow` marks all sessions; `flow done`; a new run opens the flow again; "push only" and "keep local" set `done`; a failed run and a failed push do not; a lingering supervisor of a `done` flow sends no line. Test a reopened simple flow and a reopened complex flow: `flow_finished` is false, the watchdog restarts a lost session of the new run, and its limit wake-up sends a line. Delete `20261206-autopilot-finished-flow-stays-active.md` and its README line. Run the test files of this task.
 
 ### Task 3: Move a finished design to the completed folder
 

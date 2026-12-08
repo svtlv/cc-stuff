@@ -32,7 +32,7 @@ from pathlib import Path
 from . import ciwait, common, guard, handoff, journal, switchreport, wakeplan
 from .common import read_json
 from .flows import (
-    claim_key, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
+    claim_key, DONE, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
     require_flow, step_id, story_label)
 from .flowwatch import worker_quiet
 from .publish import RESULT_RE
@@ -577,8 +577,8 @@ def plan(flow):
     info, state = data.info, data.info.get('state') or 'active'
     out = {'flow': flow, 'kind': info.get('kind'), 'stage': info.get('stage'), 'state': state,
            'items': [], 'notes': [], 'why': None}
-    if state == 'stopped':
-        return dict(out, why='it is stopped')
+    if state in ('stopped', DONE):
+        return dict(out, why=f'it is {state}')
     parts = [Part(data)] + [Part(data, sid) for sid in data.steps]
     found = [(part, part.recover()) for part in parts]
     items = [x for x in [switch_item(data), queue_item(data), wake_item(data),

@@ -686,7 +686,7 @@ class AccountHook(Clocked):
         self.assertTrue(chataccount.pending(self.flow))
         self.runner(pid=dead_pid())  # its session is lost
         self.assertEqual(len(self.changed('b')), 1)
-        for state in flows.STOP_STATES:
+        for state in flows.QUIET_STATES:
             with flows.edit_flow(self.flow) as info:
                 info['state'] = state
             flows.claim(self.flow, 'plan-1', 'plan')

@@ -260,10 +260,10 @@ def stored(flow, record):
 
 def arm(flow, at, reason, by='chat'):
     """Arm the wake-up of a flow at `at` (epoch seconds): (record, True) when this call armed it,
-    (record, False) when the record has this time already. A stopped flow arms none. A chat that
-    arms the time of the watchdog makes the record its own, so `flow next` asks it no more."""
+    (record, False) when the record has this time already. A stopped or done flow arms none. A chat
+    that arms the time of the watchdog makes the record its own, so `flow next` asks it no more."""
     info = flows.require_flow(flow)
-    if info.get('state') in flows.STOP_STATES:
+    if info.get('state') in flows.QUIET_STATES:
         raise flows.FlowError(f"flow {flow} is {info['state']}: it arms no wake-up")
     with lock(flow) as ops:
         record = read(flow)

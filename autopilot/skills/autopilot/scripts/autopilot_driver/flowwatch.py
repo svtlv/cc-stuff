@@ -7,7 +7,7 @@ reminder time of the head comes, a session of the flow has notable news, a story
 worker watches it, a claimed worker renews no lease for the watch gap, a handoff needs a new
 worker, a worker logs an implement decision that `decide = 0` made, the account of the chat
 changes, a limit with a known reset has no wake-up of the chat, the wake-up of the flow reaches
-its time, or the timeout ends.
+its time, the flow is done (then it ends at once, with `FLOW done`), or the timeout ends.
 
 A routine update (grouped) ends no wait by itself: it waits for one of the findings above, or for
 grouped.HOLD_S. The flow cursor keeps when that wait began (`held`).
@@ -44,16 +44,19 @@ from .wake import host_session_id, own_agent, own_tab, targets_of
 from pathlib import Path
 
 from .flows import (
-    FlowError, STOP_STATES, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow,
+    DONE, FlowError, QUIET_STATES, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow,
     queue_summary, require_flow, run_flow_command, session_entry, step_id, unanswered,
     watcher_state)
 from .flowcmd import settle_stop
+from .flowdone import WORK_LEFT
 from .flowtext import flow_text, tag
 from .questions import poll as poll_queue, unmark_reminder
 
 POLL_S = float(os.environ.get('AUTOPILOT_FLOW_POLL_S', 1))
 CURSOR = 'seen.json'  # the flow cursor, in the flow folder
 LIVE = ('running', 'waiting', 'restarting', 'starting')
+# what a done flow still reports: its last news, but no question and no problem to solve
+DONE_NEWS = ('flow_state', 'not_asked', 'switches', 'restored', 'closed', 'steps', 'news')
 
 
 def flow_session_dirs(flow, cache):
@@ -221,7 +224,7 @@ class FlowWatch:
         if fresh:
             found['needed'] = fresh
         wake, arm = wakeplan.read(flow), None
-        if state not in STOP_STATES:  # a stopped flow wakes nobody
+        if state not in QUIET_STATES:  # a stopped or done flow wakes nobody
             if wakeplan.due(wake, now()):
                 found['wake_due'] = wake
             arm = wakeplan.to_arm(wake, [(d, meta, st) for d, meta, st, _ in sessions], now())
@@ -231,6 +234,8 @@ class FlowWatch:
                      'state': state, 'not_asked': len(skipped), 'restored': len(restored),
                      'switch_lines': len(switch_lines), 'wake_to_arm': arm,
                      'sessions': sessions, 'quiet_sessions': quiet_sessions, 'needed': needed}
+        if state == DONE:  # it ends each wait at once
+            return {'done': True, **{k: v for k, v in found.items() if k in DONE_NEWS}}
         return found
 
     def hold_over(self, held):
@@ -301,9 +306,9 @@ class FlowWatch:
                'wake_to_arm': arm,
                'titles': {sid: st.get('title') for sid, st in steps.items()}}
         # a wake-up that is not armed stays in each report, but it is news only once
-        out['heartbeat'] = not (updates or found.get('wake_to_arm') or any(out[k] for k in (
-            'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed', 'needed',
-            'flow_state', 'switches', 'wake_due')))
+        out['heartbeat'] = not (updates or found.get('wake_to_arm') or found.get('done') or any(
+            out[k] for k in ('question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed',
+                             'needed', 'flow_state', 'switches', 'wake_due')))
         # the cursor: what this chat has now; problems that went away may be reported again
         lapsed_now = {w['worker']: w['since'] for w in lapsed_workers(self.flow, info)}
         reported_lapsed = dict(cur.get('lapsed') or {}, **{w['worker']: w['since']
@@ -423,12 +428,11 @@ def sessions_by_flow(limit=200):
     return out
 
 
-WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # step states that need more work
-
-
 def flow_activity(flow, info, sessions=None):
     """Why the flow still runs (empty: it ended or was left): claims, questions, sessions, steps."""
     why = []
+    if info.get('state') == DONE:
+        return why
     sessions = flow_sessions(flow) if sessions is None else sessions
     active = sorted(k for k, w in (info.get('workers') or {}).items() if w.get('state') == 'active')
     if active:
@@ -491,7 +495,8 @@ def flow_list(repo=None, active_only=False, limit=None):
         queue = queue_summary(folder.name)
         found.append({
             'flow': folder.name, 'kind': info.get('kind'), 'stage': info.get('stage'),
-            'task': info.get('task'), 'repo': info.get('repo'), 'owner': info.get('owner'),
+            'state': info.get('state') or 'active', 'task': info.get('task'),
+            'repo': info.get('repo'), 'owner': info.get('owner'),
             'created': info.get('created'), 'created_iso': info.get('created_iso'),
             'active': bool(why), 'why_active': why, **watcher_state(folder.name),
             'open_questions': queue['open'], 'head': queue['head'],

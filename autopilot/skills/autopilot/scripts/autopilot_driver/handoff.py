@@ -29,11 +29,12 @@ from . import acctswitch, ciwait, common, guard, sessions
 from .acctswitch import session_folder
 from .common import read_json
 from .flows import (
-    FlowError, edit_flow, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
+    DONE, FlowError, edit_flow, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
     step_id, story_label)
 from .waiting import held_claims
 from .watch import answer_pending, claimed, events_since, one_line
 
+ENDED_FLOW = ('stopped', DONE)  # a flow in which the driver waits for nothing
 NEXT_MAX = 500  # the --next text is a short note for the brief, not a document
 
 
@@ -123,7 +124,7 @@ def needed(flow, info, metas):
     needs no worker.
     """
     out, steps = [], info.get('steps') or {}
-    if info.get('state') == 'stopped':
+    if info.get('state') in ENDED_FLOW:
         return out
     for label, claim in held_claims(info).items():
         step = step_id(claim.get('step'))
@@ -145,7 +146,7 @@ def poll_checks(flow):
     it: a claim that came meanwhile ended that one.
     """
     info = load_flow(flow) or {}
-    if info.get('state') == 'stopped':
+    if info.get('state') in ENDED_FLOW:
         return
     repo, steps = info.get('repo'), info.get('steps') or {}
     for label, claim in held_claims(info).items():
@@ -187,8 +188,9 @@ def driver_waits(info, metas):
 def record(flow, worker, text, session=None, question=None, ci=None):
     """`flow handoff`: store on the claim of worker what it waits for and what comes next."""
     info = require_flow(flow)
-    if info.get('state') == 'stopped':
-        raise FlowError(f'flow {flow} is stopped: release the claim, there is nothing to wait for')
+    if info.get('state') in ENDED_FLOW:
+        raise FlowError(f"flow {flow} is {info['state']}: release the claim, there is nothing to "
+                        'wait for')
     worker = (worker or '').strip()
     claim = active_claim(info, flow, worker)
     text = ' '.join((text or '').split())[:NEXT_MAX]

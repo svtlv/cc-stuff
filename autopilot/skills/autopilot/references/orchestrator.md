@@ -181,6 +181,7 @@ important event, or after 30 minutes ("Grouped Updates" in `driver.md`).
 | `WAKE: the usage limit reset ...` | Run `AP flow wake --flow <flow> --fire` and do its plan ("The Wake Path"). |
 | `⏸ The <tool> login does not work any more ...` | Post it. Relay the untimed question of `autopilot` ("Expired Login"). |
 | `FLOW stopping → stopped` | The flow stopped: stop the finished worker subagents, then report. |
+| `FLOW done ...` | The work is published. Write the final report. Do not run `flow next` again ("End the Flow"). |
 | `NO NEWS` | Post nothing. Run `flow next` again. |
 
 A worker subagent that returns gives a short JSON summary (`worker.md`).
@@ -389,7 +390,8 @@ allows at most 3 active stories (planning, running or merging).
 3. When a story becomes `done`, read `ready` again and start the next
    ones.
 4. When every story is `done`, start one worker for the final pull
-   request (`design publish`), then report.
+   request (`design publish`). Then report and stop the flow watcher ("End the
+   Flow").
 
 `design merge` removes the story worktree and branches. It keeps a worktree
 that can hold work and logs a `recovery` decision with the reason.
@@ -468,6 +470,21 @@ Post the update lines between the chunks.
 This is for the inline chat only. A worker of type `watch` never uses short
 chunks ("Route the Worker"). The inline chat runs no `flow handoff`: it is
 also the chat that watches.
+
+## End the Flow
+
+The publish makes the flow `done`: `design publish` of an epic with every
+story `done`, or the publish of a SIMPLE run that is `done`. `flow next` then
+ends with `FLOW done`.
+
+1. Write the final report (`report.md`).
+2. Run `AP mark-reported --flow <flow>`.
+3. Stop the flow watcher when one still runs in the background. Do not start a
+   new one.
+
+When a flow ends with no publish, or with a failed run, run steps 1 to 3 too.
+Run `AP flow done --flow <flow>` only when the user says that the flow is
+finished. A new run in a `done` flow opens it again: then watch it again.
 
 ## Stop the Flow
 

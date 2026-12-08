@@ -3,12 +3,13 @@ its commands, and the form of the question last. `tag` names the story and kind 
 `flowwatch` makes the report; nothing here reads or writes a state file.
 """
 from . import switchreport
-from .flows import story_label
+from .flows import DONE, story_label
 from .timing import clock, NOT_ASKED
 from .watch import one_line
 
 ASK_LONG = ('more than 6 h away: ask the user first, with the limit response time ("Long Limits" '
             'in references/limits.md)')
+FLOW_DONE = 'FLOW done · write the final report, if it is not written · start no new watcher'
 
 
 def tag(meta, info=None, waiting_qid=None):
@@ -117,8 +118,10 @@ def flow_text(out):
     if others > 0:
         head.append(f"{others} {'more ' if waiting_now else ''}open question(s)")
     lines = [' · '.join(head)]
-    if out.get('flow_state'):
-        lines.append(f"FLOW {out['flow_state']['from']} → {out['flow_state']['to']}")
+    done, change = out.get('state') == DONE, out.get('flow_state')
+    if change and not done:  # a done flow has its own last line
+        lines.append('FLOW opened again: a new runner started in it' if change['from'] == DONE
+                     else f"FLOW {change['from']} → {change['to']}")
     lines += switchreport.block_lines(out.get('switches') or [], flow, named(out))
     lines += out.get('updates') or []
     for c in out.get('steps_changed') or []:
@@ -154,7 +157,9 @@ def flow_text(out):
     lines += wake_lines(out)
     if out.get('question'):
         lines += question_lines(out['question'])
-    if out.get('heartbeat'):
+    if done:
+        lines.append(FLOW_DONE)
+    elif out.get('heartbeat'):
         lines.append(f'NO NEWS · run {ap} flow next --flow {flow} again')
     else:
         lines.append(f'next: run {ap} flow next --flow {flow} again')

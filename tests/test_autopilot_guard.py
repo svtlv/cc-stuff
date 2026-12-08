@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, common, control, flows, guard, hostenv, mirror, sessions, wake, watchdog)
+    account, common, control, flowdone, flows, guard, hostenv, mirror, sessions, wake, watchdog)
 
 T = 1_800_000_000.0  # the time of the check
 GONE = 99_999_999  # no system gives a process this pid
@@ -244,7 +244,7 @@ class RuleFinished(GuardCase):
 
     def test_a_draft_pull_request_with_work_left_is_not_the_end(self):
         self.session()
-        for state in (*watchdog.WORK_LEFT, None):
+        for state in (*flowdone.WORK_LEFT, None):
             with self.subTest(state=state):
                 self.flow(epic={'pr': 'https://x/1'}, steps={'1': {'state': 'done'},
                                                              '2': {'state': state}})

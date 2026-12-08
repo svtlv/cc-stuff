@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
-from autopilot_driver import common, flows, guard, hooks, recover, watch, watchdog  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, flowdone, flows, guard, hooks, recover, watch, watchdog)
 import test_autopilot_guard as guards  # noqa: E402  (module imports: their tests do not run twice)
 import test_autopilot_watchdog as watchdogs  # noqa: E402
 from test_autopilot_guard import FLOW, LOST, NEW, NEWER, OLD, T  # noqa: E402
@@ -305,7 +306,7 @@ class RunHooks(LostCase):
         self.assertIn(f'`{AP} mark-reported {OLD}`', text)
         self.assertEqual(self.hook('stop', chat='chat-2'), '')
         with contextlib.redirect_stdout(io.StringIO()):
-            hooks.cmd_mark_reported(argparse.Namespace(session=OLD))
+            flowdone.cmd_mark_reported(argparse.Namespace(session=OLD, flow=None))
         self.assertEqual(self.hook('stop') + self.hook(), '')
 
     def test_a_folder_that_the_user_must_look_at(self):

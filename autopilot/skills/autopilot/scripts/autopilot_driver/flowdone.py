@@ -1,0 +1,134 @@
+"""The end of a flow: its state `done`, and the mark that its final report was posted.
+
+    active ──► done     design publish (every story is done and the pull request exists), the
+                        publish of the done run of a simple flow, or `flow done`
+    done   ──► active   a new runner launch (`reopen`)
+
+A `done` flow needs no chat: `flow next` ends with `FLOW done`, the hooks ask for no watcher, and
+nothing restarts a session or wakes the chat. No flow becomes done while one of its sessions is
+live. A runner launch opens the flow under the same lock, so the one that comes last wins.
+
+`flow_finished` is the wider test of the watchdog: also an older flow, with a publish record and
+no `done`, gets no restart and no wake-up. `reopened` in flow.json, the time of the launch that
+opened the flow again, turns that older rule off: the record is of the work before.
+
+Layer: it imports only `common` and `flows`.
+"""
+from . import common
+from .common import die, emit, log_decision, now, session_dir, write_json
+from .flows import (
+    DONE, edit_flow, flow_file, flow_sessions, FlowError, load_flow, run_flow_command, STOP_STATES)
+
+WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # a story with work left
+
+
+def flow_finished(info):
+    """True for a flow that needs no restart and no wake-up: it is done, or an older one with a
+    publish. A complex flow needs its pull request and no story with work left, because that pull
+    request can be a draft. A simple flow needs its publish record."""
+    if info.get('state') == DONE:
+        return True
+    if info.get('reopened'):
+        return False
+    if info.get('kind') == 'complex':
+        return bool((info.get('epic') or {}).get('pr')) and all(
+            (story.get('state') or 'queued') not in WORK_LEFT
+            for story in (info.get('steps') or {}).values())
+    return info.get('kind') == 'simple' and bool(info.get('publish'))
+
+
+def close(info, why, by='autopilot'):
+    """Make the flow of `info` done, inside an edit_flow block: None, or why it stays as it is."""
+    if info.get('state') in STOP_STATES:
+        return f"it is {info['state']} (flow stop)"
+    live = [s['session'] for s in flow_sessions(info['flow']) if s['alive']]
+    if live:
+        return f"it has a live session ({', '.join(live)})"
+    if info.get('state') != DONE:
+        info['state'] = DONE
+        note(info['flow'], 'the flow is done', why, by)
+    return None
+
+
+def close_epic(info):
+    """After a design publish, inside an edit_flow block: True when the epic is done now."""
+    stories = (info.get('steps') or {}).values()
+    if not (info.get('epic') or {}).get('pr') or any(s.get('state') != 'done' for s in stories):
+        return False
+    return close(info, 'every story is merged and the pull request is open') is None
+
+
+def close_run(flow):
+    """After the publish of a done run with no story: True when its simple flow is done now."""
+    if (load_flow(flow) or {}).get('kind') != 'simple':
+        return False
+    with edit_flow(flow) as info:
+        return close(info, 'its run is done and published') is None
+
+
+def reopen(flow):
+    """A runner starts: open a done or finished flow again. The caller holds the flow lock."""
+    info = load_flow(flow)
+    if info and flow_finished(info):
+        t = now()
+        write_json(flow_file(flow), dict(info, state='active', reopened=t, updated=t))
+        note(flow, 'the flow is open again', 'a new runner starts in it')
+
+
+def note(flow, text, reason, by='autopilot'):
+    log_decision(common.flow_dir(flow), kind='note', by=by, text=text, reason=reason)
+
+
+def done_by_hand(flow):
+    """`flow done`."""
+    with edit_flow(flow) as info:
+        why = close(info, 'flow done', by='agent')
+        if why:
+            raise FlowError(f'flow {flow} cannot be done now: {why}')
+    return {'flow': flow, 'state': DONE,
+            'next': 'write the final report, if it is not written; start no new watcher'}
+
+
+def mark_flow(flow):
+    """`mark-reported --flow`: each session of the flow, and the time in flow.json. The flow of a
+    run outside a flow has sessions and no flow.json."""
+    known = load_flow(flow) is not None  # first: it brings a lost flow back with its sessions
+    found = [s['session'] for s in flow_sessions(flow)]
+    if not known and not found:
+        raise FlowError(f'unknown flow: {flow}')
+    for sid in found:
+        mark_session(common.state_root() / 'sessions' / sid)
+    if known:
+        with edit_flow(flow) as info:
+            info['reported'] = now()
+    return {'ok': True, 'flow': flow, 'sessions': found}
+
+
+def mark_session(sdir):
+    write_json(sdir / 'reported.json', {'t': now()})
+
+
+def cmd_flow_done(args):
+    run_flow_command(done_by_hand, args.flow)
+
+
+def cmd_mark_reported(args):
+    if bool(args.session) == bool(args.flow):
+        die('give a session or --flow ID')
+    if args.flow:
+        run_flow_command(mark_flow, args.flow)
+        return
+    mark_session(session_dir(args.session))
+    emit({'ok': True})
+
+
+def add_parsers(sub, flow):
+    """Add `mark-reported` to the commands, and `done` to the subcommands of `flow`."""
+    s = sub.add_parser('mark-reported')
+    s.add_argument('session', nargs='?')
+    s.add_argument('--flow', help='every session of this flow')
+    s.set_defaults(fn=cmd_mark_reported)
+    s = flow.add_parser('done', help='the work of the flow is finished: its watcher ends, and '
+                                     'nothing wakes its chat')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_flow_done)

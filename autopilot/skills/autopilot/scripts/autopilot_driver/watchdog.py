@@ -35,7 +35,8 @@ import traceback
 
 from . import account, chataccount, common, guard, hostenv, wakeplan, watchdogjob
 from .events import current_run
-from .flows import load_flow, step_id, STOP_STATES
+from .flowdone import flow_finished
+from .flows import load_flow, QUIET_STATES, step_id, STOP_STATES
 from .sessions import ENDED, launched, session_lost
 from .wake import deliver, wake_mode
 
@@ -47,7 +48,6 @@ CHILD_TIMEOUT_S = 20 * 60  # longer than one lock wait of the child (common.LOCK
 CHECK_S = 120  # from one check to the next
 IDLE_S = 30 * 60  # the watchdog ends after this time without work
 LOG_MAX = 1_000_000  # bytes: a longer watchdog.log becomes watchdog.log.1
-WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # a story with work left
 # a story in one of these states restarts no session (`design merge` handles a merging story)
 STORY_ENDS = ('done', 'failed', 'blocked', 'merging')
 
@@ -188,16 +188,6 @@ def stop_request(sdir):
     return queued
 
 
-def flow_finished(info):
-    """A complex flow needs its pull request and no story with work left, because that pull
-    request can be a draft. A simple flow needs its publish record."""
-    if info.get('kind') == 'complex':
-        return bool((info.get('epic') or {}).get('pr')) and all(
-            (story.get('state') or 'queued') not in WORK_LEFT
-            for story in (info.get('steps') or {}).values())
-    return info.get('kind') == 'simple' and bool(info.get('publish'))
-
-
 def story_ended(s, info):
     """Why the story of s restarts no session, or None."""
     sid = step_id(s.meta['step'])
@@ -278,7 +268,7 @@ def account_point(everyone):
             holder = chataccount.holder_of(s.dir)
             info = chataccount.pending(holder)
             if holder in holders or not info or info['account_switch'].get('settled') \
-                    or info.get('state') in STOP_STATES:
+                    or info.get('state') in QUIET_STATES:
                 continue
             env = child_env(s)
             if not login_problem(s, env):

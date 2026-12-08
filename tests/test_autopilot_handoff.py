@@ -176,8 +176,9 @@ class Record(Handoffs):
         self.refused('has no session', flow, session=foreign)
         flows.release(other, 'simple-1')
         self.refused('has no active claim', other, session=foreign)
-        self.edit_flow_json(flow, state='stopped')
-        self.refused('is stopped', flow, session=sid)
+        for state in ('stopped', 'done'):
+            self.edit_flow_json(flow, state=state)
+            self.refused(f'is {state}', flow, session=sid)
 
     def test_a_session_of_another_story_is_refused(self):
         flow = self.epic()
@@ -273,15 +274,16 @@ class LongRun(Handoffs):
             flowwatch.flow_next(flow, 3, killed)
         self.assertTrue(self.next(flow)['needed'])
 
-    def test_an_ended_story_and_a_stopped_flow_need_no_worker(self):
+    def test_an_ended_story_and_a_stopped_or_done_flow_need_no_worker(self):
         flow = self.epic()
         _, sid = self.running(worker='story-1', step='1', flow=flow)
         self.hand(flow, 'story-1', session=sid)
         self.change(sid, 'state.json', status='failed')
         info = self.flow_json(flow)
         self.assertTrue(handoff.needed(flow, info, handoff.flow_metas(flow)))
-        self.assertEqual(handoff.needed(flow, dict(info, state='stopped'),
-                                        handoff.flow_metas(flow)), [])
+        for state in ('stopped', 'done'):
+            self.assertEqual(handoff.needed(flow, dict(info, state=state),
+                                            handoff.flow_metas(flow)), [])
         self.story(flow, '1', 'failed')
         self.assertEqual(self.next(flow)['needed'], [])
         self.assertIn('worker story-1 has no work left: run AP flow release',
@@ -842,15 +844,17 @@ class CheckPolls(Checks):
         self.assertEqual((claim['activity'], claim['handoff']['checks']['result']),
                          ('handed off', 'passed'))
 
-    def test_an_ended_story_and_a_stopped_flow_get_no_lookup(self):
+    def test_an_ended_story_and_a_stopped_or_done_flow_get_no_lookup(self):
         flow = self.epic()
         self.wait_ci(worker='story-1', step='1', flow=flow)
         self.story(flow, '1', 'failed')
-        other = self.wait_ci()
-        self.edit_flow_json(other, state='stopped')
+        others = []
+        for state in ('stopped', 'done'):
+            others.append(self.wait_ci())
+            self.edit_flow_json(others[-1], state=state)
         self.sleep(61)
-        handoff.poll_checks(flow)
-        handoff.poll_checks(other)
+        for each in (flow, *others):
+            handoff.poll_checks(each)
         self.assertEqual(self.calls(), [])
 
     def test_a_claim_during_the_lookup_gets_no_result(self):

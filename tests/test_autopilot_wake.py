@@ -134,8 +134,8 @@ class Arm(WakeFlow):
         self.assertFalse(changed)
         self.watchdog.assert_not_called()
 
-    def test_a_stopped_or_unknown_flow_arms_nothing(self):
-        for state in flows.STOP_STATES:
+    def test_a_stopped_done_or_unknown_flow_arms_nothing(self):
+        for state in flows.QUIET_STATES:
             with flows.edit_flow(self.flow) as info:
                 info['state'] = state
             with self.subTest(state=state), self.assertRaisesRegex(flows.FlowError, state):
@@ -1058,9 +1058,10 @@ class FireFree(FireCase):
         self.due(at=None)
         self.assertEqual(why(), 'it was cancelled')
         self.due()
-        with flows.edit_flow(self.flow) as info:
-            info['state'] = 'stopped'
-        self.assertEqual(why(), 'the flow is stopped')
+        for state in flows.QUIET_STATES:
+            with flows.edit_flow(self.flow) as info:
+                info['state'] = state
+            self.assertEqual(why(), f'the flow is {state}')
         probe.assert_not_called()
         self.assertIsNone(self.record()['fired'])
 

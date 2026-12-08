@@ -60,7 +60,7 @@ def arm(flow, at, reason=None):
 
 def nothing_to_fire(info, record):
     """Why a fire writes nothing and only prints the plan, or None."""
-    if info.get('state') in flows.STOP_STATES:
+    if info.get('state') in flows.QUIET_STATES:
         return f"the flow is {info['state']}"
     if not record:
         return 'no wake-up is armed'
