@@ -92,10 +92,10 @@ class AttentionMixin:
 
         Before its time only a real event of the run is worth a line: the chat can be on its
         usage limit until then. From that time until a chat takes it, only the watchdog sends
-        the line. A waiting question always gets one.
+        the line. A waiting question, also the login question, always gets one.
         """
         record = wakeplan.read(flow)
-        if self.state.get('waiting') or not wakeplan.pending(record):
+        if self.state.get('waiting') or self.state.get('login') or not wakeplan.pending(record):
             return False
         if t >= record['at']:
             return True

@@ -5,6 +5,7 @@ The class is composed of mixins, one concern per module:
     core       state and events, launch, the runner process, the restart loop
     scan       the output reader, sections, plan review lines, model selections
     limits     rate-limit episodes
+    login      the pause of a login that stopped working
     prompts    prompts, the inbox, answers and deadlines
     progress   plan progress, task starts and ends, heartbeats, commits
     attention  waking the owner chat, lingering after the end
@@ -18,6 +19,7 @@ from .. import common, hostenv, jobs, sleepguard
 from .attention import AttentionMixin
 from .core import ResumeBlocked, SupervisorCore
 from .limits import LimitMixin
+from .login import LoginMixin
 from .progress import ProgressMixin
 from .prompts import describe_prompt, fallback_answer, PromptMixin
 from .scan import ScanMixin
@@ -26,7 +28,7 @@ from .survive import SurviveMixin
 __all__ = ['cmd_supervise', 'describe_prompt', 'fallback_answer', 'ResumeBlocked', 'Supervisor']
 
 
-class Supervisor(SupervisorCore, ScanMixin, LimitMixin, PromptMixin, ProgressMixin,
+class Supervisor(SupervisorCore, ScanMixin, LimitMixin, LoginMixin, PromptMixin, ProgressMixin,
                  AttentionMixin, SurviveMixin):
     """Keeps one runner process alive, relays its prompts and records its progress."""
 

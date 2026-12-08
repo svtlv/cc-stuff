@@ -332,6 +332,14 @@ def event_line(e):
         return ' · '.join(x for x in (
             f"{line} on {e.get('title') or e.get('section') or 'this step'}",
             model_label(e.get('model'), e.get('how')) + was, e.get('how')) if x)
+    if k == 'login':
+        how = f"answer question {e['qid']}" if e.get('qid') else 'reply done to its prompt'
+        return (f"⏸ The {e.get('tool')} login does not work any more: the run is paused. Run "
+                f"{e.get('command')}, then {how}. Finished tasks are kept.")
+    if k == 'login-restored':
+        why = 'you answered' if e.get('how') == 'answer' else 'the login works again'
+        return (f"▶ The {e.get('tool')} login pause ended after {e.get('minutes')} min "
+                f"({why}); the work continues.")
     if k == 'needs-input':
         return f"⚠ Still needs input: {e.get('question')}. No safe answer: reply to it."
     if k == 'auto-answered':

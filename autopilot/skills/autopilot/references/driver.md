@@ -685,7 +685,7 @@ options of the question.
 |---|---|
 | `status` | `running`, `waiting` (needs an answer), `restarting`, `done`, `failed`, `stopped`, `lost` (supervisor died), `switching` (only in `next`: an account switch moves the session now) |
 | `seq` | Event counter. Pass it back as `--since` on the next `wait`. |
-| `new_events` | Events after `--since`, each with its fixed `line` (null when the chat skips it): `task-start` (task, tasks, title, model, how, iteration, continued, steps), `task-done` (task, title, minutes, models, commit, subject, steps; only with the task's commit), `task-waiting` (task, title: all boxes ticked, the commit is not there yet; posted once, no wake), `all-tasks-done` (a task section on a plan with no open box; wakes the chat), `phase-start` (section, phase, model, how, `via: agrouter log` when read from the router's log), `commit` (outside a task), `router-fallback` (agrouter could not route: `code`, `stage`, `message`, `fields` left to the CLI and their `defaults` with value and source), `router-warning` (other `agrouter: warning:` lines, not errors; only the first one of each run), `state-restored` (`source`: `mirror` or `memory`; `flow_lost`), `stalled` (no runner output and no write to the agent's transcript, `~/.claude/projects/<cwd>/` or `~/.codex/sessions/`, for 20 min), `heartbeat` (a step without news for 30 min: minutes in the step, minutes since the last output, `active_min` since the last transcript write), `section`, `waiting`, `answered`, `auto-answered` (deadline passed; a `decide = 0` answer is `answered`, and `flow next` posts it from the question), `auto-answer` (plan's "continue?"), `plan-review` (an outcome or warning line of the runner's plan review: `text`, `warning`), `needs-input` (free-text prompt without a default), `error`, `restart`, `restored` (session, attempt, kept: a new supervisor took a lost session over), `supervisor-restarted` (old, new: the watchdog resumed the lost session `old` as `new`), `switch` (switch, parts, old, new: the session stops for a change of the chat account and does not end), `limit`, `limit-cleared` (minutes, and the step, `model`, `how` and `before` it resumed on), `failed`, `done`, `stopped`, `stale-answer` |
+| `new_events` | Events after `--since`, each with its fixed `line` (null when the chat skips it): `task-start` (task, tasks, title, model, how, iteration, continued, steps), `task-done` (task, title, minutes, models, commit, subject, steps; only with the task's commit), `task-waiting` (task, title: all boxes ticked, the commit is not there yet; posted once, no wake), `all-tasks-done` (a task section on a plan with no open box; wakes the chat), `phase-start` (section, phase, model, how, `via: agrouter log` when read from the router's log), `commit` (outside a task), `router-fallback` (agrouter could not route: `code`, `stage`, `message`, `fields` left to the CLI and their `defaults` with value and source), `router-warning` (other `agrouter: warning:` lines, not errors; only the first one of each run), `state-restored` (`source`: `mirror` or `memory`; `flow_lost`), `stalled` (no runner output and no write to the agent's transcript, `~/.claude/projects/<cwd>/` or `~/.codex/sessions/`, for 20 min), `heartbeat` (a step without news for 30 min: minutes in the step, minutes since the last output, `active_min` since the last transcript write), `section`, `waiting`, `answered`, `auto-answered` (deadline passed; a `decide = 0` answer is `answered`, and `flow next` posts it from the question), `auto-answer` (plan's "continue?"), `plan-review` (an outcome or warning line of the runner's plan review: `text`, `warning`), `needs-input` (free-text prompt without a default), `error`, `restart`, `restored` (session, attempt, kept: a new supervisor took a lost session over), `supervisor-restarted` (old, new: the watchdog resumed the lost session `old` as `new`), `switch` (switch, parts, old, new: the session stops for a change of the chat account and does not end), `limit`, `limit-cleared` (minutes, and the step, `model`, `how` and `before` it resumed on), `login` (tool, command, qid: the run is paused, "The Expired Login"), `login-restored` (tool, how: `answer` or `status`, minutes), `failed`, `done`, `stopped`, `stale-answer` |
 | `updates` | The non-null `line`s of `new_events`, in order: what the chat posts |
 | `auto_answer_in_s`, `auto_answer` | Seconds until the open prompt is answered by default, and its policy key. Null: never, a queue question holds the prompt, or no safe answer was there at the deadline (`waiting.needs_input`) |
 | `flow` | Flow id shared by the sessions of one full run |
@@ -704,7 +704,7 @@ options of the question.
 | `log` | Path of `output.log` |
 
 `failed` events carry `reason`: `needs a fix before it can continue` (a
-fatal error such as an unknown flag, missing file, failed login, uncommitted
+fatal error such as an unknown flag, missing file, refused key, uncommitted
 changes or an existing worktree), `restart limit reached`, `same error three
 times with no progress`, `the worktree of the run was removed`, or `the state
 folder cannot be written`. A `failed` event of the watchdog has no `reason`: it
@@ -775,7 +775,8 @@ the same rule.
 
 | Failure class | Detected by | Action |
 |---|---|---|
-| fatal | unknown flag, missing file, not logged in, authentication, uncommitted changes, existing worktree, wrong directory | stop, report `failed` |
+| login | the wording of Claude or Codex for a login that stopped working | pause and ask the user; no restart is used ("The Expired Login") |
+| fatal | unknown flag, missing file, authentication, uncommitted changes, existing worktree, wrong directory | stop, report `failed` |
 | limit | the CLI's or router's limit wording, or an open limit episode | wait until the reported reset (+60 s) or 900 s, restart; resets over 6 h away go to the agent (`limits.md`). Not counted as restarts. |
 | transient | anything else | back off 30 s, 60 s, 120 s ... (max 600 s), restart |
 
@@ -803,6 +804,44 @@ when the runner removed it) and drops `--worktree`. The runner then works on
 the checked-out branch and keeps the ticks. With `use_worktree = true` in a
 runner config this cannot be turned off per run, so the driver stops with
 `restarting would lose the progress on the run branch` (see `recovery.md`).
+
+## The Expired Login
+
+A restart cannot repair a login that stopped working. So the driver pauses the
+session at its step and waits for the user.
+
+```
+failed attempt ─► login wording in the last 15 lines? ─no──► fatal, limit or transient
+      │ yes
+      ├─ Codex, in the external review of another executor ──► restart without the review
+      ├─ Claude "Not logged in", Codex can take the work ────► restart with the Codex executor
+      └─ else ─► pause ─► event `login` + notification + one question
+                   │
+                   ├─ the user answers ───────────────┐
+                   └─ the login status gets good ─────┴─► event `login-restored` ─► same command
+```
+**Note:** the first three lines choose what happens. Only the last branch
+waits. It ends with the same runner command, which goes on at the first
+unchecked task.
+
+| Part | Rule |
+|---|---|
+| Detection | Long phrases of one CLI match the last 15 lines joined with one space, so wrapped text matches. A short text such as `Not logged in` counts only at the start of a line. Text that names no tool belongs to the tool of the step. |
+| Category | `login` comes before `fatal`. The error text of the session is fixed text, with no line of the runner. |
+| Question | One untimed question of `autopilot` for each tool and account in the flow (`login.lock`). A session of no flow with `flow.json` shows the same text as its own prompt, with no time limit. |
+| Notification | The script sends it with the login command, unless wake is `off`: the chat can have the same login problem. |
+| Status | `claude auth status --json` or `codex login status`, each 60 s. Only the login flag and the expiry are kept. |
+| Resume | On the user's answer, or when the status changes from the first one to a good one or to a new expiry. |
+| First status | `state.json` `login.first`. A supervisor that restores the pause keeps it. |
+| Stop or account switch | The pause ends and this supervisor starts no runner. |
+| End of the wait | The question is cancelled when no other session waits for it. |
+
+**Note:** each row is one rule of the pause. A status that is good already at
+the start of the pause starts nothing: without this rule, a run could fail and
+start again with no limit.
+
+The question, the events and the notification name the tool and the config
+folder only. They hold no account name and no email.
 
 ## Kill Safety
 
@@ -967,6 +1006,7 @@ takes the state of the lost one over.
 | `review_rounds`, `review_revised`, `review_reviewer` | The plan review continues in its round. |
 | `task_log`, `steps` | The report has the work of both supervisors. |
 | `router_warned` | The router warning of the run does not come again ("Grouped Updates"). |
+| `login` | The supervisor goes on with the login pause and keeps its first status. A login pause of another account is not restored. |
 | `waiting` | It becomes `restored_prompt`. The first prompt of the new runner is the same one (event `prompt-restored`) or another one (`prompt-dropped`). |
 
 **Note:** each row is one part of the state. The supervisor logs the decision
@@ -1272,7 +1312,7 @@ loss: it restores the records from the mirror and writes its lease again.
 
 ### Test-Only Hooks
 
-Four environment variables exist for the tests only. They are not user
+Five environment variables exist for the tests only. They are not user
 settings: no `SKILL.md`, no `--help` text and no config template names
 them.
 
@@ -1280,6 +1320,7 @@ them.
 |---|---|
 | `AUTOPILOT_CRASH_AT=<point>` | End the process with `os._exit(137)` at the crash point `<point>`, like a SIGKILL: no `finally` block runs and no lock is released. The points are `<kind>.begin`, `<kind>.<step>.before`, `<kind>.<step>.done`, `<kind>.end` and `<kind>.closed` (`journal.crash_points`), `state-write.tmp`, `state-write.renamed`, `event.logged`, `inbox.sending`, `inbox.sent`, `inbox.receipt`, `design-publish.pushed`, `design-publish.opened`, `watchdog.restart.decided` (the restart is counted, the child is not started), `watchdog.restart.done` (the child ended) and `proc.<label>.started`: `proc.worktree-add.started`, `proc.pr-create.started`, `proc.supervisor.started`, in the watchdog `proc.resume.started` and, in the supervisor, `proc.runner.spawned` (its pid is not saved yet) and `proc.runner.started` (the child keeps running). |
 | `AUTOPILOT_LOCK_STALE=<seconds>` | The stale time of `file_lock`, so the next run takes over the locks of a killed run at once. |
+| `AUTOPILOT_LOGIN_CHECK_S=<seconds>` | The time from one login status check to the next in a login pause. |
 | `AUTOPILOT_MIRROR_FENCE=<folder>` | The driver reads and writes a state mirror only in a Git folder below `<folder>`. `tests/autopilot_fence.py` sets it to an empty folder, so the mirror is off; the mirror and kill tests set it to the folder of their temporary repository. The runner environment sets it too. |
 | `AUTOPILOT_WATCHDOG=off` | The driver starts no watchdog, and it makes, changes and removes no user job of it. `tests/autopilot_fence.py` sets it for every test and every child process. A state root in a temp folder gets no watchdog either, with or without this variable. With this variable, a watchdog process works on a state root in a temp folder only. |
 
@@ -1544,6 +1585,7 @@ autopilot.py
         switchreport · flowcmd · handoff
         acctswitch
         qnudge · control
+        loginwait
         questions
         waiting
         qshow
@@ -1647,6 +1689,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `waiting.py` | which workers and sessions wait for the user (`waiting_map`, from the open questions, the `question wait` leases and the handoffs), the `flow status` view; imports only `common` and `flows` |
 | `qnudge.py` | `question shown` with `--notify` and `--nudge`, and the detached nudge process that wakes an idle chat; imports `questions` |
 | `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions; `rebind` (the open questions of a resumed session move to the new one) |
+| `loginwait.py` | a login that stopped working: the error of the runner (`failed_tool`), the login status (`status`, `renewed`), the one question of a tool and account and its release (`ask`, `release`): see The Expired Login; imports `account`, `questions`, `sessions` and `tools`; `control` (the stop of a lost session) and `supervisor/` import it |
 | `delivery.py` | the delivery of a queue answer through its journal `answer-<qid>.json` (steps `post`, `log`, `accept`, `save`): the stored answer, the checks of each step, `resume_answers` for the sweep; how a session prompt stands (`open_prompt_of`: open, pending or stale), the kept answer and the move of a question to a resumed session |
 | `flowwatch.py` | the flow watcher: `flow next` (its lease, cursor, replay, reminders, update lines and their 30-minute hold, story changes, lost sessions and quiet workers), `flow list` (the flows of a repository) |
 | `flowtext.py` | the text of a `flow next` report: `flow_text`, the head question with its commands and its form, the lines of a wake-up (`wake_lines`), the story and kind tag of a session (`tag`); `flowwatch` imports `flow_text` and `tag`, `wakecmd` the text of a long limit |
@@ -1679,11 +1722,12 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner environment and its temp folder, the runner process, the restart loop, `ResumeBlocked` |
 | `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections |
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
+| `supervisor/login.py` | the pause of a login that stopped working: the question or the own prompt, the status checks, the end of the pause (`login-restored`) |
 | `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (for a `queue_prompts` session, `queue: true`: a safety deadline of 3 x `runtime` that a queue question holds, and the supervisor decides an answer at it under the queue lock `questions.lock`, where `question add` checks that the prompt is open; it decides every answer at a deadline under the session lock `answer.lock`, where `answer`, `recommend`, `extend` and the queue delivery check the prompt and write, so a reply that one of them accepted is never replaced; under those locks it only puts the answer in the inbox, and it writes to the runner after it releases them), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |
 | `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed (for a flow session no routine event), waking it (the flow's chat and one wake line per flow for a flow session), the line that waits for a pending wake-up (`left_to_wake_up`), lingering after the end, a later session of the same flow and step |
 | `supervisor/survive.py` | the loss checks of a live run: lost state records (restore, else write them from memory) and a lost worktree (report, stop, no restart); `leave_worktree` |
-| `supervisor/restore.py` | the state that a new supervisor takes over from a lost one (restart counters, queued stop, limit wait, open prompt, the mark of the router warning); a session that ended gives nothing; the event of a watchdog restart; the queue check at the first prompt of the new runner |
+| `supervisor/restore.py` | the state that a new supervisor takes over from a lost one (restart counters, queued stop, limit wait, login pause, open prompt, the mark of the router warning); a session that ended gives nothing; the event of a watchdog restart; the queue check at the first prompt of the new runner |
 
 `tests/test_autopilot_layout.py` keeps this layout: every package module has
 600 lines or fewer, `autopilot.py` has 40 lines or fewer, every module parses

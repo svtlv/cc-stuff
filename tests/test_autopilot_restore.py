@@ -129,7 +129,8 @@ class RestoredState(RestoreCase):
     STATE = {'restarts': [restart(), restart('limit')], 'attempt': 3, 'skip_external': True,
              'stop_after': True, 'review_rounds': 2, 'review_revised': 1,
              'review_reviewer': 'Same agent', 'task_log': {'Task 1': {'index': 1, 'models': []}},
-             'steps': [{'section': 'task iteration 1'}], 'limit': limit(), 'router_warned': True}
+             'steps': [{'section': 'task iteration 1'}], 'limit': limit(), 'router_warned': True,
+             'login': {'tool': 'claude', 'since': CLOCK - 60, 'first': None, 'qid': None}}
 
     @both_ways
     def test_every_key_of_a_lost_session_is_restored(self, start):
@@ -153,7 +154,8 @@ class RestoredState(RestoreCase):
     def test_the_run_says_once_what_it_restored(self, start):
         sup = start(self.lost(**self.STATE))
         session = OLD if sup.meta.get('restore_from') else NEW
-        with self.steps(sup):
+        # the pause of the restored login has its own tests (test_autopilot_login)
+        with self.steps(sup), mock.patch.object(sup, 'wait_restored_login', lambda: True):
             sup.run()
         [line] = [d for d in self.decisions(sup) if 'restored state' in d['text']]
         self.assertEqual((line['kind'], line['by'], line['text']),
@@ -161,7 +163,7 @@ class RestoredState(RestoreCase):
         [event] = [e for e in sup.state['events'] if e['kind'] == 'restored']
         self.assertEqual((event['session'], event['attempt']), (session, 3))
         self.assertEqual(event['kept'], ['2 restarts', 'the limit wait (next try in 5 min)',
-                                         'the queued stop'])
+                                         'the queued stop', 'the login pause'])
         self.assertIn(f'The supervisor of {session} was lost', events.event_line(event))
         self.assertIn('the queued stop', events.event_line(event))
 

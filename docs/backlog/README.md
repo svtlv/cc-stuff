@@ -91,3 +91,4 @@ The runner-lifetime and reset-wake items have different required results. Persis
   After 4 wake lines that no chat took, a later run end sends no line.
 - [Arm a wake-up for a limit that gives its reset only as text](20261208-autopilot-text-reset-gets-no-wake-up.md) (P3).
   With no disk record of the CLI, such a limit gets no wake-up.
+- [Cancel the login question when the watchdog gives up on a paused run](20261208-autopilot-login-question-after-watchdog-gives-up.md) (P3).

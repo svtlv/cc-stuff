@@ -6,7 +6,8 @@ open prompt. A session that ended (done, failed, stopped) gives nothing: its que
 stop the new run at once, and its spent restart counter would fail it at once.
 
 A switch of the chat account ends a supervisor with no end status, so its session reads as lost and
-gives the same state. Only its limit does not count any more: it is a limit of the old account.
+gives the same state. Only its limit and its login pause do not count any more: they are of the old
+account.
 """
 import contextlib
 
@@ -20,9 +21,10 @@ from ..sessions import ENDED, session_lost
 # the keys of state.json that a new supervisor takes over
 RESTORED_KEYS = ('restarts', 'attempt', 'skip_external', 'stop_after', 'review_rounds',
                  'review_revised', 'review_reviewer', 'task_log', 'steps', 'limit',
-                 'router_warned')
+                 'router_warned', 'login')
 # what a new start in the folder of an ended session must not keep
-ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt', 'router_warned')
+ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt', 'router_warned',
+              'login')
 QUEUE_WAIT_S = 10  # how long the runner may wait for the queue lock
 
 
@@ -56,9 +58,12 @@ class RestoreMixin:
         for key in RESTORED_KEYS:
             if prior.get(key) is not None:
                 self.state[key] = prior[key]
-        if self.other_account(session, prior.get('limit')):
-            self.state.pop('limit', None)
+        for key in ('limit', 'login'):  # each one names its tool
+            if self.other_account(session, prior.get(key)):
+                self.state.pop(key, None)
         waiting = prior.get('waiting')
+        if (waiting or {}).get('login'):
+            waiting = None  # the prompt of a login pause: the pause asks again (login.py)
         prompt = prior.get('restored_prompt')  # not asked again yet when that one was lost too
         if waiting:
             flow = self.meta.get('flow')
@@ -111,6 +116,8 @@ class RestoreMixin:
             kept.append('the queued stop')
         if self.state.get('restored_prompt'):
             kept.append('the open question')
+        if self.state.get('login'):
+            kept.append('the login pause')
         log_decision(self.sdir, kind='recovery', by='autopilot',
                      text=f'restored state of {self.restored}',
                      reason='its supervisor was lost'

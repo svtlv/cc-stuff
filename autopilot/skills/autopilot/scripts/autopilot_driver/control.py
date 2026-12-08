@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 from . import (
-    account, capabilities, chataccount, common, guard, jobs, journal, procinfo, questions, sessions,
-    uncommitted)
+    account, capabilities, chataccount, common, guard, jobs, journal, loginwait, procinfo,
+    questions, sessions, uncommitted)
 from .common import (
     die, emit, log_decision, now, read_json, session_active, session_dir, state_root, write_json)
 from .flows import FlowError, load_flow, record_step, step_id
@@ -115,6 +115,7 @@ def stop_here(sdir, moved, after_task, cancel, by, reason):
     if not common.owner_gone(st.get('child_pid'), st.get('child_token')):
         common.kill_tree(st.get('child_pid'))
     end_lost(sdir, f'stopped by {by}')  # a supervisor that was killed wrote no end
+    loginwait.forget(sdir, 'its run is stopped')  # nor took its login question back
     # a supervisor that was killed could not remove its own job from the service manager
     launch = meta.get('launch')
     if not isinstance(launch, dict):

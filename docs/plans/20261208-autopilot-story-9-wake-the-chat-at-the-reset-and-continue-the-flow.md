@@ -232,22 +232,22 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 - Create: `loginwait.py`, `supervisor/login.py`, `tests/test_autopilot_login.py`
 - Modify: `supervisor/core.py`, `supervisor/__init__.py`, `supervisor/prompts.py`, `supervisor/restore.py`, `common.py`, `events.py`, `references/driver.md`, `tests/test_autopilot_layout.py`
 
-- [ ] Detect the specific login phrases of Claude and Codex in the joined last lines, so wrapped text matches. Keep the existing "Not logged in" executor fallback.
-- [ ] Return the category `login` before `fatal`. Spend no restart.
-- [ ] In `core.run`, keep the `CODEX_DOWN_RE` branch first. In an external review of a non-Codex executor, a Codex login error skips the review.
-- [ ] Each other login error pauses the session.
-- [ ] Add the `login` mixin and each new method to `SUPERVISOR_METHODS`.
-- [ ] Pause the session. Emit `login`, send a script notification with the login command, and add one untimed question for each tool and account. A session whose flow has no `flow.json` (a standalone plan or run) shows it as its own untimed prompt. The question, the events and the notification hold no account name or email.
-- [ ] Check with `claude auth status --json` or `codex login status`. Keep only the login flag and expiry.
-- [ ] Store the first login status at the start of the pause. Keep it through a restart of the supervisor.
-- [ ] Resume the exact step on the user's answer, or when the status changes from the first one to a good one or a new expiry. Cancel the question and emit `login-restored`.
-- [ ] A status that is already good at the start causes no resume. Without this rule the session can loop with no restart limit. An account switch (`acctswitch.py`) during the pause and the end of the pause never both restart the session.
-- [ ] Handle the switch message in `supervisor/login.py`. After this message, start no runner. Add no code to `acctswitch.py`.
-- [ ] Cancel the login question when no session waits for it.
-- [ ] Write tests with fake CLIs: the wrapped 2026-12-08 message, one question for two sessions, a standalone session, no restart used, a restart of the supervisor during the pause, an account switch during the pause.
-- [ ] Test a good status at the start of the pause, and a Codex login error during an external review.
-- [ ] Test that no output holds the name or email of the fake account.
-- [ ] Run the project test suite. It must pass before Task 10.
+- [x] Detect the specific login phrases of Claude and Codex in the joined last lines, so wrapped text matches. Keep the existing "Not logged in" executor fallback.
+- [x] Return the category `login` before `fatal`. Spend no restart.
+- [x] In `core.run`, keep the `CODEX_DOWN_RE` branch first. In an external review of a non-Codex executor, a Codex login error skips the review.
+- [x] Each other login error pauses the session.
+- [x] Add the `login` mixin and each new method to `SUPERVISOR_METHODS`.
+- [x] Pause the session. Emit `login`, send a script notification with the login command, and add one untimed question for each tool and account. A session whose flow has no `flow.json` (a standalone plan or run) shows it as its own untimed prompt. The question, the events and the notification hold no account name or email.
+- [x] Check with `claude auth status --json` or `codex login status`. Keep only the login flag and expiry.
+- [x] Store the first login status at the start of the pause. Keep it through a restart of the supervisor.
+- [x] Resume the exact step on the user's answer, or when the status changes from the first one to a good one or a new expiry. Cancel the question and emit `login-restored`.
+- [x] A status that is already good at the start causes no resume. Without this rule the session can loop with no restart limit. An account switch (`acctswitch.py`) during the pause and the end of the pause never both restart the session.
+- [x] Handle the switch message in `supervisor/login.py`. After this message, start no runner. Add no code to `acctswitch.py`.
+- [x] Cancel the login question when no session waits for it.
+- [x] Write tests with fake CLIs: the wrapped 2026-12-08 message, one question for two sessions, a standalone session, no restart used, a restart of the supervisor during the pause, an account switch during the pause.
+- [x] Test a good status at the start of the pause, and a Codex login error during an external review.
+- [x] Test that no output holds the name or email of the fake account.
+- [x] Run the project test suite. It must pass before Task 10.
 
 ### Task 10: Prompt cache of the story workers
 

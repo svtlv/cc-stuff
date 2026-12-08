@@ -24,6 +24,7 @@ LABELS = (  # (pattern of the worker label, who waits)
     (r'(design|simple)-\d+(?:-r\d+)?', 'The {0} worker waits for this answer'),
     (r'story-([0-9a-z]+)(?:-r\d+)?', 'The story {0} worker waits for this answer'),
     (r'orchestrator', 'The flow waits for this answer'),
+    (r'autopilot', 'The paused work waits for this answer'),  # the login question
 )
 
 
