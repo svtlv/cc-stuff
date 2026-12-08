@@ -94,6 +94,7 @@ lost session. It calls no model and no quota probe.
 |---|---|
 | In the future | 2 minutes after the reset |
 | In the past, or no open limit | At its next check (it checks each 2 minutes) |
+| In the future, but the chat changed to another account | At its next check, on the new account |
 | Not known | At its next check. The restored limit wait then applies ("What a Resume Restores" in `recovery.md`) |
 
 A sleeping machine stops the in-place retries. So the supervisor holds an
