@@ -822,6 +822,29 @@ class WhatAStartCompares(unittest.TestCase):
         self.assertEqual(resumematch.executor_change({'executor': 'claude'}, 'codex', 'codex'),
                          'before: executor claude; now: executor codex, command codex')
 
+    def test_the_session_before_is_the_newest_of_this_kind_folder_and_target(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo, entries = str(ROOT), []
+        for name, kind, folder, target, status, created in (
+                ('first', 'run', repo, 'add caching', 'stopped', 1),
+                ('second', 'run', repo, 'add caching', 'failed', 2),
+                ('finished', 'run', repo, 'add caching', 'done', 9),
+                ('planned', 'plan', repo, 'add caching', 'stopped', 9),
+                # list_sessions of the source checkout also gives the run of a new worktree
+                ('moved', 'run', repo + '-worktree', 'add caching', 'stopped', 9),
+                ('logs', 'run', repo, 'add logs', 'stopped', 9)):
+            sdir = Path(tmp.name) / 'sessions' / name
+            sdir.mkdir(parents=True)
+            (sdir / 'session.json').write_text(json.dumps(
+                {'repo': folder, 'target': target, 'created': created}), encoding='utf-8')
+            entries.append({'session': name, 'kind': kind, 'status': status})
+        entries.append({'session': 'removed', 'kind': 'run', 'status': 'stopped'})
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': tmp.name}):
+            before = resumematch.session_before(entries, 'run', repo, 'add caching')
+            self.assertEqual(before['created'], 2)
+            self.assertIsNone(resumematch.session_before(entries, 'review', repo, 'add caching'))
+
     def test_the_text_of_a_plan_description_stays_as_it_is(self):
         for text in ('add caching', 'add caching ' + 'x' * 5000, None):
             self.assertEqual(resumematch.target_key(str(ROOT), text), text)

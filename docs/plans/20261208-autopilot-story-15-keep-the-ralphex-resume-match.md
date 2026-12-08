@@ -159,11 +159,11 @@ Skill references: `config-recipes.md` adds named files, and `reconfigure.md` add
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] check each "Done when" item of Story 15 against a test
-- [ ] search the driver and the skill files again for new `git add` and `git commit` places; each one follows the table of Task 1
-- [ ] run `python3 -m unittest discover -s tests`
-- [ ] run `python3 scripts/validate_plugins.py`, `claude plugin validate .` and `claude plugin validate ./autopilot`
-- [ ] check that each new code branch has a test
+- [x] check each "Done when" item of Story 15 against a test
+- [x] search the driver and the skill files again for new `git add` and `git commit` places; each one follows the table of Task 1
+- [x] run `python3 -m unittest discover -s tests`
+- [x] run `python3 scripts/validate_plugins.py`, `claude plugin validate .` and `claude plugin validate ./autopilot`
+- [x] check that each new code branch has a test (one test added: which earlier session a start compares with)
 
 ### Task 6: Update documentation
 
