@@ -8,6 +8,10 @@ ask 8 questions, one at a time ─► write ─► check ─► commit? ─► d
 **Note:** `SKILL.md` holds the summary of Stage 4. "Interaction Rules" there
 apply to every question below. `AP` is the driver ("Paths" in `SKILL.md`).
 
+The questions cover the executor, model selection, pinned or fixed models,
+inherited globals, routing docs, reviews by the other model, limit waits and
+publish.
+
 Skip with a note when not inside a git repository. The target is the
 "Reference Layout" in `config-recipes.md`. When `.ralphex/config` already
 exists, prefer reconfigure mode; in a full `repo` pass, offer each current
@@ -78,6 +82,20 @@ of them.
    (GitHub) or `glab` (GitLab) installed and logged in (`gh auth status`);
    without it, runs push only.
 
+## The Session Resume
+
+Show what `AP doctor --json` says about the session resume two times:
+before the first write and after the last one (write step 7).
+
+| Field | Show |
+|---|---|
+| `cli.session_resume` | `yes`, `no` (offer the ralphex.windows upgrade) or `unknown` |
+| `warnings` | each line: it names what breaks the resume, or a secret file that others can read |
+| `notes` | each line: to know, with nothing to change |
+
+Neither list blocks setup. "Settings for the Session Resume" in
+`config-recipes.md` gives the reasons.
+
 ## Write the Files
 
 Then write the files, explaining each change with `--comment`. Write all
@@ -122,13 +140,15 @@ section replaces steps 1 to 4.
    They are the only autopilot setting.
 6. Do not edit the root `.gitignore`. The runner writes
    `.ralphex/.gitignore` (`progress/`, `worktrees/`) and the router writes
-   `.agrouter/.gitignore` (`logs/`). Commit both.
+   `.agrouter/.gitignore` (`logs/`). Each file ignores itself: do not commit
+   it.
 7. Show the result with `AP config-show` for each written file, then run
    `AP doctor --json`: `cli_config.executor` must match the choice,
    `cli_config.spec_problems` must be empty, `repo_configs` must show
    `full` for every file, `setup_incomplete` must not list a repository
    config, and `reviews.execution.usable` must be true
    (it checks login, `codex_command` and the sandbox); fix any listed key.
+   Show "The Session Resume" again, from this report.
 
 Finally recommend committing the files ("Committing"), and explain why: an
 uncommitted config blocks runs on the default branch, and teammates need it.

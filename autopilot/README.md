@@ -201,16 +201,16 @@ changes and lost workers.
 | Codex can't do the external code review (not installed, logged out, or its sandbox does not start) | Setup tells you up front and shows the fix commands when it knows them; runs skip the review automatically and say why. A failed sandbox check of the work also stops the switch from Claude to Codex. If Codex fails mid-review, the run restarts without it, keeping finished tasks. |
 | You want to skip the external review | Say so: before the run it starts without it; during the run it ends the review at once (ralphex's manual break) or as soon as the review starts. |
 | Plan review | ralphex reviews the plan itself after it writes it (ralphex.windows v1.7.0-windows.4 or newer). It asks which reviewer to use: External reviewer (Codex in the Claude setup), Same agent (read-only), or Skip review. Autopilot relays the question with a recommendation (External reviewer by default, Same agent when ralphex does not offer it) and takes it after 10 minutes without a reply. You see each finding with an assessment and pick which to apply (after 15 minutes: the critical and major ones). The ralphex planner then edits the plan. Drafts are not reviewed by another model, so planning stays one question at a time. The `autopilot-plan` skill with `--review <file>` reviews an existing plan the same way. |
-| Where the implementation runs | Autopilot checks the checkout first. When you planned on the default branch, it recommends a new worktree in the shared workspaces folder (`~/Projects/workspaces/<repo>/<Summary>`, named after the plan title; an existing worktree for the branch is reused, whatever tool made it), so your checkout never switches branch and stays free for more planning. The plan, the repository configs and every file changed during the flow move there in one commit, and your checkout gets those files back as committed. Files you changed before the flow stay in your checkout. When you are already in a worktree or on a feature branch, it recommends staying there, because ralphex makes worktrees only from the default branch. No reply in 60 minutes means the recommended place; `decide = 0` takes it at once. A plans folder in `.gitignore` stops the run with a message: plans are committed with the run. |
+| Where the implementation runs | Autopilot checks the checkout first. When you planned on the default branch, it recommends a new worktree in the shared workspaces folder (`~/Projects/workspaces/<repo>/<Summary>`, named after the plan title; an existing worktree for the branch is reused, whatever tool made it), so your checkout never switches branch and stays free for more planning. The plan, the repository configs and every file changed during the flow move there in one commit, and your checkout gets those files back as committed. Files you changed before the flow stay in your checkout. The runner folders `.ralphex/progress/` and `.ralphex/worktrees/` never move. When you are already in a worktree or on a feature branch, it recommends staying there, because ralphex makes worktrees only from the default branch. No reply in 60 minutes means the recommended place; `decide = 0` takes it at once. A plans folder in `.gitignore` stops the run with a message: plans are committed with the run. |
 | Implement without asking | Set `decide = 0` (also `0s`, `now`) under `[timeouts]`, or choose "Implement without asking" in setup. The run starts right after the plan review, in the recommended place. The chat posts one line, `⏩ Implement <story or plan> → implement in <place> (decide = 0)`, and the report lists it with the decisions made without you. `autopilot-run` then asks no start question. The design-review question of an epic stays. The default asks. |
 | Which model runs each step | Every task and review line names the model, the effort and who chose them: agrouter, a config key (for example `review_model = :high in .ralphex/config`), a run flag, or the CLI default. The model and effort come from agrouter's log (`.agrouter/logs/agrouter.log`) for every step; ralphex's output is only a fallback. agrouter v1.0.0 or newer says who set each field, and autopilot uses that before the config. The final report has the same data per step. |
 | Which model runs each subagent | The orchestrator runs `AP route-agent` before each worker start. agrouter picks the model for the worker task, and the Agent tool gets it as the alias `sonnet`, `opus`, `haiku` or `fable`. If agrouter or the key is missing, the worker uses the host default. A repository with "No router" gets the host default too, with no agrouter call. The final report shows the routed model of each subagent. |
-| A review round is retried | ralphex.windows v1.7.0-windows.5 or newer keeps one session per review round. After a rate-limit wait, a transient API error or a session timeout, the round continues that session and does not repeat its research. This works for `claude`, `agrouter exec claude` and plain `codex`. A Codex review through the router wrapper, and a restarted ralphex, start the round again. Setup shows which applies to your repository. |
+| A review round is retried | ralphex.windows v1.7.0-windows.5 or newer keeps one session per review round. After a rate-limit wait, a transient API error or a session timeout, the round continues that session and does not repeat its research. This works for `claude`, `agrouter exec claude` and plain `codex`. A Codex review through the router wrapper needs v1.7.0-windows.6, and so does a restarted ralphex ("The Session Resume" below). Setup shows which applies to your repository. |
 | Branch, folder and pull request names | Autopilot follows a convention and never asks for a ticket. The branch is `{type}/{slug}`: `feature/user-service`, or `bugfix/login-timeout` when the plan names a fix. The pull request title is the plan title, for example `Add the user service`. The convention is fixed. To use one specific name for a run, say it in the chat. Autopilot shows the names in the decide question. |
 | A long step | Every 30 minutes without news, a step gets a "still running" line with the time since the last output and since the agent last wrote its transcript. A run is stalled only when both are old. |
 | Only Codex is available | Setup recommends Codex. Under the Codex executor, ralphex offers no External reviewer, so the plan review is a same-agent review. Claude availability includes login and router checks. A Claude-configured session can fall back to Codex when its sandbox and routing support execution; otherwise setup explains what to change. |
 | You want to skip a plan review | Say "skip the Claude review", "skip the Codex review", or "skip the plan review". The plan is kept as written and the skip is logged. A missing or logged-out reviewer is skipped automatically. |
-| Usage limit | ralphex retries the same step every 15 minutes (autopilot adds `--wait` when your config lacks `wait_on_limit`); if ralphex exits instead, autopilot waits until the reported reset time and restarts. You see which tool is limited and when it resets, never a false "hung" or error. A reset hours away gets a decision with a 5-minute default: continue on Codex, skip the limited external review, or wait. |
+| Usage limit | ralphex retries the same step every 15 minutes (autopilot adds `--wait` when your config lacks `wait_on_limit`); if ralphex exits instead, autopilot waits until the reported reset time and restarts. You see which tool is limited and when it resets, never a false "hung" or error. A reset hours away gets a decision with a 30-minute default: continue on Codex (this costs the exact session resume), skip the limited external review, or wait. |
 | Same error three times with no progress | The driver stops; the agent diagnoses and fixes. |
 | Driver gives up (fatal error, restart limit) | The agent recovers on its own: known fixes (worktree instead of a dirty tree, a restart in the worktree that the run already has, config fixes, router bypass when the key fails) or a diagnosed code/plan fix committed on the run's branch, then starts again. Up to 3 rounds; never destructive git commands. |
 | Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan draft (accept or revise), the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
@@ -258,8 +258,40 @@ It resumes with new counters, no queued stop and no limit wait.
 A resume changes no file of the run folder first: no commit, no rebase and
 no plan edit. When a change must come first, autopilot says
 `exact resume lost: <reason>`. For ticked work with no commit, it asks you
-to commit or discard that work. The full rules are in
+to commit or discard that work. One exception: `AP resume` puts the safety
+rules into a plan of an earlier run that has none, and says so. The full
+rules are in
 [recovery.md](skills/autopilot/references/recovery.md).
+
+### The Session Resume
+
+With ralphex.windows v1.7.0-windows.6 or newer, a restarted run continues
+the agent session of the step that stopped. The agent does not repeat its
+research. An older runner repeats that step. Finished tasks stay finished in
+each version.
+
+| Path | How ralphex resumes the session |
+|---|---|
+| Claude | `claude ... --resume <id>`. With the router, `--resume` goes after the `--` of `agrouter exec claude ... --`. |
+| Codex | `<codex_command> exec <options> resume <id> -`. A wrapper must pass every argument on, as the generated wrapper does. |
+
+ralphex resumes only when its inputs are the same. Autopilot keeps them the
+same: the plan path, the folder, the branch, the executor, the command,
+HEAD, the plan content, the base ref and the base commit (the merge base of
+the base ref and HEAD). So before a restart it makes no commit and no plan
+edit, and it does no fetch, pull, rebase or merge of the base.
+
+| What loses the resume | Note |
+|---|---|
+| Another executor or command, for example `-- --codex` at a limit | The run logs `session not resumable: executor changed`. |
+| A plan edit | Ticked boxes do not count. `AP resume` adds the safety rules to an old plan that has none, and logs `exact resume lost: the plan got the safety rules`. |
+| A new HEAD | For example a commit in the run folder. |
+| Another base ref or base commit | |
+| An account switch to another profile | The session files stay in the old profile. Autopilot does not carry them over yet. |
+| Another external review tool, for example `--external-review-tool=none` | ralphex does not reuse the finished external review and the phases after it. |
+
+`AP doctor --json` shows `cli.session_resume` (`yes`, `no` or `unknown`) and
+warns about each setting that breaks the resume.
 
 ### The Watchdog
 
@@ -626,7 +658,7 @@ as it was.
 | Need | For |
 |---|---|
 | Python 3.9+, git | the driver |
-| `ralphex.windows` or `ralphex` (v1.7.0-windows.5+ recommended) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume |
+| `ralphex.windows` or `ralphex` (v1.7.0-windows.6+ recommended) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume, v1.7.0-windows.6 the session resume after a restart |
 | `agrouter` (v1.0.0+ recommended) + classifier key | model routing (optional: runs work with fixed models too); v1.0.0 names who set each model and effort |
 | `claude` and/or `codex` CLI, logged in | the models doing the work |
 | [code-explainer](../code-explainer/) (optional) | the plan report in the full run and the "what was done" bullets in the final report; a compact built-in summary is used without it |
@@ -696,5 +728,5 @@ other way round.
   in a new worktree restarts in place in its folder; the folder is kept
   after the run for review, until `AP flow cleanup` removes it after the
   merge (a standalone run or a run with no pull request: `git worktree
-  remove <path>`). A restart also starts the current review round again: ralphex
-  keeps review sessions only in memory.
+  remove <path>`). With a runner older than v1.7.0-windows.6, a restart also
+  repeats the interrupted step ("The Session Resume").

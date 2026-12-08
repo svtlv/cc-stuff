@@ -18,7 +18,7 @@ from .layout import BACKLOG_DIR
 from .place import REPO_CONFIGS, change_type, sibling_path
 from .publish import BaseMismatch, PrLookupError, TOOLS, mark_ready, open_pr
 from .remotes import git_remote, remote_host, remote_sha, repo_url, safe_url, url_hostname
-from .worktree import branch_owner, owner_key, porcelain_paths, worktree_of
+from .worktree import branch_owner, owner_key, porcelain_paths, without_runner, worktree_of
 
 EPIC_PREFIX = 'epic/'
 DESIGN_WORKTREE_STEPS = ('reserve', 'worktree', 'record')
@@ -178,9 +178,12 @@ def add_worktree(repo, branch, target, start):
 
 
 def commit_paths(folder, paths, message):
-    """Commit the paths that have changes in folder; the new commit, or None when none changed."""
+    """Commit the paths that have changes in folder; the new commit, or None when none changed.
+
+    A file of the runner folders is never taken.
+    """
     dirty = set(porcelain_paths(str(folder)))
-    paths = [p for p in dict.fromkeys(paths) if p in dirty]
+    paths = [p for p in without_runner(dict.fromkeys(paths)) if p in dirty]
     if not paths:
         return None
     git_ok(folder, 'add', '--', *paths)

@@ -7,7 +7,7 @@ from pathlib import Path
 from . import common, journal
 from .common import die, emit, log_decision, read_json, session_dir
 from .readiness import branch_tip, draft_reasons
-from .worktree import branch_owner, porcelain_paths
+from .worktree import branch_owner, porcelain_paths, without_runner
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
 from .flows import FlowError, edit_flow, load_flow, record_step, step_id, with_lease
@@ -396,7 +396,7 @@ def push_run(args, sdir, meta, st, story, ops):
     out['commits'] = int(ahead) if (ahead or '').isdigit() else None
     if not out['commits']:
         return finish(f'{branch} has no commits ahead of {base}')
-    out['uncommitted'] = porcelain_paths(folder)
+    out['uncommitted'] = without_runner(porcelain_paths(folder))
     if mode == 'pr':
         # Decided once per run, after the backlog commit, so a later commit of the user changes
         # neither the draft nor result_id. --draft is no reason of the run: it is added live.

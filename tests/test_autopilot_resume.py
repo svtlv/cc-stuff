@@ -454,10 +454,12 @@ class ResumeRun(ResumeCase):
                              extra=('proc.supervisor.started',), cleanup=self.cleanup)
         self.assertIn('resume.stop-orphan.done', matrix.points())
         matrix.run()
+        # the plan of the case is older than the safety rules: the resume of a run adds them
+        rules = ['exact resume lost: the plan got the safety rules'] if kind == 'run' else []
         self.assertEqual(matrix.expected, {
             'sessions': 1, 'runner starts': 2, 'same arguments': True, 'argv': True,
             'restore_from': OLD, 'alive': True, 'orphan': False, 'restarts': 1,
-            'restored qid': True, 'restored': [f'restored state of {OLD}'], 'stopped': 1,
+            'restored qid': True, 'restored': [*rules, f'restored state of {OLD}'], 'stopped': 1,
             'question': True, 'story': True, 'reported': 'resume'})
 
     def test_a_kill_at_every_point_gives_one_runner_and_one_rebind(self):
@@ -1717,7 +1719,7 @@ class ResumedCommand(kill.KillCase):
                           {'argv': [sys.executable, PLAN]})
         command, decisions = sessions.resumed_command(OLD, '/bin/ralphex')
         self.assertEqual(command, {'argv': [sys.executable, PLAN], 'cli_args': [],
-                                   'executor': None, 'policy': mock.ANY})
+                                   'policy': mock.ANY})
         self.assertTrue(command['policy'])
         self.assertEqual(decisions, [])
 

@@ -218,6 +218,7 @@ def ini_active(text):
 
 
 GO_FALSE = ('0', 'f', 'F', 'FALSE', 'false', 'False')  # what agrouter's Go ParseBool reads as false
+RALPHEX_TRUE = ('true', '1', 't', 'y', 'yes', 'on')  # what ralphex reads as true, in any case
 
 
 def unquote(value):
@@ -243,6 +244,11 @@ def unquote(value):
 def is_false(value):
     """True when a config value is false the way agrouter reads it (`false`, `"0"`, `f`, ...)."""
     return unquote(value) in GO_FALSE
+
+
+def is_true(value):
+    """True when a runner config value is true the way ralphex reads it (`true`, `"1"`, `On`)."""
+    return str(unquote(value) or '').strip().lower() in RALPHEX_TRUE
 
 
 def key_as_read(key):
