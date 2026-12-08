@@ -130,35 +130,38 @@ def new_record(flow, info, at, reason, by):
             'sends': [], 'taken': None, 'fired': None, 'handled': []}
 
 
+def logged(flow, record):
+    """True when the decision log has the line of this armed record, else None."""
+    return any(d.get('kind') == 'wake' and d.get('at') == record['at']
+               and d.get('armed') == record['armed']
+               for d in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')) or None
+
+
+def log_armed(flow, record):
+    """The decision of an armed wake-up: one line for each armed record."""
+    if not logged(flow, record):
+        clock = time.strftime('%Y-%m-%d %H:%M', time.localtime(record['at']))
+        common.log_decision(
+            common.flow_dir(flow), kind='wake',
+            by='agent' if record['by'] == 'chat' else 'autopilot',
+            text=f'armed the wake-up of the chat for {clock}', reason=record['reason'],
+            at=record['at'], armed=record['armed'],
+            op=journal.op_id('wake', None, {'at': record['at']}))
+    return True
+
+
 def store(flow, record):
     """Write a new record; the settled resets of the one before stay."""
-    write(flow, {**record, 'handled': (read(flow) or {}).get('handled') or []})
+    before = read(flow) or {}
+    if before.get('at') and before.get('armed'):
+        log_armed(flow, before)  # a run that a kill stopped can leave it with no line
+    write(flow, {**record, 'handled': before.get('handled') or []})
     return True
 
 
 def stored(flow, record):
     found = read(flow) or {}
     return (found.get('at'), found.get('armed')) == (record['at'], record['armed']) or None
-
-
-def logged(flow, j):
-    """True when the decision log has the line of this run of the operation, else None."""
-    armed = j.data['record']['armed']
-    return any(d.get('op') == j.op_id and d.get('armed') == armed
-               for d in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')) or None
-
-
-def log_armed(flow, j):
-    """The decision of an armed wake-up: one line for each run of the operation."""
-    record = j.data['record']
-    if not logged(flow, j):
-        clock = time.strftime('%Y-%m-%d %H:%M', time.localtime(record['at']))
-        common.log_decision(
-            common.flow_dir(flow), kind='wake',
-            by='agent' if record['by'] == 'chat' else 'autopilot',
-            text=f'armed the wake-up of the chat for {clock}', reason=record['reason'],
-            at=record['at'], armed=record['armed'], op=j.op_id)
-    return True
 
 
 def arm(flow, at, reason, by='chat'):
@@ -173,11 +176,11 @@ def arm(flow, at, reason, by='chat'):
         changed = not record or record.get('at') != at or (ops / 'wake.json').exists()
         if changed:
             j = journal.begin(ops, 'wake', params={'at': at}, steps=STEPS,
-                              reconcile=lambda old: log_armed(flow, old),
+                              reconcile=lambda old: None,  # store settles an older run
                               data={'record': new_record(flow, info, at, reason, by)})
             fresh = j.data['record']
             j.step('record', do=lambda: store(flow, fresh), check=lambda: stored(flow, fresh))
-            j.step('log', do=lambda: log_armed(flow, j), check=lambda: logged(flow, j))
+            j.step('log', do=lambda: log_armed(flow, fresh), check=lambda: logged(flow, fresh))
             j.finish()
             record = read(flow)
     if pending(record):  # a pending wake-up needs the watchdog, also on a repeat

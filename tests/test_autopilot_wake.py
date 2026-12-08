@@ -212,12 +212,16 @@ class AfterAKill(WakeFlow):
         self.assertEqual(len(self.decisions()), 1)
 
     def test_another_time_after_a_kill_logs_both_wake_ups(self):
-        with kill_at('wake.log.before'), self.assertRaises(Killed):
-            wakeplan.arm(self.flow, self.at, 'usage limit')
-        record, _ = wakeplan.arm(self.flow, self.at + 600, 'usage limit')
-        self.assertEqual(record['at'], self.at + 600)
-        self.assertEqual([d['at'] for d in self.decisions()], [self.at, self.at + 600])
-        self.assertEqual(self.open_journals(), [])
+        # the record is written, with and without the marker of its step
+        for point in ('wake.record.done', 'wake.log.before'):
+            with self.subTest(point=point):
+                self.flow = flows.start_flow('simple', point, str(self.repo))['flow']
+                with kill_at(point), self.assertRaises(Killed):
+                    wakeplan.arm(self.flow, self.at, 'usage limit')
+                record, _ = wakeplan.arm(self.flow, self.at + 600, 'usage limit')
+                self.assertEqual(record['at'], self.at + 600)
+                self.assertEqual([d['at'] for d in self.decisions()], [self.at, self.at + 600])
+                self.assertEqual(self.open_journals(), [])
 
     def test_a_killed_command_ends_its_work_on_the_next_run(self):
         command = [sys.executable, str(DRIVER), 'flow', 'wake', '--flow', self.flow,
