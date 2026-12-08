@@ -876,7 +876,7 @@ class BusyResume(CheckCase):
         sdir = self.session()
         self.lock(sdir / 'ops' / 'resume.lock')
         with mock.patch.object(common, 'LOCK_WAIT_S', 60), \
-                mock.patch.object(common.time, 'sleep', side_effect=AssertionError('a wait')):
+                guards.own_sleep(common, mock.Mock(side_effect=AssertionError('a wait'))):
             code, out = self.resume()
         self.assertEqual(code, guard.BUSY)
         self.assertIn('after 0s', out['busy'])

@@ -241,7 +241,7 @@ class Start(JobCase):
             if len(slept) == 3:
                 self.running()
         with mock.patch.multiple(watchdogjob, START_WAIT_S=60, POLL_S=0.5), \
-                mock.patch.object(watchdogjob.time, 'sleep', sleep):
+                guards.own_sleep(watchdogjob, sleep):
             self.assertEqual(self.ensure('linux'), 'systemd')
         self.assertEqual((slept, self.processes), ([0.5] * 3, []))
 
@@ -724,7 +724,7 @@ class SessionStart(JobCase):
 
     def test_it_starts_ensure_and_waits_for_nothing(self):
         self.starts = set()
-        with mock.patch.object(watchdogjob.time, 'sleep', side_effect=AssertionError):
+        with guards.own_sleep(watchdogjob, mock.Mock(side_effect=AssertionError)):
             self.assertEqual(self.start(),
                              [[self.python, str(common.SCRIPT), 'watchdog', 'ensure']])
         [(_, kwargs)] = self.processes

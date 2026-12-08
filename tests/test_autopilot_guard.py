@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -48,6 +49,11 @@ def host_chat(name):
 
 class Killed(BaseException):
     """The in-process stand-in of a kill at a crash point: no except clause catches it."""
+
+
+def own_sleep(module, sleep):
+    """Replace time.sleep in this module only: subprocess calls time.sleep too."""
+    return mock.patch.object(module, 'time', mock.Mock(wraps=time, sleep=sleep))
 
 
 def git(cwd, *args):
