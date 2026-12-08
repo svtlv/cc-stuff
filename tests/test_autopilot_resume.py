@@ -453,7 +453,9 @@ class ResumeRun(ResumeCase):
                              {'resume': control.RESUME_STEPS},
                              extra=('proc.supervisor.started',), cleanup=self.cleanup)
         self.assertIn('resume.stop-orphan.done', matrix.points())
-        matrix.run()
+        # this case has no account change, so a kill at a carry point shows nothing that a kill
+        # at the next point does not show: test_autopilot_carry has them, in process
+        matrix.run([p for p in matrix.points() if not p.startswith('resume.carry.')])
         # the plan of the case is older than the safety rules: the resume of a run adds them
         rules = ['exact resume lost: the plan got the safety rules'] if kind == 'run' else []
         self.assertEqual(matrix.expected, {

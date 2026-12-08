@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
-from autopilot_driver import common, flowwatch  # noqa: E402
+from autopilot_driver import common, flowwatch, sessioncarry  # noqa: E402
 import test_autopilot_account as accounts  # noqa: E402  (modules: their tests do not run twice)
 import test_autopilot_resume_kill as resumes  # noqa: E402
 
@@ -55,6 +55,19 @@ class StoryDoneWhen(resumes.SupervisorKilled):
         """The chat `chat` runs each next command, under the Claude folder of this account."""
         self.env.update(CLAUDE_CODE_SESSION_ID=chat, CLAUDE_CONFIG_DIR=str(self.dir / account),
                         CODEX_HOME=str(self.dir / codex))
+
+    def conversation(self):
+        """The conversation file of the runner, relative to a Claude folder."""
+        return Path('projects', sessioncarry.project_name(str(self.repo)),
+                    'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa.jsonl')
+
+    def converse(self, account):
+        """The runner has a conversation now, in the Claude folder of this account. The fake
+        runner records at each next start whether its own Claude folder holds it."""
+        path = self.dir / account / self.conversation()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({'type': 'user', 'cwd': str(self.repo)}) + '\n',
+                        encoding='utf-8')
 
     def start_flow(self):
         self.flow = self.cli('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
@@ -121,13 +134,17 @@ class StoryDoneWhen(resumes.SupervisorKilled):
     # --- the same runner command starts once on the new account
 
     def test_switch_during_task_restarts_same_argv_once(self):
+        self.env['FAKE_CARRIED'] = str(self.conversation())
         old = self.run_plan()
         self.at_task(old, 1)
         self.open('a')
         self.at(old, 'task-done', task=1)
         self.at_task(old, 2)
+        self.converse('a')
         self.chat('b', 'chat-2', codex='codex-b')
         new = self.follows(old, 'Task 2: two', codex='codex-b')
+        # the conversation was on the new account before the runner started again
+        self.assertEqual([start['carried'] for start in self.starts()], [False, True])
         self.at_task(new, 2)
         self.open('b')
         self.at(new, 'task-done', task=2)

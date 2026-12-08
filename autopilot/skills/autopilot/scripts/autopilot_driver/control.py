@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 from . import (
-    account, capabilities, chataccount, common, guard, jobs, journal, procinfo, questions, sessions,
-    uncommitted)
+    account, capabilities, chataccount, common, guard, jobs, journal, procinfo, questions,
+    sessioncarry, sessions, uncommitted)
 from .common import (
     die, emit, log_decision, now, read_json, session_active, session_dir, state_root, write_json)
 from .flows import FlowError, load_flow, record_step, step_id
@@ -26,7 +26,7 @@ SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'o
 # session changed its plan)
 FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from', 'restart_by',
                     'plan_got_rules')
-RESUME_STEPS = ('stop-orphan', 'launch', 'rebind', 'record-step')
+RESUME_STEPS = ('stop-orphan', 'carry', 'launch', 'rebind', 'record-step')
 ORPHAN_GONE_S = 10  # how long a stopped orphan runner may still be there
 PLAIN = '[A-Za-z0-9_./-]'  # what ps and Windows show as it is
 # what stands between two plain words in a shown command line: an escape of ps, or any other
@@ -169,8 +169,9 @@ def resume_session(sdir, meta, account_record=None, by=None):
     records it as restart_by.
 
     The session id is reserved when the journal begins. stop-orphan ends the runner that a lost
-    supervisor left, launch starts the reserved session once, rebind moves the open questions
-    to it and record-step points the story to it; a busy flow lock leaves the journal open, so
+    supervisor left, carry copies its conversation files to the new account, launch starts the
+    reserved session once, rebind moves the open questions to it and record-step points the story
+    to it; a busy flow lock leaves the journal open, so
     a rerun records the story. A rerun after the journal is gone reports the active or finished
     session that resumed sdir and starts no second runner.
     """
@@ -200,8 +201,7 @@ def resume_session(sdir, meta, account_record=None, by=None):
             j.finish()  # nothing has started: the next resume begins again
             raise
         target = j.data.get('account') or account.current()
-        # Story 7 adds the carry of the session files here, before the runner can start: from the
-        # old account meta['account'] to the new account target
+        sessioncarry.carry_step(j, sdir, meta, target)  # before the runner can start
         extra = dict(resume_extra(meta), restore_from=old, account=target,
                      **({'restart_by': by} if by else {}))
         if switch and (account_record or chataccount.moved_parts(meta, target)):

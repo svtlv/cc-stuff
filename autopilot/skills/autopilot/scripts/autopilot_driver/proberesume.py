@@ -127,17 +127,18 @@ def stop_run(proc):
         closer.join(STOP_WAIT_S)
 
 
-def run_wrapper(wrapper, argv, prompt, folder):
+def run_wrapper(wrapper, argv, prompt, folder, env=None):
     """Run the wrapper with `argv` and `prompt` on stdin: (exit code, stdout, stderr).
 
-    The wrapper starts agrouter and codex. On a timeout or an interrupt the whole process group stops, so no
-    Codex session keeps running and no child holds the pipes open.
+    The wrapper starts agrouter and codex. On a timeout or an interrupt the whole process group
+    stops, so no Codex session keeps running and no child holds the pipes open.
+    `probe account-resume` starts a CLI the same way, with its own `env` (None: this one).
     """
     group = {} if common.WINDOWS else {'start_new_session': True}
     try:
         proc = subprocess.Popen(**launch_kwargs(wrapper, argv), stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                encoding='utf-8', errors='replace', cwd=folder,
+                                encoding='utf-8', errors='replace', cwd=folder, env=env,
                                 **common.NO_WINDOW, **group)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, '', str(exc)

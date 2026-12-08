@@ -287,7 +287,7 @@ edit, and it does no fetch, pull, rebase or merge of the base.
 | A plan edit | Ticked boxes do not count. `AP resume` adds the safety rules to an old plan that has none, and logs `exact resume lost: the plan got the safety rules`. |
 | A new HEAD | For example a commit in the run folder. |
 | Another base ref or base commit | |
-| An account switch to another profile | The session files stay in the old profile. Autopilot does not carry them over yet. |
+| An account switch to another profile | Only when `AP resume` cannot copy the session files to the new profile ("After an Account Change"). |
 | Another external review tool, for example `--external-review-tool=none` | ralphex does not reuse the finished external review and the phases after it. |
 
 `AP doctor --json` shows `cli.session_resume` (`yes`, `no` or `unknown`) and
@@ -359,6 +359,15 @@ you change the account ─► AP flow next (or AP next) ─► stop each run on 
 **Note:** the watch call of the chat finds the change and moves the runs. When no
 watch call runs, the watchdog moves a live run. Each run restarts with the same
 runner command.
+
+When the new account has another folder, `AP resume` first copies the
+conversation files of the run folder to it. So the runner continues the same
+conversation. This also copies your own chats of that folder that changed since
+the run started. It copies conversation files only, and it never overwrites or
+deletes a file. When it cannot, the report says `exact resume lost: session not
+on the new account (<reason>)`. You need to do nothing: the runner goes on, in a
+new conversation or in an older one. To check your two profiles by hand, use
+`AP probe account-resume` ([recovery.md](skills/autopilot/references/recovery.md)).
 
 | Run or question | After the change |
 |---|---|
@@ -458,6 +467,7 @@ every flag.
 | `watchdog status`, `watchdog stop` | Show the watchdog that resumes lost sessions, or end it and remove its user job |
 | `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
 | `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
+| `probe account-resume` | A manual check that a session resumes under another account folder. It makes two model calls |
 | `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `tools`, `classifier`, `notifications`, `setup-check`, `config-changes` | The file work and the checks of [Setup](#setup): check the tools, write the classifier lines, set up ralphex notifications, check the setup by use, and handle the changed settings of a new version. They print no secret |
@@ -487,8 +497,8 @@ it. See "Which Account Is Limited" in
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
 | `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `recover`, `questions`, `steps`, `designstart`, `epicmerge`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
 | `account`, `chataccount`, `quota`, `quotadisk` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
-| `acctswitch`, `switchreport` | the account switch: move the sessions to the new account of the chat, and the `ACCOUNT CHANGED` text |
-| `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, the `probe host-lifetime` check, and the `probe codex-resume` check |
+| `acctswitch`, `switchreport`, `sessioncarry` | the account switch: move the sessions to the new account of the chat, the `ACCOUNT CHANGED` text, and the copy of the conversation files in `resume` |
+| `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume`, `probeaccount` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, and the checks `probe host-lifetime`, `probe codex-resume` and `probe account-resume` |
 | `guard`, `watchdog`, `watchdogjob` | the watchdog: the guard record and the progress of a session, the checks and restarts, the user job on each system |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
 | `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor) |
@@ -718,6 +728,10 @@ other way round.
 - A Codex session resume through the generated wrapper is checked with the real
   CLIs on macOS only (codex 0.174.0, agrouter v1.0.2). Run `AP probe
   codex-resume` on another system or after an update of either CLI.
+- A resume under another account folder is not yet checked with the real CLIs.
+  Run `AP probe account-resume` one time for each CLI.
+- After a switch back to an earlier account, the runner resumes the older
+  conversation of that account, without the work of the other one.
 - Planning runs through the runner's numbered-answer fallback, so the
   planner's questions arrive as plain text, not a fuzzy picker.
 - Waking by typing needs a terminal that can be typed into from outside

@@ -1916,7 +1916,8 @@ class ProbeBase(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             try:
                 probe.cmd_probe(argparse.Namespace(name=probe.PROBE, report=report, stop=stop,
-                                                    wrapper=None))
+                                                    wrapper=None, source=None, target=None,
+                                                    cli=None))
             except SystemExit as exc:
                 code = exc.code
         return code, json.loads(out.getvalue())
