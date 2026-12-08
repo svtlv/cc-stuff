@@ -7,6 +7,9 @@ import re
 import sys
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 ENTRY = SCRIPTS / 'autopilot.py'
@@ -27,7 +30,8 @@ MAX_ENTRY_LINES = 40
 # every method of the Supervisor class (1.x and v2), by the mixin module that holds it now
 SUPERVISOR_METHODS = {
     'core': ['__init__', 'register', 'save', 'replay_events', 'event', 'worktree_mode',
-             'run_branch', 'launch', 'spawn', 'break_external_review', 'kill_child',
+             'run_branch', 'launch', 'runner_env', 'remove_runner_folder', 'spawn',
+             'break_external_review', 'kill_child',
              'safe_point', 'attempt', 'classify', 'run', 'sleep_interruptible'],
     'scan': ['reader', 'scan_line', 'scan_review', 'scan_model', 'codex_step', 'router_log',
              'router_log_mark', 'take_selection', 'use_logged_selection', 'selection_from_log',
@@ -42,6 +46,9 @@ SUPERVISOR_METHODS = {
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
                  'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
     'attention': ['needs_chat', 'check_wake', 'superseded_in_flow', 'linger'],
+    'survive': ['start_watch', 'watch_checkout', 'worktree_gone', 'leave_worktree',
+                'records_lost', 'check_loss', 'restore_records', 'reopen_log', 'rewrite_events',
+                'rewrite_shims', 'give_up_state', 'give_up_worktree'],
     'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'other_account',
                 'report_restored', 'match_restored', 'settle_question'],
 }
@@ -229,8 +236,8 @@ class DocsMatchTheDriver(unittest.TestCase):
 
     def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
         from autopilot_driver import (
-            acctswitch, control, delivery, epicmerge, publish, runcmd, steps)
-        code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, steps.DESIGN_START_STEPS,
+            acctswitch, control, delivery, designstart, epicmerge, publish, runcmd, steps)
+        code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, designstart.DESIGN_START_STEPS,
                 steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
                 delivery.ANSWER_STEPS, control.RESUME_STEPS, acctswitch.SWITCH_STEPS}
         text = DRIVER_DOC.read_text(encoding='utf-8')
@@ -241,12 +248,13 @@ class DocsMatchTheDriver(unittest.TestCase):
         self.assertEqual(documented, code)
 
 
-TEST_ONLY_HOOKS = re.compile(r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE)\b')
+TEST_ONLY_HOOKS = re.compile(
+    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE)\b')
 
 
 class TestOnlyHooksStayHidden(unittest.TestCase):
-    """AUTOPILOT_CRASH_AT and AUTOPILOT_LOCK_STALE are for the tests: driver.md documents them
-    as test-only hooks, and no skill, --help text or config template offers them to a user."""
+    """AUTOPILOT_CRASH_AT, AUTOPILOT_LOCK_STALE and AUTOPILOT_MIRROR_FENCE are for the tests:
+    driver.md documents them as test-only hooks, and no skill, --help text or config template offers them to a user."""
 
     def test_no_skill_names_a_test_only_hook(self):
         skills = sorted(SKILLS.glob('*/SKILL.md'))
@@ -272,10 +280,10 @@ class TestOnlyHooksStayHidden(unittest.TestCase):
             with self.subTest(command=name):
                 self.assertIsNone(TEST_ONLY_HOOKS.search(text))
 
-    def test_driver_md_documents_both_hooks_as_test_only(self):
+    def test_driver_md_documents_each_hook_as_test_only(self):
         text = DRIVER_DOC.read_text(encoding='utf-8')
         hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
-        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE'):
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE'):
             self.assertIn(f'`{name}=', hooks)
 
 

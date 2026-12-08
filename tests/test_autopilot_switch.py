@@ -19,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (  # noqa: E402
     account, acctswitch, capabilities, chataccount, cli, common, control, flowcmd, flows,
     flowwatch, jobs, journal, questions, sessions, switchreport, uncommitted, watch)
@@ -1332,6 +1333,18 @@ class FlowNext(WatchCase):
         self.assertIn('NO NEWS', self.flow_next(flow))
         return flow
 
+    def test_a_host_with_no_chat_id_switches_a_flow_with_no_owner(self):
+        flow = self.one('A')
+        with flows.edit_flow(flow) as info:
+            info['owner'] = None
+        self.use('A', chat=None)
+        self.assertIn('NO NEWS', self.flow_next(flow))
+        self.use('B', chat=None)
+        text = self.flow_next(flow)
+        self.assertIn('ACCOUNT CHANGED', text)
+        self.assertIn('session s1 continues as s1-1 on B', text)
+        self.assertEqual(self.stops, ['s1'])
+
     def test_the_start_observes_the_account_and_the_first_check_reports_the_move(self):
         flow = self.start(step='1')
         self.steps(**{'1': {'title': 'Catalog'}})
@@ -1779,9 +1792,9 @@ class Next(WatchCase):
 class NextWithNoFlow(WatchCase):
     """`next` of a session with no flow.json: its chat has no `flow next`."""
 
-    def start(self, **fields):
+    def start(self, chat='chat-1', **fields):
         holder = self.session('s1', self.profile('A'), flow=CHAIN, **fields)
-        self.use('A')
+        self.use('A', chat)
         self.assertIn('NO NEWS', self.next('s1'))
         self.assertEqual(self.chat_account(holder), 'A')
         return holder
@@ -1831,6 +1844,13 @@ class NextWithNoFlow(WatchCase):
             self.use('B', chat)
             self.next('s1', *args)
         self.assertEqual(self.stops, [])
+
+    def test_a_host_with_no_chat_id_switches_a_session_with_no_owner(self):
+        holder = self.start(owner=None, chat=None)
+        self.use('B', chat=None)
+        self.assertIn('NO NEWS', self.next('s1', '--worker', 'run-1'))
+        self.assertIn('- MOVED (run): session s1 continues as s1-1 on B', self.next('s1'))
+        self.assertEqual((self.chat_account(holder), self.stops), ('B', ['s1']))
 
     def test_a_blocked_session_is_reported_once_and_moves_later(self):
         self.start()

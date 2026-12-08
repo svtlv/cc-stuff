@@ -20,13 +20,16 @@ import types
 import unittest
 import unittest.mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import temp_home  # noqa: E402,F401  (before the driver: no test reads the real home)
-from autopilot_driver import (cli, common, control, hostenv, jobs, probe, procinfo, sessions,  # noqa: E402
-                              sleepguard, supervisor, watch)
+from autopilot_driver import (cli, common, control, hostenv, jobs, layout,  # noqa: E402
+                              plancheck, probe, procinfo, sessions, sleepguard, supervisor, watch)
 
 # the session variables that an Orca chat, Claude Code and Codex set
 SESSION_VARS = {
@@ -195,6 +198,7 @@ class RunnerEnvironment(unittest.TestCase):
                     sup.spawn()
                 env = popen.call_args.kwargs['env']
             finally:
+                sup.remove_runner_folder()
                 sup.log.close()
         self.assertEqual(hostenv.host_vars_in(env), [])
         for name in SESSION_VARS:
@@ -220,13 +224,136 @@ class RunnerEnvironment(unittest.TestCase):
                     popen.return_value.pid = 4321  # spawn saves it
                     sup.spawn()
                 env = popen.call_args.kwargs['env']
+                folder = sup.run_tmp
+                self.assertTrue((folder / 'state').is_dir())
             finally:
+                sup.remove_runner_folder()
                 sup.log.close()
-        self.assertEqual(env['AUTOPILOT_SESSION'], str(sdir))
-        self.assertEqual(env['PATH'], str(sdir / 'bin') + os.pathsep + '/usr/bin')
+        self.assertFalse(folder.exists())
+        self.assertNotIn('AUTOPILOT_SESSION', env)
+        self.assertEqual(env['AUTOPILOT_STATE_DIR'], str(folder / 'state'))
+        self.assertEqual(env['PATH'], str(folder / 'bin') + os.pathsep + '/usr/bin')
         self.assertEqual(env['AUTOPILOT_PYTHON'], sys.executable)
         self.assertEqual(env['NO_COLOR'], '1')
         self.assertEqual(hostenv.host_vars_in(env), [])
+
+
+    def test_no_value_names_the_real_state_root_or_the_session_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'live-state'
+            sdir = root / 'sessions' / 's1'
+            sdir.mkdir(parents=True)
+            (sdir / 'session.json').write_text(json.dumps({
+                'repo': tmp, 'argv': ['ralphex', 'plan.md']}))
+            sup = supervisor.Supervisor(sdir)
+            try:
+                with unittest.mock.patch.dict(os.environ, {
+                        'PATH': '/usr/bin', 'AUTOPILOT_STATE_DIR': str(root),
+                        'AUTOPILOT_SESSION': str(sdir),
+                        'AUTOPILOT_MIRROR_FENCE': autopilot_fence.FENCE}, clear=True), \
+                        unittest.mock.patch.object(subprocess, 'Popen') as popen, \
+                        unittest.mock.patch.object(threading, 'Thread'):
+                    popen.return_value.pid = 4321  # spawn saves it
+                    sup.spawn()
+                    first = sup.run_tmp
+                    shutil.rmtree(first / 'bin')  # a cleaned temp folder: the next attempt
+                    sup.spawn()                   # writes the shims again
+                # the runner start, not a Git call of the state mirror
+                env = [c.kwargs['env'] for c in popen.call_args_list
+                       if 'AUTOPILOT_PYTHON' in (c.kwargs.get('env') or {})][-1]
+                self.assertEqual(sup.run_tmp, first)
+                shims = sorted(p.stem for p in (first / 'bin').iterdir())
+                self.assertEqual(shims, ['autopilot-editor', 'fzf'])
+                for name, value in env.items():
+                    with self.subTest(name=name):
+                        self.assertNotIn(str(root), value)
+                self.assertFalse((sdir / 'bin').exists())
+                # a driver command of a task reaches no real state mirror
+                self.assertEqual(env['AUTOPILOT_MIRROR_FENCE'], str(first))
+            finally:
+                sup.remove_runner_folder()
+                sup.log.close()
+
+    def test_the_shims_work_without_the_session_variables(self):
+        with tempfile.TemporaryDirectory(prefix='autopilot with spaces ') as tmp:
+            sdir = Path(tmp) / "session's folder"
+            sdir.mkdir()
+            bindir = sessions.write_shims(sdir, Path(tmp) / 'run bin')
+            env = {k: v for k, v in os.environ.items() if k != 'AUTOPILOT_SESSION'}
+            env['AUTOPILOT_STATE_DIR'] = str(Path(tmp) / 'throwaway')
+            suffix = '.cmd' if common.WINDOWS else ''
+            res = subprocess.run([str(bindir / f'fzf{suffix}'), '--prompt', 'Pick one'],
+                                 input='a\nb\n', capture_output=True, text=True, env=env,
+                                 cwd=tmp, timeout=60)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertEqual((sdir / 'fzf-question.txt').read_text(), 'Pick one')
+            self.assertEqual((sdir / 'fzf-options.txt').read_text(), 'a\nb\n')
+            (sdir / 'draft-edited.md').write_text('edited')
+            target = Path(tmp) / 'draft.md'
+            res = subprocess.run([str(bindir / f'autopilot-editor{suffix}'), str(target)],
+                                 capture_output=True, text=True, env=env, cwd=tmp, timeout=60)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(target.read_text(), 'edited')
+
+
+PLAN = ('# Plan\n\n## Context\n\nText.\n\n## Implementation Steps\n\n'
+        '### Task 1: One\n\n- [ ] add a test\n')
+
+
+class SafetyRules(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.plan = Path(tmp.name) / 'plan.md'
+
+    def test_the_section_goes_above_the_first_task_once(self):
+        for end in ('\n', '\r\n'):
+            with self.subTest(end=repr(end)):
+                self.plan.write_bytes(PLAN.replace('\n', end).encode())
+                before = plancheck.check_plan(self.plan)
+                self.assertTrue(layout.ensure_safety_rules(self.plan))
+                self.assertFalse(layout.ensure_safety_rules(self.plan))
+                text = self.plan.read_bytes().decode()
+                self.assertEqual(text.count(layout.SAFETY_HEADING), 1)
+                self.assertEqual(text.count('\n'), text.count(end))
+                self.assertLess(text.index(layout.SAFETY_HEADING),
+                                text.index('## Implementation Steps'))
+                self.assertIn(f'## Implementation Steps{end}{end}### Task 1', text)
+                for part in ('`mktemp -d`', 'a variable with a new name', 'one shell call',
+                             'a flow file, the state mirror or the worktree of another story',
+                             'Never run `rm` on this worktree, the state root or the mirror'):
+                    self.assertIn(part, text)
+                after = plancheck.check_plan(self.plan)
+                for key in ('verdict', 'status', 'warnings', 'checkboxes', 'tasks'):
+                    self.assertEqual(after[key], before[key], key)
+
+    def test_a_task_header_in_a_code_block_is_no_task(self):
+        self.plan.write_text('# Plan\n\n```\n### Task 9: sample\n```\n\n### Task 1: One\n')
+        layout.ensure_safety_rules(self.plan)
+        text = self.plan.read_text()
+        self.assertLess(text.index('Task 9'), text.index(layout.SAFETY_HEADING))
+        self.assertLess(text.index(layout.SAFETY_HEADING), text.index('### Task 1'))
+
+    def test_a_plan_with_no_task_gets_it_at_the_end_and_a_missing_plan_nothing(self):
+        self.assertFalse(layout.ensure_safety_rules(self.plan))
+        self.assertFalse(self.plan.exists())
+        self.plan.write_text('# Plan')
+        self.assertTrue(layout.ensure_safety_rules(self.plan))
+        self.assertTrue(self.plan.read_text().startswith(f'# Plan\n\n{layout.SAFETY_HEADING}\n'))
+
+    def test_the_briefs_and_the_context_line_carry_the_rule(self):
+        refs = common.SCRIPT.parents[1] / 'references'
+        for name in ('orchestrator.md', 'worker.md'):
+            with self.subTest(name=name):
+                text = ' '.join((refs / name).read_text(encoding='utf-8').split())
+                self.assertIn('`mktemp -d` folder in a new variable', text)
+                self.assertIn('inside one shell call', text)
+                self.assertIn("another story's worktree", text)
+        line = layout.context_block({'context_files': [],
+                                     'folders': {'backlog': {'path': 'docs/backlog'}}})
+        self.assertIn('mktemp -d', line)
+        self.assertIn('never deletes or writes the autopilot state folder', line)
+        self.assertNotIn('\n', line)
 
 
 CLEAN_ENV = {'PATH': '/usr/bin:/bin', 'CLAUDE_CODE_OAUTH_TOKEN': 'secret-oauth-token',
@@ -917,6 +1044,8 @@ class FakeSupervisor:
         self.calls = []
         self.fail = None
         self.events = []
+        self.removed_after = None  # the calls before the runner folder was removed
+        self.left_after = None  # the calls before the supervisor left the worktree folder
         FakeSupervisor.made.append(self)
 
     def register(self):
@@ -930,8 +1059,14 @@ class FakeSupervisor:
     def linger(self):
         self.calls.append('linger')
 
+    def leave_worktree(self):
+        self.left_after = list(self.calls)
+
     def event(self, kind, **data):
         self.events.append((kind, data))
+
+    def remove_runner_folder(self):
+        self.removed_after = list(self.calls)
 
 
 class FakeGuard:
@@ -1115,6 +1250,7 @@ class Supervise(unittest.TestCase):
         release.assert_called_once_with('launchd', 'l1')
         kind, data = FakeSupervisor.made[0].events[0]
         self.assertEqual((kind, data['category']), ('failed', 'internal'))
+        self.assertIsNotNone(FakeSupervisor.made[0].removed_after)  # no temp folder stays
 
     def test_the_job_is_released_when_the_supervisor_cannot_be_made(self):
         with unittest.mock.patch.object(supervisor, 'Supervisor', side_effect=KeyError('repo')), \
@@ -1150,6 +1286,10 @@ class Supervise(unittest.TestCase):
                     supervisor.cmd_supervise(self.args())
                 self.assertEqual(FakeSupervisor.made[-1].calls, calls)
                 self.assertEqual(FakeGuard.calls[-1], 'release')
+
+    def test_the_supervisor_leaves_the_worktree_after_the_run_and_before_linger(self):
+        supervisor.cmd_supervise(self.args())
+        self.assertEqual(FakeSupervisor.made[-1].left_after, ['run'])
 
     def test_the_guard_is_released_when_the_run_raises(self):
         def run(sup):
@@ -1267,8 +1407,9 @@ def kill_sites():
 
 
 class RunnerSurvives(unittest.TestCase):
-    """The runner stops only for a stop request, the stop-after-task point, an account switch and
-    a restart path.
+    """The runner stops only for a stop request, the stop-after-task point, an account switch, a
+    restart path and a loss that it cannot survive (its worktree, or a state folder that cannot be
+    written).
 
     A chat that ends, a limit episode, a change of owner and a wake must never stop it while the
     supervisor lives. A crash of the supervisor is not covered: it closes the runner pipes and
@@ -1295,6 +1436,9 @@ class RunnerSurvives(unittest.TestCase):
             'SupervisorCore.safe_point'],            # the stop-after-task point
         'supervisor/prompts.py': ['PromptMixin.process_inbox',  # the stop message
                                   'PromptMixin.take_switch'],   # the account switch message
+        'supervisor/survive.py': [
+            'SurviveMixin.give_up_state',     # the state folder cannot be written again
+            'SurviveMixin.give_up_worktree'],  # the worktree of the run is gone
     }
 
     def setUp(self):

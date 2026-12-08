@@ -30,6 +30,7 @@ from .flows import (
     abs_state_root, claim_key, flow_questions, flow_sessions, FlowError, lapsed_workers, lease_file,
     PENDING, ready_steps, require_flow, step_id, story_label)
 from .flowwatch import worker_quiet
+from .layout import SAFETY_RULES
 from .publish import RESULT_RE
 from .sessions import ENDED, REGISTER_WAIT_S
 from .uncommitted import resume_lost
@@ -472,6 +473,7 @@ class Part:
         place = f"; in place of {', '.join(item['replaces'])}" if item['replaces'] else ''
         rows = [('worker', f'{self.worker} (role: {self.role}{place}); follow references/worker.md'),
                 ('flow', f"{self.flow}: {one_line(out['task'])}"), ('env', env),
+                ('safety', ' '.join(SAFETY_RULES)),
                 ('at', ' · '.join(x for x in where if x)),
                 ('done', ' · '.join(x for x in facts if x)),
                 ('draft', draft and f"round {draft['round']}, {draft['qid']}: {draft['state']}"

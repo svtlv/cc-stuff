@@ -16,21 +16,21 @@
 | 3 | Show every question so the user sees it, without a blocking dialog | none | done | `docs/plans/20261206-autopilot-story-3-show-every-question.md` | `feature/autopilot-limit-recovery-3-show-every-question-so-the-user-sees-it` | [#4](https://github.com/svtlv/cc-stuff/pull/4) |
 | 4 | Resume every autopilot process at its exact step | 2 | done | `docs/plans/20261206-autopilot-story-4-resume-every-autopilot-process-at-its-exact-step.md` | `feature/autopilot-limit-recovery-4-resume-every-autopilot-process-at-its-ex` | [#14](https://github.com/svtlv/cc-stuff/pull/14) |
 | 5 | Record the account and probe the quota | 1 | done | `docs/plans/20261206-story-5-record-the-account-and-probe-the-quota.md` | `feature/autopilot-limit-recovery-5-record-the-account-and-probe-the-quota` | [#7](https://github.com/svtlv/cc-stuff/pull/7) |
-| 6 | Follow an account switch at any stage | 4, 5 | queued | — | — | — |
+| 6 | Follow an account switch at any stage | 4, 5 | running | `docs/plans/20261207-autopilot-story-6-follow-an-account-switch-at-any-stage.md` | `feature/autopilot-limit-recovery-6-follow-an-account-switch-at-any-stage` | — |
 | 7 | Keep the exact runner resume across an account switch | 6 | queued | — | — | — |
 | 8 | Restart lost supervisors with a watchdog | 1, 4 | queued | — | — | — |
 | 9 | Wake the chat at the reset and continue the flow | 6, 8 | queued | — | — | — |
 | 10 | Count a task as done only with its commit | none | done | `docs/plans/20261206-autopilot-story-10-count-a-task-as-done-only-with-its-commit.md` | `feature/autopilot-limit-recovery-10-count-a-task-as-done-only-with-its-commi` | [#6](https://github.com/svtlv/cc-stuff/pull/6) |
 | 11 | Open a ready pull request when a stopped run finished | 2, 10 | done | `docs/plans/20261206-autopilot-story-11-ready-pr-after-stopped-run.md` | `feature/autopilot-limit-recovery-11-open-a-ready-pull-request-when-a-stopped` | [#13](https://github.com/svtlv/cc-stuff/pull/13) |
 | 12 | Give queued prompts a safety deadline | 2 | done | `docs/plans/20261206-autopilot-story-12-safety-deadline.md` | `feature/autopilot-limit-recovery-12-give-queued-prompts-a-safety-deadline` | [#12](https://github.com/svtlv/cc-stuff/pull/12) |
-| 13 | Start the epic clean and guard story branches | 2 | running | `docs/plans/20261207-autopilot-story-13-clean-epic-start.md` | `feature/autopilot-limit-recovery-13-start-the-epic-clean-and-guard-story-bra` | — |
+| 13 | Start the epic clean and guard story branches | 2 | done | `docs/plans/20261207-autopilot-story-13-clean-epic-start.md` | `feature/autopilot-limit-recovery-13-start-the-epic-clean-and-guard-story-bra` | [#15](https://github.com/svtlv/cc-stuff/pull/15) |
 | 14 | Carry Codex session resumes through the generated wrappers | none | done | `docs/plans/20261206-autopilot-story-14-carry-codex-session-resumes-through-the-generated-wrappers.md` | `feature/autopilot-limit-recovery-14-carry-codex-session-resumes-through-the` | [#8](https://github.com/svtlv/cc-stuff/pull/8) |
 | 15 | Keep the ralphex resume match in configs and restarts | 4, 14 | queued | — | — | — |
 | 16 | Route subagents through agrouter | none | done | `docs/plans/20261206-story-16-route-subagents-through-agrouter.md` | `feature/autopilot-limit-recovery-16-route-subagents-through-agrouter` | [#9](https://github.com/svtlv/cc-stuff/pull/9) |
 | 17 | Clean Windows process launches | 1 | done | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | [#11](https://github.com/svtlv/cc-stuff/pull/11) |
 | 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17, 20 | queued | — | — | — |
 | 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
-| 20 | Make the setup clear for new and existing users | none | planning | — | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | — |
+| 20 | Make the setup clear for new and existing users | none | running | `docs/plans/20261207-autopilot-story-20-make-the-setup-clear.md` | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
@@ -43,6 +43,7 @@ Autopilot must run well on small subscriptions such as Claude Pro, where the 5-h
 - No new config. `.autopilot/config` and `~/.config/autopilot/config` keep only the `[timeouts]` section, as today. The epic adds no section, key or user-facing environment variable, and setup adds no key to `.ralphex/config` or `.agrouter/config`. Every new value is a fixed built-in default in the code: the watchdog check interval, the wake margin, the wake re-send interval and cap, the restart budget, the re-post at the reminder time, the quota-probe order, the session-carry rules, the journal paths and the `route-agent` cache. The safety deadline derives from the existing `runtime` timeout.
 - No change to agrouter. A problem that agrouter must fix becomes a note for the agrouter repository.
 - No dependency on Orca. Autopilot runs in any terminal: Terminal.app, iTerm2, tmux, a VS Code terminal, Windows Terminal or a plain SSH shell. Orca is only one optional wake target and one optional source of the profile id. No story may need the `orca` command, an `ORCA_*` variable or an Orca profile to reach its goal, and each Orca feature has a path without Orca.
+- No dependency on one agent host. Autopilot is one plugin for every host: it installs from the Claude Code marketplace and from the Codex marketplace, and other hosts can follow. The chat that runs the skill can be any of them, and the runner can use another one. No story may need a tool, a hook, a variable or a folder of one host to reach its goal. Each such feature has a path for the other hosts in `hosts.md`, chosen by capability and not by host name.
 - No headless orchestrator. The watchdog wakes the existing chat. It never starts a new hidden chat that uses quota.
 - No partner or Jev work: `20261201-partner-background-mode.md`, `20261201-autopilot-partner-flow-expert.md` and `20261201-autopilot-jev-flow-decisions.md` stay in the backlog.
 
@@ -444,21 +445,41 @@ Each story deletes the backlog files that it fixes, and their lines in `docs/bac
 - Autopilot works in any terminal, without Orca:
   - The test run removes every `ORCA_*` variable and the `orca` command from `PATH`; only the tests of the Orca targets add a fake one. A layout test lists the modules that may name Orca (`wake`, `account`, `hostenv`, `probe`, `jobs`, `chataccount`, `cli` and the Story 8 and 9 wake and watchdog modules) and fails on a new one.
   - `autopilot/README.md`, `hosts.md`, `control.md` and `recovery.md` say that autopilot runs in any terminal and that Orca is optional. `recovery.md` and `probe host-lifetime` name "end the chat" first, with the Orca profile switch only as an example.
+- Autopilot works in any agent host (user, 2026-12-07 23:18):
+  - A layout test reads the autopilot skills and references. Each tool of one host that they name (for example `AskUserQuestion`, `SendMessage`, `PushNotification`, `CronCreate`, `ScheduleWakeup`, `run_in_background`) has a row with a fallback in `hosts.md`. The test fails on a name with no row.
+  - The host facts of the driver (the name, the session id variable and the variables that the clean environment removes) are in one table. A new host needs one entry there and its rows in `hosts.md`. A test adds an invented host and needs no other code change.
+  - The main flow tests (hooks, watch, question, limit wake-up and recover) run with a Claude Code chat, a Codex chat and an unknown host with no hooks.
+  - `hosts.md` has a short part "Add a new host": what to add, and what works with no change.
 - Run the test files in parallel in CI, only if that affects nothing else (user, 2026-12-07):
   - A standard-library script runs each test file in its own process, with its own temp folder, and prints the full log of a failed file. `.github/workflows/tests.yml` uses it. `python3 -m unittest discover -s tests` stays the local command and still passes.
   - It changes no driver code, weakens or skips no test, and does not raise a time limit in a test to get a pass. Timing tests that fail under load (for example the worker lease test) run alone, after the parallel files.
   - Keep it only with this proof: the parallel and sequential runs have the same number of tests and the same skips on each system, and three CI runs in a row of the same code pass on Ubuntu, macOS and Windows. Without the proof, keep the sequential run, and record the reason in the backlog.
+- Use one style for every report (user, 2026-12-07 17:40 and 17:41). Each report that explains something to the user uses the style of the code-explainer `explain-summarize` skill and ASD-STE100 Simplified Technical English. Only the style changes. The content of each report stays as it is today: for example, the final report keeps all its parts, with the goal, what was done, and who decided what and why:
+
+  | Report | Today | Change |
+  |---|---|---|
+  | Epic (design) and plan explanation | `explain-summarize` | None |
+  | Final report | `summarize` for "what was done" | The style of `explain-summarize`: a short linked Summary, then the explanation with diagrams and Notes. Every part, table and field of `report.md` stays, in the same order; "Decided without you" stays first |
+  | Report of a setup, failure, recovery, limit, plan check or review, and "what did it build?" | Free text, or `explain-summarize` for some | `explain-summarize` |
+  | Status of all stories | Its own short layout in `monitoring.md` | None: it stays short |
+  | Update lines, questions, short answers and the pull request description | Their own formats | None: they are not reports for the user |
+
+  - Put the rule and this table in one place ("Reports for the User" in `report.md`). Every autopilot skill and reference that makes a report links to it, for Claude Code, Codex and other hosts.
+  - Keep "Finding explain-summarize" in `hosts.md`. Without the skill, the built-in fallback has the same layout: a short linked Summary, then an Explanation with diagrams, each with a **Note:**, and tables.
+  - The length follows the size of the subject: a small report has a few bullets and one short explanation. The rule adds no new report: `decide = 0` still skips the plan explanation.
+  - Update the `code-explainer` lines in `autopilot/README.md` and the reason in the `optionalDependencies` of `plugin.json`.
 - Delete `20261202-autopilot-review-test-gaps.md` and `20261206-autopilot-finished-flow-stays-active.md` and their README lines.
-- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated. The full test suite passes with no `ORCA_*` variable and no `orca` command. CI runs the test files in parallel with the proof above, or stays sequential with a backlog item that gives the reason.
+- **Done when:** each listed gap has a test that fails when the code is broken, each duplicate has one implementation, and `python3 -m unittest discover -s tests` passes. Tests also show that a watcher that waits when the last story publishes exits with `FLOW done`, that the hooks stay quiet for a `done` flow, and that `mark-reported --flow` marks all sessions. A test shows the design in `docs/designs/completed/` after `design publish`, with its links updated. The full test suite passes with no `ORCA_*` variable and no `orca` command. The host tests above pass. CI runs the test files in parallel with the proof above, or stays sequential with a backlog item that gives the reason. A layout test shows that each autopilot skill has the ASD-STE100 rule and that each report in the table links to the one report rule; the status layout is unchanged, and the final report keeps every part and field that it has today.
 
 ### Story 19 — Release autopilot 2.1.0
 **Depends on:** 18
 
 - Set version 2.1.0 in both manifests, in the `metadata.version` of every autopilot skill and in the root `README.md` plugin table.
 - Add a "What is new in 2.1.0" part to `autopilot/README.md`: the limit recovery path for both hosts, the watchdog, the account check and switch, the ralphex session resume support, the visible plain-text questions with notifications, the clear setup (Story 20) and the new commands.
+- Check the install from both marketplaces, each into a temp folder (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`), never into the real one. Each host must list all five autopilot skills in version 2.1.0. `autopilot/README.md` gives the install, update and start commands for Claude Code and Codex, and the manual install for other hosts.
 - Check that `docs/backlog/README.md` lists only the three partner and Jev items.
 - Check that the autopilot config template (`templates.py`, `config-recipes.md`) still has only the `[timeouts]` section.
-- **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 -m unittest discover -s tests` pass with version 2.1.0, the backlog keeps only the three excluded items, and the autopilot config template has only `[timeouts]`.
+- **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 -m unittest discover -s tests` pass with version 2.1.0, both marketplaces install all five skills, the backlog keeps only the three excluded items, and the autopilot config template has only `[timeouts]`.
 
 ### Story 20 — Make the setup clear for new and existing users
 **Depends on:** none
@@ -482,6 +503,34 @@ setup ─▶ check ─────┼─ existing user, all ready ────�
   | This repository | whatever its build, tests and linters use, in any language (.NET, Go, Node, Python, Java, Rust, PHP, Ruby, C++ and others), with the version that the repository asks for | Setup asks to install it: without it, the runs cannot build or test |
 
   Setup asks before each install, shows the command first, and uses the normal package manager of the system. It checks again after the install. It asks only for tools that this repository uses: autopilot itself needs no Go and no Make, so the `install.md` rule "never use `go install`" stays for ralphex and agrouter. The tool list of a repository is not fixed to some languages. The chat finds the tools in the repository itself: the agent instructions, the README, the CI files, the build and project files (for example `*.csproj` and `global.json`, `go.mod`, `package.json`, `pyproject.toml`, `pom.xml`, `Cargo.toml`, `Makefile`) and the test commands in them. A language with no known file still works, because the chat reads what the repository says. The driver checks each tool that the chat names: is it on `PATH`, and which version. Setup shows where it found the need for each tool, so the user can correct the list. It needs no new config.
+  Some needs are not in a file name. The chat also finds the tools behind the commands and the configs, and setup lists each one that is missing:
+
+  | Found in the repository | Tool |
+  |---|---|
+  | `go.mod` | `go` |
+  | `Makefile` | `make` |
+  | a golangci-lint config | `golangci-lint` |
+  | `go test -race` in a script, a `Makefile` or a CI file | a C compiler (`gcc`) |
+
+  The table gives examples, not the full list.
+- **Codex must really work.** When Codex does reviews or is the executor, `doctor` runs `codex sandbox -- true` (the same kind of command on Windows), with a short time limit and no model call. When it fails, `reviews.codex.usable` is false and the error is the reason.
+  - On Ubuntu 24.04, where the error is `bwrap: loopback: Failed RTM_NEWADDR`, setup shows this fix for the user to run, and waits for "done":
+
+    ```
+    sudo apt install -y bubblewrap apparmor-profiles
+    sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+    sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+    ```
+  - Setup never suggests `danger-full-access` as the fix.
+  - `doctor` decides for each use of Codex, from the sandbox that ralphex gives it. The Codex reviews of a Claude setup run in a sandbox, so they need the check. `danger-full-access` has no sandbox, so it is never blocked:
+
+    | Use of Codex | Sandbox when `codex_sandbox` is not set | Check |
+    |---|---|---|
+    | Code review and plan review in a Claude setup | `read-only` | Runs. A failure makes Codex not usable for reviews; the work with Claude goes on |
+    | Executor in a Codex setup, with its own reviews | `danger-full-access` | Skipped, no block and no warning |
+
+    A value in `codex_sandbox` replaces the built-in value for both rows: the check runs for `read-only` and `workspace-write`, and is skipped for `danger-full-access`. It is also skipped with `RALPHEX_DOCKER=1`, where ralphex turns the sandbox off.
+  - The result is `unknown`, not false, when the check itself cannot run: `doctor` runs inside a Codex sandbox, or the Codex version has no such command.
 - **When setup cannot install a tool.** This can be a missing right (`sudo`, an administrator), a login in a browser, no package manager, no network, or a failed install. Setup then shows the user what to run: each command in order, where to run it, and what to do after it (for example "open a new terminal"). It asks the user to reply "done" and waits, with no time limit and with a push notification. After "done" it checks again and shows only what is still missing. It asks again until all is ready.
 - **Setup is complete before any design or planning starts.** `autopilot`, `autopilot-design` and `autopilot-plan`, and a new run of `autopilot-run`, start no worker, design or plan while a required item is open. `preflight.md` changes: today an incomplete setup is a timed offer that continues without a reply; for a required item it becomes an untimed wait.
 
@@ -530,7 +579,7 @@ setup ─▶ check ─────┼─ existing user, all ready ────�
 - The driver does the file work (create, add the lines, find the line number), and the skill asks the questions. The rules for questions (Story 3) stay. Setup works in any terminal, in Claude Code and in Codex. No new config key.
 - Update `autopilot-setup/SKILL.md` (it is above the length rule of `AGENTS.md`: move detail to `references/`), `config-recipes.md`, `reconfigure.md`, `install.md`, `preflight.md` and `autopilot/README.md`.
 - Tests use their own temp folder for `AGROUTER_CONFIG_DIR` and the home folder, with no real key and no real config of the user.
-- **Done when:** tests show, for TypeSafe and for OpenAI, that a missing config becomes the full template with only the lines of the table active and mode 0600; that a file with active content keeps every line; that `AGROUTER_CONFIG_DIR` is respected; that no output holds the key; that a provider change keeps the old key; that the path, the line and the editor command are correct; that `doctor` lists the missing key with and without agrouter, warns about a readable key file, and reports a ready setup as ready. Tests also show that a missing tool of each group is found with its install command for macOS, Linux and Windows, that a .NET, a Go and a Node repository each ask only for their own tools, that a tool of a language that the driver does not know is checked when the chat names it, that a wrong version is reported, that a required item blocks a new design, plan and run and an optional item does not, that a resume of a running flow is never blocked, that the final check finds a tool that exists but does not start, a tool that is only on the `PATH` of the chat, a refused key and a remote that asks for a password, that the fast gate makes no paid request, that a new, a changed and a removed setting in the template of a new version each give the correct question once, that the same version gives none, that a kept value stays, that Telegram values go only to the global ralphex config, and that no notification secret is printed or written to a repository file. The skill text tells the chat how to find the tools of a repository in any language, says what to show when an install is not possible and that setup waits for "done" and checks again, and has the three cases, the repeated key question and the config table.
+- **Done when:** tests show, for TypeSafe and for OpenAI, that a missing config becomes the full template with only the lines of the table active and mode 0600; that a file with active content keeps every line; that `AGROUTER_CONFIG_DIR` is respected; that no output holds the key; that a provider change keeps the old key; that the path, the line and the editor command are correct; that `doctor` lists the missing key with and without agrouter, warns about a readable key file, and reports a ready setup as ready. Tests also show that a missing tool of each group is found with its install command for macOS, Linux and Windows, that a .NET, a Go and a Node repository each ask only for their own tools, that a tool of a language that the driver does not know is checked when the chat names it, that a wrong version is reported, that a required item blocks a new design, plan and run and an optional item does not, that a resume of a running flow is never blocked, that a failed `codex sandbox` check makes Codex not usable with the error as the reason, that the Ubuntu error gives the three fix commands and no text suggests `danger-full-access`, that on a machine where the sandbox fails the sandboxed Codex reviews are not usable and Codex with `danger-full-access` (set or built in) stays usable, that the final check finds a tool that exists but does not start, a tool that is only on the `PATH` of the chat, a refused key and a remote that asks for a password, that the fast gate makes no paid request, that a new, a changed and a removed setting in the template of a new version each give the correct question once, that the same version gives none, that a kept value stays, that Telegram values go only to the global ralphex config, and that no notification secret is printed or written to a repository file. The skill text tells the chat how to find the tools of a repository in any language, says what to show when an install is not possible and that setup waits for "done" and checks again, and has the three cases, the repeated key question and the config table.
 
 ## 7. Open questions, settled per story
 
@@ -566,6 +615,7 @@ The plan of each story settles the questions of its rows and records the answer.
 | 26 | 20 | Does a repository that is configured without the router need the key? | No. `doctor` does not list the key when the repository config exists and does not use agrouter. |
 | 27 | 20 | Does setup still offer to paste the key in the chat? | No: a pasted key stays in the chat history. The editor is the default and the environment variable is the other way. A key that the user pastes anyway is stored and never printed. |
 | 28 | 20 | Where does setup remember the last template of each tool? | In the autopilot state folder, per tool and version: the key names and built-in values of the template, never a value of the user. With no record (the first start after 2.1.0), it records the installed version and asks only about settings that are not valid now. |
+| 29 | 20 | Does a failed Codex sandbox block a setup that uses `danger-full-access`? | **Settled by the user (12:11, 12:13):** no, that mode works without a block. The Codex reviews of a Claude setup run in a sandbox, so a failed check makes Codex not usable for them. |
 
 ## 8. Decision log
 
@@ -603,3 +653,6 @@ The plan of each story settles the questions of its rows and records the answer.
 | Setup must be complete before a design or a plan starts; when setup cannot install a tool, it shows the commands and waits for the user | A timed offer that continues with an incomplete setup | A run with a missing tool or key fails later | user, 2026-12-07 11:32; no block of running flows: agent |
 | Setup ends with a final check by use, in the environment of the runner, before the design or the plan starts | Check only that the files exist | A flow must not stop later for a setup problem | user, 2026-12-07 11:34; the content of the check: agent |
 | When a new version of a tool changes its config, setup asks the user about the new settings (with or without agrouter, Claude or Codex, and others) | Leave the built-in values silently | The user must know and choose new options | user, 2026-12-07 11:45; ask once for each change: agent |
+| `doctor` proves with `codex sandbox -- true` that Codex works, and setup shows the Ubuntu 24.04 fix, never `danger-full-access` | Check only that `codex` is installed and logged in | Codex was installed but its sandbox did not start on a new host | user, 2026-12-07 12:09 |
+| Every report that explains something to the user (epic, plan, final report and others) uses the style of `explain-summarize` in ASD-STE100; its content stays the same; the status of all stories keeps its own short layout (in Story 18) | `summarize` in the final report and free text in the others; a new content | One readable style for all reports | user, 2026-12-07 17:40 and 17:41 |
+| No dependency on one agent host: autopilot installs from the Claude Code and Codex marketplaces, and other hosts can follow; tests in Story 18, the install check in Story 19 | Claude Code as the main host, checked only with `claude plugin validate` | Users run autopilot in Claude Code, in Codex and later in other hosts | user, 2026-12-07 23:18; the tests and the install check: agent |

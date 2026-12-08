@@ -12,6 +12,9 @@ import time
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 PACKAGE = SCRIPTS / 'autopilot_driver'
@@ -585,8 +588,9 @@ ALLOWED_RAW_WRITES = {
     ('qnudge.py', 'launch'): 'the output stream of the nudge process',
     ('steps.py', 'copy_configs'): 'config files in the integration worktree',
     ('steps.py', 'write_text'): 'the helper for files that Git tracks in a worktree',
-    ('steps.py', 'write_files'): 'the design file in the integration worktree',
+    ('designstart.py', 'write_files'): 'the design file in the integration worktree',
     ('supervisor/core.py', '__init__'): 'output.log: the output stream of the runner',
+    ('supervisor/survive.py', 'reopen_log'): 'output.log again after a loss of the state folder',
     ('templates.py', 'router_template'): 'a temporary folder',
     ('templates.py', 'write_config_init'): 'config files and their backups',
     ('templates.py', 'write_wrapper'): 'the routing wrapper scripts',

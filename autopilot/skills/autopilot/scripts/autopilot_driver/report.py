@@ -12,9 +12,10 @@ from .events import model_how, model_label, model_setup, selection_model
 from .hooks import iso_epoch
 from .flows import flow_questions, load_flow
 from .timing import NOT_ASKED
-from .backlog import load_record
+from .backlog import load_record, pending_path
+from .layout import inside
 from .publish import RESULT_RE
-from .routerlog import SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_filter
+from .routerlog import KEPT_LOG, SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_filter
 
 
 # the fields of a route decision (AP route-agent) in the report's subagent list
@@ -55,7 +56,12 @@ def router_selections(sdir, meta, st):
     agrouter writes each selection to <log_dir>/agrouter.log with a full UTC time, also for
     Codex and for a retry after a rate limit. This is the report's source for models,
     efforts and who chose them. {'log', 'found', 'selections': [...]}"""
-    path = router_log_path(meta.get('repo'))
+    path = sdir / KEPT_LOG
+    if not path.is_file():
+        path = router_log_path(meta.get('repo'))
+        # a removed worktree took its own log with it: the log of the home checkout is not it
+        if path and meta.get('removed') and inside(path, meta['repo']):
+            path = None
     out = {'log': str(path) if path else None, 'found': False, 'selections': []}
     if not path or not path.exists():
         return out
@@ -100,8 +106,13 @@ def read_decisions(path, session):
             if entry.get('kind') != 'sending']
 
 
-def session_report(d):
+def session_report(d, home=None):
+    """(meta, entry) of a session; home: the checkout that stands in for a removed worktree."""
     meta, st = read_json(d / 'session.json', {}), read_json(d / 'state.json', {}) or {}
+    home = meta.get('source_repo') or home
+    if home and meta.get('repo') and not Path(meta['repo']).is_dir():
+        # clean-up removed the worktree: read its configs here
+        meta = dict(meta, repo=home, removed=True)
     return meta, {
         'session': d.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
         'status': st.get('status'), 'plan_file': st.get('plan_file'),
@@ -125,8 +136,10 @@ def git_summary(repo, branch, base, folder, decisions):
     if published:
         git['published'] = published[-1]['text']
     if base and branch and branch != base.split('/')[-1]:
-        _, commits = common.run_quiet(['git', 'log', '--oneline', '--no-decorate',
-                                       f'{base}..{branch}'], cwd=folder)
+        code, commits = common.run_quiet(['git', 'log', '--oneline', '--no-decorate',
+                                          f'{base}..{branch}'], cwd=folder)
+        if code != 0:  # flow cleanup deleted the branch: no error text as commits
+            return git
         _, stat = common.run_quiet(['git', 'diff', '--stat', f'{base}...{branch}'], cwd=folder)
         git['commits'] = commits.splitlines()[:60]
         git['diffstat'] = stat.splitlines()[-25:]
@@ -145,17 +158,24 @@ def flow_git(info, repo, metas, decisions):
             git['published'] = f"Opened pull request {epic['pr']}"
         return git
     runs = [m for m in metas if m.get('kind') == 'run' and m.get('repo')]
+    removed = False
     if runs:
         branch, folder, base, _ = run_work(runs[-1])
+        removed = not Path(folder).is_dir()
+        folder = repo if removed else folder
     else:
         base = default_branch(repo)
         folder = repo
         _, branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
-    return git_summary(repo, branch, base, folder, decisions)
+    git = git_summary(repo, branch, base, folder, decisions)
+    return dict(git, worktree_removed=True) if removed else git
 
 
 def flow_parts(flow, info, sessions):
-    """The v2 fields: design, steps, backlog items and relayed questions (empty for v1)."""
+    """The v2 fields: design, steps, backlog items and relayed questions (empty for v1).
+
+    backlog_pending names the items that never reached a branch, and their folder; None when
+    there is none."""
     info = info or {}
     found, epic = info.get('design') or {}, info.get('epic') or {}
     design = {'path': found.get('path'), 'title': found.get('title'),
@@ -165,6 +185,7 @@ def flow_parts(flow, info, sessions):
     steps = [{'id': sid, 'title': st.get('title'), 'state': st.get('state'),
               'depends_on': st.get('depends_on') or [], 'plan': st.get('plan'),
               'branch': st.get('branch'), 'pr': st.get('pr'),
+              'worktree_removed': bool(st.get('worktree_removed')),
               'reason': st.get('reason'),
               'sessions': [x['session'] for x in sessions if x['step'] == sid]}
              for sid, st in (info.get('steps') or {}).items()]
@@ -173,6 +194,11 @@ def flow_parts(flow, info, sessions):
     backlog = [{'finding_key': key, **{k: e.get(k) for k in (
         'file', 'title', 'worth', 'priority', 'step', 'state')}}
         for key, e in sorted(items.items(), key=lambda x: x[1].get('written') or '')]
+    waiting = [{'finding_key': b['finding_key'], 'title': b['title'],
+                'path': str(pending_path(flow, b['file']))}
+               for b in backlog if b['state'] == 'pending']
+    pending = {'folder': str(common.flow_dir(flow) / 'backlog'), 'items': waiting} \
+        if waiting else None
     questions = []
     for q in flow_questions(flow) if valid and info else []:
         a = q.get('answer') or {}
@@ -180,7 +206,8 @@ def flow_parts(flow, info, sessions):
                           'answer': a.get('summary'), 'by': a.get('by'),
                           'reason': a.get('reason') or q.get('stale_reason'),
                           'waited_min': a.get('waited_min')})
-    return {'design': design, 'steps': steps, 'backlog': backlog, 'questions': questions}
+    return {'design': design, 'steps': steps, 'backlog': backlog,
+            'backlog_pending': pending, 'questions': questions}
 
 
 def cmd_report(args):
@@ -191,17 +218,18 @@ def cmd_report(args):
         flow = read_json(sdir / 'session.json', {}).get('flow')
     else:
         flow = args.flow
+    info = load_flow(flow)  # first: a lost flow and its sessions come back from the mirror
+    common.on_sessions(flow)
     dirs = sorted(d for d in root.iterdir() if (d / 'session.json').exists()
                   and read_json(d / 'session.json', {}).get('flow') == flow) \
         if flow and root.exists() else []
     if args.session and not dirs:
         dirs = [session_dir(args.session)]
-    info = load_flow(flow)
     if not dirs and info is None:
         die(f'no sessions for flow {flow}')
     sessions, metas, decisions = [], [], []
     for d in dirs:
-        meta, entry = session_report(d)
+        meta, entry = session_report(d, (info or {}).get('repo'))
         metas.append(meta)
         sessions.append(entry)
         decisions.extend(read_decisions(d / 'decisions.jsonl', d.name))

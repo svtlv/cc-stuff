@@ -135,6 +135,75 @@ account itself ("After an Account Change" in `orchestrator.md`).
 **Note:** each row is one item. A session that the driver still moves has no
 other item.
 
+## A Lost State Folder
+
+The driver keeps a copy of each flow and session record in
+`<git common dir>/autopilot-mirror/` ("The State Mirror" in `driver.md`).
+Run any command of the flow from the repository (`AP flow status`,
+`AP flow next`, a worker command). When `flow.json` or `session.json` is
+missing, the command restores it first, with the other lost records. A
+flow brings its sessions too. `flow status`, `flow next`, `report` and
+`design merge` also restore a session folder that is lost alone.
+
+`AP flow list` does not show a flow whose folder is deleted. When you do not
+know the flow ID, read the folder names in
+`<git common dir>/autopilot-mirror/flows/`.
+
+- A restore adds only the missing files, and a log that is shorter than
+  its copy. It never replaces a file that is there.
+- It logs one `recovery` decision. `flow next` posts it as one update line.
+- Do not copy or delete files in the mirror by hand.
+
+A live run needs no command: its supervisor restores the records itself and
+posts one update line ("A Loss Under a Live Run" in `driver.md`). When the
+mirror is lost too, the supervisor writes its session records from memory.
+The line then says when the flow record is lost.
+
+## A Lost State Folder and Mirror
+
+When the state folder and the mirror are both gone, the Git branches still
+hold the flow. Run this in the repository:
+
+```
+AP flow rebuild --flow ID [--epic epic/<slug>] [--base B]
+```
+
+```
+mirror ──yes──► restore it, stop
+   │ no
+   ▼
+epic/<slug> ──► design ──► flow.json ──► one state for each story
+```
+**Note:** the command uses the mirror when it can. Else it reads the epic
+branch, its design and the story branches.
+
+When you do not know the flow ID, read the owner mark of the epic branch:
+`git config branch.epic/<slug>.autopilotflow`.
+
+| What | Where it comes from |
+|---|---|
+| epic branch | the owner mark of the flow, else `--epic` |
+| base branch | `--base`, else the branch of the main checkout |
+| design | the file in `docs/designs/` with the slug of the branch that the epic changes |
+| story `done` | a `Merge story N:` commit of the epic |
+| story `running` | a story branch with a plan that has ticked boxes |
+| story `planning` | a story branch with no ticked box |
+| story `queued` | no story branch |
+
+- It reuses the epic and story worktrees and sets the owner marks. It makes
+  only the epic worktree when that one is gone.
+- The accepted design is now the committed one. It holds the story table, so
+  it differs from the first approved revision.
+- It logs one `recovery` decision. `flow next` posts it as one update line.
+- Claims, questions and runner sessions do not come back. Claim a new worker
+  for each story that is not done. Before `design merge`, run and publish the
+  story again: the runner skips the ticked tasks.
+- A `running` story takes no `design worktree`. Its new worker claims `run`
+  and starts `AP run --plan <plan> --flow <flow> --step <id>` in the story
+  worktree. With no worktree, first run `design step <id> --state failed`,
+  then `--state queued`, then `design worktree <id>`.
+- A SIMPLE flow has no epic branch. Start a new flow for it.
+
 ## Known Problems
 
 | Signal in `last_error` / `recent_errors` | Fix | Safe without asking |
@@ -159,6 +228,8 @@ other item.
 | Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps. Otherwise fix the reported fallback blocker through setup, or ask for `claude auth login`. See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
 | `Not logged in` for the only usable executor | Needs the user to log in. Stop and say which CLI. | no |
+| `the worktree ... is gone` | Something removed the worktree of the run. Find out what did it. Committed work is on the branch: make the worktree again (`git worktree prune`, `git worktree add <path> <branch>`), then start the same `run` with the same `--flow`. Uncommitted work of the removed folder is lost: say so. | yes |
+| `the state folder of the session cannot be written again` | Check the disk space and the rights of the state folder. Then run `AP resume <session>`. | no |
 | Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
 | `lost` (supervisor died) | Run `AP flow recover --flow <flow>` and do its action, or outside a flow `AP resume <session>`: for a run and for a plan session ("After a Kill"). A worktree run continues in its worktree, as above. | yes, but not after `exact resume lost:` |
 | `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
@@ -243,7 +314,7 @@ the workers themselves:
 | `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. When its subagent ended, run `AP flow recover --flow <flow>`: it gives the new label and the brief. |
 | `flow recover` gives `blocked` | Start no worker. Ask the user ("Exact Resume Lost"). |
 | 3 restarts of one stage and story (`flow recover` says so) | Start no new worker. Ask a `recovery` question through the queue ("Showing a Question" in `hosts.md`): retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
-| `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again. |
+| `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again from the epic worktree. |
 | A conflict the worker cannot resolve safely | The worker asks a `recovery` question with the conflicting files in a details file. Never take one side of a conflict without a check. |
 | A failed story | Its dependents are `blocked`. A retry queues it again (`design step <id> --state queued`), which also frees them. |
 

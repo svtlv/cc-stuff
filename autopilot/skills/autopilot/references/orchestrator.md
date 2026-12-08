@@ -54,6 +54,21 @@ the repository root. It sets the `Implement` field of every worker brief:
 `decide = 0` when the `timeout` of `decide` is 0, else `ask`. A worker
 reads `AP policy` again before it implements, and that value wins.
 
+## Keep the Base Checkout Clean
+
+The base checkout is the folder where the flow started. No backlog item
+and no README line of the flow stays there ("The Base Checkout" in
+`backlog.md`). Add an item with `AP backlog add ... --flow <flow>` only.
+Run it in the epic or run worktree when the flow has one. Before that, the
+item waits in the flow folder as `pending`. Never write an item file by
+hand in the base checkout. Name each item that is still pending in the
+report.
+
+The first `design start` moves the files that the flow changed there to
+the epic branch, and the base checkout gets them back as committed. Tell
+the user the `kept` and `stayed` files of its output. Do not copy, commit
+or delete them by hand.
+
 ## Start a Worker
 
 Start each worker as a subagent with the host tool (Claude Code: the
@@ -68,6 +83,7 @@ Agent tool, in the background; Codex: a subagent). Give it a brief with:
 | Input | the task, the plan path, or the epic file and the story ID |
 | Implement | `ask` or `decide = 0`, from `AP policy` ("No Implement Question" in `worker.md`) |
 | Rules | read `references/worker.md` and follow the part for its role |
+| Safety | a test or smoke test uses its own `mktemp -d` folder in a new variable, inside one shell call; never delete or write the live state folder, a flow file, the state mirror or another story's worktree; never `rm` the worktree, the state root or the mirror |
 | Resume | for a restart: the brief of `AP flow recover`, in place of this table ("Restart a Worker") |
 
 The worker claims its stage first (`AP flow claim --flow <flow> --worker
@@ -279,10 +295,18 @@ allows at most 3 active stories (planning, running or merging).
 4. When every story is `done`, start one worker for the final pull
    request (`design publish`), then report.
 
+`design merge` removes the story worktree and branches. It keeps a worktree
+that can hold work and logs a `recovery` decision with the reason.
+
+A SIMPLE flow with a run worktree keeps it for review. When the user says
+that the pull request is merged, run `AP flow cleanup --flow <flow>` from the
+base checkout. Do not run it before: an open request changes nothing.
+
 A merge conflict blocks the story (`blocked`, `conflicts`) and every story
 that needs it. Its worker merges `epic/<slug>` into the story branch,
-resolves the conflict, publishes again and runs `design merge` again. When
-the worker cannot resolve it, it asks a `recovery` question.
+resolves the conflict, publishes again and runs `design merge` again from
+the epic worktree. When the worker cannot resolve it, it asks a `recovery`
+question.
 
 ## The Design-Review Question
 
@@ -305,7 +329,15 @@ shows it in short form, with the file path, before the question.
 
 A yes records the Git blob hash of the file as the accepted revision.
 `design start` takes only that revision. A file changed after the yes
-needs a new design-review question.
+needs a new design-review question. The first `design start` moves the
+file away from the base checkout. A second one then uses the saved copy
+of the accepted revision.
+
+To revise the epic after the first `design start`, edit the file in the
+epic worktree. Give that path to `--approve-design`, then to
+`design start`. The base checkout stays clean. From the edit until
+`design start`, `design merge` refuses, so it does not overwrite the
+revision. Merge the waiting stories after `design start`.
 
 ## Inline Mode
 
@@ -352,6 +384,11 @@ A new chat finds the flows of the repository with `AP flow list --active`
 and continues with `AP flow next --flow <flow>`. The head question comes
 back with `REPLAY` and its deadline. The wake line `autopilot: reattach to
 flow <flow> (...)` and the hook text name the same command.
+
+When a flow that must exist is not in the list, its state can be lost.
+Follow "A Lost State Folder" in `recovery.md`: a flow command with its ID
+restores it from the state mirror. When the mirror is lost too, use
+`AP flow rebuild`.
 
 After a limit, "Continue where you left off" or a wake-up, check the account
 first, then the quota ("Check the Account First" in `limits.md`). Only then

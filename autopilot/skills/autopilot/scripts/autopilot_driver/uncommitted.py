@@ -208,8 +208,9 @@ def resume_lost(meta, kind):
     """
     repo = meta.get('repo') or ''
     if not os.path.isdir(repo):
-        return (f'{RESUME_LOST}the folder {repo} of the session is gone\nMake this folder '
-                'again (git worktree add), then run AP flow recover again.')
+        return (f'{RESUME_LOST}the folder {repo} of the session is gone\nThe clean-up removes '
+                'the worktree of merged work. If the work is not merged, make this folder again '
+                '(git worktree add), then run AP flow recover again.')
     return resume_block(meta) if kind == 'run' else None
 
 

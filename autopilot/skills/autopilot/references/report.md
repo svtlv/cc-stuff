@@ -38,12 +38,14 @@ flow:
 | Field | Holds |
 |---|---|
 | `design` | the epic: `path`, `title`, `branch` (`epic/<slug>`), `worktree`, `base`, `pr` (the final pull request) |
-| `steps` | one row per story: `id`, `title`, `state`, `depends_on`, `plan`, `branch`, `pr`, `reason`, `sessions` |
+| `steps` | one row per story: `id`, `title`, `state`, `depends_on`, `plan`, `branch`, `pr`, `worktree_removed`, `reason`, `sessions` |
 | `backlog` | the backlog items of the flow: `finding_key`, `file`, `title`, `worth`, `priority`, `step`, `state` |
+| `backlog_pending` | null, or the items that never reached a branch: `folder` (`<flow folder>/backlog/`) and `items` (`finding_key`, `title`, `path`) |
 | `questions` | every relayed question: `qid`, `from`, the question, `answer`, `by` (`user`, `agent` or `auto`), `reason`, `waited_min` |
 
 For a COMPLEX flow the Git summary is `epic/<slug>` against the base
-branch. A flow that stopped before any runner started (at triage or at
+branch. A removed run worktree gives `git.worktree_removed: true`; the
+commits are empty when its branch is gone too. A flow that stopped before any runner started (at triage or at
 the epic) has an empty `sessions` list; the report then comes from the
 flow state, the decisions and the questions.
 
@@ -85,7 +87,7 @@ which task stopped and why, at the top.
 **Result:** done | partly done | failed | stopped · <branch> · <N> commits · <duration>
 **Epic:** <title> · `<design path>` · `epic/<slug>`, only for a COMPLEX flow
 **Pull request:** <link> into <base> (a draft with its reasons, or ready) | pushed only: <reason> | not published: <reason>
-**Worktree:** <path> (kept for review; after the merge: `git worktree remove <path>`), only for a run in a new worktree
+**Worktree:** <path> (kept for review; after the merge: `AP flow cleanup --flow <flow>` for a flow with a pull request, else `git worktree remove <path>`), only for a run in a new worktree
 **Account change:** <time> · <old> → <new> · <stage>, <stories> · <N> sessions moved; one line for each entry of `switches`, none when the list is empty
 **Decided without you:** <N> decisions. Review them below.
 
@@ -148,6 +150,9 @@ default". Add the `reason` when it is set. When the list is empty, write
 ## Backlog items added
 One line per item of `backlog`: `- [<title>](<file>) (<worth>, <priority>)`,
 with the story when it has one. When the list is empty, write "None."
+When `backlog_pending` is set, add one line for each of its `items`:
+`- <title>: still pending, not in any branch`. Then give its `folder`
+once. A pending item is in "Open items" too.
 
 ## 3. Open items
 Only items that need the user: failed or skipped tasks, problems that

@@ -1,8 +1,10 @@
 """The supervisor's state, the runner process and the restart loop."""
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -17,7 +19,7 @@ from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_c
 from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
-from ..sessions import register_lock
+from ..sessions import register_lock, write_shims
 from ..uncommitted import RESUME_LOST
 from ..watch import tail_run, WAIT_QUIET
 from .prompts import describe_prompt
@@ -56,7 +58,13 @@ class SupervisorCore(RestoreMixin):
         self.failed_sends = set()  # (prompt id, qid) of answers whose write failed, logged once
         self.claim_read = None  # (prompt id, time): the last queue read of a prompt
         self.proc = None
+        self.run_tmp = None     # the temp folder of the runner: its shims and its state root
         self.last_draft = None  # output offset of the draft whose copies were last written
+        # the loss checks of survive.py: what to watch, and whether a loss ended the run
+        self.watching = self.lost = self.unwritable = self.flow_lost = False
+        self.flow_file = self.git_dir = self.run_cwd = None
+        self.checkouts = set()
+        self.loss_checked = 0
         self.log = open(self.sdir / 'output.log', 'a', encoding='utf-8')
         # milestones: one event per step start (with its model), task done and commit
         self.sel_lines = None   # lines of a selection JSON printed under its own header
@@ -192,12 +200,33 @@ class SupervisorCore(RestoreMixin):
                                 'replace it with the unticked source plan')
         return str(wt), result
 
+    def runner_env(self):
+        """The environment of the runner: no host session variable, and no path of the real
+        state folder or session, so no command of a task can reach them by a variable.
+
+        AUTOPILOT_STATE_DIR names a throwaway folder (unset would give the live default). The
+        shims are beside it and are written again for each attempt.
+        """
+        env = hostenv.clean_env()
+        if self.run_tmp is None:
+            self.run_tmp = Path(tempfile.mkdtemp(prefix='autopilot-run-'))
+        bindir = write_shims(self.sdir, self.run_tmp / 'bin')
+        env['PATH'] = str(bindir) + os.pathsep + env.get('PATH', '')
+        env['AUTOPILOT_STATE_DIR'] = str(common.make_dirs(self.run_tmp / 'state'))
+        # a driver command of a task never reads or writes the mirror of a real repository
+        env['AUTOPILOT_MIRROR_FENCE'] = str(self.run_tmp)
+        env.pop('AUTOPILOT_SESSION', None)
+        return env
+
+    def remove_runner_folder(self):
+        """Remove the temp folder that runner_env made: the last step of the supervisor."""
+        if self.run_tmp is not None:
+            shutil.rmtree(self.run_tmp, ignore_errors=True)
+            self.run_tmp = None
+
     def spawn(self):
         # no host session variable reaches the runner or its nested claude/codex children
-        env = hostenv.clean_env()
-        bindir = self.sdir / 'bin'
-        env['PATH'] = str(bindir) + os.pathsep + env.get('PATH', '')
-        env['AUTOPILOT_SESSION'] = str(self.sdir)
+        env = self.runner_env()
         env['VISUAL'] = env['EDITOR'] = 'autopilot-editor'
         env['NO_COLOR'] = '1'
         env['PYTHONUTF8'] = '1'
@@ -207,6 +236,8 @@ class SupervisorCore(RestoreMixin):
             # no console window: a closed window would stop the run; the children share the hidden console
             kwargs['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP | common.CREATE_NO_WINDOW
         cwd, argv = self.launch()
+        self.run_cwd = cwd
+        self.watch_checkout(cwd)
         if self.state.get('skip_external'):
             # Replace explicit flags too: Windows resumes without the review after a stop.
             result, skip = [], False
@@ -309,6 +340,8 @@ class SupervisorCore(RestoreMixin):
             self.new_commits()
         checked = now()
         while self.proc.poll() is None:
+            if self.check_loss():
+                break
             self.process_inbox()
             if self.switching:  # the runner stops: no prompt, no answer and no wake line of it
                 time.sleep(0.2)
@@ -318,12 +351,16 @@ class SupervisorCore(RestoreMixin):
                 self.handle_prompt(prompt)
             self.check_deadline()
             if now() - checked >= PROGRESS_S:
+                if self.check_loss(force=True):  # before the progress writes the state
+                    break
                 checked = now()
                 self.track_progress()
                 self.check_wake()
                 self.record_router_pids()
             time.sleep(0.2)
         time.sleep(0.3)  # let the reader drain
+        if self.check_loss(force=True, ended=self.proc.returncode == 0):
+            return self.proc.returncode
         self.track_progress()
         # a crashed attempt must not leave a pending task for the next attempt's first commit
         self.end_waits(fire_stop=False)
@@ -354,6 +391,7 @@ class SupervisorCore(RestoreMixin):
         # Registered first, then checked: either flow stop sees this session, or the session
         # sees the stop. This holds when the launcher was interrupted and holds no flow lock.
         problem = launch_problem(self.meta.get('flow'))
+        self.start_watch()
         if problem:
             self.state['status'] = 'stopped'
             self.state['last_error'] = problem
@@ -367,7 +405,11 @@ class SupervisorCore(RestoreMixin):
         max_restarts = int(self.meta.get('max_restarts', 5))
         streak, last_sig = 0, None
         while True:
+            if self.check_loss(force=True):
+                return  # a loss that ended the run: it is reported, and nothing starts
             rc = self.attempt()
+            if self.lost:
+                return
             if isinstance(rc, ResumeBlocked):
                 self.state['status'] = 'failed'
                 self.state['last_error'] = str(rc)
@@ -474,6 +516,8 @@ class SupervisorCore(RestoreMixin):
         """Sleep while serving the inbox; False when a stop or an account switch arrived."""
         end = now() + delay
         while now() < end:
+            if self.check_loss():
+                return False
             self.process_inbox()
             if self.stop_requested:
                 self.state['status'] = 'stopped'

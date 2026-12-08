@@ -27,8 +27,9 @@ stored. The record of `session.json` is the account of the runner, so it is neve
 Each switch gives one decision of kind `switch` in the log of the holder (`log_change`).
 
 Who is the chat: only the owner chat records. For a flow it is the owner of `flow.json`; for a
-chain it is the owner of the newest session. A process with no chat id, a runner process
-(`AUTOPILOT_SESSION` is set) and any other chat record nothing. These places observe:
+chain it is the owner of the newest session. A host that gives no chat id is the chat of a holder
+with no owner, and of no other one. A runner process (`AUTOPILOT_SESSION` is set) and any other
+chat record nothing. These places observe:
 
 - `flow start`, when it has a chat id.
 - `flow next` (`flowwatch.flow_next`): that chat becomes the owner first, so the account of a new
@@ -151,6 +152,11 @@ def owner_of(holder, info):
     return chain(holder)[-1][1].get('owner')
 
 
+def owns(holder, info, chat):
+    """True when `chat` owns the holder. A host with no chat id (None) owns one with no owner."""
+    return (owner_of(holder, info) or None) == (chat or None)
+
+
 def observe(holder, current, chat, login_only=False):
     """Record that `chat` runs under the account `current` now; True when that changes the holder.
 
@@ -159,7 +165,8 @@ def observe(holder, current, chat, login_only=False):
     login_only: record a new login in the folders of the stored account, and no other folder. A
     process that waits long has the folders of its start, and the chat can have newer ones.
     """
-    if not chat or os.environ.get('AUTOPILOT_SESSION') or account.fields_of(current) is None:
+    chat = chat or None
+    if os.environ.get('AUTOPILOT_SESSION') or account.fields_of(current) is None:
         return False
     try:
         info = load_holder(holder)
@@ -188,7 +195,7 @@ def may_record(holder, info, current, chat, login_only):
     """True when `chat` owns the holder and, for login_only, has the folders of its account."""
     if login_only and account.fields_of(info.get('chat_account')) != account.fields_of(current):
         return False
-    return owner_of(holder, info) == chat
+    return owns(holder, info, chat)
 
 
 def note_account(info, current, chat):

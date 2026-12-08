@@ -11,7 +11,8 @@ from pathlib import Path
 from . import common, journal
 from .common import now, read_json
 from .backlog import items_merged, mark_merged, readme_template, readme_text, story_items
-from .design import parse_steps, render_steps
+from .cleanup import clean_story
+from .design import parse_steps, render_steps, story_text
 from .flows import (
     FlowError, add_history, edit_flow, free_dependents, ready_steps, require_flow,
     run_flow_command, set_step, step_id, with_lease)
@@ -21,12 +22,13 @@ from .steps import (
     NAV, begin_op, commit_paths, git, git_ok, is_ancestor, push_branch, read_text,
     require_checkout, require_epic, require_step, tail)
 
-MERGE_STEPS = ('begin', 'merge', 'table', 'push', 'done')
+MERGE_STEPS = ('begin', 'merge', 'table', 'push', 'done', 'cleanup')
 TRAILER = 'autopilot-merge'  # the trailer of a table commit: autopilot-merge: <story id>
 
 
 def last_run(flow, sid):
     """(session, status) of the newest run session of a story, or (None, None)."""
+    common.on_sessions(flow)
     root = common.state_root() / 'sessions'
     found = []
     for d in (root.iterdir() if root.is_dir() else ()):
@@ -110,21 +112,27 @@ def merge_commit(wt, sha, message):
 def committed(wt, rel):
     """The text of rel in HEAD of wt, or None when HEAD has no such file.
 
-    The verified baseline of a rewrite: a killed write can leave the working file torn. The
-    bytes come as Git stores them (run_quiet would strip the last newline).
+    The verified baseline of a rewrite: a killed write can leave the working file torn.
     """
-    if git(wt, 'cat-file', '-e', f'HEAD:{rel}')[0] != 0:
+    data = committed_bytes(wt, rel)
+    return None if data is None else data.decode('utf-8', errors='replace')
+
+
+def committed_bytes(wt, rel, ref='HEAD'):
+    """The bytes of rel in ref as Git stores them (run_quiet would strip the last newline), or
+    None when ref has no such file."""
+    if git(wt, 'cat-file', '-e', f'{ref}:{rel}')[0] != 0:
         return None
     try:
-        res = subprocess.run(['git', 'cat-file', 'blob', f'HEAD:{rel}'], cwd=str(wt),
+        res = subprocess.run(['git', 'cat-file', 'blob', f'{ref}:{rel}'], cwd=str(wt),
                              capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
                              **common.NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise FlowError(f'cannot read {rel} of HEAD in {wt}: {exc}')
+        raise FlowError(f'cannot read {rel} of {ref} in {wt}: {exc}')
     if res.returncode != 0:
-        raise FlowError(f'cannot read {rel} of HEAD in {wt}: '
+        raise FlowError(f'cannot read {rel} of {ref} in {wt}: '
                         f"{tail(res.stderr.decode('utf-8', errors='replace'))}")
-    return res.stdout.decode('utf-8', errors='replace')
+    return res.stdout
 
 
 def epic_texts(flow, sid, wt, items):
@@ -148,6 +156,24 @@ def epic_texts(flow, sid, wt, items):
     return texts
 
 
+def require_no_revision(flow, sid, wt):
+    """FlowError when the design in wt has an edit with no commit: the table commit writes over
+    the file, so a revision that waits for its approval would be lost.
+
+    An edit of the story table only is output, and the start of the new text is a torn write.
+    """
+    rel = require_flow(flow)['design']['path']
+    path = Path(wt) / rel
+    if not path.is_file():
+        return
+    work, head = read_text(path), committed(wt, rel)
+    new = epic_texts(flow, sid, wt, [])[rel]
+    if new.startswith(work) or story_text(work) == story_text(head):
+        return
+    raise FlowError(f'{rel} has changes with no commit in {wt}: get the revision approved and '
+                    'run design start, or restore the file, then merge again')
+
+
 def update_epic_files(flow, sid, wt, items):
     """Render the story table with sid done and add the README links of its backlog items.
 
@@ -155,6 +181,7 @@ def update_epic_files(flow, sid, wt, items):
     after a kill writes the same text. Returns the paths to commit (only the changed ones are
     committed).
     """
+    require_no_revision(flow, sid, wt)
     texts = epic_texts(flow, sid, wt, items)
     for rel, text in texts.items():
         path = Path(wt) / rel
@@ -208,7 +235,8 @@ def merge_step(flow, sid):
     story and the published commit), so a rerun after a kill continues at the first open step
     and makes no second merge commit, table commit, push or history line. A retry checks the
     run again (it can be resumed meanwhile). A conflict aborts the merge and blocks the story
-    with the conflicting files. Locks: the operation lock, git_lock, the story publish lock (a
+    with the conflicting files. After `done`, cleanup removes the story worktree and branches
+    (cleanup.clean_story); a second merge of a done story tries that again. Locks: the operation lock, git_lock, the story publish lock (a
     publish of the story in progress ends first). Before it, every other story's unfinished
     merge is rolled forward (settle_pending).
     """
@@ -285,12 +313,13 @@ def merge_locked(flow, sid, ops):
                                 step.get('conflict_sha') == sha)
     if state == 'done' and not resume:
         return dict(result, state='done', already=True, merged_sha=step.get('merged_sha'),
-                    ready=ready_steps(info))
+                    ready=ready_steps(info), cleanup=clean_story(flow, sid))
     require_checkout(wt, branch)  # before the abort: another branch has its own merge
     abort_leftover(wt)
     retry = state == 'merging' and bool(sha) and step.get('merging_sha') == sha
     if not (ended and resume):
         check_run(flow, sid, step, state, wt, branch, retry)
+        require_no_revision(flow, sid, wt)  # before the merge: nothing is half done then
     j = begin_op(ops, 'merge', sid, params=params, steps=MERGE_STEPS,
                  reconcile=lambda old: settle_older(flow, sid, old))
     result.update(published_sha=sha, retry=retry)
@@ -378,11 +407,13 @@ def merge_locked(flow, sid, ops):
             and now_step.get('published_sha') == sha else None
 
     done = j.step('done', lambda: finish_merge(flow, sid, wt), check=done_already)
+    cleaned = j.step('cleanup', lambda: clean_story(flow, sid))
     resumed = j.resumed
     j.finish()
     return dict(result, merge_commit=merged.get('merge_commit'), table_commit=made['commit'],
                 pushed=pushed, state='done', merged_sha=done['merged_sha'],
                 unblocked=done.get('unblocked', []), ready=ready_steps(require_flow(flow)),
+                cleanup=cleaned,
                 **({'resumed': True} if resumed else {}))
 
 

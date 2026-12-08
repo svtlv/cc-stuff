@@ -1,4 +1,7 @@
 """Autopilot 2: backlog items, the flow record, the lock file and the publish commit."""
+import argparse
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,12 +11,16 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import backlog, common  # noqa: E402
+from autopilot_driver import backlog, common, flows, runcmd, sessions  # noqa: E402
 import test_autopilot as v1  # noqa: E402  (not `import Publish`: its tests would run twice)
 
 git = v1.git
@@ -28,6 +35,12 @@ def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding='utf-8')
     return path
+
+
+def backlog_state(env, flow):
+    """The item states of the flow record."""
+    path = Path(env['AUTOPILOT_STATE_DIR']) / 'flows' / flow / 'backlog.json'
+    return [e['state'] for e in json.loads(path.read_text(encoding='utf-8'))['items'].values()]
 
 
 class FileLock(unittest.TestCase):
@@ -400,6 +413,142 @@ class FlowRecord(BacklogRepo):
         self.assertEqual((out['step'], out['readme']), (None, 'added'))
 
 
+class BaseCheckout(BacklogRepo):
+    """A flow keeps its items out of the checkout where it started."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = unittest.mock.patch.dict(os.environ, {
+            k: self.env[k] for k in (*IDENTITY, 'AUTOPILOT_STATE_DIR', 'AUTOPILOT_CONFIG',
+                                     'RALPHEX_CONFIG_DIR')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def flow_json(self, kind='simple', **fields):
+        common.write_json(self.state / 'flows/f1/flow.json',
+                          {'flow': 'f1', 'kind': kind, 'repo': str(self.repo), 'steps': {},
+                           **fields})
+
+    def session(self, kind, repo):
+        common.write_json(self.state / 'sessions' / f'20261201-100000-{kind}-0001/session.json',
+                          {'kind': kind, 'flow': 'f1', 'repo': str(repo)})
+
+    def output(self, folder, *argv):
+        return subprocess.check_output(['git', *argv], cwd=folder, text=True).strip()
+
+    def status(self, folder=None):
+        return self.output(folder or self.repo, 'status', '--porcelain', '--untracked-files=all')
+
+    def held(self):
+        return self.state / 'flows/f1/backlog' / f'{DAY}-cache-clear.md'
+
+    def test_an_item_waits_in_the_flow_folder_until_the_flow_has_its_worktree(self):
+        self.flow_json(kind='pending')
+        out = self.add(extra=['--flow', 'f1'])
+        self.assertEqual((out['created'], out['pending'], out['worktree']), (True, True, None))
+        self.assertTrue(out['readme'].startswith('skipped: pending'))
+        self.assertEqual(Path(out['path']), self.held())
+        self.assertIn('# Clear the cache', self.held().read_text(encoding='utf-8'))
+        self.assertEqual(self.status(), '')
+        entry = self.record()['items']['cache-clear']
+        self.assertEqual((entry['state'], entry['worktree'], entry['branch']),
+                         ('pending', None, None))
+        listed = self.drive('backlog', 'list', '--flow', 'f1')['items']
+        self.assertEqual((listed[0]['state'], listed[0]['exists']), ('pending', True))
+        # a pending item is never lost: no second copy, also from another worktree
+        other = self.worktree('wt', 'other')
+        again = self.add(cwd=other, extra=['--flow', 'f1'])
+        self.assertEqual((again['created'], Path(again['path'])), (False, self.held()))
+        self.assertEqual(self.items(other), [])
+        error = self.add(key='k2', extra=['--flow', 'f1'], code=1)['error']
+        self.assertIn('choose another --slug', error)
+
+    def test_the_base_checkout_is_refused_when_the_flow_has_its_worktree(self):
+        for name, fields in (('epic', {'epic': {'worktree': str(self.base / 'epic-wt')}}),
+                             ('run', {'run': {'path': str(self.base / 'run-wt')}})):
+            with self.subTest(name):
+                wt = self.worktree(f'{name}-wt', f'{name}/x')
+                self.flow_json(**fields)
+                error = self.add(key=name, slug=name, extra=['--flow', 'f1'], code=1)['error']
+                self.assertIn(f'is the base checkout of flow f1: add the item in the {name} '
+                              f'worktree {wt}', error)
+                self.assertEqual(self.status(), '')
+                self.assertFalse(self.state.joinpath('flows/f1/backlog.json').exists()
+                                 and name in self.record()['items'])
+                out = self.add(key=name, slug=name, cwd=wt, extra=['--flow', 'f1'])
+                self.assertEqual((out['created'], out['readme']), (True, 'added'))
+        # a worktree that is gone holds nothing: the item waits again
+        self.flow_json(run={'path': str(self.base / 'removed')})
+        self.assertTrue(self.add(extra=['--flow', 'f1'])['pending'])
+
+    def test_the_epic_worktree_keeps_its_navigation_for_design_publish(self):
+        wt = self.worktree('epic-wt', 'epic/x')
+        self.flow_json(kind='complex', epic={'worktree': str(wt)})
+        out = self.add(cwd=wt, extra=['--flow', 'f1'])
+        self.assertTrue(out['readme'].startswith('skipped: the epic worktree'))
+        self.assertEqual(self.status(wt), f"?? {out['file']}")  # a story merge is not blocked
+        [landed] = backlog.land_items('f1', wt)
+        self.assertEqual((landed['file'], landed['readme']), (out['file'], 'added'))
+
+    def test_a_simple_flow_that_runs_here_writes_here(self):
+        self.flow_json()
+        self.session('plan', self.repo)  # a plan session is no run
+        self.assertTrue(self.add(key='k0', slug='early', extra=['--flow', 'f1'])['pending'])
+        self.session('run', self.repo)
+        out = self.add(extra=['--flow', 'f1'])
+        self.assertEqual((out['readme'], self.items()), ('added', [f'{DAY}-cache-clear.md']))
+        self.flow_json(kind='complex')
+        self.assertTrue(self.add(key='k2', slug='other', extra=['--flow', 'f1'])['pending'])
+
+    def test_run_new_worktree_commits_the_pending_items(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        plan = write(self.repo / 'docs/plans/20261116-add-cache.md', '### Task 1: a\n- [ ] a\n')
+        item = self.add(extra=['--flow', flow])
+        self.assertTrue(item['pending'])
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.repo)
+        args = argparse.Namespace(plan=plan.relative_to(self.repo).as_posix(), cli_args=[],
+                                  force=False, max_restarts=1, flow=flow, new_worktree=True,
+                                  worktree_path=None)
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'launch_reserved',
+                                           return_value={'session': 'S1'}) as launch, \
+                contextlib.redirect_stdout(io.StringIO()):
+            runcmd.cmd_run(args)
+        os.chdir(cwd)
+        wt = launch.call_args.args[-1]['worktree']
+        path = Path(wt['path'])
+        self.assertEqual(wt['pending'], {'cache-clear': item['file']})
+        self.assertEqual(self.output(path, 'rev-list', '--count', 'master..HEAD'), '1')
+        committed = self.output(path, 'show', '--name-only', '--format=', 'HEAD').split()
+        self.assertEqual(sorted(committed), sorted([
+            'docs/plans/20261116-add-cache.md', 'docs/backlog/README.md', item['file']]))
+        self.assertIn(Path(item['file']).name, self.readme(path))
+        self.assertEqual((self.status(), self.status(path)), ('', ''))
+        entry = json.loads((self.state / 'flows' / flow / 'backlog.json')
+                           .read_text(encoding='utf-8'))['items']['cache-clear']
+        self.assertEqual((entry['state'], Path(entry['worktree']), entry['branch']),
+                         ('written', path, 'add-cache'))
+        info = flows.load_flow(flow)
+        self.assertEqual(info['run'], {'path': wt['path'], 'branch': 'add-cache', 'base': 'master'})
+        error = self.add(key='k2', slug='later', extra=['--flow', flow], code=1)['error']
+        self.assertIn(f"the run worktree {wt['path']}", error)
+
+    def test_write_pending_is_safe_to_run_again_and_keeps_a_taken_name(self):
+        self.flow_json()
+        item = self.add(extra=['--flow', 'f1'])
+        wt = self.worktree('wt', 'other')
+        first = backlog.write_pending('f1', wt)
+        self.assertEqual(first, ({'cache-clear': item['file']},
+                                 [item['file'], 'docs/backlog/README.md']))
+        self.assertEqual(backlog.write_pending('f1', wt), first)
+        self.assertEqual(self.readme(wt).count(f'({DAY}-cache-clear.md)'), 1)
+        write(wt / item['file'], 'another item\n')
+        self.assertEqual(backlog.write_pending('f1', wt), ({}, []))
+        self.assertEqual(self.record()['items']['cache-clear']['state'], 'pending')
+
+
 class PublishBacklog(unittest.TestCase):
     """The backlog commit on the real Git and bare-remote fixture of the Publish tests."""
     setUp, session, work, publish = (v1.Publish.setUp, v1.Publish.session, v1.Publish.work,
@@ -461,6 +610,39 @@ class PublishBacklog(unittest.TestCase):
                                          cwd=self.repo, text=True)
         self.assertEqual(status.strip(), '?? docs/backlog/user-draft.md')
         self.assertTrue(draft.exists())
+
+    def pending(self, flow):
+        """An item added in the base checkout before the run of the flow."""
+        self.env.update(IDENTITY)
+        state = Path(self.env['AUTOPILOT_STATE_DIR'])
+        common.write_json(state / 'flows' / flow / 'flow.json',
+                          {'flow': flow, 'kind': 'simple', 'repo': str(self.repo), 'steps': {},
+                           'baseline': {}})
+        item = self.add(self.repo, 'cache-clear', flow)
+        self.assertTrue(item['pending'])
+        return item
+
+    def test_publish_writes_the_items_that_are_still_pending(self):
+        for in_worktree in (True, False):
+            with self.subTest(in_worktree=in_worktree):
+                branch = 'add-cache' if in_worktree else 'add-index'
+                item = self.pending(f'f{self.n + 1}')
+                folder = self.work(branch, worktree=in_worktree)
+                sid = self.session('master', plan=f'docs/plans/20261116-{branch}.md')
+                out = self.publish(sid)
+                self.assertEqual(out['backlog']['files'],
+                                 [item['file'], 'docs/backlog/README.md'], out)
+                self.assertEqual(self.remote_head(branch), out['backlog']['commit'])
+                self.assertTrue((folder / item['file']).is_file())
+                listed = backlog_state(self.env, f'f{self.n}')
+                self.assertEqual(listed, ['written'])
+
+    def test_publish_mode_off_keeps_the_item_pending(self):
+        item = self.pending('f1')
+        folder = self.work('add-cache')
+        self.publish(self.session('master'), '--mode', 'off')
+        self.assertFalse((folder / item['file']).exists())
+        self.assertEqual(backlog_state(self.env, 'f1'), ['pending'])
 
     def test_a_run_without_backlog_files_has_no_backlog_commit(self):
         self.work('add-cache')

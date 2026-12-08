@@ -207,8 +207,7 @@ class SessionSwitch:
         claim = (info.get('workers') or {}).get(self.worker) or {}
         if claim.get('state') == 'active':
             return True
-        chat = host_session_id()
-        return bool(chat) and chataccount.owner_of(self.holder, info) == chat
+        return chataccount.owns(self.holder, info, host_session_id())
 
     def add_to(self, out):
         """Put what the switch did into the report `out` of the watch (`account_changed`)."""

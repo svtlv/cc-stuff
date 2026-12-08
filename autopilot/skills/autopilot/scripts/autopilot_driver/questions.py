@@ -21,11 +21,12 @@ from . import common, delivery, qshow
 from .common import OTHER, now, read_json
 from .timing import fmt_duration, load_policy, NOT_ASKED, parse_duration
 from .watch import one_line, queue_lock
+from .design import blob_hash, flow_design_rel
 from .delivery import (
     find_session, flow_log, move_questions, OPEN, open_prompt_of, prompt_question, save, STALE)
 from .qshow import DRAFT_ACTIONS, never_expires, prompt_shape, YESNO
 from .flows import (
-    FlowError, blob_hash, design_rel, flow_questions, load_flow, renew_lease, require_flow,
+    FlowError, flow_questions, load_flow, renew_lease, require_flow,
     run_flow_command, story_label, unanswered, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
@@ -282,7 +283,7 @@ def design_review(flow, info, path, kind):
     path = Path(path)
     if not path.is_file():
         raise QuestionError(f'epic file not found: {path}')
-    return {'path': design_rel(path, info['repo']), 'blob': blob_hash(path.read_bytes())}
+    return {'path': flow_design_rel(path, info), 'blob': blob_hash(path.read_bytes())}
 
 
 def question_story(info, sender, session_dir):
@@ -507,9 +508,9 @@ def extend(qid, by='30m', never=False):
 def wait(qid, timeout=240):
     """Block until the question is answered, stale or cancelled, or timeout seconds pass."""
     flow, _ = parse_qid(qid)
-    require_flow(flow)
     end = time.monotonic() + max(0, timeout)
     while True:
+        require_flow(flow)  # a state folder lost during the wait comes back from the mirror
         with queue_lock(flow):
             questions = sweep(flow)
             q = pick(questions, qid)

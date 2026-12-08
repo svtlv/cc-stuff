@@ -307,6 +307,7 @@ class Journal:
         rerun after the delete (crash point .closed) finds it and logs nothing twice."""
         self._usable()
         common.crash_point(f'{self.kind}.end')
+        common.on_removed(self.path)  # first the mirror: a finished journal never comes back
         with contextlib.suppress(FileNotFoundError):
             self.path.unlink()
         common.fsync_dir(self.path.parent)

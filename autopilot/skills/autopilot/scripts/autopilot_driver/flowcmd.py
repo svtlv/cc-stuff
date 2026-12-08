@@ -1,4 +1,5 @@
-"""The flow commands: flow start, kind, status, claim, release and stop; design check and step.
+"""The flow commands: flow start, kind, status, claim, release, stop and cleanup; design check
+and step.
 
 `flow kind` records the triage result of a pending flow once. `flow stop` stops a whole
 flow: the flow becomes `stopping`, so start_session refuses every new runner launch of it;
@@ -12,6 +13,7 @@ from pathlib import Path
 from . import common
 from .common import die, log_decision, now
 from . import chataccount, design, questions, waiting
+from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
     edit_flow, FIRST_STAGE, flow_sessions, FlowError, KINDS, load_flow, PENDING, release,
@@ -145,7 +147,8 @@ def cmd_flow_start(args):
     def start():
         info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan)
         # a switch before the first `flow next` is then a switch too
-        chataccount.record_chat(info['flow'], info['owner'])
+        if info['owner']:
+            chataccount.record_chat(info['flow'], info['owner'])
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],
@@ -168,6 +171,10 @@ def cmd_flow_status(args):
         settle_stop(args.flow)
         return waiting.status_view(args.flow)
     run_flow_command(current)
+
+
+def cmd_flow_cleanup(args):
+    run_flow_command(clean_flow, args.flow)
 
 
 def cmd_flow_stop(args):
