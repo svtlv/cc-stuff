@@ -5,7 +5,7 @@ from pathlib import Path
 
 from . import common
 from .common import die, emit
-from .ini import cli_config_paths, merged
+from .ini import cli_config_paths, runner_settings
 from .worktree import (
     dirty_snapshot, file_state, flow_baseline, porcelain_paths, restore_paths, session_changes,
     worktree_of)
@@ -25,7 +25,7 @@ def plan_branch(meta):
 
 
 def on_default_branch(repo, branch, cfg=None):
-    cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
+    cfg = cfg if cfg is not None else runner_settings(cli_config_paths(repo))
     default = (cfg.get('default_branch') or default_branch(repo) or '').removeprefix('origin/')
     return branch == default if default else branch in ('main', 'master')
 
@@ -93,7 +93,7 @@ def implementation_place(repo, cfg=None, plan=None, baseline=None, branch_name=N
     a feature branch, recommend staying here. use_worktree = true has no per-run off switch, so it
     blocks every run that must stay here.
     """
-    cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
+    cfg = cfg if cfg is not None else runner_settings(cli_config_paths(repo))
 
     def git(*argv):
         code, out = common.run_quiet(['git', *argv], cwd=repo)

@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import capabilities, common, gate, remotes, routecheck, toolcheck, tools
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
-from .ini import merged, redact, router_config_paths
+from .ini import merged, redact, router_config_paths, runner_settings
 
 AGENTS = tools.AGENTS
 LOGINS = {'claude': 'claude auth login', 'codex': 'codex login'}
@@ -157,7 +157,7 @@ def from_repository(repo, cli_args, key):
     if gate.flag_value(cli_args, '--config-dir') \
             and toolcheck.inside(os.path.realpath(shared), repo):
         files.append(shared)
-    return key in merged(files).get('', {})
+    return key in runner_settings(files)
 
 
 def router_files(repo):

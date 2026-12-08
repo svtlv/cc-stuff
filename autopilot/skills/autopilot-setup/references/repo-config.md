@@ -25,8 +25,10 @@ of them.
      wrapper and agrouter, no external review (Recommended when only Codex
      is usable, or the user prefers Codex). Skip Claude plan review when
      Claude is unavailable; regular Codex code reviews still run.
-   Offer only usable CLIs, based on `reviews.claude` and `reviews.codex`.
-   When neither is usable, offer login or installation before continuing.
+   Offer only usable CLIs: `reviews.claude` for the Claude setup,
+   `reviews.codex_executor` (Codex for the work) for the Codex setup.
+   `reviews.codex` is only for reviews. When neither setup is usable, offer
+   login or installation before continuing.
    An existing `executor` line is the current
    choice. The runner plans and executes through these two protocols whatever agent
    runs this skill ("The Work Itself" in `../../autopilot/references/hosts.md`).

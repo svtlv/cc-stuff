@@ -150,8 +150,8 @@ found after the install, fix `PATH` as `install.md` describes.
 
 When `claude` or `codex` is unusable, explain `reviews.<cli>.reason` and
 offer installation or login, or continue with the usable CLI and skip the
-unavailable model's reviews. Offer to disable a missing or unwanted CLI for
-routing in Stage 4.
+unavailable model's reviews. For Codex work, read `reviews.codex_executor`
+instead. Offer to disable a missing or unwanted CLI for routing in Stage 4.
 
 ## Stage 4 — Config
 

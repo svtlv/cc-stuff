@@ -11,7 +11,8 @@ from . import (capabilities, classifier, common, configchanges, gate, jobs, noti
 from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
 from .findcli import find_cli
-from .ini import cli_config_paths, ini_active, is_false, merged, redact, router_config_paths
+from .ini import (cli_config_paths, ini_active, is_false, merged, redact, router_config_paths,
+                  runner_settings)
 from .timing import autopilot_config_paths, load_policy, POLICY
 from .templates import OBSOLETE_SECTIONS
 from .docsconfig import claude_docs, doc_drift, parse_wrapper
@@ -123,8 +124,8 @@ def cmd_config_summary(args):
     if not repo:
         die('not inside a git repository')
     cpaths, rpaths = cli_config_paths(repo), router_config_paths(repo)
-    glob, local = merged([cpaths[0]]).get('', {}), merged([cpaths[1]]).get('', {})
-    eff = merged(cpaths).get('', {})
+    glob, local = runner_settings(cpaths[:1]), runner_settings(cpaths[1:])
+    eff = runner_settings(cpaths)
 
     def prop(key, default=None):
         source = 'local' if key in local else 'global' if key in glob else 'default'

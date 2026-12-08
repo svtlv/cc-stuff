@@ -445,6 +445,22 @@ def merged(paths):
     return data
 
 
+def runner_settings(paths):
+    """{key: value} of the runner config files paths as ralphex reads them; a later file wins.
+
+    See ralphex_items for the lines. Quotes around a value are dropped, and an empty value
+    sets nothing, so the value of an earlier file stays.
+    """
+    data = {}
+    for path in paths:
+        if path.exists():
+            layer = {key: unquote(value).strip()
+                     for _, _, section, key, value in ralphex_items(read_config(path))
+                     if section is None and key is not None}
+            data.update((key, value) for key, value in layer.items() if value)
+    return data
+
+
 def config_unset(args):
     """Comment out a key so it inherits again (global config or default)."""
     path = Path(args.file).expanduser()

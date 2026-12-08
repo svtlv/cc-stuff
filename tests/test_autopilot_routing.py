@@ -461,7 +461,7 @@ class Failures(RouteCase):
 
     def test_an_unreadable_runner_config_leaves_the_docs_out(self):
         self.router(decision())
-        with unittest.mock.patch.object(routing, 'merged', side_effect=OSError('denied')):
+        with unittest.mock.patch.object(routing, 'runner_settings', side_effect=OSError('denied')):
             out = self.route()
         self.assertEqual(out['model'], 'opus')
         self.assertFalse([a for a in self.runs[0]['argv'] if a.startswith('--doc')])

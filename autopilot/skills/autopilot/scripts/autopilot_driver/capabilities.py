@@ -11,8 +11,8 @@ from . import common
 from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
-from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config, redact,
-                  router_config_paths, unquote)
+from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config,
+                  redact, router_config_paths, runner_settings, unquote)
 from .docsconfig import parse_wrapper
 from .updates import runner_version, tool_info
 
@@ -412,7 +412,7 @@ def review_capability(repo, cfg=None, existing=False):
     `codex` for reviews and `codex_executor` for the work. existing: a new session of an
     existing flow, where a failed sandbox does not change the work.
     """
-    cfg = cfg if cfg is not None else merged(cli_config_paths(repo)).get('', {})
+    cfg = cfg if cfg is not None else runner_settings(cli_config_paths(repo))
     rcfg = merged(router_config_paths(repo))
     executor = executor_of(cfg)
     # "[cli.X] enabled = false" only matters where X is reached through the router: a direct

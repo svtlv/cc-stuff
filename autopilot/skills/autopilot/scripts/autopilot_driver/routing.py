@@ -51,8 +51,8 @@ from .capabilities import router_catalog
 from .classifier import PROVIDERS as KNOWN_PROVIDERS
 from .docsconfig import claude_docs
 from .gate import router_needed
-from .ini import (cli_config_paths, config_lines, key_name, merged, read_config, section_name,
-                  split_key, unquote)
+from .ini import (cli_config_paths, config_lines, key_name, read_config, runner_settings,
+                  section_name, split_key, unquote)
 
 HOSTS = ('claude', 'codex')
 TYPES = ('watch', 'plan', 'run', 'review')
@@ -195,7 +195,7 @@ def routing_docs(repo):
     try:
         paths = cli_config_paths(repo)
         # read each layer once: the check of the source and the doc paths use the same text
-        layers = [merged([path]).get('', {}) for path in paths]
+        layers = [runner_settings([path]) for path in paths]
         cfg = {}
         for layer in layers:
             cfg.update(layer)

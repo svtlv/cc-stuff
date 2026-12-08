@@ -934,6 +934,8 @@ class SelectedCommands(CheckCase):
         in_repo = f'tools/my-agent{EXE}'
         for text, item in ((f'claude_command = {in_repo}\n', 'agent:claude'),
                            ('claude_command = my-agent\n', 'agent:claude'),
+                           ('claude_command: my-agent\n', 'agent:claude'),
+                           (f'[DEFAULT]\nclaude_command = "{in_repo}"\n', 'agent:claude'),
                            (f'executor = codex\ncodex_command = {in_repo}\n', 'agent:codex'),
                            ('executor = codex\ncodex_command = my-agent\n', 'agent:codex')):
             with self.subTest(config=text):

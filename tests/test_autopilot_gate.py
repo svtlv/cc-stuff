@@ -594,6 +594,29 @@ class Agents(GateCase):
         self.remove('claude')
         self.assertEqual(self.names(cli_args=('--codex',)), [])
 
+    def test_the_settings_are_read_as_ralphex_reads_them(self):
+        self.remove('codex')
+        for text in ('claude_command = "claude"\n', "claude_command: 'claude'\n",
+                     '[DEFAULT]\nclaude_command = `claude`\n', 'claude_command = ""\n'):
+            with self.subTest(found=text):
+                self.direct(text)
+                self.assertEqual(self.names(), [])
+        for text in ('claude_command: no-claude\n', '[DEFAULT]\nclaude_command = "no-claude"\n'):
+            with self.subTest(missing=text):
+                self.direct(text)
+                self.assertEqual(self.names(), ['agent'])
+        self.direct('executor: "codex"\n')
+        item, = self.items()
+        self.assertIn('Codex executor', item['text'])
+
+    def test_an_empty_value_keeps_the_global_one(self):
+        self.remove('codex')
+        self.global_ralphex('claude_command = no-claude\n')
+        for text in ('claude_command =\n', 'claude_command = ""\n'):
+            with self.subTest(text=text):
+                self.direct(text)
+                self.assertEqual(self.names(), ['agent'])
+
     def test_a_configured_claude_command_is_the_checked_one(self):
         self.direct('claude_command = tools/my-claude\n')
         self.remove('codex')

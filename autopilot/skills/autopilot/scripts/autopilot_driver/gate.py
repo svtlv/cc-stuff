@@ -16,8 +16,8 @@ from .capabilities import (base_command, CLAUDE_LOGGED_OUT, CODEX_LOGGED_OUT, co
                            executor_of, executor_state)
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
-from .ini import (cli_config_paths, ini_active, is_secret_key, merged, read_config, redact,
-                  router_config_paths, unquote)
+from .ini import (cli_config_paths, ini_active, is_secret_key, read_config, redact,
+                  router_config_paths, runner_settings, unquote)
 from .templates import CONFIG_DEST, config_state
 
 PYTHON_MIN = (3, 9)
@@ -58,7 +58,7 @@ def config_paths(repo, cli_args=()):
 def effective_config(repo, cli_args=()):
     """The runner settings that a run with these flags uses: the flags over the repository file
     over the global file. `executor` is `codex` with `--codex`."""
-    cfg = merged(config_paths(repo, cli_args)).get('', {})
+    cfg = runner_settings(config_paths(repo, cli_args))
     for flag, key in (('--claude-command', 'claude_command'), ('--claude-args', 'claude_args')):
         value = flag_value(cli_args, flag)
         if value is not None:
@@ -85,7 +85,7 @@ def router_needed(repo, cfg=None):
     paths = cli_config_paths(repo)
     if not repo or not paths[-1].exists():
         return True
-    return routes_through_router(repo, merged(paths).get('', {}) if cfg is None else cfg)
+    return routes_through_router(repo, runner_settings(paths) if cfg is None else cfg)
 
 
 def repo_config_states(repo, cfg):
