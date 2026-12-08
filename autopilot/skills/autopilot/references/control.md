@@ -86,6 +86,8 @@ run unwatched ≥ 10 min with news (task done, failure, question, end)
     ├─ owner tab can be typed into ─► types one line into it ─► the agent reads a user message ─► reattach
     │    (Orca tab, tmux, WezTerm, kitty or iTerm2)
     │
+    ├─ else, an Orca chat of a flow ─► `orca agent send` ─► the chat reads a user message ─► reattach
+    │
     └─ otherwise ─► desktop notification (macOS, Linux) ─► the user opens the chat ─► hook or skill ─► reattach
 ```
 **Note:** typing works with Claude Code, Codex, Gemini or any other agent
@@ -112,7 +114,7 @@ decision log of the session.
 |---|---|
 | Any agent CLI in an Orca tab, tmux, WezTerm, kitty (remote control on) or iTerm2 | The typed wake line |
 | Any agent CLI in another terminal (Terminal.app, VS Code, Windows Terminal) | The notification |
-| Orca chat sessions | Orca's own "Continue where you left off" |
+| Orca chat sessions | The line through `orca agent send` for a flow, else the notification; also Orca's own "Continue where you left off" |
 | Claude Code, also | Optional chat wake cron (below) |
 
 Waking is always on and is not configurable.
@@ -120,6 +122,8 @@ Waking is always on and is not configurable.
 The tab is recorded from the terminal's own variables (`ORCA_TERMINAL_HANDLE`,
 `TMUX_PANE`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `ITERM_SESSION_ID`) by `run`
 and by every `next` or `wait`, so it always points at the chat that watched last.
+`flow start` and `flow next` also record an Orca chat (`ORCA_AGENT_SESSION_ID`)
+("The Wake Targets" in `driver.md`).
 
 ### Chat Wake Cron (Claude Code, Optional)
 

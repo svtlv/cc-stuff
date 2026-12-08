@@ -29,7 +29,8 @@ sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import temp_home  # noqa: E402,F401  (before the driver: no test reads the real home)
 from autopilot_driver import (cli, common, control, hostenv, jobs, layout,  # noqa: E402
-                              plancheck, probe, procinfo, sessions, sleepguard, supervisor, watch)
+                              plancheck, probe, procinfo, sessions, sleepguard, supervisor, wake,
+                              watch)
 
 # the session variables that an Orca chat, Claude Code and Codex set
 SESSION_VARS = {
@@ -1494,7 +1495,7 @@ class RunnerSurvives(unittest.TestCase):
                                            lambda *a, **k: self.stopped.append(('kill_tree',) + a)),
                 unittest.mock.patch.object(supervisor.Supervisor, 'kill_child',
                                            lambda sup: self.stopped.append(('kill_child',))),
-                unittest.mock.patch.object(supervisor.attention, 'notify'),
+                unittest.mock.patch.object(wake, 'notify'),
                 unittest.mock.patch.object(supervisor.attention, 'WAKE_AFTER_S', 0),
                 unittest.mock.patch.object(common, 'run_quiet', return_value=(0, ''))):
             patch.start()
@@ -1549,7 +1550,7 @@ class RunnerSurvives(unittest.TestCase):
     def test_a_wake_by_notification(self):
         self.write_meta(tab=None)
         self.wake()
-        supervisor.attention.notify.assert_called_once()
+        wake.notify.assert_called_once()
         self.assert_runner_alive()
 
     def test_the_end_of_the_run_and_the_linger_of_the_supervisor(self):

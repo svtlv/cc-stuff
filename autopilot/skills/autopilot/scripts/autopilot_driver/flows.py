@@ -13,7 +13,7 @@ from .common import FLOW_ID_RE, die, emit, now, read_json, session_active, write
 from .design import (
     ACTIVE_STATES, MAX_ACTIVE, blob_hash, check_design, design_problem, design_rel, ready,
     step_brief)
-from .wake import host_session_id, own_tab
+from .wake import host_session_id, own_agent, own_tab
 from .worktree import dirty_snapshot
 
 KINDS = ('simple', 'complex')
@@ -118,7 +118,7 @@ def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, record=
         base_branch = out if code == 0 and out else None
     root = abs_state_root()
     info = {'flow': flow, 'kind': kind, 'task': task, 'owner': host_session_id(),
-            'tab': own_tab(), 'repo': str(repo), 'base_branch': base_branch,
+            'tab': own_tab(), 'agent': own_agent(), 'repo': str(repo), 'base_branch': base_branch,
             'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
             'state_root': str(root), 'stage': FIRST_STAGE[kind], 'state': 'active',
             'design': None, 'steps': {}, 'path_rule': path_rule,

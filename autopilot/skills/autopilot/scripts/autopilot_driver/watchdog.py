@@ -36,7 +36,7 @@ from . import account, chataccount, common, guard, hostenv, watchdogjob
 from .events import current_run
 from .flows import load_flow, step_id, STOP_STATES
 from .sessions import ENDED, launched, session_lost
-from .wake import notify, wake_argv, wake_mode
+from .wake import deliver, wake_mode
 
 START_GRACE_S = 120  # a younger session starts now: it is not lost
 LIMIT_MARGIN_S = 120  # how long after the reset of its usage limit a session gets a restart
@@ -453,12 +453,7 @@ def tell(s, text, reason):
     # fixed text and the flow id only: the chat reads the line as a message of the user
     what = f'flow recover --flow {flow}, then flow next --flow {flow}' if info else 'watch-status'
     line = f'autopilot: reattach to flow {flow} (a lost run needs you): run {what}'
-    tab, typed = (info or s.meta).get('tab'), False
-    if tab:
-        with contextlib.suppress(LookupError, StopIteration, TypeError):  # a damaged record
-            typed = common.run_quiet(wake_argv(tab, line), timeout=20)[0] == 0
-    if not typed:
-        notify('autopilot', line)
+    deliver(info or s.meta, line, line)
 
 
 # --- the watchdog process

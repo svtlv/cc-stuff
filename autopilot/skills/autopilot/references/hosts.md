@@ -35,7 +35,8 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Neither | Run `next --timeout 60` and `ask-timer wait --max 60` in the foreground in a loop, posting updates between calls | Runner prompts still auto-answer on the driver's timer |
 | Question tool (AskUserQuestion and similar) | Only for an untimed question, and only when the user wrote in the last 5 minutes ("Showing a Question") | Numbered options in plain text |
 | Push notification tool (Claude Code: `PushNotification`) | One push for each shown question and each re-post | `AP question shown <qid> --notify` or `AP notify`: a desktop notification on macOS and Linux |
-| Terminal that can be typed into (Orca tab, tmux, WezTerm, kitty or iTerm2) | The supervisor wakes the owner chat after its usage limit by typing one line: any provider (`control.md`) | Desktop notification |
+| Terminal that can be typed into (Orca tab, tmux, WezTerm, kitty or iTerm2) | The supervisor wakes the owner chat after its usage limit by typing one line: any provider (`control.md`) | Orca chat message, else desktop notification |
+| Orca chat session (`ORCA_AGENT_SESSION_ID` and the `orca` command), only in a flow | The same line goes to the chat with `orca agent send` | Desktop notification. Every other terminal and Codex need no Orca |
 | Scheduled prompts (Claude Code: `CronCreate`) | Optional chat wake cron when the tab cannot be typed into: it wakes an idle chat (`control.md`) | Typed wake line, notification |
 | User job manager of the system (launchd, `systemd --user`, Task Scheduler) | Keeps the watchdog alive, which restarts a lost supervisor with no chat and no tool of the host, the same in every host (`control.md`). It starts the watchdog again after a kill and at the login | A detached watchdog process: no restart after a kill and no start at the login |
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
@@ -112,7 +113,8 @@ at the reminder time and at the deadline.
 |---|---|
 | Claude Code | The completion notice of `AP flow next` that runs in the background. Start it before the text, because a tool call cannot follow the text. |
 | Codex, and every host with no completion notice | `AP question shown --nudge`. A detached timer process (no model call) types one wake line into the owner tab at the reminder time and at the deadline. At the deadline it first takes the recommended answer, so the flow goes on when the chat is idle. |
-| No tab that can be typed into | A desktop notification. The reply of the user wakes the chat. |
+| No tab that can be typed into, in an Orca chat | The same line through `orca agent send`. |
+| Neither | A desktop notification. The reply of the user wakes the chat. |
 
 A Codex poll (`write_stdin`) needs an active turn, but the turn must end
 after the text. So do not wait for a poll in that turn. For an agent timer

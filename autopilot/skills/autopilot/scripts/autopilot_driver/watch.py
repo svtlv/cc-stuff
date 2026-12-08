@@ -297,9 +297,10 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None, taken=None, until
         if not worker and meta and ((me['owner'] and meta.get('owner') != me['owner'])
                                     or (tab and meta.get('tab') != tab)):
             # the chat that watches now is the one in charge, in the tab it runs in; written
-            # under the lock, so an older watch never writes over a newer one
+            # under the lock, so an older watch never writes over a newer one. A new chat with
+            # no tab drops the old one: nothing goes to the pane of an earlier chat
             meta['owner'] = me['owner'] or meta.get('owner')
-            meta['tab'] = tab or meta.get('tab')
+            meta['tab'] = tab
             write_json(sdir / 'session.json', meta)
         if taken:
             taken()

@@ -1,9 +1,17 @@
-"""Wake the owner chat: its terminal tab, the typed wake line and desktop notices."""
+"""Wake the owner chat: its terminal tab or its Orca chat, the wake line and desktop notices.
+
+The wake line goes to one target only, in this order (`deliver`): typed into the tab, else
+`orca agent send`, else a desktop notification. A missing or failed command goes to the next.
+"""
+import contextlib
 import os
 import shutil
 import sys
 
 from . import common
+
+SENT_TO_AGENT = 'sent to the Orca chat'
+NOTIFIED = 'notification'
 
 
 def host_session_id():
@@ -72,6 +80,58 @@ def wake_argv(tab, text):
     if tab['kind'] == 'kitty' and tab.get('to'):
         argv[1:1] = ['--to', tab['to']]
     return argv
+
+
+def own_agent():
+    """The Orca chat of this command, when `orca agent send` can reach it; else None.
+
+    An Orca chat has an agent id and no terminal tab. The record keeps the resolved `orca` path:
+    the supervisor and the watchdog have no ORCA_* variable.
+    """
+    agent = os.environ.get('ORCA_AGENT_SESSION_ID', '').strip()
+    orca = agent and shutil.which(os.environ.get('ORCA_CLI_COMMAND') or 'orca')
+    # a relative result is a file of the current folder: another process must never start it
+    return {'id': agent, 'bin': orca} if orca and os.path.isabs(orca) else None
+
+
+def targets_of(record, owner, tab, agent):
+    """The `tab` and `agent` of a flow or session record after a call of the chat `owner`.
+
+    A new chat, and a call with a target of its own, replaces both: nothing goes to a pane or a
+    chat of an earlier owner. A call with no target of the same (or an unknown) chat keeps them.
+    """
+    if tab or agent or (owner and record.get('owner') != owner):
+        return {'tab': tab, 'agent': agent}
+    return {'tab': record.get('tab'), 'agent': record.get('agent')}
+
+
+def send_commands(record, text):
+    """[(how, argv)] for each target of record that a command can reach, in their order."""
+    tab, agent, found = record.get('tab'), record.get('agent'), []
+    with contextlib.suppress(LookupError, StopIteration, TypeError):  # a damaged record
+        if tab:
+            found.append((f"typed into the {tab['kind']} tab", wake_argv(tab, text)))
+    with contextlib.suppress(LookupError, TypeError):
+        if agent:
+            found.append((SENT_TO_AGENT, [agent['bin'], 'agent', 'send', agent['id'], text]))
+    return found
+
+
+def deliver(record, text, notice):
+    """Bring the wake line text to the chat of record (its `tab` and `agent`), else show notice.
+
+    text and notice are fixed text and ids only, never repository text: the chat reads the line
+    as a message of the user. Returns (how, error): how is `typed into the <kind> tab`,
+    SENT_TO_AGENT or NOTIFIED; error is the end of the output of the last failed command, or None.
+    """
+    error = None
+    for how, argv in send_commands(record, text):
+        code, out = common.run_quiet(argv, timeout=20)
+        if code == 0:
+            return how, error
+        error = out[-200:]
+    notify('autopilot', notice)
+    return NOTIFIED, error
 
 
 def notify(title, text):

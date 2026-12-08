@@ -83,3 +83,5 @@ The runner-lifetime and reset-wake items have different required results. Persis
 - [Limit the restarts of a lost session by a worker](20261207-autopilot-worker-restart-has-no-budget.md) (P3).
 - [Simplify the agent rule and the setup lines of doctor](20261208-autopilot-simplify-setup-checks.md) (P3).
   Four functions hold the agent rule, and doctor keys its setup lines by their text.
+- [Give a run with no flow the Orca chat target](20261208-autopilot-standalone-run-no-orca-chat.md) (P3).
+  In an Orca chat, its wake line is only a desktop notification.

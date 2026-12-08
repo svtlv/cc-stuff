@@ -3479,13 +3479,13 @@ class SupervisorUnits(unittest.TestCase):
         self.sup.unwatched_since = common.now() - 3600
         attention = supervisor.attention
         with unittest.mock.patch.object(attention, 'wake_mode', return_value='type'), \
-                unittest.mock.patch.object(attention, 'notify') as notify, \
+                unittest.mock.patch.object(wake, 'notify') as notify, \
                 unittest.mock.patch.object(attention, 'watch_status',
                                            return_value={'watched': False, 'reported': False}):
             self.sup.check_wake()
         notify.assert_called_once()
-        wake = self.sup.state['events'][-1]
-        self.assertEqual((wake['kind'], wake['how'], wake['why']),
+        event = self.sup.state['events'][-1]
+        self.assertEqual((event['kind'], event['how'], event['why']),
                          ('wake', 'notification', 'a question is waiting'))
 
     def run_supervisor(self, ralphex_cfg, cli_args=(), router_cfg='', executor='claude'):

@@ -112,16 +112,16 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 - Modify: `wake.py`, `flowwatch.py`, `flows.py`, `watchdog.py`, `supervisor/attention.py`, `qnudge.py`, `tests/test_autopilot_layout.py` (for a new supervisor method)
 - Create: `tests/test_autopilot_wake_targets.py`
 
-- [ ] Add `wake.own_agent()`. It needs `ORCA_AGENT_SESSION_ID` and an `orca` command (`ORCA_CLI_COMMAND`, else a lookup on `PATH`).
-- [ ] Record this target in `flow.json` from `flow start` and `flow next`. Drop it when a new owner has none.
-- [ ] Store the agent id together with the resolved `orca` path, as `tab['bin']` does. The supervisor and the watchdog have no `ORCA_*` variable.
-- [ ] Drop the old `tab` when the owner changes and the new owner has none. Today `fresh['tab'] = tab or fresh.get('tab')` keeps a stale pane.
-- [ ] Add one delivery helper with this order: typed line, then `orca agent send <id> <text>`, then notification. A missing or failed command goes to the next target.
-- [ ] Send only fixed text and the flow id. Never send repository text.
-- [ ] Use the helper in the watchdog, the supervisor wake line and the question nudge.
-- [ ] Write tests with fakes: tmux tab, plain terminal, fake `orca`, failing `orca`, Codex without Orca.
-- [ ] Test a new owner with no tab: nothing goes to the old pane, and the line goes to `orca agent send`.
-- [ ] Run the project test suite. It must pass before Task 3.
+- [x] Add `wake.own_agent()`. It needs `ORCA_AGENT_SESSION_ID` and an `orca` command (`ORCA_CLI_COMMAND`, else a lookup on `PATH`).
+- [x] Record this target in `flow.json` from `flow start` and `flow next`. Drop it when a new owner has none.
+- [x] Store the agent id together with the resolved `orca` path, as `tab['bin']` does. The supervisor and the watchdog have no `ORCA_*` variable.
+- [x] Drop the old `tab` when the owner changes and the new owner has none. Today `fresh['tab'] = tab or fresh.get('tab')` keeps a stale pane.
+- [x] Add one delivery helper with this order: typed line, then `orca agent send <id> <text>`, then notification. A missing or failed command goes to the next target.
+- [x] Send only fixed text and the flow id. Never send repository text.
+- [x] Use the helper in the watchdog, the supervisor wake line and the question nudge.
+- [x] Write tests with fakes: tmux tab, plain terminal, fake `orca`, failing `orca`, Codex without Orca.
+- [x] Test a new owner with no tab: nothing goes to the old pane, and the line goes to `orca agent send`.
+- [x] Run the project test suite. It must pass before Task 3.
 
 ### Task 3: The wake record and `flow wake --at`
 

@@ -24,7 +24,7 @@ from .timing import NOT_ASKED
 from .events import event_line
 from .watch import (
     WAIT_QUIET, before_unsaved_prompt, events_since, lease_live, note_to_post, superseded)
-from .wake import host_session_id, own_tab
+from .wake import host_session_id, own_agent, own_tab, targets_of
 from pathlib import Path
 
 from .flows import (
@@ -277,7 +277,7 @@ def flow_next(flow, timeout):
     """Block until something in the flow needs the chat; the report, or None when superseded."""
     require_flow(flow)
     folder = common.flow_dir(flow)
-    owner, tab = host_session_id(), own_tab()
+    owner, tab, agent = host_session_id(), own_tab(), own_agent()
     login = switchreport.LoginFile()  # before the account is read: a later login changes the file
     me = {'pid': os.getpid(), 'owner': owner, 'started': now()}
     with watch_lock(folder):
@@ -287,10 +287,12 @@ def flow_next(flow, timeout):
         write_json(folder / 'watcher.json', me)  # a newer flow next replaces this one
         # still under the lock: an older call never writes its chat over that of a newer one
         info = require_flow(flow)
-        if (owner and info.get('owner') != owner) or (tab and info.get('tab') != tab):
-            with edit_flow(flow) as fresh:  # the chat that watches now is in charge, in its tab
+        if (owner and info.get('owner') != owner) or any(
+                info.get(key) != value
+                for key, value in targets_of(info, owner, tab, agent).items()):
+            with edit_flow(flow) as fresh:  # the chat that watches now is in charge, at its targets
+                fresh.update(targets_of(fresh, owner, tab, agent))  # reads the old owner
                 fresh['owner'] = owner or fresh.get('owner')
-                fresh['tab'] = tab or fresh.get('tab')
         # outside the block above: a flow whose owner is already right still gets its record
         chataccount.record_chat(flow, owner)
     if replay:  # a new chat hears about every open problem again
