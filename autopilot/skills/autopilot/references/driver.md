@@ -1228,7 +1228,7 @@ autopilot.py
         sessions · steps · setupcheck
         routecheck
         proberesume · routing · tools
-        gate
+        gate · sessioncarry
         configwrite
         configchanges · userconfig
         capabilities · publish · templates · configvalid
@@ -1302,6 +1302,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `switchreport.py` | the `ACCOUNT CHANGED` text: the switch lines that a chat has not seen (`unseen`), their block for `flow next`, the new-login check of its wait (`LoginFile`), and the account switch in one `next` call (`SessionSwitch`, which `cli` gives to `watch.cmd_next`); the line of the hooks (`hook_line`), the facts for `flow recover` (`FlowSwitch`) and the switches of the report (`all_switches`) |
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini`, `common` and `quotadisk`; only `cli` imports it |
 | `quotadisk.py` | the `disk-record` step of `quota-probe` (`disk_step`) and the answer helpers of all steps; imports only `account`; only `quota` imports it |
+| `sessioncarry.py` | the carry of the conversation files of the run folders to another account folder: the Claude and Codex selection (`claude_files`, `codex_files`), the copy that never replaces a file (`copy_file`) and `carry` with its counts; imports only `common` |
 | `sessions.py` | `list`, shims, tool checks, which commands pass the gate (`flow_exists`, `require_setup`), the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the environment of the supervisor and its runner (`launch_env`, `path_mark`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv, executor and policy), `plan` (with `--step`), `plan-review`; the owner of a flow session |
 | `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `wake.py` | the owner's terminal tab, the wake line, desktop notices (`notify` returns `sent`, `no-tool` or `failed`) |

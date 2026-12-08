@@ -606,6 +606,7 @@ ALLOWED_RAW_WRITES = {
     ('place.py', 'copy_into_worktree'): 'the moved files in a new worktree (Git tracks them)',
     ('proberesume.py', 'copy_router_config'): 'a temporary folder of the probe',
     ('qnudge.py', 'launch'): 'the output stream of the nudge process',
+    ('sessioncarry.py', 'copy_file'): 'a conversation file in a CLI profile folder',
     ('steps.py', 'copy_configs'): 'config files in the integration worktree',
     ('steps.py', 'write_text'): 'the helper for files that Git tracks in a worktree',
     ('designstart.py', 'write_files'): 'the design file in the integration worktree',

@@ -1,0 +1,258 @@
+"""Story 7: the carry of the conversation files to another account folder.
+
+Every test uses fake profile folders in its own temporary folder. No test reads or writes a real
+profile, a real login or the live state of the flow runner, and none starts a CLI.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+import temp_home  # noqa: E402,F401  (no test reads the real home folder)
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
+from autopilot_driver import sessioncarry  # noqa: E402
+
+START = 1_700_000_000
+ID_A = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
+ID_B = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb'
+
+
+def write(path, text, at=START + 60):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding='utf-8')
+    os.utime(path, (at, at))
+    return path
+
+
+def files_under(folder):
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob('*') if not p.is_dir())
+
+
+def transcript(cwd, text='hello'):
+    """A transcript whose first line has no `cwd`, like the queue records of Claude."""
+    return json.dumps({'type': 'queue-operation'}) + '\n' + \
+        json.dumps({'type': 'user', 'cwd': str(cwd), 'text': text}) + '\n'
+
+
+def rollout(cwd, text='hello'):
+    return json.dumps({'type': 'session_meta', 'payload': {'id': ID_A, 'cwd': str(cwd)}}) + \
+        '\n' + json.dumps({'type': 'event_msg', 'text': text}) + '\n'
+
+
+def link(source, name, folder=False):
+    try:
+        os.symlink(source, name, target_is_directory=folder)
+    except (OSError, NotImplementedError) as error:
+        raise unittest.SkipTest(f'no symbolic link here: {error}')
+
+
+class Profiles(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name).resolve()
+        self.old, self.new = self.tmp / 'old', self.tmp / 'new'
+        self.repo = self.tmp / 'repo'
+        self.repo.mkdir()
+        self.project = 'projects/' + sessioncarry.project_name(str(self.repo))
+        self.day = 'sessions/2026/12/08'
+
+    def carry(self, cli, folders=None, since=START):
+        return sessioncarry.carry(cli, self.old, self.new, folders or [str(self.repo)], since)
+
+    def assert_result(self, result, copied=0, kept=0, older=0, problems=()):
+        self.assertEqual(result, {'copied': copied, 'kept': kept, 'older': older,
+                                  'problems': list(problems)})
+
+
+class Claude(Profiles):
+    def test_only_the_conversation_files_of_the_run_folder_are_copied(self):
+        project = self.old / self.project
+        expected = [f'{self.project}/{ID_A}.jsonl',
+                    f'{self.project}/{ID_A}/subagents/agent-1.jsonl',
+                    f'{self.project}/{ID_A}/subagents/agent-1.meta.json',
+                    f'{self.project}/{ID_A}/tool-results/out.txt']
+        write(self.old / expected[0], transcript(self.repo))
+        for name in expected[1:]:
+            write(self.old / name, 'x')
+        # none of these belongs to a conversation
+        for name in ('memory/MEMORY.md', 'settings.json', 'notes.jsonl',
+                     f'{ID_A}/other/file.txt', f'{ID_A}/loose.txt'):
+            write(project / name, 'x')
+        for name in ('.claude.json', '.credentials.json', 'settings.json', 'history.jsonl',
+                     'projects/-another-repo/' + ID_B + '.jsonl'):
+            write(self.old / name, 'x')
+        self.assert_result(self.carry('claude'), copied=4)
+        self.assertEqual(files_under(self.new), sorted(expected))
+        self.assertEqual((self.new / expected[0]).read_text(encoding='utf-8'),
+                         transcript(self.repo))
+
+    def test_old_files_stay_in_the_old_account(self):
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(self.repo), at=START - 60)
+        write(self.old / self.project / f'{ID_B}.jsonl', transcript(self.repo))
+        write(self.old / self.project / ID_B / 'tool-results/before.txt', 'x', at=START - 60)
+        self.assert_result(self.carry('claude'), copied=1)
+        self.assertEqual(files_under(self.new), [f'{self.project}/{ID_B}.jsonl'])
+
+    def test_a_conversation_of_another_cwd_is_skipped(self):
+        # `repo/x` and `repo-x` give the same project name
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(str(self.repo) + '-other'))
+        self.assert_result(self.carry('claude'))
+        self.assertEqual(files_under(self.new), [])
+
+    def test_a_short_name_needs_no_recorded_cwd(self):
+        write(self.old / self.project / f'{ID_A}.jsonl', '{"type": "summary"}\n')
+        self.assert_result(self.carry('claude'), copied=1)
+
+    def test_a_long_project_name_matches_its_start_and_needs_the_cwd(self):
+        folder = self.tmp / ('a' * 120) / ('b' * 120)
+        cut = sessioncarry.project_name(str(folder))[:sessioncarry.NAME_LIMIT]
+        write(self.old / 'projects' / f'{cut}-1x2y3z/{ID_A}.jsonl', transcript(folder))
+        write(self.old / 'projects' / f'{cut}-4w5v/{ID_B}.jsonl', '{"type": "summary"}\n')
+        self.assert_result(self.carry('claude', [str(folder)]), copied=1)
+        self.assertEqual(files_under(self.new), [f'projects/{cut}-1x2y3z/{ID_A}.jsonl'])
+
+    def test_a_windows_style_path_gives_its_project_name(self):
+        self.assertEqual(sessioncarry.project_name(r'C:\Users\me\my repo_1.x'),
+                         'C--Users-me-my-repo-1-x')
+
+    def test_a_folder_that_is_gone_still_has_its_files(self):
+        gone = self.repo / '.ralphex/worktrees/plan'
+        name = 'projects/' + sessioncarry.project_name(str(gone))
+        write(self.old / name / f'{ID_A}.jsonl', transcript(gone))
+        self.assert_result(self.carry('claude', [str(self.repo), str(gone)]), copied=1)
+
+    def test_links_are_not_copied(self):
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(self.repo))
+        secret = write(self.tmp / 'outside/secret.txt', 'x')
+        side = self.old / self.project / ID_A
+        (side / 'subagents').mkdir(parents=True)
+        link(secret, side / 'subagents/agent-1.jsonl')
+        link(secret.parent, side / 'tool-results', folder=True)
+        link(secret, self.old / self.project / f'{ID_B}.jsonl')
+        self.assert_result(self.carry('claude'), copied=1)
+        self.assertEqual(files_under(self.new), [f'{self.project}/{ID_A}.jsonl'])
+
+    def test_a_link_in_the_new_account_is_not_followed(self):
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(self.repo))
+        write(self.old / self.project / ID_A / 'subagents/agent-1.jsonl', 'x')
+        elsewhere = self.tmp / 'elsewhere'
+        elsewhere.mkdir()
+        (self.new / self.project).mkdir(parents=True)
+        link(elsewhere, self.new / self.project / ID_A, folder=True)
+        self.assert_result(self.carry('claude'), copied=1,
+                           problems=[sessioncarry.LINK_IN_TARGET])
+        self.assertEqual(files_under(elsewhere), [])
+
+    def test_a_shared_project_folder_counts_as_already_there(self):
+        write(self.old / self.project / f'{ID_A}.jsonl', transcript(self.repo))
+        (self.new / 'projects').mkdir(parents=True)
+        link(self.old / self.project, self.new / self.project, folder=True)
+        self.assert_result(self.carry('claude'), kept=1)
+
+    def test_an_unknown_layout_gives_a_reason(self):
+        self.old.mkdir()
+        self.assert_result(self.carry('claude'), problems=[sessioncarry.NO_PROJECTS])
+        self.assertFalse(self.new.exists())
+
+
+class Codex(Profiles):
+    def test_only_the_rollouts_of_the_run_folder_are_copied(self):
+        wanted = f'{self.day}/rollout-1.jsonl'
+        write(self.old / wanted, rollout(self.repo))
+        write(self.old / self.day / 'rollout-2.jsonl', rollout(self.tmp / 'another'))
+        write(self.old / self.day / 'rollout-3.jsonl', rollout(self.repo), at=START - 60)
+        write(self.old / self.day / 'rollout-4.jsonl', '')
+        for name in ('auth.json', 'config.toml', 'session_index.jsonl', 'history.jsonl'):
+            write(self.old / name, 'x')
+        write(self.old / self.day / 'notes.jsonl', rollout(self.repo))
+        outside = write(self.tmp / 'outside.jsonl', rollout(self.repo))
+        try:
+            os.symlink(outside, self.old / self.day / 'rollout-5.jsonl')
+        except (OSError, NotImplementedError):
+            pass  # no link on this system: the rest of the test counts
+        self.assert_result(self.carry('codex'), copied=1)
+        self.assertEqual(files_under(self.new), [wanted])
+
+    def test_an_unknown_first_line_gives_one_reason_and_the_rest_is_copied(self):
+        write(self.old / self.day / 'rollout-1.jsonl', 'not json\n')
+        write(self.old / self.day / 'rollout-2.jsonl', '{"type": "other"}\n')
+        write(self.old / self.day / 'rollout-3.jsonl', rollout(self.repo))
+        self.assert_result(self.carry('codex'), copied=1,
+                           problems=[sessioncarry.UNKNOWN_ROLLOUT])
+
+    def test_no_sessions_folder_gives_a_reason(self):
+        self.old.mkdir()
+        self.assert_result(self.carry('codex'), problems=[sessioncarry.NO_SESSIONS])
+
+
+class Copy(Profiles):
+    def setUp(self):
+        super().setUp()
+        self.names = [f'{self.day}/rollout-1.jsonl', f'{self.day}/rollout-2.jsonl']
+        for name in self.names:
+            write(self.old / name, rollout(self.repo))
+
+    def test_the_copy_keeps_the_time_and_the_source(self):
+        self.assert_result(self.carry('codex'), copied=2)
+        for root in (self.old, self.new):
+            self.assertEqual(files_under(root), self.names)  # also: no temporary file stays
+            self.assertEqual((root / self.names[0]).stat().st_mtime, START + 60)
+        # a second carry changes nothing, also for the next switch with the same start
+        self.assert_result(self.carry('codex'), kept=2)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows has no POSIX file mode')
+    def test_the_copy_is_private(self):
+        os.chmod(self.old / self.names[0], 0o644)
+        self.carry('codex')
+        self.assertEqual((self.new / self.names[0]).stat().st_mode & 0o777, 0o600)
+
+    def test_a_file_that_exists_stays(self):
+        short = write(self.new / self.names[0], 'x')
+        long = write(self.new / self.names[1], rollout(self.repo) + 'more\n')
+        before = long.read_bytes()
+        self.assert_result(self.carry('codex'), kept=1, older=1)
+        self.assertEqual(short.read_text(encoding='utf-8'), 'x')
+        self.assertEqual(long.read_bytes(), before)
+
+    def test_a_file_that_appears_during_the_copy_stays(self):
+        def late(temp, target):
+            target.write_text('x', encoding='utf-8')
+            raise FileExistsError(17, 'File exists')
+
+        with unittest.mock.patch.object(sessioncarry, 'publish', late):
+            self.assert_result(self.carry('codex'), older=2)
+        self.assertEqual(files_under(self.new), self.names)
+
+    def test_publish_cannot_replace_a_file(self):
+        temp = write(self.tmp / 'temp', 'new')
+        target = write(self.tmp / 'target', 'old')
+        with self.assertRaises(FileExistsError):
+            sessioncarry.publish(temp, target)
+        self.assertEqual(target.read_text(encoding='utf-8'), 'old')
+
+    def test_a_failed_copy_does_not_stop_the_other_files(self):
+        real = sessioncarry.publish
+
+        def publish(temp, target):
+            if target.name == 'rollout-1.jsonl':
+                raise OSError(28, 'No space left on device')
+            real(temp, target)
+
+        with unittest.mock.patch.object(sessioncarry, 'publish', publish):
+            self.assert_result(
+                self.carry('codex'), copied=1,
+                problems=['cannot copy rollout-1.jsonl: No space left on device'])
+        self.assertEqual(files_under(self.new), [self.names[1]])  # no temporary file stays
+        self.assertEqual(files_under(self.old), self.names)
+
+
+if __name__ == '__main__':
+    unittest.main()
