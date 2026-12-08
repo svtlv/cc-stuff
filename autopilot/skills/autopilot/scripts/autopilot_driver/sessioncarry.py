@@ -16,7 +16,8 @@ A copy holds quota records of the old account. So each copy gets a carry mark be
 (`account.record_carried`), and the quota probe ignores its older records.
 
 `resume` calls the carry as its journal step `carry` (`carry_step`), before the runner starts. It
-logs the result in the old session and never stops a resume.
+logs the result in the old session and never stops a resume. A runner that still does not find a
+session after a switch gets its lost line from the supervisor (`log_not_found`).
 """
 import json
 import os
@@ -26,6 +27,7 @@ import tempfile
 from pathlib import Path
 
 from . import account, capabilities, common, place
+from .patterns import SESSION_GONE_RE
 from .uncommitted import RESUME_LOST
 
 # a longer project name is cut by Claude, which adds a hash of its own after these characters
@@ -305,13 +307,24 @@ def run_folders(meta):
     return list(dict.fromkeys(folders))
 
 
+def resumed_meta(sdir, meta):
+    """The session.json of the session that the one in `sdir` resumes (its `meta`), or None."""
+    if not meta.get('restore_from'):
+        return None
+    folder = sdir.parent / meta['restore_from']
+    if not (folder / 'session.json').exists():
+        common.on_missing(folder)  # a lost state folder: the mirror brings it back
+    older = common.read_json(folder / 'session.json')
+    return older if isinstance(older, dict) else None
+
+
 def chain_start(sdir, meta):
     """The `created` time of the first session of the `restore_from` chain of `sdir`, or None."""
     seen = {sdir.name}
-    while meta.get('restore_from') and meta['restore_from'] not in seen:
-        older = common.read_json(sdir.parent / meta['restore_from'] / 'session.json')
-        if not isinstance(older, dict):
-            break  # that session is gone: the chain starts here
+    while meta.get('restore_from') not in seen:
+        older = resumed_meta(sdir, meta)
+        if older is None:
+            break  # no older session, or it is gone: the chain starts here
         sdir, meta = sdir.parent / meta['restore_from'], older
         seen.add(sdir.name)
     created = meta.get('created')
@@ -382,12 +395,35 @@ def log_carry(sdir, target, done, lost):
             text=f"carried the session files to the account {account.describe(target)}: "
                  f"{'; '.join(done)}",
             reason='the runner resumes the same conversation on the new account')
+    log_lost(sdir, lines, lost)
+
+
+def log_lost(sdir, lines, lost):
+    """Each lost line that is not in `lines`, the decision log of `sdir`, once."""
     seen = {line.get('text') for line in lines}
     for why in dict.fromkeys(lost):
         text = f'{RESUME_LOST}session not on the new account ({why})'
         if text not in seen:
             common.log_decision(sdir, kind='recovery', by='autopilot', text=text,
                                 reason='the runner does the step again; no user step is needed')
+
+
+def log_not_found(sdir, meta, line):
+    """Log the lost line when the runner line `line` says that a CLI did not find its session,
+    and the session in `sdir` resumes one that had another folder for that CLI.
+    """
+    found = SESSION_GONE_RE.match(line)
+    if not found:
+        return
+    phase = found.group(1)
+    cli = 'codex' if phase == 'codex' or meta.get('executor') == 'codex' else 'claude'
+    try:
+        older = resumed_meta(sdir, meta)
+        if older and cli in moved_clis(older.get('account'), meta.get('account')):
+            log_lost(sdir, common.read_jsonl(sdir / 'decisions.jsonl'),
+                     [f'the runner did not find the previous {phase} session'])
+    except OSError:
+        pass  # the log is never a reason to stop the reader of the runner output
 
 
 def carry_step(journal, sdir, meta, target):

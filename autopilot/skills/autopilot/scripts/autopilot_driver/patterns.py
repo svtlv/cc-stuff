@@ -21,6 +21,9 @@ FATAL_RE = re.compile(r'(?i)(unknown flag|unknown option|no such file|not found 
 LIMIT_WAIT_RE = re.compile(r'rate limit detected: "(.+?)" in (\S+) output, waiting (\S+) before retry')
 # ralphex retrying a transient API error as a session timeout
 TRANSIENT_RE = re.compile(r'transient (\S+) error detected: "(.+?)"')
+# ralphex: the CLI did not find the session that a phase (`task`, `claude-eval`, `codex`) resumes
+SESSION_GONE_RE = re.compile(r'^previous ([a-z]+(?:-[a-z]+)*) session no longer exists'
+                             r'(?:, starting a new session)?$')
 # reset time in agrouter's quota line ("resets at 2026-10-13T15:00:00Z") or the CLI's own text
 RESET_ISO_RE = re.compile(r'resets? at (\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:?\d\d)?)')
 RESET_TEXT_RE = re.compile(r'(?i)\bresets? (?:at |on )?([^;|]{2,60})')

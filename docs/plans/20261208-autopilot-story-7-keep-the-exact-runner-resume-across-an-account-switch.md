@@ -131,10 +131,10 @@ Not verified for row 14: codex 0.174.0, and a resume under another account. A ro
 - Modify: `patterns.py`, `supervisor/scan.py`, `sessioncarry.py`
 - Modify: `tests/test_autopilot_carry.py`
 
-- [ ] add a pattern for the whole runner line `previous <phase> session no longer exists`, with or without `, starting a new session`. `<phase>` can hold a hyphen (`claude-eval`); `codex` is also a phase name
-- [ ] in `scan_line`, call one `sessioncarry` function. It logs the lost line once, only when the session resumed another session and the folder of the CLI of that phase changed. The CLI is Codex for the phase `codex` and for the Codex executor, else Claude
-- [ ] write tests: both line forms; the phase `claude-eval`; the same account logs nothing; a `codex` line when only the Claude folder changed logs nothing; agent text that only holds these words logs nothing; a repeated line logs once
-- [ ] run project test suite - must pass before task 5
+- [x] add a pattern for the whole runner line `previous <phase> session no longer exists`, with or without `, starting a new session`. `<phase>` can hold a hyphen (`claude-eval`); `codex` is also a phase name
+- [x] in `scan_line`, call one `sessioncarry` function. It logs the lost line once, only when the session resumed another session and the folder of the CLI of that phase changed. The CLI is Codex for the phase `codex` and for the Codex executor, else Claude
+- [x] write tests: both line forms; the phase `claude-eval`; the same account logs nothing; a `codex` line when only the Claude folder changed logs nothing; agent text that only holds these words logs nothing; a repeated line logs once
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Add `AP probe account-resume`
 

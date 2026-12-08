@@ -22,7 +22,7 @@ import temp_home  # noqa: E402,F401  (no test reads the real home folder)
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    account, common, quotadisk, report, sessioncarry, sessions)
+    account, common, quotadisk, report, sessioncarry, sessions, supervisor, timing)
 import test_autopilot_kill as kill  # noqa: E402  (module imports: their tests do not run twice)
 import test_autopilot_resume as resumes  # noqa: E402
 
@@ -534,6 +534,93 @@ class ResumeCarry(resumes.ResumeCase):
                 self.assertEqual(kill.left_journals(ctx.state), [])
                 if reasons:
                     self.assertIn(f'{LOST}{reasons[0]})', self.report_texts(ctx))
+
+
+def gone(phase, new=True):
+    """The runner line for a session that the CLI of a phase does not find."""
+    return f'previous {phase} session no longer exists' + (', starting a new session' if new else '')
+
+
+class NotFound(Profiles):
+    """The runner line of a session that is gone, in a session that resumed another one."""
+
+    OLD, NEW = '20261208-080000-run-0000', '20261208-090000-run-0000'
+
+    def record(self, claude, codex='cx-A'):
+        return account.current({'CLAUDE_CONFIG_DIR': str(self.tmp / claude),
+                                'CODEX_HOME': str(self.tmp / codex)})
+
+    def resumed(self, new=None, name='case', **meta):
+        """The folder and session.json of a session on `new` that resumed one of account A."""
+        sessions_dir = self.tmp / name / 'sessions'
+        common.write_json(sessions_dir / self.OLD / 'session.json',
+                          {'account': self.record('A')})
+        meta = {'executor': 'claude', 'restore_from': self.OLD,
+                'account': new or self.record('B'), **meta}
+        sdir = sessions_dir / self.NEW
+        common.make_dirs(sdir)
+        return sdir, meta
+
+    @staticmethod
+    def logged(sdir):
+        return [d['text'] for d in common.read_jsonl(sdir / 'decisions.jsonl')]
+
+    def lost(self, phase):
+        return f'{LOST}the runner did not find the previous {phase} session)'
+
+    def test_both_line_forms_and_each_phase_name_are_logged(self):
+        sdir, meta = self.resumed()
+        for line in (gone('task'), gone('claude-eval', new=False), gone('design')):
+            sessioncarry.log_not_found(sdir, meta, line)
+        self.assertEqual(self.logged(sdir),
+                         [self.lost(phase) for phase in ('task', 'claude-eval', 'design')])
+
+    def test_a_repeated_line_logs_once(self):
+        sdir, meta = self.resumed()
+        for line in (gone('review'), gone('review'), gone('review', new=False)):
+            sessioncarry.log_not_found(sdir, meta, line)
+        self.assertEqual(self.logged(sdir), [self.lost('review')])
+
+    def test_the_folder_of_the_cli_of_the_phase_decides(self):
+        claude_moved, codex_moved = self.record('B'), self.record('A', 'cx-B')
+        for number, (new, executor, phase, logs) in enumerate((
+                (self.record('A'), 'claude', 'task', False),
+                (claude_moved, 'claude', 'task', True),
+                (claude_moved, 'claude', 'codex', False),
+                (claude_moved, 'codex', 'task', False),
+                (codex_moved, 'claude', 'codex', True),
+                (codex_moved, 'claude', 'claude-eval', False),
+                (codex_moved, 'codex', 'task', True))):
+            with self.subTest(number=number, phase=phase, executor=executor):
+                sdir, meta = self.resumed(new, f'case-{number}', executor=executor)
+                sessioncarry.log_not_found(sdir, meta, gone(phase))
+                self.assertEqual(self.logged(sdir), [self.lost(phase)] if logs else [])
+
+    def test_a_session_that_resumed_no_known_session_logs_nothing(self):
+        for name, restore_from in (('first', None), ('gone', '20261207-000000-run-0000')):
+            with self.subTest(name):
+                sdir, meta = self.resumed(name=name, restore_from=restore_from)
+                sessioncarry.log_not_found(sdir, meta, gone('task'))
+                self.assertEqual(self.logged(sdir), [])
+
+    def test_other_text_with_these_words_logs_nothing(self):
+        sdir, meta = self.resumed()
+        for line in ('The log says: ' + gone('task'), gone('task') + ' today',
+                     '- ' + gone('task'), f'"{gone("task")}"', gone('<phase>'),
+                     gone('the old'), 'previous task session no longer exists.'):
+            sessioncarry.log_not_found(sdir, meta, line)
+        self.assertEqual(self.logged(sdir), [])
+
+    def test_the_supervisor_reads_the_line_of_the_runner(self):
+        sdir, meta = self.resumed(
+            kind='run', target='p.md', repo=str(self.repo), argv=['ralphex', 'p.md'],
+            cli_args=[], policy=timing.load_policy())
+        common.write_json(sdir / 'session.json', meta)
+        common.make_dirs(sdir / 'inbox')
+        sup = supervisor.Supervisor(sdir)
+        self.addCleanup(sup.log.close)
+        sup.scan_line(common.clean_line('[26-12-08 11:00:00] ' + gone('claude-eval')))
+        self.assertEqual(self.logged(sup.sdir), [self.lost('claude-eval')])
 
 
 if __name__ == '__main__':
