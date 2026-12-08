@@ -8,7 +8,7 @@ from .common import die, emit
 from .ini import cli_config_paths, runner_settings
 from .worktree import (
     dirty_snapshot, file_state, flow_baseline, porcelain_paths, restore_paths, session_changes,
-    worktree_of)
+    staged_paths, without_runner, worktree_of)
 
 
 def plan_branch(meta):
@@ -113,7 +113,7 @@ def implementation_place(repo, cfg=None, plan=None, baseline=None, branch_name=N
             plan_rel = Path(plan).resolve().relative_to(Path(repo).resolve()).as_posix()
         except ValueError:
             plan_rel = None
-    dirty = [path for path in porcelain_paths(repo) if path != plan_rel]
+    dirty = [path for path in without_runner(porcelain_paths(repo)) if path != plan_rel]
     use_worktree = str(cfg.get('use_worktree', '')).lower() == 'true'
     checkout = 'worktree' if linked else 'main checkout'
     here_text = (f'this worktree, branch {branch}' if linked and not on_default
@@ -379,7 +379,14 @@ def move_to_worktree(step, repo, branch, data, guard, extra=None):
                 if code != 0:
                     die(f'could not stage {", ".join(files["copied"][:5])} in {target}: '
                         f'{out[-300:]}')
-            code, out = common.run_quiet(['git', 'commit', '-m', msg], cwd=target, timeout=60)
+            # only these paths: the index of a worktree that is there can hold other files
+            staged, error = staged_paths(target, paths)
+            if staged is None:
+                die(f'could not read the staged files in {target}: {error[-300:]}')
+            if not staged:
+                return {'commit': None}
+            code, out = common.run_quiet(['git', 'commit', '--only', '-m', msg, '--', *staged],
+                                         cwd=target, timeout=60)
             if code != 0:
                 die(f'could not commit the plan in {target}: {out[-300:]}')
         return {'commit': common.run_quiet(['git', 'rev-parse', 'HEAD'], cwd=target)[1]}
@@ -420,11 +427,11 @@ def copy_into_worktree(repo, target, data):
 
     Safe to run again after a kill: a file is copied when it is dirty here or missing from
     the worktree's HEAD (not when the worktree has it: an earlier copy may have made it), and
-    only a file that differs is written again.
+    only a file that differs is written again. A file of the runner folders is never taken.
     """
     dirty = data['dirty']
     copied, removed = [], []
-    for name in data['wanted']:
+    for name in without_runner(data['wanted']):
         src, dst = repo / name, target / name
         if name in dirty and dirty[name] is None and not src.exists():
             # deleted during the flow: delete it on the new branch too

@@ -2570,7 +2570,8 @@ class Publish(unittest.TestCase):
     def test_a_plan_or_a_work_tree_that_cannot_be_read_is_a_reason(self):
         from autopilot_driver import readiness
         sid, folder, _ = self.run_of()
-        with unittest.mock.patch.object(readiness, 'changed_files', return_value=(None, None)):
+        with unittest.mock.patch.object(readiness, 'changed_files',
+                                        return_value=(None, None, None)):
             self.assertEqual(self.reasons(sid, folder),
                              ['cannot read the changed files of the run folder'])
         with unittest.mock.patch.object(Path, 'read_text', autospec=True,

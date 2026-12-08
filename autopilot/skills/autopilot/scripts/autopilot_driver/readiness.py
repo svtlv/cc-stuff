@@ -97,7 +97,7 @@ def draft_reasons(meta, st, sdir, folder, branch, tip=None):
                 reasons.append(f"uncommitted work: {names(found['tasks'])} "
                                f"({names(found['files'])})")
     if not found:
-        files, untracked = changed_files(folder)
+        files, untracked, _ = changed_files(folder)
         if files is None:
             reasons.append('cannot read the changed files of the run folder')
         else:

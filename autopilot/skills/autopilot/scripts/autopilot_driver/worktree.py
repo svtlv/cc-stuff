@@ -93,8 +93,44 @@ def flow_baseline(flow):
     return None
 
 
-# the run logs of the runner: no move takes them, also with no .ralphex/.gitignore
+# the run logs and session files of the runner
 RUNNER_PROGRESS = '.ralphex/progress/'
+# the folders of the runner: no move or commit takes them, also with no .ralphex/.gitignore.
+# A resume of the runner finds its session there.
+RUNNER_DIRS = (RUNNER_PROGRESS, '.ralphex/worktrees/')
+
+
+def without_runner(paths):
+    """The paths outside RUNNER_DIRS (repository paths as Git prints them), in their order."""
+    return [p for p in paths if not p.startswith(RUNNER_DIRS)]
+
+
+def runner_dirs(paths):
+    """The folders of RUNNER_DIRS that hold one of the paths."""
+    return [d for d in RUNNER_DIRS if any(p.startswith(d) for p in paths)]
+
+
+def git_ignores(top, path):
+    """True when an ignore rule of Git covers path of the work tree top, also with a tracked
+    file there."""
+    return common.run_quiet(['git', 'check-ignore', '-q', '--no-index', '--', path],
+                            cwd=str(top))[0] == 0
+
+
+def staged_paths(folder, paths):
+    """(staged, None): the paths whose index entry in folder differs from HEAD, for a commit of
+    only these. (None, the output of git) when git fails.
+
+    No paths give no result: git would list the whole index for an empty list.
+    """
+    if not paths:
+        return [], None
+    code, out = common.run_quiet(
+        ['git', 'diff', '--cached', '--name-only', '--no-renames', '-z', '--', *paths],
+        cwd=str(folder), timeout=60, stderr='on-failure')
+    if code != 0:
+        return None, out
+    return [p for p in out.split('\0') if p], None
 
 
 def session_changes(repo, baseline):
@@ -103,10 +139,10 @@ def session_changes(repo, baseline):
     move: files changed or created since the flow started; they go to the worktree and this
     checkout gets them back as in HEAD. keep: files that had changes before the flow and changed
     again; they are copied, but stay here too, because the earlier changes are not the flow's.
-    Files that only had changes before the flow are not touched, and RUNNER_PROGRESS never is.
+    Files that only had changes before the flow are not touched, and RUNNER_DIRS never are.
     """
     now_ = dirty_snapshot(repo)
-    names = [p for p in now_ if not p.startswith(RUNNER_PROGRESS)]
+    names = without_runner(now_)
     move = sorted(p for p in names if p not in baseline)
     keep = sorted(p for p in names if p in baseline and baseline[p] != now_[p])
     return {'move': move, 'keep': keep, 'state': now_}
