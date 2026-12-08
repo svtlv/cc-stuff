@@ -4,11 +4,17 @@ A session is lost when its supervisor died before the session ended. The supervi
 again for it continues with the restart counters, the queued stop, an open limit wait and the
 open prompt. A session that ended (done, failed, stopped) gives nothing: its queued stop would
 stop the new run at once, and its spent restart counter would fail it at once.
+
+A switch of the chat account ends a supervisor with no end status, so its session reads as lost and
+gives the same state. Only its limit does not count any more: it is a limit of the old account.
 """
-from .. import questions
+import contextlib
+
+from .. import account, questions
 from ..answers import prompt_key
-from ..common import log_decision, read_json
+from ..common import flow_dir, log_decision, read_json, read_jsonl
 from ..flows import flow_questions, load_flow
+from ..guard import WATCHDOG
 from ..sessions import ENDED, session_lost
 
 # the keys of state.json that a new supervisor takes over
@@ -49,6 +55,8 @@ class RestoreMixin:
         for key in RESTORED_KEYS:
             if prior.get(key) is not None:
                 self.state[key] = prior[key]
+        if self.other_account(session, prior.get('limit')):
+            self.state.pop('limit', None)
         waiting = prior.get('waiting')
         prompt = prior.get('restored_prompt')  # not asked again yet when that one was lost too
         if waiting:
@@ -65,8 +73,30 @@ class RestoreMixin:
             self.state['restored_prompt'] = prompt
         self.restored = session
 
+    def report_restart(self):
+        """One event, and one line in the decision log of the flow, for a watchdog restart."""
+        if self.meta.get('restart_by') != WATCHDOG or any(
+                e.get('kind') == 'supervisor-restarted'
+                for e in read_jsonl(self.sdir / 'events.jsonl')):
+            return
+        old, flow = self.meta.get('restore_from'), self.meta.get('flow')
+        if load_flow(flow) is not None:
+            with contextlib.suppress(OSError):  # a busy log of the flow never stops a run
+                log_decision(flow_dir(flow), kind='recovery', by='autopilot',
+                             text=f'the watchdog restarted session {old} as {self.sdir.name}',
+                             reason='its supervisor was lost')
+        self.event('supervisor-restarted', old=old, new=self.sdir.name)
+
+    def other_account(self, session, limit):
+        """True when this session runs its limited tool on another account than session did."""
+        if not limit:
+            return False
+        old = read_json(self.sdir.parent / session / 'session.json', {}) or {}
+        return account.leaves_limit(limit, old.get('account'), self.meta.get('account'))
+
     def report_restored(self):
         """One decision and one event for a restored state."""
+        self.report_restart()
         if not self.restored:
             return
         kept = []

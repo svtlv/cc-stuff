@@ -5,17 +5,20 @@ It holds the flow watcher lease (flows/<flow>/watcher.json) and blocks until the
 question queue is new (or is replayed to a new chat, or was reported but never shown), the
 reminder time of the head comes, a session of the flow has notable news, a story changes its state, a session is lost or no
 worker watches it, a claimed worker renews no lease for the watch gap, a worker logs an
-implement decision that `decide = 0` made, or the timeout ends.
+implement decision that `decide = 0` made, the account of the chat changes, or the timeout ends.
+
+The account of the chat: the start of the call records it; the wait records only a new login in
+the same folders. Each poll runs the stored switch (acctswitch), also one that a hook recorded.
 
 The flow cursor (flows/<flow>/seen.json) keeps what was reported: the head, the story states,
-the closed questions, the problems and the count of `decide = 0` lines. The update lines of
-each session continue after the chat's cursor of that session (its seen.json), are tagged with
-the story and kind, and go to flows/<flow>/to-post.json for the Stop hook.
+the closed questions, the problems and the counts of the `decide = 0` lines and the switch lines.
+The update lines of each session continue after the chat's cursor of that session (its seen.json),
+are tagged with the story and kind, and go to flows/<flow>/to-post.json for the Stop hook.
 """
 import os
 import time
 
-from . import chataccount, common, qshow, waiting
+from . import acctswitch, chataccount, common, qshow, switchreport, waiting
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import clock, NOT_ASKED
 from .events import event_line
@@ -134,12 +137,18 @@ class FlowWatch:
         skipped = not_asked(self.folder)
         if skipped[cur.get('not_asked') or 0:]:
             found['not_asked'] = skipped[cur.get('not_asked') or 0:]
+        switch_lines = switchreport.switch_lines(self.folder)
+        switches = switchreport.unseen(switch_lines, cur.get('switch_lines') or 0)
+        if switches:
+            found['switches'] = switches
         restored = restores(self.folder)
         if restored[cur.get('restored') or 0:]:
             found['restored'] = restored[cur.get('restored') or 0:]
         questions, head, due = poll_queue(flow)
         if head:
             new = head['qid'] != cur.get('head')
+            # a new switch: the user can be in a new chat, or away from the open question
+            replay = replay or any(x['first'] for x in switches)
             # a head that an earlier call reported but the chat never marked shown comes again
             unshown = self.first and not new and not head['shown']
             if new or replay or due or unshown:
@@ -171,7 +180,8 @@ class FlowWatch:
             sessions.append((d, meta, st, fresh))
             if st.get('status') in LIVE and st.get('status') != 'starting' \
                     and common.owner_gone(st.get('pid'), st.get('pid_token')):
-                if d.name not in (cur.get('lost') or []):
+                if d.name not in (cur.get('lost') or []) \
+                        and not acctswitch.explains_loss(flow, d):
                     lost.append({'session': d.name, 'kind': meta.get('kind'),
                                  'step': meta.get('step'), 'status': st.get('status'),
                                  'last_error': st.get('last_error'),
@@ -196,6 +206,7 @@ class FlowWatch:
             found['lapsed'] = lapsed
         self.last = {'info': info, 'questions': questions, 'head': head, 'steps': steps,
                      'state': state, 'not_asked': len(skipped), 'restored': len(restored),
+                     'switch_lines': len(switch_lines),
                      'sessions': sessions, 'quiet_sessions': quiet_sessions}
         return found
 
@@ -225,7 +236,7 @@ class FlowWatch:
         head = last['head']
         out = {'flow': self.flow, 'kind': info.get('kind'), 'stage': info.get('stage'),
                'state': last['state'], 'flow_state': found.get('flow_state'),
-               'task': info.get('task'),
+               'task': info.get('task'), 'switches': found.get('switches') or [],
                'epic': (info.get('design') or {}).get('title'),
                'stories': {'done': states.count('done'), 'total': len(states),
                            'active': active} if steps else None,
@@ -240,7 +251,8 @@ class FlowWatch:
                'unwatched': found.get('unwatched') or [], 'lapsed': found.get('lapsed') or [],
                'titles': {sid: st.get('title') for sid, st in steps.items()}}
         out['heartbeat'] = not (updates or any(out[k] for k in (
-            'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed', 'flow_state')))
+            'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed', 'flow_state',
+            'switches')))
         # the cursor: what this chat has now; problems that went away may be reported again
         lapsed_now = {w['worker']: w['since'] for w in lapsed_workers(self.flow, info)}
         reported_lapsed = dict(cur.get('lapsed') or {}, **{w['worker']: w['since']
@@ -251,6 +263,7 @@ class FlowWatch:
             closed=sorted(q['qid'] for q in questions if q['state'] != 'open'),
             lost=sorted(set(cur.get('lost') or []) | {x['session'] for x in out['lost']}),
             not_asked=last['not_asked'], restored=last['restored'],
+            switch_lines=last['switch_lines'],
             unwatched={sid: t for sid, t in dict(
                 cur.get('unwatched') or {},
                 **{x['session']: now() for x in out['unwatched']}).items()
@@ -267,11 +280,17 @@ def watch_lock(folder):
     return common.file_lock(folder / 'watcher.lock')
 
 
+def holds_watch(folder):
+    """True while no newer `flow next` has taken over the watch of this process."""
+    return (read_json(folder / 'watcher.json', {}) or {}).get('pid') == os.getpid()
+
+
 def flow_next(flow, timeout):
     """Block until something in the flow needs the chat; the report, or None when superseded."""
     require_flow(flow)
     folder = common.flow_dir(flow)
     owner, tab = host_session_id(), own_tab()
+    login = switchreport.LoginFile()  # before the account is read: a later login changes the file
     me = {'pid': os.getpid(), 'owner': owner, 'started': now()}
     with watch_lock(folder):
         watch = FlowWatch(flow)  # reads the cursor after the report of the older call
@@ -287,15 +306,23 @@ def flow_next(flow, timeout):
         # outside the block above: a flow whose owner is already right still gets its record
         chataccount.record_chat(flow, owner)
     if replay:  # a new chat hears about every open problem again
-        watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={})
+        watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={},
+                            switch_lines=switchreport.for_new_chat(
+                                load_flow(flow) or {}, switchreport.switch_lines(folder),
+                                watch.cursor.get('switch_lines') or 0))
     end = now() + timeout
     while True:
+        acctswitch.switch(flow)  # with the stored account: an old process does no harm
         found = watch.check(replay)
         if found or now() >= end:
             break
         if superseded(folder / 'watcher.json', me, folder / 'watcher.lock'):
             return None
         time.sleep(POLL_S)
+        if login.changed():
+            with watch_lock(folder):
+                if holds_watch(folder):
+                    chataccount.record_chat(flow, owner, login_only=True)
     with watch_lock(folder):
         if (read_json(folder / 'watcher.json') or me).get('pid') != os.getpid():
             if (found.get('question') or {}).get('reminder'):
@@ -380,6 +407,7 @@ def flow_text(out):
     lines = [' · '.join(head)]
     if out.get('flow_state'):
         lines.append(f"FLOW {out['flow_state']['from']} → {out['flow_state']['to']}")
+    lines += switchreport.block_lines(out.get('switches') or [], flow, named(out))
     lines += out.get('updates') or []
     for c in out.get('steps_changed') or []:
         why = f" ({one_line(c['reason'])})" if c.get('reason') and c['to'] in (

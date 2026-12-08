@@ -30,7 +30,7 @@ Ralphex flow `flow-20261203-143539-9fab` (epic "Persistent session resume", 2026
 
 - [ ] On the `limit` event (with a known reset), the orchestrator arms a wake-up for reset + margin before it goes idle: the host's auto continue where it exists, else a scheduled wake-up (`ScheduleWakeup`, `CronCreate` or an equal host tool) whose prompt continues the flow.
 - [ ] Preflight (`preflight.md`) and `doctor` check whether the host continues a limited chat on its own; when it does not, they say so once and name the setting or the fallback that autopilot uses.
-- [ ] A wake-up that fires runs the normal limit check first (account, quota probe; see the account-switch item), then resumes the lost workers with `SendMessage` and the lost runs with `resume`.
+- [ ] A wake-up that fires runs the normal limit check first (account, quota probe; see "Check the Account First" in `limits.md`), then resumes the lost workers with `SendMessage` and the lost runs with `resume`.
 - [ ] The decision log records each armed wake-up (time, reason) and each fire, so the final report shows how long the flow waited and why.
 - [ ] `limits.md` and `orchestrator.md`: "never leave a limited flow without an armed wake-up".
 - [ ] A test (driver level): a `limit` episode with a known reset produces the wake-up instruction with the right time; a reset more than 6 h away still asks the user (`Long Limits`).
@@ -38,4 +38,4 @@ Ralphex flow `flow-20261203-143539-9fab` (epic "Persistent session resume", 2026
 ## Related work
 
 - [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md): its watchdog restarts lost runs; this item continues the chat and the workers.
-- [Continue a limited flow at once after a Claude account switch](20261203-autopilot-account-switch-stalls-flow.md): the check that a wake-up runs first.
+- [Follow an account switch at any stage (Story 6 of the epic)](../designs/20261206-autopilot-limit-recovery.md): the check that a wake-up runs first.

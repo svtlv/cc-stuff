@@ -237,9 +237,15 @@ prompt (usually the draft, as revise feedback).
 **`⚠` error or restart line** — Post the line. A restart happens
 automatically; the runner keeps earlier answers.
 
-**`LOST`** — The supervisor died. Run `AP resume <session>`: the same
-planner starts again. Watch the new session ("After a Kill" in
+**`LOST`** — The supervisor died. Do what the last lines of `AP next` say.
+`resume:` gives `AP resume <session>`: the same planner starts again; watch the
+new session. `RESUMED as <id>`: watch that session. `no resume yet`: ask the
+user first. `no resume needed`: resume nothing ("After a Kill" in
 `recovery.md`).
+
+**`ACCOUNT CHANGED`** — Post the lines. Run the command of the `next:` line
+and watch the new id. Do not run `AP resume` for a session that the driver
+moves ("After an Account Change" in `control.md`).
 
 **`FAILED`** — Show the error lines, then recover per `recovery.md` and
 start `AP plan` again with the same description and `--flow`. Stop only

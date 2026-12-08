@@ -1,16 +1,16 @@
 """Watch a session: reports, events, watch status and the wait and next commands."""
+import contextlib
 import os
 import time
 
-from . import common
+from . import common, guard, watchdog
 from .patterns import REVIEW_ALL, REVIEW_NONE
 from .common import (
-    clean_line, emit, now, read_json, read_jsonl, session_active, session_dir, state_root,
-    write_json)
+    clean_line, emit, now, read_json, read_jsonl, session_active, session_dir, write_json)
 from .timing import clock
 from .limits import limit_view
 from .wake import host_session_id, own_tab
-from .sessions import in_repo
+from .sessions import in_repo, session_lost
 from .events import current_run, event_line, model_label
 from .flows import flow_questions, load_flow, story_label, watcher_state, worker_lease
 
@@ -52,7 +52,45 @@ def report(sdir, st, since):
         'limit': limit_view(st.get('limit')),
         'model': st.get('model'), 'executor': meta.get('executor'),
         'activity': activity, 'log': str(log),
+        'last_write': guard.last_write(sdir, st), **after_loss(sdir, st),
     }
+
+
+def after_loss(sdir, st, everyone=None):
+    """How the work of a lost session goes on; nothing is set for any other session.
+
+    resumed_as      the session that goes on for it, also after its end
+    resume          else the command that resumes it
+    resume_problem  or why the user must look at it before a resume: its folder or its branch
+    no_resume       or why it needs no resume: a stop, an end or a newer session
+    needs_resume    the watchdog guards it, and no newer session, stop or end is in the way:
+                    a chat that does not know it must hear about it
+
+    everyone: {id: watchdog.Session} of the state root, from a caller that has many sessions.
+    """
+    out = {'resumed_as': None, 'resume': None, 'resume_problem': None, 'no_resume': None,
+           'needs_resume': False}
+    lost = session_lost(st)
+    if not lost and not (st.get('last_error') or '').startswith('resumed as '):  # by resume
+        return out
+    everyone = watchdog.load_sessions() if everyone is None else everyone
+    out['resumed_as'] = guard.resumed_as(sdir.name, {sid: s.meta for sid, s in everyone.items()},
+                                         {sid for sid, s in everyone.items() if s.st.get('pid')})
+    if not lost or out['resumed_as']:
+        return out
+    out['resume'] = f'AP resume {sdir.name}'
+    s = everyone.get(sdir.name)
+    if s and s.guard:
+        with contextlib.suppress(Exception):  # a damaged record: the command stays
+            reason = watchdog.not_allowed(s, everyone, watchdog.open_resume(s))
+            if reason:
+                out.update(resume=None, no_resume=reason)
+                return out
+            out['needs_resume'] = True
+            problem = guard.folder_problem(s.meta, s.guard)
+            if problem:
+                out.update(resume=None, resume_problem=problem)
+    return out
 
 
 def tail_run(path, top):
@@ -112,8 +150,9 @@ def lease_live(lease):
     return bool(lease.get('pid')) and common.pid_alive(lease.get('pid'))
 
 
-def watch_status(sdir):
-    """Who watches a run, and how much the chat has not seen yet.
+def watch_status(sdir, everyone=None):
+    """Who watches a run, how much the chat has not seen yet, and how a lost one goes on (everyone:
+    see after_loss).
 
     A session of a flow with flow.json is watched by the flow's chat through `flow next`: only
     the flow watcher lease counts, and the owner is the flow's owner. A worker lease
@@ -135,6 +174,7 @@ def watch_status(sdir):
         between = not watcher.get('pid') and now() - (watcher.get('ended') or 0) \
             < common.WATCH_GAP_S
     worker = read_json(sdir / 'worker.json', {}) or {}
+    source = meta.get('restore_from')
     return {'session': sdir.name, 'kind': meta.get('kind'), 'target': meta.get('target'),
             'flow': meta.get('flow'), 'step': meta.get('step'), 'flow_watch': info is not None,
             'status': st.get('status') if alive or st.get('status') in
@@ -143,27 +183,35 @@ def watch_status(sdir):
             'worker': worker.get('worker'), 'worker_watched': lease_live(worker),
             'seen': seen, 'seq': st.get('seq', 0), 'unseen_updates': len(unseen),
             'waiting': bool(st.get('waiting')), 'tasks': tasks,
+            'last_write': guard.last_write(sdir, st), 'limit': limit_view(st.get('limit')),
+            'resumed_from': {'session': source, 'last_write': guard.last_write(
+                sdir.parent / source, read_json(sdir.parent / source / 'state.json', {}) or {})}
+            if source else None, **after_loss(sdir, st, everyone),
             'reported': bool((read_json(sdir / 'reported.json', {}) or {}).get('t'))}
 
 
+def recent_sessions(everyone):
+    """The sessions that can need a chat, the newest first: the newest 40, and each older one
+    that is guarded and lost."""
+    newest = sorted(everyone.values(), key=lambda s: s.id, reverse=True)
+    return newest[:40] + [s for s in newest[40:] if s.guard and session_lost(s.st)]
+
+
+def unreported_end(w):
+    """True for a session (its watch_status) that does not run and that the chat must hear about:
+    its end was not seen, or it is lost and waits for a resume."""
+    return not w['alive'] and not w['reported'] and bool(w['unseen_updates'] or w['needs_resume'])
+
+
 def cmd_watch_status(args):
-    """For the watchdog and the hooks: runs of this repo that need a chat's attention."""
+    """For the chat wake cron and a new chat: runs of this repo that need a chat's attention."""
     if args.session:
         emit({'sessions': [watch_status(session_dir(args.session))]})
         return
-    root = state_root() / 'sessions'
-    repo = common.git_root()
-    out = []
-    if root.exists():
-        for d in sorted(root.iterdir(), reverse=True)[:40]:
-            meta = read_json(d / 'session.json', {}) or {}
-            if not meta or (repo and not in_repo(meta, repo)):
-                continue
-            w = watch_status(d)
-            # live runs, and ended ones whose end the chat has not seen or reported
-            if w['alive'] or (w['unseen_updates'] and not w['reported']):
-                out.append(w)
-    emit({'sessions': out})
+    repo, everyone = common.git_root(), watchdog.load_sessions()
+    found = [watch_status(s.dir, everyone) for s in recent_sessions(everyone)
+             if not repo or in_repo(s.meta, repo)]
+    emit({'sessions': [w for w in found if w['alive'] or unreported_end(w)]})
 
 
 def answer_pending(sdir, st):
@@ -217,7 +265,7 @@ def superseded(path, me, lock):
     return held.get('pid') != me['pid']
 
 
-def watch(sdir, cursor, timeout, any_event=False, worker=None):
+def watch(sdir, cursor, timeout, any_event=False, worker=None, taken=None, until=None):
     """Block until something needs the agent; return the report, or None when superseded.
 
     cursor() gives (since, prompt_after). It runs under the watch lock, which also covers the
@@ -230,6 +278,10 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None):
     With worker (a flow worker label) the watch holds the worker lease (worker.json) instead
     of the chat's watcher lease, keeps the owner and tab of the session, moves the worker's
     own cursor (worker-seen.json) and renews the worker's flow lease while it waits.
+
+    taken() runs once, under the watch lock, after the chat became the owner of the session.
+    until() runs at each poll, before the state is read: True ends the wait, False goes on
+    whatever the state says, None leaves it to the state.
     """
     end = now() + timeout
     lease = 'worker.json' if worker else 'watcher.json'
@@ -249,24 +301,25 @@ def watch(sdir, cursor, timeout, any_event=False, worker=None):
             meta['owner'] = me['owner'] or meta.get('owner')
             meta['tab'] = tab or meta.get('tab')
             write_json(sdir / 'session.json', meta)
+        if taken:
+            taken()
     with worker_lease(meta.get('flow'), worker, 'watch'):
         while True:
             if not (sdir / 'state.json').exists():
                 common.on_missing(sdir)  # a lost state folder: the mirror brings it back
+            report_now = until() if until else None
             st = read_json(sdir / 'state.json', {}) or {}
             fresh = [e for e in st.get('events', []) if e['seq'] > since]
             prompt = st.get('waiting') or {}
             new_prompt = st.get('status') == 'waiting' and not answer_pending(sdir, st) and (
                 prompt_after is None or prompt.get('id', 0) > prompt_after)
             ended = st.get('status') in ('done', 'failed', 'stopped')
-            if new_prompt or ended or common.owner_gone(st.get('pid'), st.get('pid_token')) \
-                    and st.get('status') != 'starting':
-                break
-            if any(e['kind'] not in WAIT_QUIET for e in fresh):
-                break
-            if any_event and fresh:
-                break
-            if now() >= end:
+            if report_now is None:
+                report_now = new_prompt or ended \
+                    or common.owner_gone(st.get('pid'), st.get('pid_token')) \
+                    and st.get('status') != 'starting' \
+                    or any(e['kind'] not in WAIT_QUIET for e in fresh) or any_event and fresh
+            if report_now or now() >= end:
                 break
             if superseded(sdir / lease, me, lock):
                 return None
@@ -312,6 +365,30 @@ def one_line(text):
     return ' '.join((text or '').split())
 
 
+def limit_line(limit):
+    """A rate-limit episode (limit_view) in one line."""
+    return f"LIMIT {limit.get('tool') or ''} {limit.get('message') or ''}".strip() \
+        + (f" · resets {clock(limit['resets_in_s'])}" if limit.get('resets_in_s') else '')
+
+
+def loss_lines(out, worker=None):
+    """The lines of `next` about a lost session (after_loss): the last write, and what to run."""
+    def then(session):
+        return f'AP next {session}' + (f' --worker {worker}' if worker else '')
+    new, lines = out.get('resumed_as'), []
+    if out.get('status') == 'lost':
+        lines.append(f"last write: {out.get('last_write') or 'unknown'}")
+    if new:
+        lines.append(f'RESUMED as {new}: run {then(new)}')
+    elif out.get('resume'):
+        lines.append(f"resume: run {out['resume']} now, then {then('<the session that it returns>')}")
+    elif out.get('resume_problem'):
+        lines.append(f"no resume yet, the user must look first: {out['resume_problem']}")
+    elif out.get('no_resume'):
+        lines.append(f"no resume needed: {out['no_resume']}")
+    return lines
+
+
 def next_text(out, sdir, worker=None):
     """The `next` report as short plain text: one line per fact, the open prompt last.
 
@@ -335,10 +412,13 @@ def next_text(out, sdir, worker=None):
     lines += out.get('updates') or []
     limit = out.get('limit')
     if limit:
-        lines.append(f"LIMIT {limit.get('tool') or ''} {limit.get('message') or ''}".strip()
-                     + (f" · resets {clock(limit['resets_in_s'])}" if limit.get('resets_in_s') else ''))
+        lines.append(limit_line(limit))
     status = out.get('status')
     w = out.get('waiting')
+    changed = out.get('account_changed') or {}
+    lines += changed.get('lines') or []
+    if changed.get('new_session'):  # the rest is about the old session
+        return '\n'.join([*lines, f"seq {out.get('seq')}"])
     if out.get('heartbeat'):
         open_id = f" · prompt {w.get('id')} still open" if status == 'waiting' and w else ''
         lines += [f'NO NEWS{open_id} · run {again} again', f"seq {out.get('seq')}"]
@@ -410,6 +490,7 @@ def next_text(out, sdir, worker=None):
         lines.append(f'{status.upper()}' + (f": {out['last_error']}" if out.get('last_error') else ''))
         lines += [f'  error: {e}' for e in out.get('recent_errors') or []]
         lines.append(f"log: {out.get('log')}")
+        lines += loss_lines(out, worker)
     lines.append(f"seq {out.get('seq')}")
     return '\n'.join(lines)
 
@@ -422,25 +503,32 @@ def session_story(sdir):
     return story_label(load_flow(meta.get('flow')), meta['step'])
 
 
-def cmd_next(args):
+def cmd_next(args, switch=None):
     """The one call the chat makes: block until the runner needs it, then print short text.
 
     It continues after the last event any watch reported (seen.json), so the chat never
     tracks --since. It returns on a prompt the chat has not seen, a notable event, the end,
     or after --timeout (default 115 min, under the 2 h limit of background commands).
+
+    switch(sdir, worker): follows an account switch in this call (switchreport.SessionSwitch,
+    which cli gives: this module cannot import it).
     """
     sdir = session_dir(args.session)
     worker = getattr(args, 'worker', None)
+    follow = switch(sdir, worker) if switch else None
 
     def cursor():
         since = (read_json(sdir / seen_file(worker), {}) or {}).get('seq', 0)
         # reattaching (a new chat, after a limit): an open prompt an earlier chat saw counts too
         return since, None if args.catch_up else since
 
-    out = watch(sdir, cursor, args.timeout, worker=worker)
+    out = watch(sdir, cursor, args.timeout, worker=worker, taken=follow and follow.taken,
+                until=follow and follow.poll)
     if out is None:
         print(f'session {sdir.name}: a newer watch took over; nothing to report')
         return
+    if follow:
+        follow.add_to(out)
     if args.json:
         emit(out)
         return

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import common
 from .common import die, log_decision, now
-from . import design, gate, questions, waiting
+from . import chataccount, design, gate, questions, waiting
 from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
@@ -149,6 +149,9 @@ def cmd_flow_start(args):
     def start():
         info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan,
                           path_rule=True)
+        # a switch before the first `flow next` is then a switch too
+        if info['owner']:
+            chataccount.record_chat(info['flow'], info['owner'])
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],

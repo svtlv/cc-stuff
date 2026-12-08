@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, common, gate, hostenv, jobs, resumematch
+from . import account, common, gate, guard, hostenv, jobs, resumematch, watchdogjob
 from .common import (
     die, emit, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
@@ -261,6 +261,7 @@ def launch_supervisor(sdir, repo, flow):
             write_json(sdir / 'state.json', dict(state, status='failed', last_error=problem))
             die(problem)
         note_launch_attempts(sdir, job)
+    watchdogjob.session_start(sdir)
     return job
 
 
@@ -279,7 +280,11 @@ def start_session(kind, target, cli_args, max_restarts, flow=None, extra=None, p
         with story_launch(flow, step):
             result = launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt,
                                     sid)
-    except (FlowError, common.LockTimeout) as exc:
+    except common.LockTimeout as exc:
+        if sid:  # a busy lock is no refusal: the journal of the caller stays open
+            raise
+        die(str(exc))
+    except FlowError as exc:
         die(str(exc))
     if report:
         emit(result)
@@ -296,7 +301,7 @@ def launch_reserved(sid, kind, target, cli_args, max_restarts, flow=None, extra=
 
     A journal step stores sid before the launch, so a rerun after a kill starts no second
     runner: launched(sid) finds a registered supervisor, and a session.json with no registered
-    supervisor (an incomplete launch) gets only its supervisor.
+    supervisor (an incomplete launch) gets only its supervisor. A busy lock raises LockTimeout.
     """
     return start_session(kind, target, cli_args, max_restarts, flow, extra, prompt=prompt,
                          report=False, sid=sid)
@@ -481,8 +486,13 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     # a session of a flow with flow.json belongs to the flow's owner chat and tab (the
     # orchestrator), not to the worker that starts it
     owner, tab = session_owner(flow)
-    # the account of this environment, read once: a resume records the account that resumes it
-    record = account.current()
+    chat, chat_tab = host_session_id(), own_tab()
+    if source and not chat:  # no chat resumes it: it stays with the chat of its source
+        old = read_json(state_root() / 'sessions' / source / 'session.json', {}) or {}
+        chat, chat_tab = old.get('owner'), old.get('tab')
+    # the account that a resume passes, else the one of this environment: read once, and the
+    # supervisor and its runner run under it (start_job)
+    record = (extra or {}).get('account') or account.current()
     # a worker session: its prompts wait for the flow's question queue, with a safety deadline
     queued = queue_prompts(flow)
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
@@ -512,18 +522,21 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         log_decision(sdir, kind='decision', by='autopilot',
                      text=f"copied but kept in the source checkout: {', '.join(wt['kept_here'][:8])}",
                      reason='these files had changes before the flow started; only a copy moved')
-    # the last file of the folder: from here a rerun of a journal only starts the supervisor
-    write_json(sdir / 'session.json', {
+    meta = {
         'start_branch': start_branch or None,
         'kind': kind, 'target': target, 'repo': repo, **command,
-        'owner': owner or host_session_id(), 'tab': tab or own_tab(), 'account': record,
+        'owner': owner or chat, 'tab': tab or chat_tab, 'account': record,
+        'login_vars': hostenv.login_vars(), 'login_marks': hostenv.login_marks(),
         'max_restarts': max_restarts, 'created': now(),
         'flow': flow or f'flow-{stamp}-{secrets.token_hex(2)}',
         'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'repo_hash': hashlib.sha1(repo.encode()).hexdigest()[:8], 'plan_review': review_native,
         'path_rule': path_mark(flow, repo, source),  # extra wins: the mark of an open journal
         **({'baseline': baseline} if baseline is not None else {}),
-        **({'queue_prompts': True} if queued else {}), **(extra or {})})
+        **({'queue_prompts': True} if queued else {}), **(extra or {})}
+    guard.start(sdir, meta)
+    # the last file of the folder: from here a rerun of a journal only starts the supervisor
+    write_json(sdir / 'session.json', meta)
     job = launch_supervisor(sdir, repo, flow)
     return session_result(sdir, read_json(sdir / 'session.json'), {'pid': job.pid}, job.method)
 

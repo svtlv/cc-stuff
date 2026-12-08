@@ -1,6 +1,6 @@
 ---
 name: autopilot-run
-description: This skill should be used when the user runs "/autopilot-run" or "$autopilot-run", or asks to "run this plan with autopilot", "execute the plan", "implement docs/plans/x.md autonomously", "start the autopilot run", "resume the autopilot run", "watch the run", "pause after this task", or sends an "autopilot: reattach to run" wake line. It first checks that the plan file suits the runner (task sections, checkboxes, tests) and offers to redesign an unsuitable one with autopilot-plan, then executes it with the autonomous plan runner, monitors every phase, restarts failed attempts automatically, diagnoses and fixes blocking problems itself, shows errors as they happen, keeps the user posted on what the run is doing right now and ends with a short report: decisions made without the user, then the goal and what was done.
+description: This skill should be used when the user runs "/autopilot-run" or "$autopilot-run", or asks to "run this plan with autopilot", "execute the plan", "implement docs/plans/x.md autonomously", "start the autopilot run", "resume the autopilot run", "watch the run", "pause after this task", or sends an "autopilot: reattach to run" or "reattach to flow ... run watch-status" wake line. It first checks that the plan file suits the runner (task sections, checkboxes, tests) and offers to redesign an unsuitable one with autopilot-plan, then executes it with the autonomous plan runner, monitors every phase, restarts failed attempts automatically, diagnoses and fixes blocking problems itself, shows errors as they happen, keeps the user posted on what the run is doing right now and ends with a short report: decisions made without the user, then the goal and what was done.
 argument-hint: "<plan file> [-- extra runner flags such as --tasks-only]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Agent, CronCreate, CronDelete
 metadata:
@@ -50,7 +50,7 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Plan check and redesign | `../autopilot/references/plan-check.md` |
 | Changing a finished plan | `../autopilot/references/plan-revision.md` |
 | Self-recovery | `../autopilot/references/recovery.md` |
-| Mid-run control, watchdog, reattach | `../autopilot/references/control.md` |
+| Mid-run control, chat wake cron, watchdog, reattach | `../autopilot/references/control.md` |
 | Final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
@@ -183,7 +183,8 @@ the effort and the `Plan:` line. The table says what to add or do on top.
 | `auto-answered` | The line (what was chosen without a reply, and why). |
 | `limit` / `limit-cleared` | The line, with the reset as a clock time. See `limits.md`. |
 | `failed`, category `limit` | Reset is hours away: pick and recommend an option per "Long Limits" in `limits.md`; `ask-timer` with `--decision limit` (30 min), shown in plain text with a push notification. |
-| `lost` | The supervisor died. Run `AP resume <session>` and watch the new session ("After a Kill" in `recovery.md`). |
+| `lost` | The supervisor died. Do what the last lines of `AP next` say: `RESUMED as <id>`: watch that session. `resume:`: run that command. `no resume yet`: ask the user first. `no resume needed`: resume nothing ("After a Kill" in `recovery.md`). |
+| `ACCOUNT CHANGED` | The lines. Then run the command of the `next:` line and watch the new id. Do not run `AP resume` for a session that the driver moves ("After an Account Change" in `control.md`). |
 | `failed` | Show the error in one or two lines, then recover on your own per `recovery.md`: known fix or diagnosis (a read-only subagent may help), log every step, start again with the same `--flow`. Stop only when recovery needs the user or 3 rounds are used. |
 | `review-skipped` / `review-skip-queued` | The external code review was ended (or will be when it starts). One line; note it for the report. |
 | User: "skip the external review" | `AP skip-review <session>` ("External Code Review" in `reviews.md`); before the start, `-- --external-review-tool=none` instead. |
@@ -200,7 +201,7 @@ Changes to code, the plan or models go through a safe point: `AP stop
 `next` in flight ("One Watcher"). If the chat goes quiet (its own usage
 limit), the supervisor wakes it by typing a line into its terminal tab, for
 any provider ("Waking the Chat"); on Claude Code in a terminal that cannot
-be typed into, arm the watchdog cron when the run starts. On a wake line, in
+be typed into, arm the chat wake cron when the run starts. On a wake line, in
 a new chat, or after any interruption, reattach with `AP next <session>
 --catch-up` ("Reattach").
 
@@ -216,7 +217,7 @@ made without the user (`without_user`), then the goal and what was done
 (summarize on the branch changes when available, plan tasks and their
 status), then only the open items that need the user. Note where the plan went when the runner moved it to `completed/`.
 Then `AP mark-reported <session>` (the supervisor stops waking) and delete
-the watchdog cron job if one was made.
+the chat wake cron job if one was made.
 
 ## Showing Questions
 

@@ -38,6 +38,9 @@ kill ─► work of a flow? ─ yes ─► AP flow recover --flow <flow> ─► 
 **Note:** `flow recover` finds what the kill stopped and changes nothing.
 Work outside a flow (`AP flow list` does not show it) needs only one command.
 
+In a new chat, after "Continue where you left off" or after a wake-up, check
+the account first, then the quota ("Check the Account First" in `limits.md`).
+
 | Action of `flow recover` | Do |
 |---|---|
 | `finish-op` | Run the given command: the one that the kill stopped, with the same arguments. It reads its journal and continues at the first open step. It does not repeat a push, a pull request, a merge or an answer that is already done (`resumed: true` in its output). |
@@ -45,6 +48,9 @@ Work outside a flow (`AP flow list` does not show it) needs only one command.
 | `resume` | Run `AP resume <session>`: for a run and for a plan session. For a `failed` session, find and fix the cause first ("Known Problems"). |
 | `continue`, `new-worker` | The worker, or a new one, runs the given command of the next stage. |
 | `blocked` | The user must do a step first ("Exact Resume Lost"). |
+
+The watchdog resumes a lost session too, without the chat ("The Watchdog"
+below). Do not wait for it: only one new session starts.
 
 Do not remove an `ops/` file by hand. The file is the journal of a command:
 it records the steps that are done. Without it, the next run cannot tell
@@ -94,6 +100,7 @@ base of the base ref and HEAD).
 |---|---|---|
 | The `blocked` action, or an error of `AP resume` | A task has all its boxes ticked but no commit. The runner skips a ticked task, so its work would be lost. | The user commits the ticked work, or discards only the listed files. Autopilot makes no commit for it. |
 | The `blocked` action | The folder of the session is gone. | The user makes the folder again (`git worktree add`). |
+| The `blocked` action | A lost session that the watchdog guards: a branch of it is gone, or its folder is on another branch. | The user brings the branch back in the folder. If the user wants the change, run `AP resume <session>`. |
 | A `failed` session | `restarting would lose the progress on the run branch` | See "Known Problems". The driver logs the line. |
 | "Diagnosing Unknown Failures" | The fix changes the plan or the code. | Log the line before the change: `AP log <session> --kind recovery --text "exact resume lost: <reason>" --reason "<the fix>"`. |
 
@@ -125,6 +132,68 @@ session. They block nothing: report them, and ask nothing.
 |---|---|
 | `session not resumable: executor changed` | The executor or its command differ from the session before: a config change, a run flag or the Codex fallback. The reason names both. |
 | `exact resume lost: the plan got the safety rules` | `AP resume` put the safety section into a plan of an earlier run. Keep it: the safety rules come first. |
+
+### The Watchdog
+
+The watchdog is a plain process that looks at each session every 2 minutes.
+It resumes a lost session with `AP resume`, so a run continues also when no
+chat and no worker is alive.
+
+```
+lost session ─► is a restart allowed? ── yes ─► limit open? ── no ──► AP resume
+                   │          │                     └── yes ─► wait: reset + 2 minutes
+                   │          └ the user must look first ─► one wake line, no restart
+                   └ no (stopped, finished, replaced) ─► nothing
+```
+**Note:** the watchdog selects one action for each lost session. It never
+starts a session that the user stopped.
+
+It restarts no session in these cases:
+
+| Case | What happens |
+|---|---|
+| The session, its flow or its story ended or was stopped, or a newer session does its work (with no flow: the same folder, kind and target) | Nothing. This is correct. `AP next` says `no resume needed` with the reason. |
+| A login, provider or account variable of the session is missing in the watchdog, or has another value | One wake line. Run `AP resume <session>` from a shell that has the variable. |
+| The session is from before the watchdog, and no check saw it live | Nothing. Run `AP resume <session>`. |
+| Its folder or a branch of it is gone, or the folder is on another branch | One wake line. `AP next` says `no resume yet` with the reason. Ask the user as in "Exact Resume Lost". |
+| `AP resume` refuses, or crashes 3 times | One wake line. The reason is in the decision log of the session. Fix it, then run `AP resume <session>`. |
+| 3 watchdog restarts of the work with no progress | The session is `failed` and the chat gets one wake line. See "Known Problems". |
+
+**Note:** each row is one reason why a lost session stays lost. The last two
+rows are final: the watchdog does not try that session again.
+
+Progress of a run is a finished task, a new commit or a finished phase.
+Progress of a planning session is a finished phase, the plan file, a review
+round or an answered question. Progress starts the count again. A resume by
+a worker or the user keeps the count and adds nothing to it.
+
+`AP watchdog status` shows whether the watchdog runs, its last check and the
+sessions that it looks after. The log is `watchdog/watchdog.log` in the state folder.
+
+## After an Account Change
+
+When the account of the chat changes, the driver moves the sessions of the old
+account itself ("After an Account Change" in `orchestrator.md`).
+
+- Do not wait for the reset of the old account.
+- Do not run `AP stop` or `AP resume` for a session that the driver moves. Run
+  `AP flow next --flow <flow>` (no flow: `AP next <session> --catch-up`). It
+  completes the move, also after a kill, and stops or resumes nothing twice.
+- A session that failed on a long limit does not move by itself. Run
+  `AP resume <session>`: it starts on the new account.
+- A session on a separate runner account stays there. It is not lost.
+
+`AP flow recover` gives these items after a change:
+
+| Action | Meaning |
+|---|---|
+| `finish-op` with `AP flow next --flow <flow> --timeout 0` | A session must still move, or a kill stopped the move. The chat runs the command, then `flow recover` again. |
+| `blocked` | The session cannot move: ticked work has no commit ("Exact Resume Lost"). |
+| `resume` | The session did not start again on the new account. `why` has the reason. |
+| `continue` for a worker that `was silent since the account change` | The worker can be alive, or gone with the old account. Send it the brief, or start it again under the same label. |
+
+**Note:** each row is one item. A session that the driver still moves has no
+other item.
 
 ## A Lost State Folder
 
@@ -221,8 +290,9 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 | `Not logged in` for the only usable executor | Needs the user to log in. Stop and say which CLI. | no |
 | `the worktree ... is gone` | Something removed the worktree of the run. Find out what did it. Committed work is on the branch: make the worktree again (`git worktree prune`, `git worktree add <path> <branch>`), then start the same `run` with the same `--flow`. Uncommitted work of the removed folder is lost: say so. | yes |
 | `the state folder of the session cannot be written again` | Check the disk space and the rights of the state folder. Then run `AP resume <session>`. | no |
-| Category `limit` (reset far away) | Decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
+| Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. | yes, with the `limit` response time |
 | `lost` (supervisor died) | Run `AP flow recover --flow <flow>` and do its action, or outside a flow `AP resume <session>`: for a run and for a plan session ("After a Kill"). A worktree run continues in its worktree, as above. | yes, but not after `exact resume lost:` |
+| `the watchdog restarted this work 3 times with no progress` | The supervisor or its runner dies again and again at one point. Read the `output.log` that the error names, then "Diagnosing Unknown Failures". After the fix, run `AP resume <session>`. | per fix |
 | `exact resume lost: <reason>` | Change no file. Only the user can do the step ("Exact Resume Lost"). | no |
 | Same task fails 3× (validation/tests fail) | Diagnose (below). | per fix |
 

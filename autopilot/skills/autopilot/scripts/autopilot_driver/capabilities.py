@@ -416,6 +416,28 @@ def review_resume(version, cfg, executor='claude', repo=None):
     return {'resumes': False, 'reason': f'claude_command runs {name}, not claude or agrouter'}
 
 
+def tools_used(meta):
+    """The CLIs whose account a session (its session.json) uses, as a list of `claude` and `codex`.
+
+    Its executor, and Codex when that is the external review tool of a Claude run. The tool in the
+    runner argv wins over the config of the repository; a config that cannot be read counts as one
+    that sets nothing.
+    """
+    if meta.get('executor') == 'codex':
+        return ['codex']  # the Codex executor runs no external review
+    argv, tool = [str(arg) for arg in meta.get('argv') or []], None
+    for arg, after in zip(argv, [*argv[1:], None]):
+        flag, _, value = arg.partition('=')
+        if flag == '--external-review-tool':
+            tool = value or after
+    if tool is None:
+        try:
+            tool = review_tool(runner_settings(cli_config_paths(meta.get('repo'))))
+        except (OSError, ValueError):
+            tool = review_tool({})
+    return ['claude', 'codex'] if tool == 'codex' else ['claude']
+
+
 def review_capability(repo, cfg=None, existing=False):
     """What can review and work here: the runner's external code review, its plan review and
     the executor.

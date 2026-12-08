@@ -199,6 +199,8 @@ each, and commits outside tasks (review fixes) get their own line.
 | `task-done`, `commit` | `✓`, `•` | None |
 | `restart`, `error` | `⚠` | None; recovery follows only on `failed` |
 | `restored` | `↻` | None. A new supervisor continues a lost session |
+| `supervisor-restarted` | `↻` | None. The watchdog resumed a lost session. The line names the old and the new session: watch the new one |
+| `switch` | `↻ ACCOUNT CHANGED` | The chat account changed: the session stops and continues on the new account. Run the command of the `next:` line, when there is one ("After an Account Change" in `control.md`) |
 | `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run. For `request_too_long`, recommend the long-context keys and apply them between tasks (`limits.md`) |
 | `stalled` (no output for 20 min) | `⚠` | Read the last lines of `log` and add one plain sentence on what it is stuck on; recover only when the process is gone |
 | `limit`, `limit-cleared` | `⏸`, `▶` | The reset as a clock time, per `limits.md` |
@@ -219,7 +221,8 @@ Final report: always, whatever the outcome, per `report.md`.
 | `limit` event / `limit` field set | Not a failure: the runner or the driver is waiting on purpose. Report it per `limits.md`; never stop or restart a quiet limited run. |
 | `failed` with category `limit` | The reset is far away: decide per "Long Limits" in `limits.md`. |
 | `failed` | Show `last_error` and `recent_errors` in one or two lines, then recover on your own per `recovery.md`: apply the known fix or diagnose, log it, start again with the same `--flow`. Stop only when recovery needs the user or the 3 rounds are used. |
-| `lost` | The supervisor died; nothing failed. Run `AP resume <session>`, or in a flow with workers `AP flow recover --flow <flow>` ("After a Kill" in `recovery.md`). |
+| `lost` | The supervisor died; nothing failed. Do what the last lines of `AP next` say. `resume:` gives `AP resume <session>` now; in a flow with workers run `AP flow recover --flow <flow>` ("After a Kill" in `recovery.md`). `RESUMED as <new id>`: the watchdog or another chat resumed it, so run `AP next <new id>`. `no resume yet`: ask the user first ("The Watchdog" in `recovery.md`). |
+| `failed` with category `watchdog` | The watchdog restarted the work 3 times with no progress. Find the cause before the next resume ("The Watchdog" in `recovery.md`). |
 | `stale-answer` event | An answer arrived for an old prompt and was dropped. Run `next` and answer the current prompt. |
 | `needs-input` event | See "Unattended Defaults". |
 
@@ -257,6 +260,7 @@ above stays the same:
 | Update lines as written | Update lines with a tag: `[Story 3: UserService · run] ✓ Task 2/5 done ...`, or `[plan] ...` for a session without a story |
 | `PROMPT <kind> (id N)` | `QUESTION <qid> (from <worker>, Story 3: UserService, <kind>)`: relay it ("Relay a Question" in `orchestrator.md`) |
 | `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: run `AP flow recover --flow <flow>` ("Restart a Worker" in `orchestrator.md`) |
+| `ACCOUNT CHANGED` with a `next:` line | `ACCOUNT CHANGED` with one line for each session ("After an Account Change" in `orchestrator.md`) |
 | — | `Story 3: UserService: planning → running`, `FLOW stopping → stopped` |
 
 Post the tagged lines as they are, with their tag. A worker watches its

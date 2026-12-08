@@ -1,5 +1,6 @@
 """The argparse front end of autopilot.py."""
 import argparse
+import functools
 import sys
 
 from . import common, setupcli
@@ -28,6 +29,7 @@ from .flowcmd import (
     cmd_flow_release, cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
 from .recover import cmd_flow_recover
+from .switchreport import cmd_watchdog_move, SessionSwitch
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook, cmd_mark_reported
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
@@ -44,6 +46,8 @@ from .epicmerge import cmd_design_merge
 from .report import cmd_report
 from .supervisor import cmd_supervise
 from .control import cmd_resume, cmd_shim, cmd_stop
+from .watchdog import cmd_watchdog_run, cmd_watchdog_status
+from .watchdogjob import cmd_watchdog_ensure, cmd_watchdog_stop
 
 
 def build_parser(description=None):
@@ -108,7 +112,7 @@ def build_parser(description=None):
     s.add_argument('--worker', metavar='LABEL',
                    help='a flow worker watches: worker lease and cursor, no owner change, no '
                         'update lines for the chat')
-    s.set_defaults(fn=cmd_next)
+    s.set_defaults(fn=functools.partial(cmd_next, switch=SessionSwitch))
     s = sub.add_parser('watch-status')
     s.add_argument('session', nargs='?')
     s.set_defaults(fn=cmd_watch_status)
@@ -117,6 +121,10 @@ def build_parser(description=None):
     s.set_defaults(fn=cmd_mark_reported)
     s = sub.add_parser('resume')
     s.add_argument('session')
+    s.add_argument('--by', choices=['watchdog'],
+                   help='the watchdog starts it: no wait for another resume, and exit code 75 '
+                        'when it must try again later (a busy lock, a child of a killed resume '
+                        'that still runs, or a story that it could not record)')
     s.set_defaults(fn=cmd_resume)
     s = sub.add_parser('hook')
     s.add_argument('event', choices=['session-start', 'prompt', 'stop'])
@@ -490,8 +498,9 @@ def build_parser(description=None):
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_question_list)
     s = sub.add_parser('account', description='print the account of this environment: the '
-                                              'Claude config folder, the Codex home and the Orca '
-                                              'profile (no token), and the profile label')
+                                              'Claude config folder, the Codex home, the Orca '
+                                              'profile and a short hash of the Claude login '
+                                              '(no token), and the profile label')
     s.add_argument('--json', action='store_true', help='accepted; the output is always JSON')
     s.set_defaults(fn=cmd_account)
     s = sub.add_parser('quota-probe', description='is the account of this environment free, or '
@@ -517,6 +526,23 @@ def build_parser(description=None):
     s.add_argument('--wrapper', help=f'({RESUME_PROBE} only) the Codex wrapper to probe '
                                      '(default: codex_command of the repository)')
     s.set_defaults(fn=cmd_probe)
+    s = sub.add_parser('watchdog')
+    watchdog = s.add_subparsers(dest='watchdog_cmd', required=True, metavar='{status,stop}')
+    s = watchdog.add_parser('status', help='the watchdog of this state folder: is it running, '
+                                           'its last check, the sessions that it looks after')
+    s.set_defaults(fn=cmd_watchdog_status)
+    s = watchdog.add_parser('stop', help='stop the watchdog and remove its user job; the '
+                                         'supervisors continue')
+    s.set_defaults(fn=cmd_watchdog_stop)
+    s = watchdog.add_parser('run')  # hidden: the watchdog process
+    s.add_argument('--once', action='store_true', help='one check only')
+    s.add_argument('--root', help='the state folder (its job has no environment variable for it)')
+    s.set_defaults(fn=cmd_watchdog_run)
+    s = watchdog.add_parser('move')  # hidden: the watchdog runs it for an account switch
+    s.add_argument('session')
+    s.set_defaults(fn=cmd_watchdog_move)
+    s = watchdog.add_parser('ensure')  # hidden: a session start runs it, detached
+    s.set_defaults(fn=cmd_watchdog_ensure)
     s = sub.add_parser('_probe_beat')
     s.add_argument('dir')
     s.add_argument('--env-file', help='the clean environment of a service-manager start')

@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import temp_home  # noqa: E402,F401  (before the driver: no test reads the real home)
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     capabilities, common, docsconfig, doctor, events, hooks, ini, jobs, patterns, place, plancheck,
@@ -117,8 +118,8 @@ FAKE = textwrap.dedent('''\
     if args == ['--version']:
         print('ralphex v1.7.0-windows.4'); sys.exit(0)
     if os.environ.get('FAKE_STARTS'):
-        # one line for each start: its command, its process, the time, and the runners that
-        # started before it and still live
+        # one line for each start: its command, its account folders, its process, the time, and
+        # the runners that started before it and still live
         import json, time
         from autopilot_driver import common
         log = Path(os.environ['FAKE_STARTS'])
@@ -128,6 +129,7 @@ FAKE = textwrap.dedent('''\
             fh.write(json.dumps({
                 'argv': sys.argv, 'cwd': os.getcwd(), 'pid': os.getpid(),
                 'token': common.own_token(), 'at': time.time(),
+                'account': {k: os.environ.get(k) for k in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME')},
                 'alive': [s['pid'] for s in before
                           if not common.owner_gone(s['pid'], s['token'])]}) + '\\n')
     def out(s, end='\\n'):
@@ -907,8 +909,15 @@ class AutopilotDriver(unittest.TestCase):
         return self.drive('run', '--plan', 'p.md', env=env), env
 
     def state(self, sid):
-        return json.loads((Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid
-                           / 'state.json').read_text())
+        path = Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / sid / 'state.json'
+        end = time.monotonic() + 5
+        while True:
+            try:
+                return json.loads(path.read_text(encoding='utf-8'))
+            except PermissionError:  # Windows: the supervisor replaces the file just now
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.05)
 
     def test_runner_limit_wait_is_tracked_not_reported_as_errors(self):
         start, _ = self.start_run('limit-wait')
@@ -991,6 +1000,7 @@ class AutopilotDriver(unittest.TestCase):
         start, meta, log = self.run_from_a_chat(CLAUDE_CODE_OAUTH_TOKEN='secret-oauth-token')
         self.assertEqual(meta['launch']['host_vars'], [])
         self.assertEqual(meta['launch']['kept_account_vars'], ['CLAUDE_CODE_OAUTH_TOKEN'])
+        self.assertIn('CLAUDE_CODE_OAUTH_TOKEN', meta['login_vars'])  # the names only
         self.assertIn('HOSTVARS=\n', log)
         self.assertIn('KEPT=CLAUDE_CODE_OAUTH_TOKEN\n', log)
         self.assertNotIn('secret-oauth-token', json.dumps(meta))

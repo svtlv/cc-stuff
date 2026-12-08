@@ -158,6 +158,7 @@ the flow watcher lease and returns when the flow needs the chat:
 | `⏱ <qid> no reply ...` | Post it. The queue took the recommendation. |
 | `⏩ ... (decide = 0)` | Post it as one line. The run starts without the implement question. |
 | `waiting for you: <qid> (worker <label>)` in the flow line, or ` · waiting for you: <qid>` in an update tag | A worker or a session waits for the answer of the user. Say so when the user asks what the flow does. |
+| `ACCOUNT CHANGED: <old> → <new> ...` | Post the block. Do not wait for the reset of the old account. See "After an Account Change". |
 | `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`, which the line names ("Restart a Worker"). |
 | `FLOW stopping → stopped` | The flow stopped: stop the finished worker subagents, then report. |
 | `NO NEWS` | Post nothing. Run `flow next` again. |
@@ -244,6 +245,7 @@ state. The orchestrator only starts or informs the worker.
 |---|---|
 | `start worker <label> with this brief` | Save the brief as `<flow_dir>/briefs/<label>.md`, pick the model ("Route the Worker") and start the worker with it. Its claim marks the old one `lost` and counts one restart. |
 | `worker <label> lives: send it this brief` | Send the brief to that subagent (Claude Code: `SendMessage`, also to one that ended). When the host cannot, start a subagent with the same brief and the same label. |
+| `worker <label> was silent since the account change` | Do the same: the subagent can be alive, or gone with the old account. |
 | `run here` | Run the command in this chat. |
 | `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>` or a journal that cannot be read. Only the user can do the step below it ("Exact Resume Lost" in `recovery.md`). |
 | `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |
@@ -253,6 +255,41 @@ When the user says how to publish a single plan ("push only", "keep it
 local", "open it as a draft"), record it at once with `AP flow publish-choice
 --flow <flow>` ("Publish" in `worker.md`). `publish` reads this record, so a
 restarted worker keeps the choice.
+
+## After an Account Change
+
+The user can change the account of the chat at any stage, with or without a
+limit: another `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, or a new `/login`. The
+driver finds the change. `flow next` stops each session on the old account and
+resumes it on the new one with the same runner command. Then it prints the
+block.
+
+```
+account changed ─► AP flow next: stop ─► resume on the new account ─► ACCOUNT CHANGED block
+                                                                          │
+        head question again (REPLAY) ◄── AP flow recover (workers) ◄──────┘
+```
+**Note:** the driver moves the runner sessions. The chat continues the
+workers and shows the open question again.
+
+1. Post the block. Do not wait for the reset of the old account.
+2. Run `AP flow recover --flow <flow>` and do each item ("Restart a Worker").
+   A worker can be gone with the old account.
+3. Read the line of each session in the block:
+
+| Session line | Do |
+|---|---|
+| `MOVED` | Nothing. The session continues under a new id, and its worker gets that id from `AP next`. |
+| `BLOCKED` | Ticked work has no commit, so the session still runs on the old account. `flow recover` gives the step: ask the user ("Exact Resume Lost" in `recovery.md`). After the commit, the session moves by itself. |
+| `HELD` | The same reason, but the session is stopped. Ask the user in the same way. After the commit, `flow recover` gives `AP resume`. |
+| `FAILED` | The session did not start again. `flow recover` gives `AP resume` with the reason: fix the reason first. |
+| `LONG-LIMIT` | The session failed on a long limit before the change, so it does not move by itself. When `AP quota-probe` does not say `limited`, its worker runs `AP resume <session>`. |
+| `ENDED` | Nothing. The session has no work left to move. |
+
+4. The first block of a change gives the open head question again with
+   `REPLAY`. Its id, its answer and its deadline stay. Show it again.
+
+Never stop or resume a session by hand while the driver moves it.
 
 ## Parallel Stories
 
@@ -363,6 +400,11 @@ When a flow that must exist is not in the list, its state can be lost.
 Follow "A Lost State Folder" in `recovery.md`: a flow command with its ID
 restores it from the state mirror. When the mirror is lost too, use
 `AP flow rebuild`.
+
+After a limit, "Continue where you left off" or a wake-up, check the account
+first, then the quota ("Check the Account First" in `limits.md`). Only then
+wait or continue. `flow next` does the account check. After `ACCOUNT CHANGED`,
+do not wait for the old reset.
 
 The workers of an old chat can be gone with it. When this chat has no
 worker of the flow, run `AP flow recover --flow <flow>` too ("Restart a

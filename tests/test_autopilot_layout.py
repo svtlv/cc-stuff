@@ -20,7 +20,8 @@ from autopilot_driver.cli import build_parser  # noqa: E402
 
 SKILLS = ROOT / 'autopilot/skills'
 DRIVER_DOC = SKILLS / 'autopilot/references/driver.md'
-GROUPS = ('flow', 'question', 'design', 'backlog')  # commands with their own subcommands
+# the commands with their own subcommands
+GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog')
 # a path in a SKILL.md that the skill reads: its references, sibling skills and scripts
 SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
@@ -39,8 +40,8 @@ SUPERVISOR_METHODS = {
     'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit',
                'restored_wait', 'wait_restored_limit'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
-                'review_plan_file', 'process_inbox', 'take_answer', 'queue_answer_line',
-                'deliver', 'set_deadline', 'check_deadline', 'extend_pending',
+                'review_plan_file', 'process_inbox', 'take_switch', 'take_answer',
+                'queue_answer_line', 'deliver', 'set_deadline', 'check_deadline', 'extend_pending',
                 'answer_at_deadline'],
     'progress': ['plan_progress', 'task_position', 'announce_step', 'agent_activity_age',
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
@@ -49,8 +50,8 @@ SUPERVISOR_METHODS = {
     'survive': ['start_watch', 'watch_checkout', 'worktree_gone', 'leave_worktree',
                 'records_lost', 'check_loss', 'restore_records', 'reopen_log', 'rewrite_events',
                 'rewrite_shims', 'give_up_state', 'give_up_worktree'],
-    'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restored',
-                'match_restored', 'settle_question'],
+    'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restart',
+                'other_account', 'report_restored', 'match_restored', 'settle_question'],
 }
 
 
@@ -245,11 +246,11 @@ class DocsMatchTheDriver(unittest.TestCase):
                                     f'{module} imports {dep} from its own line or above')
 
     def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
-        from autopilot_driver import (control, delivery, designstart, epicmerge, publish, runcmd,
-                                      steps)
+        from autopilot_driver import (
+            acctswitch, control, delivery, designstart, epicmerge, publish, runcmd, steps)
         code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, designstart.DESIGN_START_STEPS,
                 steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
-                delivery.ANSWER_STEPS, control.RESUME_STEPS}
+                delivery.ANSWER_STEPS, control.RESUME_STEPS, acctswitch.SWITCH_STEPS}
         text = DRIVER_DOC.read_text(encoding='utf-8')
         table = text.split('### The Journaled Operations', 1)[1].split('\n#', 1)[0]
         rows = [line for line in table.splitlines() if line.startswith('|')][2:]
@@ -259,12 +260,12 @@ class DocsMatchTheDriver(unittest.TestCase):
 
 
 TEST_ONLY_HOOKS = re.compile(
-    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE)\b')
+    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE|AUTOPILOT_WATCHDOG)\b')
 
 
 class TestOnlyHooksStayHidden(unittest.TestCase):
-    """AUTOPILOT_CRASH_AT, AUTOPILOT_LOCK_STALE and AUTOPILOT_MIRROR_FENCE are for the tests:
-    driver.md documents them as test-only hooks, and no skill, --help text or config template offers them to a user."""
+    """The hooks of TEST_ONLY_HOOKS are for the tests: driver.md documents them as test-only
+    hooks, and no skill, --help text or config template offers them to a user."""
 
     def test_no_skill_names_a_test_only_hook(self):
         skills = sorted(SKILLS.glob('*/SKILL.md'))
@@ -293,7 +294,8 @@ class TestOnlyHooksStayHidden(unittest.TestCase):
     def test_driver_md_documents_each_hook_as_test_only(self):
         text = DRIVER_DOC.read_text(encoding='utf-8')
         hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
-        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE'):
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE',
+                     'AUTOPILOT_WATCHDOG'):
             self.assertIn(f'`{name}=', hooks)
 
 
@@ -393,6 +395,8 @@ class RouteAgentDocs(unittest.TestCase):
 RECOVER_ACTIONS = ('finish-op', 'watch', 'resume', 'continue', 'new-worker', 'blocked')
 RECOVER_WORDS = {'start worker': 'start worker <label> with this brief',
                  'lives: send it this brief': 'worker <label> lives: send it this brief',
+                 'was silent since the account change':
+                 'worker <label> was silent since the account change',
                  'run here': 'run here',
                  'start no new worker': '<N> restarts: start no new worker',
                  'has no work left': 'worker <label> has no work left'}
@@ -517,6 +521,180 @@ class RecoveryDocs(unittest.TestCase):
             if name != '__init__.py':
                 with self.subTest(module=name):
                     self.assertIn(f'| `{name}` |', table)
+
+
+class WatchdogDocs(unittest.TestCase):
+    """The references and the README describe the watchdog as the code has it."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def test_driver_md_has_each_watchdog_command(self):
+        documented = {' '.join(words) for words, _ in documented_commands()}
+        commands = subparsers(subparsers(build_parser())['watchdog'])
+        self.assertEqual({c for c in documented if c.startswith('watchdog ')},
+                         {f'watchdog {name}' for name in commands})
+
+    def test_driver_md_has_the_fixed_values(self):
+        from autopilot_driver import watchdog
+        body = self.section('driver.md', '### The Watchdog')
+        for row in (f'| {watchdog.CHECK_S // 60} min | From one check to the next |',
+                    f'| {watchdog.START_GRACE_S // 60} min | A younger session starts now',
+                    f'| {watchdog.LIMIT_MARGIN_S // 60} min | Margin after the reset',
+                    f'| {watchdog.CHILD_TIMEOUT_S // 60} min | Longest time of the `resume`',
+                    f'| {watchdog.MAX_RESTARTS} | Restarts with no progress',
+                    f'| {watchdog.MAX_CRASHES} | Crashes of the child',
+                    f'| {watchdog.IDLE_S // 60} min | The watchdog ends'):
+            with self.subTest(row=row):
+                self.assertIn(row, body)
+
+    def test_driver_md_has_the_state_files(self):
+        from autopilot_driver import guard, watchdogjob
+        body = self.section('driver.md', '### The Watchdog')
+        for name in (f'sessions/<id>/{guard.GUARD_FILE}', f'sessions/<id>/{guard.MOVE_LOCK}',
+                     *(f'watchdog/{name}' for name in (
+                         'run.lock', 'state.json', 'watchdog.log', 'job.json', 'env.json',
+                         'install.lock', 'errors.json', 'output.log'))):
+            with self.subTest(file=name):
+                self.assertIn(f'| `{name}` |', body)
+        for name in watchdogjob.ENV_NAMES:
+            with self.subTest(variable=name):
+                self.assertIn(f'`{name}`', body)
+
+    def test_driver_md_has_the_event_the_lock_and_the_crash_points(self):
+        driver = self.text('driver.md')
+        self.assertIn('`supervisor-restarted` (old, new', driver)
+        self.assertIn('move.lock', self.section('driver.md', '### Journals and Step Markers'))
+        hooks = self.section('driver.md', '### Test-Only Hooks')
+        code = (PACKAGE / 'watchdog.py').read_text(encoding='utf-8')
+        points = re.findall(r"crash_point\('([^']+)'\)", code)
+        self.assertEqual(len(points), 2)
+        for point in points:
+            with self.subTest(point=point):
+                self.assertIn(f'`{point}`', hooks)
+
+    def test_the_chat_wake_cron_is_not_the_watchdog(self):
+        docs = sorted((ROOT / 'autopilot').rglob('*.md'))
+        self.assertGreater(len(docs), 20)
+        for path in docs:
+            with self.subTest(file=path.name):
+                text = ' '.join(path.read_text(encoding='utf-8').split())
+                self.assertNotIn('watchdog cron', text.lower())
+                self.assertNotIn('No automatic restart exists', text)
+        self.assertIn('chat wake cron', self.section('control.md', '### The Watchdog'))
+        self.assertIn('chat wake cron', self.text('hosts.md'))
+
+    def test_the_readme_has_the_job_of_each_system_and_the_two_commands(self):
+        body = self.section(ROOT / 'autopilot/README.md', '### The Watchdog')
+        for text in ('| macOS |', '| Linux |', '| Windows |', '`AP watchdog status`',
+                     '`AP watchdog stop`'):
+            with self.subTest(text=text):
+                self.assertIn(text, body)
+
+    def test_the_fixed_error_of_a_used_budget_has_its_recovery_row(self):
+        from autopilot_driver import watchdog
+        self.assertIn(f'| `the watchdog restarted this work {watchdog.MAX_RESTARTS} times with no '
+                      'progress` |', self.section('recovery.md', '## Known Problems'))
+
+
+class AccountSwitchDocs(unittest.TestCase):
+    """The references follow a change of the chat account, and never wait for the old reset."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    OUTCOMES = {'moved', 'blocked', 'held', 'failed', 'ended', 'long-limit'}
+
+    def test_each_outcome_of_a_session_is_documented(self):
+        from autopilot_driver import acctswitch as code
+        self.assertEqual(self.OUTCOMES, {code.MOVED, code.BLOCKED, code.HELD, code.FAILED,
+                                         code.ENDED, code.LONG_LIMIT})
+        driver = self.section('driver.md', '### The Account Switch')
+        chat = self.section('orchestrator.md', '## After an Account Change')
+        for outcome in self.OUTCOMES:
+            with self.subTest(outcome=outcome):
+                self.assertIn(f'| `{outcome}` |', driver)
+                self.assertIn(f'| `{outcome.upper()}` |', chat)
+
+    def test_the_stored_keys_and_files_are_documented(self):
+        from autopilot_driver import account, chataccount, switchreport
+        old = {'claude_config_dir': '/a', 'codex_home': 'default', 'orca_profile': 'default',
+               'account_id': 'unknown'}
+        info = {}
+        for record in (old, dict(old, claude_config_dir='/b')):
+            chataccount.note_account(info, record, 'chat')
+        self.assertIn('account_switch', info)
+        record = self.section('driver.md', '## The Account Record')
+        fields = [field for part in account.PARTS.values() for field in part]
+        for name in (*info, *fields, chataccount.CHAT_ACCOUNT):
+            with self.subTest(name=name):
+                self.assertRegex(record, rf'[`{{ ]{re.escape(name)}[`,}}]')
+        switch = self.section('driver.md', '### The Account Switch')
+        for key in (*info['account_switch'], 'settled'):
+            with self.subTest(key=key):
+                self.assertIn(f'| `{key}` |', switch)
+        for name in (chataccount.SWITCH_FILE, chataccount.MOVE_LOCK, switchreport.SEEN):
+            with self.subTest(file=name):
+                self.assertIn(f'{name}`', switch)
+
+    def test_each_crash_point_of_the_switch_is_documented(self):
+        from autopilot_driver import acctswitch, journal
+        body = self.section('driver.md', '### The Account Switch After a Kill')
+        self.assertEqual(re.findall(r'\| `(account-switch\.[^`]+)` \|', body), journal.crash_points(
+            acctswitch.KIND, [f'{step}-<session>' for step in acctswitch.SWITCH_STEPS]))
+
+    def test_a_chat_that_comes_back_checks_the_account_then_the_quota(self):
+        rule = self.section('limits.md', '## Check the Account First')
+        places = [rule.index(text) for text in (
+            '1. **Account:** run `AP flow next --flow <flow> --timeout 0`',
+            '2. **Quota:** run `AP quota-probe`',
+            '3. **Continue:** run `AP flow recover --flow <flow>`')]
+        self.assertEqual(places, sorted(places))
+        for body in (rule, self.section('orchestrator.md', '## Reattach'),
+                     self.section('recovery.md', '## After a Kill')):
+            for part in ('new chat', '"Continue where you left off"', 'wake-up'):
+                self.assertIn(part, body)
+        for name in ('orchestrator.md', 'recovery.md', 'control.md'):
+            with self.subTest(file=name):
+                self.assertIn('"Check the Account First" in `limits.md`',
+                              ' '.join(self.text(name).split()))
+
+    def test_after_a_change_nobody_waits_for_the_old_reset(self):
+        for name in ('orchestrator.md', 'recovery.md', 'worker.md', 'control.md'):
+            body = self.section(name, '## After an Account Change')
+            with self.subTest(file=name):
+                self.assertRegex(body, 'Do not wait for the reset of the old account')
+                if name != 'control.md':  # it sends a long limit to the line of the block
+                    self.assertIn('does not move by itself', body)
+                    self.assertIn('`AP resume <session>`', body)
+        for name in ('recovery.md', 'worker.md', 'control.md'):
+            with self.subTest(file=name):
+                self.assertRegex(self.section(name, '## After an Account Change'),
+                                 'Do not run [^.]*`AP resume`[^.]* that the driver moves')
+        self.assertIn('It does not move by itself. Run `AP resume <session>`',
+                      self.section('limits.md', '## Check the Account First'))
+        self.assertIn('| `ACCOUNT CHANGED: <old> → <new> ...` |',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+
+    def test_the_watcher_of_a_session_follows_its_new_id(self):
+        self.assertIn('AP next <new id> --worker <label> --catch-up',
+                      self.section('worker.md', '## After an Account Change'))
+        self.assertIn('AP next <new id> --catch-up',
+                      self.section('control.md', '## After an Account Change'))
+
+    def test_the_report_has_one_line_for_each_change(self):
+        self.assertIn('`switches`, one entry for each change of the chat account',
+                      self.section('report.md', '## Gather'))
+        line = next(x for x in self.text('report.md').splitlines()
+                    if x.startswith('**Account change:**'))
+        self.assertIn('one line for each entry of `switches`', line)
+
+    def test_the_readme_has_the_change_in_short_form(self):
+        body = self.section(ROOT / 'autopilot/README.md', '### After an Account Change')
+        self.assertIn('`AP resume <session>`', body)
+        self.assertIn('never stores the id, the email or a token', body)
+
+    def test_the_test_rules_name_the_temporary_home(self):
+        rules = self.section(ROOT / 'AGENTS.md', '## Autopilot Test Isolation')
+        self.assertIn('`tests/temp_home.py`', rules)
+        self.assertTrue((ROOT / 'tests/temp_home.py').is_file())
 
 
 class InstallDocWindowsRows(unittest.TestCase):
