@@ -107,10 +107,10 @@ Answers to the open questions assigned to this story:
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] with a fake old runner: `AP flow kind <flow> complex` fails with the item and the upgrade fix; `AP flow start --kind simple` and `AP plan` still start; a v1.7.0-windows.7 runner passes. Each case has a test
-- [ ] run the test files of every module changed in this plan, each with `python3 -m unittest tests.test_<module>` (also the new test classes); do not run `python3 scripts/run_tests.py`, which runs every test file on this branch; the full suite runs in CI on the pull request (user rule 14:27)
-- [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] confirm the new tests use only their own `mktemp -d` folders and the fence variables, and no test touches the live state folder
+- [x] with a fake old runner: `AP flow kind <flow> complex` fails with the item and the upgrade fix; `AP flow start --kind simple` and `AP plan` still start; a v1.7.0-windows.7 runner passes. Each case has a test (`EpicGate` in `test_autopilot_flowcmd.py` runs the driver with a fake runner script; `NewWork` in `test_autopilot_gate.py` covers `plan`, `plan-review` and `run`)
+- [x] run the test files of every module changed in this plan, each with `python3 -m unittest tests.test_<module>` (also the new test classes); do not run `python3 scripts/run_tests.py`, which runs every test file on this branch; the full suite runs in CI on the pull request (user rule 14:27) (gate, setupcheck, flowcmd, layout, cli, tools, hosts, setup, setup_hosts, codex_sandbox, changes, flows, design, steps, question_rules and release pass)
+- [x] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot` (both pass; the validator warns only that the plugin has no icon)
+- [x] confirm the new tests use only their own `mktemp -d` folders and the fence variables, and no test touches the live state folder (the new test classes build on `FlowRepo` and `GateCase`, which use a temporary home, state folder and config paths; `test_autopilot_kill` is a module import that keeps the fence; the test diff has no live-state path, `rmtree` of a shared path or `rm`)
 
 ### Task 6: Update documentation
 
