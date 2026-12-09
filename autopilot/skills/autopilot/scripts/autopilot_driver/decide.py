@@ -6,14 +6,16 @@ the decision is `settled`:
     start(flow, event, text, subject) ──► decisions/<id>/: job.md, decision.json, one session
     advance(ref) ──► running | lost (fix: AP resume <session>) | settled
                        └─ the session ended: the strict read of result.json, the check of the
-                          outcome; a missing, wrong or `gave-up` result gets one retry with the
+                          outcome against the real state (`decidecheck`): a failed check settles
+                          `gave-up`; a missing, wrong or `gave-up` result gets one retry with the
                           same job bytes, else the decision settles `gave-up` with one question
 
 The folder `<flow_dir>/decisions/<id>/` holds `job.md` (the driver writes it once), `result.json`
 (the model) and `decision.json` (the driver: id, flow, event, story, subject, state, starts,
-job_sha, outcome, summary, qid, check, driver_question). The id is `d<N>`, counted under the lock
-of the decisions folder. `ref` (`<flow>.d<N>`) names it outside the flow, and it is the target and
-the `decision` of each session, so two flows of one repository never share a target.
+job_sha, file_sha, outcome, summary, qid, check, driver_question). The id is `d<N>`, counted
+under the lock of the decisions folder. `ref` (`<flow>.d<N>`) names it outside the flow, and it
+is the target and the `decision` of each session, so two flows of one repository never share a
+target.
 
 Rules:
 - A flow in `flows.QUIET_STATES` gets no model. `start` checks it first and makes no record.
@@ -43,8 +45,8 @@ import sys
 from pathlib import Path
 
 from . import (
-    capabilities, common, decidejob, decidelaunch, docsconfig, flows, gate, guard, hostenv,
-    questions, sessions, toolcheck)
+    capabilities, common, decidecheck, decidejob, decidelaunch, docsconfig, flows, gate, guard,
+    hostenv, questions, sessions, toolcheck)
 from .timing import load_policy
 
 STATES = ('starting', 'running', 'lost', 'asking', 'settled')
@@ -230,7 +232,7 @@ def new_record(flow, event, subject, timeout):
                'created': common.now(), 'timeout_s': timeout,
                'job': str(root / did / 'job.md'), 'job_sha': None, 'folder': None,
                'command': None, 'starts': [], 'outcome': None, 'summary': None, 'qid': None,
-               'check': None, 'problem': None, 'driver_question': None}
+               'file_sha': None, 'check': None, 'problem': None, 'driver_question': None}
         save(rec)
     return rec
 
@@ -274,6 +276,7 @@ def first_start(rec, text, info):
     common.atomic_write(job_path, raw)
     command, problem = command_for(workdir, job_path, job_path.parent)
     rec.update(job_sha=hashlib.sha256(raw).hexdigest(), folder=workdir, command=command)
+    rec['file_sha'] = decidecheck.file_sha(rec)  # plan-change: the plan before the model
     if problem:
         return failed_start(rec, problem)
     new_start(rec)
@@ -402,14 +405,6 @@ def summary_line(rec, summary):
         if decidejob.secret_in(summary, known) else summary
 
 
-def check_outcome(rec, result):
-    """(ok, reason class) of an outcome against the event. Task 4 adds the checks of the real
-    state; this rule stays: an outcome that the event does not allow is not ok."""
-    if result['outcome'] not in decidejob.EVENTS[rec['event']].outcomes:
-        return False, 'outcome'
-    return True, None
-
-
 def ended(rec, begun, sid, status):
     """The session of the newest start ended: read and check its result, or retry."""
     begun.update(end=begun.get('end') or common.now(), status=status, newest=sid)
@@ -423,7 +418,7 @@ def ended(rec, begun, sid, status):
     rec['summary'] = summary
     if result['outcome'] == 'gave-up':
         return after_end(rec, 'gave-up')
-    ok, why = check_outcome(rec, result)
+    ok, why = decidecheck.check(rec, result)  # the real state, never the model text
     rec['check'] = 'ok' if ok else why
     if not ok:
         return settle(rec, 'gave-up', why)

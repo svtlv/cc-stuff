@@ -1831,7 +1831,7 @@ autopilot.py
         quotadisk · grouped
         rebuild
         runcmd · epicmerge · designstart
-        cleanup
+        cleanup · decidecheck
         sessions · steps · setupcheck
         routecheck
         probeaccount
@@ -1947,7 +1947,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |
 | `uncommitted.py` | the plan a run ticks, the tasks with all boxes ticked but no commit, and the `resume` refusal text (`exact resume lost:`) |
-| `decide.py` | the decision model of a flow event (Story 10): the start (`start`: the record `decisions/<id>/decision.json` with an id under a lock, the secret check, `job.md`, the folder of the event `folder_of`, the command with the rights of a ralphex agent `command_for` and `claude_rights`, the launch of a reserved session id), the step of a decision (`advance`: running, lost with the `AP resume` fix, or the strict read of `result.json` and the check of the outcome), one retry with the same job bytes, the flow budget, and the one driver question of a decision that gave up; no launch and no question for a quiet flow |
+| `decide.py` | the decision model of a flow event (Story 10): the start (`start`: the record `decisions/<id>/decision.json` with an id under a lock, the secret check, `job.md`, the folder of the event `folder_of`, the command with the rights of a ralphex agent `command_for` and `claude_rights`, the launch of a reserved session id), the step of a decision (`advance`: running, lost with the `AP resume` fix, or the strict read of `result.json` and the check of the outcome by `decidecheck`; a failed check settles `gave-up` with its reason class), one retry with the same job bytes, the flow budget, and the one driver question of a decision that gave up; no launch and no question for a quiet flow |
+| `decidecheck.py` | the checks of a decision outcome against the real state (Story 10): one check for each pair of the event table (`CHECKS`; `check` gives `(ok, reason class)`, a pair that the event does not allow is not ok): `answered` closes the prompt of the subject session, which did not fail; `fixed` reads the epic (`design check`), a newer run session of the story, the checks of the pull request (`ciwait.look_up`, None is not ok), the merge of the story, and a changed plan that `check-plan` takes (`file_sha` at the first start); `asked` needs an open question of the flow with a recommendation, newer than the start. It reads the state only |
 | `decidelaunch.py` | the launch rules of a session of kind `decide` (Story 10): its command at a start and at a resume (`command`: from `extra['command']`, else the argv of `restore_from`, never a ralphex runner), its extra (`prepare`: no `command`, no `step`, `wake` `off`), the resume checks that it skips (`resume_skips`), and the meta of the orphan check (`orphan_view`: the job file is the target) |
 | `decidejob.py` | the decision model (Story 10): the event kinds with their subject keys, outcomes and commands (`EVENTS`), the limits (`MAX_STARTS`, `MAX_FLOW_STARTS`, `START_TIMEOUT_S`), the text of `job.md` (`build_job`: the bounded event text, the rules of the user, the commands, the result contract), the secret check of a job (`secret_in`, `known_secrets`), the strict reader of `result.json` (`parse_result`, `ResultError` with a fixed reason class) and the fixed prompt of the command (`prompt_for`) |
 | `readiness.py` | the draft reasons of a pull request (`draft_reasons`): the open boxes, the work without a commit, the changed files and the review phase of a run; `branch_tip` |

@@ -157,12 +157,12 @@ Event kinds, their subject and the checks:
 - Modify: `autopilot_driver/decide.py` (call it), `tests/test_autopilot_decision.py`
 - Modify: `autopilot/skills/autopilot/references/driver.md` (Code Layout diagram), `autopilot/README.md` (Code Layout table)
 
-- [ ] add one check function for each (event, outcome) pair of the table in "Design Details", each returning `(ok, reason_class)`. They read the state only and change nothing. A pair that the table does not allow returns not ok
-- [ ] the check of `asked`: the question is open, has a recommendation and is newer than the start; of `answered`: the prompt of the subject session is closed and its session did not fail; of `fixed`: the real state of the event. The `ci-failed` check calls `ciwait.look_up(pr, folder)`, treats None as not ok (reason class `lookup`) and passes `{'checks': found}` to `ciwait.allows_merge`
-- [ ] `decide.advance` settles a failed check as `gave-up` with the reason class in the record and the flow log
-- [ ] add `decidecheck` to the Code Layout diagram of `driver.md` at its import level and to the Code Layout table of `autopilot/README.md`
-- [ ] write unit tests with the flow repository helper `FlowRepo` of `tests/test_autopilot_flows.py` (imported only, `flows.py` is not changed): an `answered` with an open prompt is `gave-up`; an `answered` with a closed prompt is kept; `fixed` passes and fails for each event (a fake `gh` for `ci-failed`, with a passing lookup, a failing lookup and a None lookup); `asked` with no recommendation, with a closed question and with an unknown `qid` is `gave-up`; an outcome that the event does not allow is `gave-up`
-- [ ] run `python3 -m unittest tests.test_autopilot_decision tests.test_autopilot_layout` - must pass before task 5
+- [x] add one check function for each (event, outcome) pair of the table in "Design Details", each returning `(ok, reason_class)`. They read the state only and change nothing. A pair that the table does not allow returns not ok
+- [x] the check of `asked`: the question is open, has a recommendation and is newer than the start; of `answered`: the prompt of the subject session is closed and its session did not fail; of `fixed`: the real state of the event. The `ci-failed` check calls `ciwait.look_up(pr, folder)`, treats None as not ok (reason class `lookup`) and passes `{'checks': found}` to `ciwait.allows_merge`
+- [x] `decide.advance` settles a failed check as `gave-up` with the reason class in the record and the flow log
+- [x] add `decidecheck` to the Code Layout diagram of `driver.md` at its import level and to the Code Layout table of `autopilot/README.md`
+- [x] write unit tests with the flow repository helper `FlowRepo` of `tests/test_autopilot_flows.py` (imported only, `flows.py` is not changed): an `answered` with an open prompt is `gave-up`; an `answered` with a closed prompt is kept; `fixed` passes and fails for each event (a fake `gh` for `ci-failed`, with a passing lookup, a failing lookup and a None lookup); `asked` with no recommendation, with a closed question and with an unknown `qid` is `gave-up`; an outcome that the event does not allow is `gave-up`
+- [x] run `python3 -m unittest tests.test_autopilot_decision tests.test_autopilot_layout` - must pass before task 5
 
 ### Task 5: The debug command
 

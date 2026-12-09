@@ -21,10 +21,13 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, common, control, decide, decidejob, decidelaunch, events, flows, flowwatch, grouped,
-    launchlog, recover, report, sessions, sleepguard, supervisor, uncommitted, watchdog)
+    account, common, control, decide, decidecheck, decidejob, decidelaunch, events, flows,
+    flowwatch, grouped, launchlog, questions, recover, report, sessions, sleepguard, supervisor,
+    uncommitted, watchdog)
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
+from test_autopilot import python_tool  # noqa: E402
+from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
 from test_autopilot_flows import git  # noqa: E402
 
@@ -894,7 +897,7 @@ class Advance(DecisionCase):
                          ('running', '29991231-000000-decide-beef'))
         self.end(rec, result={'outcome': 'asked', 'summary': 'asked the user',
                               'qid': f'{self.flow}.q1'})
-        with mock.patch.object(decide, 'check_outcome', return_value=(True, None)):
+        with mock.patch.object(decidecheck, 'check', return_value=(True, None)):
             rec = self.advance(rec)
         self.assertEqual((rec['state'], rec['outcome'], len(rec['starts'])),
                          ('settled', 'asked', 1))
@@ -910,7 +913,7 @@ class Advance(DecisionCase):
                 result = {'outcome': outcome, 'summary': f'the model {outcome} it',
                           **({'qid': qid} if qid else {})}
                 self.end(rec, result=result)
-                with mock.patch.object(decide, 'check_outcome', return_value=(True, None)):
+                with mock.patch.object(decidecheck, 'check', return_value=(True, None)):
                     rec = self.advance(rec)
                 self.assertEqual((rec['state'], rec['outcome'], rec['qid'], rec['check']),
                                  ('settled', outcome, qid, 'ok'))
@@ -1010,6 +1013,223 @@ class Advance(DecisionCase):
         for ref in ('', 'd1', f'{self.flow}.q1', f'{self.flow}.d9'):
             with self.subTest(ref=ref), self.assertRaises(decide.DecisionError):
                 decide.advance(ref)
+
+
+PR = 'https://github.com/o/r/pull/7'
+EPIC_FILE = 'docs/designs/20261209-epic.md'
+PLAN_FILE = 'docs/plans/20261209-story.md'
+OPEN_PLAN = '# Plan: story\n\n### Task 1: first\n- [ ] a\n- [ ] run the tests\n'
+# a gh that prints the answer file, or fails for the answer `error` (the lookup gives None)
+FAKE_GH = '''\
+import os, sys
+from pathlib import Path
+answer = Path(os.environ['FAKE_CI_ANSWER']).read_text()
+if answer == 'error':
+    sys.exit(1)
+print(answer)
+'''
+
+
+class Checks(DecisionCase):
+    """decidecheck: each outcome against the real state, through decide.advance."""
+
+    def outcome(self, event, subject, outcome, qid=None, then=None):
+        """The decision after one start whose model wrote outcome; then() changes the real
+        state while the model runs."""
+        rec = self.begin(event, subject)
+        if then:
+            then()
+        self.end(rec, result={'outcome': outcome, 'summary': f'{outcome} by the model',
+                              **({'qid': qid} if qid else {})})
+        return self.advance(rec)
+
+    def assert_kept(self, rec, outcome):
+        self.assertEqual((rec['state'], rec['outcome'], rec['check'], rec['problem']),
+                         ('settled', outcome, 'ok', None))
+
+    def assert_failed(self, rec, reason):
+        """A failed check: `gave-up` with the reason class in the record and the flow log, no
+        retry, and the driver question."""
+        self.assertEqual((rec['state'], rec['outcome'], rec['problem'], rec['check']),
+                         ('settled', 'gave-up', reason, reason))
+        self.assertEqual(len(rec['starts']), 1)
+        self.assertTrue(rec['driver_question'])
+        settled = [e for e in self.flow_log('autopilot')
+                   if e.get('decision') == rec['ref'] and e.get('kind') == 'decision']
+        self.assertEqual(settled[-1]['reason'], reason)
+
+    def session(self, name, **fields):
+        """A session of the flow in the repository, written by hand."""
+        return self.make_session(self.flow, name, created=common.now(), **fields)
+
+    def test_the_table_has_one_check_for_each_allowed_pair(self):
+        allowed = {(event, outcome) for event, spec in decidejob.EVENTS.items()
+                   for outcome in spec.outcomes}
+        self.assertEqual(set(decidecheck.CHECKS), allowed)
+        rec = {'event': 'design-format', 'flow': self.flow, 'subject': {'file': EPIC_FILE}}
+        for outcome in ('answered', 'gave-up'):
+            with self.subTest(outcome=outcome):
+                self.assertEqual(decidecheck.check(rec, {'outcome': outcome}),
+                                 (False, 'outcome'))
+
+    def waiting(self, name='20261209-100000-plan-a1a1'):
+        """A plan session of the flow that waits on its prompt 5."""
+        sdir = self.session(name, kind='plan')
+        st = common.read_json(sdir / 'state.json')
+        common.write_json(sdir / 'state.json', dict(st, status='waiting', waiting={
+            'id': 5, 'kind': 'yesno', 'question': 'Go on?'}))
+        return sdir
+
+    def test_answered_with_an_open_prompt_gives_up(self):
+        sdir = self.waiting()
+        rec = self.outcome('plan-prompt', {'session': sdir.name, 'prompt': '5'}, 'answered')
+        self.assert_failed(rec, 'prompt-open')
+
+    def test_answered_with_a_prompt_open_in_the_resumed_session_gives_up(self):
+        old = self.session('20261209-090000-plan-a0a0', kind='plan', status='stopped')
+        self.waiting('20261209-100000-plan-a1a1')
+        meta = common.read_json(self.folder('20261209-100000-plan-a1a1') / 'session.json')
+        common.write_json(self.folder('20261209-100000-plan-a1a1') / 'session.json',
+                          dict(meta, restore_from=old.name, created=common.now() + 5))
+        rec = self.outcome('plan-prompt', {'session': old.name, 'prompt': '5'}, 'answered')
+        self.assert_failed(rec, 'prompt-open')
+
+    def test_answered_with_a_closed_prompt_is_kept(self):
+        sdir = self.waiting()
+
+        def answer():
+            st = common.read_json(sdir / 'state.json')
+            common.write_json(sdir / 'state.json', dict(st, status='running', waiting=None))
+        rec = self.outcome('review-choice', {'session': sdir.name, 'prompt': '5'}, 'answered',
+                           then=answer)
+        self.assert_kept(rec, 'answered')
+
+    def test_answered_by_a_failed_or_unknown_session_gives_up(self):
+        sdir = self.session('20261209-100000-plan-a1a1', kind='plan', status='failed')
+        cases = ((sdir.name, 'session-failed'), ('20261209-100000-plan-none', 'session'))
+        for sid, reason in cases:
+            with self.subTest(reason=reason):
+                rec = self.outcome('design-prompt', {'session': sid, 'prompt': '5'}, 'answered')
+                self.assert_failed(rec, reason)
+
+    def test_fixed_design_format(self):
+        self.write(EPIC_FILE, '# notes\n')
+        rec = self.outcome('design-format', {'file': EPIC_FILE}, 'fixed')
+        self.assert_failed(rec, 'design')
+        rec = self.outcome('design-format', {'file': EPIC_FILE}, 'fixed',
+                           then=lambda: self.write(EPIC_FILE, COMPLETE))
+        self.assert_kept(rec, 'fixed')
+
+    def test_fixed_run_failed(self):
+        old = self.session('20261209-100000-run-b1b1', kind='run', step='2', status='failed')
+        subject = {'story': '2', 'session': old.name}
+        # an older run of the story, and a newer run of another story, do not count
+        self.make_session(self.flow, '20261209-090000-run-b0b0', kind='run', step='2',
+                          created=common.now() - 600)
+        self.session('20261209-100100-run-c1c1', kind='run', step='3')
+        self.assert_failed(self.outcome('run-failed', subject, 'fixed'), 'no-run')
+        for name, status, pid in (('20261209-100200-run-d1d1', 'running', None),
+                                  ('20261209-100300-run-d2d2', 'done', dead_pid())):
+            with self.subTest(status=status):
+                rec = self.outcome('run-failed', subject, 'fixed', then=lambda: self.session(
+                    name, kind='run', step='2', status=status, pid=pid))
+                self.assert_kept(rec, 'fixed')
+
+    def test_a_lost_newer_run_does_not_fix_the_failed_run(self):
+        old = self.session('20261209-100000-run-b1b1', kind='run', step='2', status='failed')
+        rec = self.outcome('run-failed', {'story': '2', 'session': old.name}, 'fixed',
+                           then=lambda: self.session('20261209-100500-run-e1e1', kind='run',
+                                                     step='2', pid=dead_pid()))
+        self.assert_failed(rec, 'no-run')
+
+    def test_fixed_ci_failed_with_a_fake_gh(self):
+        fakebin = Path(self.tmp.name) / 'ci-bin'
+        fakebin.mkdir()
+        python_tool(fakebin / 'gh', FAKE_GH)
+        answer = Path(self.tmp.name) / 'ci-answer'
+        patcher = mock.patch.dict(os.environ, {
+            'PATH': f"{fakebin}{os.pathsep}{os.environ['PATH']}",
+            'FAKE_CI_ANSWER': str(answer)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def checks(conclusion):
+            return json.dumps({'state': 'OPEN', 'statusCheckRollup': [
+                {'status': 'COMPLETED', 'conclusion': conclusion}]})
+        subject = {'story': '2', 'pr': PR}
+        for text, reason in ((checks('SUCCESS'), None), (checks('FAILURE'), 'checks'),
+                             ('error', 'lookup')):
+            with self.subTest(reason=reason):
+                answer.write_text(text, encoding='utf-8')
+                rec = self.outcome('ci-failed', subject, 'fixed')
+                if reason:
+                    self.assert_failed(rec, reason)
+                else:
+                    self.assert_kept(rec, 'fixed')
+
+    def test_fixed_merge_conflict(self):
+        self.edit_flow_json(self.flow, steps={'2': {'state': 'blocked', 'conflicts': ['a.py']}})
+        self.assert_failed(self.outcome('merge-conflict', {'story': '2'}, 'fixed'), 'no-merge')
+        rec = self.outcome('merge-conflict', {'story': '2'}, 'fixed',
+                           then=lambda: self.edit_flow_json(self.flow, steps={
+                               '2': {'state': 'done', 'merged_sha': 'abc123'}}))
+        self.assert_kept(rec, 'fixed')
+
+    def test_fixed_plan_change(self):
+        self.write(PLAN_FILE, OPEN_PLAN)
+        subject = {'story': '2', 'file': PLAN_FILE}
+        rec = self.outcome('plan-change', subject, 'fixed')
+        self.assert_failed(rec, 'unchanged')
+        self.assertEqual(rec['file_sha'], hashlib.sha256(OPEN_PLAN.encode()).hexdigest())
+        rec = self.outcome('plan-change', subject, 'fixed',
+                           then=lambda: self.write(PLAN_FILE, '# notes, no tasks\n'))
+        self.assert_failed(rec, 'plan')
+        rec = self.outcome('plan-change', subject, 'fixed',
+                           then=lambda: self.write(PLAN_FILE, OPEN_PLAN + '- [ ] b\n'))
+        self.assert_kept(rec, 'fixed')
+
+    def add_question(self, **kw):
+        return questions.add(self.flow, 'worker', 'Which store?', 'the runner asks',
+                             'recovery', **kw)['qid']
+
+    def test_asked_with_an_open_new_question_is_kept(self):
+        qid = []
+        rec = self.outcome('merge-conflict', {'story': '2'}, 'asked', qid=f'{self.flow}.q1',
+                           then=lambda: qid.append(self.add_question(
+                               options=['A', 'B'], kind='choice', recommend=1)))
+        self.assertEqual(qid, [f'{self.flow}.q1'])
+        self.assert_kept(rec, 'asked')
+        self.assertEqual(rec['qid'], qid[0])
+
+    def test_asked_with_no_recommendation_gives_up(self):
+        rec = self.outcome('plan-prompt', {'session': 's', 'prompt': 'p'}, 'asked',
+                           qid=f'{self.flow}.q1', then=lambda: self.add_question())
+        self.assert_failed(rec, 'no-recommendation')
+
+    def test_asked_with_a_closed_question_gives_up(self):
+        def ask_and_answer():
+            questions.answer(self.add_question(options=['A', 'B'], kind='choice',
+                                               recommend=1), choice=2)
+        rec = self.outcome('plan-prompt', {'session': 's', 'prompt': 'p'}, 'asked',
+                           qid=f'{self.flow}.q1', then=ask_and_answer)
+        self.assert_failed(rec, 'question-closed')
+
+    def test_asked_with_an_unknown_or_old_question_gives_up(self):
+        old = self.add_question(options=['A', 'B'], kind='choice', recommend=1)
+        path = common.flow_dir(self.flow) / 'questions' / 'q1.json'
+        common.write_json(path, dict(common.read_json(path), created=1.0))
+        for qid, reason in (('other-flow.q1', 'question'), (f'{self.flow}.q99', 'question'),
+                            (old, 'question-old')):
+            with self.subTest(qid=qid):
+                rec = self.outcome('design-format', {'file': EPIC_FILE}, 'asked', qid=qid)
+                self.assert_failed(rec, reason)
+
+    def test_a_state_that_cannot_be_read_gives_up(self):
+        rec = self.begin('plan-change', {'story': '2', 'file': PLAN_FILE})
+        self.end(rec, result={'outcome': 'fixed', 'summary': 'fixed'})
+        with mock.patch.object(decidecheck, 'file_sha', side_effect=OSError('gone')):
+            rec = self.advance(rec)
+        self.assert_failed(rec, 'unreadable')
 
 
 if __name__ == '__main__':
