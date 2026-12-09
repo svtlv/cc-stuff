@@ -1878,7 +1878,7 @@ question 17):
 | Executor | Rights |
 |---|---|
 | `claude` | Only `--dangerously-skip-permissions` and `--permission-mode <value>` of the effective `claude_args`. In an agrouter value (`exec claude --doc=a.md -- ...`), the `--doc` values never count. The driver adds no flag that the config does not hold |
-| `codex` | `--sandbox <work>`: the second value of the sandbox modes, `danger-full-access` when `codex_sandbox` is unset. A `read-only` sandbox cannot write the result: the start fails with `sandbox` |
+| `codex` | `--sandbox <work>`: the second value of the sandbox modes, `danger-full-access` when `codex_sandbox` is unset. A `read-only` sandbox cannot write the result: the start fails with `sandbox`. The driver never forces a wider sandbox and never suggests one as the fix |
 
 Both hosts also get `--add-dir <decision folder>`, so a sandbox can write the
 result. The CLI comes from the `PATH` of a clean environment. A file inside the
