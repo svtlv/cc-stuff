@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Run the test files in parallel, each one in its own process with its own temporary folder.
 
-    python3 scripts/run_tests.py [--jobs N] [--by-class] [--tests DIR]
+    python3 scripts/run_tests.py [--integration | --all] [--jobs N] [--by-class] [--tests DIR]
+
+The plain command runs the unit files only: each file that is not in INTEGRATION. --integration
+runs only the INTEGRATION files and --all runs every file (the CI command).
 
 It prints one line for each file, the full log of each file that fails, the totals and the skipped
 tests. The exit code is 0 only when each test passed. The tests and the skips are the same as those
@@ -23,6 +26,30 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 MAX_JOBS = 4
 LIMIT_S = 75 * 60  # a file that hangs fails with its log, before the CI job ends with no log
+# The test files (stems) that start real processes (a supervisor, a runner or a fake CLI) and wait
+# for them, kill or restart them, run end to end, or make many real Git repositories. They are slow
+# on a weak machine: the plain run skips them and CI runs them (--all). Add a new such file here.
+INTEGRATION = (
+    'test_autopilot',  # the fake runner under a real supervisor, real driver processes
+    'test_autopilot_account',  # real driver processes with the fake runner
+    'test_autopilot_backlog',  # real driver processes, a bare remote and real publish commits
+    'test_autopilot_designmove',  # a real Git repository for each test
+    'test_autopilot_e2e',  # an epic end to end: fake runner, bare remote, fake gh
+    'test_autopilot_flowcmd',  # the fake runner and live sessions: flow stop, the inline loop
+    'test_autopilot_flowwatch',  # a lease that threads renew and processes that wait for it
+    'test_autopilot_kill',  # kills supervisors and runners at work, then recovers them
+    'test_autopilot_launch',  # starts real supervisors and waits for them
+    'test_autopilot_mirror',  # a real supervisor and a fake runner while the state folder goes
+    'test_autopilot_recover',  # real operations that are killed, then recovered
+    'test_autopilot_resume',  # restarts real sessions with a fake runner
+    'test_autopilot_resume_kill',  # kills a supervisor, then resumes its session
+    'test_autopilot_steps',  # many real Git repositories, worktrees and merges
+    'test_autopilot_switch_run',  # an account switch under a real supervisor
+    'test_autopilot_wake',  # real driver processes that are killed at a wake
+    'test_autopilot_wake_e2e',  # the orchestrator and workers end to end, with kills
+    'test_autopilot_watchdog_kill',  # a killed supervisor, then a real watchdog check
+    'test_autopilot_wrapper',  # runs the generated wrappers with a fake agrouter CLI
+)
 # the test classes (module.Class) that run after all other tests, one at a time
 ALONE = (
     # a lease that a thread must renew within 1.5 s: a busy machine can stop the thread for longer
@@ -112,8 +139,10 @@ def run(job, folder, show=False):
 class Run:
     """The jobs of one test run and what it found."""
 
-    def __init__(self, tests, jobs, root):
-        self.files = sorted(tests.glob('test_*.py'))
+    def __init__(self, tests, jobs, root, mode='unit'):
+        self.mode = mode
+        self.files = [f for f in sorted(tests.glob('test_*.py'))
+                      if mode == 'all' or (f.stem in INTEGRATION) == (mode == 'integration')]
         self.jobs, self.root = jobs, root
         self.count = 0  # the folders that this run made
         self.done = []
@@ -175,8 +204,8 @@ class Run:
         data = [outcome.summary or {} for outcome in self.done]
         skipped = sorted(pair for d in data for pair in d.get('skipped', ()))
         failed = [outcome.job.name for outcome in self.done if not outcome.ok]
-        print(f"\nRan {sum(d.get('tests', 0) for d in data)} tests in {len(self.files)} files: "
-              f'{len(skipped)} skipped, {len(failed)} failed runs, {seconds:.1f} s')
+        print(f"\nRan {sum(d.get('tests', 0) for d in data)} tests in {len(self.files)} files "
+              f'({self.mode}): {len(skipped)} skipped, {len(failed)} failed runs, {seconds:.1f} s')
         for test, reason in skipped:
             print(f'  skipped {test}: {reason}')
         for name in failed:
@@ -190,6 +219,11 @@ def main(argv=None):
                         help=f'files at a time (default: the CPU count, {MAX_JOBS} at most)')
     parser.add_argument('--by-class', action='store_true',
                         help='run each test class in its own process')
+    sets = parser.add_mutually_exclusive_group()
+    sets.add_argument('--integration', action='store_true',
+                      help='run only the integration files (INTEGRATION)')
+    sets.add_argument('--all', action='store_true',
+                      help='run every file, unit and integration (the CI command)')
     parser.add_argument('--tests', type=Path, default=ROOT / 'tests', metavar='DIR',
                         help='the folder of the test files')
     for name in ('--child', '--summary'):  # this script starts itself with these
@@ -202,9 +236,10 @@ def main(argv=None):
         return child(args.child, args.summary, args.only, args.skip, args.show)
     start, root = time.monotonic(), Path(tempfile.mkdtemp(prefix='ap'))
     try:
-        tests = Run(args.tests.resolve(), max(args.jobs, 1), root)
+        mode = 'all' if args.all else 'integration' if args.integration else 'unit'
+        tests = Run(args.tests.resolve(), max(args.jobs, 1), root, mode)
         if not tests.files:
-            print(f'no test files in {args.tests}')
+            print(f'no {mode} test files in {args.tests}')
             return 1
         tests.all(args.by_class)
         return tests.totals(time.monotonic() - start)

@@ -24,8 +24,8 @@ cc-stuff/
 │   ├── backlog/            # Deferred work, one file per item, with a README.md index
 │   ├── designs/            # Epics (multi-plan designs), finished ones in completed/; never inside docs/plans/
 │   └── plans/              # Plans for the plan runner
-├── scripts/                # validate_plugins.py, run_tests.py
-├── tests/                  # python3 scripts/run_tests.py
+├── scripts/                # validate_plugins.py, run_tests.py (unit run; --all in CI)
+├── tests/                  # python3 scripts/run_tests.py (unit); --all: every test
 ├── AGENTS.md               # This file
 └── README.md               # Marketplace overview
 ```
@@ -150,12 +150,17 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 ## Running the Tests
 
 ```bash
-python3 scripts/run_tests.py            # all tests in parallel: the CI command
-python3 scripts/run_tests.py --by-class # each test class in its own process
-python3 -m unittest discover -s tests   # the same tests, one after the other
+python3 scripts/run_tests.py                # the unit run: every file not in INTEGRATION
+python3 scripts/run_tests.py --integration  # only the INTEGRATION files
+python3 scripts/run_tests.py --all          # every file: the CI command
+python3 scripts/run_tests.py --by-class     # each test class in its own process (any set)
+python3 -m unittest discover -s tests       # every test, one after the other
 ```
 
-- `scripts/run_tests.py` runs each `tests/test_*.py` in its own process with its own temporary folder. By default, at most 4 run at a time (`--jobs N`). It prints the full log of each file that fails. `.github/workflows/tests.yml` runs it on Ubuntu, macOS and Windows.
+- `scripts/run_tests.py` runs each `tests/test_*.py` in its own process with its own temporary folder. By default, at most 4 run at a time (`--jobs N`). It prints the full log of each file that fails. The totals line names the set that ran: `unit`, `integration` or `all`.
+- `INTEGRATION` in `scripts/run_tests.py` lists the slow test files, each with its reason: the tests start real processes (a supervisor, a runner, a fake CLI) and wait for them, kill or restart them, run end to end, or make many real Git repositories. A new test file that starts real processes goes into `INTEGRATION` with its reason. Do not split a file between the sets.
+- `.github/workflows/tests.yml` runs `--all` on Ubuntu, macOS and Windows, on each push to master and each pull request (also into `epic/*`).
+- After each task and before its commit, run only the test files of the changed modules (`python3 -m unittest tests.test_<module>`). Also run an integration file when it tests the changed code and it is the only one that does. Run the unit run (`python3 scripts/run_tests.py`) once, in the last verify step of a plan or before a pull request. Do not run `--all` or `--integration` locally unless the user asks. The full suite runs in CI on the pull request, and a story merges only when CI passes.
 - The test files run at the same time. So a test shares no file, process name or other resource with another test file, and it passes when its file or its class runs alone.
 - Put a test class that fails only under load in `ALONE` of `scripts/run_tests.py`, with the reason in a comment. Do not skip the test, and do not raise a time limit in it.
 
@@ -167,7 +172,7 @@ claude plugin validate .
 claude plugin validate ./<plugin-name>
 codex plugin list --available --json
 python3 scripts/validate_plugins.py
-python3 scripts/run_tests.py
+python3 scripts/run_tests.py   # the unit run; --all is the CI command
 ```
 
 Verify skills load by asking questions that match their trigger phrases, or running `/plugin-name:skill-name` in Claude Code or `$skill-name` in Codex. For host format references, see [Claude manifests](https://code.claude.com/docs/en/plugins-reference) and [Codex packaging](https://developers.openai.com/plugins/build/plugins).
