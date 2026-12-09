@@ -11,13 +11,13 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Check the runner version and gate an epic | none | planning | — | `feature/autopilot-ralphex-design-step-1-check-the-runner-version-and-gate-an-epi` | — |
+| 1 | Check the runner version and gate an epic | none | running | `docs/plans/20261209-autopilot-epic-runner-gate.md` | `feature/autopilot-ralphex-design-step-1-check-the-runner-version-and-gate-an-epi` | — |
 | 2 | Start the design sessions of the runner | 1 | queued | — | — | — |
 | 3 | Read the prompts and the result of the design session | 2 | queued | — | — | — |
 | 4 | Let the driver run the design step | 3, 10 | queued | — | — | — |
 | 5 | Offer design_model in the setup | 2 | queued | — | — | — |
-| 6 | Fix the two update lines of the runner output | none | planning | — | `bugfix/autopilot-ralphex-design-step-6-fix-the-two-update-lines-of-the-runner-o` | — |
-| 7 | Fix the faults of the answer commands | none | planning | — | `bugfix/autopilot-ralphex-design-step-7-fix-the-faults-of-the-answer-commands` | — |
+| 6 | Fix the two update lines of the runner output | none | running | `docs/plans/20261209-fix-the-two-update-lines-of-the-runner-output.md` | `bugfix/autopilot-ralphex-design-step-6-fix-the-two-update-lines-of-the-runner-o` | — |
+| 7 | Fix the faults of the answer commands | none | running | `docs/plans/20261209-fix-the-faults-of-the-answer-commands.md` | `bugfix/autopilot-ralphex-design-step-7-fix-the-faults-of-the-answer-commands` | — |
 | 10 | Start a decision model and read its result | none | queued | — | — | — |
 | 11 | Run the plan and the run of each story from the driver | 4 | queued | — | — | — |
 | 12 | Publish, wait for CI, merge and finish from the driver | 11 | queued | — | — | — |
