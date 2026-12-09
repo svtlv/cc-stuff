@@ -262,12 +262,12 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 **Files:**
 - Modify: `tests/test_autopilot_steps.py`, `test_autopilot_questions.py`, `test_autopilot_v2.py`
 
-- [ ] Test the interrupted merge recovery: a leftover merge, a published commit that is not in the repository, a second merge of a story, a rejected push of the design merge, and a remote that `design publish` cannot read.
-- [ ] Test the GitLab arguments of `publish.create_pr` with a fake `glab`.
-- [ ] Test `questions.settle` with `accept_error` and with a stale session branch.
-- [ ] Test each answer validation error.
-- [ ] For each new test, break the code for a short time and make sure that the test fails. Restore the code; `git diff` shows no driver change.
-- [ ] Run the test files of this task.
+- [x] Test the interrupted merge recovery: a leftover merge, a published commit that is not in the repository, a second merge of a story, a rejected push of the design merge, and a remote that `design publish` cannot read.
+- [x] Test the GitLab arguments of `publish.create_pr` with a fake `glab`.
+- [x] Test `questions.settle` with `accept_error` and with a stale session branch.
+- [x] Test each answer validation error.
+- [x] For each new test, break the code for a short time and make sure that the test fails. Restore the code; `git diff` shows no driver change.
+- [x] Run the test files of this task.
 
 ### Task 10: Test the gaps of guards, plan check, wake and imports
 

@@ -60,6 +60,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   Only the check of the repository tools skips the current folder today.
 - [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
   A user config can change their results.
+- [Take the URL of a new pull request only from its own line](20261209-autopilot-request-url-of-a-notice.md) (P3).
+  A notice with a link in the output of `gh` or `glab` gives a wrong URL.
 
 ## Later (`worth: later`)
 
@@ -86,3 +88,4 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
   The restart cannot resume the session, and no decision line says it.
 - [Keep the wake-up of a limited runner on a separate account](20261208-autopilot-wake-up-separate-runner-account.md) (P3).
+- [Give an error line for a `--text-file` that cannot be read](20261209-autopilot-missing-text-file-traceback.md) (P3).

@@ -290,6 +290,7 @@ class Kinds(Queue):
             ({'kind': 'draft', 'options': None, 'recommend': None}, 'needs a recommendation'),
             ({'kind': 'question', 'options': None, 'recommend': 1}, 'has no options'),
             ({'options': ['only']}, 'two or more --option'),
+            ({'kind': 'poll', 'options': None, 'recommend': None}, "bad kind 'poll': use question"),
             ({'kind': 'yesno', 'options': ['ok', 'cancel']}, 'has the options yes, no'),
             ({'decision': 'nope'}, 'unknown decision'),
             ({'sender': ' '}, '--from is empty'),
@@ -466,9 +467,8 @@ REFUSED = [
 ]
 
 
-class OneAnswerRule(Queue):
-    """`answer`, `recommend` and `question answer` use one rule for the answer to a prompt. Each
-    one keeps its flags and its words."""
+class AnswerCommands(Queue):
+    """The answer commands in this process, for a session prompt and for a queue question."""
 
     def setUp(self):
         super().setUp()
@@ -501,6 +501,11 @@ class OneAnswerRule(Queue):
 
     def ask(self, qid, flags):
         return self.command('question', 'answer', qid, *flags, '--by', 'user')
+
+
+class OneAnswerRule(AnswerCommands):
+    """`answer`, `recommend` and `question answer` use one rule for the answer to a prompt. Each
+    one keeps its flags and its words."""
 
     def test_each_answer_through_both_commands(self):
         for kind, options, flags, queue_flags, send, summary in ANSWERS:
@@ -571,6 +576,192 @@ class OneAnswerRule(Queue):
     def test_both_commands_have_words_for_each_kind(self):
         for words in (answers.PROMPT_WORDS, questions.QUEUE_WORDS):
             self.assertEqual(sorted(words), sorted(questions.KINDS + ('text', 'revise')))
+
+
+class ClosedPrompts(AnswerCommands):
+    """The errors of an answer that comes for no open prompt or question. Nothing changes then."""
+
+    @staticmethod
+    def files(sdir):
+        return {p.relative_to(sdir).as_posix(): p.read_bytes()
+                for p in sdir.rglob('*') if p.is_file()}
+
+    def test_a_prompt_that_is_not_open(self):
+        open_, closed = {'status': 'waiting', 'waiting': dict(CHOICE)}, {'status': 'running'}
+        no_wait, pending = 'the session is not waiting for input', {'prompt_id': 3}
+        cases = [  # (state.json, answered.json, flags, error)
+            (dict(closed, waiting=None), None, [], no_wait),
+            (dict(closed, waiting=dict(CHOICE)), None, [], no_wait),  # the runner goes on
+            (dict(open_, waiting=None), None, [], no_wait),
+            (open_, None, ['--prompt', '2'],
+             'prompt 2 is closed: nothing done. The session waits on prompt 3'),
+            (dict(open_, auto_closed=2), None, [],
+             'a response time answered prompt 2: nothing done. Add --prompt with the id this is '
+             'for (open now: 3)'),
+            (open_, pending, [], 'this prompt is already answered; run wait for the next one'),
+            (open_, pending, ['--prompt', '3'],
+             'this prompt is already answered; run wait for the next one'),
+        ]
+        commands = (('answer', ['--choice', '1']), ('extend', []),
+                    ('recommend', ['--choice', '1', '--reason', 'r']))
+        for state, answered, flags, error in cases:
+            sdir = self.session(None)
+            common.write_json(sdir / 'state.json', state)
+            if answered:
+                common.write_json(sdir / 'answered.json', answered)
+            before = self.files(sdir)
+            for command, more in commands:
+                with self.subTest(command=command, error=error, flags=flags):
+                    self.assertEqual(self.command(command, sdir.name, *more, *flags),
+                                     (1, {'error': error}))
+                    self.assertEqual(self.files(sdir), before)
+        # the same commands for the open prompt
+        sdir = self.session(dict(CHOICE))
+        for command, more in reversed(commands):
+            self.assertEqual(self.command(command, sdir.name, *more, '--prompt', '3')[0], 0)
+
+    def test_a_question_that_is_not_open(self):
+        answered, cancelled = self.add()['qid'], self.add()['qid']
+        questions.answer(answered, choice=2, by='user')
+        questions.cancel(self.flow, 'the worker ended', qid=cancelled)
+        before = self.files(self.state / 'flows' / self.flow)
+        for qid, error in (
+                ('q1', "bad question id 'q1': it looks like <flow>.q<N>"),
+                (f'{self.flow}.q9', f'unknown question {self.flow}.q9'),
+                ('flow-none.q1', 'unknown flow flow-none: it has no flow.json; start it with flow '
+                                 'start'),
+                (answered, f'question {answered} is answered (by user: Files)'),
+                (cancelled, f'question {cancelled} is cancelled')):
+            for flags in (['--choice', '1', '--by', 'user'], ['--reply', '1'], ['--reply', 'x']):
+                with self.subTest(qid=qid, flags=flags):
+                    self.assertEqual(self.command('question', 'answer', qid, *flags),
+                                     (1, {'error': error}))
+            if qid != 'q1':
+                with self.subTest(qid=qid, extend=True):
+                    self.assertEqual(self.command('question', 'extend', qid), (1, {'error': error}))
+        self.assertEqual(self.files(self.state / 'flows' / self.flow), before)
+
+    def test_the_flags_of_an_answer(self):
+        qid = self.add()['qid']
+        no_by = 'give --by user|agent (or --reply TEXT: then --by is user)'
+        whole = '--reply takes the whole answer: drop --choice, --action and --text'
+        for flags, error in (
+                (['--choice', '1'], no_by), ([], no_by), (['--reply', '1', '--choice', '0'], whole),
+                (['--reply', '1', '--action', 'accept'], whole),
+                (['--reply', '1', '--text', 'SQLite', '--by', 'user'], whole)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.command('question', 'answer', qid, *flags),
+                                 (1, {'error': error}))
+        for by in ('auto', 'autopilot', None):  # only the driver answers by itself
+            with self.subTest(by=by), \
+                    self.assertRaisesRegex(questions.QuestionError, '--by is user or agent'):
+                questions.answer(qid, choice=1, by=by)
+        self.assertEqual(self.get(qid)['state'], 'open')
+
+
+class SettledAnswers(Queue):
+    """questions.settle: an epic that cannot be approved, and a session prompt that is gone."""
+
+    def settle(self, qid, **flags):
+        """The question record after questions.settle, which a queue call runs under its lock."""
+        with watch.queue_lock(self.flow):
+            q = questions.pick(flows.flow_questions(self.flow), qid)
+            questions.settle(q, questions.resolve(q, **flags), 'user', 'ready')
+        flow = self.state / 'flows' / self.flow
+        self.assertEqual(common.read_json(flow / 'questions' / f"q{q['seq']}.json"), q)
+        self.assertEqual(list((flow / 'ops').glob('*.json')), [])  # its journal ended
+        return q
+
+    def design_flow(self):
+        self.flow = flows.start_flow('complex', 'build the digest', str(self.repo))['flow']
+        return self.write('docs/designs/20261201-digest.md', '# Digest\n')
+
+    def design_question(self, epic, **kw):
+        return self.add('Start the stories of this epic?', options=None, decision='design',
+                        approve_design=str(epic), **kw)['qid']
+
+    def lines(self):
+        return [(d['kind'], d.get('answer')) for d in self.flow_log()]
+
+    def test_the_answer_stays_when_the_epic_cannot_be_approved(self):
+        for error in (flows.FlowError, common.LockTimeout):
+            with self.subTest(error=error.__name__):
+                qid = self.design_question(self.design_flow())
+                if error is flows.FlowError:  # a real one: the flow changed after the question
+                    self.edit_flow_json(self.flow, kind='simple')
+                    text = f'flow {self.flow} is simple: only a complex flow has an epic'
+                    q = self.settle(qid, choice=1)
+                else:
+                    text = 'flow.lock is still locked'
+                    with unittest.mock.patch.object(delivery, 'accept_design',
+                                                    side_effect=error(text)):
+                        q = self.settle(qid, choice=1)
+                self.assertEqual((q['state'], q['answer']['summary'], q['accept_error']),
+                                 ('answered', 'yes', text))
+                self.assertNotIn('accepted', q)
+                self.assertEqual(self.get(qid)['accept_error'], text)  # the chat sees it
+                self.assertIsNone(self.flow_json(self.flow).get('accepted_design'))
+                self.assertEqual(self.lines(), [('answer', 'yes')])
+
+    def test_only_a_yes_approves_the_epic(self):
+        for choice, summary in ((1, 'yes'), (2, 'no')):
+            with self.subTest(summary=summary):
+                q = self.settle(self.design_question(self.design_flow()), choice=choice)
+                self.assertEqual((q['state'], q['answer']['summary']), ('answered', summary))
+                accepted = self.flow_json(self.flow).get('accepted_design')
+                self.assertEqual(bool(accepted), choice == 1)
+                self.assertEqual(q.get('accepted'), accepted)
+                self.assertNotIn('accept_error', q)
+
+    def test_an_answer_to_a_prompt_that_is_gone_is_not_sent(self):
+        dropped = 'the session prompt was answered, dropped or ended'
+        for state, why in (
+                ({'status': 'waiting', 'waiting': dict(CHOICE, id=4)},
+                 'the session now waits on prompt 4'),
+                ({'status': 'running', 'waiting': None}, dropped),
+                ({'status': 'done', 'waiting': dict(CHOICE)}, 'the session ended (done)'),
+                ('answered', 'the session prompt was answered outside the queue'),
+                (None, 'the session is gone')):
+            with self.subTest(why=why):
+                sdir = self.session(dict(CHOICE))
+                qid = self.add('Pick a store', options=None, session=sdir.name, prompt=3)['qid']
+                if state is None:
+                    shutil.rmtree(sdir)
+                elif state == 'answered':
+                    common.write_json(sdir / 'answered.json', {'prompt_id': 3})
+                else:
+                    common.write_json(sdir / 'state.json', state)
+                self.clock += 60
+                q = self.settle(qid, choice=2)
+                self.assertEqual((q['state'], q['stale_reason'], q['ended'], q['answer']),
+                                 ('stale', why, self.clock, None))
+                self.assertNotIn('delivered', q)
+                self.assertEqual(self.inbox(sdir), [])
+                self.assertEqual((sdir / 'answered.json').exists(), state == 'answered')
+                note = self.flow_log()[-1]
+                self.assertEqual((note['qid'], note['kind'], note['reason']), (qid, 'note', why))
+        self.assertEqual({kind for kind, _ in self.lines()}, {'note'})
+
+    def test_a_yes_to_a_prompt_that_closes_meanwhile_approves_nothing(self):
+        for closes in (True, False):
+            with self.subTest(closes=closes):
+                epic = self.design_flow()
+                sdir = self.session({'id': 3, 'kind': 'yesno', 'question': 'Start?'})
+                qid = self.design_question(epic, session=sdir.name, prompt=3)
+
+                def at(point):  # the prompt is open when the answer begins
+                    if closes and point == 'answer.post.before':
+                        common.write_json(sdir / 'state.json',
+                                          {'status': 'running', 'waiting': None})
+
+                with unittest.mock.patch.object(common, 'crash_point', at):
+                    q = self.settle(qid, choice=1)
+                accepted = self.flow_json(self.flow).get('accepted_design')
+                self.assertEqual((q['state'], bool(accepted)),
+                                 ('stale', False) if closes else ('answered', True))
+                self.assertEqual(q.get('accepted'), accepted)
+                self.assertEqual([m['send'] for m in self.inbox(sdir)], [] if closes else ['y\n'])
+                self.assertEqual(self.lines(), [('note', None)] if closes else [])
 
 
 class OneLine(unittest.TestCase):
