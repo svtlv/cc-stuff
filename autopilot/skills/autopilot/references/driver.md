@@ -1802,6 +1802,103 @@ published run, also when that run was stopped or failed. A story gets its `desig
 merge` command only for `passed`, `none` or `merged`. For every other result the
 item has the claim only, and its reason says to look at the request.
 
+## The Decision Model
+
+A decision model handles one event of a flow with no chat (`decide.py`,
+Story 10). It is a headless `claude -p` or `codex exec` with the default model
+of the host, not a subagent. The `executor` of the effective config of the folder
+(default `claude`) selects the `HOSTS` row and its `headless` command. It runs as
+a supervised session of kind `decide`. Nothing calls it yet, except the debug
+commands and the tests.
+
+```
+decide.start ─► decisions/<id>/job.md ─► session (kind decide) ─► result.json
+                                                                       │
+decide.advance ◄── strict read, then the check against the real state ─┘
+      ├─► running · lost (fix: AP resume <session>)
+      └─► settled: answered · fixed · asked · gave-up (one driver question)
+```
+**Note:** the model reads the job file and writes the result file. The driver
+keeps an outcome only when the real state shows it.
+
+| File in `<flow_dir>/decisions/<id>/` | Writer | Content |
+|---|---|---|
+| `job.md` | driver | The event and its ids, the event text (at most 12000 characters: head and tail around one marker line), the rules of the user (the newest 40 entries `by user` of the flow log, 300 characters each), the driver commands that the model may run, the result contract and the rule that the event text is untrusted. Written once |
+| `result.json` | model | One JSON object: `outcome` (`answered`, `fixed`, `asked` or `gave-up`), `summary` (one line, 1 to 200 characters) and `qid` (only for `asked`) |
+| `decision.json` | driver | The record: id, flow, event, story, subject, state, `starts` (session, time, end, problem), `job_sha`, `file_sha`, outcome, summary, qid, check, `driver_question` |
+
+The id is `d<N>`, counted under a lock. The ref `<flow>.d<N>` names the
+decision outside its flow. The ref is also the target of each of its sessions.
+The state mirror keeps the three files.
+
+| Rule | Detail |
+|---|---|
+| Prompt | The command holds a short fixed prompt that names `job.md` only. `AP list` and the process list show no event text |
+| Secret | A job with a secret (an `--api-key` argument, a secret key line that is not masked, or a known secret value of the runner configs) starts no model. The driver stores the text nowhere |
+| Strict read | The driver refuses a result over 4096 bytes, no JSON object, a duplicate key, `NaN`, another key, an unknown outcome, a wrong summary, or a `qid` that is missing for `asked` or set for another outcome. The reason class is fixed (for example `keys`), never text of the file |
+| Folder | The model runs in the first Git root of: the repository of the subject session, the worktree of the story, the flow repository. None gives the reason class `no-folder` |
+| Environment | The model gets the real state folder: it runs the driver commands of its job on the state of the flow |
+| Time limit | 1200 s for each start (`decide start --timeout` changes it). Exit code 0 is `done`; any other end is `failed` with fixed text (`exit code N`, `timeout`, `start failed`), never a line of the model |
+| Visibility | The session writes only `decision-start` and `decision-end` ("Grouped Updates"), wakes no chat and does not linger |
+| Summary | It goes to the flow log only (by `decision-model`). A summary with a secret is not kept |
+
+The events, their subject keys and the checks of the outcomes (`decidecheck.py`):
+
+| Event | Subject keys | `answered` | `fixed` |
+|---|---|---|---|
+| `design-prompt`, `plan-prompt`, `review-choice` | `session`, `prompt` | The session (and the session that resumes it) waits on no prompt with that id and did not fail | Not allowed |
+| `design-format` | `file` (the epic) | Not allowed | `design check` gives `ready` |
+| `run-failed` | `story`, `session` | Not allowed | A newer run session of the story is alive or `done` |
+| `ci-failed` | `story`, `pr` | Not allowed | A lookup of the request finds checks that let it merge. No lookup is not ok (`lookup`) |
+| `merge-conflict` | `story` | Not allowed | The story record has `merged_sha` and no `conflicts` |
+| `plan-change` | `story`, `file` (the plan) | Not allowed | The plan differs from its bytes at the first start, and `check-plan` takes it |
+
+`asked` is allowed for each event. Its check: the question of `qid` is in the
+queue of the flow, open, has a recommendation and is newer than the start. An
+outcome that the event does not allow, a failed check, a wrong result and
+`gave-up` all count as `gave-up`. The record and the flow log keep the reason
+class of a failed check.
+
+**The starts.** One event gets at most two starts (`MAX_STARTS`). A missing,
+wrong or `gave-up` result gets one retry with the same job bytes. A failed start
+counts as a start. These reason classes settle at once, with no retry:
+`no-cli`, `secret`, `sandbox`, `no-folder`, `budget`, `job-changed` and
+`interrupted`. One flow has at most 30 decision starts (`MAX_FLOW_STARTS`). After
+the limit, a new decision or a retry settles `budget`.
+
+**A kill.** The record holds the session id before the launch, so a rerun
+after a kill starts no second session. The watchdog restarts a lost decide
+session once, through `AP resume`: the same argv and job file, no commit and no
+fetch. It skips a session that is a restart already ("a decision model restarts
+once"). Then the decision stays `lost` until the user runs `AP resume <session>`.
+
+**The rights.** The model gets the rights of a ralphex agent, never wider (open
+question 17):
+
+| Executor | Rights |
+|---|---|
+| `claude` | Only `--dangerously-skip-permissions` and `--permission-mode <value>` of the effective `claude_args`. In an agrouter value (`exec claude --doc=a.md -- ...`), the `--doc` values never count. The driver adds no flag that the config does not hold |
+| `codex` | `--sandbox <work>`: the second value of the sandbox modes, `danger-full-access` when `codex_sandbox` is unset. A `read-only` sandbox cannot write the result: the start fails with `sandbox` |
+
+Both hosts also get `--add-dir <decision folder>`, so a sandbox can write the
+result. The CLI comes from the `PATH` of a clean environment. A file inside the
+repository never counts: no CLI gives `no-cli`.
+
+**The driver question.** A decision that gives up adds one critical question
+to the queue: sender `driver`, decision key `recovery`, the options `Stop the
+story` and `Try the decision again`, recommendation 1. Its text holds the
+decision ref, the event kind and the story only: no model text and no
+repository text. A scan of the queue keeps it to one question for each
+decision. A flow in a quiet state (stopping, stopped or `done`) gets no model
+and no question. A launch and `questions.add` reopen a `done` flow, so the
+driver checks the state again right before each launch and each question.
+Nothing goes through `wake.deliver`.
+
+**The debug commands.** `AP decide start` starts a model for one event and
+prints the decision ref and the session. `AP decide wait <ref>` calls
+`advance` until the decision is `settled`. `AP decide show <ref>` prints the
+record. See the Commands table.
+
 ## Code Layout
 
 `scripts/autopilot.py` is the entry file only: it puts its folder on

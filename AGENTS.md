@@ -146,6 +146,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - A test or smoke command sets `HOME`, `USERPROFILE`, `CODEX_HOME`, `AGROUTER_CONFIG_DIR`, `RALPHEX_CONFIG_DIR` and `AUTOPILOT_CONFIG` to temporary paths.
 - Never run `setup-check --routing` or `notifications --test` with real configs. The first costs money. The second sends a message.
 - Never run `probe account-resume` with real profiles. It costs money and writes session files into both profiles. Test it with fake CLIs.
+- A test of the decision model (`decide.py`) uses a fake `claude` or `codex` on `PATH`, `AUTOPILOT_LAUNCH_METHOD=popen` and its own state folder. No real model starts.
 
 ## Running the Tests
 

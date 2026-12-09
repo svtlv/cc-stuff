@@ -184,9 +184,9 @@ Event kinds, their subject and the checks:
 **Files:**
 - Modify: `autopilot/skills/autopilot/references/driver.md`, `AGENTS.md`
 
-- [ ] add a short section "The Decision Model" to `driver.md`: the job, the result, the event table with the checks, the two starts and the flow limit, the rights (Q17), the driver question, and the debug commands. Do not change `orchestrator.md`, `worker.md`, `hosts.md` prose or `SKILL.md`: Story 14 does it. The Code Layout and Commands entries are done in the earlier tasks
-- [ ] add one line to the "Autopilot Test Isolation" part of `AGENTS.md`: a test of the decision model uses a fake `claude` or `codex` on `PATH`, `AUTOPILOT_LAUNCH_METHOD=popen` and its own state folder
-- [ ] run `python3 -m unittest tests.test_autopilot_layout tests.test_helper_script_layout tests.test_host_compatibility` - must pass before task 7
+- [x] add a short section "The Decision Model" to `driver.md`: the job, the result, the event table with the checks, the two starts and the flow limit, the rights (Q17), the driver question, and the debug commands. Do not change `orchestrator.md`, `worker.md`, `hosts.md` prose or `SKILL.md`: Story 14 does it. The Code Layout and Commands entries are done in the earlier tasks
+- [x] add one line to the "Autopilot Test Isolation" part of `AGENTS.md`: a test of the decision model uses a fake `claude` or `codex` on `PATH`, `AUTOPILOT_LAUNCH_METHOD=popen` and its own state folder
+- [x] run `python3 -m unittest tests.test_autopilot_layout tests.test_helper_script_layout tests.test_host_compatibility` - must pass before task 7 (done: `test_patch_examples_name_real_lookups` pinned the old line `cli = require_tools(`; Task 2 made it `cli = None if chosen else require_tools(cli_args)`, so the regex now takes a bare call in any `cli = ` line)
 
 ### Task 7: Verify acceptance criteria
 
