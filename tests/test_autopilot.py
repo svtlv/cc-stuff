@@ -1975,6 +1975,48 @@ Add a cache.
         self.assertIn('Validation Commands', joined)
         self.assertIn('very large tasks', joined)
 
+    @staticmethod
+    def tasks(*ids, box='run the tests'):
+        return ''.join(f'### Task {task}: Store\n- [ ] {box}\n' for task in ids)
+
+    def warned(self, text):
+        """The warnings of a plan that the runner can use."""
+        r = self.check('# Plan\n' + text)
+        self.assertEqual((r['verdict'], r['problems']),
+                         ('warnings' if r['warnings'] else 'ready', []))
+        return r['warnings']
+
+    def test_headings_like_tasks_beside_the_tasks_are_a_warning(self):
+        near = '### Step 2 - cache\nSome text.\n#### Phase 3: wire it\n'
+        self.assertEqual(self.warned(self.tasks(1) + near), [
+            '2 headings look like tasks but are not "### Task N:" and will be skipped '
+            '(line 4: ### Step 2 - cache)'])
+        self.assertEqual(self.warned(self.tasks(1) + '## Task 2\n'), [
+            '1 headings look like tasks but are not "### Task N:" and will be skipped '
+            '(line 4: ## Task 2)'])
+        self.assertEqual(self.warned(self.tasks(1) + f'```\n{near}```\n### Note 1: limits\n'), [])
+
+    def test_a_task_with_no_test_step_is_a_warning(self):
+        text = self.tasks(1) + self.tasks(2, '3a', box='write it')
+        self.assertEqual(self.warned(text), ['tasks without a test step: Task 2, Task 3a'])
+        self.assertEqual(self.warned('## Validation Commands\n- `make`\n' + text), [])
+        many = self.tasks(1) + self.tasks(*range(2, 9), box='write it')
+        self.assertEqual(self.warned(many), [  # the first five
+            'tasks without a test step: Task 2, Task 3, Task 4, Task 5, Task 6'])
+        # no task has one: one other warning, with no list
+        self.assertEqual(self.warned(self.tasks(1, 2, box='write it')), [
+            'no "## Validation Commands" section and no test steps: nothing checks the work '
+            'between tasks'])
+
+    def test_more_than_20_tasks_are_a_warning(self):
+        self.assertEqual(self.warned(self.tasks(*range(1, 21))), [])
+        self.assertEqual(self.warned(self.tasks(*range(1, 22))),
+                         ['21 tasks: consider splitting into several plans'])
+
+    def test_double_task_numbers_are_a_warning(self):
+        self.assertEqual(self.warned(self.tasks(1, '2.5', 3, '2.5', 1, 1)),
+                         ['duplicate task numbers: 1, 2.5'])
+
     def test_missing_file(self):
         self.assertEqual(plancheck.check_plan('/nonexistent/plan.md')['verdict'], 'redesign')
 

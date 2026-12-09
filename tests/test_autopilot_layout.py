@@ -5,6 +5,7 @@ import inspect
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +28,15 @@ SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
 MAX_MODULE_LINES = 600
 MAX_ENTRY_LINES = 40
+
+# the modules outside the package that the driver imports. Each one is in the standard library of
+# Python 3.9 and of every newer version; a list here works on each Python version that runs the tests
+STANDARD_MODULES = frozenset((
+    'argparse', 'ast', 'base64', 'codecs', 'collections', 'concurrent', 'contextlib', 'csv',
+    'ctypes', 'dataclasses', 'datetime', 'difflib', 'email', 'errno', 'fcntl', 'functools',
+    'hashlib', 'http', 'io', 'json', 'math', 'os', 'pathlib', 'plistlib', 'posixpath', 're',
+    'secrets', 'shlex', 'shutil', 'signal', 'smtplib', 'socket', 'ssl', 'stat', 'subprocess',
+    'sys', 'tempfile', 'threading', 'time', 'traceback', 'typing', 'urllib', 'xml'))
 
 # every method of the Supervisor class (1.x and v2), by the mixin module that holds it now
 SUPERVISOR_METHODS = {
@@ -107,10 +117,11 @@ class DriverLayout(unittest.TestCase):
         merge = subparsers(subparsers(build_parser())['design'])['merge']
         self.assertIs(merge.get_default('fn'), epicmerge.cmd_design_merge)
 
-    @unittest.skipUnless(hasattr(sys, 'stdlib_module_names'),
-                         'sys.stdlib_module_names needs Python 3.10 or newer')
     def test_every_import_is_the_standard_library_or_the_package(self):
-        allowed = set(sys.stdlib_module_names) | {'autopilot_driver'}
+        # Python 3.10 and newer can check the list itself
+        self.assertLessEqual(STANDARD_MODULES,
+                             getattr(sys, 'stdlib_module_names', STANDARD_MODULES))
+        allowed = STANDARD_MODULES | {'autopilot_driver'}
         for path in [ENTRY, *package_modules()]:
             tree = ast.parse(path.read_text(encoding='utf-8'), str(path))
             for node in ast.walk(tree):
@@ -123,6 +134,43 @@ class DriverLayout(unittest.TestCase):
                 for root in roots:
                     with self.subTest(module=path.name, line=node.lineno, imports=root):
                         self.assertIn(root, allowed)
+
+    def test_no_file_imports_itself_through_other_files(self):
+        imports = file_imports()
+        self.assertEqual(len(imports), len(package_modules()))
+        self.assertLess({'common', 'supervisor.prompts', 'supervisor.restore'},
+                        imports['supervisor.core'])
+        self.assertIsNone(import_cycle(imports))
+
+    def test_the_finder_of_import_cycles(self):
+        init = 'sub/__init__.py'
+        cases = (
+            ({'a.py': 'from . import b', 'b.py': 'from .a import x'}, ['a', 'b', 'a']),
+            ({'a.py': 'import os, pkg.b', 'b.py': 'from pkg import a'}, ['a', 'b', 'a']),
+            ({'a.py': 'from .a import x'}, ['a', 'a']),
+            ({'a.py': 'def f():\n    from . import b', 'b.py': 'from . import c',
+              'c.py': 'try:\n    from .a import x\nexcept ImportError:\n    pass'},
+             ['a', 'b', 'c', 'a']),
+            # inside a package, to its __init__ and through the package around it
+            ({init: '', 'sub/x.py': 'from . import y', 'sub/y.py': 'from .x import z'},
+             ['sub.x', 'sub.y', 'sub.x']),
+            ({init: 'from .x import z', 'sub/x.py': 'from . import helper'},
+             ['sub', 'sub.x', 'sub']),
+            ({init: 'from ..a import z', 'sub/x.py': '', 'a.py': 'from .sub.x import z'},
+             ['a', 'sub', 'a']),
+            ({init: '', 'sub/x.py': 'from .. import a', 'a.py': 'from .sub import x'},
+             ['a', 'sub.x', 'a']),
+            # no cycle: a module with the same name one folder up, and another library
+            ({init: 'from .x import z', 'sub/x.py': 'from ..x import z\nfrom a import b',
+              'x.py': 'import a', 'a.py': 'from .sub import x\nfrom . import x'}, None),
+        )
+        for files, cycle in cases:
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as tmp:
+                package = Path(tmp) / 'pkg'
+                for name, text in {'__init__.py': '', **files}.items():
+                    (package / name).parent.mkdir(parents=True, exist_ok=True)
+                    (package / name).write_text(text, encoding='utf-8')
+                self.assertEqual(import_cycle(file_imports(package)), cycle)
 
 
 class SupervisorComposition(unittest.TestCase):
@@ -331,24 +379,66 @@ def layout_levels():
     return level
 
 
+def file_imports(package=PACKAGE):
+    """{file: the files of the package that it imports}, also inside a function. The name of a file
+    is its path with dots: `supervisor.core`, `supervisor` (its __init__.py) and '' (the package)."""
+    files = {}
+    for path in sorted(package.rglob('*.py')):
+        parts = path.relative_to(package).with_suffix('').parts
+        files[parts[:-1] if path.stem == '__init__' else parts] = path
+
+    def targets(node, home):
+        """The files that one statement of a file in the package home names."""
+        if isinstance(node, ast.Import):
+            names = [tuple(alias.name.split('.')) for alias in node.names]
+            return [name[1:] for name in names if name[0] == package.name]
+        base = tuple(node.module.split('.')) if node.module else ()
+        if node.level:
+            base = home[:len(home) - node.level + 1] + base
+        elif base[0] == package.name:
+            base = base[1:]
+        else:
+            return []
+        return [(*base, alias.name) if (*base, alias.name) in files else base
+                for alias in node.names]
+
+    out = {}
+    for name, path in files.items():
+        home, found = name if path.stem == '__init__' else name[:-1], set()
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'), str(path))):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for target in targets(node, home):
+                    # Python also runs the __init__.py of each package that the file is not in
+                    found.update(target[:n] for n in range(1, len(target)) if target[:n] != name[:n])
+                    found.add(target)
+        out['.'.join(name)] = {'.'.join(target) for target in found}
+    return out
+
+
+def import_cycle(imports):
+    """The files of one import cycle, with the first one again at the end; None without a cycle."""
+    clean = set()
+
+    def follow(name, way):
+        if name in way:
+            return [*way[way.index(name):], name]
+        for other in sorted(imports.get(name, ())) if name not in clean else ():
+            found = follow(other, [*way, name])
+            if found:
+                return found
+        clean.add(name)
+        return None
+
+    return next(filter(None, (follow(name, []) for name in sorted(imports))), None)
+
+
 def package_imports():
     """{module: package modules it imports}; the supervisor package counts as one module."""
     out = {}
-    for path in package_modules():
-        parts = path.relative_to(PACKAGE).with_suffix('').parts
-        if parts == ('__init__',):
-            continue
-        module, inside = parts[0], parts[0] == 'supervisor'
-        deps = out.setdefault(module, set())
-        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
-            if not isinstance(node, ast.ImportFrom) or not node.level:
-                continue
-            if inside and node.level == 1:
-                continue  # a supervisor module imports another one of its package
-            if node.module:
-                deps.add(node.module.split('.')[0])
-            else:
-                deps.update(alias.name for alias in node.names)
+    for name, found in file_imports().items():
+        if name:
+            out.setdefault(name.split('.')[0], set()).update(
+                other.split('.')[0] for other in found if other)
     return out
 
 

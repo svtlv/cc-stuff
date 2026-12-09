@@ -10,12 +10,11 @@ The linked records contain the requirements, status, and owner decisions. This o
    Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
 3. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
-4. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-5. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+4. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
    `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
-6. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+5. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
    The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
-7. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+6. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
    A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
@@ -62,6 +61,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A user config can change their results.
 - [Take the URL of a new pull request only from its own line](20261209-autopilot-request-url-of-a-notice.md) (P3).
   A notice with a link in the output of `gh` or `glab` gives a wrong URL.
+- [Show a notification when the iTerm session of the chat is gone](20261209-autopilot-iterm-missing-session.md) (P3).
+  The wake line is lost, and the driver counts it as sent.
 
 ## Later (`worth: later`)
 
@@ -89,3 +90,5 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   The restart cannot resume the session, and no decision line says it.
 - [Keep the wake-up of a limited runner on a separate account](20261208-autopilot-wake-up-separate-runner-account.md) (P3).
 - [Give an error line for a `--text-file` that cannot be read](20261209-autopilot-missing-text-file-traceback.md) (P3).
+- [Do not read a heading such as `## Tasks` as a task in the wrong format](20261209-autopilot-plan-check-plural-headings.md) (P3).
+  A correct plan gets a false warning.

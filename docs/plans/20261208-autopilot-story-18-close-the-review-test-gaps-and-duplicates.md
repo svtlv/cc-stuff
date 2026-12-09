@@ -275,12 +275,12 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 - Modify: `tests/test_autopilot.py`, `test_autopilot_steps.py`, `test_autopilot_wake_targets.py`, `test_autopilot_layout.py`
 - Modify: `docs/backlog/README.md`
 
-- [ ] Test each guard of `run --step`: no flow, no flow record, no story, no worktree, wrong folder, wrong state, and `--step` with `--new-worktree`.
-- [ ] Test the other `check_plan` warnings: task-like headings beside tasks, a task with no test step, more than 20 tasks and double task numbers.
-- [ ] Test the kitty and iTerm wake branches, with the AppleScript quotes.
-- [ ] Check the standard-library-only rule on each Python version with a fixed list of module names. Add a no-cycle check for each file, also inside `supervisor/`.
-- [ ] For each new test, break the code for a short time and make sure that the test fails. Restore the code.
-- [ ] Delete `20261202-autopilot-review-test-gaps.md` and its README lines. Run the test files of this task.
+- [x] Test each guard of `run --step`: no flow, no flow record, no story, no worktree, wrong folder, wrong state, and `--step` with `--new-worktree`.
+- [x] Test the other `check_plan` warnings: task-like headings beside tasks, a task with no test step, more than 20 tasks and double task numbers.
+- [x] Test the kitty and iTerm wake branches, with the AppleScript quotes.
+- [x] Check the standard-library-only rule on each Python version with a fixed list of module names. Add a no-cycle check for each file, also inside `supervisor/`.
+- [x] For each new test, break the code for a short time and make sure that the test fails. Restore the code.
+- [x] Delete `20261202-autopilot-review-test-gaps.md` and its README lines. Run the test files of this task.
 
 ### Task 11: Use one style for every report
 

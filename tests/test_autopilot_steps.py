@@ -23,7 +23,7 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    account, backlog, cleanup, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
+    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
     questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
@@ -994,6 +994,130 @@ class RunAndResume(EpicRepo):
         self.assertEqual((result['step'], result['session']), ('1', kwargs['sid']))
         self.assertEqual(self.flow_json(flow)['steps']['1']['session'], kwargs['sid'])
         self.assertEqual(control.resume_extra({'kind': 'run', 'repo': 'r', 'flow': 'f'}), {})
+
+
+class RunStepGuards(FlowRepo):
+    """Each guard of `run --step` refuses before the driver starts, records or makes anything."""
+
+    FILE = 'docs/plans/20261201-catalog.md'
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.FILE, PLAN)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+
+    def flow(self, **changes):
+        """A flow whose story 1 passes each guard in this folder, with changes to its record."""
+        flow = self.design_flow(SMALL)
+        stories = self.flow_json(flow)['steps']
+        stories['1'].update({'state': 'planning', 'worktree': str(self.repo), **changes})
+        self.edit_flow_json(flow, steps=stories)
+        return flow
+
+    def run_args(self, *argv, runner=()):
+        args = cli.build_parser().parse_args(['run', '--plan', self.FILE, *argv])
+        args.cli_args = list(runner)
+        return args
+
+    def everything(self):
+        """The flows, sessions and journals, and the worktrees and branches of the repository."""
+        files = {path: path.read_bytes() for name in ('flows', 'sessions', 'ops')
+                 for path in (self.state / name).rglob('*') if path.is_file()}
+        return files, git(self.repo, 'worktree', 'list'), git(self.repo, 'branch', '--list')
+
+    def refused(self, *argv, runner=()):
+        """The error of the command that argv refuses."""
+        args, before = self.run_args(*argv, runner=runner), self.everything()
+        with unittest.mock.patch.object(sessions, 'start_session') as start, \
+                redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as end:
+            args.fn(args)
+        start.assert_not_called()
+        self.assertEqual(end.exception.code, 1)
+        self.assertEqual(self.everything(), before)
+        return json.loads(out.getvalue())['error']
+
+    def accepted(self, *argv):
+        """The story that the guards give to the launch."""
+        args = self.run_args(*argv)
+        with unittest.mock.patch.object(runcmd, 'run_story') as launch, \
+                unittest.mock.patch.object(sessions, 'start_session') as start:
+            args.fn(args)
+        start.assert_not_called()  # the launch of a plain run
+        launch.assert_called_once()
+        return launch.call_args[0][3]
+
+    def test_a_story_in_its_worktree_passes(self):
+        for state in ('planning', 'running'):
+            for name in ('1', 'Story 1'):
+                with self.subTest(state=state, step=name):
+                    self.assertEqual(
+                        self.accepted('--flow', self.flow(state=state), '--step', name),
+                        {'step': '1', 'design': DESIGN, 'worktree': str(self.repo)})
+
+    def test_a_story_needs_a_flow(self):
+        error = '--step needs --flow: the story belongs to the design of a flow'
+        self.assertEqual(self.refused('--step', '1'), error)
+        self.assertEqual(self.refused('--step', '1', '--new-worktree'), error)
+
+    def test_a_flow_with_no_record_is_refused_and_gets_no_folder(self):
+        flow = 'flow-20261201-100000-abcd'
+        for extra in ([], ['--new-worktree']):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.refused('--flow', flow, '--step', '1', *extra),
+                                 f'flow {flow} has no flow.json: start it with flow start')
+                self.assertFalse((self.state / 'flows' / flow).exists())
+
+    def test_a_story_that_the_flow_lacks_is_refused(self):
+        simple = flows.start_flow('simple', 'x', str(self.repo))['flow']
+        for flow, step in ((self.flow(), '9'), (simple, '1'), (simple, '')):
+            with self.subTest(flow=flow, step=step):
+                self.assertEqual(self.refused('--flow', flow, '--step', step),
+                                 f'flow {flow} has no story {step}')
+
+    def test_a_story_with_no_worktree_is_refused(self):
+        flow = self.flow(worktree=None)
+        self.assertEqual(
+            self.refused('--flow', flow, '--step', '1'),
+            f'story 1 has no worktree yet: run design worktree 1 --flow {flow}')
+
+    def test_a_story_runs_only_in_its_own_worktree(self):
+        trees = [Path(self.tmp.name) / name for name in ('story-1', 'story-2')]
+        for tree in trees:
+            git(self.repo, 'worktree', 'add', '-q', '-b', tree.name, str(tree))
+            (tree / self.FILE).parent.mkdir(parents=True)
+            (tree / self.FILE).write_text(PLAN, encoding='utf-8')
+        flow = self.flow(worktree=str(trees[0]))
+        for folder in (self.repo, trees[1]):  # the main checkout, the worktree of another story
+            os.chdir(folder)
+            for extra in ([], ['--new-worktree']):
+                with self.subTest(folder=folder.name, extra=extra):
+                    self.assertEqual(self.refused('--flow', flow, '--step', '1', *extra),
+                                     f'run story 1 from its worktree: {trees[0]}')
+        os.chdir(trees[0])
+        self.assertEqual(self.accepted('--flow', flow, '--step', '1')['worktree'], str(trees[0]))
+
+    def test_a_story_in_another_state_is_refused(self):
+        others = [state for state in flows.STEP_STATES if state not in ('planning', 'running')]
+        self.assertEqual(len(others), 5)
+        for state in (*others, None):  # an old record has no state: the story is queued
+            with self.subTest(state=state):
+                self.assertEqual(
+                    self.refused('--flow', self.flow(state=state), '--step', '1'),
+                    f'story 1 is {state or "queued"}: a run starts from planning (design '
+                    'worktree) or continues a running story')
+
+    def test_a_story_gets_no_second_worktree(self):
+        flow = self.flow()
+        path = str(Path(self.tmp.name) / 'second')
+        for extra, runner in ((['--new-worktree'], []), (['--worktree-path', path], []),
+                              ([], ['--worktree'])):
+            with self.subTest(extra=extra, runner=runner):
+                self.assertEqual(
+                    self.refused('--flow', flow, '--step', '1', *extra, runner=runner),
+                    f'story 1 runs in its own worktree ({self.repo}): drop --new-worktree, '
+                    '--worktree-path and the runner flag --worktree')
+        self.assertFalse(os.path.exists(path))
 
 
 class PublishStory(EpicRepo):

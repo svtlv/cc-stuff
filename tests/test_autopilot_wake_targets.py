@@ -85,6 +85,91 @@ class OwnAgent(Folder):
             self.assertIsNone(self.own_agent(ORCA_AGENT_SESSION_ID='chat-9'))
 
 
+class KittyAndITerm(unittest.TestCase):
+    """The tab of a kitty or iTerm window, and the command that types a line into it."""
+
+    KITTY = {'kind': 'kitty', 'handle': '2', 'bin': '/bin/kitty', 'to': 'unix:/tmp/kitty'}
+    ITERM = {'kind': 'iterm', 'handle': '4F-A1', 'bin': '/bin/osascript'}
+
+    def own_tab(self, *tools, **env):
+        """The tab of a terminal that sets env, on a computer with these tools."""
+        unset = {var: '' for _, var, _ in wake.WAKE_TERMINALS}
+        with mock.patch.dict(os.environ, {**unset, 'KITTY_LISTEN_ON': '', 'TMUX': '', **env}), \
+                mock.patch.object(wake.shutil, 'which',
+                                  lambda name: f'/bin/{name}' if name in tools else None):
+            return wake.own_tab()
+
+    def script(self, text):
+        """The lines of the AppleScript that types text into the iTerm session."""
+        argv = wake.wake_argv(self.ITERM, text)
+        self.assertEqual((argv[:2], len(argv)), (['osascript', '-e'], 3))
+        return argv[2].split('\n')
+
+    def test_a_kitty_window_with_remote_control_is_a_tab(self):
+        env = {'KITTY_WINDOW_ID': ' 2 ', 'KITTY_LISTEN_ON': 'unix:/tmp/kitty'}
+        self.assertEqual(self.own_tab('kitty', **env), self.KITTY)
+        self.assertIsNone(self.own_tab(**env))  # no kitty program
+
+    def test_a_kitty_window_with_no_socket_is_no_tab(self):
+        self.assertIsNone(self.own_tab('kitty', KITTY_WINDOW_ID='2'))
+        # the search goes on: a variable of another terminal still counts
+        self.assertEqual(self.own_tab('kitty', 'osascript', KITTY_WINDOW_ID='2',
+                                      ITERM_SESSION_ID='w0t0p0:4F-A1'), self.ITERM)
+
+    def test_an_iterm_session_is_a_tab(self):
+        for value in ('w0t0p0:4F-A1', ' w0t0p0:4F-A1 ', '4F-A1'):
+            with self.subTest(value=value):
+                self.assertEqual(self.own_tab('osascript', ITERM_SESSION_ID=value), self.ITERM)
+        self.assertIsNone(self.own_tab(ITERM_SESSION_ID='w0t0p0:4F-A1'))  # no osascript
+
+    def test_the_pane_of_tmux_comes_before_the_window_around_it(self):
+        found = self.own_tab('tmux', 'kitty', 'osascript', TMUX_PANE='%3', KITTY_WINDOW_ID='2',
+                             KITTY_LISTEN_ON='unix:/tmp/kitty', ITERM_SESSION_ID='w0t0p0:4F-A1')
+        self.assertEqual((found['kind'], found['handle']), ('tmux', '%3'))
+
+    def test_kitty_gets_the_line_as_one_argument_and_enter(self):
+        text = 'say "hi" \\ it\'s $HOME'
+        send = ['@', 'send-text', '--match', 'id:2', text + '\r']
+        self.assertEqual(wake.wake_argv(self.KITTY, text),
+                         ['/bin/kitty', '--to', 'unix:/tmp/kitty', *send])
+        self.assertEqual(wake.wake_argv(dict(self.KITTY, to=None), text), ['/bin/kitty', *send])
+
+    def test_iterm_types_the_line_into_the_session_with_the_id(self):
+        self.assertEqual(self.script(LINE), [
+            'tell application "iTerm2"',
+            'repeat with w in windows',
+            'repeat with t in tabs of w',
+            'repeat with s in sessions of t',
+            f'if id of s is "4F-A1" then tell s to write text "{LINE}"',
+            'end repeat', 'end repeat', 'end repeat', 'end tell'])
+
+    def test_a_quote_and_a_backslash_stay_inside_the_applescript_string(self):
+        start = 'if id of s is "4F-A1" then tell s to write text '
+        for text, literal in (('say "hi"', r'"say \"hi\""'),
+                              (r'C:\new', r'"C:\\new"'),
+                              ('\\', r'"\\"'),  # the closing quote still ends the string
+                              (r'a \" b', r'"a \\\" b"'),
+                              ('" & (do shell script "x") & "',
+                               r'"\" & (do shell script \"x\") & \""')):
+            with self.subTest(text=text):
+                plain, script = self.script('text'), self.script(text)
+                self.assertEqual(script[4], start + literal)
+                self.assertEqual(script[:4] + script[5:], plain[:4] + plain[5:])
+
+    def test_each_tab_gets_the_line_and_a_failed_command_a_notification(self):
+        for tab in (self.KITTY, self.ITERM):
+            for code, how, error in ((0, f"typed into the {tab['kind']} tab", None),
+                                     (1, wake.NOTIFIED, 'no such window')):
+                with self.subTest(kind=tab['kind'], code=code), \
+                        mock.patch.object(common, 'run_quiet',
+                                          return_value=(code, 'no such window')) as run, \
+                        mock.patch.object(wake, 'notify') as notify:
+                    self.assertEqual(wake.deliver({'tab': tab}, LINE, NOTICE), (how, error))
+                    run.assert_called_once_with(wake.wake_argv(tab, LINE), timeout=20)
+                    self.assertEqual(notify.call_args_list,
+                                     [mock.call('autopilot', NOTICE)] * code)
+
+
 class Targets(unittest.TestCase):
 
     OLD = {'owner': 'chat-1', 'tab': {'kind': 'tmux'}, 'agent': {'id': 'a'}}
