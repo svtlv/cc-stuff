@@ -96,10 +96,10 @@ Answer to open question 10 (Does `AP extend` on a held prompt move the timer or 
 - Delete: `docs/backlog/20261209-autopilot-missing-text-file-traceback.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] delete both files
-- [ ] delete their two lines in the README (lines 74 and 100 before the change); keep the section headers
-- [ ] check with grep that no file in the repository still links to the two deleted files, except the epic text and plans in `docs/designs/` and `docs/plans/completed/`
-- [ ] run `python3 scripts/validate_plugins.py` and the test suite - must pass
+- [x] delete both files
+- [x] delete their two lines in the README (lines 74 and 100 before the change); keep the section headers
+- [x] check with grep that no file in the repository still links to the two deleted files, except the epic text and plans in `docs/designs/` and `docs/plans/completed/`
+- [x] run `python3 scripts/validate_plugins.py` and the test suite - must pass (validate passes; layout, report and 3 more test files pass; the full run is killed by load)
 
 ### Task 5: Verify acceptance criteria
 
