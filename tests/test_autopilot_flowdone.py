@@ -20,8 +20,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    common, flowdone, flows, flowtext, flowwatch, hooks, qnudge, recover, sessions, steps, wake,
-    wakecmd, wakeplan, watchdog)
+    common, flowdone, flows, flowtext, flowwatch, hooks, qnudge, questions, recover,
+    sessions, steps, wake, wakecmd, wakeplan, watchdog)
 from autopilot_driver.supervisor import attention  # noqa: E402
 import test_autopilot_flowcmd as flowcmds  # noqa: E402  (module imports: no test runs twice)
 import test_autopilot_guard as guards  # noqa: E402
@@ -200,6 +200,17 @@ class SimplePublish(EpicRepo):
         self.assert_open(flow, out)
         self.assert_done(flow, self.publish(name, wt))
 
+    def test_a_publish_that_cannot_record_the_end_does_it_at_the_repeat(self):
+        flow, wt, name = self.run_of()
+        lock = common.flow_dir(flow) / 'flow.lock'
+        with common.file_lock(lock):  # the end of the flow needs this lock
+            code, out = self.publish(name, wt, '--mode', 'off', ok=False,
+                                     env=dict(self.env, AUTOPILOT_LOCK_WAIT_S='1'))
+        self.assertEqual(code, 1)
+        self.assertIn('could not record it in flow.json', out['error'])
+        self.assertEqual(self.flow_json(flow)['state'], 'active')
+        self.assert_done(flow, self.publish(name, wt, '--mode', 'off'))
+
     def test_only_a_simple_flow_ends(self):
         flow, wt, name = self.run_of(kind='complex')
         self.assert_open(flow, self.publish(name, wt, '--mode', 'off'))
@@ -330,6 +341,20 @@ class FlowDone(FlowState):
         self.refused(f'has a live session .{SID}')
         common.write_json(sdir / 'state.json', {'status': 'done', 'pid': os.getpid()})
         self.assertEqual(flowdone.done_by_hand(self.flow)['state'], 'done')
+
+    def ask(self):
+        return questions.add(self.flow, 'plan', 'Which store?', 'the plan needs it', 'design',
+                             options=['a', 'b'], recommend=1)
+
+    def test_an_unanswered_question_is_a_reason_to_refuse(self):
+        self.ask()
+        self.refused('a question waits for the user')
+
+    def test_a_new_question_opens_a_done_flow(self):
+        flowdone.done_by_hand(self.flow)
+        self.ask()
+        self.assertEqual(self.flow_json(self.flow)['state'], 'active')
+        self.assertEqual(notes(self.flow), ['the flow is done', 'the flow is open again'])
 
     def test_a_stop_is_a_reason_to_refuse(self):
         for state in flows.STOP_STATES:

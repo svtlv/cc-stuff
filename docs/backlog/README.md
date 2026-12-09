@@ -79,6 +79,10 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   In an Orca chat, its wake line is only a desktop notification.
 - [Wake the chat for a question that it never showed](20261209-autopilot-question-never-shown-no-wake-up.md) (P3).
   With no live session, such a question holds the idle wake-up back.
+- [Wake the chat for a done flow with no final report](20261209-autopilot-done-flow-report-no-wake-up.md) (P3).
+  A limit or a closed chat after the publish leaves no report.
+- [Send the idle wake line when the network check is wrong](20261209-autopilot-idle-wake-wrong-network-check.md) (P3).
+  A firewall can block the public APIs while a gateway works.
 - [Arm a wake-up for a limit that gives its reset only as text](20261208-autopilot-text-reset-gets-no-wake-up.md) (P3).
   With no disk record of the CLI, such a limit gets no wake-up.
 - [Cancel the login question when the watchdog gives up on a paused run](20261208-autopilot-login-question-after-watchdog-gives-up.md) (P3).

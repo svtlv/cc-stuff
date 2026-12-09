@@ -241,7 +241,8 @@ After a limit, a restart of the chat, or a new chat taking charge:
    Then continue the normal loop. Answer any open runner prompt; act on an
    expired agent timer per `response-times.md`.
 4. A run that ended meanwhile: post the missed lines, write the final report
-   (`report.md`), then `AP mark-reported <session>`. A `stopped` run waits for
+   (`report.md`), then mark it: `AP mark-reported --flow <flow>` when the report
+   covers all work of the flow, else `AP mark-reported <session>`. A `stopped` run waits for
    "resume"; a `failed` one goes through `recovery.md`.
 5. A `lost` session (a run or a plan; its supervisor died) has not ended.
    Do what the last lines of `AP next` say: run `AP resume <session>` for

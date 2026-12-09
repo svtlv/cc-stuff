@@ -361,6 +361,19 @@ class Wait(WaitCase):
         self.assertEqual(self.event(sup, 'failed')['category'], 'network')
         self.assertLess(len(self.attempts), 30)
 
+    def test_a_limit_wait_between_two_losses_is_no_part_of_the_24_hours(self):
+        self.online = [True]
+
+        def wait_for_a_limit(sup):
+            sup.event('limit', tool='claude', wait_s=25 * HOUR)
+            self.clock += 25 * HOUR  # no task, no commit and no new section in this time
+
+        sup = self.session(CUT_OFF, (CUT_OFF, 1, wait_for_a_limit))
+        sup.run()
+        self.assertEqual(sup.state['status'], 'done')
+        self.assertEqual(self.kinds(sup), ['network', 'network-restored', 'limit', 'network',
+                                           'network-restored', 'done'])
+
     def test_a_sleep_of_the_machine_does_not_count(self):
         self.online = [False] * 6 + [True]
         self.machine = {4: 60 * HOUR}
@@ -416,6 +429,35 @@ class Wait(WaitCase):
         sup.run()
         self.assertEqual((sup.state['status'], len(self.attempts)), ('failed', 3))
         self.assertEqual(self.checked, [])
+
+
+class RealRunner(WaitCase):
+    """The wait with a real attempt: the output reader, the classification and a second start."""
+
+    def test_the_output_of_a_real_runner_starts_the_wait_and_the_next_start_ends_it(self):
+        self.online = [True]
+        mark, runner = self.dir / 'ran', self.dir / 'runner.py'
+        runner.write_text(
+            'import sys\nfrom pathlib import Path\n'
+            f'mark = Path({str(mark)!r})\n'
+            'if not mark.exists():\n'
+            '    mark.touch()\n'
+            f'    sys.stdout.buffer.write({CUT_OFF!r}.encode())\n'
+            '    sys.exit(1)\n', encoding='utf-8')
+        mock.patch.stopall()
+        for patch in (
+                mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.dir / 'state'),
+                                             'AUTOPILOT_WAKE': 'off'}),
+                mock.patch.object(netwait, 'online', self.check)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        sup = self.session(argv=[sys.executable, str(runner)])
+        self.addCleanup(sup.remove_runner_folder)
+        sup.run()
+        self.assertEqual((sup.state['status'], sup.state['restarts'], sup.state['attempt']),
+                         ('done', [], 2))
+        self.assertEqual([k for k in self.kinds(sup) if k.startswith('network')],
+                         ['network', 'network-restored'])
 
 
 class End(WaitCase):

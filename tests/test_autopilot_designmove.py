@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -94,8 +95,18 @@ class Links(unittest.TestCase):
         self.assertEqual(self.relink(f'{word} docs/designs/20261201-a.md'),
                          f'{word} docs/designs/completed/20261201-a.md')
 
+    def worktree(self):
+        """A folder with the files that the links of the design name."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        wt = Path(tmp.name)
+        for name in (README, NAV):
+            (wt / name).parent.mkdir(parents=True, exist_ok=True)
+            (wt / name).write_text('# x\n', encoding='utf-8')
+        return wt
+
     def test_the_links_of_the_moved_design(self):
-        wt = Path(__file__).resolve().parents[1]  # only its file names are read
+        wt = self.worktree()
         for text, want in (
                 ('[d](README.md)', '[d](../README.md)'),
                 ('[d](./README.md#x)', '[d](../README.md#x)'),
@@ -111,7 +122,7 @@ class Links(unittest.TestCase):
                 self.assertEqual(designmove.rebase(text, wt, self.OLD, self.NEW), want)
 
     def test_what_is_no_link_to_a_file_stays(self):
-        wt = Path(__file__).resolve().parents[1]
+        wt = self.worktree()
         for text in ('[x](#part)', '[x](https://x.org/README.md)', '[x](mailto:a@b.c)', '[x](/)',
                      '[x](no-such-file.md)', '[x](<path>)', '[Decision]: keep the cache',
                      f"![x](data:image/png;base64,{'A' * 5000})", 'a README.md'):
@@ -288,6 +299,40 @@ class DesignMove(EpicRepo):
             steps.publish_epic(flow)
         self.assertEqual(self.text(DONE), 'my own text\n')
         self.assertEqual(self.text(ITEM), LINKED[ITEM])
+
+    def commit(self, files):
+        for name, text in files.items():
+            path = self.wt / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode())
+        git(self.wt, 'add', '-f', '--', *files)
+        git(self.wt, 'commit', '-qm', 'more files')
+        self.before = git(self.wt, 'rev-parse', 'HEAD')
+
+    def test_an_earlier_epic_with_the_same_name_is_not_replaced(self):
+        flow = self.finished()
+        self.commit({DONE: 'the earlier epic\n'})
+        with self.assertRaisesRegex(flows.FlowError, f'{DONE} is already in .* same file name'):
+            steps.publish_epic(flow)
+        self.assertEqual(self.text(DONE), 'the earlier epic\n')
+        self.assertTrue((self.wt / DESIGN).is_file())
+        self.assertEqual(self.new_commits(), [])
+
+    def test_the_plans_of_a_configured_folder_get_the_new_path(self):
+        flow = self.finished()
+        self.commit({'.ralphex/config': 'plans_dir = notes/plans\n',
+                     'notes/plans/p.md': f'Story of `{DESIGN}`.\n'})
+        steps.publish_epic(flow)
+        self.assertEqual(self.text('notes/plans/p.md'), f'Story of `{DONE}`.\n')
+
+    def test_a_take_back_that_fails_stops_the_publish(self):
+        flow = self.finished()
+        with stop_at('design-publish.moving'), self.assertRaises(Interrupted):
+            steps.publish_epic(flow)
+        with mock.patch.object(designmove, 'restore_paths', return_value=['index.lock exists']), \
+                self.assertRaisesRegex(flows.FlowError, 'cannot take back .*index.lock exists'):
+            steps.publish_epic(flow)
+        self.assertEqual(self.new_commits(), [])
 
     def test_the_commit_takes_only_the_paths_of_the_move(self):
         flow = self.finished()

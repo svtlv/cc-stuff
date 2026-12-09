@@ -2,7 +2,7 @@
 
     active ──► done     design publish (every story is done and the pull request exists), the
                         publish of the done run of a simple flow, or `flow done`
-    done   ──► active   a new runner launch (`reopen`)
+    done   ──► active   a new runner launch or a new question (`reopen`)
 
 A `done` flow needs no chat: `flow next` ends with `FLOW done`, the hooks ask for no watcher, and
 nothing restarts a session or wakes the chat. No flow becomes done while one of its sessions is
@@ -17,7 +17,8 @@ Layer: it imports only `common` and `flows`.
 from . import common
 from .common import die, emit, log_decision, now, session_dir, write_json
 from .flows import (
-    DONE, edit_flow, flow_file, flow_sessions, FlowError, load_flow, run_flow_command, STOP_STATES)
+    DONE, edit_flow, flow_file, flow_sessions, FlowError, load_flow, queue_summary,
+    run_flow_command, STOP_STATES)
 
 WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # a story with work left
 
@@ -66,13 +67,13 @@ def close_run(flow):
         return close(info, 'its run is done and published') is None
 
 
-def reopen(flow):
-    """A runner starts: open a done or finished flow again. The caller holds the flow lock."""
+def reopen(flow, why='a new runner starts in it'):
+    """New work: open a done or finished flow again. The caller holds the flow lock."""
     info = load_flow(flow)
     if info and flow_finished(info):
         t = now()
         write_json(flow_file(flow), dict(info, state='active', reopened=t, updated=t))
-        note(flow, 'the flow is open again', 'a new runner starts in it')
+        note(flow, 'the flow is open again', why)
 
 
 def note(flow, text, reason, by='autopilot'):
@@ -82,7 +83,10 @@ def note(flow, text, reason, by='autopilot'):
 def done_by_hand(flow):
     """`flow done`."""
     with edit_flow(flow) as info:
-        why = close(info, 'flow done', by='agent')
+        if queue_summary(flow)['open']:  # a done flow shows no question
+            why = 'a question waits for the user'
+        else:
+            why = close(info, 'flow done', by='agent')
         if why:
             raise FlowError(f'flow {flow} cannot be done now: {why}')
     return {'flow': flow, 'state': DONE,

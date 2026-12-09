@@ -2468,6 +2468,7 @@ class FinalPullRequest(EpicRepo):
                 out = steps.publish_epic(flow)
             self.assertEqual((out['draft'], out['skipped']),
                              (True, 'the pull request stays a draft: not allowed'))
+            self.assertTrue(out['flow_done'])  # every story is done and the request exists
             out = steps.publish_epic(flow)
         self.assertEqual((out['draft'], out['skipped']), (False, None))
         self.assertEqual(self.gh()[-1], ['pr', 'ready', 'https://github.com/o/r/pull/7'])

@@ -73,6 +73,7 @@ These conventions apply to all skills in this repo:
 - **Length:** Keep `SKILL.md` lean (1,500–2,000 words). Move detailed reference material to `references/` files
 - **Progressive disclosure:** `SKILL.md` covers the workflow; `references/` files contain detailed API docs, patterns, and examples
 - **User-invoked skills:** Include `argument-hint` and `allowed-tools` for Claude slash commands; Codex uses `$skill-name` and its available tools. Keep shared instructions usable without Claude's Skill or AskUserQuestion tools. Store version information under `metadata`.
+- **Reports (autopilot):** Link each report for the user to "Reports for the User" in `report.md`. Add a new report to that table and to `REPORTS` in `tests/test_autopilot_layout.py`.
 - **Host capabilities:** Resolve helper paths from the active skill location. Use host-native shell, file, question, and asynchronous-process tools; do not assume Claude background-task notifications exist in Codex.
 
 ## Plugin Naming
@@ -119,6 +120,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Split the package by concern into small modules without import cycles. Keep the standard library only.
 - In `autopilot_driver/`, add each new module to the Code Layout diagram and table in `autopilot/skills/autopilot/references/driver.md` at its import level; a layout test checks them against the imports. Write state files only through `common.atomic_write`, `write_json`, `append_jsonl` and `make_dirs`; a test fails on a raw state write outside `common`.
 - In `autopilot_driver/`, add each new flow or session record that must survive a lost state folder to `mirror.MIRRORED`. Call `common.on_removed(path)` before the driver deletes a mirrored file or a session folder. Call `common.on_missing(folder)` before the driver treats a missing `flow.json` or `session.json` as unknown.
+- In `autopilot_driver/`, a new path that restarts, moves or wakes a flow skips a `done` flow: test `flows.QUIET_STATES` or `flowdone.flow_finished`.
 - In `autopilot_driver/`, filter the paths of each new file move or commit with `worktree.without_runner`. Commit only your own paths (`worktree.staged_paths`).
 - In `autopilot_driver/`, a restart path makes no commit and no fetch, pull, rebase or merge of the base: the ralphex session resume needs the same inputs (see "The Session Resume" in `autopilot/skills/autopilot/references/limits.md`).
 - In `autopilot_driver/`, no output, error text or diff holds a secret. Add each new secret key name to `ini.SECRET_KEY`.

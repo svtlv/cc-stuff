@@ -479,7 +479,10 @@ text is the last part and the turn ends. The `--timeout 60` calls of
 line) starts.
 
 Run `flow next` in short chunks (`--timeout 60`) while a session works.
-Post the update lines between the chunks.
+Post the update lines between the chunks. In long work with no session (an
+epic draft, a merge conflict), run `AP flow next --flow <flow> --timeout 0`
+at least each 5 minutes: after 10 minutes with no watch, the watchdog sends
+the idle wake line.
 This is for the inline chat only. A worker of type `watch` never uses short
 chunks ("Route the Worker"). The inline chat runs no `flow handoff`: it is
 also the chat that watches.

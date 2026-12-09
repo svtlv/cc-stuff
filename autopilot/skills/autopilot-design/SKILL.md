@@ -114,7 +114,8 @@ Read before the first question, so each recommendation rests on facts:
 
 1. `AP layout`: the `context_files` (`CLAUDE.md`, `AGENTS.md`,
    `docs/architecture/*.md`) and the folders. Read every context file.
-2. The epics in `docs/designs/`: their style, and work that overlaps.
+2. The epics in `docs/designs/` and `docs/designs/completed/`: their style,
+   and work that overlaps.
 3. The open items in `docs/backlog/` that the task touches.
 4. The code the task touches: entry points, data model, public APIs,
    configuration, tests. Read enough to write "Today" from facts.
@@ -271,7 +272,8 @@ Then hand over:
   `../autopilot/SKILL.md`).
 - Standalone: after a `yes`, continue the flow with the `autopilot` skill
   (it finds the flow with `AP flow list --active`). After a `no`, report
-  with `AP report --flow <flow>` ("Reports for the User" in `report.md`).
+  with `AP report --flow <flow>` ("Reports for the User" in `report.md`),
+  then run `AP mark-reported --flow <flow>`.
   Name the epic and how to start its stories later.
 
 ## Rules

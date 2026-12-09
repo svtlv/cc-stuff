@@ -7,8 +7,9 @@ check can be wrong, so the runner also gets a try each TRY_S. After LONGEST_WAIT
 the wait with no new runner of this supervisor.
 
 `state.json` `network` is `{tool, since, slept, pauses, done, started}`, from the first network
-error until the work makes progress (`note_progress`). So a runner that starts and fails again on
-the network goes on with the same wait: one event `network`, one 24-hour limit. `slept` is the time
+error until the work makes progress or the CLI gets an answer of its API (`note_progress`). So a
+runner that starts and fails again on the network goes on with the same wait: one event `network`,
+one 24-hour limit. `slept` is the time
 that the machine slept in the pauses: it does not count. The next supervisor of a lost one keeps
 the record (restore.py).
 """
@@ -20,8 +21,9 @@ FIRST_PAUSE_S, LONGEST_PAUSE_S = 30, 5 * 60
 TRY_S = 30 * 60
 LONGEST_WAIT_S = 24 * 3600
 SLEEP_S = 120  # a pause that takes this much longer: the machine slept
-# the events that show progress; a second section of one attempt shows it too
-PROGRESS = ('task-done', 'task-waiting', 'commit', 'done')
+# the events that show progress; a second section of one attempt shows it too. A usage limit, a
+# refused login and a prompt show that the API answers: their waits are no part of the 24 hours
+PROGRESS = ('task-done', 'task-waiting', 'commit', 'done', 'limit', 'login', 'waiting')
 
 
 def too_long(record):

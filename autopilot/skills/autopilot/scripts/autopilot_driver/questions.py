@@ -26,7 +26,9 @@ from .answers import answer_to, AnswerError
 from .delivery import (
     find_session, flow_log, move_questions, OPEN, open_prompt_of, prompt_question, save, STALE)
 from .qshow import never_expires, prompt_shape
+from .flowdone import reopen
 from .flows import (
+    DONE,
     FlowError, flow_questions, load_flow, renew_lease, require_flow,
     run_flow_command, story_label, unanswered, with_lease)
 
@@ -288,6 +290,9 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
     file's revision as accepted (design start takes only that revision).
     """
     info = require_flow(flow)
+    if info.get('state') == DONE:  # a done flow shows no question
+        with common.file_lock(common.flow_dir(flow) / 'flow.lock'):
+            reopen(flow, 'a new question comes in it')
     review = design_review(flow, info, approve_design, kind) if approve_design else None
     if review:
         if decision == 'decide':  # `decide = 0` answers it unasked: never approve an epic so

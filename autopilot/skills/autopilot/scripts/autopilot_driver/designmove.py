@@ -161,7 +161,9 @@ def take_back(wt, rel):
     mine = [p for p, text in texts.items() if working(wt, p) == plain(text)]
     if working(wt, new) == committed(wt, old):  # killed right after git mv
         mine.append(new)
-    restore_paths(wt, mine + ([] if (Path(wt) / old).is_file() else [old]))
+    problems = restore_paths(wt, mine + ([] if (Path(wt) / old).is_file() else [old]))
+    if problems:  # the backlog commit of the publish would take a half-moved file
+        raise FlowError(f'cannot take back a stopped move in {wt}: {problems[0].strip()}')
 
 
 def move(wt, old, new):
@@ -207,7 +209,10 @@ def complete(flow, info):
     if not there:
         return {'path': rel, 'commit': None}
     old, new = found
-    commit = move(wt, old, new) if old in there else None
+    if rel == old and len(there) == 2:
+        raise FlowError(f'{new} is already in {wt}: an earlier epic has the same file name, and '
+                        'the move would replace it. Rename that file, commit, then publish again')
+    commit = move(wt, old, new) if there == [old] else None
     common.crash_point('design-publish.moved')
     if rel != new:
         record(flow, wt, new)

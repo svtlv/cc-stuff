@@ -80,10 +80,9 @@ KEPT_NAMES = frozenset(ACCOUNT_VARS) | {'CLAUDE_CONFIG_DIR', 'CODEX_HOME'}
 SESSION_ROOTS = (('CODEX_HOME', '.codex', 'tmp'), ('CLAUDE_CONFIG_DIR', '.claude', 'plugins'))
 
 
-def any_set(names, environ=None):
-    """True when `environ` (default `os.environ`) has a value for one of `names`."""
-    source = os.environ if environ is None else environ
-    return any(source.get(name) for name in names)
+def any_set(names):
+    """True when `os.environ` has a value for one of `names`."""
+    return any(os.environ.get(name) for name in names)
 
 
 def session_vars():
