@@ -94,6 +94,8 @@ chat and an existing flow skip it.
 
 1. Standalone: run `AP flow start --kind complex --task "<task in one
    line>"` from the repository root. Keep `flow`, `flow_dir` and `env`.
+   If it refuses with `epic_runner`, follow "An Epic Item" in `preflight.md`,
+   then run it again: the refusal makes no flow.
    A worker takes them from its brief. Standalone with no task text: ask
    the user to describe what to build, in one open question in plain text
    (untimed), before the flow starts.

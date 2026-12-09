@@ -11,14 +11,14 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Check the runner version and gate an epic | none | running | `docs/plans/20261209-autopilot-epic-runner-gate.md` | `feature/autopilot-ralphex-design-step-1-check-the-runner-version-and-gate-an-epi` | — |
+| 1 | Check the runner version and gate an epic | none | done | `docs/plans/20261209-autopilot-epic-runner-gate.md` | `feature/autopilot-ralphex-design-step-1-check-the-runner-version-and-gate-an-epi` | [#28](https://github.com/svtlv/cc-stuff/pull/28) |
 | 2 | Start the design sessions of the runner | 1 | queued | — | — | — |
 | 3 | Read the prompts and the result of the design session | 2 | queued | — | — | — |
 | 4 | Let the driver run the design step | 3, 10 | queued | — | — | — |
 | 5 | Offer design_model in the setup | 2 | queued | — | — | — |
-| 6 | Fix the two update lines of the runner output | none | running | `docs/plans/20261209-fix-the-two-update-lines-of-the-runner-output.md` | `bugfix/autopilot-ralphex-design-step-6-fix-the-two-update-lines-of-the-runner-o` | — |
+| 6 | Fix the two update lines of the runner output | none | done | `docs/plans/20261209-fix-the-two-update-lines-of-the-runner-output.md` | `bugfix/autopilot-ralphex-design-step-6-fix-the-two-update-lines-of-the-runner-o` | [#27](https://github.com/svtlv/cc-stuff/pull/27) |
 | 7 | Fix the faults of the answer commands | none | done | `docs/plans/20261209-fix-the-faults-of-the-answer-commands.md` | `bugfix/autopilot-ralphex-design-step-7-fix-the-faults-of-the-answer-commands` | [#25](https://github.com/svtlv/cc-stuff/pull/25) |
-| 10 | Start a decision model and read its result | none | queued | — | — | — |
+| 10 | Start a decision model and read its result | none | running | `docs/plans/20261209-autopilot-story-10-start-a-decision-model-and-read-its-result.md` | `feature/autopilot-ralphex-design-step-10-start-a-decision-model-and-read-its-resu` | — |
 | 11 | Run the plan and the run of each story from the driver | 4 | queued | — | — | — |
 | 12 | Publish, wait for CI, merge and finish from the driver | 11 | queued | — | — | — |
 | 13 | Add change requests | 11 | queued | — | — | — |
@@ -355,7 +355,7 @@ The plan of each story settles the questions of its rows and records the answer.
 | 6 | 3 | Does the draft question show the format problems that ralphex prints with a draft? | Yes, in the details file of the question |
 | 7 | 4 | How does the conductor find the epic when the result line is missing? | Add a critical question of the driver; never guess a file |
 | 8 | 5 | Is `design_model` an optional change of `AP config-changes` for a user config that lacks it? | Yes, as `plan_model` is |
-| 9 | 6 | How does the parser tell agent text from a real runner failure? | A line after a line that the runner wrapped is agent text; the plan settles the rule from the real logs |
+| 9 | 6 | How does the parser tell agent text from a real runner failure? | A line after a line that the runner wrapped is agent text; the plan settles the rule from the real logs. **Settled (plan `20261209-fix-the-two-update-lines-of-the-runner-output.md`):** only the case-sensitive footer form `Failed: <date> <time> (<elapsed>) - <reason>` is a failure; a bare `failed:` line is agent text. A wrap rule (W = `COLUMNS - 22`, 58 for a pipe) would drop real `ERROR:` lines, so it joins only the reason of the router warning `availability unknown:`. An unwrapped agent line that starts with `ERROR:` stays a backlog item (`20261209-autopilot-agent-error-line-false-update.md`) |
 | 10 | 7 | Does `AP extend` on a held prompt move the timer or refuse? | Move the timer of the queue question |
 | 11 | 9 | What brief text goes to agrouter for each event kind? | The routed text of the story (the story section, the stage, what is done, the change requests), plus the event kind and its bounded text, so a late event rates the work that is left |
 | 12 | 9 | Which user changes enter the routed brief, and how long can it be? | The change requests that name the story or the flow since the story started, newest first, cut to a fixed size; the plan settles the size |

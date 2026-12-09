@@ -113,7 +113,8 @@ Show the state in one table (item, installed, latest, action): each tool of
 `tool_check`, `router_config` (provider, `key_set`), `repo_configs`,
 `cli_config.doc_drift`, and `cli.review_resume` and `cli.session_resume` as
 information only. Below it, show each `warnings` and `notes` line. Offer an
-upgrade when `cli.plan_review` or `router.field_sources` is false. When
+upgrade when `cli.plan_review`, `cli.design` (an epic needs it) or
+`router.field_sources` is false. When
 `latest` is null (offline), say so and continue with the installed versions.
 
 ## Reconfigure Mode

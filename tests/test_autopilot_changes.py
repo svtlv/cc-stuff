@@ -1475,6 +1475,9 @@ class UpdateQuestions(unittest.TestCase):
                  'After an upgrade, `config-updates.md`')
         self.has(flat(SETUP_REFS / 'final-check.md'),
                  '"A Removed or Invalid Setting" in `config-updates.md`')
+        # the setup skill never asks about the epic row: `flow kind` shows it
+        self.has(flat(SETUP_REFS / 'final-check.md'), '`needed_for`', '`epic_runner`',
+                 'Do not ask about it here')
 
     def test_one_question_for_each_topic_in_the_words_of_the_user(self):
         heading = 'One Question for Each Topic'

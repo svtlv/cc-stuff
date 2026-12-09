@@ -36,8 +36,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 ## Actionable (`worth: yes`)
 
 - [Share limits, quota checks and a run cap per account across projects](20261206-autopilot-multi-project-account-limits.md) (P2).
-- [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
-- [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
 - [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
 - [Merge the story commits that came after the publish](20261209-autopilot-design-merge-after-publish-commits.md) (P2).
@@ -67,6 +65,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A notice with a link in the output of `gh` or `glab` gives a wrong URL.
 - [Show a notification when the iTerm session of the chat is gone](20261209-autopilot-iterm-missing-session.md) (P3).
   The wake line is lost, and the driver counts it as sent.
+- [Do not read an unwrapped agent line that starts with `ERROR:` as a runner failure](20261209-autopilot-agent-error-line-false-update.md) (P3).
+  Unittest output gives a false `⚠` update. A marker on runner lines in ralphex could fix it.
 
 ## Later (`worth: later`)
 

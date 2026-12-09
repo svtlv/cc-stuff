@@ -7,7 +7,8 @@ import time
 
 from ..patterns import (
     BANNER_RE, ERROR_RE, FINDINGS_END_RE, PHASES, REVIEW_FINDING_RE, REVIEW_LINE_RE,
-    ROUTER_WARNING_RE, SECTION_RE, SELECTION_RE, TRANSIENT_RE, TS_RE)
+    ROUTER_WARNING_RE, SECTION_RE, SELECTION_RE, TRANSIENT_RE, TS_RE, continues_wrapped,
+    wrap_width)
 from ..common import clean_line, log_decision, now
 from ..ini import router_log_path
 from ..events import fallback_values, selection_model
@@ -39,13 +40,25 @@ class ScanMixin:
             lines = (partial + text).split('\n')
             partial = lines.pop()
             for line in lines:
-                self.scan_line(clean_line(line), TS_RE.sub('', line))
+                self.read_line(line)
         if partial:
-            self.scan_line(clean_line(partial), TS_RE.sub('', partial))
+            self.read_line(partial)
+        self.flush_warning()  # the output ended: a held warning has no reason coming
 
-    def scan_line(self, line, raw=None):
+    def read_line(self, line):
+        """One output line: scan it with the wrap flag, then keep it as the previous line."""
+        raw = TS_RE.sub('', line)
+        stamped = TS_RE.match(line) is not None
+        continued = stamped and continues_wrapped(self.prev_raw, raw, wrap_width(self.columns))
+        self.prev_raw = raw if stamped else None
+        self.scan_line(clean_line(line), raw, continued)
+
+    def scan_line(self, line, raw=None, continued=False):
+        """Scan one line. `continued` is true when the runner wrapped it from the line before."""
         if self.switching:
             return  # the last lines of a runner that a switch stops: no news, and no limit ends
+        if self.hold_or_join_warning(line, continued):
+            return
         if self.meta['kind'] == 'plan' and self.scan_review(line, raw if raw is not None else line):
             return
         sessioncarry.log_not_found(self.sdir, self.meta, line)
@@ -86,14 +99,52 @@ class ScanMixin:
             # A router warning comes at every step: one for each run is enough
             if not m.group(1).startswith('Classifier routing failed') \
                     and not self.state.get('router_warned'):
-                self.state['router_warned'] = True  # the event saves it
-                self.event('router-warning', text=m.group(1)[:300])
+                text = m.group(1)[:300]
+                if text.endswith(':'):
+                    # the runner wraps the reason onto the next line: wait for it
+                    with self.warn_lock:
+                        self.warn_pending = (text, now())
+                else:
+                    self.post_warning(text)
             return
         if line and ERROR_RE.search(line):
             errs = self.state.setdefault('errors', [])
             errs.append({'t': time.strftime('%H:%M:%S'), 'line': line[:300]})
             self.state['errors'] = errs[-8:]
             self.event('error', line=line[:300])
+
+    def hold_or_join_warning(self, line, continued):
+        """A held router warning takes the line as its reason when the runner wrapped it.
+
+        Any other line posts the warning alone. True when the line was the reason.
+        """
+        with self.warn_lock:
+            pending, self.warn_pending = self.warn_pending, None
+        if not pending:
+            return False
+        text = pending[0]
+        reason = line.strip()
+        # a line of the router itself is never the reason: the selection line must stay
+        joined = bool(continued and reason and not reason.startswith('agrouter:'))
+        if joined:
+            text = f'{text} {reason}'[:300]
+        self.post_warning(text)
+        return joined
+
+    def flush_warning(self, after=0.0):
+        """Post a held router warning that has waited `after` seconds (0: at once)."""
+        with self.warn_lock:
+            pending = self.warn_pending
+            if not pending or now() - pending[1] < after:
+                return
+            self.warn_pending = None
+        self.post_warning(pending[0])
+
+    def post_warning(self, text):
+        """The one router warning of a run. The flag is set with the event, so a held warning
+        that a lost supervisor never posted is not marked as posted."""
+        self.state['router_warned'] = True  # the event saves it
+        self.event('router-warning', text=text)
 
     def scan_review(self, line, raw):
         """The runner's plan review: collect its numbered findings, report its outcome lines.

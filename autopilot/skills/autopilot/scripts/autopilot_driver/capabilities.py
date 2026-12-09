@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from . import common, decidelaunch
-from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
+from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, DESIGN_MIN, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
 from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config,
@@ -369,6 +369,20 @@ def runner_has_plan_review(cli):
     return None if version is None else version >= PLAN_REVIEW_MIN
 
 
+def design_supported(version_text):
+    """True, False (an older runner) or None (unknown); AUTOPILOT_DESIGN=0|1 wins."""
+    if os.environ.get('AUTOPILOT_DESIGN') in ('0', '1'):
+        return os.environ['AUTOPILOT_DESIGN'] == '1'
+    version = runner_version(version_text)
+    return None if version is None else version >= DESIGN_MIN
+
+
+def runner_has_design(cli):
+    """design_supported for the version record of `cli`; an override needs no record."""
+    override = os.environ.get('AUTOPILOT_DESIGN') in ('0', '1')
+    return design_supported(None if override or not cli else tool_info(cli)['version'])
+
+
 def base_command(command):
     """'claude' from '/usr/bin/claude', 'C:\\bin\\claude.cmd' or an empty command (the default)."""
     name = re.split(r'[\\/]', (command or '').strip())[-1]
@@ -420,14 +434,10 @@ def tools_used(meta):
     """The CLIs whose account a session (its session.json) uses, as a list of `claude` and `codex`.
 
     Its executor, and Codex when that is the external review tool of a Claude run. The tool in the
-    runner argv wins over the config of the repository; a config that cannot be read counts as one
-    that sets nothing. A decision model (`decide`) runs no ralphex and no external review: only
-    its executor.
+    runner argv wins over the config; an unreadable config sets nothing. A decision model: executor.
     """
-    if decidelaunch.is_decide(meta):
-        return [meta.get('executor') or 'claude']
-    if meta.get('executor') == 'codex':
-        return ['codex']  # the Codex executor runs no external review
+    if decidelaunch.is_decide(meta) or meta.get('executor') == 'codex':
+        return [meta.get('executor') or 'claude']  # no external review
     argv, tool = [str(arg) for arg in meta.get('argv') or []], None
     for arg, after in zip(argv, [*argv[1:], None]):
         flag, _, value = arg.partition('=')

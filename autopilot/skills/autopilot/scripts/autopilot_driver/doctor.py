@@ -19,7 +19,8 @@ from .docsconfig import claude_docs, doc_drift, parse_wrapper
 from .updates import (install_via, latest_versions, pending_updates, runner_version, skip_updates,
                       tool_info)
 from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
-                           runner_has_plan_review, sandbox_advice, spec_mode, spec_problems)
+                           runner_has_design, runner_has_plan_review, sandbox_advice,
+                           spec_mode, spec_problems)
 from .gate import repo_config_states, routes_through_router
 from .sessions import list_sessions
 from .layout import detect_layout
@@ -331,6 +332,8 @@ def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=(), 
     The setup_incomplete lines become optional items, but for those that a required item says
     already: the covered lines, and the agent_lines when the `agent` item is open. item_names:
     {line: item name} for a line that has its own one. item_fixes: {line: fix} in the same way.
+    `epic` holds the item `epic_runner` of an old runner: it is no required or optional item, so
+    `ready` and `setup_case` ignore it.
     """
     rows = info['tool_check']['tools']
     required = gate.required_items(repo, cli_args=cli_args)
@@ -368,7 +371,8 @@ def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=(), 
     configured = (info['cli_config']['global_exists'] or info['cli_config']['local_exists']
                   or info['router_config']['global_exists'])
     problems = bool(info['setup_incomplete'] or drift or secrets or host_clis)
-    return {'setup_gate': {'required': required, 'optional': optional, 'ready': not required},
+    return {'setup_gate': {'required': required, 'optional': optional, 'ready': not required,
+                           'epic': gate.epic_items()},
             'setup_case': gate.setup_case(required, configured, problems)}
 
 
@@ -457,6 +461,7 @@ def cmd_doctor(args):
     covered, agent_lines, item_names, item_fixes = set(), set(), {}, {}  # for setup_state
     if cli:
         info['cli']['plan_review'] = runner_has_plan_review(cli)
+        info['cli']['design'] = runner_has_design(cli)
         if info['cli']['plan_review'] is False:
             incomplete.append(f"{info['cli']['name']} {info['cli']['version']} has no plan review "
                               '(v1.7.0-windows.4 or newer): upgrade it with autopilot-setup')

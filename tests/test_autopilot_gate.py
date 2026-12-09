@@ -181,9 +181,9 @@ class DoctorCase(GateCase):
         code, out = self.ap('doctor', '--json', *flags)
         self.assertEqual(code, 0, out)
         gate_report = out['setup_gate']
-        self.assertEqual(sorted(gate_report), ['optional', 'ready', 'required'])
+        self.assertEqual(sorted(gate_report), ['epic', 'optional', 'ready', 'required'])
         self.assertEqual(gate_report['ready'], not gate_report['required'])
-        for item in gate_report['required'] + gate_report['optional']:
+        for item in gate_report['required'] + gate_report['optional'] + gate_report['epic']:
             self.assertEqual(sorted(item), ['fix', 'item', 'text'])
             self.assertTrue(item['text'] and item['fix'], item)
         return out
@@ -863,6 +863,46 @@ class NewWork(GateCase):
         command[1].cli_args = []
         self.started('flow start', command)
 
+    def test_an_old_runner_refuses_only_an_epic(self):
+        os.environ.pop('AUTOPILOT_DESIGN', None)  # the fence value; the cleanup restores it
+        info = self.patch(capabilities, 'tool_info', side_effect=lambda name: {
+            'path': shutil.which(name), 'version': 'v1.7.0-windows.6'})
+        commands = self.commands()
+        error = self.refused(commands['flow start'])  # kind complex
+        self.assertEqual(error, gate.epic_refusal('flow start'))
+        self.assertIn('cannot write an epic', error)
+        self.assertIn('- the plan runner is older than v1.7.0-windows.7', error)
+        # `flow start` makes no flow, so it cannot say "run flow kind again"
+        self.assertTrue(error.endswith(f'{gate.SETUP}\nrun flow start again after the upgrade'))
+        self.assertEqual(list(self.state.glob('flows/*')), [])  # no flow folder
+        reads = info.call_count
+        simple = self.commands()['flow start']
+        simple[1].kind = 'simple'
+        self.started('flow start --kind simple', simple)
+        simple[1].kind = None  # no kind: the triage starts later
+        self.started('flow start', simple)
+        self.started('plan', commands['plan'])
+        self.started('plan-review', commands['plan-review'])
+        self.started('run', commands['run'])
+        self.started('run --new-worktree', commands['run --new-worktree'])
+        # only an epic reads the version record, which can start a version process
+        self.assertEqual(info.call_count, reads)
+
+    def test_a_new_runner_starts_an_epic(self):
+        os.environ.pop('AUTOPILOT_DESIGN', None)
+        self.patch(capabilities, 'tool_info', side_effect=lambda name: {
+            'path': shutil.which(name), 'version': 'v1.7.0-windows.7'})
+        self.started('flow start', self.commands()['flow start'])
+
+    def test_a_required_item_comes_before_the_epic_item(self):
+        os.environ.pop('AUTOPILOT_DESIGN', None)
+        self.patch(capabilities, 'tool_info', side_effect=lambda name: {
+            'path': shutil.which(name), 'version': 'v1.7.0-windows.6'})
+        self.break_setup()
+        error = self.refused(self.commands()['flow start'])
+        self.assertIn('nothing starts', error)
+        self.assertNotIn('cannot write an epic', error)
+
     def test_an_optional_item_does_not_block(self):
         self.write(self.repo / '.ralphex/config', 'wait_on_limit = 1m\n')  # partial, no gh
         for name, command in self.commands().items():
@@ -1010,6 +1050,27 @@ class PreflightText(TextCase):
                  'The offer is timed', 'Without a reply within the response time, continue',
                  '`design start` must push `epic/<slug>`')
 
+    def test_the_epic_row_is_skipped_in_the_optional_offer(self):
+        optional = flat(PREFLIGHT, 'Optional Items')
+        self.has(optional, '`needed_for: "epic"`', '`epic_runner`',
+                 'Skip each row with `needed_for: "epic"`',
+                 'The epic item is shown only when `flow kind` refuses', '"An Epic Item"')
+        # the skip rule comes before the generic list of the other items
+        self.assertLess(optional.index('Skip each row'), optional.index('`update:<tool>`'))
+
+    def test_an_epic_item_is_an_untimed_required_question_after_a_refusal_of_flow_kind(self):
+        epic = flat(PREFLIGHT, 'An Epic Item')
+        self.has(epic, '`epic_runner`', 'v1.7.0-windows.7',
+                 'no item of the general gate',
+                 'neither `setup_gate.required` nor `setup_gate.optional`',
+                 'AP flow kind --flow <flow> --kind complex', 'AP flow start --kind complex',
+                 'the untimed question of "A Required Item"',
+                 'run setup now (Recommended), or stop',
+                 'run `flow kind` again', 'A runner with an unknown version never blocks',
+                 'The refusal leaves the flow `pending`', '`flow start` makes no flow',
+                 '`setup_gate.epic`', 'the refusal of `flow kind` is the final check')
+        self.assertIn('**Note:**', section(PREFLIGHT, 'An Epic Item'))
+
     def test_a_new_file_that_can_name_a_tool_makes_the_chat_read_the_repository_again(self):
         self.has(flat(PREFLIGHT, 'When to Check'),
                  'Another repository, a changed or removed source, or a new file that can name '
@@ -1024,6 +1085,181 @@ class PreflightText(TextCase):
         self.has(flat(PREFLIGHT, 'Running Setup From Another Skill'),
                  'Keep the original request with its arguments',
                  'After "Setup is complete", continue with the original request')
+
+
+class OldRunner(DoctorCase):
+    """A ready repository whose runner prints `self.version` (windows.6, with no design step).
+
+    The fence sets AUTOPILOT_DESIGN=1: a test of the real version check removes it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.direct()
+        self.version = 'v1.7.0-windows.6'
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('AUTOPILOT_DESIGN', None)
+
+    def tool_info(self, name):
+        info = super().tool_info(name)
+        return dict(info, version=self.version if info['path'] else None)
+
+
+class DesignVersion(OldRunner):
+    """The version check of the design step (ralphex.windows v1.7.0-windows.7+)."""
+
+    def test_the_version_decides(self):
+        for text, expected in (('ralphex v1.7.0-windows.6', False), ('v1.7.0-windows.4', False),
+                               ('v1.7.0-windows.7', True), ('v1.7.0-windows.8', True),
+                               ('v1.8.0', True), ('ralphex v1.7.1', True),
+                               ('v1.7.0', False),  # no `-windows.N`: it counts as .0
+                               ('ralphex dev build', None), ('', None), (None, None)):
+            with self.subTest(text=text):
+                self.assertIs(capabilities.design_supported(text), expected)
+
+    def test_a_value_of_the_override_that_is_no_switch_leaves_the_version_to_decide(self):
+        for override in ('', 'yes', '2', 'true'):
+            for text, expected in (('v1.7.0-windows.6', False), ('v1.7.0-windows.7', True),
+                                   ('dev build', None)):
+                with self.subTest(override=override, text=text), \
+                        mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': override}):
+                    self.assertIs(capabilities.design_supported(text), expected)
+
+    def test_the_override_wins_over_the_version(self):
+        for override, expected in (('0', False), ('1', True)):
+            for text in ('v1.7.0-windows.6', 'v1.7.0-windows.7', None):
+                with self.subTest(override=override, text=text), \
+                        mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': override}):
+                    self.assertIs(capabilities.design_supported(text), expected)
+
+    def test_runner_has_design_reads_the_version_record(self):
+        with mock.patch.object(capabilities, 'tool_info', side_effect=self.tool_info):
+            for version, expected in (('v1.7.0-windows.6', False), ('v1.7.0-windows.7', True),
+                                      ('v1.7.0-windows.8', True), ('v1.8.0', True),
+                                      ('unreadable', None)):
+                self.version = version
+                with self.subTest(version=version):
+                    self.assertIs(capabilities.runner_has_design('ralphex.windows'), expected)
+            self.assertIsNone(capabilities.runner_has_design(None))
+
+    def test_doctor_reports_cli_design(self):
+        for version, expected in (('v1.7.0-windows.6', False), ('v1.7.0-windows.7', True),
+                                  ('unreadable', None)):
+            self.version = version
+            with self.subTest(version=version), \
+                    mock.patch.object(capabilities, 'tool_info', side_effect=self.tool_info):
+                report = self.report()
+                self.assertIs(report['cli']['design'], expected)
+                self.assertTrue(report['setup_gate']['ready'])  # no line in setup_incomplete
+
+    def test_doctor_has_cli_design_with_the_fence_value(self):
+        os.environ['AUTOPILOT_DESIGN'] = '1'
+        self.assertIs(self.report()['cli']['design'], True)
+
+
+class EpicItems(OldRunner):
+    """The epic item: only an old runner opens it, and no general item list holds it."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(capabilities, 'tool_info', side_effect=self.tool_info)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_an_old_runner_opens_one_item_with_the_upgrade_fix(self):
+        item, = gate.epic_items()
+        self.assertEqual(item['item'], 'epic_runner')
+        self.assertEqual(sorted(item), ['fix', 'item', 'text'])
+        self.assertIn('older than v1.7.0-windows.7', item['text'])
+        self.assertIn('cannot write an epic', item['text'])
+        self.assertIn(gate.SETUP, item['fix'])
+
+    def test_a_new_runner_an_unknown_version_and_no_runner_open_no_item(self):
+        for version in ('v1.7.0-windows.7', 'v1.7.0-windows.8', 'v1.8.0', 'unreadable'):
+            self.version = version
+            with self.subTest(version=version):
+                self.assertEqual(gate.epic_items(), [])
+        self.version = 'v1.7.0-windows.6'
+        self.remove('ralphex.windows')  # the general gate says that the runner is missing
+        self.assertEqual(gate.epic_items(), [])
+        self.assertEqual(self.names(), ['ralphex'])
+
+    def test_the_override_decides_before_the_version(self):
+        for override, count in (('1', 0), ('0', 1)):
+            self.version = 'v1.7.0-windows.7' if override == '0' else 'v1.7.0-windows.6'
+            with self.subTest(override=override), \
+                    mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': override}), \
+                    mock.patch.object(capabilities, 'tool_info') as info:
+                self.assertEqual(len(gate.epic_items()), count)
+                info.assert_not_called()  # an override reads no version record
+
+    def test_the_runner_is_the_one_of_autopilot_cli(self):
+        other = self.program(self.tmp / 'own/my-runner')
+        with mock.patch.dict(os.environ, {'AUTOPILOT_CLI': str(other)}), \
+                mock.patch.object(capabilities, 'tool_info') as info:
+            info.return_value = {'path': str(other), 'version': 'v1.7.0-windows.7'}
+            self.assertEqual(gate.epic_items(), [])
+            info.assert_called_once_with(str(other))
+
+    def test_the_general_gate_ignores_the_epic_item(self):
+        self.assertEqual(len(gate.epic_items()), 1)
+        self.assertEqual(self.names(), [])
+        self.assertNotIn('epic_runner', json.dumps(gate.required_items(str(self.repo))))
+        gate.require_ready(str(self.repo))  # new work that is no epic starts
+
+    def test_doctor_lists_the_epic_item_apart_from_the_general_gate(self):
+        report = self.report()
+        item, = report['setup_gate']['epic']
+        self.assertEqual(item, gate.epic_items()[0])
+        self.assertEqual(item['item'], 'epic_runner')
+        self.assertNotIn('epic_runner', self.required(report) + self.optional(report))
+        self.assertTrue(report['setup_gate']['ready'])
+        self.version = 'v1.7.0-windows.7'
+        new = self.report()
+        self.assertEqual(new['setup_gate']['epic'], [])
+        # the open epic item changes neither the gate nor the case of the setup
+        self.assertEqual((report['setup_gate']['required'], report['setup_gate']['optional'],
+                          report['setup_gate']['ready'], report['setup_case']),
+                         (new['setup_gate']['required'], new['setup_gate']['optional'],
+                          new['setup_gate']['ready'], new['setup_case']))
+
+    def test_doctor_has_no_epic_item_for_an_unknown_version_a_missing_runner_or_an_override(self):
+        self.version = 'unreadable'
+        self.assertEqual(self.report()['setup_gate']['epic'], [])
+        self.version = 'v1.7.0-windows.6'
+        with mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': '1'}):
+            self.assertEqual(self.report()['setup_gate']['epic'], [])
+        with mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': '0'}):
+            self.assertEqual([i['item'] for i in self.report()['setup_gate']['epic']],
+                             ['epic_runner'])
+        self.remove('ralphex.windows')  # the general gate says that the runner is missing
+        report = self.report()
+        self.assertEqual(report['setup_gate']['epic'], [])
+        self.assertEqual(self.required(report), ['ralphex'])
+
+    def test_the_refusal_lists_each_item_and_the_next_step(self):
+        item, = gate.epic_items()
+        self.assertEqual(gate.epic_refusal().splitlines(),
+                         [f'- {gate.line(item)}', 'run flow kind again after the upgrade'])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            gate.require_epic()
+        # `flow start` makes no flow, so its next step is `flow start` and not `flow kind`
+        self.assertEqual(json.loads(out.getvalue())['error'], gate.epic_refusal('flow start'))
+        self.assertEqual(gate.epic_refusal('flow start').splitlines()[-1],
+                         'run flow start again after the upgrade')
+        self.version = 'v1.7.0-windows.7'
+        self.assertIsNone(gate.epic_refusal())
+        gate.require_epic()  # no exit
+
+    def test_the_version_process_starts_only_when_an_epic_asks(self):
+        probe = self.patch(capabilities, 'tool_info', side_effect=self.tool_info)
+        gate.required_items(str(self.repo))
+        probe.assert_not_called()
+        gate.epic_items()
+        probe.assert_called_once()
 
 
 class RouterSignal(DoctorCase):
@@ -1073,6 +1309,28 @@ class GateInTheSkills(TextCase):
         self.has(flat(SKILLS / 'autopilot/references/response-times.md'),
                  'an optional item, doc drift, a newer tool release',
                  'a required item of the setup gate (`preflight.md`)')
+
+    def test_triage_shows_the_epic_item_and_runs_flow_kind_again(self):
+        triage = flat(SKILLS / 'autopilot/SKILL.md', 'Step 2 — Triage')
+        self.has(triage, '`complex` is refused with `epic_runner`',
+                 'untimed required question', '"An Epic Item" in `references/preflight.md`',
+                 'run setup', 'run `flow kind` again', 'A SIMPLE answer has no such gate')
+        self.assertLess(triage.index('AP flow kind'), triage.index('`epic_runner`'))
+
+    def test_the_driver_reference_describes_the_epic_gate(self):
+        driver = SKILLS / 'autopilot/references/driver.md'
+        self.has(flat(driver, 'The Gate for New Work'),
+                 'one more item, `epic_runner`', 'no part of the gate above',
+                 '`flow start --kind complex` refuses with it after the gate',
+                 'no flow folder stays', 'already recorded', 'stays `pending`',
+                 'run flow kind again after the upgrade',
+                 'run flow start again after the upgrade', '`find_cli()`')
+        self.has(flat(driver, 'The Setup State of doctor'), '`epic` is a third list',
+                 'neither `required` nor `optional`', 'never changes `ready` or `setup_case`')
+        self.has(flat(driver, 'The Final Check'), '`epic_runner`', '`needed_for: "epic"`')
+        text = flat(driver)
+        self.has(text, '`cli.design`', '`epic_items`', '`require_epic`', '`runner_has_design`',
+                 '`design_supported`')
 
     def test_flow_start_gets_the_runner_flags(self):
         self.has(flat(SKILLS / 'autopilot/references/orchestrator.md', 'Start the Flow'),

@@ -6,10 +6,16 @@ SECTION_RE = re.compile(r'^--- (.+) ---$')
 # the line that the supervisor writes into output.log before each attempt of the runner
 ATTEMPT_RE = re.compile(r'^===== autopilot attempt \d+ .*=====$')
 TS_RE = re.compile(r'^\[\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ?')
-# lines the CLI itself prints on trouble; model output mentioning "error" is ignored
-ERROR_RE = re.compile(r"(?i)^(ERROR:|Failed:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"
+# lines the CLI itself prints on trouble; model output mentioning "error" is ignored.
+# Ralphex (tag v1.7.0-windows.8, pkg/progress/progress.go) wraps agent text at the terminal
+# width and writes a timestamp on every wrapped line, so a wrapped line of agent text can
+# start with "failed:". The real failure footer is "Failed: <date> <time> (<elapsed>) - <why>":
+# capitalised, with the date and the elapsed time. Only that form matches "Failed:", and it
+# is case-sensitive. Every other alternative keeps its case-insensitive match (scoped flag).
+FAILED_FOOTER_RE = re.compile(r'^Failed: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \([^)]*\) - ')
+ERROR_RE = re.compile(r"(?i:^(?:ERROR:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"
                       r"hit your (?:usage |session |weekly |org's monthly )?limit|"
-                      r'API Error: \d{3}')
+                      r'API Error: \d{3})|' + FAILED_FOOTER_RE.pattern)
 # broader net used only to pick the line that explains a failed attempt
 EXIT_RE = re.compile(r'(?i)(\berror\b|failed|panic|exit status|limit|denied|not found)')
 FATAL_RE = re.compile(r'(?i)(unknown flag|unknown option|no such file|not found in PATH|'
@@ -45,6 +51,35 @@ HELP_LINE_RE = re.compile(r"^run '.+' for more information")
 # what is actually running: the router's selection line, or the codex executor's banner
 SELECTION_RE = re.compile(r'^agrouter: selection: (\{.*\})')
 ROUTER_WARNING_RE = re.compile(r'^agrouter: warning: (.+)')
+# seconds that a router warning ending in ":" waits for its reason before it is posted alone
+WARNING_HOLD_S = 2.0
+WRAP_DEFAULT, WRAP_MIN, WRAP_MARGIN = 58, 40, 22
+
+
+def wrap_width(columns=None):
+    """The width at which the runner wraps agent text: COLUMNS - 22, at least 40.
+
+    ralphex (tag v1.7.0-windows.8, pkg/progress/progress.go; not in this repo) uses 58 when
+    COLUMNS is not set and stdout is a pipe, which is the case for the supervisor. The width
+    comes from the COLUMNS of the environment that the supervisor gives to the runner.
+    """
+    try:
+        return max(WRAP_MIN, int(columns) - WRAP_MARGIN)
+    except (TypeError, ValueError):
+        return WRAP_DEFAULT
+
+
+def continues_wrapped(prev_raw, raw, width=WRAP_DEFAULT):
+    """True when the line `raw` is the wrapped rest of the line `prev_raw` (Rule 2).
+
+    Both are lines without their timestamp. The runner wraps a line when the next word does
+    not fit: the line before is at most `width` long, and it plus a space plus the first word
+    of the next line is longer than `width`. Only the router warning uses this rule.
+    """
+    words = raw.split()
+    if prev_raw is None or not words:
+        return False
+    return len(prev_raw) <= width and len(prev_raw) + 1 + len(words[0]) > width
 
 BANNER_RE = re.compile(r'^(model|reasoning effort): (\S+)$')
 CLAUDE_FAMILY = re.compile(r'(?i)^(opus|sonnet|fable|haiku|claude-)')
@@ -71,6 +106,8 @@ REVIEW_APPLY_Q = 'Which findings should be applied?'
 REVIEW_EXTERNAL, REVIEW_SAME, REVIEW_SKIP = 'External reviewer', 'Same agent', 'Skip review'
 REVIEW_ALL, REVIEW_NONE = 'All findings', 'None'
 PLAN_REVIEW_MIN = (1, 7, 0, 4)
+# the design step that writes an epic (ralphex.windows v1.7.0-windows.7+)
+DESIGN_MIN = (1, 7, 0, 7)
 # a retried review round resumes its own session (ralphex.windows v1.7.0-windows.5+)
 REVIEW_RESUME_MIN = (1, 7, 0, 5)
 # agrouter names the source of each field (effective.*.source) on every selection (v1.0.0+)

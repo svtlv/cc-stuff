@@ -121,7 +121,10 @@ Run `AP flow start --task "<task in one line>"`: the flow starts in
 triage. Ask the critical question "One story or an epic?" through the
 queue with `--decision triage` and a recommendation ("Start the Flow" in
 `references/orchestrator.md`) and show it as "Showing Questions" says.
-On the answer, run `AP flow kind --flow <flow> --kind simple|complex`. Then watch the flow with `AP flow next
+On the answer, run `AP flow kind --flow <flow> --kind simple|complex`. When
+`complex` is refused with `epic_runner`, show the item as an untimed
+required question ("An Epic Item" in `references/preflight.md`), run setup
+and run `flow kind` again. A SIMPLE answer has no such gate. Then watch the flow with `AP flow next
 --flow <flow>` in the background for the rest of the flow.
 
 ## Step 3 — SIMPLE Path
