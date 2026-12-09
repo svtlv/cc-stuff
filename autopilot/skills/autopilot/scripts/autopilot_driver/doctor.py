@@ -19,7 +19,8 @@ from .docsconfig import claude_docs, doc_drift, parse_wrapper
 from .updates import (install_via, latest_versions, pending_updates, runner_version, skip_updates,
                       tool_info)
 from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
-                           runner_has_plan_review, sandbox_advice, spec_mode, spec_problems)
+                           runner_has_design, runner_has_plan_review, sandbox_advice,
+                           spec_mode, spec_problems)
 from .gate import repo_config_states, routes_through_router
 from .sessions import list_sessions
 from .layout import detect_layout
@@ -457,6 +458,7 @@ def cmd_doctor(args):
     covered, agent_lines, item_names, item_fixes = set(), set(), {}, {}  # for setup_state
     if cli:
         info['cli']['plan_review'] = runner_has_plan_review(cli)
+        info['cli']['design'] = runner_has_design(cli)
         if info['cli']['plan_review'] is False:
             incomplete.append(f"{info['cli']['name']} {info['cli']['version']} has no plan review "
                               '(v1.7.0-windows.4 or newer): upgrade it with autopilot-setup')

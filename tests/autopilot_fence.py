@@ -13,6 +13,9 @@ The network fence: AUTOPILOT_NET_CHECK=on (test only) makes the network check of
 no connection, in every test and every child process. A test of a lost network patches the check or
 sets `off`.
 
+The design fence: AUTOPILOT_DESIGN=1 (test only) says that the runner has the design step, so the old
+fake runners do not refuse an epic. A test of the version check removes it with `mock.patch.dict`.
+
 The home: `temp_home` gives the test process and its children a temporary home folder.
 
 The Orca fence: each `ORCA_*` variable and the `orca` command of the `PATH` go away. So no test
@@ -32,6 +35,7 @@ FENCE = tempfile.mkdtemp(prefix='ap-fence-')
 os.environ['AUTOPILOT_MIRROR_FENCE'] = FENCE
 os.environ['AUTOPILOT_WATCHDOG'] = 'off'
 os.environ['AUTOPILOT_NET_CHECK'] = 'on'
+os.environ['AUTOPILOT_DESIGN'] = '1'
 atexit.register(shutil.rmtree, FENCE, True)
 
 

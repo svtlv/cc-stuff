@@ -1026,6 +1026,63 @@ class PreflightText(TextCase):
                  'After "Setup is complete", continue with the original request')
 
 
+class DesignVersion(DoctorCase):
+    """The version check of the design step (ralphex.windows v1.7.0-windows.7+)."""
+
+    def setUp(self):
+        super().setUp()
+        self.direct()
+        self.version = 'v1.7.0-windows.6'
+        # the fence sets AUTOPILOT_DESIGN=1: a test of the real version check removes it
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('AUTOPILOT_DESIGN', None)
+
+    def tool_info(self, name):
+        info = super().tool_info(name)
+        return dict(info, version=self.version if info['path'] else None)
+
+    def test_the_version_decides(self):
+        for text, expected in (('ralphex v1.7.0-windows.6', False), ('v1.7.0-windows.4', False),
+                               ('v1.7.0-windows.7', True), ('v1.7.0-windows.8', True),
+                               ('v1.8.0', True), ('ralphex dev build', None), ('', None),
+                               (None, None)):
+            with self.subTest(text=text):
+                self.assertIs(capabilities.design_supported(text), expected)
+
+    def test_the_override_wins_over_the_version(self):
+        for override, expected in (('0', False), ('1', True)):
+            for text in ('v1.7.0-windows.6', 'v1.7.0-windows.7', None):
+                with self.subTest(override=override, text=text), \
+                        mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': override}):
+                    self.assertIs(capabilities.design_supported(text), expected)
+
+    def test_runner_has_design_reads_the_version_record(self):
+        with mock.patch.object(capabilities, 'tool_info', side_effect=self.tool_info):
+            for version, expected in (('v1.7.0-windows.6', False), ('v1.7.0-windows.7', True),
+                                      ('v1.7.0-windows.8', True), ('v1.8.0', True),
+                                      ('unreadable', None)):
+                self.version = version
+                with self.subTest(version=version):
+                    self.assertIs(capabilities.runner_has_design('ralphex.windows'), expected)
+            self.assertIsNone(capabilities.runner_has_design(None))
+
+    def test_doctor_reports_cli_design(self):
+        for version, expected in (('v1.7.0-windows.6', False), ('v1.7.0-windows.7', True),
+                                  ('unreadable', None)):
+            self.version = version
+            with self.subTest(version=version), \
+                    mock.patch.object(capabilities, 'tool_info', side_effect=self.tool_info):
+                report = self.report()
+                self.assertIs(report['cli']['design'], expected)
+                self.assertTrue(report['setup_gate']['ready'])  # no line in setup_incomplete
+
+    def test_doctor_has_cli_design_with_the_fence_value(self):
+        os.environ['AUTOPILOT_DESIGN'] = '1'
+        self.assertIs(self.report()['cli']['design'], True)
+
+
 class RouterSignal(DoctorCase):
     def test_doctor_marks_agrouter_as_not_needed_with_no_router(self):
         # the field that orchestrator.md reads to skip route-agent

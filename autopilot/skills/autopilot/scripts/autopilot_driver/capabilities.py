@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from . import common
-from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
+from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, DESIGN_MIN, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
 from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config,
@@ -367,6 +367,20 @@ def runner_has_plan_review(cli):
         return os.environ['AUTOPILOT_PLAN_REVIEW'] == '1'
     version = runner_version(tool_info(cli)['version'] if cli else None)
     return None if version is None else version >= PLAN_REVIEW_MIN
+
+
+def design_supported(version_text):
+    """True when the runner has the design step; None when its version is unknown. The override
+    AUTOPILOT_DESIGN=0 or 1 (tests) wins. It starts no process."""
+    if os.environ.get('AUTOPILOT_DESIGN') in ('0', '1'):
+        return os.environ['AUTOPILOT_DESIGN'] == '1'
+    version = runner_version(version_text)
+    return None if version is None else version >= DESIGN_MIN
+
+
+def runner_has_design(cli):
+    """design_supported for the cached version record of the runner `cli`."""
+    return design_supported(tool_info(cli)['version'] if cli else None)
 
 
 def base_command(command):
