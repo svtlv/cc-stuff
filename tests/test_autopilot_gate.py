@@ -181,9 +181,9 @@ class DoctorCase(GateCase):
         code, out = self.ap('doctor', '--json', *flags)
         self.assertEqual(code, 0, out)
         gate_report = out['setup_gate']
-        self.assertEqual(sorted(gate_report), ['optional', 'ready', 'required'])
+        self.assertEqual(sorted(gate_report), ['epic', 'optional', 'ready', 'required'])
         self.assertEqual(gate_report['ready'], not gate_report['required'])
-        for item in gate_report['required'] + gate_report['optional']:
+        for item in gate_report['required'] + gate_report['optional'] + gate_report['epic']:
             self.assertEqual(sorted(item), ['fix', 'item', 'text'])
             self.assertTrue(item['text'] and item['fix'], item)
         return out
@@ -1173,6 +1173,36 @@ class EpicItems(OldRunner):
         self.assertEqual(self.names(), [])
         self.assertNotIn('epic_runner', json.dumps(gate.required_items(str(self.repo))))
         gate.require_ready(str(self.repo))  # new work that is no epic starts
+
+    def test_doctor_lists_the_epic_item_apart_from_the_general_gate(self):
+        report = self.report()
+        item, = report['setup_gate']['epic']
+        self.assertEqual(item, gate.epic_items()[0])
+        self.assertEqual(item['item'], 'epic_runner')
+        self.assertNotIn('epic_runner', self.required(report) + self.optional(report))
+        self.assertTrue(report['setup_gate']['ready'])
+        self.version = 'v1.7.0-windows.7'
+        new = self.report()
+        self.assertEqual(new['setup_gate']['epic'], [])
+        # the open epic item changes neither the gate nor the case of the setup
+        self.assertEqual((report['setup_gate']['required'], report['setup_gate']['optional'],
+                          report['setup_gate']['ready'], report['setup_case']),
+                         (new['setup_gate']['required'], new['setup_gate']['optional'],
+                          new['setup_gate']['ready'], new['setup_case']))
+
+    def test_doctor_has_no_epic_item_for_an_unknown_version_a_missing_runner_or_an_override(self):
+        self.version = 'unreadable'
+        self.assertEqual(self.report()['setup_gate']['epic'], [])
+        self.version = 'v1.7.0-windows.6'
+        with mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': '1'}):
+            self.assertEqual(self.report()['setup_gate']['epic'], [])
+        with mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': '0'}):
+            self.assertEqual([i['item'] for i in self.report()['setup_gate']['epic']],
+                             ['epic_runner'])
+        self.remove('ralphex.windows')  # the general gate says that the runner is missing
+        report = self.report()
+        self.assertEqual(report['setup_gate']['epic'], [])
+        self.assertEqual(self.required(report), ['ralphex'])
 
     def test_the_refusal_lists_each_item_and_the_next_step(self):
         item, = gate.epic_items()

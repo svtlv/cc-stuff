@@ -49,9 +49,10 @@ LOGIN_ERRORS = tuple((kind, re.compile(answers, re.I)) for kind, answers in (
 ))
 
 
-def row(name, ready, text, fix=None, required=True):
-    return {'item': name, 'required': required, 'ready': ready, 'text': text,
-            'fix': None if ready else fix}
+def row(name, ready, text, fix=None, required=True, needed_for=None):
+    """One item of the report. needed_for: the kind of work that needs it (`epic`), else None."""
+    return {'item': name, 'required': required, 'needed_for': needed_for, 'ready': ready,
+            'text': text, 'fix': None if ready else fix}
 
 
 def has_folder(command):
@@ -118,14 +119,36 @@ def tool_row(name, key, label, result, host, folder):
     return row(name, True, f'{label} starts{version}')
 
 
-def runner_row(env, host, repo):
+def epic_row(found, version_text):
+    """The row `epic_runner`: advice for an epic, never required, so `ready` ignores it.
+
+    It uses the version of the probe of the runner, so it starts no process. No runner and an
+    unknown version are None: the `ralphex` row says what is wrong. `flow kind` is the final
+    check, and it refuses an epic with the item `epic_runner`.
+    """
+    ready = capabilities.design_supported(version_text) if found else None
+    label = 'the plan runner has the design step that an epic needs'
+    if ready is None:
+        text = 'autopilot cannot check that the plan runner has the design step: needed for an epic'
+    elif ready:
+        text = f'{label}: needed for an epic'
+    else:
+        text = 'the plan runner is older than v1.7.0-windows.7 and has no design step: ' \
+               'needed for an epic'
+    return row('epic_runner', ready, text, f'upgrade it: {gate.SETUP}' if ready is False else None,
+               required=False, needed_for='epic')
+
+
+def runner_rows(env, host, repo):
+    """The rows of the plan runner: `ralphex` and `epic_runner`, in this order."""
     command = find_cli(env)
     result = program(command, host, repo) if command else {'found': False}
     tools.read_again(result, env)
     other = None if result['found'] else find_cli()  # the runner that the chat finds
     folder = os.path.dirname(other) if other and os.path.isfile(other) else None
-    return tool_row('ralphex', CLI_NAMES[0], 'the plan runner (ralphex.windows)', result, host,
-                    folder)
+    return [tool_row('ralphex', CLI_NAMES[0], 'the plan runner (ralphex.windows)', result, host,
+                     folder),
+            epic_row(result['found'], result.get('version'))]
 
 
 def named_row(name, host, chat, repo):
@@ -445,7 +468,7 @@ def report(repo, env, entries=(), cli_args=(), routing=False):
     offline = common.detect_host()['network_disabled']
     remote = tools.remote_of(repo)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        runner = pool.submit(runner_row, env, host, repo)
+        runner = pool.submit(runner_rows, env, host, repo)
         named = [pool.submit(named_row, name, host, chat, repo)
                  for name in ([ROUTER] if routed else []) + ['git']]
         agents = {name: pool.submit(agent_check, name, repo, cfg, cli_args, env, host, chat,
@@ -460,7 +483,7 @@ def report(repo, env, entries=(), cli_args=(), routing=False):
             if checks['codex'][0][0] is not False else None
     logins = agent_rows(repo, cfg, executor, checks, cli_args, env,
                         sandboxed.result() if sandboxed else None)
-    items = [runner.result(), *(job.result() for job in named), python_row(), *logins,
+    items = [*runner.result(), *(job.result() for job in named), python_row(), *logins,
              *local_rows(repo, cfg, routed, cli_args, env),
              *(router_rows(repo, env, host, executor, logins) if routing and routed else []),
              *pushed.result(),

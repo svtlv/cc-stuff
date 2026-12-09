@@ -332,6 +332,8 @@ def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=(), 
     The setup_incomplete lines become optional items, but for those that a required item says
     already: the covered lines, and the agent_lines when the `agent` item is open. item_names:
     {line: item name} for a line that has its own one. item_fixes: {line: fix} in the same way.
+    `epic` holds the item `epic_runner` of an old runner: it is no required or optional item, so
+    `ready` and `setup_case` ignore it.
     """
     rows = info['tool_check']['tools']
     required = gate.required_items(repo, cli_args=cli_args)
@@ -369,7 +371,8 @@ def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=(), 
     configured = (info['cli_config']['global_exists'] or info['cli_config']['local_exists']
                   or info['router_config']['global_exists'])
     problems = bool(info['setup_incomplete'] or drift or secrets or host_clis)
-    return {'setup_gate': {'required': required, 'optional': optional, 'ready': not required},
+    return {'setup_gate': {'required': required, 'optional': optional, 'ready': not required,
+                           'epic': gate.epic_items()},
             'setup_case': gate.setup_case(required, configured, problems)}
 
 
