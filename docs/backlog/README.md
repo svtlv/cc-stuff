@@ -65,6 +65,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A notice with a link in the output of `gh` or `glab` gives a wrong URL.
 - [Show a notification when the iTerm session of the chat is gone](20261209-autopilot-iterm-missing-session.md) (P3).
   The wake line is lost, and the driver counts it as sent.
+- [Do not read an unwrapped agent line that starts with `ERROR:` as a runner failure](20261209-autopilot-agent-error-line-false-update.md) (P3).
+  Unittest output gives a false `⚠` update. A marker on runner lines in ralphex could fix it.
 
 ## Later (`worth: later`)
 

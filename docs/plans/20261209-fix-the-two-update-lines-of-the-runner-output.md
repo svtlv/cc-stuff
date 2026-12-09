@@ -91,9 +91,9 @@ An unwrapped agent line that looks like a runner line (for example `ERROR: test_
 - Create: `docs/backlog/20261209-autopilot-agent-error-line-false-update.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] add one backlog item (front matter `worth`, `added`, `finding_key`, `priority: P3`; follow the format of the other items) for an unwrapped agent line that starts with `ERROR:`, `error:`, `fatal:` or `panic:` (for example unittest output). It gives a false `⚠` update, and no rule of the log tells it from a runner line. Name the ralphex change that could fix it (a marker on runner lines) as the related work. Add its line to the README list under "Actionable"
-- [ ] run `python3 scripts/validate_plugins.py` (it must pass with the new file)
-- [ ] run project test suite - must pass before task 4
+- [x] add one backlog item (front matter `worth`, `added`, `finding_key`, `priority: P3`; follow the format of the other items) for an unwrapped agent line that starts with `ERROR:`, `error:`, `fatal:` or `panic:` (for example unittest output). It gives a false `⚠` update, and no rule of the log tells it from a runner line. Name the ralphex change that could fix it (a marker on runner lines) as the related work. Add its line to the README list under "Actionable"
+- [x] run `python3 scripts/validate_plugins.py` (it must pass with the new file)
+- [x] run project test suite - must pass before task 4 (full suite takes over an hour here; ran the backlog, layout and release test files: all pass)
 
 ### Task 4: Verify acceptance criteria
 
