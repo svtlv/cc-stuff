@@ -985,6 +985,35 @@ class Advance(DecisionCase):
         self.assertEqual(len(self.launch.calls), 2)
         self.assertNotIn('EVENT-TEXT', json.dumps(question))
 
+    def model_question(self, rec):
+        """A free question that the model of rec adds, as its job tells it."""
+        return questions.add(self.flow, f"decision-{rec['ref']}", 'Which store?',
+                             'the model asks', decide.QUESTION_KEY, options=['A', 'B'],
+                             kind='choice', recommend=1)['qid']
+
+    def open_questions(self):
+        return [q['qid'] for q in flows.flow_questions(self.flow) if flows.unanswered(q)]
+
+    def test_a_retry_cancels_the_question_of_the_first_start(self):
+        rec = self.begin()
+        first = self.model_question(rec)
+        self.end(rec, result={'outcome': 'asked', 'summary': 'asked', 'qid': 'bad id'})
+        rec = self.advance(rec)
+        self.assertEqual((rec['state'], len(rec['starts'])), ('running', 2))
+        self.assertEqual(self.open_questions(), [])
+        second = self.model_question(rec)
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.open_questions(), [second])
+
+    def test_a_decision_that_gives_up_cancels_the_model_question(self):
+        rec = self.begin()
+        self.end(rec)
+        rec = self.advance(rec)
+        self.model_question(rec)
+        self.end(rec, result={'outcome': 'gave-up', 'summary': 'no idea'})
+        question = self.assert_gave_up(self.advance(rec), 'gave-up')
+        self.assertEqual(self.open_questions(), [question['qid']])
+
     def test_a_wrong_result_is_removed_before_the_retry(self):
         rec = self.begin()
         self.end(rec, result='{"outcome": "answered"')

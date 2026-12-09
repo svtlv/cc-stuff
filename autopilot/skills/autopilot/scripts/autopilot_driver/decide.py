@@ -513,13 +513,26 @@ def after_end(rec, problem):
     except OSError:  # a result that stays would be read again: no retry
         return settle(rec, 'gave-up', problem)
     rec['summary'] = None
+    drop_questions(rec, 'the decision model starts again')
     new_start(rec)
     return None
 
 
+def drop_questions(rec, why):
+    """Cancel the open questions that the model of this decision added (`--from decision-<ref>`):
+    no worker reads their answers. A retry asks again; a decision that gave up has the driver
+    question."""
+    try:
+        questions.cancel(rec['flow'], why, sender=f"decision-{rec['ref']}")
+    except (questions.QuestionError, flows.FlowError, OSError) as exc:
+        log(rec, kind='note', by='autopilot',
+            text=f"the model questions of decision {rec['ref']} stay open",
+            reason=type(exc).__name__)
+
+
 def settle(rec, outcome, problem=None):
-    """Record the outcome and log it. `gave-up` adds the driver question, unless the flow is
-    quiet."""
+    """Record the outcome and log it. `gave-up` cancels the open questions of the model and adds
+    the driver question, unless the flow is quiet."""
     rec.update(outcome=outcome, problem=problem, fix=None,
                state='asking' if outcome == 'gave-up' else 'settled')
     save(rec)
@@ -548,7 +561,9 @@ def asked_before(rec):
 
 
 def ask(rec):
-    """Add the one driver question of a decision that gave up, then settle it."""
+    """Cancel the open questions of the model, add the one driver question of a decision that
+    gave up, then settle it."""
+    drop_questions(rec, 'the decision model gave up')
     qid = asked_before(rec)
     if qid is None and not flow_quiet(rec['flow']):  # right before: questions.add reopens
         try:

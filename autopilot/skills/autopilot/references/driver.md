@@ -1876,7 +1876,9 @@ counts as a start. These reason classes settle at once, with no retry:
 `no-cli`, `secret`, `sandbox`, `no-folder`, `budget`, `job-changed`,
 `interrupted` and `session-stopped` (the user stopped the model). A result
 file that the driver cannot remove gives no retry either. One flow has at most 30 decision starts (`MAX_FLOW_STARTS`). After
-the limit, a new decision or a retry settles `budget`.
+the limit, a new decision or a retry settles `budget`. Before a retry and before
+the driver question, the driver cancels the open questions of the model
+(sender `decision-<ref>`): no worker reads their answers.
 
 **A kill.** The record holds the session id before the launch, so a rerun
 after a kill starts no second session. The watchdog restarts a lost decide
