@@ -432,7 +432,7 @@ def next_text(out, sdir, worker=None):
         rec = (read_json(sdir / 'recommend.json', {}) or {})
         rec = rec if rec.get('prompt_id') == w.get('id') else {}
         left = out.get('auto_answer_in_s')
-        if w.get('needs_input'):
+        if w.get('needs_input') and not claimed(sdir, {'flow': out.get('flow')}, w):
             when = 'still needs input: no safe answer at the deadline'
         elif not w.get('queue'):
             when = (f'auto-answer at {clock(left)}' if left is not None

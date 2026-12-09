@@ -71,7 +71,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 ## Later (`worth: later`)
 
 - [Stop the runner gracefully when SIGINT is ignored by the parent shell](20261206-autopilot-stop-with-ignored-sigint.md) (P3).
-- [Keep the prompt timer and its queue question together](20261207-autopilot-held-prompt-timers.md) (P3).
 - [Detect a new Codex login in the same `CODEX_HOME`](20261207-autopilot-codex-login-same-home.md) (P3).
   First decide if autopilot may read the account id from `auth.json`.
 - [Settle an account switch after a resume of its half-started session](20261207-autopilot-switch-failed-not-settled.md) (P3).
@@ -97,6 +96,5 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
   The restart cannot resume the session, and no decision line says it.
 - [Keep the wake-up of a limited runner on a separate account](20261208-autopilot-wake-up-separate-runner-account.md) (P3).
-- [Give an error line for a `--text-file` that cannot be read](20261209-autopilot-missing-text-file-traceback.md) (P3).
 - [Do not read a heading such as `## Tasks` as a task in the wrong format](20261209-autopilot-plan-check-plural-headings.md) (P3).
   A correct plan gets a false warning.
