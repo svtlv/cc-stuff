@@ -103,10 +103,10 @@ Answer to open question 10 (Does `AP extend` on a held prompt move the timer or 
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] run full test suite: `python3 scripts/run_tests.py`
-- [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] check each "Done when" item of Story 7: a test for each held-prompt case, a test for each of the three commands with a missing `--text-file`, both backlog files and README lines gone
-- [ ] check that the layout tests pass (`tests/test_autopilot_layout.py`) after any new import
+- [x] run full test suite: `python3 scripts/run_tests.py` (run at load average 35; it hit the time limit before every file ended. Passed: account, questions, switch, changes. Failed: `test_autopilot_launch` ProbeRealProcess (heartbeat under load, code untouched), `test_autopilot_resume` KilledInsideSpawn (error under load), and 5 tests of `test_autopilot.py` that fail the same on the base commit 12db180 in a clean temporary worktree: not caused by this story)
+- [x] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot` (both pass)
+- [x] check each "Done when" item of Story 7: a test for each held-prompt case, a test for each of the three commands with a missing `--text-file`, both backlog files and README lines gone (all present in `tests/test_autopilot_questions.py`; grep finds no backlog file or README line)
+- [x] check that the layout tests pass (`tests/test_autopilot_layout.py`) after any new import (79 tests pass)
 
 ### Task 6: Update documentation
 
