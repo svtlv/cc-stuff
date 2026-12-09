@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
     common, flows, flowwatch, questions, templates, timing, watch)
 from test_autopilot_flows import FlowRepo  # noqa: E402
+from test_autopilot_guard import own_sleep  # noqa: E402
 from test_autopilot_questions import Killed, default_policy  # noqa: E402
 
 PLACE = 'Implement Story 1 → implement in /work/story-1'
@@ -182,8 +183,8 @@ class Watch(Decide):
     def test_the_line_ends_the_wait_of_flow_next(self):
         self.next()  # the cursor has the current state
         self.log_not_asked()
-        with unittest.mock.patch.object(flowwatch.time, 'sleep',
-                                        side_effect=AssertionError('flow next waited')):
+        waited = unittest.mock.Mock(side_effect=AssertionError('flow next waited'))
+        with own_sleep(flowwatch, waited):
             out = flowwatch.flow_next(self.flow, 60)
         self.assertEqual(out['updates'], [f'⏩ {PLACE} (decide = 0)'])
 

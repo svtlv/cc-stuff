@@ -52,6 +52,7 @@ class SupervisorCore(RestoreMixin):
         self.state_lock = threading.RLock()
         self.buf = ''           # output of the current attempt
         self.consumed = 0       # buffer length when the last prompt was answered
+        self.two_lines = False  # the last answer had a second line, for a prompt after that one
         self.last_output = now()
         self.stop_requested = False
         self.switching = False  # a switch of the chat account stops the runner (take_switch)
@@ -321,7 +322,7 @@ class SupervisorCore(RestoreMixin):
     def attempt(self):
         self.state['attempt'] += 1
         with self.lock:
-            self.buf, self.consumed = '', 0
+            self.buf, self.consumed, self.two_lines = '', 0, False
         # a prompt of the previous process is gone with it: never answer it into the new one
         stale = self.state.get('waiting')
         self.state['waiting'] = None

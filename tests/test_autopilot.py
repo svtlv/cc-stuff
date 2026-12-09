@@ -15,6 +15,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 
@@ -29,8 +30,8 @@ import temp_home  # noqa: E402,F401  (before the driver: no test reads the real 
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     capabilities, common, docsconfig, doctor, events, hooks, ini, jobs, patterns, place, plancheck,
-    report, runcmd, sessions, sleepguard, supervisor, templates, timing, updates, wake, watch,
-    worktree)
+    readers, report, runcmd, sessions, sleepguard, supervisor, templates, timing, updates, wake,
+    watch, worktree)
 from autopilot_driver.layout import SAFETY_HEADING  # noqa: E402
 
 
@@ -3781,6 +3782,110 @@ class SupervisorUnits(unittest.TestCase):
         self.assertNotIn('auto-answer', [e['kind'] for e in self.sup.state.get('events', [])])
         self.assertIsNone(self.sup.state.get('waiting'))
 
+    def answered_by(self, printed, at_flush=None):
+        """A live runner that prints this text as soon as it gets an answer, before the write of
+        the answer returns. It prints the next text of the list for each answer."""
+        self.sup.proc, printed = FakeProc(rc=None), iter(printed)
+
+        def flush():
+            self.assertTrue(self.sup.lock.acquire(timeout=10), 'the reader waits for the write')
+            self.sup.buf += next(printed)
+            self.sup.lock.release()
+            if at_flush:
+                at_flush()
+        self.sup.proc.stdin.flush.side_effect = flush
+
+    def ask(self):
+        """The prompt that the next poll finds, asked."""
+        prompt = self.sup.detect_prompt()
+        if prompt:
+            self.sup.handle_prompt(dict(prompt))
+        return prompt
+
+    def reply(self, send):
+        self.assertTrue(self.sup.deliver(self.sup.state['waiting'], send, send.strip(), 'user'))
+
+    def test_a_prompt_that_comes_during_the_write_of_an_answer_is_asked(self):
+        menu = 'Pick {}\n  1) A\n  2) B\nEnter number (1-2): '.format
+        self.sup.buf = menu('one')
+        self.answered_by(['\n' + menu('two'), '\nworking\n'])
+        self.assertEqual(self.ask()['question'], 'Pick one')
+        self.reply('1\n')
+        self.assertEqual(self.ask()['question'], 'Pick two')
+        self.assertEqual(self.sup.state['waiting']['question'], 'Pick two')
+        self.reply('1\n')
+        self.assertIsNone(self.ask())
+
+    def test_a_question_that_comes_during_the_write_of_an_answer_keeps_its_options(self):
+        clock = [1000]
+
+        def question(text):
+            (self.sdir / 'fzf-options.txt').write_text('A\nB\n', encoding='utf-8')
+            (self.sdir / 'fzf-question.txt').write_text(text, encoding='utf-8')
+            os.utime(self.sdir / 'fzf-question.txt', (clock[0], clock[0]))
+
+        def next_question():  # it is written, then time passes before the write returns
+            question('Pick two: ')
+            clock[0] += 5
+        question('Pick one: ')
+        clock[0] += 5
+        self.sup.buf = 'Enter your answer: '
+        self.answered_by(['ok\nEnter your answer: '], next_question)
+        with unittest.mock.patch.object(supervisor.prompts, 'now', lambda: clock[0]):
+            self.assertEqual(self.ask()['question'], 'Pick one')
+            self.reply('A\n')
+            prompt = self.ask()
+        self.assertEqual((prompt['kind'], prompt.get('question'), prompt.get('options')),
+                         ('question', 'Pick two', ['A', 'B']))
+
+    def test_an_answer_that_cannot_be_sent_leaves_its_prompt_open(self):
+        self.sup.buf = 'Pick\n  1) A\n  2) B\nEnter number (1-2): '
+        prompt = self.ask()
+        waiting = dict(self.sup.state['waiting'])
+        self.sup.proc = FakeProc(rc=None)
+        self.sup.proc.stdin.flush.side_effect = BrokenPipeError('the runner is gone')
+        self.assertFalse(self.sup.deliver(waiting, '1\n', 'A', 'user'))
+        self.assertEqual((self.ask(), self.sup.state['waiting']), (prompt, waiting))
+        self.assertNotIn('answered_at', self.sup.state)
+
+    def test_the_prompt_for_the_second_line_of_an_answer_is_not_asked(self):
+        second = '\nEnter revision feedback: '
+        self.sup.buf = DRAFT_MENU
+        self.answered_by([second] * 3)
+        for _ in range(2):  # a second revision too: each one prints this prompt again
+            self.assertEqual(self.ask()['kind'], 'draft')
+            self.reply('2\nuse Redis\n')
+            for _ in range(2):
+                self.assertIsNone(self.ask())
+            self.sup.buf += 'revising\n'
+            self.assertIsNone(self.ask())
+            self.sup.buf += DRAFT_MENU
+        # an answer with one line: the runner waits for the feedback
+        self.assertEqual(self.ask()['kind'], 'draft')
+        self.reply('2\n')
+        self.assertEqual(self.ask(), {'kind': 'text', 'prompt': 'revision feedback'})
+
+    def test_the_next_prompt_after_an_own_answer_is_asked(self):
+        # the second line of an own answer and the next question have the same prompt text
+        text = 'Enter your answer: '
+        self.sup.buf = f'Pick\n  1) A\n  2) {common.OTHER}\nEnter number (1-2): '
+        self.answered_by([text])
+        self.assertEqual(self.ask()['kind'], 'choice')
+        self.reply('2\nuse Redis\n')
+        self.assertIsNone(self.ask())
+        self.sup.buf += 'next\n' + text
+        self.assertEqual(self.ask(), {'kind': 'text', 'prompt': 'Enter your answer'})
+
+    def test_the_second_line_does_not_count_for_a_new_runner(self):
+        self.sup.buf = DRAFT_MENU
+        self.answered_by(['\nEnter revision feedback: '])
+        self.ask()
+        self.reply('2\nuse Redis\n')
+        self.sup.spawn = lambda: setattr(self.sup, 'proc', FakeProc(rc=1))
+        self.sup.attempt()
+        self.sup.buf = 'Enter revision feedback: '
+        self.assertEqual(self.ask(), {'kind': 'text', 'prompt': 'revision feedback'})
+
     def test_a_restart_drops_the_open_prompt_and_its_recommendation(self):
         choice = {'kind': 'choice', 'question': 'Pick', 'options': ['A', 'B'], 'free_text': False}
         self.sup.handle_prompt(dict(choice))
@@ -4000,7 +4105,7 @@ class FieldReportFixes(unittest.TestCase):
         def later(*a):
             calls.append(1)
             path.write_text('{"seq": 7}')
-        with unittest.mock.patch.object(time, 'sleep', side_effect=later):
+        with unittest.mock.patch.object(readers, 'time', types.SimpleNamespace(sleep=later)):
             self.assertEqual(common.read_json(path, {}), {'seq': 7})
         self.assertEqual(len(calls), 1)
         self.assertEqual(common.read_json(self.root / 'missing.json', 'd'), 'd')

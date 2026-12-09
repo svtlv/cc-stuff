@@ -44,8 +44,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
 - [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
   Closes the gap between the driver check and the agrouter config read.
-- [Let each autopilot test class run alone](20261207-autopilot-tests-run-alone.md) (P3).
-  `ProbeStart` fails alone, and two test files then use the real home folder.
 - [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
   `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
 - [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).

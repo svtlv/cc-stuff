@@ -31,6 +31,8 @@ from ..qshow import prompt_form
 
 SAFETY_FACTOR = 3  # a queued prompt nobody claims is answered after 3 x the runtime wait
 CLAIM_CHECK_S = 2  # past that deadline, the queue is read at most this often
+# what the runner prints before it reads the second line of a two-line answer (answers.build_answer)
+SECOND_LINE_RE = re.compile('Enter revision feedback: |Enter your answer: ')
 
 
 def fallback_answer(w):
@@ -57,20 +59,27 @@ class PromptMixin:
 
     def send(self, text):
         """Write text to the runner's input. A write that fails raises OSError: the caller
-        keeps the answer and logs the error, never takes it as sent."""
+        keeps the answer and logs the error, never takes it as sent.
+
+        The mark comes before the write: the runner can print its next prompt before the write
+        returns, and that prompt is not answered yet."""
+        with self.lock:
+            mark = len(self.buf)
         try:
             self.proc.stdin.write(text.encode('utf-8'))
             self.proc.stdin.flush()
         except (AttributeError, ValueError) as exc:  # no runner, or its input is closed
             raise OSError(f'the runner input is closed ({exc})') from exc
-        with self.lock:
-            self.consumed = len(self.buf)
+        self.consumed, self.two_lines = mark, text.count('\n') > 1
 
     def detect_prompt(self):
         with self.lock:
             if len(self.buf) <= self.consumed:
                 return None
             buf, idle = self.buf, now() - self.last_output
+        second = SECOND_LINE_RE.search(buf, self.consumed) if self.two_lines else None
+        if second and second.end() == len(buf):
+            return None  # the runner has the answer already: the second line of the last one
         tail = buf[buf.rfind('\n') + 1:]
         lines = buf.splitlines()
         if tail.endswith('Enter your answer: '):
@@ -349,6 +358,7 @@ class PromptMixin:
         if qid and not logged:
             log_decision(self.sdir, kind='sending', **entry)
             common.crash_point('inbox.sending')
+        sent_at = now()  # before the write: the next question file is newer (detect_prompt)
         try:
             self.send(send)
         except OSError as exc:
@@ -358,7 +368,7 @@ class PromptMixin:
                 self.event('error', line=f'could not send the answer "{summary}" to the '
                                          f'runner: {exc}. The answer stays in the inbox.')
             return False
-        self.state['answered_at'] = now()
+        self.state['answered_at'] = sent_at
         self.state['waiting'] = None
         self.state['status'] = 'running'
         if by == 'auto':

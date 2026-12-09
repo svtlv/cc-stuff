@@ -19,6 +19,7 @@ from autopilot_driver import (  # noqa: E402
     common, control, events, patterns, sessions, supervisor, timing, watch)
 from autopilot_driver.supervisor import limits, restore  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
+from test_autopilot_guard import own_sleep  # noqa: E402
 
 OLD, NEW = '20261206-100000-run-0001', '20261206-110000-run-0002'
 FLOW = 'flow-20261206-100000-abcd'
@@ -676,7 +677,7 @@ class SwitchStop(RestoreCase):
                 mock.patch.object(sup, 'kill_child', kill_child), \
                 mock.patch.object(sup, 'check_wake') as self.wake, \
                 mock.patch.object(supervisor.core, 'PROGRESS_S', 0), \
-                mock.patch.object(supervisor.core.time, 'sleep'):
+                own_sleep(supervisor.core, mock.Mock()):
             sup.run()
         return kills
 
@@ -797,7 +798,7 @@ class SwitchStop(RestoreCase):
                 self.post(sup, '1', self.SWITCH)
         if not message_after:
             self.post(sup, '1', self.SWITCH)
-        with mock.patch.object(supervisor.core.time, 'sleep', sleep), \
+        with own_sleep(supervisor.core, sleep), \
                 mock.patch.object(supervisor.core, 'now', lambda: clock[0]), \
                 mock.patch.object(limits, 'now', lambda: clock[0]), \
                 mock.patch.object(sup, 'check_wake') as wake:

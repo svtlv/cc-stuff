@@ -709,6 +709,14 @@ class AccountSwitchDocs(unittest.TestCase):
         self.assertIn('`tests/temp_home.py`', rules)
         self.assertTrue((ROOT / 'tests/temp_home.py').is_file())
 
+    def test_no_test_replaces_the_sleep_of_the_time_module(self):
+        # a subprocess that a test waits for sleeps with it too: under load that moves a fake clock
+        shared = re.compile(r"patch\.object\(\s*(?:\w+\.)*time,\s*'sleep'|patch\('time\.sleep'")
+        found = [path.name for path in sorted((ROOT / 'tests').glob('*.py'))
+                 if shared.search(path.read_text(encoding='utf-8'))]
+        self.assertEqual(found, [])
+        self.assertIn('`own_sleep`', self.section(ROOT / 'AGENTS.md', '## Autopilot Test Isolation'))
+
 
 # the modules that may name Orca, the terminal app: each one works without it too
 ORCA_MODULES = {'wake', 'account', 'hostenv', 'probe', 'jobs', 'chataccount', 'cli', 'watchdog',

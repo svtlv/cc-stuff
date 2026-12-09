@@ -78,7 +78,7 @@ class LostCase(watchdogs.CheckCase):
         out = io.StringIO()
         data = json.dumps({'session_id': chat, 'cwd': str(self.repo)})
         with mock.patch.object(sys, 'stdin', io.StringIO(data)), \
-                mock.patch.object(hooks.time, 'sleep'), contextlib.redirect_stdout(out):
+                guards.own_sleep(hooks, mock.Mock()), contextlib.redirect_stdout(out):
             hooks.cmd_hook(argparse.Namespace(event=event))
         if not out.getvalue():
             return ''
