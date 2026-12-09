@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from . import common
-from .common import FLOW_ID_RE, die, emit, read_json, write_json
+from .common import FLOW_ID_RE, die, emit, one_line, read_json, write_json
 from .layout import BACKLOG_DIR, BACKLOG_HEADINGS, BACKLOG_README
 from .worktree import dirty_snapshot, flow_baseline
 from .flows import load_flow, step_id, with_lease
@@ -14,10 +14,6 @@ PRIORITIES = ('P1', 'P2', 'P3')
 # step states after which the items a step wrote will never reach the integration branch
 LOST_STEP_STATES = ('failed', 'blocked', 'queued')
 README = 'README.md'
-
-
-def one_line(text):
-    return ' '.join(str(text or '').split())
 
 
 def same_path(a, b):

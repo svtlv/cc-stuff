@@ -31,7 +31,7 @@ from ..qshow import prompt_form
 
 SAFETY_FACTOR = 3  # a queued prompt nobody claims is answered after 3 x the runtime wait
 CLAIM_CHECK_S = 2  # past that deadline, the queue is read at most this often
-# what the runner prints before it reads the second line of a two-line answer (answers.build_answer)
+# what the runner prints before it reads the second line of a two-line answer (answers.to_runner)
 SECOND_LINE_RE = re.compile('Enter revision feedback: |Enter your answer: ')
 
 

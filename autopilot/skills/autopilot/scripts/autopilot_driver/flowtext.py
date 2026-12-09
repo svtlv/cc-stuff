@@ -3,9 +3,9 @@ its commands, and the form of the question last. `tag` names the story and kind 
 `flowwatch` makes the report; nothing here reads or writes a state file.
 """
 from . import switchreport
+from .common import one_line
 from .flows import DONE, story_label
 from .timing import clock, NOT_ASKED
-from .watch import one_line
 
 ASK_LONG = ('more than 6 h away: ask the user first, with the limit response time ("Long Limits" '
             'in references/limits.md)')
@@ -15,6 +15,7 @@ FLOW_DONE = 'FLOW done · write the final report, if it is not written · start 
 def tag(meta, info=None, waiting_qid=None):
     """The tag of a session's update lines: its story ("Story 3: UserService") and kind.
 
+    info holds the story titles: flow.json, or a report (its `steps` has the same shape).
     A story or session that waits for the user gets ` · waiting for you: <qid>`.
     """
     kind = meta.get('kind') or 'session'
@@ -71,11 +72,6 @@ def form_lines(q):
     return [f'----- text to show ({note}) -----', q['text'], '----- end of text -----']
 
 
-def named(out):
-    """The story titles of a report as tag() takes them (a flow.json shape)."""
-    return {'steps': {sid: {'title': t} for sid, t in (out.get('titles') or {}).items()}}
-
-
 def place_of(w):
     """The stage of a worker line, with its story."""
     return w['stage'] + (f", Story {w['step']}" if w.get('step') is not None else '')
@@ -122,7 +118,7 @@ def flow_text(out):
     if change and not done:  # a done flow has its own last line
         lines.append('FLOW opened again: a new runner started in it' if change['from'] == DONE
                      else f"FLOW {change['from']} → {change['to']}")
-    lines += switchreport.block_lines(out.get('switches') or [], flow, named(out))
+    lines += switchreport.block_lines(out.get('switches') or [], flow, out)
     lines += out.get('updates') or []
     for c in out.get('steps_changed') or []:
         why = f" ({one_line(c['reason'])})" if c.get('reason') and c['to'] in (
@@ -143,11 +139,11 @@ def flow_text(out):
             lines.append(f"! {q['qid']}: the epic was not accepted: {q['accept_error']}")
     recover = f'run {ap} flow recover --flow {flow}'  # it gives the one action for each problem
     for s in out.get('lost') or []:
-        lines.append(f"LOST session {s['session']} ({tag(s, named(out))[1:-1]}): "
+        lines.append(f"LOST session {s['session']} ({tag(s, out)[1:-1]}): "
                      f"{s['status']} but its supervisor exited · log: {s['log']} · {recover}")
     for s in out.get('unwatched') or []:
         who = f" (worker {s['worker']})" if s.get('worker') else ''
-        lines.append(f"NO WORKER session {s['session']} ({tag(s, named(out))[1:-1]}){who}: "
+        lines.append(f"NO WORKER session {s['session']} ({tag(s, out)[1:-1]}){who}: "
                      f"no worker watched it for {round(s['quiet_s'] / 60)} min · {recover}")
     for w in out.get('lapsed') or []:
         lines.append(f"QUIET WORKER {w['worker']} ({place_of(w)}): no lease for "

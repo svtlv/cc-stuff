@@ -30,7 +30,7 @@ import shlex
 from pathlib import Path
 
 from . import ciwait, common, guard, handoff, journal, switchreport, wakeplan
-from .common import read_json
+from .common import one_line, read_json
 from .flows import (
     claim_key, DONE, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
     require_flow, step_id, story_label)
@@ -39,7 +39,7 @@ from .publish import RESULT_RE
 from .recoverbrief import brief, is_draft
 from .sessions import ENDED, REGISTER_WAIT_S, session_lost
 from .uncommitted import resume_lost, RESUME_LOST
-from .watch import lease_live, one_line
+from .watch import lease_live
 
 # the journaled operations, the first to finish first; the stage of each (None: of its session)
 OPS = {'answer': None, 'resume': None, 'account-switch': None, 'design-start': 'plan',

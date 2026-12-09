@@ -305,7 +305,8 @@ class FlowWatch:
                'wake_due': wake and {'at_iso': wakeplan.local_iso(wake['at']),
                                      'reset_iso': wakeplan.local_iso(wake['reset'])},
                'wake_to_arm': arm,
-               'titles': {sid: st.get('title') for sid, st in steps.items()}}
+               # the story titles, in the shape of flow.json (flowtext.tag reads them)
+               'steps': {sid: {'title': s.get('title')} for sid, s in steps.items()}}
         # a wake-up that is not armed stays in each report, but it is news only once
         out['heartbeat'] = not (updates or found.get('wake_to_arm') or found.get('done') or any(
             out[k] for k in ('question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed',

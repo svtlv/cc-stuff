@@ -3,9 +3,9 @@ one text. It only reads what `recover.Part` holds.
 
 Layer: below `recover`.
 """
+from .common import one_line
 from .flows import abs_state_root
 from .layout import SAFETY_RULES
-from .watch import one_line
 
 # agents/story-worker.md of this plugin: a general worker whose prompt cache lasts 1 hour. Only
 # the worker of a story starts as it, and only Claude Code has it.

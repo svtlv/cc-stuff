@@ -754,7 +754,7 @@ class StartsThatCannotResume(Starts):
     def test_a_resume_that_a_kill_stops_after_the_plan_change_still_says_it(self):
         first = self.run_plan()
         self.write(PLAN_REL, PLAN)
-        with unittest.mock.patch.object(sessions, 'queue_prompts', side_effect=KeyboardInterrupt), \
+        with unittest.mock.patch.object(sessions, 'session_owner', side_effect=KeyboardInterrupt), \
                 self.assertRaises(KeyboardInterrupt):
             self.resume(first)
         self.assertFalse(layout.lacks_safety_rules(self.repo / PLAN_REL))

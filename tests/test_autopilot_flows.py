@@ -18,7 +18,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_ready  # noqa: E402
-from autopilot_driver import common, flows, worktree  # noqa: E402
+from autopilot_driver import common, flows, layout, worktree  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot import prepare_worktree  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -87,7 +87,7 @@ class FlowRepo(Repo):
     def approve(self, flow, rel=DESIGN):
         """Record the epic file as approved (what a yes to the design-review question does)."""
         path = self.repo / rel
-        return flows.accept_design(flow, {'path': flows.design_rel(path, self.repo),
+        return flows.accept_design(flow, {'path': layout.rel(self.repo, path),
                                           'blob': flows.blob_hash(path.read_bytes())}, 'user')
 
     def design_flow(self, text=COMPLETE, kind='complex'):

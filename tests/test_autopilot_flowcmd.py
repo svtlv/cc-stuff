@@ -383,9 +383,9 @@ class StopDuringALaunch(LaunchCase):
         popen = unittest.mock.Mock()
         def stop_in_the_launch(flow):  # a step of the launch before the flow lock
             flowcmd.stop_flow(self.flow)
-            return False
+            return None, None
 
-        with unittest.mock.patch.object(sessions, 'queue_prompts', stop_in_the_launch), \
+        with unittest.mock.patch.object(sessions, 'session_owner', stop_in_the_launch), \
                 self.fake_processes(popen), \
                 unittest.mock.patch.object(common, 'emit') as emit, \
                 unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:

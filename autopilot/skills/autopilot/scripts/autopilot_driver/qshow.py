@@ -3,17 +3,14 @@
 The chat shows every timed question as plain text, as the last part of its last message. The
 driver builds that text (plain_form), so every host shows the same form. The user replies
 with a number or with words, and parse_reply reads the reply (question answer --reply).
-This module imports only common, timing and watch: questions.py imports it, not the reverse.
+This module imports only common and timing: questions.py imports it, not the reverse.
 """
 import re
 from pathlib import Path
 
 from . import timing
-from .common import OTHER
-from .watch import one_line
+from .common import DRAFT_ACTIONS, one_line, OTHER, YESNO
 
-YESNO = ['yes', 'no']
-DRAFT_ACTIONS = ['accept', 'revise', 'edited', 'reject']
 MORE_MINUTES = 30  # what the reply `wait` adds
 WORDS_MORE = ('wait', 'more time')
 WORDS_NEVER = ('never', 'no auto-answer')

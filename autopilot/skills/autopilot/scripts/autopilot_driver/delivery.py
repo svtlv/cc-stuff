@@ -18,13 +18,12 @@ A prompt of a lost session is pending until the session that resumes it asks the
 again (open_prompt_of). An answer in this gap is not sent: the question record keeps it
 (kept_answer), and the sweep sends it through the journal when the prompt is open again.
 """
-import argparse
 import contextlib
 from pathlib import Path
 
 from . import common, journal
 from .common import log_decision, now, read_json, read_jsonl, write_json
-from .answers import build_answer, post_answer, prompt_key
+from .answers import post_answer, prompt_key, to_runner
 from .flows import accept_design, FlowError, load_flow, STOP_STATES
 from .sessions import ENDED, session_lost
 from .watch import answer_lock, answer_pending
@@ -152,15 +151,6 @@ def move(q, new):
     save(q)
 
 
-def answer_args(q, a):
-    """The answer flags of build_answer for answer a to q."""
-    kind = q['kind']
-    return argparse.Namespace(
-        choice=a['choice'] if kind in ('choice', 'question') else None, text=a['text'],
-        text_file=None, action=a['action'],
-        yes=kind == 'yesno' and a['choice'] == 1, no=kind == 'yesno' and a['choice'] == 2)
-
-
 def stale_note(q, why):
     flow_log(q, kind='note', by='autopilot', text=f"question {q['qid']} is stale: nothing sent",
              reason=why, question=q['question'])
@@ -205,7 +195,7 @@ def new_answer(q, a, by, reason, waited, t):
             keep(q, stored)
             kept_note(q, stored)
             return None
-        stored['send'], sent = build_answer(w, answer_args(q, a))
+        stored['send'], sent = to_runner(w, a)
         stored['sent'] = sent[:200]
     return stored
 

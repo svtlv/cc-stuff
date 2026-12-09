@@ -35,7 +35,7 @@ DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
     backlog, chataccount, cleanup, common, delivery, designstart, epicmerge, flows, gate, gitlock,
-    journal, procinfo, publish, questions, runcmd, sessions, steps)
+    journal, layout, procinfo, publish, questions, runcmd, sessions, steps)
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1669,7 +1669,7 @@ class Publish(KillCase):
             path.parent.mkdir(parents=True)
             path.write_text(SMALL, encoding='utf-8')
             flow = flows.start_flow('complex', 'build the digest platform', str(repo))['flow']
-            flows.accept_design(flow, {'path': flows.design_rel(path, repo),
+            flows.accept_design(flow, {'path': layout.rel(repo, path),
                                        'blob': flows.blob_hash(path.read_bytes())}, 'user')
             designstart.start_epic(flow, path)
             wt = Path(steps.open_step(flow, '1')['worktree'])

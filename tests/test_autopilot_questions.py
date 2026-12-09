@@ -1,6 +1,7 @@
 """Autopilot 2: the question queue of a flow (question add, shown, wait, answer, extend, list)."""
 import argparse
 import contextlib
+import io
 import json
 import os
 import shutil
@@ -20,7 +21,8 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    answers, common, delivery, flows, flowwatch, qshow, questions, supervisor, timing, watch)
+    answers, backlog, cli, common, delivery, design, flows, flowwatch, hooks, qshow, questions,
+    supervisor, timing, watch)
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
@@ -396,6 +398,193 @@ class SessionQuestions(Queue):
                                **dict({'recommend': None}, **rec))['qid']
                 self.assertTrue(questions.answer(qid, by='user', **flags)['sent'])
                 self.assertEqual(self.inbox(sdir)[0]['send'], send)
+
+
+OTHERS = ['SQLite', 'Files', common.OTHER]
+MISSING, NO_OPTION = 'give --choice N or --text', 'give --choice N, or --text matching an option'
+# (kind, options, flags of `answer`, flags of `question answer`, what the runner reads, summary)
+ANSWERS = [
+    ('question', ['Redis', 'Disk'], ['--choice', '2'], ['--choice', '2'], 'Disk\n', 'Disk'),
+    ('question', ['Redis'], ['--text', 'a\n b'], ['--text', 'a\n b'], 'a b\n', 'a b'),
+    ('question', ['Redis'], ['--text', 'Redis'], ['--text', 'Redis'], 'Redis\n', 'Redis'),
+    ('question', ['Redis'], ['--choice', '1', '--text', 'x'], ['--choice', '1', '--text', 'x'],
+     'Redis\n', 'Redis'),
+    ('question', [], ['--text', 'x'], ['--text', 'x'], 'x\n', 'x'),
+    ('choice', ['SQLite', 'Files'], ['--choice', '2'], ['--choice', '2'], '2\n', 'Files'),
+    ('choice', ['SQLite', 'Files'], ['--text', 'Files'], ['--text', ' Files\n'], '2\n', 'Files'),
+    ('choice', OTHERS, ['--text', 'Files'], ['--text', 'Files'], '2\n', 'Files'),
+    ('choice', OTHERS, ['--text', 'a\tkv  store'], ['--text', 'a\tkv  store'],
+     '3\na kv store\n', 'a kv store'),
+    ('choice', OTHERS, ['--choice', '3'], ['--choice', '3'], '3\n', common.OTHER),
+    ('yesno', None, ['--yes'], ['--choice', '1'], 'y\n', 'yes'),
+    ('yesno', None, ['--no'], ['--choice', '2'], 'n\n', 'no'),
+    ('yesno', None, ['--yes'], ['--text', ' Y'], 'y\n', 'yes'),
+    ('yesno', None, ['--no'], ['--text', 'No'], 'n\n', 'no'),
+    ('draft', None, ['--action', 'accept'], ['--action', 'accept'], '1\n', 'accept'),
+    ('draft', None, ['--action', 'accept', '--text', 'fine'],
+     ['--action', 'accept', '--text', 'fine'], '1\n', 'accept: fine'),
+    ('draft', None, ['--action', 'revise', '--text', 'split\nit'],
+     ['--choice', '2', '--text', 'split\nit'], '2\nsplit it\n', 'revise: split it'),
+    ('draft', None, ['--action', 'edited'], ['--choice', '3'], '3\n', 'edited'),
+    ('draft', None, ['--action', 'reject'], ['--choice', '4'], '4\n', 'reject'),
+    ('text', None, ['--text', 'shorter,\nplease'], ['--text', 'shorter,\nplease'],
+     'shorter, please\n', 'shorter, please'),
+]
+# (kind, options, flags of `answer`, its error, flags of `question answer`, its error)
+REFUSED = [
+    ('question', ['Redis'], [], MISSING, [], MISSING),
+    ('question', ['Redis'], ['--text', ' \n'], MISSING, ['--text', ' \n'], MISSING),
+    ('question', ['Redis'], ['--choice', '2'], 'choice must be 1-1',
+     ['--choice', '2'], 'choice must be 1-1'),
+    ('question', ['Redis'], ['--choice', '0'], MISSING, ['--choice', '0'], 'choice must be 1-1'),
+    ('question', [], ['--choice', '1'], 'choice must be 1-0',
+     ['--choice', '1'], 'this question has no options: give --text'),
+    ('choice', OTHERS, ['--choice', '4'], 'choice must be 1-3',
+     ['--choice', '4'], 'choice must be 1-3'),
+    ('choice', OTHERS, [], NO_OPTION, [], MISSING),
+    ('choice', ['SQLite', 'Files'], ['--text', 'Redis'], NO_OPTION, ['--text', 'Redis'], NO_OPTION),
+    ('choice', ['SQLite', 'Files'], ['--text', 'files'], NO_OPTION,
+     ['--choice', '1', '--action', 'accept'],
+     '--action is only for a draft; this question is a choice'),
+    ('yesno', None, [], 'give --yes or --no', [],
+     'a yes/no question takes --choice 1 (yes) or 2 (no), or --text yes|no'),
+    ('yesno', None, ['--yes', '--no'], 'give --yes or --no', ['--text', 'maybe'],
+     'a yes/no question takes --choice 1 (yes) or 2 (no), or --text yes|no'),
+    ('yesno', None, ['--choice', '1'], 'give --yes or --no', ['--choice', '3'],
+     'a yes/no question takes --choice 1 (yes) or 2 (no), or --text yes|no'),
+    ('draft', None, ['--text', 'x'], 'draft needs --action accept|revise|edited|reject',
+     ['--text', 'x'], 'a draft takes --action accept|revise|edited|reject (or --choice 1-4)'),
+    ('draft', None, ['--action', 'revise'], 'revise needs --text with the feedback',
+     ['--action', 'revise'], 'revise needs --text with the revision text'),
+    ('draft', None, ['--choice', '1'], 'draft needs --action accept|revise|edited|reject',
+     ['--choice', '5'], 'choice must be 1-4: accept, revise, edited, reject'),
+    ('draft', None, ['--action', 'revise', '--text', ' '], 'revise needs --text with the feedback',
+     ['--choice', '1', '--action', 'accept'], 'give --choice or --action, not both'),
+    ('text', None, [], 'give --text', [], MISSING),
+    ('text', None, ['--choice', '1'], 'give --text',
+     ['--choice', '1'], 'this question has no options: give --text'),
+]
+
+
+class OneAnswerRule(Queue):
+    """`answer`, `recommend` and `question answer` use one rule for the answer to a prompt. Each
+    one keeps its flags and its words."""
+
+    def setUp(self):
+        super().setUp()
+        self.parser = cli.build_parser()
+        self.draft = self.write('draft.md', 'x\n')
+        self.edited = self.write('draft-edited.md', 'y\n')
+
+    def command(self, *argv):
+        """Run a command in this process: (its exit code, its JSON output)."""
+        args, out, code = self.parser.parse_args(argv), io.StringIO(), 0
+        with contextlib.redirect_stdout(out):
+            try:
+                args.fn(args)
+            except SystemExit as exc:
+                code = exc.code
+        return code, json.loads(out.getvalue())
+
+    def prompt(self, kind, options, edited=None):
+        """A session that waits on a prompt of this kind."""
+        files = {'draft_file': str(self.draft), 'edited_file': str(edited or self.edited)}
+        return self.session({'id': 3, 'kind': kind, 'question': 'Which?',
+                             **({'options': options} if options is not None else {}),
+                             **(files if kind == 'draft' else {})})
+
+    def queued(self, kind, options, edited=None):
+        """(session, question id) of a question about such a prompt."""
+        sdir = self.prompt(kind, options, edited)
+        rec = {'recommend': 1 if kind in questions.NEEDS_RECOMMENDATION else None}
+        return sdir, self.add('Which?', options=None, session=sdir.name, prompt=3, **rec)['qid']
+
+    def ask(self, qid, flags):
+        return self.command('question', 'answer', qid, *flags, '--by', 'user')
+
+    def test_each_answer_through_both_commands(self):
+        for kind, options, flags, queue_flags, send, summary in ANSWERS:
+            with self.subTest(kind=kind, options=options, flags=flags, queue_flags=queue_flags):
+                sdir = self.prompt(kind, options)
+                code, out = self.command('answer', sdir.name, *flags)
+                self.assertEqual((code, out['answered']), (0, summary))
+                direct, = self.inbox(sdir)
+                self.assertEqual((direct['send'], direct['summary']), (send, summary))
+                sdir, qid = self.queued(kind, options)
+                code, out = self.ask(qid, queue_flags)
+                self.assertEqual((code, out['sent'], out['answer']['summary']), (0, True, summary))
+                queued, = self.inbox(sdir)
+                self.assertEqual((queued['send'], queued['summary']), (send, summary))
+                sdir = self.prompt(kind, options)
+                code, out = self.command('recommend', sdir.name, *flags, '--reason', 'r')
+                self.assertEqual((code, out['recommended']), (0, summary))
+                self.assertEqual(common.read_json(sdir / 'recommend.json')['send'], send)
+
+    def test_each_refused_answer_through_both_commands(self):
+        for kind, options, flags, error, queue_flags, queue_error in REFUSED:
+            with self.subTest(kind=kind, options=options, flags=flags, queue_flags=queue_flags):
+                sdir = self.prompt(kind, options)
+                for command, more in (('answer', []), ('recommend', ['--reason', 'r'])):
+                    self.assertEqual(self.command(command, sdir.name, *flags, *more),
+                                     (1, {'error': error}))
+                queued, qid = self.queued(kind, options)
+                self.assertEqual(self.ask(qid, queue_flags), (1, {'error': queue_error}))
+                self.assertEqual(self.get(qid)['state'], 'open')
+                questions.cancel(self.flow, 'the next case', qid=qid)
+                for folder in (sdir, queued):
+                    self.assertEqual(self.inbox(folder), [])
+                    self.assertFalse((folder / 'answered.json').exists())
+                    self.assertFalse((folder / 'recommend.json').exists())
+
+    def test_an_edited_draft_without_an_edit_is_refused_by_both_commands(self):
+        for name, text in (('same.md', 'x\n'), ('none.md', None)):
+            with self.subTest(name=name):
+                path = self.repo / name
+                if text:
+                    self.write(name, text)
+                error = {'error': f'edit {path} first: it still matches the draft'}
+                sdir = self.prompt('draft', None, path)
+                self.assertEqual(self.command('answer', sdir.name, '--action', 'edited'), (1, error))
+                queued, qid = self.queued('draft', None, path)
+                self.assertEqual(self.ask(qid, ['--action', 'edited']), (1, error))
+                self.assertEqual((self.inbox(sdir), self.inbox(queued)), ([], []))
+                self.assertEqual(self.get(qid)['state'], 'open')
+
+    def test_the_text_file_of_both_commands(self):
+        path = self.write('answer.txt', 'two\nlines\n')
+        sdir = self.prompt('text', None)
+        self.assertEqual(self.command('answer', sdir.name, '--text-file', str(path))[0], 0)
+        queued, qid = self.queued('text', None)
+        self.assertEqual(self.ask(qid, ['--text-file', str(path)])[0], 0)
+        self.assertEqual([m['send'] for d in (sdir, queued) for m in self.inbox(d)],
+                         ['two lines\n'] * 2)
+
+    def test_a_question_with_no_session_takes_the_same_answer(self):
+        qid = self.add('Which store?', options=OTHERS)['qid']
+        _, out = self.ask(qid, ['--text', 'a\nkv'])
+        answer = {k: out['answer'][k] for k in ('choice', 'action', 'text', 'summary')}
+        self.assertEqual(answer, answers.answer_to('choice', OTHERS, answers.PROMPT_WORDS,
+                                                   text='a kv'))
+        self.assertEqual(answer, {'choice': None, 'action': None, 'text': 'a kv',
+                                  'summary': 'a kv'})
+
+    def test_both_commands_have_words_for_each_kind(self):
+        for words in (answers.PROMPT_WORDS, questions.QUEUE_WORDS):
+            self.assertEqual(sorted(words), sorted(questions.KINDS + ('text', 'revise')))
+
+
+class OneLine(unittest.TestCase):
+    def test_empty_and_multi_line_text(self):
+        for text, line in ((None, ''), ('', ''), (' \n\t ', ''), ('a', 'a'), (' a  b ', 'a b'),
+                           ('a\nb\r\nc', 'a b c'), ('a\n\n  - b\tc\n', 'a - b c'),
+                           (12, '12'), ('é \u2028→', 'é →')):
+            with self.subTest(text=text):
+                self.assertEqual(common.one_line(text), line)
+
+    def test_the_modules_have_no_helper_of_their_own(self):
+        for module in (answers, backlog, design, hooks, qshow, questions, watch):
+            self.assertIs(module.one_line, common.one_line, module.__name__)
+        self.assertFalse(hasattr(design, 'flat') or hasattr(hooks, 'squash'))
 
 
 class PendingAnswers(Queue):

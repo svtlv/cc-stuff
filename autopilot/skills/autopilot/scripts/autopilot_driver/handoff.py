@@ -27,12 +27,12 @@ from pathlib import Path
 
 from . import acctswitch, ciwait, common, guard, netwait, sessions
 from .acctswitch import session_folder
-from .common import read_json
+from .common import one_line, read_json
 from .flows import (
     DONE, FlowError, edit_flow, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
     step_id, story_label)
 from .waiting import held_claims
-from .watch import answer_pending, claimed, events_since, one_line
+from .watch import answer_pending, claimed, events_since
 
 ENDED_FLOW = ('stopped', DONE)  # a flow in which the driver waits for nothing
 NEXT_MAX = 500  # the --next text is a short note for the brief, not a document
@@ -195,7 +195,7 @@ def record(flow, worker, text, session=None, question=None, ci=None):
                         'wait for')
     worker = (worker or '').strip()
     claim = active_claim(info, flow, worker)
-    text = ' '.join((text or '').split())[:NEXT_MAX]
+    text = one_line(text)[:NEXT_MAX]
     if not text:
         raise FlowError('--next is empty: say in one line what the next worker does')
     step = step_id(claim.get('step'))

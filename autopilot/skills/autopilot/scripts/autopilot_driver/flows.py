@@ -8,10 +8,10 @@ import threading
 import time
 from pathlib import Path
 
-from . import common
+from . import common, layout
 from .common import FLOW_ID_RE, die, emit, now, read_json, session_active, write_json
 from .design import (
-    ACTIVE_STATES, MAX_ACTIVE, blob_hash, check_design, design_problem, design_rel, ready,
+    ACTIVE_STATES, MAX_ACTIVE, blob_hash, check_design, design_problem, ready,
     step_brief)
 from .wake import host_session_id, own_agent, own_tab
 from .worktree import dirty_snapshot
@@ -266,7 +266,7 @@ def set_design(flow, path, repo=None):
     if result['verdict'] != 'ready':
         raise FlowError('the design is not ready: ' + '; '.join(result['problems']))
     path = Path(path).resolve()
-    rel = design_rel(path, repo) if repo else path.as_posix()
+    rel = layout.rel(repo, path) if repo else path.as_posix()
     with edit_flow(flow) as info:
         old = info.get('steps') or {}
         info['design'] = {'path': rel, 'file': str(path), 'title': result['title']}
@@ -473,15 +473,6 @@ def session_owner(flow):
     """(owner chat, tab) of the flow for a new session, or (None, None) without flow.json."""
     info = load_flow(flow) or {}
     return info.get('owner'), info.get('tab')
-
-
-def queue_prompts(flow):
-    """True when the prompts of a new session go to the flow's question queue.
-
-    Every session of a flow with flow.json belongs to a worker (or the inline loop), which
-    sends the critical prompts with `question add`; the queue head timer decides then.
-    """
-    return load_flow(flow) is not None
 
 
 # a worker command renews its lease this often while it runs (well under the watch gap)

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import account, acctswitch, chataccount, common, switchreport, watchdog
-from .common import read_json, SCRIPT, state_root
+from .common import one_line, read_json, SCRIPT, state_root
 from .sessions import in_repo
 from .watch import (
     limit_line, recent_sessions, short_text, TO_POST, unreported_end, watch_status)
@@ -16,10 +16,6 @@ from .flows import DONE, FlowError, load_flow, step_id, watcher_state
 from .flowwatch import CURSOR, flow_activity, flow_list
 
 AP = f'python3 "{SCRIPT}"'
-
-
-def squash(text):
-    return ' '.join(str(text or '').split())
 
 
 def iso_epoch(text):
@@ -32,7 +28,7 @@ def iso_epoch(text):
 
 
 def last_message(data, since):
-    """The chat's last message of this turn, whitespace squashed; None when unknown.
+    """The chat's last message of this turn, as one line; None when unknown.
 
     Only the last message stays in the chat history: the hosts fold text written between
     tool calls into the step view. Claude Code and Codex give it as last_assistant_message;
@@ -40,7 +36,7 @@ def last_message(data, since):
     output in "user" entries, so only what the agent wrote counts).
     """
     if data.get('last_assistant_message') is not None:
-        return squash(data['last_assistant_message'])
+        return one_line(data['last_assistant_message'])
     path = data.get('transcript_path')
     if not path:
         return None
@@ -71,7 +67,7 @@ def last_message(data, since):
                 texts = []  # text before a tool call is folded away
             elif c.get('type') == 'text':
                 texts.append(c.get('text') or '')
-    return squash('\n'.join(texts)) if known else None
+    return one_line('\n'.join(texts)) if known else None
 
 
 def unposted_updates(data, chat):
@@ -103,7 +99,7 @@ def unposted_updates(data, chat):
             (d / TO_POST).unlink()
         except OSError:
             pass
-        missing = [line for line in pending['lines'] if squash(line) not in text]
+        missing = [line for line in pending['lines'] if one_line(line) not in text]
         if missing:
             out.append((name, missing))
     return out

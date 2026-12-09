@@ -25,7 +25,7 @@ from .wake import host_session_id, own_tab
 from .layout import context_block, detect_layout, ensure_safety_rules, lacks_safety_rules
 from .flowdone import reopen
 from .flows import (
-    FlowError, launch_problem, load_flow, queue_prompts, session_owner, step_description)
+    FlowError, launch_problem, load_flow, session_owner, step_description)
 from .gitlock import story_launch
 
 
@@ -495,8 +495,9 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     # the account that a resume passes, else the one of this environment: read once, and the
     # supervisor and its runner run under it (start_job)
     record = (extra or {}).get('account') or account.current()
-    # a worker session: its prompts wait for the flow's question queue, with a safety deadline
-    queued = queue_prompts(flow)
+    # a flow with flow.json: the worker (or the inline loop) sends the critical prompts of its
+    # session with `question add`, so they wait for the question queue, with a safety deadline
+    queued = load_flow(flow) is not None
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
                                      **({'plan_file': target} if review_only else {})})
     log_decision(sdir, kind='note', by='autopilot', text=f'account: {account.label(record)}',

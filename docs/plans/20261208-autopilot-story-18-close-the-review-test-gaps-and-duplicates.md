@@ -249,13 +249,13 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 - Modify: `tests/test_autopilot_questions.py`, `test_autopilot_flowwatch.py`
 - Modify: `tests/test_autopilot_flowcmd.py`, `test_autopilot_resume_match.py`, `test_autopilot_flows.py`, `test_autopilot_kill.py`
 
-- [ ] `questions.resolve` and `answers.build_answer` use one answer rule. The results and the error messages do not change. The check of an edited draft file stays in `answers.py`.
-- [ ] Replace `design.design_rel` with `layout.rel`.
-- [ ] Add `common.one_line` and remove `backlog.one_line`, `design.flat`, `watch.one_line` and `hooks.squash`.
-- [ ] Remove `flowtext.named()`: the report of `flowwatch` holds the shape that `tag()` reads. Remove `flows.queue_prompts`.
-- [ ] Change the tests that use the removed names. `test_autopilot_flowcmd.py` and `test_autopilot_resume_match.py` patch `sessions.queue_prompts`: patch a name that the launch calls at the same point. `test_autopilot_flows.py` and `test_autopilot_kill.py` call `flows.design_rel`: use `layout.rel`. Do not weaken these tests.
-- [ ] Test: a table of answers through both commands, `one_line` with empty and multi-line text, and the new report shape.
-- [ ] Run the test files of this task, also the four files with the removed names.
+- [x] `questions.resolve` and `answers.build_answer` use one answer rule. The results and the error messages do not change. The check of an edited draft file stays in `answers.py`.
+- [x] Replace `design.design_rel` with `layout.rel`.
+- [x] Add `common.one_line` and remove `backlog.one_line`, `design.flat`, `watch.one_line` and `hooks.squash`.
+- [x] Remove `flowtext.named()`: the report of `flowwatch` holds the shape that `tag()` reads. Remove `flows.queue_prompts`.
+- [x] Change the tests that use the removed names. `test_autopilot_flowcmd.py` and `test_autopilot_resume_match.py` patch `sessions.queue_prompts`: patch a name that the launch calls at the same point. `test_autopilot_flows.py` and `test_autopilot_kill.py` call `flows.design_rel`: use `layout.rel`. Do not weaken these tests.
+- [x] Test: a table of answers through both commands, `one_line` with empty and multi-line text, and the new report shape.
+- [x] Run the test files of this task, also the four files with the removed names.
 
 ### Task 9: Test the gaps of merge, publish and questions
 

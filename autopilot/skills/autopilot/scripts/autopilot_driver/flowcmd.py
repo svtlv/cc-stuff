@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import common
-from .common import die, log_decision, now
+from .common import die, log_decision, now, one_line
 from . import chataccount, design, gate, questions, waiting, watchdogjob
 from .cleanup import clean_flow
 from .control import stop_session
@@ -137,7 +137,7 @@ def cmd_flow_start(args):
     repo = common.git_root()
     if not repo:
         die('not inside a git repository')
-    task = ' '.join((args.task or '').split())
+    task = one_line(args.task)
     if not task:
         die('--task is empty')
     plan = Path(args.plan).resolve() if args.plan else None
