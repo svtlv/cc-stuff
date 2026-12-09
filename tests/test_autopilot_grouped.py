@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
-    common, events, flows, flowwatch, grouped, questions, supervisor, timing, watch)
+    common, events, flows, flowwatch, grouped, patterns, questions, supervisor, timing, watch)
 from autopilot_driver.cli import build_parser  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot_flowwatch import Clocked, FlowState, dead_pid  # noqa: E402
@@ -343,7 +343,7 @@ class WakeLine(FlowState):
                          '1 update(s) not seen')
 
 
-class RouterWarning(FlowState):
+class SupervisorState(FlowState):
 
     def supervisor(self, name):
         sdir = self.make_session(None, name)
@@ -354,6 +354,9 @@ class RouterWarning(FlowState):
         sup = supervisor.Supervisor(sdir)
         self.addCleanup(sup.log.close)
         return sup
+
+
+class RouterWarning(SupervisorState):
 
     def test_one_router_warning_for_each_run(self):
         sup = self.supervisor('20261201-100000-run-a')
@@ -367,6 +370,56 @@ class RouterWarning(FlowState):
         sup = self.supervisor('20261201-100000-run-a')
         sup.scan_line('agrouter: warning: Classifier routing failed: no key')
         self.assertNotIn('router_warned', sup.state)
+
+
+class AgentTextIsNotAFailure(SupervisorState):
+    """Only the footer form of `Failed:` is a runner failure (settled rule, open question 9)."""
+
+    def lines(self, *texts):
+        self.count = getattr(self, 'count', 0) + 1
+        sup = self.supervisor(f'20261201-10000{self.count}-run-a')
+        for text in texts:
+            line = f'[26-12-06 10:42:29] {text}'
+            sup.scan_line(common.clean_line(line), patterns.TS_RE.sub('', line))
+        return [e for e in sup.state['events'] if e['kind'] == 'error']
+
+    def test_the_wrapped_heredoc_line_gives_no_failure_update(self):
+        errors = self.lines("        self.assertEqual(guard.reason, 'sleep guard", "failed: odd')")
+        self.assertEqual(errors, [])
+
+    def test_a_bare_failed_line_of_agent_text_gives_no_event(self):
+        self.assertEqual(self.lines('failed: 3 tests'), [])
+
+    def test_the_footer_of_a_real_failure_still_gives_its_update_line(self):
+        errors = self.lines('Failed: 2026-01-01 10:00:01 (1s) - runner: task phase: killed')
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(events.event_line(errors[0]),
+                         '⚠ Failed: 2026-01-01 10:00:01 (1s) - runner: task phase: killed')
+
+    def test_an_error_line_is_found_after_a_full_line_of_58_characters(self):
+        errors = self.lines('x' * 58, 'ERROR: claude execution: signal: killed')
+        self.assertEqual([e['line'] for e in errors], ['ERROR: claude execution: signal: killed'])
+
+    def test_an_error_line_is_found_after_a_long_line(self):
+        errors = self.lines('word ' * 30, 'ERROR: x')
+        self.assertEqual([e['line'] for e in errors], ['ERROR: x'])
+
+    def test_the_other_alternatives_still_ignore_the_case(self):
+        # the limit scanner takes these lines first in a run: the pattern itself is checked
+        for text in ("You've HIT YOUR usage limit", 'api error: 500', 'Error: x', 'PANIC: x'):
+            with self.subTest(text=text):
+                self.assertTrue(patterns.ERROR_RE.search(text))
+
+    def test_failed_without_the_footer_form_gives_none_in_any_case(self):
+        for text in ('FAILED: 2026-01-01 10:00:01 (1s) - x', 'failed: 2026-01-01 10:00:01 (1s) - x',
+                     'Failed: odd\')', 'Failed: 2026-01-01 (1s) - x'):
+            with self.subTest(text=text):
+                self.assertEqual(self.lines(text), [])
+
+    def test_the_explanation_of_a_failed_attempt_still_finds_the_footer(self):
+        footer = 'Failed: 2026-01-01 10:00:01 (1s) - runner: task phase: killed'
+        self.assertTrue(patterns.ERROR_RE.search(footer))
+        self.assertTrue(patterns.ERROR_RE.search('ERROR: claude execution: signal: killed'))
 
 
 class LongWaits(unittest.TestCase):

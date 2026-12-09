@@ -6,10 +6,16 @@ SECTION_RE = re.compile(r'^--- (.+) ---$')
 # the line that the supervisor writes into output.log before each attempt of the runner
 ATTEMPT_RE = re.compile(r'^===== autopilot attempt \d+ .*=====$')
 TS_RE = re.compile(r'^\[\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ?')
-# lines the CLI itself prints on trouble; model output mentioning "error" is ignored
-ERROR_RE = re.compile(r"(?i)^(ERROR:|Failed:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"
+# lines the CLI itself prints on trouble; model output mentioning "error" is ignored.
+# Ralphex (tag v1.7.0-windows.8, pkg/progress/progress.go) wraps agent text at the terminal
+# width and writes a timestamp on every wrapped line, so a wrapped line of agent text can
+# start with "failed:". The real failure footer is "Failed: <date> <time> (<elapsed>) - <why>":
+# capitalised, with the date and the elapsed time. Only that form matches "Failed:", and it
+# is case-sensitive. Every other alternative keeps its case-insensitive match (scoped flag).
+ERROR_RE = re.compile(r"(?i:^(?:ERROR:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"
                       r"hit your (?:usage |session |weekly |org's monthly )?limit|"
-                      r'API Error: \d{3}')
+                      r'API Error: \d{3})|'
+                      r'^Failed: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \([^)]*\) - ')
 # broader net used only to pick the line that explains a failed attempt
 EXIT_RE = re.compile(r'(?i)(\berror\b|failed|panic|exit status|limit|denied|not found)')
 FATAL_RE = re.compile(r'(?i)(unknown flag|unknown option|no such file|not found in PATH|'
