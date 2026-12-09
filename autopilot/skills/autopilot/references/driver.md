@@ -1381,7 +1381,7 @@ The driver copies the records of each flow and session into
 
 | Folder | Mirrored |
 |---|---|
-| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`, `wake.json` |
+| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`, `wake.json`, and each `decisions/<id>/` folder of a decision model (`job.md`, `result.json`, `decision.json`) |
 | `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `guard.json`, `switch.json`, `chat-account.json`, `ops/` |
 
 Leases, locks and the `watchdog/` folder are not mirrored. `cli` imports `mirror`, which puts its
@@ -1818,7 +1818,7 @@ autopilot.py
         switchreport · flowcmd · handoff
         acctswitch
         qnudge · control · qextend
-        loginwait
+        loginwait · decide
         questions
         waiting
         qshow
@@ -1864,7 +1864,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 |---|---|
 | `common.py` | constants, `SCRIPT`, JSON files, `log_decision`, the text in one line (`one_line`), processes, Git, state and flow folders, the lock file (`file_lock`); the durable writes (`atomic_write`, `write_json`, `write_text_atomic`, `make_dirs`), the JSON-lines logs (`append_jsonl`; the readers come from `readers`), the hooks of the state mirror, the test-only crash hook (`crash_point`) and the labelled children of `run_quiet` (`CHILD_WATCH`) |
 | `readers.py` | the tolerant readers of the state files (`read_json`, `read_jsonl`); `common` keeps their names |
-| `mirror.py` | the state mirror in `<git common dir>/autopilot-mirror/`: the copy of each flow and session write, and the restore of lost records; it registers its functions in the hooks of `common` |
+| `mirror.py` | the state mirror in `<git common dir>/autopilot-mirror/`: the copy of each flow and session write (also the subfolders of `NESTED`: `decisions/<id>/`), and the restore of lost records; it registers its functions in the hooks of `common` |
 | `journal.py` | the step journals of the multi-step operations (`begin`, `Journal.step`, `finish`, `op_lock`, `open_ops`, `crash_points`) and the wait for an orphan child (`wait_orphans`): see Kill Safety |
 | `procinfo.py` | the agent host of this process (`detect_host`, from the table of `hostenv`), the start token of a process (`process_token`), which the lock file stores, the command line of a process (`process_command`) and of all processes (`process_list`), a child that outlives a killed parent (`run_child`) |
 | `account.py` | the account record (`current`, `label`, `same`, `switched`, `moved`, `key`, `env_for`), the folder of a CLI in a record (`home_folder`), the time of a new login in a Claude folder (`record_login`, `login_time`), the carry mark of a copied conversation file (`record_carried`, `carried_at`) and `account`; imports only `common` and `hostenv`; `limits`, `sessions`, `supervisor/`, `chataccount`, `control`, `acctswitch`, `switchreport`, `hooks`, `quota`, `quotadisk`, `sessioncarry`, `probeaccount`, `wakeplan` and `cli` import it |
@@ -1947,6 +1947,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |
 | `uncommitted.py` | the plan a run ticks, the tasks with all boxes ticked but no commit, and the `resume` refusal text (`exact resume lost:`) |
+| `decide.py` | the decision model of a flow event (Story 10): the start (`start`: the record `decisions/<id>/decision.json` with an id under a lock, the secret check, `job.md`, the folder of the event `folder_of`, the command with the rights of a ralphex agent `command_for` and `claude_rights`, the launch of a reserved session id), the step of a decision (`advance`: running, lost with the `AP resume` fix, or the strict read of `result.json` and the check of the outcome), one retry with the same job bytes, the flow budget, and the one driver question of a decision that gave up; no launch and no question for a quiet flow |
 | `decidelaunch.py` | the launch rules of a session of kind `decide` (Story 10): its command at a start and at a resume (`command`: from `extra['command']`, else the argv of `restore_from`, never a ralphex runner), its extra (`prepare`: no `command`, no `step`, `wake` `off`), the resume checks that it skips (`resume_skips`), and the meta of the orphan check (`orphan_view`: the job file is the target) |
 | `decidejob.py` | the decision model (Story 10): the event kinds with their subject keys, outcomes and commands (`EVENTS`), the limits (`MAX_STARTS`, `MAX_FLOW_STARTS`, `START_TIMEOUT_S`), the text of `job.md` (`build_job`: the bounded event text, the rules of the user, the commands, the result contract), the secret check of a job (`secret_in`, `known_secrets`), the strict reader of `result.json` (`parse_result`, `ResultError` with a fixed reason class) and the fixed prompt of the command (`prompt_for`) |
 | `readiness.py` | the draft reasons of a pull request (`draft_reasons`): the open boxes, the work without a commit, the changed files and the review phase of a run; `branch_tip` |

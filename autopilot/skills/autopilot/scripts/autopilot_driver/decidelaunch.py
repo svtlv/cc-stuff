@@ -15,8 +15,9 @@ resume and of the watchdog do not apply to it:
     orphan_view   the meta that the orphan check of a resume compares with a process: its target
                   is the job file, which the prompt names as one word
 
-The meta of a decide session also holds `decision` (the decision id, which is the target too),
-`job` (the path of `job.md` that the prompt names), `story` (or None) and `timeout_s`.
+The meta of a decide session also holds `decision` (the decision ref `<flow>.d<N>`, which is the
+target too), `job` (the path of `job.md` that the prompt names), `story` (or None) and
+`timeout_s`.
 
 Layer: below `sessions`, `control`, `watchdog`, `flowwatch`, `recover` and `supervisor`. It
 imports neither `sessions` nor `watchdog`.

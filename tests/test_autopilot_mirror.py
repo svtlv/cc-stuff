@@ -91,6 +91,28 @@ class WhatIsMirrored(MirrorRepo):
         self.assertEqual(self.files(msession), ['decisions.jsonl', 'session.json', 'state.json'])
         self.assertEqual(self.texts(msession), ['before session.json'])
 
+    def test_the_folders_of_a_decision_model_are_mirrored_and_restored(self):
+        flow = self.new_flow()
+        folder = self.state / 'flows' / flow / 'decisions' / 'd1'
+        common.atomic_write(folder / 'job.md', b'# Decision job\r\n')
+        common.write_json(folder / 'decision.json', {'id': 'd1', 'state': 'running'})
+        common.write_json(folder / 'result.json', {'outcome': 'gave-up', 'summary': 'no'})
+        common.write_json(folder / 'decision.lock', {'pid': 1})
+        common.write_json(folder.parent / 'ids.lock', {'pid': 1})
+        mflow = self.mirror / 'flows' / flow
+        wanted = ['decisions/d1/decision.json', 'decisions/d1/job.md', 'decisions/d1/result.json']
+        self.assertEqual([p for p in self.files(mflow) if p.startswith('decisions/')], wanted)
+        self.assertEqual((mflow / 'decisions/d1/job.md').read_bytes(), b'# Decision job\r\n')
+        common.on_removed(folder / 'result.json')  # the retry of a decision removes it
+        (folder / 'result.json').unlink()
+        self.assertFalse((mflow / 'decisions/d1/result.json').exists())
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual(self.files(folder), ['decision.json', 'job.md'])
+        self.assertEqual((folder / 'job.md').read_bytes(), b'# Decision job\r\n')
+        self.assertEqual(common.read_json(folder / 'decision.json'),
+                         {'id': 'd1', 'state': 'running'})
+
     def test_a_new_short_log_never_replaces_the_long_mirror_log(self):
         flow = self.new_flow()
         folder = self.state / 'flows' / flow

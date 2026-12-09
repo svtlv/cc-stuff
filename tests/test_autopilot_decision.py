@@ -7,6 +7,7 @@ real supervisor, and the kill cases, are in test_autopilot_decision_kill.py.
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -20,11 +21,12 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, common, control, decidelaunch, events, flows, flowwatch, grouped, launchlog, recover,
-    report, sessions, sleepguard, supervisor, uncommitted, watchdog)
+    account, common, control, decide, decidejob, decidelaunch, events, flows, flowwatch, grouped,
+    launchlog, recover, report, sessions, sleepguard, supervisor, uncommitted, watchdog)
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
+from test_autopilot_flows import git  # noqa: E402
 
 DID = 'd1'
 FIELDS = {'decision': DID, 'story': '2', 'timeout_s': 60}
@@ -492,6 +494,522 @@ class Mixin(guards.GuardCase):
         for bad in (None, 0, -5, 'x'):
             with self.subTest(value=bad):
                 self.assertEqual(decision.decision_timeout({'timeout_s': bad}), 1200)
+
+
+FIND_PROGRAM = decide.find_program  # the real one: DecisionCase patches the module name
+TEXT = 'EVENT-TEXT-4711: the runner asks which store to use'
+SECRET_TEXT = 'the runner printed: claude --api-key sk-live-0123456789abcdef'
+
+
+class FakeLaunch:
+    """A patched `sessions.launch_reserved`: it records each call with the current folder and
+    writes the session folder of a live decision model by hand (no supervisor)."""
+
+    def __init__(self, case):
+        self.case, self.calls, self.fail = case, [], []
+
+    def __call__(self, sid, kind, target, cli_args, max_restarts, flow=None, extra=None,
+                 prompt=None):
+        self.calls.append({'sid': sid, 'kind': kind, 'target': target, 'cli_args': cli_args,
+                           'max_restarts': max_restarts, 'flow': flow, 'extra': extra,
+                           'cwd': os.getcwd()})
+        if self.fail:
+            failure = self.fail.pop(0)
+            raise failure() if callable(failure) else failure
+        fields = {k: v for k, v in extra.items() if k != 'command'}
+        self.case.make_session(flow, sid, kind=kind, target=target, created=common.now(),
+                               **extra['command'], **fields)
+        return {'session': sid}
+
+
+def died(message):
+    """A failure of the launch as common.die makes it: it prints the error line, then exits."""
+    def failure():
+        print(json.dumps({'error': message}))
+        return SystemExit(1)
+    return failure
+
+
+class DecisionCase(DecideCase):
+    """decide.start and decide.advance with the launch patched and the model faked by hand."""
+
+    def setUp(self):
+        super().setUp()
+        self.launch = FakeLaunch(self)
+        self.programs = {'claude': '/opt/fake/bin/claude', 'codex': '/opt/fake/bin/codex'}
+        for target, name, value in (
+                (sessions, 'launch_reserved', self.launch),
+                (decide, 'find_program', lambda name, repo: self.programs.get(name))):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def begin(self, event='plan-prompt', subject=None, text=TEXT, **kw):
+        subject = {'session': 'no-such-session', 'prompt': 'p1'} if subject is None else subject
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            return decide.start(self.flow, event, text, subject, **kw)
+
+    def advance(self, rec):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return decide.advance(rec['ref'])
+
+    def end(self, rec, status='done', result=None):
+        """The session of the newest start ends with status; result is a dict, raw text or
+        None (no result.json)."""
+        sdir = self.folder(rec['session'])
+        st = common.read_json(sdir / 'state.json')
+        common.write_json(sdir / 'state.json', dict(st, status=status))
+        if result is not None:
+            raw = json.dumps(result) if isinstance(result, dict) else result
+            (Path(rec['job']).parent / 'result.json').write_text(raw, encoding='utf-8')
+
+    def config(self, text):
+        (self.repo / '.ralphex' / 'config').write_text(text, encoding='utf-8')
+
+    def driver_questions(self):
+        return [q for q in flows.flow_questions(self.flow) if q.get('from') == decide.DRIVER]
+
+    def flow_log(self, by):
+        return [e for e in common.read_jsonl(common.flow_dir(self.flow) / 'decisions.jsonl')
+                if e.get('by') == by]
+
+    def assert_gave_up(self, rec, problem, asked=True):
+        self.assertEqual((rec['state'], rec['outcome'], rec['problem']),
+                         ('settled', 'gave-up', problem))
+        found = self.driver_questions()
+        self.assertEqual(len(found), 1 if asked else 0)
+        self.assertEqual(rec['driver_question'], found[0]['qid'] if asked else None)
+        return found[0] if asked else None
+
+
+class Start(DecisionCase):
+    """decide.start: the job, the command, the folder and the launch."""
+
+    def test_the_argv_has_the_prompt_before_add_dir_and_no_event_text(self):
+        rec = self.begin()
+        self.assertEqual((rec['state'], rec['id'], rec['ref']),
+                         ('running', 'd1', f'{self.flow}.d1'))
+        [call] = self.launch.calls
+        argv = call['extra']['command']['argv']
+        prompt = decidejob.prompt_for(rec['job'])
+        self.assertEqual(argv[:3], ['/opt/fake/bin/claude', '-p', prompt])
+        self.assertEqual(argv[-2:], ['--add-dir', str(Path(rec['job']).parent)])
+        self.assertNotIn('EVENT-TEXT', ' '.join(argv))
+        self.assertIn(TEXT, Path(rec['job']).read_text(encoding='utf-8'))
+        self.assertEqual((call['kind'], call['target'], call['sid'], call['max_restarts']),
+                         ('decide', rec['ref'], rec['session'], 0))
+        self.assertEqual((call['extra']['decision'], call['extra']['job'],
+                          call['extra']['timeout_s']), (rec['ref'], rec['job'], 1200))
+        self.assertEqual(Path(call['cwd']), self.repo.resolve())
+        record = common.read_json(Path(rec['job']).parent / 'decision.json')
+        self.assertEqual(record['job_sha'], hashlib.sha256(
+            Path(rec['job']).read_bytes()).hexdigest())
+        self.assertEqual(record['subject'], {'session': 'no-such-session', 'prompt': 'p1'})
+        self.assertNotIn('EVENT-TEXT', json.dumps(record))
+        self.assertEqual([e['text'] for e in self.flow_log('autopilot')],
+                         [f"started decision {rec['ref']} (plan-prompt) as session "
+                          f"{rec['session']}"])
+
+    def test_each_decision_gets_the_next_id(self):
+        self.assertEqual([self.begin()['id'] for _ in range(3)], ['d1', 'd2', 'd3'])
+
+    def test_a_wrong_call_is_refused(self):
+        for event, subject, timeout in (('no-such-event', {}, None),
+                                        ('plan-prompt', {'session': 's1'}, None),
+                                        ('ci-failed', {'story': '2'}, None),
+                                        ('plan-prompt', {'session': 's', 'prompt': 'p'}, 0),
+                                        ('plan-prompt', {'session': 's', 'prompt': 'p'}, 'x')):
+            with self.subTest(event=event, subject=subject, timeout=timeout), \
+                    self.assertRaises(decide.DecisionError):
+                self.begin(event, subject, timeout=timeout)
+        with self.assertRaises(decide.DecisionError):
+            decide.start('no-such-flow', 'plan-prompt', TEXT, {'session': 's', 'prompt': 'p'})
+        self.assertFalse(decide.decisions_dir(self.flow).exists())
+        self.assertEqual(self.launch.calls, [])
+
+    def test_the_time_limit_goes_to_the_session(self):
+        self.begin(timeout=90)
+        self.assertEqual(self.launch.calls[0]['extra']['timeout_s'], 90)
+
+    def test_a_done_or_stopping_flow_starts_no_model(self):
+        for state in ('done', 'stopping', 'stopped'):
+            with self.subTest(state=state):
+                self.edit_flow_json(self.flow, state=state)
+                self.assertIsNone(self.begin())
+                self.assertFalse(decide.decisions_dir(self.flow).exists())
+                self.assertEqual(self.launch.calls, [])
+                self.assertEqual(self.flow_json(self.flow)['state'], state)
+
+    def test_a_job_with_a_secret_starts_no_model(self):
+        rec = self.begin(text=SECRET_TEXT)
+        self.assertEqual(self.launch.calls, [])
+        self.assertFalse(Path(rec['job']).exists())
+        self.assertEqual([(s['session'], s['problem']) for s in rec['starts']],
+                         [(None, 'secret')])
+        question = self.assert_gave_up(rec, 'secret')
+        stored = json.dumps([rec, question, common.read_jsonl(
+            common.flow_dir(self.flow) / 'decisions.jsonl')])
+        self.assertNotIn('sk-live', stored)
+
+    def test_a_start_with_no_cli_gives_the_driver_question_at_once(self):
+        self.programs.clear()
+        rec = self.begin()
+        self.assertEqual(self.launch.calls, [])
+        self.assertEqual([(s['session'], s['problem']) for s in rec['starts']],
+                         [(None, 'no-cli')])
+        question = self.assert_gave_up(rec, 'no-cli')
+        self.assertEqual((question['decision'], question['kind'], question['options'],
+                          question['recommend']['choice']),
+                         ('recovery', 'choice', decide.OPTIONS, 1))
+        self.assertEqual(question['question'], (
+            f"The decision model found no answer for decision {rec['ref']} (event plan-prompt)."
+            ' Stop the story, or try the decision again?'))
+        self.assertEqual(self.advance(rec)['starts'], rec['starts'])  # no retry
+        self.assertEqual(len(self.driver_questions()), 1)
+
+    def test_the_question_names_the_story(self):
+        self.programs.clear()
+        rec = self.begin('merge-conflict', {'story': '2'})
+        self.assertIn(f"decision {rec['ref']} (event merge-conflict, story 2)",
+                      self.assert_gave_up(rec, 'no-cli')['question'])
+
+    def test_the_flow_budget(self):
+        old = decide.decisions_dir(self.flow) / 'd1'
+        common.write_json(old / 'decision.json', {
+            'id': 'd1', 'flow': self.flow, 'state': 'settled',
+            'starts': [{'session': f's{n}'} for n in range(decidejob.MAX_FLOW_STARTS)]})
+        rec = self.begin()
+        self.assertEqual((rec['id'], rec['starts']), ('d2', []))
+        self.assertEqual(self.launch.calls, [])
+        self.assert_gave_up(rec, 'budget')
+
+    def test_the_flow_budget_stops_the_retry(self):
+        old = decide.decisions_dir(self.flow) / 'd1'
+        common.write_json(old / 'decision.json', {
+            'id': 'd1', 'flow': self.flow, 'state': 'settled',
+            'starts': [{'session': f's{n}'} for n in range(decidejob.MAX_FLOW_STARTS - 1)]})
+        rec = self.begin()
+        self.end(rec)
+        rec = self.advance(rec)
+        self.assertEqual(len(self.launch.calls), 1)
+        self.assert_gave_up(rec, 'budget')
+
+    def test_a_flow_that_becomes_done_before_the_launch_gets_none(self):
+        real, calls = decide.flow_quiet, []
+
+        def quiet(flow):  # the second check: the flow is done now
+            calls.append(flow)
+            if len(calls) == 2:
+                self.edit_flow_json(self.flow, state='done')
+            return real(flow)
+        with mock.patch.object(decide, 'flow_quiet', quiet):
+            rec = self.begin()
+        self.assertEqual(self.launch.calls, [])
+        self.assertEqual(self.flow_json(self.flow)['state'], 'done')  # not reopened
+        self.assert_gave_up(rec, 'quiet', asked=False)
+        self.assertEqual(flows.flow_questions(self.flow), [])
+
+    def test_a_flow_that_becomes_done_before_the_retry_launch_gets_none(self):
+        rec = self.begin()
+        self.end(rec)
+        real, calls = decide.flow_quiet, []
+
+        def quiet(flow):  # the check of the retry passes, the one before its launch does not
+            calls.append(flow)
+            if len(calls) == 2:
+                self.edit_flow_json(self.flow, state='done')
+            return real(flow)
+        with mock.patch.object(decide, 'flow_quiet', quiet):
+            rec = self.advance(rec)
+        self.assertEqual(len(self.launch.calls), 1)
+        self.assertEqual(self.flow_json(self.flow)['state'], 'done')
+        self.assertEqual(rec['starts'][-1]['problem'], 'quiet')
+        self.assert_gave_up(rec, 'quiet', asked=False)
+        self.assertEqual(flows.flow_questions(self.flow), [])
+
+
+class Folder(DecisionCase):
+    """decide.folder_of: the subject session, the story worktree, the flow repository."""
+
+    def other_repo(self, name):
+        path = Path(self.tmp.name) / name
+        path.mkdir()
+        git(path, 'init', '-q')
+        return path.resolve()
+
+    def test_the_order_of_the_folders(self):
+        session_repo, worktree = self.other_repo('session-repo'), self.other_repo('worktree')
+        self.make_session(self.flow, 's-plan', repo=str(session_repo))
+        self.make_session('other-flow', 's-other', repo=str(session_repo))
+        self.edit_flow_json(self.flow, steps={'2': {'worktree': str(worktree)}})
+        sub = worktree / 'sub'
+        sub.mkdir()
+        cases = (({'session': 's-plan', 'story': '2'}, session_repo),
+                 ({'session': 's-other', 'story': '2'}, worktree),  # not a session of the flow
+                 ({'story': '2'}, worktree),
+                 ({'story': '9'}, self.repo.resolve()),
+                 ({}, self.repo.resolve()))
+        for subject, wanted in cases:
+            with self.subTest(subject=subject):
+                self.assertEqual(decide.folder_of(self.flow, subject), str(wanted))
+        self.edit_flow_json(self.flow, steps={'2': {'worktree': str(sub)}})  # no Git root
+        self.assertEqual(decide.folder_of(self.flow, {'story': '2'}), str(self.repo.resolve()))
+
+    def test_the_model_starts_in_the_worktree_and_the_folder_comes_back(self):
+        worktree = self.other_repo('worktree')
+        self.edit_flow_json(self.flow, steps={'2': {'worktree': str(worktree)}})
+        before = os.getcwd()
+        self.begin('run-failed', {'story': '2', 'session': 'no-such-session'})
+        self.assertEqual(Path(self.launch.calls[0]['cwd']), worktree)
+        self.assertEqual(os.getcwd(), before)
+
+    def test_no_git_root_gives_no_folder_the_question_and_no_retry(self):
+        plain = Path(self.tmp.name) / 'plain'
+        plain.mkdir()
+        self.edit_flow_json(self.flow, repo=str(plain))
+        rec = self.begin()
+        self.assertEqual(self.launch.calls, [])
+        self.assertEqual([(s['session'], s['problem']) for s in rec['starts']],
+                         [(None, 'no-folder')])
+        self.assert_gave_up(rec, 'no-folder')
+        self.assertEqual(self.advance(rec)['starts'], rec['starts'])
+
+    def test_a_failed_launch_counts_as_a_start_and_the_folder_comes_back(self):
+        before = os.getcwd()
+        self.launch.fail.append(died('the supervisor exited before it started the runner'))
+        rec = self.begin()
+        self.assertEqual(os.getcwd(), before)
+        self.assertEqual([s['problem'] for s in rec['starts']], ['launch', None])
+        self.assertEqual(rec['starts'][0]['detail'],
+                         'the supervisor exited before it started the runner')
+        self.assertEqual([c['sid'] for c in self.launch.calls],
+                         [s['session'] for s in rec['starts']])
+        self.assertEqual(rec['state'], 'running')
+
+    def test_a_busy_lock_keeps_the_start_and_launches_the_same_id_again(self):
+        self.launch.fail.append(common.LockTimeout('busy'))
+        rec = self.begin()
+        self.assertEqual((rec['state'], len(rec['starts'])), ('starting', 1))
+        rec = self.advance(rec)
+        self.assertEqual(rec['state'], 'running')
+        self.assertEqual([c['sid'] for c in self.launch.calls], [rec['session']] * 2)
+
+
+class Rights(DecisionCase):
+    """The rights of the model: the ones of a ralphex agent, never wider (open question 17)."""
+
+    def test_claude_rights(self):
+        cases = (
+            ('exec claude --doc=a.md --doc "b c.md" -- --dangerously-skip-permissions '
+             '--output-format stream-json --verbose', ['--dangerously-skip-permissions']),
+            ('--permission-mode acceptEdits --verbose', ['--permission-mode', 'acceptEdits']),
+            ('--permission-mode=acceptEdits', ['--permission-mode', 'acceptEdits']),
+            ('--dangerously-skip-permissions --permission-mode plan',
+             ['--dangerously-skip-permissions', '--permission-mode', 'plan']),
+            ('exec claude --doc=--dangerously-skip-permissions -- --verbose', []),
+            ('--output-format stream-json --verbose', []),
+            ('', []), (None, []))
+        for value, wanted in cases:
+            with self.subTest(claude_args=value):
+                self.assertEqual(decide.claude_rights(value), wanted)
+
+    def test_a_router_style_claude_args_gives_only_the_permission_flag(self):
+        self.config('claude_args = exec claude --doc=docs/a.md -- '
+                    '--dangerously-skip-permissions --output-format stream-json --verbose\n')
+        self.begin()
+        command = self.launch.calls[0]['extra']['command']
+        self.assertEqual(command['cli_args'], ['--dangerously-skip-permissions'])
+        self.assertIn('--dangerously-skip-permissions', command['argv'])
+        self.assertFalse([a for a in command['argv'] if 'doc' in a or a == '--verbose'])
+        self.assertEqual((command['executor'], command['runner_command']), ('claude', 'claude'))
+
+    def test_a_claude_args_with_no_permission_flag_adds_none(self):
+        self.config('claude_args = --output-format stream-json --verbose\n')
+        self.begin()
+        command = self.launch.calls[0]['extra']['command']
+        self.assertEqual(command['cli_args'], [])
+        self.assertFalse([a for a in command['argv'] if a.startswith('--')
+                          and a != '--add-dir'])
+
+    def test_codex_with_an_unset_sandbox_gets_full_access(self):
+        self.config('executor = codex\n')
+        rec = self.begin()
+        argv = self.launch.calls[0]['extra']['command']['argv']
+        self.assertEqual(argv, ['/opt/fake/bin/codex', 'exec', '--sandbox', 'danger-full-access',
+                                '--add-dir', str(Path(rec['job']).parent), '--',
+                                decidejob.prompt_for(rec['job'])])
+        self.assertEqual(self.launch.calls[0]['extra']['command']['executor'], 'codex')
+
+    def test_codex_with_a_set_sandbox_keeps_it(self):
+        self.config('executor = codex\ncodex_sandbox = workspace-write\n')
+        self.begin()
+        argv = self.launch.calls[0]['extra']['command']['argv']
+        self.assertEqual(argv[2:4], ['--sandbox', 'workspace-write'])
+
+    def test_a_read_only_codex_sandbox_is_a_failed_start_with_no_retry(self):
+        self.config('executor = codex\ncodex_sandbox = read-only\n')
+        rec = self.begin()
+        self.assertEqual(self.launch.calls, [])
+        self.assertEqual([(s['session'], s['problem']) for s in rec['starts']],
+                         [(None, 'sandbox')])
+        self.assert_gave_up(rec, 'sandbox')
+        self.assertEqual(self.advance(rec)['starts'], rec['starts'])
+
+    def test_find_program_never_takes_a_file_of_the_repository(self):
+        outside = Path(self.tmp.name) / 'tools'
+        for folder in (self.repo / 'bin', outside):
+            folder.mkdir()
+            program = folder / 'claude'
+            program.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            program.chmod(0o755)
+        with mock.patch.dict(os.environ, {'PATH': str(self.repo / 'bin')}):
+            self.assertIsNone(FIND_PROGRAM('claude', str(self.repo)))
+        with mock.patch.dict(os.environ, {
+                'PATH': os.pathsep.join([str(self.repo / 'bin'), str(outside)])}):
+            self.assertEqual(FIND_PROGRAM('claude', str(self.repo)), str(outside / 'claude'))
+
+
+class Advance(DecisionCase):
+    """decide.advance: the result, the retry and the driver question."""
+
+    def test_a_live_session_is_running_and_a_lost_one_is_lost(self):
+        rec = self.begin()
+        self.assertEqual(self.advance(rec)['state'], 'running')
+        sdir = self.folder(rec['session'])
+        common.write_json(sdir / 'state.json', dict(common.read_json(sdir / 'state.json'),
+                                                    pid=dead_pid()))
+        rec = self.advance(rec)
+        self.assertEqual((rec['state'], rec['fix']), ('lost', f"AP resume {rec['session']}"))
+
+    def test_advance_follows_the_resumed_session(self):
+        rec = self.begin()
+        first = rec['session']
+        self.end(rec, status='stopped')
+        self.make_session(self.flow, '29991231-000000-decide-beef', kind='decide',
+                          target=rec['ref'], decision=rec['ref'], restore_from=first,
+                          created=common.now() + 5)
+        rec = self.advance(rec)
+        self.assertEqual((rec['state'], rec['session']),
+                         ('running', '29991231-000000-decide-beef'))
+        self.end(rec, result={'outcome': 'asked', 'summary': 'asked the user',
+                              'qid': f'{self.flow}.q1'})
+        with mock.patch.object(decide, 'check_outcome', return_value=(True, None)):
+            rec = self.advance(rec)
+        self.assertEqual((rec['state'], rec['outcome'], len(rec['starts'])),
+                         ('settled', 'asked', 1))
+
+    def test_each_outcome_gets_recorded(self):
+        cases = (('plan-prompt', {'session': 's', 'prompt': 'p'}, 'answered', None),
+                 ('plan-prompt', {'session': 's', 'prompt': 'p'}, 'asked', 'f.q3'),
+                 ('design-format', {'file': 'docs/designs/x.md'}, 'fixed', None),
+                 ('merge-conflict', {'story': '2'}, 'fixed', None))
+        for event, subject, outcome, qid in cases:
+            with self.subTest(event=event, outcome=outcome):
+                rec = self.begin(event, subject)
+                result = {'outcome': outcome, 'summary': f'the model {outcome} it',
+                          **({'qid': qid} if qid else {})}
+                self.end(rec, result=result)
+                with mock.patch.object(decide, 'check_outcome', return_value=(True, None)):
+                    rec = self.advance(rec)
+                self.assertEqual((rec['state'], rec['outcome'], rec['qid'], rec['check']),
+                                 ('settled', outcome, qid, 'ok'))
+                self.assertEqual(rec['summary'], f'the model {outcome} it')
+                self.assertIn(f'the model {outcome} it',
+                              [e['text'] for e in self.flow_log('decision-model')])
+        self.assertEqual(self.driver_questions(), [])
+
+    def test_an_outcome_that_the_event_does_not_allow_gives_up_with_no_retry(self):
+        rec = self.begin()
+        self.end(rec, result={'outcome': 'fixed', 'summary': 'fixed it'})
+        rec = self.advance(rec)
+        self.assertEqual((rec['check'], len(rec['starts'])), ('outcome', 1))
+        self.assert_gave_up(rec, 'outcome')
+
+    def test_a_missing_result_gets_one_retry_with_the_same_job_and_then_the_question(self):
+        rec = self.begin()
+        job = Path(rec['job']).read_bytes()
+        self.end(rec)
+        rec = self.advance(rec)
+        self.assertEqual((rec['state'], len(rec['starts']), rec['starts'][0]['problem']),
+                         ('running', 2, 'no-result'))
+        first, second = self.launch.calls
+        self.assertNotEqual(first['sid'], second['sid'])
+        self.assertEqual(first['extra'], second['extra'])  # the same argv and job file
+        self.assertEqual(Path(rec['job']).read_bytes(), job)
+        self.assertEqual(self.driver_questions(), [])
+        self.end(rec)
+        rec = self.advance(rec)
+        question = self.assert_gave_up(rec, 'no-result')
+        self.assertEqual(len(self.launch.calls), 2)
+        self.assertNotIn('EVENT-TEXT', json.dumps(question))
+
+    def test_a_wrong_result_is_removed_before_the_retry(self):
+        rec = self.begin()
+        self.end(rec, result='{"outcome": "answered"')
+        rec = self.advance(rec)
+        self.assertEqual(rec['starts'][0]['problem'], 'not-json')
+        self.assertFalse((Path(rec['job']).parent / 'result.json').exists())
+        self.end(rec, result={'outcome': 'gave-up', 'summary': 'no idea'})
+        rec = self.advance(rec)
+        self.assertEqual(rec['starts'][1]['problem'], 'gave-up')
+        self.assert_gave_up(rec, 'gave-up')
+        self.assertIn('no idea', [e['text'] for e in self.flow_log('decision-model')])
+
+    def test_a_failed_session_with_no_result_retries(self):
+        rec = self.begin()
+        self.end(rec, status='failed')
+        rec = self.advance(rec)
+        self.assertEqual((rec['starts'][0]['problem'], len(self.launch.calls)),
+                         ('session-failed', 2))
+
+    def test_a_changed_job_file_gets_no_retry(self):
+        rec = self.begin()
+        Path(rec['job']).write_text('another job', encoding='utf-8')
+        self.end(rec)
+        self.assert_gave_up(self.advance(rec), 'job-changed')
+        self.assertEqual(len(self.launch.calls), 1)
+
+    def test_a_summary_with_a_secret_is_not_kept(self):
+        rec = self.begin()
+        self.end(rec, result={'outcome': 'gave-up',
+                              'summary': 'it needs --api-key sk-live-0123456789abcdef'})
+        rec = self.advance(rec)
+        self.assertNotIn('sk-live', json.dumps([rec, common.read_jsonl(
+            common.flow_dir(self.flow) / 'decisions.jsonl')]))
+
+    def test_one_driver_question_only(self):
+        self.programs.clear()
+        rec = self.begin()
+        for _ in range(2):
+            self.advance(rec)
+        self.assertEqual(len(self.driver_questions()), 1)
+        record = common.read_json(Path(rec['job']).parent / 'decision.json')
+        record['state'] = 'asking'  # a kill came after the question and before the record
+        common.write_json(Path(rec['job']).parent / 'decision.json', record)
+        self.assertEqual(self.advance(rec)['state'], 'settled')
+        self.assertEqual(len(self.driver_questions()), 1)
+
+    def test_a_flow_that_becomes_done_before_the_driver_question_gets_none(self):
+        rec = self.begin()
+        self.end(rec)
+        rec = self.advance(rec)
+        self.edit_flow_json(self.flow, state='done')
+        self.end(rec)
+        rec = self.advance(rec)
+        self.assert_gave_up(rec, 'no-result', asked=False)
+        self.assertEqual(self.flow_json(self.flow)['state'], 'done')
+        self.assertEqual(flows.flow_questions(self.flow), [])
+
+    def test_a_kill_before_the_first_launch_settles_as_interrupted(self):
+        rec = decide.new_record(self.flow, 'plan-prompt', {'session': 's', 'prompt': 'p'}, 60)
+        self.assert_gave_up(self.advance(rec), 'interrupted')
+        self.assertEqual(self.launch.calls, [])
+
+    def test_a_bad_ref_is_refused(self):
+        for ref in ('', 'd1', f'{self.flow}.q1', f'{self.flow}.d9'):
+            with self.subTest(ref=ref), self.assertRaises(decide.DecisionError):
+                decide.advance(ref)
 
 
 if __name__ == '__main__':

@@ -2,9 +2,10 @@
 and the restore of the records that the state folder lost.
 
 The mirror has the layout of the state folder: flows/<flow>/ and sessions/<id>/, with the files
-of MIRRORED only (no lease, no lock). Importing this module puts its functions into the hooks of
-common (on_written, on_appended, on_removed, on_missing, on_sessions). A mirror problem never
-fails the state write or read that led to it.
+of MIRRORED only (no lease, no lock), and the subfolders of the NESTED folders (the
+decisions/<id>/ folders of the decision models). Importing this module puts its functions into
+the hooks of common (on_written, on_appended, on_removed, on_missing, on_sessions). A mirror
+problem never fails the state write or read that led to it.
 
 A log line is appended to the mirror log, never copied over it, so a log that starts again after
 a loss does not replace the long mirror log. A restore adds only the missing files, and a log
@@ -30,6 +31,8 @@ MIRRORED = {
     'sessions': ('session.json', ('session.json', 'state.json', 'decisions.jsonl', 'guard.json',
                                   'switch.json', 'chat-account.json'), ('ops',)),
 }
+# kind: the folders whose subfolders hold plain files, each one mirrored (decisions/<id>/job.md)
+NESTED = {'flows': ('decisions',)}
 
 _mirrors = {}  # state folder of a flow or session: its mirror folder
 _checkouts = {}  # current folder: the common Git folder of its repository
@@ -49,11 +52,16 @@ def _locate(path):
     """(kind, the flow or session folder, the path inside it) of a mirrored state file, or None."""
     path = Path(os.path.abspath(path))
     for kind, (_, files, folders) in MIRRORED.items():
-        for depth in (1, 2):
+        for depth in (1, 2, 3):
             if len(path.parts) < depth + 3 or path.parts[-depth - 2] != kind:
                 continue
             rel = path.parts[-depth:]
-            wanted = rel[0] in files if depth == 1 else rel[0] in folders and _plain(rel[1])
+            if depth == 1:
+                wanted = rel[0] in files
+            elif depth == 2:
+                wanted = rel[0] in folders and _plain(rel[1])
+            else:
+                wanted = rel[0] in NESTED.get(kind, ()) and _plain(rel[1]) and _plain(rel[2])
             folder = path.parents[depth - 1]
             if wanted and folder.parent.parent == _root():
                 return kind, folder, '/'.join(rel)
@@ -129,6 +137,11 @@ def _records(kind, folder):
         if (folder / sub).is_dir():
             out += [f'{sub}/{p.name}' for p in sorted((folder / sub).iterdir())
                     if _plain(p.name) and p.is_file()]
+    for sub in NESTED.get(kind, ()):
+        inner = [d for d in sorted((folder / sub).iterdir()) if _plain(d.name) and d.is_dir()] \
+            if (folder / sub).is_dir() else []
+        out += [f'{sub}/{d.name}/{p.name}' for d in inner for p in sorted(d.iterdir())
+                if _plain(p.name) and p.is_file()]
     return out + ([identity] if (folder / identity).is_file() else [])
 
 

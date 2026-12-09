@@ -1,0 +1,516 @@
+"""The decision model of a flow event: the start, the retry and the driver question (Story 10).
+
+A caller starts a decision model for one event of a flow with `start`, then calls `advance` until
+the decision is `settled`:
+
+    start(flow, event, text, subject) ──► decisions/<id>/: job.md, decision.json, one session
+    advance(ref) ──► running | lost (fix: AP resume <session>) | settled
+                       └─ the session ended: the strict read of result.json, the check of the
+                          outcome; a missing, wrong or `gave-up` result gets one retry with the
+                          same job bytes, else the decision settles `gave-up` with one question
+
+The folder `<flow_dir>/decisions/<id>/` holds `job.md` (the driver writes it once), `result.json`
+(the model) and `decision.json` (the driver: id, flow, event, story, subject, state, starts,
+job_sha, outcome, summary, qid, check, driver_question). The id is `d<N>`, counted under the lock
+of the decisions folder. `ref` (`<flow>.d<N>`) names it outside the flow, and it is the target and
+the `decision` of each session, so two flows of one repository never share a target.
+
+Rules:
+- A flow in `flows.QUIET_STATES` gets no model. `start` checks it first and makes no record.
+  `sessions.launch_supervisor` and `questions.add` reopen a done flow, so the check runs again
+  right before each `launch_reserved` call and each `questions.add` call: a quiet flow then
+  settles `gave-up` with no launch and no question. The window that stays is the time inside
+  `launch_supervisor`; the flow lock of the launch covers it.
+- The rights are the ones of a ralphex agent, never wider (open question 17): for Claude only the
+  permission flags of the effective `claude_args` (`claude_rights`), for Codex `--sandbox <work>`
+  of `capabilities.sandbox_modes`. A read-only Codex sandbox cannot write the result: the start
+  fails with the reason class `sandbox`. Both hosts get `--add-dir <decision folder>`.
+- The model runs in the folder of the event (`folder_of`): the repository of the subject session,
+  else the worktree of the story, else the flow repository; the first that is a Git root.
+- A start launches a reserved session id that the record holds first, so a rerun after a kill
+  starts no second session. A failed start counts as a start. No CLI, a secret in the job, the
+  sandbox, no folder and the flow budget (`MAX_FLOW_STARTS`) settle at once, with no retry.
+- The model summary goes to the flow log only (by `decision-model`). The driver question has
+  fixed text with ids only. Nothing goes through `wake.deliver`.
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+from . import (
+    capabilities, common, decidejob, decidelaunch, docsconfig, flows, gate, guard, hostenv,
+    questions, sessions, toolcheck)
+from .timing import load_policy
+
+STATES = ('starting', 'running', 'lost', 'asking', 'settled')
+DRIVER = 'driver'               # the sender of the driver question
+QUESTION_KEY = 'recovery'       # its decision key: a critical question
+OPTIONS = ['Stop the story', 'Try the decision again']
+# the reason classes that end a decision at once: a retry cannot change them
+NO_RETRY = ('no-cli', 'secret', 'sandbox', 'no-folder', 'budget', 'job-changed', 'interrupted')
+SUBJECT_KEYS = ('session', 'prompt', 'file', 'story', 'pr')
+REF_RE = re.compile(r'(?P<flow>[A-Za-z0-9][A-Za-z0-9._-]*)\.(?P<id>d[0-9]+)')
+ID_RE = re.compile(r'd([0-9]+)')
+SKIP_FLAG = '--dangerously-skip-permissions'
+SKIP_RE = re.compile(r'(?<!\S)--dangerously-skip-permissions(?!\S)')
+MODE_RE = re.compile(r'''(?<!\S)--permission-mode(?:=|\s+)(["']?)([A-Za-z]+)\1(?!\S)''')
+DETAIL_CHARS = 300
+
+
+class DecisionError(ValueError):
+    """A wrong call: an unknown flow, event or decision, or a missing subject key."""
+
+
+def ref_of(flow, did):
+    return f'{flow}.{did}'
+
+
+def parse_ref(ref):
+    """(flow, id) of a decision ref `<flow>.d<N>`."""
+    match = REF_RE.fullmatch(ref or '')
+    if not match:
+        raise DecisionError(f'bad decision id {ref!r}: it looks like <flow>.d<N>')
+    return match['flow'], match['id']
+
+
+def decisions_dir(flow):
+    return common.flow_dir(flow) / 'decisions'
+
+
+def folder(flow, did):
+    return decisions_dir(flow) / did
+
+
+def read_record(flow, did):
+    rec = common.read_json(folder(flow, did) / 'decision.json')
+    if not isinstance(rec, dict):
+        raise DecisionError(f'unknown decision: {ref_of(flow, did)}')
+    return rec
+
+
+def save(rec):
+    common.write_json(folder(rec['flow'], rec['id']) / 'decision.json', rec)
+
+
+def record_lock(flow, did):
+    """The lock of one decision: one start or advance at a time."""
+    return common.file_lock(folder(flow, did) / 'decision.lock')
+
+
+def log(rec, **entry):
+    common.log_decision(common.flow_dir(rec['flow']), decision=rec['ref'], **entry)
+
+
+def flow_quiet(flow):
+    """True when the flow starts no model now: stopping, stopped or done (or gone)."""
+    info = flows.load_flow(flow)
+    return info is None or info.get('state') in flows.QUIET_STATES
+
+
+def subject_of(event, subject):
+    """The subject of the event: each key that it needs, in one line, and the other known keys
+    that the caller gives. DecisionError for an unknown event or a missing key."""
+    spec = decidejob.EVENTS.get(event)
+    if spec is None:
+        raise DecisionError(f"unknown event {event!r}: use {', '.join(decidejob.EVENTS)}")
+    out = {key: common.one_line((subject or {}).get(key)) for key in SUBJECT_KEYS}
+    missing = [key for key in spec.subject if not out[key]]
+    if missing:
+        raise DecisionError(f"the event {event} needs {', '.join('--' + k for k in missing)}")
+    return {key: value for key, value in out.items() if value}
+
+
+def git_root_of(path):
+    """path when it is the top folder of a Git checkout, else None."""
+    if not path or not Path(path).is_dir():
+        return None
+    path = str(Path(path).resolve())
+    return path if common.git_root(path) == path else None
+
+
+def folder_of(flow, subject, info=None):
+    """The folder where the model of the event runs, or None: the first Git root of the
+    repository of the subject session, the worktree of the story and the flow repository."""
+    info = (flows.load_flow(flow) or {}) if info is None else info
+    candidates = []
+    sid = subject.get('session')
+    if sid and common.FLOW_ID_RE.fullmatch(sid):
+        meta = common.read_json(common.state_root() / 'sessions' / sid / 'session.json', {})
+        if isinstance(meta, dict) and meta.get('flow') == flow:
+            candidates.append(meta.get('repo'))
+    if subject.get('story'):
+        step = (info.get('steps') or {}).get(str(subject['story'])) or {}
+        candidates.append(step.get('worktree'))
+    candidates.append(info.get('repo'))
+    return next(filter(None, map(git_root_of, candidates)), None)
+
+
+@contextlib.contextmanager
+def in_folder(path):
+    """Change to path for the block, and back after it."""
+    old = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(old)
+
+
+def claude_rights(claude_args):
+    """The permission flags of an effective claude_args: `--dangerously-skip-permissions` and
+    `--permission-mode <value>`, nothing else. The `--doc` values of agrouter's part (before
+    ' -- ') never count; a value with no separator is read whole."""
+    head, tail = docsconfig.router_split(claude_args)
+    text = f'{docsconfig.DOC_ARG_RE.sub(" ", head)} {tail or ""}'
+    rights = [SKIP_FLAG] if SKIP_RE.search(text) else []
+    modes = MODE_RE.findall(text)
+    return rights + (['--permission-mode', modes[-1][1]] if modes else [])
+
+
+def find_program(name, repo):
+    """The file of name on the PATH of a clean environment, or None. A file of the repository
+    (or a link into it) never counts: repository text is untrusted (toolcheck.lookup)."""
+    env = hostenv.clean_env()
+    path = hostenv.without_session_folders(env.get('PATH', ''), os.environ, env)
+    endings = tuple(e for e in env.get('PATHEXT', '').split(';') if e)
+    host = toolcheck.Host(system=sys.platform, folders=path.split(os.pathsep), env=env,
+                          home=str(Path.home()), cwd=repo, repo=repo,
+                          pathext=endings or toolcheck.PATHEXT)
+    return toolcheck.lookup(name, host)[0]
+
+
+def command_for(workdir, job_path, result_dir):
+    """(command keys of the session, None) or (None, reason class) for a model in workdir.
+
+    The prompt goes before `--add-dir`: `claude --add-dir` takes a list and would read a later
+    prompt as a folder. For Codex the options end with `--` and the prompt comes last.
+    """
+    cfg = gate.effective_config(workdir, ())
+    executor = cfg.get('executor') or 'claude'
+    headless = hostenv.headless_of(executor)
+    program = find_program(headless[0], workdir) if headless else None
+    if not program:
+        return None, 'no-cli'
+    prompt = decidejob.prompt_for(job_path)
+    if executor == 'codex':
+        work = capabilities.sandbox_modes(cfg)[1]
+        if work is None:  # read-only: the model cannot write result.json
+            return None, 'sandbox'
+        rights = ['--sandbox', work]
+        argv = [program, *headless[1:], *rights, '--add-dir', str(result_dir), '--', prompt]
+    else:
+        rights = claude_rights(cfg.get('claude_args'))
+        argv = [program, *headless[1:], prompt, *rights, '--add-dir', str(result_dir)]
+    return {'argv': argv, 'cli_args': rights, 'executor': executor,
+            'runner_command': headless[0], 'policy': load_policy()}, None
+
+
+def flow_starts(flow):
+    """The decision starts of the flow so far, of every decision."""
+    root = decisions_dir(flow)
+    records = (common.read_json(d / 'decision.json', {}) for d in root.iterdir()
+               if ID_RE.fullmatch(d.name)) if root.is_dir() else ()
+    return sum(len(r.get('starts') or []) for r in records if isinstance(r, dict))
+
+
+def new_record(flow, event, subject, timeout):
+    """The record of a new decision, with the next id of the flow (under the ids lock)."""
+    root = common.make_dirs(decisions_dir(flow))
+    with common.file_lock(root / 'ids.lock'):
+        numbers = [int(m[1]) for m in (ID_RE.fullmatch(d.name) for d in root.iterdir()) if m]
+        did = f'd{max(numbers, default=0) + 1}'
+        common.make_dirs(root / did)
+        rec = {'id': did, 'ref': ref_of(flow, did), 'flow': flow, 'event': event,
+               'story': subject.get('story'), 'subject': subject, 'state': 'starting',
+               'created': common.now(), 'timeout_s': timeout,
+               'job': str(root / did / 'job.md'), 'job_sha': None, 'folder': None,
+               'command': None, 'starts': [], 'outcome': None, 'summary': None, 'qid': None,
+               'check': None, 'problem': None, 'driver_question': None}
+        save(rec)
+    return rec
+
+
+def start(flow, event, text, subject, timeout=None):
+    """Start a decision model for one event of the flow; the record (`view`), or None for a
+    quiet flow (no record and no model). DecisionError for a wrong call."""
+    info = flows.load_flow(flow)
+    if info is None:
+        raise DecisionError(f'unknown flow: {flow}')
+    subject = subject_of(event, subject)
+    try:
+        timeout = decidejob.START_TIMEOUT_S if timeout is None else int(timeout)
+    except (TypeError, ValueError):
+        timeout = 0
+    if timeout <= 0:
+        raise DecisionError('the time limit must be a number of seconds over 0')
+    if flow_quiet(flow):
+        return None
+    rec = new_record(flow, event, subject, timeout)
+    with record_lock(flow, rec['id']):
+        first_start(rec, text, info)
+    return view(rec)
+
+
+def first_start(rec, text, info):
+    """Write the job and launch the first start, or settle at once (see NO_RETRY)."""
+    flow = rec['flow']
+    if flow_starts(flow) >= decidejob.MAX_FLOW_STARTS:
+        return settle(rec, 'gave-up', 'budget')
+    workdir = folder_of(flow, rec['subject'], info)
+    if workdir is None:
+        return failed_start(rec, 'no-folder')
+    job_path = Path(rec['job'])
+    job = decidejob.build_job(rec['ref'], flow, rec['event'], rec['subject'], text or '',
+                              decidejob.flow_rules(flow), str(job_path.with_name('result.json')))
+    known = set(decidejob.known_secrets(workdir)) | set(decidejob.known_secrets(info.get('repo')))
+    if decidejob.secret_in(job, sorted(known)):
+        return failed_start(rec, 'secret')  # the text is stored nowhere
+    raw = job.encode('utf-8')
+    common.atomic_write(job_path, raw)
+    command, problem = command_for(workdir, job_path, job_path.parent)
+    rec.update(job_sha=hashlib.sha256(raw).hexdigest(), folder=workdir, command=command)
+    if problem:
+        return failed_start(rec, problem)
+    new_start(rec)
+    return None
+
+
+def failed_start(rec, problem):
+    """A start that never launched: it counts as a start, and the decision settles."""
+    rec['starts'].append({'session': None, 'time': common.now(), 'end': common.now(),
+                          'problem': problem})
+    log(rec, kind='note', by='autopilot', text=f"the start of decision {rec['ref']} failed",
+        reason=problem)
+    return settle(rec, 'gave-up', problem)
+
+
+def new_start(rec):
+    """Reserve a session id in the record, then launch it."""
+    sid = sessions.new_session_id(decidelaunch.KIND)
+    rec['starts'].append({'session': sid, 'time': common.now(), 'end': None, 'problem': None})
+    rec['state'] = 'starting'
+    save(rec)  # first: a rerun after a kill launches this id and no second session
+    log(rec, kind='note', by='autopilot',
+        text=f"started decision {rec['ref']} ({rec['event']}) as session {sid}",
+        reason=f"start {len(rec['starts'])} of {decidejob.MAX_STARTS}")
+    launch(rec)
+
+
+def error_of(out):
+    """The error line that common.die printed, in one bounded line."""
+    for line in reversed(out.getvalue().splitlines()):
+        with contextlib.suppress(ValueError, TypeError, AttributeError):
+            return common.one_line(json.loads(line).get('error'))[:DETAIL_CHARS]
+    return 'the launch ended with no error line'
+
+
+def launch(rec):
+    """Launch the reserved session of the newest start, in the folder of the event. A flow that
+    became quiet gets no launch and settles with no question. A busy lock keeps the start open:
+    the next advance launches the same id."""
+    begun = rec['starts'][-1]
+    if flow_quiet(rec['flow']):  # right before the launch: launch_supervisor reopens a done flow
+        begun.update(end=common.now(), problem='quiet')
+        return settle(rec, 'gave-up', 'quiet')
+    extra = {'command': rec['command'], 'decision': rec['ref'], 'job': rec['job'],
+             'story': rec.get('story'), 'timeout_s': rec['timeout_s']}
+    out = io.StringIO()
+    try:
+        with in_folder(rec['folder']), contextlib.redirect_stdout(out):
+            sessions.launch_reserved(begun['session'], decidelaunch.KIND, rec['ref'],
+                                     list(rec['command'].get('cli_args') or []), 0, rec['flow'],
+                                     extra)
+    except common.LockTimeout:
+        return None
+    except (SystemExit, OSError) as exc:
+        detail = error_of(out) if isinstance(exc, SystemExit) else type(exc).__name__
+        begun.update(end=common.now(), problem='launch', detail=detail)
+        save(rec)
+        log(rec, kind='note', by='autopilot', text=f"the start of decision {rec['ref']} failed",
+            reason=f'launch: {detail}')
+        return after_end(rec, 'launch')
+    rec['state'] = 'running'
+    save(rec)
+    return None
+
+
+def session_files(sid):
+    sdir = common.state_root() / 'sessions' / sid
+    return common.read_json(sdir / 'session.json'), common.read_json(sdir / 'state.json', {}) or {}
+
+
+def advance(ref):
+    """Move the decision one step on and return its view. It is idempotent: a settled decision
+    stays as it is, a live session gives `running` and a lost one `lost` (fix: AP resume)."""
+    flow, did = parse_ref(ref)
+    rec = read_record(flow, did)
+    if rec.get('state') == 'settled':
+        return view(rec)
+    with record_lock(flow, did):
+        rec = read_record(flow, did)
+        step(rec)
+    return view(rec)
+
+
+def step(rec):
+    state = rec.get('state')
+    if state == 'settled':
+        return None
+    if state == 'asking':  # a kill came between the settle and the question
+        return ask(rec)
+    if not rec.get('starts'):  # a kill stopped the first start before its launch
+        return settle(rec, 'gave-up', 'interrupted')
+    begun = rec['starts'][-1]
+    if begun.get('problem'):  # it ended before a model ran, and the retry did not start
+        return after_end(rec, begun['problem'])
+    meta, st = session_files(begun['session'])
+    if not meta or (st.get('status') == 'starting' and not st.get('pid')):
+        return launch(rec)  # a launch that a kill or a busy lock stopped: the same id
+    sid = guard.newest(begun['session'])  # also a session that resumes it
+    meta, st = session_files(sid)
+    if st.get('status') in sessions.ENDED:
+        return ended(rec, begun, sid, st['status'])
+    lost = sessions.session_lost(st)
+    begun['newest'] = sid
+    rec.update(state='lost' if lost else 'running', fix=f'AP resume {sid}' if lost else None)
+    save(rec)
+    return None
+
+
+def read_result(rec):
+    """(result, None) of result.json, or (None, reason class)."""
+    path = folder(rec['flow'], rec['id']) / 'result.json'
+    try:
+        return decidejob.parse_result(path.read_bytes()), None
+    except FileNotFoundError:
+        return None, 'no-result'
+    except OSError:
+        return None, 'unreadable'
+    except decidejob.ResultError as exc:
+        return None, exc.reason
+
+
+def summary_line(rec, summary):
+    """The model summary for the flow log; a summary with a secret is not kept."""
+    known = decidejob.known_secrets(rec.get('folder'))
+    return '[a summary with a secret is not kept]' \
+        if decidejob.secret_in(summary, known) else summary
+
+
+def check_outcome(rec, result):
+    """(ok, reason class) of an outcome against the event. Task 4 adds the checks of the real
+    state; this rule stays: an outcome that the event does not allow is not ok."""
+    if result['outcome'] not in decidejob.EVENTS[rec['event']].outcomes:
+        return False, 'outcome'
+    return True, None
+
+
+def ended(rec, begun, sid, status):
+    """The session of the newest start ended: read and check its result, or retry."""
+    begun.update(end=begun.get('end') or common.now(), status=status, newest=sid)
+    result, problem = read_result(rec)
+    if result is None:
+        if problem == 'no-result' and status != 'done':
+            problem = f'session-{status}'
+        return after_end(rec, problem)
+    summary = summary_line(rec, result['summary'])
+    log(rec, kind='note', by='decision-model', text=summary, reason=result['outcome'])
+    rec['summary'] = summary
+    if result['outcome'] == 'gave-up':
+        return after_end(rec, 'gave-up')
+    ok, why = check_outcome(rec, result)
+    rec['check'] = 'ok' if ok else why
+    if not ok:
+        return settle(rec, 'gave-up', why)
+    rec['qid'] = result['qid']
+    return settle(rec, result['outcome'])
+
+
+def after_end(rec, problem):
+    """A start ended with no usable result: one retry with the same job bytes when the starts,
+    the flow and its budget allow it, else the decision settles `gave-up`."""
+    begun = rec['starts'][-1]
+    begun['problem'] = problem
+    if problem in NO_RETRY or len(rec['starts']) >= decidejob.MAX_STARTS:
+        return settle(rec, 'gave-up', problem)
+    if flow_quiet(rec['flow']):
+        return settle(rec, 'gave-up', problem)
+    if flow_starts(rec['flow']) >= decidejob.MAX_FLOW_STARTS:
+        return settle(rec, 'gave-up', 'budget')
+    job = Path(rec['job'])
+    try:
+        same = hashlib.sha256(job.read_bytes()).hexdigest() == rec.get('job_sha')
+    except OSError:
+        same = False
+    if not same:
+        return settle(rec, 'gave-up', 'job-changed')
+    result = job.with_name('result.json')
+    if result.exists():
+        common.on_removed(result)
+        result.unlink()
+    rec['summary'] = None
+    new_start(rec)
+    return None
+
+
+def settle(rec, outcome, problem=None):
+    """Record the outcome and log it. `gave-up` adds the driver question, unless the flow is
+    quiet."""
+    rec.update(outcome=outcome, problem=problem, fix=None,
+               state='asking' if outcome == 'gave-up' else 'settled')
+    save(rec)
+    log(rec, kind='decision', by='autopilot',
+        text=f"decision {rec['ref']} ({rec['event']}) settled: {outcome}",
+        reason=problem or f"the driver checked the {outcome} outcome")
+    if outcome == 'gave-up':
+        return ask(rec)
+    return None
+
+
+def question_text(rec):
+    """The fixed text of the driver question: the ids only, never model or repository text."""
+    story = f", story {rec['story']}" if rec.get('story') else ''
+    return (f"The decision model found no answer for decision {rec['ref']} "
+            f"(event {rec['event']}{story}). Stop the story, or try the decision again?")
+
+
+def asked_before(rec):
+    """The qid of the driver question of this decision in the queue, or None."""
+    text = question_text(rec)
+    for q in flows.flow_questions(rec['flow']):
+        if q.get('from') == DRIVER and q.get('question') == text:
+            return q['qid']
+    return None
+
+
+def ask(rec):
+    """Add the one driver question of a decision that gave up, then settle it."""
+    qid = asked_before(rec)
+    if qid is None and not flow_quiet(rec['flow']):  # right before: questions.add reopens
+        try:
+            qid = questions.add(rec['flow'], DRIVER, question_text(rec),
+                                'the decision model did not settle the event; the flow '
+                                'decision log has the reason', QUESTION_KEY,
+                                options=OPTIONS, kind='choice', recommend=1)['qid']
+        except (questions.QuestionError, flows.FlowError) as exc:
+            log(rec, kind='note', by='autopilot',
+                text=f"no driver question for decision {rec['ref']}",
+                reason=type(exc).__name__)
+    rec.update(driver_question=qid, state='settled')
+    save(rec)
+    if qid:
+        log(rec, kind='note', by='autopilot',
+            text=f"asked the driver question {qid} for decision {rec['ref']}",
+            reason='the decision gave up')
+    return None
+
+
+def view(rec):
+    """The record with the session of its newest start."""
+    begun = (rec.get('starts') or [{}])[-1]
+    return dict(rec, session=begun.get('newest') or begun.get('session'))
