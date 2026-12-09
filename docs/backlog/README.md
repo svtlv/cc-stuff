@@ -38,6 +38,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
 - [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
+- [Merge the story commits that came after the publish](20261209-autopilot-design-merge-after-publish-commits.md) (P2).
+  `design merge` takes `published_sha`, so a fix commit after the publish stays out of the epic.
   `publish` records `published_status` `stopped`, and `check_run` needs `done`.
 - [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
