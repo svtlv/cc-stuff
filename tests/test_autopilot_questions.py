@@ -1805,6 +1805,18 @@ class SafetyDeadline(Queue):
         sup.save()
         self.assertEqual(self.report(sdir)['auto_answer_in_s'], 600)
 
+    def test_a_held_prompt_that_needs_input_reads_the_queue_not_still_needs_input(self):
+        sdir, sup = self.worker({'kind': 'text', 'prompt': 'Name the table'})
+        self.assertEqual(self.check(sup, 1800), [])
+        self.assertTrue(sup.state['waiting']['needs_input'])
+        sup.save()
+        self.assertIn('still needs input', watch.next_text(self.report(sdir), sdir))
+        self.add('Name?', options=None, recommend=None, recommend_text='users',
+                 session=sdir.name, prompt=sup.state['waiting']['id'], decision='text')
+        shown = watch.next_text(self.report(sdir), sdir)
+        self.assertIn('· in the question queue: its head timer decides', shown)
+        self.assertNotIn('still needs input', shown)
+
     def test_runtime_never_gives_no_safety_deadline(self):
         with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_TIMEOUTS': 'runtime=never'}):
             policy = timing.load_policy()

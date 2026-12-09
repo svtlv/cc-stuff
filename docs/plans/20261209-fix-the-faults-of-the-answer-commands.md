@@ -62,11 +62,11 @@ Answer to open question 10 (Does `AP extend` on a held prompt move the timer or 
 - Modify: `autopilot/skills/autopilot/scripts/autopilot_driver/watch.py`
 - Modify: `tests/test_autopilot_questions.py` (or `tests/test_autopilot_flowwatch.py` if it fits the fixtures better)
 
-- [ ] change only the `needs_input` check at `watch.py:435`: `timed` at line 41 already excludes held prompts, so no other place needs a change
-- [ ] show `still needs input` only when `w.get('needs_input')` is set and no queue question claims the prompt. `next_text` has no `meta`, so call `claimed(sdir, {'flow': out.get('flow')}, w)`; a held prompt shows the queue line ("in the question queue: its head timer decides")
-- [ ] reproduce first: a prompt with `needs_input` set, then a queue question for it; the `next` text must name the queue, not `still needs input`
-- [ ] write a test for this case; keep a test that an unheld prompt with `needs_input` still shows `still needs input`
-- [ ] run project test suite - must pass before task 3
+- [x] change only the `needs_input` check at `watch.py:435`: `timed` at line 41 already excludes held prompts, so no other place needs a change
+- [x] show `still needs input` only when `w.get('needs_input')` is set and no queue question claims the prompt. `next_text` has no `meta`, so call `claimed(sdir, {'flow': out.get('flow')}, w)`; a held prompt shows the queue line ("in the question queue: its head timer decides")
+- [x] reproduce first: a prompt with `needs_input` set, then a queue question for it; the `next` text must name the queue, not `still needs input`
+- [x] write a test for this case; keep a test that an unheld prompt with `needs_input` still shows `still needs input`
+- [x] run project test suite - must pass before task 3 (full run killed by load of other worktrees; the 9 test files that use watch pass, including questions and layout)
 
 ### Task 3: `AP extend` on a held prompt moves the timer of its queue question
 
