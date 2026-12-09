@@ -51,6 +51,35 @@ HELP_LINE_RE = re.compile(r"^run '.+' for more information")
 # what is actually running: the router's selection line, or the codex executor's banner
 SELECTION_RE = re.compile(r'^agrouter: selection: (\{.*\})')
 ROUTER_WARNING_RE = re.compile(r'^agrouter: warning: (.+)')
+# seconds that a router warning ending in ":" waits for its reason before it is posted alone
+WARNING_HOLD_S = 2.0
+WRAP_DEFAULT, WRAP_MIN, WRAP_MARGIN = 58, 40, 22
+
+
+def wrap_width(columns=None):
+    """The width at which the runner wraps agent text: COLUMNS - 22, at least 40.
+
+    ralphex (tag v1.7.0-windows.8, pkg/progress/progress.go; not in this repo) uses 58 when
+    COLUMNS is not set and stdout is a pipe, which is the case for the supervisor. The width
+    comes from the COLUMNS of the environment that the supervisor gives to the runner.
+    """
+    try:
+        return max(WRAP_MIN, int(columns) - WRAP_MARGIN)
+    except (TypeError, ValueError):
+        return WRAP_DEFAULT
+
+
+def continues_wrapped(prev_raw, raw, width=WRAP_DEFAULT):
+    """True when the line `raw` is the wrapped rest of the line `prev_raw` (Rule 2).
+
+    Both are lines without their timestamp. The runner wraps a line when the next word does
+    not fit: the line before is at most `width` long, and it plus a space plus the first word
+    of the next line is longer than `width`. Only the router warning uses this rule.
+    """
+    words = raw.split()
+    if prev_raw is None or not words:
+        return False
+    return len(prev_raw) <= width and len(prev_raw) + 1 + len(words[0]) > width
 
 BANNER_RE = re.compile(r'^(model|reasoning effort): (\S+)$')
 CLAUDE_FAMILY = re.compile(r'(?i)^(opus|sonnet|fable|haiku|claude-)')

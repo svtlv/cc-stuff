@@ -36,7 +36,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 ## Actionable (`worth: yes`)
 
 - [Share limits, quota checks and a run cap per account across projects](20261206-autopilot-multi-project-account-limits.md) (P2).
-- [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
 - [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
 - [Merge the story commits that came after the publish](20261209-autopilot-design-merge-after-publish-commits.md) (P2).

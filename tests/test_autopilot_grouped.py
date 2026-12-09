@@ -371,6 +371,102 @@ class RouterWarning(SupervisorState):
         sup.scan_line('agrouter: warning: Classifier routing failed: no key')
         self.assertNotIn('router_warned', sup.state)
 
+    def feed(self, sup, *texts, end=True):
+        """Give lines to the reader through a pipe, as the runner writes them."""
+        read_end, write_end = os.pipe()
+        sup.proc = types.SimpleNamespace(stdout=os.fdopen(read_end, 'rb'))
+        data = ''.join(f'[26-12-06 09:54:59] {text}\n' for text in texts)
+        os.write(write_end, data.encode())
+        os.close(write_end)
+        self.addCleanup(sup.proc.stdout.close)
+        sup.reader()
+
+    def warnings(self, sup):
+        return [e for e in sup.state['events'] if e['kind'] == 'router-warning']
+
+    def test_the_two_line_warning_gives_one_update_line_with_the_reason(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        self.feed(sup, 'agrouter: warning: claude availability unknown:', 'not_reported',
+                  'agrouter: selection:')
+        warnings = self.warnings(sup)
+        self.assertEqual([e['text'] for e in warnings],
+                         ['claude availability unknown: not_reported'])
+        line = events.event_line(warnings[0])
+        self.assertTrue(line.startswith('⚠ Router: claude availability unknown: not_reported. '))
+        self.assertIn('no quota value', line)
+
+    def test_an_unknown_reason_is_shown_as_it_is(self):
+        line = events.event_line({'kind': 'router-warning',
+                                  'text': 'claude availability unknown: odd_reason'})
+        self.assertEqual(line, '⚠ Router: claude availability unknown: odd_reason')
+
+    def test_a_warning_at_the_end_of_the_output_is_posted_alone(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        self.feed(sup, 'agrouter: warning: claude availability unknown:')
+        self.assertEqual([e['text'] for e in self.warnings(sup)],
+                         ['claude availability unknown:'])
+
+    def test_a_warning_with_its_reason_on_one_line_works_as_before(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        self.feed(sup, 'agrouter: warning: claude availability unknown: not_reported')
+        self.assertEqual([e['text'] for e in self.warnings(sup)],
+                         ['claude availability unknown: not_reported'])
+
+    def test_a_line_that_is_not_a_continuation_posts_the_warning_alone(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        self.feed(sup, 'agrouter: warning: claude availability unknown:',
+                  'task iteration 1 starts here and is long enough to be a new line')
+        self.assertEqual([e['text'] for e in self.warnings(sup)],
+                         ['claude availability unknown:'])
+
+    def test_a_second_warning_in_the_run_gives_no_second_event(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        self.feed(sup, 'agrouter: warning: claude availability unknown:', 'not_reported',
+                  'agrouter: warning: codex availability unknown:', 'not_reported')
+        self.assertEqual(len(self.warnings(sup)), 1)
+
+    def test_a_held_warning_is_posted_by_the_next_scan_line_call(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        sup.scan_line('agrouter: warning: claude availability unknown:')
+        self.assertEqual(self.warnings(sup), [])
+        sup.scan_line('some other line')
+        self.assertEqual([e['text'] for e in self.warnings(sup)],
+                         ['claude availability unknown:'])
+
+    def test_a_held_warning_is_posted_by_the_timer_without_a_further_line(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        sup.scan_line('agrouter: warning: claude availability unknown:')
+        sup.flush_warning(after=patterns.WARNING_HOLD_S)
+        self.assertEqual(self.warnings(sup), [])  # the hold time has not passed
+        with unittest.mock.patch('autopilot_driver.supervisor.scan.now',
+                                 return_value=time.time() + patterns.WARNING_HOLD_S + 1):
+            sup.flush_warning(after=patterns.WARNING_HOLD_S)
+        self.assertEqual([e['text'] for e in self.warnings(sup)],
+                         ['claude availability unknown:'])
+        sup.flush_warning()
+        self.assertEqual(len(self.warnings(sup)), 1)
+
+    def test_the_wrap_width_follows_the_columns_of_the_runner(self):
+        self.assertEqual(patterns.wrap_width(None), 58)
+        self.assertEqual(patterns.wrap_width('100'), 78)
+        self.assertEqual(patterns.wrap_width('50'), 40)
+        self.assertEqual(patterns.wrap_width('wide'), 58)
+
+    def test_the_continuation_rule(self):
+        warning = 'agrouter: warning: claude availability unknown:'
+        self.assertTrue(patterns.continues_wrapped(warning, 'not_reported', 58))
+        self.assertFalse(patterns.continues_wrapped(warning, 'not_reported', 78))  # it fits
+        self.assertFalse(patterns.continues_wrapped('x' * 59, 'not_reported', 58))  # too long
+        self.assertFalse(patterns.continues_wrapped(None, 'not_reported', 58))
+        self.assertFalse(patterns.continues_wrapped(warning, '', 58))
+
+    def test_a_wider_runner_does_not_wrap_the_warning(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        sup.columns = '100'
+        self.feed(sup, 'agrouter: warning: claude availability unknown:', 'not_reported')
+        self.assertEqual([e['text'] for e in self.warnings(sup)],
+                         ['claude availability unknown:'])
+
 
 class AgentTextIsNotAFailure(SupervisorState):
     """Only the footer form of `Failed:` is a runner failure (settled rule, open question 9)."""

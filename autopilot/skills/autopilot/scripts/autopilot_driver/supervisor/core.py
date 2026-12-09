@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 from .. import common, hostenv, loginwait, netwait, resumematch
-from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
+from ..patterns import (
+    CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE, WARNING_HOLD_S)
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
     write_json)
@@ -70,6 +71,10 @@ class SupervisorCore(RestoreMixin):
         self.log = open(self.sdir / 'output.log', 'a', encoding='utf-8')
         # milestones: one event per step start (with its model), task done and commit
         self.sel_lines = None   # lines of a selection JSON printed under its own header
+        self.prev_raw = None    # the last timestamped line, without its timestamp (wrap rule)
+        self.columns = None     # COLUMNS of the runner's environment: it sets the wrap width
+        self.warn_pending = None  # (text, time) of a router warning that waits for its reason
+        self.warn_lock = threading.Lock()  # the reader and the attempt loop both flush it
         self.step = None        # the section running now, announced once its model is known
         self.plan_path = None   # the plan file progress is read from (worktree copy or repo)
         self.plan_tasks = []    # [(title, done, total)] from the last progress read
@@ -235,6 +240,7 @@ class SupervisorCore(RestoreMixin):
         env = self.runner_env()
         env['VISUAL'] = env['EDITOR'] = 'autopilot-editor'
         env['NO_COLOR'] = '1'
+        self.columns = env.get('COLUMNS')
         env['PYTHONUTF8'] = '1'
         env['AUTOPILOT_PYTHON'] = sys.executable
         kwargs = {} if common.WINDOWS else {'start_new_session': True}
@@ -356,6 +362,7 @@ class SupervisorCore(RestoreMixin):
             if prompt:
                 self.handle_prompt(prompt)
             self.check_deadline()
+            self.flush_warning(after=WARNING_HOLD_S)  # a quiet runner after a warning
             if now() - checked >= PROGRESS_S:
                 if self.check_loss(force=True):  # before the progress writes the state
                     break
