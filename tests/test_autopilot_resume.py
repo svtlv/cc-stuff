@@ -1024,6 +1024,13 @@ class ToolsUsed(kill.KillCase):
                     self.assertEqual(capabilities.tools_used(
                         {'executor': executor, 'repo': str(repo),
                          'argv': ['ralphex', '--no-color', self.plan, *argv]}), expected)
+            config.write_text('\n', encoding='utf-8')  # Codex reviews a ralphex run here
+            for executor, expected in (('claude', claude), (None, claude),
+                                       ('codex', ['codex'])):
+                with self.subTest(decide=executor):  # a decision model runs no review
+                    self.assertEqual(capabilities.tools_used(
+                        {'kind': 'decide', 'executor': executor, 'repo': str(repo),
+                         'argv': ['claude', '-p', 'job']}), expected)
             config.unlink()
             config.mkdir()  # a config that cannot be read sets nothing
             self.assertEqual(capabilities.tools_used({'repo': str(repo)}), both)

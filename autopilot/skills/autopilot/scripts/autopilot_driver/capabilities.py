@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import common
+from . import common, decidelaunch
 from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
@@ -421,8 +421,11 @@ def tools_used(meta):
 
     Its executor, and Codex when that is the external review tool of a Claude run. The tool in the
     runner argv wins over the config of the repository; a config that cannot be read counts as one
-    that sets nothing.
+    that sets nothing. A decision model (`decide`) runs no ralphex and no external review: only
+    its executor.
     """
+    if decidelaunch.is_decide(meta):
+        return [meta.get('executor') or 'claude']
     if meta.get('executor') == 'codex':
         return ['codex']  # the Codex executor runs no external review
     argv, tool = [str(arg) for arg in meta.get('argv') or []], None

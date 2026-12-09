@@ -1107,6 +1107,12 @@ print(answer)
 '''
 
 
+def ci_checks(conclusion):
+    """The `gh pr view` answer of an open request with one finished check."""
+    return json.dumps({'state': 'OPEN', 'statusCheckRollup': [
+        {'status': 'COMPLETED', 'conclusion': conclusion}]})
+
+
 class Checks(DecisionCase):
     """decidecheck: each outcome against the real state, through decide.advance."""
 
@@ -1219,7 +1225,8 @@ class Checks(DecisionCase):
                                                      step='2', pid=dead_pid()))
         self.assert_failed(rec, 'no-run')
 
-    def test_fixed_ci_failed_with_a_fake_gh(self):
+    def fake_gh(self):
+        """A fake `gh` on PATH that prints the text of the returned file ('error': it fails)."""
         fakebin = Path(self.tmp.name) / 'ci-bin'
         fakebin.mkdir()
         python_tool(fakebin / 'gh', FAKE_GH)
@@ -1229,10 +1236,42 @@ class Checks(DecisionCase):
             'FAKE_CI_ANSWER': str(answer)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        return answer
 
-        def checks(conclusion):
-            return json.dumps({'state': 'OPEN', 'statusCheckRollup': [
-                {'status': 'COMPLETED', 'conclusion': conclusion}]})
+    def test_ci_checks_that_are_not_final_keep_the_decision_checking(self):
+        answer = self.fake_gh()
+        subject = {'story': '2', 'pr': PR}
+        for rows in ([{'status': 'IN_PROGRESS'}], []):  # the checks run; none started yet
+            with self.subTest(rows=rows):
+                answer.write_text(json.dumps({'state': 'OPEN', 'statusCheckRollup': rows}),
+                                  encoding='utf-8')
+                rec = self.outcome('ci-failed', subject, 'fixed')
+                self.assertEqual((rec['state'], rec['check'], rec.get('outcome')),
+                                 ('checking', 'pending', None))
+                self.assertEqual(self.advance(rec)['state'], 'checking')
+                answer.write_text(ci_checks('SUCCESS'), encoding='utf-8')
+                rec = self.advance(rec)
+                self.assert_kept(rec, 'fixed')
+                self.assertEqual(len(rec['starts']), 1)
+                notes = [e for e in self.flow_log('decision-model')
+                         if e.get('decision') == rec['ref']]
+                self.assertEqual(len(notes), 1)  # the summary is logged once
+
+    def test_ci_checks_that_stay_not_final_fail_after_the_wait(self):
+        answer = self.fake_gh()
+        answer.write_text(json.dumps({'state': 'OPEN', 'statusCheckRollup': [
+            {'status': 'QUEUED'}]}), encoding='utf-8')
+        rec = self.outcome('ci-failed', {'story': '2', 'pr': PR}, 'fixed')
+        self.assertEqual(rec['state'], 'checking')
+        flow, did = decide.parse_ref(rec['ref'])
+        old = decide.read_record(flow, did)
+        old['starts'][-1]['end'] -= decidejob.CHECK_WAIT_S + 1
+        decide.save(old)
+        self.assert_failed(self.advance(rec), 'pending')
+
+    def test_fixed_ci_failed_with_a_fake_gh(self):
+        answer = self.fake_gh()
+        checks = ci_checks
         subject = {'story': '2', 'pr': PR}
         for text, reason in ((checks('SUCCESS'), None), (checks('FAILURE'), 'checks'),
                              ('error', 'lookup')):

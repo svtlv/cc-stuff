@@ -4,10 +4,12 @@ A caller starts a decision model for one event of a flow with `start`, then call
 the decision is `settled`:
 
     start(flow, event, text, subject) ──► decisions/<id>/: job.md, decision.json, one session
-    advance(ref) ──► running | lost (fix: AP resume <session>) | settled
+    advance(ref) ──► running | lost (fix: AP resume <session>) | checking | settled
                        └─ the session ended: the strict read of result.json, the check of the
-                          outcome against the real state (`decidecheck`): a failed check settles
-                          `gave-up`; a missing, wrong or `gave-up` result gets one retry with the
+                          outcome against the real state (`decidecheck`): a state that is not
+                          final yet (the CI of a fix runs) is `checking` until each advance finds
+                          it final, at most `decidejob.CHECK_WAIT_S` after the end of the model;
+                          a failed check settles `gave-up`; a missing, wrong or `gave-up` result gets one retry with the
                           same job bytes, else the decision settles `gave-up` with one question;
                           a session that the user stopped gets no retry
 
@@ -425,13 +427,18 @@ def ended(rec, begun, sid, status):
         if problem == 'no-result' and status != 'done':
             problem = f'session-{status}'
         return after_end(rec, problem)
-    summary = summary_line(rec, result['summary'])
-    log(rec, kind='note', by='decision-model', text=summary, reason=result['outcome'])
-    rec['summary'] = summary
+    if rec.get('state') != 'checking':  # a check again logs the summary no second time
+        summary = summary_line(rec, result['summary'])
+        log(rec, kind='note', by='decision-model', text=summary, reason=result['outcome'])
+        rec['summary'] = summary
     if result['outcome'] == 'gave-up':
         return after_end(rec, 'gave-up')
     ok, why = decidecheck.check(rec, result)  # the real state, never the model text
     rec['check'] = 'ok' if ok else why
+    if why in decidecheck.NOT_FINAL and common.now() - begun['end'] < decidejob.CHECK_WAIT_S:
+        rec.update(state='checking', fix=None)  # the CI of a fix runs: the next advance checks
+        save(rec)
+        return None
     if not ok:
         return settle(rec, 'gave-up', why)
     rec['qid'] = result['qid']

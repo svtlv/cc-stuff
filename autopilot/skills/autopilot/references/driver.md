@@ -1819,7 +1819,7 @@ commands and the tests.
 decide.start ─► decisions/<id>/job.md ─► session (kind decide) ─► result.json
                                                                        │
 decide.advance ◄── strict read, then the check against the real state ─┘
-      ├─► running · lost (fix: AP resume <session>)
+      ├─► running · lost (fix: AP resume <session>) · checking (the CI of a fix runs)
       └─► settled: answered · fixed · asked · gave-up (one driver question)
 ```
 **Note:** the model reads the job file and writes the result file. The driver
@@ -1835,7 +1835,8 @@ The id is `d<N>`, counted under a lock. The ref `<flow>.d<N>` names the
 decision outside its flow. The ref is also the target and the `decision` of each
 of its sessions. The state mirror keeps the three files: a missing record or
 `session.json` asks the mirror first. The `state` is `starting`, `running`,
-`lost`, `asking` (a kill came between the settle and the driver question: the
+`lost`, `checking` (the model ended, and its check waits for a state that is not
+final yet), `asking` (a kill came between the settle and the driver question: the
 next `advance` adds it) or `settled`.
 
 | Rule | Detail |
@@ -1857,7 +1858,7 @@ The events, their subject keys and the checks of the outcomes (`decidecheck.py`)
 | `design-prompt`, `plan-prompt`, `review-choice` | `session`, `prompt` | The session (and the session that resumes it) waits on no prompt with that id and did not fail | Not allowed |
 | `design-format` | `file` (the epic) | Not allowed | `design check` gives `ready` |
 | `run-failed` | `story`, `session` | Not allowed | A newer run session of the story is alive or `done` |
-| `ci-failed` | `story`, `pr` | Not allowed | A lookup of the request finds checks that let it merge. No lookup is not ok (`lookup`) |
+| `ci-failed` | `story`, `pr` | Not allowed | A lookup of the request finds checks that let it merge. No lookup is not ok (`lookup`). Checks that run, or no checks in the first `NO_CHECKS_S` after the end of the model, are not final (`pending`): the decision is `checking`, and each `advance` looks up the request again. At most one hour after the end of the model, the check fails |
 | `merge-conflict` | `story` | Not allowed | The story record has `merged_sha` and no `conflicts` |
 | `plan-change` | `story`, `file` (the plan) | Not allowed | The plan differs from its bytes at the first start, and `check-plan` takes it |
 

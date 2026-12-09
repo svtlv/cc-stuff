@@ -61,6 +61,7 @@ QUESTION_KEY = 'recovery'  # the policy key of a question of the model and of th
 MAX_STARTS = 2           # the starts of one event: one retry with the same job bytes
 MAX_FLOW_STARTS = 30     # the decision starts of one flow
 START_TIMEOUT_S = 1200   # the time limit of one start
+CHECK_WAIT_S = 3600      # the time after the end of a model that a check that is not final waits
 
 TEXT_LIMIT = 12000       # the characters of the event text that the job keeps (head and tail)
 TEXT_MARKER = '[... {n} characters of the event text left out ...]'
