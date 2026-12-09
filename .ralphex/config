@@ -34,6 +34,13 @@ claude_args = exec claude --doc=AGENTS.md --doc=README.md -- --dangerously-skip-
 # ":" clears the global plan_model (opus:high); agrouter chooses model and effort per call
 plan_model = :
 
+# design_model: model to use for design creation (--design) and design review (--design-review)
+# same model[:effort] syntax as plan_model.
+# falls back to plan_model when empty, then to task_model.
+# under the codex executor this selects the codex design creation and review model/effort.
+# ":" clears a global design_model; agrouter chooses model and effort per call, as for plan_model
+design_model = :
+
 # task_model: model to use for task execution
 # same model[:effort] syntax as plan_model. leave empty to use Claude CLI's defaults.
 # under the codex executor this selects the codex task-phase model/effort.
