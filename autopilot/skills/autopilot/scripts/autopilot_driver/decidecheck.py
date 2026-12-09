@@ -24,7 +24,8 @@ from pathlib import Path
 from . import ciwait, common, decidejob, design, flows, guard, plancheck, sessions
 
 PLAN_PASSES = ('ready', 'warnings')  # the verdicts of plancheck.check_plan that a runner takes
-NOT_FINAL = ('pending',)  # the reason classes of a state that can still change: check again
+# the reason classes of a state that can still change: check again, up to CHECK_WAIT_S
+NOT_FINAL = ('pending', 'lookup')
 
 
 def subject_path(rec):
@@ -121,14 +122,19 @@ def checks_pass(rec, _result):
 
     The rules of the CI wait (`ciwait.advance`) apply: checks that run, or no checks within
     `ciwait.NO_CHECKS_S` of the end of the model (the host has not started the checks of the
-    fix yet), are not final (`pending`)."""
+    fix yet), are not final (`pending`). Checks that fail within `ciwait.POLL_S` of the end can
+    be the old checks of the head before the push: not final either. A failed lookup (the
+    network, a time limit) is not final (`lookup`)."""
     found = ciwait.look_up(rec['subject']['pr'], rec.get('folder'))
     if found is None:
         return False, 'lookup'
-    end = (rec.get('starts') or [{}])[-1].get('end') or common.now()
-    if not ciwait.advance({'t': end}, found, common.now()).get('result'):
+    now = common.now()
+    end = (rec.get('starts') or [{}])[-1].get('end') or now
+    if not ciwait.advance({'t': end}, found, now).get('result'):
         return False, 'pending'
-    return (True, None) if ciwait.allows_merge({'checks': found}) else (False, 'checks')
+    if ciwait.allows_merge({'checks': found}):
+        return True, None
+    return False, 'pending' if now - end < ciwait.POLL_S else 'checks'
 
 
 def merged(rec, _result):

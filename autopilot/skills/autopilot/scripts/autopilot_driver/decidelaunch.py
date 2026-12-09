@@ -7,7 +7,9 @@ resume and of the watchdog do not apply to it:
     command       the argv and its keys for `sessions.launch_session`, in place of
                   `sessions.ralphex_command`: from `extra['command']` at a start, else from the
                   session.json of `restore_from` (a resume or a watchdog restart). A decision
-                  model whose program is gone is an error: ralphex never replaces it
+                  model whose program is gone is an error: ralphex never replaces it. A resume
+                  makes the result folder `OUT_DIR` again (a restore from the mirror brings
+                  back files only)
     prepare       the extra of the session: no `command` key, no `step` key (a decide session is
                   not the session of a story step), and `wake` `off`
     resume_skips  a resume skips the checks of a story run (`uncommitted.resume_lost`,
@@ -23,6 +25,7 @@ Layer: below `sessions`, `control`, `watchdog`, `flowwatch`, `recover` and `supe
 imports neither `sessions` nor `watchdog`.
 """
 import os
+from pathlib import Path
 import shutil
 
 from . import common
@@ -31,6 +34,7 @@ KIND = 'decide'
 # the keys of session.json that the command gives
 COMMAND_KEYS = ('argv', 'cli_args', 'executor', 'runner_command', 'policy')
 DROPPED = ('command', 'step')  # the extra keys that a decide session never records
+OUT_DIR = 'out'  # the folder of a decision, beside its job.md, that the model may write
 
 
 def is_decide(meta_or_kind):
@@ -59,7 +63,19 @@ def command(kind, extra, cli_args):
     program = found['argv'][0]
     if not (os.path.exists(program) or shutil.which(program)):
         common.die(f'cannot resume {source}: its decision model {program} is gone')
+    make_out_dir(old.get('job'))
     return found, []
+
+
+def make_out_dir(job):
+    """Make the result folder beside the job file of a decision (its `--add-dir`), when the job
+    file is in the state folder."""
+    if not isinstance(job, str) or not job:
+        return
+    folder = Path(os.path.abspath(job)).parent
+    root = Path(os.path.abspath(common.state_root()))
+    if root in folder.parents:
+        common.make_dirs(folder / OUT_DIR)
 
 
 def keys_of(record, cli_args, problem):

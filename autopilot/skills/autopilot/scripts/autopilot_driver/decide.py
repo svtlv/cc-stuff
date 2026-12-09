@@ -69,7 +69,7 @@ SKIP_FLAG = '--dangerously-skip-permissions'
 SKIP_RE = re.compile(r'(?<!\S)--dangerously-skip-permissions(?!\S)')
 MODE_RE = re.compile(r'''(?<!\S)--permission-mode(?:=|\s+)(["']?)([A-Za-z]+)\1(?!\S)''')
 DETAIL_CHARS = 300
-OUT_DIR = 'out'  # the folder of a decision that the model may write: result.json only
+OUT_DIR = decidelaunch.OUT_DIR  # the folder of a decision that the model may write: result.json
 
 
 class DecisionError(ValueError):
@@ -352,6 +352,9 @@ def launch(rec):
         return settle(rec, 'gave-up', 'quiet')
     extra = {'command': rec['command'], 'decision': rec['ref'], 'job': rec['job'],
              'story': rec.get('story'), 'timeout_s': rec['timeout_s']}
+    # the one folder the model may write: also after a restore from the mirror, which brings
+    # back the files only
+    common.make_dirs(result_file(rec['flow'], rec['id']).parent)
     out = io.StringIO()
     try:
         with in_folder(rec['folder']), contextlib.redirect_stdout(out):

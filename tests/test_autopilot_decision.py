@@ -22,7 +22,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, cli, common, control, decide, decidecheck, decidecli, decidejob, decidelaunch,
+    account, ciwait, cli, common, control, decide, decidecheck, decidecli, decidejob,
+    decidelaunch,
     events, flows, flowwatch, grouped, launchlog, questions, recover, report, sessions,
     sleepguard, supervisor, uncommitted, watchdog)
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
@@ -214,6 +215,16 @@ class Launch(DecideCase):
         self.assertEqual((meta['wake'], meta['restore_from']),
                          ('off', '20261209-100000-decide-0001'))
         self.assertNotIn('step', meta)
+
+    def test_a_resume_makes_the_result_folder_beside_the_job_again(self):
+        job = common.flow_dir(self.flow) / 'decisions' / DID / 'job.md'
+        outside = self.repo / 'elsewhere' / 'job.md'  # not in the state folder: no folder
+        for sid, path, made in (('20261209-100000-decide-0001', job, True),
+                                ('20261209-100000-decide-0002', outside, False)):
+            with self.subTest(made=made):
+                self.decide_session(sid, job=str(path))
+                self.start({'restore_from': sid, **FIELDS})
+                self.assertEqual((path.parent / decide.OUT_DIR).is_dir(), made)
 
     def test_a_resume_whose_program_is_gone_is_an_error(self):
         self.decide_session('20261209-100000-decide-0001',
@@ -986,6 +997,15 @@ class Advance(DecisionCase):
         self.assert_gave_up(rec, 'gave-up')
         self.assertIn('no idea', [e['text'] for e in self.flow_log('decision-model')])
 
+    def test_a_retry_makes_the_result_folder_again(self):
+        rec = self.begin()
+        out = decide.result_file(self.flow, rec['id']).parent
+        out.rmdir()  # a restore from the mirror brings back the files only
+        self.end(rec)
+        rec = self.advance(rec)
+        self.assertEqual((rec['state'], len(rec['starts'])), ('running', 2))
+        self.assertTrue(out.is_dir())
+
     def test_a_failed_session_with_no_result_retries(self):
         rec = self.begin()
         self.end(rec, status='failed')
@@ -1279,31 +1299,52 @@ class Checks(DecisionCase):
                          if e.get('decision') == rec['ref']]
                 self.assertEqual(len(notes), 1)  # the summary is logged once
 
-    def test_ci_checks_that_stay_not_final_fail_after_the_wait(self):
-        answer = self.fake_gh()
-        answer.write_text(json.dumps({'state': 'OPEN', 'statusCheckRollup': [
-            {'status': 'QUEUED'}]}), encoding='utf-8')
-        rec = self.outcome('ci-failed', {'story': '2', 'pr': PR}, 'fixed')
-        self.assertEqual(rec['state'], 'checking')
+    def model_ended_long_ago(self, rec, seconds):
+        """Move the end of the newest start of the decision back by seconds."""
         flow, did = decide.parse_ref(rec['ref'])
         old = decide.read_record(flow, did)
-        old['starts'][-1]['end'] -= decidejob.CHECK_WAIT_S + 1
+        old['starts'][-1]['end'] -= seconds
         decide.save(old)
-        self.assert_failed(self.advance(rec), 'pending')
 
-    def test_fixed_ci_failed_with_a_fake_gh(self):
+    def test_ci_checks_that_stay_not_final_fail_after_the_wait(self):
         answer = self.fake_gh()
-        checks = ci_checks
         subject = {'story': '2', 'pr': PR}
-        for text, reason in ((checks('SUCCESS'), None), (checks('FAILURE'), 'checks'),
-                             ('error', 'lookup')):
+        queued = json.dumps({'state': 'OPEN', 'statusCheckRollup': [{'status': 'QUEUED'}]})
+        for text, reason in ((queued, 'pending'), ('error', 'lookup')):
             with self.subTest(reason=reason):
                 answer.write_text(text, encoding='utf-8')
                 rec = self.outcome('ci-failed', subject, 'fixed')
-                if reason:
-                    self.assert_failed(rec, reason)
-                else:
-                    self.assert_kept(rec, 'fixed')
+                self.assertEqual((rec['state'], rec['check']), ('checking', reason))
+                self.model_ended_long_ago(rec, decidejob.CHECK_WAIT_S + 1)
+                self.assert_failed(self.advance(rec), reason)
+
+    def test_a_failed_lookup_or_early_failed_checks_keep_the_decision_checking(self):
+        answer = self.fake_gh()
+        subject = {'story': '2', 'pr': PR}
+        # a lookup that failed once; failed checks right after the end can be those of the
+        # head before the push of the model
+        for text, reason in (('error', 'lookup'), (ci_checks('FAILURE'), 'pending')):
+            with self.subTest(reason=reason), mock.patch.object(ciwait, 'POLL_S', 60):
+                answer.write_text(text, encoding='utf-8')
+                rec = self.outcome('ci-failed', subject, 'fixed')
+                self.assertEqual((rec['state'], rec['check'], rec.get('outcome')),
+                                 ('checking', reason, None))
+                answer.write_text(ci_checks('SUCCESS'), encoding='utf-8')
+                rec = self.advance(rec)
+                self.assert_kept(rec, 'fixed')
+                self.assertEqual(len(rec['starts']), 1)
+
+    def test_fixed_ci_failed_with_a_fake_gh(self):
+        answer = self.fake_gh()
+        subject = {'story': '2', 'pr': PR}
+        answer.write_text(ci_checks('SUCCESS'), encoding='utf-8')
+        self.assert_kept(self.outcome('ci-failed', subject, 'fixed'), 'fixed')
+        answer.write_text(ci_checks('FAILURE'), encoding='utf-8')
+        with mock.patch.object(ciwait, 'POLL_S', 60):
+            rec = self.outcome('ci-failed', subject, 'fixed')
+            self.assertEqual(rec['check'], 'pending')
+            self.model_ended_long_ago(rec, 61)  # now the failed checks are those of the fix
+            self.assert_failed(self.advance(rec), 'checks')
 
     def test_fixed_merge_conflict(self):
         self.edit_flow_json(self.flow, steps={'2': {'state': 'blocked', 'conflicts': ['a.py']}})

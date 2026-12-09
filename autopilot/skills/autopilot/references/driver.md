@@ -1833,8 +1833,9 @@ keeps an outcome only when the real state shows it.
 
 The id is `d<N>`, counted under a lock. The ref `<flow>.d<N>` names the
 decision outside its flow. The ref is also the target and the `decision` of each
-of its sessions. The state mirror keeps `job.md` and `decision.json`: a missing record or
-`session.json` asks the mirror first. The `state` is `starting`, `running`,
+of its sessions. The state mirror keeps `job.md`, `out/result.json` and `decision.json`: a missing record or
+`session.json` asks the mirror first. Each launch and each resume makes the `out/` folder
+again, because a restore brings back files only. The `state` is `starting`, `running`,
 `lost`, `checking` (the model ended, and its check waits for a state that is not
 final yet), `asking` (a kill came between the settle and the driver question: the
 next `advance` adds it) or `settled`.
@@ -1858,7 +1859,7 @@ The events, their subject keys and the checks of the outcomes (`decidecheck.py`)
 | `design-prompt`, `plan-prompt`, `review-choice` | `session`, `prompt` | The session (and the session that resumes it) waits on no prompt with that id and did not fail | Not allowed |
 | `design-format` | `file` (the epic) | Not allowed | `design check` gives `ready` |
 | `run-failed` | `story`, `session` | Not allowed | A newer run session of the story is alive or `done` |
-| `ci-failed` | `story`, `pr` | Not allowed | A lookup of the request finds checks that let it merge. No lookup is not ok (`lookup`). Checks that run, or no checks in the first `NO_CHECKS_S` after the end of the model, are not final (`pending`): the decision is `checking`, and each `advance` looks up the request again. At most one hour after the end of the model, the check fails |
+| `ci-failed` | `story`, `pr` | Not allowed | A lookup of the request finds checks that let it merge. A failed lookup is not final (`lookup`). Checks that run, no checks in the first `NO_CHECKS_S` after the end of the model, or failed checks in the first `POLL_S` (they can be the checks of the head before the push), are not final (`pending`): the decision is `checking`, and each `advance` looks up the request again. At most one hour after the end of the model, the check fails with its last reason class (`lookup`, `pending` or `checks`) |
 | `merge-conflict` | `story` | Not allowed | The story record has `merged_sha` and no `conflicts` |
 | `plan-change` | `story`, `file` (the plan) | Not allowed | The plan differs from its bytes at the first start, and `check-plan` takes it |
 
