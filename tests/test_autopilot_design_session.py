@@ -15,7 +15,8 @@ import autopilot_ready  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import capabilities, events, ini, resumematch  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    capabilities, cli, common, designsession, events, flows, ini, resumematch, sessions)
 
 
 class ModelRepo(unittest.TestCase):
@@ -133,6 +134,258 @@ class DesignModelTests(ModelRepo):
         self.assertEqual((phases['design_model']['value'], phases['design_model']['source'],
                           phases['design_model']['mode']), (':', 'local', 'routed'))
         self.assertEqual(self.ap('doctor', '--json')['cli_config']['effective']['design_model'], ':')
+
+
+CAPABLE = {'execution': {'usable': True, 'fallback': None, 'state': True, 'reason': ''},
+           'codex_executor': {}, 'code_review': {'tool': 'none', 'usable': True, 'reason': ''}}
+
+
+class NewCommandTests(ModelRepo):
+    """The runner argv of each plan mode. No tool, login or network check starts."""
+
+    def command(self, mode, args=(), prompt='the task', target='docs/designs/x.md'):
+        with unittest.mock.patch.object(sessions, 'review_capability', return_value=CAPABLE):
+            keys, _ = sessions.new_command('runner', 'plan', target, list(args), str(self.repo),
+                                           prompt, mode)
+        return keys['argv']
+
+    def test_the_argv_of_each_mode(self):
+        wait = '--wait=900s'
+        self.assertEqual(self.command(None, target='t', prompt='P'),
+                         ['runner', '--no-color', '--plan', 'P', wait])
+        self.assertEqual(self.command(False, target='t', prompt='P'),
+                         ['runner', '--no-color', '--plan', 'P', wait])
+        self.assertEqual(self.command('review', target='f.md'),
+                         ['runner', '--no-color', '--plan-review', 'f.md', wait])
+        self.assertEqual(self.command('design', target='t', prompt='P'),
+                         ['runner', '--no-color', '--design', 'P', wait])
+        self.assertEqual(self.command('design-review', target='f.md'),
+                         ['runner', '--no-color', '--design-review', 'f.md', wait])
+
+    def test_the_wait_flag_rules_stay_for_the_design_modes(self):
+        for mode in ('design', 'design-review'):
+            with self.subTest(mode=mode):
+                argv = self.command(mode, args=['--wait=5m'])
+                self.assertEqual(argv[:2], ['runner', '--no-color'])
+                self.assertEqual([a for a in argv if a.startswith('--wait')], ['--wait=5m'])
+
+    def test_a_design_without_a_prompt_takes_the_target(self):
+        self.assertEqual(self.command('design', prompt=None, target='task text')[2:4],
+                         ['--design', 'task text'])
+
+
+class LaunchCase(ModelRepo):
+    """sessions.launch_session in this process with a placeholder runner and supervisor."""
+
+    def setUp(self):
+        super().setUp()
+        state = Path(self.env['AUTOPILOT_STATE_DIR'])
+        patcher = unittest.mock.patch.dict(os.environ, {
+            'AUTOPILOT_STATE_DIR': str(state), 'HOME': self.env['HOME'],
+            'USERPROFILE': self.env['HOME'], 'AUTOPILOT_CONFIG': '/none',
+            'AGROUTER_CONFIG_DIR': str(self.glob / 'r'), 'AUTOPILOT_WATCHDOG': 'off',
+            'AUTOPILOT_WAKE': 'off', 'AUTOPILOT_DESIGN': '1'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for var in [v for v in os.environ if v.startswith('ORCA_')]:
+            patcher = unittest.mock.patch.dict(os.environ)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            os.environ.pop(var)
+        self.state = state
+        self.repo = self.repo.resolve()
+        for cmd in (['git', 'config', 'user.email', 'a@b.c'], ['git', 'config', 'user.name', 'a'],
+                    ['git', 'commit', '-q', '--allow-empty', '-m', 'init']):
+            subprocess.run(cmd, cwd=self.repo, check=True)
+        (self.repo / 'docs/designs').mkdir(parents=True)
+        (self.repo / 'docs/designs/x.md').write_text('# Epic\n', encoding='utf-8')
+        before = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, before)
+        self.alive = []
+        job = unittest.mock.Mock(pid=os.getpid(), method='popen')
+
+        def start(sdir, repo, flow):
+            # the supervisor registers its pid and token; this one is the test process
+            st = common.read_json(sdir / 'state.json', {})
+            common.write_json(sdir / 'state.json', dict(st, pid=os.getpid(), status='running'))
+            return job
+
+        for name, value in (('require_tools', 'runner'), ('require_setup', None)):
+            patcher = unittest.mock.patch.object(sessions, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = unittest.mock.patch.object(sessions, 'launch_supervisor', side_effect=start)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = unittest.mock.patch.object(sessions, 'review_capability',
+                                             return_value=CAPABLE)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_cmd(self, fn, **kw):
+        """(result, error) of a design command; the error is what die printed."""
+        ns = unittest.mock.Mock(flow=kw.pop('flow', 'f1'), max_restarts=2, cli_args=[],
+                                no_context=kw.pop('no_context', False), **kw)
+        out = []
+        with unittest.mock.patch.object(common, 'emit', side_effect=out.append), \
+                unittest.mock.patch.object(sessions, 'emit', side_effect=out.append):
+            try:
+                fn(ns)
+            except SystemExit:
+                return None, out[-1]['error']
+        return out[-1], None
+
+    def folders(self):
+        root = self.state / 'sessions'
+        return sorted(p.name for p in root.iterdir()) if root.exists() else []
+
+    def meta(self, result):
+        return common.read_json(Path(result['state_dir']) / 'session.json')
+
+    def make_flow(self, state='active', kind='complex'):
+        info = flows.start_flow(kind, 'task', str(self.repo), flow='f1')
+        if state != 'active':
+            with flows.edit_flow('f1') as data:
+                data['state'] = state
+        return info
+
+
+class DesignSessionTests(LaunchCase):
+    def test_design_create_starts_a_plan_session_with_mode_design(self):
+        self.make_flow()
+        result, error = self.run_cmd(designsession.cmd_design_create, desc='add caching')
+        self.assertIsNone(error)
+        self.assertEqual(result['mode'], 'design')
+        meta = self.meta(result)
+        self.assertEqual((meta['kind'], meta['mode'], meta['target']), ('plan', 'design',
+                                                                       'add caching'))
+        self.assertEqual(meta['argv'][1:4], ['--no-color', '--design', meta['argv'][3]])
+        self.assertTrue(meta['argv'][3].startswith('add caching '))  # the context block follows
+        self.assertGreater(len(meta['argv'][3]), len('add caching '))
+        self.assertNotIn('plan_file', common.read_json(Path(result['state_dir']) / 'state.json'))
+        self.assertEqual(sessions.list_sessions(str(self.repo))[0]['mode'], 'design')
+
+    def test_no_context_sends_the_bare_task(self):
+        self.make_flow()
+        result, _ = self.run_cmd(designsession.cmd_design_create, desc='add caching', no_context=True)
+        self.assertEqual(self.meta(result)['argv'][1:4], ['--no-color', '--design', 'add caching'])
+        self.assertIsNone(self.meta(result)['context'])
+
+    def test_design_review_has_no_context_block_and_reads_no_approval(self):
+        self.make_flow()
+        result, error = self.run_cmd(designsession.cmd_design_review, file='docs/designs/x.md')
+        self.assertIsNone(error)
+        meta = self.meta(result)
+        self.assertEqual(meta['argv'][1:4], ['--no-color', '--design-review', 'docs/designs/x.md'])
+        self.assertEqual(meta['mode'], 'design-review')
+        self.assertEqual(sessions.list_sessions(str(self.repo))[0]['mode'], 'design-review')
+
+    def test_a_missing_file_is_an_error(self):
+        self.make_flow()
+        result, error = self.run_cmd(designsession.cmd_design_review, file='docs/designs/none.md')
+        self.assertIsNone(result)
+        self.assertIn('design file not found', error)
+        self.assertEqual(self.folders(), [])
+
+    def test_an_old_runner_refuses_both_commands_and_makes_no_folder(self):
+        self.make_flow()
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': '0'}):
+            for fn, kw in ((designsession.cmd_design_create, {'desc': 'task'}),
+                           (designsession.cmd_design_review, {'file': 'docs/designs/x.md'})):
+                result, error = self.run_cmd(fn, **kw)
+                self.assertIsNone(result)
+                self.assertIn('has no --design', error)
+                self.assertIn('v1.7.0-windows.7', error)
+                self.assertIn('autopilot-setup', error)
+        self.assertEqual(self.folders(), [])
+
+    def test_a_second_active_session_of_the_same_target_is_refused(self):
+        self.make_flow()
+        self.assertIsNone(self.run_cmd(designsession.cmd_design_create, desc='task')[1])
+        _, error = self.run_cmd(designsession.cmd_design_create, desc='task')
+        self.assertIn('session already active for this target', error)
+        self.assertIsNone(self.run_cmd(designsession.cmd_design_create, desc='other task')[1])
+        self.assertIsNone(self.run_cmd(designsession.cmd_design_review, file='docs/designs/x.md')[1])
+        for name in ('docs/designs/x.md', './docs/designs/x.md'):
+            _, error = self.run_cmd(designsession.cmd_design_review, file=name)
+            self.assertIn('session already active for this target', error, name)
+
+    def test_a_plan_and_a_plan_review_never_block_a_design_start(self):
+        self.make_flow()
+        review = unittest.mock.Mock(flow='f1', max_restarts=2, cli_args=[],
+                                    plan='docs/designs/x.md')
+        plan = unittest.mock.Mock(flow='f1', max_restarts=2, cli_args=[], desc='task',
+                                  step=None, no_context=True)
+        with unittest.mock.patch.object(sessions, 'emit'):
+            sessions.cmd_plan_review(review)
+            sessions.cmd_plan(plan)
+        self.assertIsNone(self.run_cmd(designsession.cmd_design_review, file='docs/designs/x.md')[1])
+        self.assertIsNone(self.run_cmd(designsession.cmd_design_create, desc='task', no_context=True)[1])
+        self.assertEqual(len(self.folders()), 4)
+
+    def test_a_finished_session_blocks_nothing(self):
+        self.make_flow()
+        result, _ = self.run_cmd(designsession.cmd_design_review, file='docs/designs/x.md')
+        path = Path(result['state_dir']) / 'state.json'
+        common.write_json(path, dict(common.read_json(path), status='done'))
+        (self.repo / 'docs/designs/x.md').write_text('# Epic\nedited\n', encoding='utf-8')
+        self.assertIsNone(self.run_cmd(designsession.cmd_design_review, file='docs/designs/x.md')[1])
+
+    def test_a_pending_and_a_stopping_flow_are_refused_as_for_plan(self):
+        for kind, state in (('pending', 'active'), ('complex', 'stopping')):
+            with self.subTest(kind=kind, state=state):
+                self.make_flow(state, kind)
+                for fn, kw in ((designsession.cmd_design_create, {'desc': 'task'}),
+                               (designsession.cmd_design_review, {'file': 'docs/designs/x.md'})):
+                    result, error = self.run_cmd(fn, **kw)
+                    self.assertIsNone(result)
+                    self.assertIn('flow f1', error)
+                self.assertEqual(self.folders(), [])
+                common.flow_dir('f1').joinpath('flow.json').unlink()
+
+    def test_a_design_session_gets_no_plan_review_note(self):
+        self.make_flow()
+        with unittest.mock.patch.object(sessions, 'runner_has_plan_review', return_value=False):
+            result, error = self.run_cmd(designsession.cmd_design_create, desc='task')
+        self.assertIsNone(error)
+        self.assertIsNone(self.meta(result)['plan_review'])
+        log = (Path(result['state_dir']) / 'decisions.jsonl')
+        self.assertNotIn('plan review', log.read_text(encoding='utf-8') if log.exists() else '')
+
+    def test_the_resume_carries_the_mode_and_the_same_argv(self):
+        self.make_flow()
+        result, _ = self.run_cmd(designsession.cmd_design_create, desc='task', no_context=True)
+        old = self.meta(result)
+        from autopilot_driver import control
+        extra = dict(control.resume_extra(old), restore_from=result['session'])
+        self.assertEqual(extra['mode'], 'design')
+        with unittest.mock.patch.object(sessions, 'new_command') as fresh:
+            # the old session is alive here (it is this process): end it for the test
+            path = Path(result['state_dir']) / 'state.json'
+            common.write_json(path, dict(common.read_json(path), status='stopped'))
+            new = sessions.launch_session('plan', old['target'], old['cli_args'], 2, 'f1', extra,
+                                          None)
+        fresh.assert_not_called()
+        self.assertEqual(self.meta(new)['argv'], old['argv'])
+        self.assertEqual(self.meta(new)['mode'], 'design')
+
+
+class ParserTests(unittest.TestCase):
+    def test_the_parser_takes_the_new_commands_and_flags(self):
+        parser = cli.build_parser()
+        args = parser.parse_args(['design', 'create', '--desc', 'x', '--flow', 'f'])
+        self.assertEqual((args.desc, args.flow, args.max_restarts, args.no_context),
+                         ('x', 'f', 2, False))
+        self.assertIs(args.fn, designsession.cmd_design_create)
+        args = parser.parse_args(['design', 'review', 'e.md', '--flow', 'f', '--max-restarts', '4'])
+        self.assertEqual((args.file, args.flow, args.max_restarts), ('e.md', 'f', 4))
+        self.assertIs(args.fn, designsession.cmd_design_review)
+        for argv in (['design', 'create', '--flow', 'f'], ['design', 'create', '--desc', 'x'],
+                     ['design', 'review', 'e.md']):
+            with self.subTest(argv=argv), unittest.mock.patch('sys.stderr'):
+                with self.assertRaises(SystemExit):
+                    parser.parse_args(argv)
 
 
 if __name__ == '__main__':

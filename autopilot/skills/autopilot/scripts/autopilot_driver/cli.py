@@ -3,7 +3,7 @@ import argparse
 import functools
 import sys
 
-from . import common, flowdone, setupcli, waitcli
+from . import common, designsession, flowdone, setupcli, waitcli
 from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
@@ -326,6 +326,7 @@ def build_parser(description=None):
     s.add_argument('--worker', metavar='LABEL',
                    help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_design_check)
+    designsession.add_parsers(design)
     s = design.add_parser('step', help='set the state of one design step (story) of a flow')
     s.add_argument('step', help='the step id, for example 3 or 6a')
     s.add_argument('--flow', required=True)

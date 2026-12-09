@@ -18,7 +18,8 @@ from .findcli import find_cli
 from .timing import load_policy
 from .capabilities import (
     base_command, codex_fallback_args, codex_fallback_blocker, review_capability,
-    runner_has_plan_review, sandbox_advice)
+    runner_has_design, runner_has_plan_review, sandbox_advice)
+from .events import DESIGN_MODES
 from .ini import redact
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
@@ -56,7 +57,8 @@ def list_sessions(repo=None, all_repos=False):
         st = read_json(d / 'state.json', {})
         out.append({'session': d.name, 'kind': meta['kind'], 'target': meta.get('target'),
                     'status': st.get('status'), 'alive': session_active(st),
-                    'created': meta.get('created_iso')})
+                    'created': meta.get('created_iso'),
+                    **({'mode': meta['mode']} if meta.get('mode') else {})})
     return out
 
 
@@ -327,6 +329,7 @@ def session_result(sdir, meta, st, method=None):
             'command': ' '.join(meta['argv']),
             'executor': meta.get('executor'),
             'executor_fallback_reason': meta.get('executor_fallback_reason'),
+            **({'mode': meta['mode']} if meta.get('mode') else {}),
             **({'plan_review': meta.get('plan_review')} if meta.get('kind') == 'plan' else {})}
 
 
@@ -351,7 +354,7 @@ def finish_launch(sdir, meta, flow):
     return session_result(sdir, meta, st)
 
 
-def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing=False):
+def new_command(cli, kind, target, cli_args, repo, prompt, mode, existing=False):
     """(session.json keys, decisions to log) of a new session: the runner argv with the flags
     that autopilot adds, and the executor that is usable now (none ends the command). A login
     that the driver cannot check never ends it. existing: a session of an existing flow, which
@@ -386,7 +389,8 @@ def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing
                           f"{failed['reason']}; {sandbox_advice(failed)}", 'note'))
     argv = [cli, '--no-color']
     if kind == 'plan':
-        argv += ['--plan-review', target] if review_only else ['--plan', prompt or target]
+        argv += {'review': ['--plan-review', target], 'design-review': ['--design-review', target],
+                 'design': ['--design', prompt or target]}.get(mode, ['--plan', prompt or target])
     else:
         argv += [target]
     if not any(a == '--wait' or a.startswith('--wait=') for a in cli_args) \
@@ -454,17 +458,22 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         meta = read_json(sdir / 'session.json')
         if meta:
             return finish_launch(sdir, meta, flow)
+    mode = (extra or {}).get('mode')
+    review_only, design = mode == 'review', mode in DESIGN_MODES
+    if design and runner_has_design(cli) is False:
+        die(f'{Path(cli).name} has no --design (v1.7.0-windows.7+): upgrade with autopilot-setup')
+    key = (lambda t: resumematch.target_key(repo, t)) if mode == 'design-review' else str
     for s in list_sessions(repo):
-        if s['alive'] and s['kind'] == kind and s['target'] == target:
+        if s['alive'] and s['kind'] == kind and s.get('mode') == mode \
+                and key(s['target']) == key(target):
             die(f"session already active for this target: {s['session']}")
-    review_only = (extra or {}).get('mode') == 'review'
     source = (extra or {}).get('restore_from')
     command, decisions = resumed_command(source, cli) if source else new_command(
-        cli, kind, target, cli_args, repo, prompt, review_only, flow_exists(flow, repo))
+        cli, kind, target, cli_args, repo, prompt, mode, flow_exists(flow, repo))
     # a resume keeps the argv, so a changed config can still change what the runner starts
     command['executor'], command['runner_command'] = runner_of(repo, command['argv'])
     decisions += resumematch.start_decisions(list_sessions(repo), kind, repo, target, command,
-                                             source)
+                                             source, mode)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
@@ -472,7 +481,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         common.on_removed(sdir)
         shutil.rmtree(sdir)
     common.make_dirs(sdir / 'inbox')
-    review_native = runner_has_plan_review(cli) if kind == 'plan' else None
+    review_native = runner_has_plan_review(cli) if kind == 'plan' and not design else None
     if review_only and review_native is False:
         die(f"{Path(cli).name} has no --plan-review (it needs v1.7.0-windows.4 or newer): "
             'upgrade it with autopilot-setup')
@@ -502,7 +511,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
                                      **({'plan_file': target} if review_only else {})})
     log_decision(sdir, kind='note', by='autopilot', text=f'account: {account.label(record)}',
                  reason='the supervisor and the runner run under this account')
-    if kind == 'plan' and review_native is False:
+    if review_native is False and kind == 'plan':
         log_decision(sdir, kind='note', by='autopilot',
                      text='the runner has no plan review: the plan gets no review by another model',
                      reason=f'{Path(cli).name} is older than v1.7.0-windows.4; upgrade it with '
@@ -589,4 +598,3 @@ def cmd_plan_review(args):
     require_setup(args.flow, args.cli_args)
     start_session('plan', args.plan, args.cli_args, args.max_restarts, args.flow,
                   extra={'mode': 'review'})
-

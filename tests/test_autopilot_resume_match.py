@@ -896,6 +896,25 @@ class WhatAStartCompares(unittest.TestCase):
             self.assertEqual(before['created'], 3)
             self.assertIsNone(resumematch.session_before(entries, 'review', repo, 'add caching'))
 
+    def test_the_session_before_keeps_the_modes_apart(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo, entries = str(ROOT), []
+        for name, mode, created in (('plain', None, 1), ('review', 'review', 2),
+                                    ('design', 'design', 3), ('check', 'design-review', 4)):
+            sdir = Path(tmp.name) / 'sessions' / name
+            sdir.mkdir(parents=True)
+            (sdir / 'session.json').write_text(json.dumps(
+                {'repo': repo, 'target': 'add caching', 'created': created,
+                 **({'mode': mode} if mode else {})}), encoding='utf-8')
+            entries.append({'session': name, 'kind': 'plan', 'status': 'stopped'})
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': tmp.name}):
+            for mode, name in ((None, 'plain'), ('review', 'review'), ('design', 'design'),
+                               ('design-review', 'check')):
+                before = resumematch.session_before(entries, 'plan', repo, 'add caching', mode)
+                self.assertEqual(before['created'], {'plain': 1, 'review': 2, 'design': 3,
+                                                     'check': 4}[name], mode)
+
     def test_the_text_of_a_plan_description_stays_as_it_is(self):
         for text in ('add caching', 'add caching ' + 'x' * 5000, None):
             self.assertEqual(resumematch.target_key(str(ROOT), text), text)

@@ -1,0 +1,49 @@
+"""`design create` and `design review`: the design sessions of the runner.
+
+They start `--design <task>` and `--design-review <file>` as supervised sessions of kind `plan`
+with the mode `design` or `design-review`, as `plan-review` starts `--plan-review` with the mode
+`review`. start_session and launch_session refuse a runner with no design step and a second
+active session of the same target.
+"""
+from pathlib import Path
+
+from . import common
+from .common import die
+from .sessions import plan_prompt, refuse_launch, require_setup, start_session
+
+
+def add_parsers(design):
+    """The sub-parsers of `design create` and `design review`; design: the `design` sub-parsers."""
+    s = design.add_parser('create', help='start the runner design creation (--design) of a task')
+    s.add_argument('--desc', required=True, help='the task to design')
+    s.add_argument('--flow', required=True, help='the flow that the design belongs to')
+    s.add_argument('--max-restarts', type=int, default=2)
+    s.add_argument('--no-context', action='store_true',
+                   help='do not add the context files and the side-finding rule to the task')
+    s.set_defaults(fn=cmd_design_create)
+    s = design.add_parser('review', help='start the runner review (--design-review) of an '
+                                         'existing design (epic) file')
+    s.add_argument('file')
+    s.add_argument('--flow', required=True, help='the flow that the design belongs to')
+    s.add_argument('--max-restarts', type=int, default=2)
+    s.set_defaults(fn=cmd_design_review)
+
+
+def cmd_design_create(args):
+    """The runner's design creation (--design) of a task: a session of kind plan, mode design."""
+    refuse_launch(args.flow)
+    require_setup(args.flow, args.cli_args)
+    prompt, extra = plan_prompt(args.desc, common.git_root(), args.no_context)
+    start_session('plan', args.desc, args.cli_args, args.max_restarts, args.flow,
+                  extra={**extra, 'mode': 'design'}, prompt=prompt)
+
+
+def cmd_design_review(args):
+    """The runner's review of an existing epic file (--design-review). Any file that the user
+    names is reviewed, also one that the user edited after a no: no approval record is read."""
+    refuse_launch(args.flow)
+    if not Path(args.file).is_file():
+        die(f'design file not found: {args.file}')
+    require_setup(args.flow, args.cli_args)
+    start_session('plan', args.file, args.cli_args, args.max_restarts, args.flow,
+                  extra={'mode': 'design-review'})
