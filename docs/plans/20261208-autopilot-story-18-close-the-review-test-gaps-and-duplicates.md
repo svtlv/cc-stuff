@@ -313,10 +313,46 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 **Files:**
 - Modify: only files with a failure
 
-- [ ] For each bullet and each "Done when" item of Story 18, name the test or the document part that shows it.
-- [ ] Run `python3 -m unittest discover -s tests -v` once, with no `ORCA_*` variable and no `orca` command. All tests pass.
-- [ ] Run `python3 scripts/validate_plugins.py`. Do not run the full suite a second time: Task 7 and the CI runs are the parallel proof.
-- [ ] Check that the plugin version did not change and that the real epic did not move.
+- [x] For each bullet and each "Done when" item of Story 18, name the test or the document part that shows it. Result: see the table below. The tests also caught each of 23 sample breaks in a copy of the driver.
+- [x] Run `python3 -m unittest discover -s tests -v` once, with no `ORCA_*` variable and no `orca` command. All tests pass. Result (macOS, Python 3.9): 3785 tests, 1 skipped (`FileLockRelease.test_an_open_reader_delays_the_removal`, only Windows), 0 failed, 1893 s.
+- [x] Run `python3 scripts/validate_plugins.py`. Do not run the full suite a second time: Task 7 and the CI runs are the parallel proof. Result: 4 plugins and 12 skills are valid.
+- [x] Check that the plugin version did not change and that the real epic did not move. Result: the version is 2.0.0 in both manifests, and `docs/designs/` did not change.
+
+Evidence for each item of Story 18. A name with no `.md`, `.py` or `.yml` is a test class or a test. The test file is `tests/test_autopilot_<part>.py`, or `tests/test_autopilot.py` for the part `driver`.
+
+| Item of Story 18 | Part | Shown by |
+|---|---|---|
+| Gap: interrupted merge recovery | `steps` | `MergeRecovery` |
+| Gap: GitLab path | `steps` | `GitLabCreate` |
+| Gap: `questions.settle` (`accept_error`, stale branch) | `questions` | `SettledAnswers` |
+| Gap: answer validation errors | `questions` | `OneAnswerRule`, `ClosedPrompts` |
+| Gap: `run --step` guards | `steps` | `RunStepGuards` |
+| Gap: `check_plan` warnings | `driver` | `test_headings_like_tasks_beside_the_tasks_are_a_warning`, `test_a_task_with_no_test_step_is_a_warning`, `test_more_than_20_tasks_are_a_warning`, `test_double_task_numbers_are_a_warning` |
+| Gap: kitty and iTerm wake | `wake_targets` | `KittyAndITerm` |
+| Gap: standard library only, no import cycle | `layout` | `test_every_import_is_the_standard_library_or_the_package`, `test_no_file_imports_itself_through_other_files` |
+| Duplicate: answer rule | `questions` | `OneAnswerRule` (both commands call `answers.answer_to`) |
+| Duplicate: one-line helpers | `questions` | `OneLine` |
+| Duplicates: `design_rel`, `named()`, `queue_prompts` | `flowwatch` | `test_the_report_has_the_story_titles_in_the_shape_that_a_tag_reads`; a search finds no removed name |
+| `done` state: `design publish`, simple flow, `flow done` | `flowdone` | `DesignPublish`, `SimplePublish`, `FlowDone` |
+| `flow next` ends with `FLOW done`, also while it waits | `flowdone` | `test_a_done_flow_ends_each_call_at_once`, `test_a_watcher_that_waits_ends_when_the_last_story_publishes` |
+| Quiet hooks for a `done` flow | `flowdone` | `test_they_ask_for_no_watcher_of_a_done_flow` |
+| `mark-reported --flow` | `flowdone` | `test_mark_reported_marks_each_session_of_the_flow` |
+| Stop the watcher after the report | - | "End the Flow" in `orchestrator.md`, Step 6 of `autopilot/SKILL.md`, Step 5 of `autopilot-run/SKILL.md` |
+| Move of a finished design, with its links | `designmove` | `test_the_publish_moves_the_design_and_corrects_the_links`, `test_a_second_publish_makes_no_second_commit`, `test_the_readers_of_the_design_find_it` (also `AP layout`) |
+| Any terminal: tests with no Orca | `hosts`, `layout` | `NoOrca`, `test_only_the_listed_modules_name_orca` |
+| Any terminal: documents, `probe host-lifetime` | `layout` | `test_the_documents_say_that_any_terminal_works`, `test_the_lifetime_check_ends_a_chat_of_any_host` |
+| Any host: a fallback for each host tool | `layout` | `test_each_host_tool_has_a_row_with_a_fallback` |
+| Any host: one table | `hosts`, `layout` | `test_a_new_row_is_a_new_host`, `InventedHost`, `test_the_host_table_is_the_only_place_of_the_host_variables` |
+| Any host: main flows | `hosts` | `ClaudeCodeChat`, `CodexChat`, `UnknownHost` |
+| Any host: "Add a New Host" | `layout` | `test_hosts_md_says_how_to_add_a_host` |
+| Parallel CI run | - | `RunTests` in `tests/test_run_tests.py`, `tests.yml`, the results of Task 7. The CI proof is in "Post-Completion" |
+| Lost network: the run waits | `netwait` | `test_network_errors_spend_no_restart_and_the_same_step_goes_on`, `test_after_24_hours_the_run_failed`, `Restored`, `test_the_text_of_a_model_is_no_network_error`, `test_every_other_error_keeps_its_rules` |
+| Lost network: the CI wait | `handoff` | `test_a_lookup_with_no_network_is_no_error` |
+| Lost network: the idle wake, at most 4 lines | `idlewake` | `test_four_lines_30_minutes_apart_and_no_more`, `test_a_new_watch_starts_the_count_again`, `TheWatchdogStays` |
+| Lost network: no line (chat, question, sleep, stopped or finished flow) | `idlewake` | `NoLine`, `test_none_after_24_hours_with_no_activity` |
+| Lost network: documents | `idlewake` | `test_the_section_on_sleep_and_network_loss`; "After a network or API error" in `orchestrator.md`, the link in `limits.md` |
+| One report style | `layout` | `ReportStyle` (the Simplified English rule, the links, the status layout, the final report, the fallback, the README and `plugin.json`) |
+| Deleted backlog items | - | Both files and their lines are gone. The index has 44 files and 44 links |
 
 ## Post-Completion
 
