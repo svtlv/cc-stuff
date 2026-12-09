@@ -89,7 +89,7 @@ Answers to the open questions assigned to this story:
 - [ ] check that `ready` of `setup-check` ignores the row (it ignores a row with `required: False`)
 - [ ] in `doctor.py` `setup_state`, add `setup_gate['epic'] = gate.epic_items()`. Leave `required`, `optional`, `ready` and `setup_case` unchanged
 - [ ] write tests (each test of a windows.6 runner removes `AUTOPILOT_DESIGN` with `mock.patch.dict`, as the fence sets it to `1`): with a windows.6 runner, `setup-check` has the row `epic_runner` with `ready: false` and `needed_for: "epic"`, and its `ready` stays true. `doctor --json` has the item in `setup_gate.epic` and not in `required` or `optional`, and `setup_gate.ready` stays true. With windows.7 the row is ready and `epic` is empty
-- [ ] run the project test suite - must pass before task 4
+- [ ] run only the test files of the changed modules (`python3 -m unittest tests.test_<module>`); the full suite runs in CI on the pull request (user rule 14:27) - must pass before task 4
 
 ### Task 4: Describe the gate in the references
 
@@ -103,12 +103,12 @@ Answers to the open questions assigned to this story:
 - [ ] in `SKILL.md` Step 2 (Triage), add one sentence: when `flow kind ... complex` is refused, show the item as an untimed required question, run setup, and run `flow kind` again. A SIMPLE answer has no such gate
 - [ ] in `driver.md`, update the rows of `gate.py` (`epic_items`, `require_epic`) and `capabilities.py` (`runner_has_design`), and the `doctor` fields `cli.design` and `setup_gate.epic`
 - [ ] write tests, as the existing gate tests check the gate text: `preflight.md` and `SKILL.md` name `epic_runner` and `flow kind`; and the text of the section "Optional Items" (read with `flat(PREFLIGHT, 'Optional Items')`) names `needed_for` and says to skip the epic row
-- [ ] run the project test suite - must pass before task 5
+- [ ] run only the test files of the changed modules (`python3 -m unittest tests.test_<module>`); the full suite runs in CI on the pull request (user rule 14:27) - must pass before task 5
 
 ### Task 5: Verify acceptance criteria
 
 - [ ] with a fake old runner: `AP flow kind <flow> complex` fails with the item and the upgrade fix; `AP flow start --kind simple` and `AP plan` still start; a v1.7.0-windows.7 runner passes. Each case has a test
-- [ ] run `python3 scripts/run_tests.py` (all tests, also `--by-class` for the new test classes)
+- [ ] run the test files of every module changed in this plan, each with `python3 -m unittest tests.test_<module>` (also the new test classes); do not run `python3 scripts/run_tests.py`, which runs every test file on this branch; the full suite runs in CI on the pull request (user rule 14:27)
 - [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
 - [ ] confirm the new tests use only their own `mktemp -d` folders and the fence variables, and no test touches the live state folder
 
