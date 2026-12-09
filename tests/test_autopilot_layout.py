@@ -46,6 +46,7 @@ SUPERVISOR_METHODS = {
              'break_external_review', 'kill_child',
              'safe_point', 'attempt', 'classify', 'run', 'sleep_interruptible'],
     'scan': ['reader', 'read_line', 'scan_line', 'hold_or_join_warning', 'flush_warning',
+             'post_warning',
              'scan_review', 'scan_model', 'codex_step', 'router_log',
              'router_log_mark', 'take_selection', 'use_logged_selection', 'selection_from_log',
              'use_selection', 'count_model', 'record_router_pids'],

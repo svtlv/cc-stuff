@@ -12,10 +12,10 @@ TS_RE = re.compile(r'^\[\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ?')
 # start with "failed:". The real failure footer is "Failed: <date> <time> (<elapsed>) - <why>":
 # capitalised, with the date and the elapsed time. Only that form matches "Failed:", and it
 # is case-sensitive. Every other alternative keeps its case-insensitive match (scoped flag).
+FAILED_FOOTER_RE = re.compile(r'^Failed: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \([^)]*\) - ')
 ERROR_RE = re.compile(r"(?i:^(?:ERROR:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"
                       r"hit your (?:usage |session |weekly |org's monthly )?limit|"
-                      r'API Error: \d{3})|'
-                      r'^Failed: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \([^)]*\) - ')
+                      r'API Error: \d{3})|' + FAILED_FOOTER_RE.pattern)
 # broader net used only to pick the line that explains a failed attempt
 EXIT_RE = re.compile(r'(?i)(\berror\b|failed|panic|exit status|limit|denied|not found)')
 FATAL_RE = re.compile(r'(?i)(unknown flag|unknown option|no such file|not found in PATH|'

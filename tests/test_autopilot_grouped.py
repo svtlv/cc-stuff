@@ -412,10 +412,9 @@ class RouterWarning(SupervisorState):
         self.assertEqual([e['text'] for e in self.warnings(sup)],
                          ['claude availability unknown: not_reported'])
 
-    def test_a_line_that_is_not_a_continuation_posts_the_warning_alone(self):
+    def test_a_line_that_fits_on_the_warning_line_is_not_its_reason(self):
         sup = self.supervisor('20261201-100000-run-a')
-        self.feed(sup, 'agrouter: warning: claude availability unknown:',
-                  'task iteration 1 starts here and is long enough to be a new line')
+        self.feed(sup, 'agrouter: warning: claude availability unknown:', 'task one')
         self.assertEqual([e['text'] for e in self.warnings(sup)],
                          ['claude availability unknown:'])
 
@@ -460,6 +459,29 @@ class RouterWarning(SupervisorState):
         self.assertFalse(patterns.continues_wrapped(None, 'not_reported', 58))
         self.assertFalse(patterns.continues_wrapped(warning, '', 58))
 
+    def test_a_router_line_is_never_the_reason_of_a_warning(self):
+        # a long warning: the selection line would pass the length rule, and it must stay
+        sup = self.supervisor('20261201-100000-run-a')
+        long_warning = 'agrouter: warning: classifier cache write failed:'
+        self.assertTrue(patterns.continues_wrapped(long_warning, 'agrouter: selection: {'))
+        self.feed(sup, long_warning, 'agrouter: selection: {')
+        self.assertEqual([e['text'] for e in self.warnings(sup)],
+                         ['classifier cache write failed:'])
+
+    def test_a_line_without_a_timestamp_is_not_the_reason(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        sup.read_line('[26-12-06 09:54:59] agrouter: warning: claude availability unknown:')
+        sup.read_line('not_reported')
+        self.assertEqual([e['text'] for e in self.warnings(sup)],
+                         ['claude availability unknown:'])
+
+    def test_a_held_warning_is_not_marked_as_posted_before_the_event(self):
+        sup = self.supervisor('20261201-100000-run-a')
+        sup.scan_line('agrouter: warning: claude availability unknown:')
+        self.assertNotIn('router_warned', sup.state)  # a lost supervisor could not post it
+        sup.flush_warning()
+        self.assertTrue(sup.state['router_warned'])
+
     def test_a_wider_runner_does_not_wrap_the_warning(self):
         sup = self.supervisor('20261201-100000-run-a')
         sup.columns = '100'
@@ -475,8 +497,7 @@ class AgentTextIsNotAFailure(SupervisorState):
         self.count = getattr(self, 'count', 0) + 1
         sup = self.supervisor(f'20261201-10000{self.count}-run-a')
         for text in texts:
-            line = f'[26-12-06 10:42:29] {text}'
-            sup.scan_line(common.clean_line(line), patterns.TS_RE.sub('', line))
+            sup.read_line(f'[26-12-06 10:42:29] {text}')  # with the wrap rule, as the reader does
         return [e for e in sup.state['events'] if e['kind'] == 'error']
 
     def test_the_wrapped_heredoc_line_gives_no_failure_update(self):
@@ -512,10 +533,11 @@ class AgentTextIsNotAFailure(SupervisorState):
             with self.subTest(text=text):
                 self.assertEqual(self.lines(text), [])
 
-    def test_the_explanation_of_a_failed_attempt_still_finds_the_footer(self):
+    def test_the_explanation_of_a_failed_attempt_is_the_footer_not_agent_text(self):
+        sup = self.supervisor('20261201-100001-run-a')
         footer = 'Failed: 2026-01-01 10:00:01 (1s) - runner: task phase: killed'
-        self.assertTrue(patterns.ERROR_RE.search(footer))
-        self.assertTrue(patterns.ERROR_RE.search('ERROR: claude execution: signal: killed'))
+        sup.buf = f"{footer}\nFailed: odd')\n"  # a wrapped line of agent text after the footer
+        self.assertEqual(sup.classify(), ('transient', footer))
 
 
 class LongWaits(unittest.TestCase):

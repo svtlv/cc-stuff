@@ -15,8 +15,8 @@ AVAILABILITY_REASONS = {
 
 def router_warning_line(text):
     """The update line of a router warning: a known reason gets its plain explanation."""
-    head, sep, reason = (text or '').rpartition(': ')
-    why = AVAILABILITY_REASONS.get(reason) if sep and head.endswith('availability unknown') else None
+    head, _, reason = (text or '').rpartition(': ')
+    why = AVAILABILITY_REASONS.get(reason) if head.endswith('availability unknown') else None
     return f"⚠ Router: {text}" + (f". {why}" if why else '')
 
 

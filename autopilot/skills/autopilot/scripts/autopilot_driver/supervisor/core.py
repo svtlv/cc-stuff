@@ -11,7 +11,8 @@ from pathlib import Path
 
 from .. import common, hostenv, loginwait, netwait, resumematch
 from ..patterns import (
-    CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE, WARNING_HOLD_S)
+    CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FAILED_FOOTER_RE, FATAL_RE, STRONG_LIMIT_RE,
+    WARNING_HOLD_S)
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
     write_json)
@@ -355,6 +356,7 @@ class SupervisorCore(RestoreMixin):
             if self.check_loss():
                 break
             self.process_inbox()
+            self.flush_warning(after=WARNING_HOLD_S)  # a quiet runner after a warning
             if self.switching:  # the runner stops: no prompt, no answer and no wake line of it
                 time.sleep(0.2)
                 continue
@@ -362,7 +364,6 @@ class SupervisorCore(RestoreMixin):
             if prompt:
                 self.handle_prompt(prompt)
             self.check_deadline()
-            self.flush_warning(after=WARNING_HOLD_S)  # a quiet runner after a warning
             if now() - checked >= PROGRESS_S:
                 if self.check_loss(force=True):  # before the progress writes the state
                     break
@@ -385,7 +386,7 @@ class SupervisorCore(RestoreMixin):
         with self.lock:
             lines = [clean_line(l) for l in self.buf.splitlines()[-80:]]
         lines = [l for l in lines if l]
-        failed = next((l for l in reversed(lines) if l.startswith('Failed:')), None)
+        failed = next((l for l in reversed(lines) if FAILED_FOOTER_RE.match(l)), None)
         err = failed or next((l for l in reversed(lines) if ERROR_RE.search(l)), None) \
             or next((l for l in reversed(lines) if EXIT_RE.search(l)), None)
         err = err or (lines[-1] if lines else 'exited without output')

@@ -99,14 +99,13 @@ class ScanMixin:
             # A router warning comes at every step: one for each run is enough
             if not m.group(1).startswith('Classifier routing failed') \
                     and not self.state.get('router_warned'):
-                self.state['router_warned'] = True  # the event saves it
                 text = m.group(1)[:300]
                 if text.endswith(':'):
                     # the runner wraps the reason onto the next line: wait for it
                     with self.warn_lock:
                         self.warn_pending = (text, now())
                 else:
-                    self.event('router-warning', text=text)
+                    self.post_warning(text)
             return
         if line and ERROR_RE.search(line):
             errs = self.state.setdefault('errors', [])
@@ -125,10 +124,12 @@ class ScanMixin:
             return False
         text = pending[0]
         reason = line.strip()
-        if continued and reason:
+        # a line of the router itself is never the reason: the selection line must stay
+        joined = bool(continued and reason and not reason.startswith('agrouter:'))
+        if joined:
             text = f'{text} {reason}'[:300]
-        self.event('router-warning', text=text)
-        return bool(continued and reason)
+        self.post_warning(text)
+        return joined
 
     def flush_warning(self, after=0.0):
         """Post a held router warning that has waited `after` seconds (0: at once)."""
@@ -137,7 +138,13 @@ class ScanMixin:
             if not pending or now() - pending[1] < after:
                 return
             self.warn_pending = None
-        self.event('router-warning', text=pending[0])
+        self.post_warning(pending[0])
+
+    def post_warning(self, text):
+        """The one router warning of a run. The flag is set with the event, so a held warning
+        that a lost supervisor never posted is not marked as posted."""
+        self.state['router_warned'] = True  # the event saves it
+        self.event('router-warning', text=text)
 
     def scan_review(self, line, raw):
         """The runner's plan review: collect its numbered findings, report its outcome lines.
