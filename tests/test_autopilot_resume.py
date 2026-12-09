@@ -165,8 +165,7 @@ class ResumeCase(kill.KillCase):
         """Stop the supervisors and runners of the new sessions (the case ends its own runner),
         never another program that has the pid of one now."""
         for folder in ResumeCase.new_sessions(ctx):
-            st = ResumeCase.settled(folder) if os.name == 'nt' else \
-                common.read_json(folder / 'state.json', {}) or {}
+            st = ResumeCase.settled(folder)
             for pid, token in ((st.get('pid'), st.get('pid_token')),
                                (st.get('child_pid'), st.get('child_token'))):
                 if pid != os.getpid() and not common.owner_gone(pid, token):
@@ -174,9 +173,10 @@ class ResumeCase(kill.KillCase):
 
     @staticmethod
     def settled(folder):
-        """The state of a new session, after its supervisor saved the pid of its runner. Windows
-        stops a tree by its list of processes: a runner that starts after the list was read goes
-        on, and it holds the repository folder."""
+        """The state of a new session, after its supervisor saved the pid of its runner. A runner
+        that starts after the stop of its supervisor goes on: it is in a group of its own, and on
+        Windows it is not in the list of processes that the stop read. It writes into the folder
+        of the case, which then cannot be removed (seen on macOS in CI)."""
         end = time.monotonic() + 10
         while True:
             st = common.read_json(folder / 'state.json', {}) or {}

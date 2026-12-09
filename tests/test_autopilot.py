@@ -2591,6 +2591,8 @@ class Publish(unittest.TestCase):
     def publish(self, *args, env=None):
         res = subprocess.run([sys.executable, str(DRIVER), 'publish', *args], cwd=self.repo,
                              env=env or self.env, capture_output=True, text=True)
+        # an error shows its own text: once on Windows CI a publish printed nothing
+        self.assertTrue(res.stdout.strip(), f'exit code {res.returncode}: {res.stderr}')
         return json.loads(res.stdout.strip().splitlines()[-1])
 
     def gh(self):
