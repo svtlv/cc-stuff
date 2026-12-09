@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import unittest
 from unittest import mock
@@ -398,6 +399,11 @@ class Watchdog(guards.GuardCase):
         self.decide_session(guards.NEW, restore_from=guards.OLD, restart_by='watchdog')
         self.assert_skip('a decision model restarts once', sid=guards.NEW)
 
+    def test_a_decide_session_that_the_user_resumed_gets_no_restart_either(self):
+        self.decide_session()
+        self.decide_session(guards.NEW, restore_from=guards.OLD)  # AP resume: no restart_by
+        self.assert_skip('a decision model restarts once', sid=guards.NEW)
+
     def test_a_decide_session_waits_for_no_usage_limit(self):
         self.decide_session(st=dict(guards.LOST, limit={'resets_at': guards.T + 3600}))
         self.assert_restart()
@@ -520,6 +526,7 @@ class FakeLaunch:
             failure = self.fail.pop(0)
             raise failure() if callable(failure) else failure
         fields = {k: v for k, v in extra.items() if k != 'command'}
+        shutil.rmtree(self.case.folder(sid), ignore_errors=True)  # as launch_session does
         self.case.make_session(flow, sid, kind=kind, target=target, created=common.now(),
                                **extra['command'], **fields)
         return {'session': sid}
@@ -654,6 +661,23 @@ class Start(DecisionCase):
         stored = json.dumps([rec, question, common.read_jsonl(
             common.flow_dir(self.flow) / 'decisions.jsonl')])
         self.assertNotIn('sk-live', stored)
+
+    def test_a_webhook_path_part_in_the_fixed_job_text_starts_the_model(self):
+        self.config('notify_webhook_urls = https://ntfy.sh/autopilot\n')
+        rec = self.begin()
+        self.assertIn('autopilot', Path(rec['job']).read_text(encoding='utf-8'))
+        self.assertEqual((rec['state'], len(self.launch.calls)), ('running', 1))
+
+    def test_a_known_secret_in_the_event_text_starts_no_model(self):
+        self.config('notify_webhook_urls = https://ntfy.sh/topic-s3cret-x\n')
+        for where in ('text', 'subject'):
+            with self.subTest(where=where):
+                rec = self.begin(text='see topic-s3cret-x' if where == 'text' else TEXT,
+                                 subject={'session': 'topic-s3cret-x', 'prompt': 'p1'}
+                                 if where == 'subject' else None)
+                self.assertFalse(Path(rec['job']).exists())
+                self.assertEqual(rec['problem'], 'secret')
+        self.assertEqual(self.launch.calls, [])
 
     def test_a_start_with_no_cli_gives_the_driver_question_at_once(self):
         self.programs.clear()
@@ -1004,6 +1028,59 @@ class Advance(DecisionCase):
         self.assertEqual(self.flow_json(self.flow)['state'], 'done')
         self.assertEqual(flows.flow_questions(self.flow), [])
 
+    def test_a_kill_after_a_failed_launch_starts_the_retry_once(self):
+        rec = self.begin()
+        record = decide.read_record(self.flow, rec['id'])
+        record['starts'][-1]['problem'] = 'launch'  # saved; a kill came before the retry
+        decide.save(record)
+        rec = self.advance(rec)
+        self.assertEqual((rec['state'], len(rec['starts'])), ('running', 2))
+        self.assertEqual(self.advance(rec)['state'], 'running')
+        self.assertEqual(len(self.launch.calls), 2)
+
+    def test_a_kill_inside_the_launch_starts_the_same_id_again(self):
+        rec = self.begin()
+        sdir = self.folder(rec['session'])
+        common.write_json(sdir / 'state.json', dict(common.read_json(sdir / 'state.json'),
+                                                    status='starting', pid=None))
+        rec = self.advance(rec)
+        self.assertEqual([c['sid'] for c in self.launch.calls], [rec['session']] * 2)
+        self.assertEqual((rec['state'], len(rec['starts'])), ('running', 1))
+
+    def test_a_missing_session_asks_the_mirror_before_the_launch(self):
+        self.launch.fail.append(common.LockTimeout('busy'))
+        rec = self.begin()
+        with mock.patch.object(common, 'on_missing') as missing:
+            rec = self.advance(rec)
+        missing.assert_any_call(self.folder(rec['session']))
+        self.assertEqual(rec['state'], 'running')
+
+    def test_a_lost_record_asks_the_mirror(self):
+        with mock.patch.object(common, 'on_missing') as missing, \
+                self.assertRaises(decide.DecisionError):
+            decide.advance(f'{self.flow}.d9')
+        missing.assert_called_once_with(common.flow_dir(self.flow))
+
+    def test_a_session_that_the_user_stopped_gets_no_retry(self):
+        rec = self.begin()
+        self.end(rec, status='stopped')
+        self.assert_gave_up(self.advance(rec), 'session-stopped')
+        self.assertEqual(len(self.launch.calls), 1)
+
+    def test_a_result_that_cannot_be_read_or_removed_gives_up(self):
+        rec = self.begin()
+        (Path(rec['job']).parent / 'result.json').mkdir()
+        self.end(rec)
+        self.assert_gave_up(self.advance(rec), 'unreadable')
+        self.assertEqual(len(self.launch.calls), 1)
+
+    def test_a_refused_driver_question_settles_with_none(self):
+        self.programs.clear()
+        with mock.patch.object(questions, 'add', side_effect=questions.QuestionError('no')):
+            rec = self.begin()
+        self.assertEqual((rec['state'], rec['driver_question']), ('settled', None))
+        self.assertIn('QuestionError', [e.get('reason') for e in self.flow_log('autopilot')])
+
     def test_a_kill_before_the_first_launch_settles_as_interrupted(self):
         rec = decide.new_record(self.flow, 'plan-prompt', {'session': 's', 'prompt': 'p'}, 60)
         self.assert_gave_up(self.advance(rec), 'interrupted')
@@ -1261,6 +1338,10 @@ class DebugCommands(DecisionCase):
         self.assertEqual(list(lines[0]), ['error'])
         self.assertIn(words, lines[0]['error'])
         return lines[0]['error']
+
+    def test_start_with_a_busy_lock_prints_one_error_line(self):
+        with mock.patch.object(decide, 'start', side_effect=common.LockTimeout('ids.lock busy')):
+            self.assert_refused(self.start_cli(), 'ids.lock busy')
 
     def test_start_prints_the_decision_and_the_session_in_one_line(self):
         code, lines = self.start_cli('--session', 's1', '--prompt', 'p1', '--timeout', '90')

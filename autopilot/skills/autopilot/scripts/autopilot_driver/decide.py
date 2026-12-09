@@ -8,7 +8,8 @@ the decision is `settled`:
                        └─ the session ended: the strict read of result.json, the check of the
                           outcome against the real state (`decidecheck`): a failed check settles
                           `gave-up`; a missing, wrong or `gave-up` result gets one retry with the
-                          same job bytes, else the decision settles `gave-up` with one question
+                          same job bytes, else the decision settles `gave-up` with one question;
+                          a session that the user stopped gets no retry
 
 The folder `<flow_dir>/decisions/<id>/` holds `job.md` (the driver writes it once), `result.json`
 (the model) and `decision.json` (the driver: id, flow, event, story, subject, state, starts,
@@ -49,12 +50,13 @@ from . import (
     hostenv, questions, sessions, toolcheck)
 from .timing import load_policy
 
-STATES = ('starting', 'running', 'lost', 'asking', 'settled')
 DRIVER = 'driver'               # the sender of the driver question
-QUESTION_KEY = 'recovery'       # its decision key: a critical question
+QUESTION_KEY = decidejob.QUESTION_KEY  # its decision key: a critical question
 OPTIONS = ['Stop the story', 'Try the decision again']
-# the reason classes that end a decision at once: a retry cannot change them
-NO_RETRY = ('no-cli', 'secret', 'sandbox', 'no-folder', 'budget', 'job-changed', 'interrupted')
+# the reason classes that end a decision at once: a retry cannot change them, or the user stopped
+# the model (`AP stop`)
+NO_RETRY = ('no-cli', 'secret', 'sandbox', 'no-folder', 'budget', 'job-changed', 'interrupted',
+            'session-stopped')
 SUBJECT_KEYS = ('session', 'prompt', 'file', 'story', 'pr')
 REF_RE = re.compile(r'(?P<flow>[A-Za-z0-9][A-Za-z0-9._-]*)\.(?P<id>d[0-9]+)')
 ID_RE = re.compile(r'd([0-9]+)')
@@ -89,7 +91,10 @@ def folder(flow, did):
 
 
 def read_record(flow, did):
-    rec = common.read_json(folder(flow, did) / 'decision.json')
+    path = folder(flow, did) / 'decision.json'
+    if not path.exists():
+        common.on_missing(common.flow_dir(flow))  # a lost state folder: the mirror brings it back
+    rec = common.read_json(path)
     if not isinstance(rec, dict):
         raise DecisionError(f'unknown decision: {ref_of(flow, did)}')
     return rec
@@ -127,6 +132,16 @@ def subject_of(event, subject):
     return {key: value for key, value in out.items() if value}
 
 
+def session_files(sid):
+    """(session.json, state.json) of a session id, as `decidecheck.session_files`. A missing
+    session.json asks the state mirror first: a lost state folder is no unknown session."""
+    if sid and common.FLOW_ID_RE.fullmatch(sid):
+        sdir = common.state_root() / 'sessions' / sid
+        if not (sdir / 'session.json').exists():
+            common.on_missing(sdir)  # a lost state folder: the mirror brings it back
+    return decidecheck.session_files(sid)
+
+
 def git_root_of(path):
     """path when it is the top folder of a Git checkout, else None."""
     if not path or not Path(path).is_dir():
@@ -140,11 +155,9 @@ def folder_of(flow, subject, info=None):
     repository of the subject session, the worktree of the story and the flow repository."""
     info = (flows.load_flow(flow) or {}) if info is None else info
     candidates = []
-    sid = subject.get('session')
-    if sid and common.FLOW_ID_RE.fullmatch(sid):
-        meta = common.read_json(common.state_root() / 'sessions' / sid / 'session.json', {})
-        if isinstance(meta, dict) and meta.get('flow') == flow:
-            candidates.append(meta.get('repo'))
+    meta = session_files(subject.get('session'))[0]
+    if meta.get('flow') == flow:
+        candidates.append(meta.get('repo'))
     if subject.get('story'):
         step = (info.get('steps') or {}).get(str(subject['story'])) or {}
         candidates.append(step.get('worktree'))
@@ -267,10 +280,14 @@ def first_start(rec, text, info):
     if workdir is None:
         return failed_start(rec, 'no-folder')
     job_path = Path(rec['job'])
+    rules = decidejob.flow_rules(flow)
     job = decidejob.build_job(rec['ref'], flow, rec['event'], rec['subject'], text or '',
-                              decidejob.flow_rules(flow), str(job_path.with_name('result.json')))
+                              rules, str(job_path.with_name('result.json')))
     known = set(decidejob.known_secrets(workdir)) | set(decidejob.known_secrets(info.get('repo')))
-    if decidejob.secret_in(job, sorted(known)):
+    # a known value only in the parts from outside: a part of a webhook path (`autopilot`) is
+    # also in the paths of the fixed job text
+    outside = '\n'.join([text or '', *rules, *rec['subject'].values()])
+    if decidejob.secret_in(job) or decidejob.secret_in(outside, sorted(known)):
         return failed_start(rec, 'secret')  # the text is stored nowhere
     raw = job.encode('utf-8')
     common.atomic_write(job_path, raw)
@@ -342,11 +359,6 @@ def launch(rec):
     return None
 
 
-def session_files(sid):
-    sdir = common.state_root() / 'sessions' / sid
-    return common.read_json(sdir / 'session.json'), common.read_json(sdir / 'state.json', {}) or {}
-
-
 def advance(ref):
     """Move the decision one step on and return its view. It is idempotent: a settled decision
     stays as it is, a live session gives `running` and a lost one `lost` (fix: AP resume)."""
@@ -375,7 +387,7 @@ def step(rec):
     if not meta or (st.get('status') == 'starting' and not st.get('pid')):
         return launch(rec)  # a launch that a kill or a busy lock stopped: the same id
     sid = guard.newest(begun['session'])  # also a session that resumes it
-    meta, st = session_files(sid)
+    st = session_files(sid)[1]
     if st.get('status') in sessions.ENDED:
         return ended(rec, begun, sid, st['status'])
     lost = sessions.session_lost(st)
@@ -445,9 +457,12 @@ def after_end(rec, problem):
     if not same:
         return settle(rec, 'gave-up', 'job-changed')
     result = job.with_name('result.json')
-    if result.exists():
-        common.on_removed(result)
-        result.unlink()
+    try:
+        if result.exists():
+            common.on_removed(result)
+            result.unlink()
+    except OSError:  # a result that stays would be read again: no retry
+        return settle(rec, 'gave-up', problem)
     rec['summary'] = None
     new_start(rec)
     return None

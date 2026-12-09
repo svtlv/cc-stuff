@@ -23,10 +23,6 @@ from pathlib import Path
 
 from . import ciwait, common, decidejob, design, flows, guard, plancheck, sessions
 
-# the fixed reason classes of a failed check: the record and the flow log hold them
-REASONS = ('outcome', 'unreadable', 'question', 'question-closed', 'no-recommendation',
-           'question-old', 'session', 'session-failed', 'prompt-open', 'design', 'no-run',
-           'lookup', 'checks', 'no-merge', 'unchanged', 'plan')
 PLAN_PASSES = ('ready', 'warnings')  # the verdicts of plancheck.check_plan that a runner takes
 
 
@@ -162,7 +158,7 @@ def check(rec, result):
     event table does not allow is not ok; a state that cannot be read is not ok either."""
     outcome = result['outcome']
     found = CHECKS.get((rec['event'], outcome))
-    if found is None or outcome not in decidejob.EVENTS[rec['event']].outcomes:
+    if found is None:  # the keys of CHECKS are the allowed pairs of decidejob.EVENTS
         return False, 'outcome'
     try:
         return found(rec, result)

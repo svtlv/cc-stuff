@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 import os
+import shlex
 from pathlib import Path
 import sys
 import tempfile
@@ -71,6 +72,22 @@ class EventTableTest(unittest.TestCase):
                     if second:
                         found = subparsers(found).get(second) if found else None
                     self.assertIsNotNone(found)
+
+    def test_the_question_line_of_each_job_parses(self):
+        parser = build_parser()
+        for name in decidejob.EVENTS:
+            subject = {key: 'ap-1' if key == 'session' else '3' for key in SUBJECTS[name]}
+            line = decidejob.question_line('d1', 'flow-1', subject)
+            with self.subTest(event=name):
+                self.assertIn(line, job(event=name, subject=subject))
+                words = shlex.split(line.replace('<N>', '1'))[2:]  # no Python, no entry file
+                args = parser.parse_args(words)
+                self.assertEqual((args.decision, args.sender, args.recommend),
+                                 (decidejob.QUESTION_KEY, 'decision-d1', 1))
+                bound = name in PROMPT_EVENTS
+                self.assertEqual((args.session, args.prompt), ('ap-1', 3) if bound else
+                                 (None, None))
+                self.assertEqual(bool(args.option), not bound)
 
     def test_the_limits(self):
         self.assertEqual(decidejob.MAX_STARTS, 2)

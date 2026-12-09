@@ -57,6 +57,7 @@ MEANINGS = {
     'gave-up': 'you could not handle the event.',
 }
 
+QUESTION_KEY = 'recovery'  # the policy key of a question of the model and of the driver question
 MAX_STARTS = 2           # the starts of one event: one retry with the same job bytes
 MAX_FLOW_STARTS = 30     # the decision starts of one flow
 START_TIMEOUT_S = 1200   # the time limit of one start
@@ -131,6 +132,7 @@ def build_job(decision, flow, event, subject, text, rules, result_path):
     rules_text = '\n'.join(f'- {line}' for line in rules) or '- (none)'
     commands = '\n'.join(f'- `{command_line(words)}`' for words in spec.commands)
     allowed = ', '.join(f'`{o}`' for o in spec.outcomes + ('gave-up',))
+    ask = question_line(decision, flow, subject)
     meanings = '\n'.join(f'- `{o}`: {MEANINGS[o]}' for o in spec.outcomes + ('gave-up',))
     body = bounded(text)
     mark = fence(body)
@@ -164,8 +166,10 @@ The decisions of the user in this flow, the newest last. Follow them.
 ## The Commands
 
 Run only these driver commands, with no other driver command. Add `--flow {flow}` where a
-command needs the flow. Answer a prompt with `--by agent`. Add a question with
-`--from decision-{decision}`, a `--recommend` and a `--reason`.
+command needs the flow. Answer a prompt with `--by agent`. Add a question in this form, with
+your own question, options, recommendation and reason:
+
+- `{ask}`
 
 {commands}
 
@@ -182,6 +186,18 @@ Write exactly one JSON object to `{result_path}`:
 Use only the keys `outcome`, `summary` and, for `asked` only, `qid`. Write the file last.
 The driver checks each outcome against the real state. A wrong claim counts as `gave-up`.
 """
+
+
+def question_line(decision, flow, subject):
+    """The full `question add` command of the job. A question about the prompt of a session
+    is bound to it (`--session`, `--prompt`, no `--option`): the answer goes to the runner."""
+    words = (f'question add --flow {flow} --from decision-{decision} --decision {QUESTION_KEY} '
+             '--question "<one line>"')
+    if subject.get('prompt') and subject.get('session'):
+        words += f" --session {subject['session']} --prompt {subject['prompt']}"
+    else:
+        words += ' --option "<option 1>" --option "<option 2>"'
+    return command_line(f'{words} --recommend <N> --reason "<one line>"')
 
 
 def known_secrets(repo):

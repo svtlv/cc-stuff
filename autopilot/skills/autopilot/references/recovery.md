@@ -48,7 +48,7 @@ the account first, then the quota ("Check the Account First" in `limits.md`).
 |---|---|
 | `finish-op` | Run the given command: the one that the kill stopped, with the same arguments. It reads its journal and continues at the first open step. It does not repeat a push, a pull request, a merge or an answer that is already done (`resumed: true` in its output). |
 | `watch` | The session still runs. Watch it with the given `AP next` command. |
-| `resume` | Run `AP resume <session>`: for a run and for a plan session. For a `failed` session, find and fix the cause first ("Known Problems"). |
+| `resume` | Run `AP resume <session>`: for a run and for a plan session, and for a lost decision model (kind `decide`, no story part). For a `failed` session, find and fix the cause first ("Known Problems"). |
 | `continue`, `new-worker` | The worker, or a new one, runs the given command of the next stage. |
 | `blocked` | The user must do a step first ("Exact Resume Lost"). A session that the user stopped waits for "resume". |
 

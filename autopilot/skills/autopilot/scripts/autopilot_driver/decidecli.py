@@ -49,11 +49,6 @@ def add_parsers(sub):
     s.set_defaults(fn=cmd_decide_show)
 
 
-def refused(exc):
-    """A wrong call: one JSON error line, exit code 1."""
-    common.die(str(exc))
-
-
 def record(ref):
     """The record of a decision as it is now, with the session of its newest start."""
     flow, did = decide.parse_ref(ref)
@@ -65,8 +60,8 @@ def cmd_decide_start(args):
     subject = {key: getattr(args, key) for key, _ in SUBJECT_HELP}
     try:
         rec = decide.start(args.flow, args.event, args.text, subject, args.timeout)
-    except decide.DecisionError as exc:
-        refused(exc)
+    except (decide.DecisionError, common.LockTimeout) as exc:  # a busy lock: try again later
+        common.die(str(exc))
     if rec is None:
         common.emit({'decision': None, 'session': None, 'state': None,
                      'note': f'the flow {args.flow} is stopping, stopped or done: no model'})
@@ -90,7 +85,7 @@ def cmd_decide_wait(args):
             time.sleep(min(POLL_S, max(0.0, end - time.monotonic())))
             rec = advance_once(args.decision)
     except decide.DecisionError as exc:
-        refused(exc)
+        common.die(str(exc))
     common.emit(dict(rec, timed_out=rec.get('state') != 'settled'))
 
 
@@ -98,5 +93,5 @@ def cmd_decide_show(args):
     try:
         rec = record(args.decision)
     except decide.DecisionError as exc:
-        refused(exc)
+        common.die(str(exc))
     common.emit(rec)
