@@ -12,7 +12,7 @@ from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
 from .findcli import find_cli
 from .ini import (cli_config_paths, ini_active, is_false, merged, redact, router_config_paths,
-                  runner_settings)
+                  runner_settings, PHASE_MODEL_KEYS)
 from .timing import autopilot_config_paths, load_policy, POLICY
 from .templates import OBSOLETE_SECTIONS
 from .docsconfig import claude_docs, doc_drift, parse_wrapper
@@ -172,7 +172,7 @@ def cmd_config_summary(args):
         'router': {'claude': ROUTER in eff.get('claude_command', ''),
                    'codex': bool(wrapper and wrapper['routes'])},
         'phases': {k: dict(prop(k), mode=spec_mode(eff.get(k)))
-                   for k in ('plan_model', 'task_model', 'review_model')},
+                   for k in PHASE_MODEL_KEYS},
         'codex_model': prop('codex_model'), 'codex_reasoning_effort': prop('codex_reasoning_effort'),
         'docs': {'claude_args': claude_docs(eff.get('claude_args')), 'wrapper': wrapper},
         'external_review': ('skipped (codex executor)' if executor == 'codex'
@@ -415,7 +415,7 @@ def cmd_doctor(args):
         'local_exists': bool(repo) and cpaths[1].exists(),
         'effective': {k: redact(k, cfg[k]) for k in (
             'claude_command', 'claude_args', 'executor', 'codex_command', 'plan_model',
-            'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
+            'design_model', 'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
             'external_review_tool', 'wait_on_limit', 'idle_timeout', 'plans_dir') if k in cfg},
         'uses_router': ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', ''),
     }

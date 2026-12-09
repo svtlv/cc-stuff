@@ -94,7 +94,7 @@ class SupervisorCore(RestoreMixin):
         self.limit_kept = bool(self.restored and self.state.get('limit'))
         try:
             self.setup = model_setup(self.meta['repo'], self.meta.get('cli_args'),
-                                     self.meta.get('executor'))
+                                     self.meta.get('executor'), self.meta.get('mode'))
         except Exception:  # never let the model-source label stop a run
             self.setup = None
 

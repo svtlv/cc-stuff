@@ -72,7 +72,8 @@ def router_selections(sdir, meta, st):
     mine = line_filter(sdir, path, start, end)  # a shared log: only this session's pids
     steps = session_steps(sdir, meta)
     try:
-        setup = model_setup(meta['repo'], meta.get('cli_args'), meta.get('executor'))
+        setup = model_setup(meta['repo'], meta.get('cli_args'), meta.get('executor'),
+                            meta.get('mode'))
     except Exception:  # never let the source label stop a report
         setup = None
     try:

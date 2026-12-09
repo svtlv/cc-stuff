@@ -20,8 +20,9 @@ def router_warning_line(text):
     return f"⚠ Router: {text}" + (f". {why}" if why else '')
 
 
-SPEC_FLAGS = {'plan_model': '--plan-model', 'task_model': '--task-model',
-              'review_model': '--review-model'}
+SPEC_FLAGS = {'plan_model': '--plan-model', 'design_model': '--design-model',
+              'task_model': '--task-model', 'review_model': '--review-model'}
+DESIGN_MODES = ('design', 'design-review')
 
 
 def current_run(events):
@@ -32,11 +33,11 @@ def current_run(events):
     return events[cut:]
 
 
-def model_setup(repo, cli_args=(), executor='claude'):
+def model_setup(repo, cli_args=(), executor='claude', mode=None):
     """How the runner picks models in repo: each phase spec with where it is set, and routing.
 
     {'specs': {key: {'value', 'where'}}, 'routed': {'claude': bool, 'codex': bool},
-     'executor': ...}. A run flag (--task-model=...) beats the repo config, which beats
+     'executor': ..., 'mode': the session mode or None}. A run flag (--task-model=...) beats the repo config, which beats
     the global one.
     """
     paths = cli_config_paths(repo)
@@ -55,7 +56,7 @@ def model_setup(repo, cli_args=(), executor='claude'):
                 specs[key] = {'value': value, 'where': f'{flag}={value} on the run'}
     eff = runner_settings(paths)
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
-    return {'specs': specs, 'executor': executor or 'claude',
+    return {'specs': specs, 'executor': executor or 'claude', 'mode': mode,
             'routed': {'claude': ROUTER in eff.get('claude_command', ''),
                        'codex': bool(wrapper and wrapper['routes'])}}
 
@@ -64,7 +65,8 @@ def step_pins(setup, phase, section):
     """{'model': where or None, 'effort': where or None}: the config that fixes each field.
 
     Follows the runner: tasks use task_model; reviews and finalize review_model, else
-    task_model; planning plan_model, else task_model; the external codex review (claude
+    task_model; planning plan_model, else task_model; a design session design_model, else
+    plan_model, else task_model; the external codex review (claude
     mode) codex_model and codex_reasoning_effort. Under the codex executor an unset half of a
     spec inherits codex_model / codex_reasoning_effort.
     """
@@ -83,6 +85,8 @@ def step_pins(setup, phase, section):
     key = {'implementing tasks': ('task_model',),
            'planning': ('plan_model', 'task_model'),
            'plan review': ('plan_model', 'task_model')}.get(phase, ('review_model', 'task_model'))
+    if setup.get('mode') in DESIGN_MODES:
+        key = ('design_model', 'plan_model', 'task_model')
     s = spec(*key)
     model, _, effort = (s['value'] if s else '').partition(':')
     pins = {'model': s['where'] if s and model else None,

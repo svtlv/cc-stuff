@@ -1705,6 +1705,7 @@ class Reconfigure(unittest.TestCase):
         d = self.ap('config-summary')
         phases = {k: (v['value'], v['source'], v['mode']) for k, v in d['phases'].items()}
         self.assertEqual(phases, {'plan_model': ('opus:high', 'global', 'fixed'),
+                                  'design_model': (None, 'default', 'not set (falls back)'),
                                   'task_model': (':', 'local', 'routed'),
                                   'review_model': ('opus:', 'local', 'model pinned, effort routed')})
         self.assertEqual(d['limits']['wait_on_limit']['source'], 'global')

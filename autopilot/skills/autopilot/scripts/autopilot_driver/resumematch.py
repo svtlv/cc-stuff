@@ -10,14 +10,14 @@ import os
 from pathlib import Path
 
 from .common import read_json, ROUTER, state_root, write_json
-from .ini import is_true
+from .ini import is_true, PHASE_MODEL_KEYS
 
 
 # the first ralphex.windows that resumes the session of an interrupted step after a restart
 SESSION_RESUME_MIN = (1, 7, 0, 6)
 SESSION_RESUME_RELEASE = 'v{}.{}.{}-windows.{}'.format(*SESSION_RESUME_MIN)
 
-PHASE_KEYS = ('plan_model', 'task_model', 'review_model')
+PHASE_KEYS = PHASE_MODEL_KEYS
 PIN_NOTE = ('ralphex still sends a configured pin on a resume. It does not keep the model of the '
             'interrupted session. A resume runs on the model that the config and the router give '
             'at that time.')

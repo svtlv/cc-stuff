@@ -565,7 +565,8 @@ class RecipeConfigs(RunnerVersion):
                 self.done(*shlex.split(line)[1:])
         values = recipe(executor, claude=self.routed_claude())
         self.write_recipe({key: values[key] for key in DIRECT_ALSO[executor]})
-        self.check(pinned=resumematch.PHASE_KEYS)  # fixed models: a note for each, no warning
+        # fixed models: a note for each key that the recipe pins (it pins no design_model), no warning
+        self.check(pinned=[k for k in resumematch.PHASE_KEYS if k != 'design_model'])
 
     def test_no_router_with_claude(self):
         self.direct_recipe('Claude')
