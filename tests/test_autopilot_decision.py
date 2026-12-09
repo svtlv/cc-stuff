@@ -572,7 +572,7 @@ class DecisionCase(DecideCase):
         common.write_json(sdir / 'state.json', dict(st, status=status))
         if result is not None:
             raw = json.dumps(result) if isinstance(result, dict) else result
-            (Path(rec['job']).parent / 'result.json').write_text(raw, encoding='utf-8')
+            decide.result_file(self.flow, rec['id']).write_text(raw, encoding='utf-8')
 
     def config(self, text):
         (self.repo / '.ralphex' / 'config').write_text(text, encoding='utf-8')
@@ -604,7 +604,9 @@ class Start(DecisionCase):
         argv = call['extra']['command']['argv']
         prompt = decidejob.prompt_for(rec['job'])
         self.assertEqual(argv[:3], ['/opt/fake/bin/claude', '-p', prompt])
-        self.assertEqual(argv[-2:], ['--add-dir', str(Path(rec['job']).parent)])
+        out = decide.result_file(self.flow, rec['id']).parent
+        self.assertEqual(argv[-2:], ['--add-dir', str(out)])
+        self.assertEqual(out, Path(rec['job']).parent / 'out')  # not the folder of the record
         self.assertNotIn('EVENT-TEXT', ' '.join(argv))
         self.assertIn(TEXT, Path(rec['job']).read_text(encoding='utf-8'))
         self.assertEqual((call['kind'], call['target'], call['sid'], call['max_restarts']),
@@ -863,8 +865,9 @@ class Rights(DecisionCase):
         self.config('executor = codex\n')
         rec = self.begin()
         argv = self.launch.calls[0]['extra']['command']['argv']
+        out = decide.result_file(self.flow, rec['id']).parent
         self.assertEqual(argv, ['/opt/fake/bin/codex', 'exec', '--sandbox', 'danger-full-access',
-                                '--add-dir', str(Path(rec['job']).parent), '--',
+                                '--add-dir', str(out), '--',
                                 decidejob.prompt_for(rec['job'])])
         self.assertEqual(self.launch.calls[0]['extra']['command']['executor'], 'codex')
 
@@ -976,7 +979,7 @@ class Advance(DecisionCase):
         self.end(rec, result='{"outcome": "answered"')
         rec = self.advance(rec)
         self.assertEqual(rec['starts'][0]['problem'], 'not-json')
-        self.assertFalse((Path(rec['job']).parent / 'result.json').exists())
+        self.assertFalse(decide.result_file(self.flow, rec['id']).exists())
         self.end(rec, result={'outcome': 'gave-up', 'summary': 'no idea'})
         rec = self.advance(rec)
         self.assertEqual(rec['starts'][1]['problem'], 'gave-up')
@@ -1069,10 +1072,29 @@ class Advance(DecisionCase):
 
     def test_a_result_that_cannot_be_read_or_removed_gives_up(self):
         rec = self.begin()
-        (Path(rec['job']).parent / 'result.json').mkdir()
+        decide.result_file(self.flow, rec['id']).mkdir()
         self.end(rec)
         self.assert_gave_up(self.advance(rec), 'unreadable')
         self.assertEqual(len(self.launch.calls), 1)
+
+    @unittest.skipIf(sys.platform == 'win32', 'a link needs rights on Windows')
+    def test_a_result_that_is_a_link_is_not_followed(self):
+        rec = self.begin()
+        target = self.state / 'elsewhere.json'
+        target.write_text(json.dumps({'outcome': 'answered', 'summary': 'done'}),
+                          encoding='utf-8')
+        decide.result_file(self.flow, rec['id']).symlink_to(target)
+        self.end(rec)
+        rec = self.advance(rec)
+        self.assertEqual(rec['starts'][0]['problem'], 'unreadable')
+
+    def test_a_large_result_is_read_only_to_the_limit(self):
+        rec = self.begin()
+        path = decide.result_file(self.flow, rec['id'])
+        path.write_bytes(b' ' * (decidejob.RESULT_BYTES * 50))
+        self.assertEqual(len(decide.read_plain(path)), decidejob.RESULT_BYTES + 1)
+        self.end(rec)
+        self.assertEqual(self.advance(rec)['starts'][0]['problem'], 'size')
 
     def test_a_refused_driver_question_settles_with_none(self):
         self.programs.clear()

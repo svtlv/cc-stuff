@@ -229,6 +229,18 @@ class SecretTest(unittest.TestCase):
                     self.assertEqual(secret_in(f'x {value} y', found), 'secret-value')
             self.assertNotIn('claude', found)
 
+    def test_a_plain_word_of_a_webhook_path_is_no_secret(self):
+        home = tempfile.mkdtemp(prefix='ap-decision-job-')
+        url = 'https://hooks.slack.com/services/T0AB12CD/B0CD34EF/XyZtoken12345678'
+        Path(home, 'config').write_text(f'notify_webhook_urls = {url}\n', encoding='utf-8')
+        with unittest.mock.patch.dict(os.environ, {'RALPHEX_CONFIG_DIR': home}):
+            found = decidejob.known_secrets(None)
+        self.assertNotIn('services', found)
+        self.assertIsNone(secret_in('restart the services of the app', found))
+        for value in (url, 'T0AB12CD', 'B0CD34EF', 'XyZtoken12345678'):
+            with self.subTest(value=value):
+                self.assertEqual(secret_in(f'x {value} y', found), 'secret-value')
+
     def test_known_secrets_skips_an_unreadable_config(self):
         home = tempfile.mkdtemp(prefix='ap-decision-job-')
         os.mkdir(os.path.join(home, 'config'))  # a folder, not a config file

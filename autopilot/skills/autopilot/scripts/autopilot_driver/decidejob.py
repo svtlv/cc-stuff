@@ -20,6 +20,7 @@ This module writes no file: `decide` writes the files through `common`.
 import json
 import re
 import sys
+import urllib.parse
 from typing import NamedTuple
 
 from . import common, ini, notify
@@ -70,6 +71,8 @@ LOG_ENTRY_CHARS = 300    # the characters of one rule
 RESULT_BYTES = 4096      # the size limit of result.json
 SUMMARY_CHARS = 200
 MIN_SECRET = 6           # a shorter known value is no secret to look for: it would match words
+# a webhook path part that is a plain word (`services`, `webhooks`): no secret to look for
+PATH_WORD = re.compile(r'[A-Za-z_-]{1,23}')
 QID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$')
 # a masked value of a secret line: it holds no secret
 MASKED = ('<set>', '[hidden]', '[redacted]')
@@ -201,16 +204,31 @@ def question_line(decision, flow, subject):
     return command_line(f'{words} --recommend <N> --reason "<one line>"')
 
 
+def path_words(data):
+    """The plain word parts of the webhook paths of data (`PATH_WORD`). `notify.secrets_of`
+    gives each path part: a word such as `services` is in ordinary text and no secret."""
+    words = set()
+    for url in notify.entries(data.get('notify_webhook_urls')):
+        try:
+            path = urllib.parse.urlsplit(url).path
+        except ValueError:
+            continue
+        words |= {part for part in path.strip('/').split('/') if PATH_WORD.fullmatch(part)}
+    return words
+
+
 def known_secrets(repo):
     """The secret values of the global and repository runner configs: the values of the secret
-    keys, their parts and login forms (`notify.secrets_of`), and each `--api-key` argument."""
+    keys, their parts and login forms (`notify.secrets_of`, with no plain path word), and each
+    `--api-key` argument."""
     found = []
     for path in ini.cli_config_paths(repo):
         try:
             data = ini.runner_settings([path])
         except (OSError, ValueError):
             continue
-        found += notify.secrets_of(data)
+        words = path_words(data)
+        found += [value for value in notify.secrets_of(data) if value not in words]
         found += [ini.unquote(match.group(2))
                   for value in data.values() for match in ini.SECRET_ARG.finditer(value or '')]
     return sorted({value for value in found if len(value) >= MIN_SECRET})

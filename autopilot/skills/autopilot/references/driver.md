@@ -1388,7 +1388,7 @@ The driver copies the records of each flow and session into
 
 | Folder | Mirrored |
 |---|---|
-| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`, `wake.json`, and each `decisions/<id>/` folder of a decision model (`job.md`, `result.json`, `decision.json`) |
+| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`, `wake.json`, and each `decisions/<id>/` folder of a decision model (`job.md`, `out/result.json`, `decision.json`) |
 | `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `guard.json`, `switch.json`, `chat-account.json`, `ops/` |
 
 Leases, locks and the `watchdog/` folder are not mirrored. `cli` imports `mirror`, which puts its
@@ -1816,7 +1816,7 @@ a supervised session of kind `decide`. Nothing calls it yet, except the debug
 commands and the tests.
 
 ```
-decide.start ─► decisions/<id>/job.md ─► session (kind decide) ─► result.json
+decide.start ─► decisions/<id>/job.md ─► session (kind decide) ─► out/result.json
                                                                        │
 decide.advance ◄── strict read, then the check against the real state ─┘
       ├─► running · lost (fix: AP resume <session>) · checking (the CI of a fix runs)
@@ -1828,12 +1828,12 @@ keeps an outcome only when the real state shows it.
 | File in `<flow_dir>/decisions/<id>/` | Writer | Content |
 |---|---|---|
 | `job.md` | driver | The event and its ids, the event text (at most 12000 characters: head and tail around one marker line), the rules of the user (the newest 40 entries `by user` of the flow log, 300 characters each), the driver commands that the model may run, the result contract and the rule that the event text is untrusted. Written once |
-| `result.json` | model | One JSON object: `outcome` (`answered`, `fixed`, `asked` or `gave-up`), `summary` (one line, 1 to 200 characters) and `qid` (only for `asked`) |
+| `out/result.json` | model | One JSON object: `outcome` (`answered`, `fixed`, `asked` or `gave-up`), `summary` (one line, 1 to 200 characters) and `qid` (only for `asked`) |
 | `decision.json` | driver | The record: id, `ref`, flow, event, story, subject, state, `job`, `starts` (session, time, end, problem), `job_sha`, `file_sha`, outcome, summary, qid, check, `problem` (the reason class), `fix` (the command for a `lost` record), `driver_question` |
 
 The id is `d<N>`, counted under a lock. The ref `<flow>.d<N>` names the
 decision outside its flow. The ref is also the target and the `decision` of each
-of its sessions. The state mirror keeps the three files: a missing record or
+of its sessions. The state mirror keeps `job.md` and `decision.json`: a missing record or
 `session.json` asks the mirror first. The `state` is `starting`, `running`,
 `lost`, `checking` (the model ended, and its check waits for a state that is not
 final yet), `asking` (a kill came between the settle and the driver question: the
@@ -1842,7 +1842,7 @@ next `advance` adds it) or `settled`.
 | Rule | Detail |
 |---|---|
 | Prompt | The command holds a short fixed prompt that names `job.md` only. `AP list` and the process list show no event text |
-| Secret | A job with a secret (an `--api-key` argument, a secret key line that is not masked, or a known secret value of the runner configs in the event text, the rules of the user or the subject) starts no model. The driver stores the text nowhere. A known value is not looked for in the fixed job text: a part of a webhook path such as `autopilot` is also in its paths |
+| Secret | A job with a secret (an `--api-key` argument, a secret key line that is not masked, or a known secret value of the runner configs in the event text, the rules of the user or the subject) starts no model. The driver stores the text nowhere. A known value is not looked for in the fixed job text: a part of a webhook path such as `autopilot` is also in its paths. A webhook path part that is a plain word (letters, `-` and `_` only, at most 23 characters, such as `services` or `webhooks`) is no known secret |
 | Question | The job gives the full `question add` command: `--from decision-<id>`, the decision key `recovery`, and `--session` and `--prompt` for a prompt event (the answer goes to the runner), else two `--option` flags |
 | Strict read | The driver refuses a result over 4096 bytes, no JSON object, a duplicate key, `NaN`, another key, an unknown outcome, a wrong summary, or a `qid` that is missing for `asked` or set for another outcome. The reason class is fixed (for example `keys`), never text of the file |
 | Folder | The model runs in the first Git root of: the repository of the subject session, the worktree of the story, the flow repository. None gives the reason class `no-folder` |
@@ -1892,8 +1892,11 @@ question 17):
 | `claude` | Only `--dangerously-skip-permissions` and `--permission-mode <value>` of the effective `claude_args`. In an agrouter value (`exec claude --doc=a.md -- ...`), the `--doc` values never count. The driver adds no flag that the config does not hold |
 | `codex` | `--sandbox <work>`: the second value of the sandbox modes, `danger-full-access` when `codex_sandbox` is unset. A `read-only` sandbox cannot write the result: the start fails with `sandbox`. The driver never forces a wider sandbox and never suggests one as the fix |
 
-Both hosts also get `--add-dir <decision folder>`, so a sandbox can write the
-result. These rights can be too narrow for the driver commands of the job:
+Both hosts also get `--add-dir <decision folder>/out`, so a sandbox can write the
+result. It is the only folder of the decision that the model may write: it cannot
+change `decision.json` or `job.md` and skip the check of the driver. The driver
+reads the result only as a regular file (no link, no FIFO, no folder), and at
+most 4097 bytes of it. These rights can be too narrow for the driver commands of the job:
 `question add`, `answer` and `resume` write to the state folder. A Codex
 `workspace-write` sandbox writes only the folder of the event and the decision
 folder, and a `claude -p` with no permission flag or with `acceptEdits` runs no

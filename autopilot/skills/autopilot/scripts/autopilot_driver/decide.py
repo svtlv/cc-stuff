@@ -13,7 +13,7 @@ the decision is `settled`:
                           same job bytes, else the decision settles `gave-up` with one question;
                           a session that the user stopped gets no retry
 
-The folder `<flow_dir>/decisions/<id>/` holds `job.md` (the driver writes it once), `result.json`
+The folder `<flow_dir>/decisions/<id>/` holds `job.md` (the driver writes it once), `out/result.json`
 (the model) and `decision.json` (the driver: id, flow, event, story, subject, state, starts,
 job_sha, file_sha, outcome, summary, qid, check, driver_question). The id is `d<N>`, counted
 under the lock of the decisions folder. `ref` (`<flow>.d<N>`) names it outside the flow, and it
@@ -29,7 +29,9 @@ Rules:
 - The rights are the ones of a ralphex agent, never wider (open question 17): for Claude only the
   permission flags of the effective `claude_args` (`claude_rights`), for Codex `--sandbox <work>`
   of `capabilities.sandbox_modes`. A read-only Codex sandbox cannot write the result: the start
-  fails with the reason class `sandbox`. Both hosts get `--add-dir <decision folder>`.
+  fails with the reason class `sandbox`. Both hosts get `--add-dir <decision folder>/out`: only
+  that folder, so the model cannot write `decision.json` or `job.md` and skip the check. The read
+  of the result opens a regular file only (no link, no FIFO) and reads at most `RESULT_BYTES + 1`.
 - The model runs in the folder of the event (`folder_of`): the repository of the subject session,
   else the worktree of the story, else the flow repository; the first that is a Git root.
 - A start launches a reserved session id that the record holds first, so a rerun after a kill
@@ -44,6 +46,7 @@ import io
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -66,6 +69,7 @@ SKIP_FLAG = '--dangerously-skip-permissions'
 SKIP_RE = re.compile(r'(?<!\S)--dangerously-skip-permissions(?!\S)')
 MODE_RE = re.compile(r'''(?<!\S)--permission-mode(?:=|\s+)(["']?)([A-Za-z]+)\1(?!\S)''')
 DETAIL_CHARS = 300
+OUT_DIR = 'out'  # the folder of a decision that the model may write: result.json only
 
 
 class DecisionError(ValueError):
@@ -90,6 +94,11 @@ def decisions_dir(flow):
 
 def folder(flow, did):
     return decisions_dir(flow) / did
+
+
+def result_file(flow, did):
+    """The result file of the model: the only file in the one folder it may write."""
+    return folder(flow, did) / OUT_DIR / 'result.json'
 
 
 def read_record(flow, did):
@@ -283,8 +292,9 @@ def first_start(rec, text, info):
         return failed_start(rec, 'no-folder')
     job_path = Path(rec['job'])
     rules = decidejob.flow_rules(flow)
+    out = result_file(flow, rec['id'])
     job = decidejob.build_job(rec['ref'], flow, rec['event'], rec['subject'], text or '',
-                              rules, str(job_path.with_name('result.json')))
+                              rules, str(out))
     known = set(decidejob.known_secrets(workdir)) | set(decidejob.known_secrets(info.get('repo')))
     # a known value only in the parts from outside: a part of a webhook path (`autopilot`) is
     # also in the paths of the fixed job text
@@ -293,7 +303,8 @@ def first_start(rec, text, info):
         return failed_start(rec, 'secret')  # the text is stored nowhere
     raw = job.encode('utf-8')
     common.atomic_write(job_path, raw)
-    command, problem = command_for(workdir, job_path, job_path.parent)
+    common.make_dirs(out.parent)
+    command, problem = command_for(workdir, job_path, out.parent)
     rec.update(job_sha=hashlib.sha256(raw).hexdigest(), folder=workdir, command=command)
     rec['file_sha'] = decidecheck.file_sha(rec)  # plan-change: the plan before the model
     if problem:
@@ -401,15 +412,38 @@ def step(rec):
 
 def read_result(rec):
     """(result, None) of result.json, or (None, reason class)."""
-    path = folder(rec['flow'], rec['id']) / 'result.json'
+    path = result_file(rec['flow'], rec['id'])
     try:
-        return decidejob.parse_result(path.read_bytes()), None
+        return decidejob.parse_result(read_plain(path)), None
     except FileNotFoundError:
         return None, 'no-result'
     except OSError:
         return None, 'unreadable'
     except decidejob.ResultError as exc:
         return None, exc.reason
+
+
+def read_plain(path):
+    """The bytes of a regular file, at most RESULT_BYTES + 1 of them: the model writes it, so a
+    link, a FIFO or a folder raises OSError and a large file reads no further than the limit."""
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError('not a regular file')
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) \
+        | getattr(os, 'O_BINARY', 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError('not a regular file')
+        chunks, left = [], decidejob.RESULT_BYTES + 1
+        while left > 0:
+            chunk = os.read(fd, left)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b''.join(chunks)
+    finally:
+        os.close(fd)
 
 
 def summary_line(rec, summary):
@@ -463,7 +497,7 @@ def after_end(rec, problem):
         same = False
     if not same:
         return settle(rec, 'gave-up', 'job-changed')
-    result = job.with_name('result.json')
+    result = result_file(rec['flow'], rec['id'])
     try:
         if result.exists():
             common.on_removed(result)
