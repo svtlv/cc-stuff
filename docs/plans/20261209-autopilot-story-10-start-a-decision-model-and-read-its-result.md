@@ -171,13 +171,13 @@ Event kinds, their subject and the checks:
 - Modify: `autopilot_driver/cli.py` (an import and one `decidecli.add_parsers(sub)` call only; it has 593 lines and the cap is 600), `tests/test_autopilot_layout.py` (add `'decide'` to `GROUPS`), `tests/test_autopilot_decision.py`, `tests/test_autopilot_cli.py` (only if it lists the commands)
 - Modify: `autopilot/skills/autopilot/references/driver.md` (the Commands table and the Code Layout diagram), `autopilot/README.md` (the Code Layout table)
 
-- [ ] create `decidecli.py` with `add_parsers(sub)` (the `decide` group with the subcommands `start`, `wait` and `show`) and the handlers. `cli.py` only imports it and calls `add_parsers`. Check `wc -l cli.py` is 600 or fewer
-- [ ] add `AP decide start --flow <flow> --event <kind> --text-file <file>` with `--story`, `--session`, `--prompt`, `--file`, `--pr` and `--timeout`. It starts and prints the decision id and the session id as one JSON line. A missing or unreadable `--text-file` gives one JSON error line with exit code 1 (the rule of Story 7)
-- [ ] add `AP decide wait <id> [--timeout S]`, which calls `advance` until `settled`, and `AP decide show <id>`, which prints the record
-- [ ] add `'decide'` to the `GROUPS` tuple of `tests/test_autopilot_layout.py`. The test `test_each_command_of_the_parser_is_in_driver_md` expands subcommands only for the names in `GROUPS`, so without it the test wants one row `decide` and never finds the rows `decide start`, `decide wait` and `decide show`
-- [ ] add `decide start`, `decide wait` and `decide show` to the Commands table of `driver.md`, and `decidecli` to the Code Layout diagram of `driver.md` (at its import level) and to the Code Layout table of `autopilot/README.md`
-- [ ] write unit tests with `sessions.launch_reserved` patched: the three commands, a wrong event kind, a missing subject key and a missing text file
-- [ ] run `python3 -m unittest tests.test_autopilot_decision tests.test_autopilot_cli tests.test_autopilot_layout` - must pass before task 6
+- [x] create `decidecli.py` with `add_parsers(sub)` (the `decide` group with the subcommands `start`, `wait` and `show`) and the handlers. `cli.py` only imports it and calls `add_parsers`. Check `wc -l cli.py` is 600 or fewer
+- [x] add `AP decide start --flow <flow> --event <kind> --text-file <file>` with `--story`, `--session`, `--prompt`, `--file`, `--pr` and `--timeout`. It starts and prints the decision id and the session id as one JSON line. A missing or unreadable `--text-file` gives one JSON error line with exit code 1 (the rule of Story 7)
+- [x] add `AP decide wait <id> [--timeout S]`, which calls `advance` until `settled`, and `AP decide show <id>`, which prints the record
+- [x] add `'decide'` to the `GROUPS` tuple of `tests/test_autopilot_layout.py`. The test `test_each_command_of_the_parser_is_in_driver_md` expands subcommands only for the names in `GROUPS`, so without it the test wants one row `decide` and never finds the rows `decide start`, `decide wait` and `decide show`
+- [x] add `decide start`, `decide wait` and `decide show` to the Commands table of `driver.md`, and `decidecli` to the Code Layout diagram of `driver.md` (at its import level) and to the Code Layout table of `autopilot/README.md`
+- [x] write unit tests with `sessions.launch_reserved` patched: the three commands, a wrong event kind, a missing subject key and a missing text file (done: the group has a `description` and no `help`, because a help line changes the top help that `test_help_is_the_v1_help` compares; `tests/test_autopilot_cli.py` lists `decide` in `NEW_COMMANDS`)
+- [x] run `python3 -m unittest tests.test_autopilot_decision tests.test_autopilot_cli tests.test_autopilot_layout` - must pass before task 6
 
 ### Task 6: Document the decision model
 

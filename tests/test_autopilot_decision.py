@@ -21,9 +21,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, common, control, decide, decidecheck, decidejob, decidelaunch, events, flows,
-    flowwatch, grouped, launchlog, questions, recover, report, sessions, sleepguard, supervisor,
-    uncommitted, watchdog)
+    account, cli, common, control, decide, decidecheck, decidecli, decidejob, decidelaunch,
+    events, flows, flowwatch, grouped, launchlog, questions, recover, report, sessions,
+    sleepguard, supervisor, uncommitted, watchdog)
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot import python_tool  # noqa: E402
@@ -1230,6 +1230,133 @@ class Checks(DecisionCase):
         with mock.patch.object(decidecheck, 'file_sha', side_effect=OSError('gone')):
             rec = self.advance(rec)
         self.assert_failed(rec, 'unreadable')
+
+
+class DebugCommands(DecisionCase):
+    """AP decide start, AP decide wait and AP decide show (decidecli), with the launch patched."""
+
+    def run_cli(self, *argv):
+        """(exit code, the JSON lines of the output) of the driver command argv."""
+        out, code = io.StringIO(), 0
+        with contextlib.redirect_stdout(out):
+            try:
+                cli.main(list(argv))
+            except SystemExit as exc:
+                code = exc.code
+        return code, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def text_file(self, text=TEXT):
+        path = Path(self.tmp.name) / 'event.txt'
+        path.write_text(text, encoding='utf-8')
+        return str(path)
+
+    def start_cli(self, *extra, event='plan-prompt'):
+        return self.run_cli('decide', 'start', '--flow', self.flow, '--event', event,
+                            '--text-file', self.text_file(), *extra)
+
+    def assert_refused(self, result, words):
+        code, lines = result
+        self.assertEqual(code, 1)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(list(lines[0]), ['error'])
+        self.assertIn(words, lines[0]['error'])
+        return lines[0]['error']
+
+    def test_start_prints_the_decision_and_the_session_in_one_line(self):
+        code, lines = self.start_cli('--session', 's1', '--prompt', 'p1', '--timeout', '90')
+        self.assertEqual(code, 0)
+        [call] = self.launch.calls
+        self.assertEqual(lines, [{'decision': f'{self.flow}.d1', 'session': call['sid'],
+                                  'state': 'running', 'outcome': None, 'problem': None,
+                                  'driver_question': None}])
+        self.assertEqual(call['extra']['timeout_s'], 90)
+        rec = decide.read_record(self.flow, 'd1')
+        self.assertEqual(rec['subject'], {'session': 's1', 'prompt': 'p1'})
+        self.assertIn(TEXT, Path(rec['job']).read_text(encoding='utf-8'))
+
+    def test_start_prints_a_decision_that_settles_at_once(self):
+        self.programs.clear()
+        code, lines = self.start_cli('--story', '2', event='merge-conflict')
+        self.assertEqual(code, 0)
+        [line] = lines
+        self.assertEqual((line['decision'], line['session'], line['state'], line['outcome'],
+                          line['problem']), (f'{self.flow}.d1', None, 'settled', 'gave-up',
+                                             'no-cli'))
+        self.assertEqual(line['driver_question'], self.driver_questions()[0]['qid'])
+
+    def test_start_in_a_quiet_flow_starts_no_model(self):
+        self.edit_flow_json(self.flow, state='done')
+        code, [line] = self.start_cli('--session', 's1', '--prompt', 'p1')
+        self.assertEqual((code, line['decision'], line['session']), (0, None, None))
+        self.assertIn('no model', line['note'])
+        self.assertEqual(self.launch.calls, [])
+
+    def test_a_wrong_start_gives_one_error_line_and_exit_code_1(self):
+        missing = str(Path(self.tmp.name) / 'no-such-file.txt')
+        for argv, words in (
+                (('--event', 'no-such-event', '--text-file', self.text_file(),
+                  '--session', 's1', '--prompt', 'p1'), "unknown event 'no-such-event'"),
+                (('--event', 'plan-prompt', '--text-file', self.text_file(), '--session', 's1'),
+                 'the event plan-prompt needs --prompt'),
+                (('--event', 'ci-failed', '--text-file', self.text_file(), '--story', '2'),
+                 'the event ci-failed needs --pr'),
+                (('--event', 'plan-prompt', '--text-file', missing, '--session', 's1',
+                  '--prompt', 'p1'), 'cannot read --text-file'),
+                (('--event', 'plan-prompt', '--text-file', self.text_file(), '--session', 's1',
+                  '--prompt', 'p1', '--timeout', '0'), 'the time limit')):
+            with self.subTest(argv=argv):
+                error = self.assert_refused(self.run_cli('decide', 'start', '--flow', self.flow,
+                                                         *argv), words)
+                self.assertNotIn('EVENT-TEXT', error)
+        self.assert_refused(self.run_cli('decide', 'start', '--flow', 'no-such-flow', '--event',
+                                         'plan-prompt', '--text-file', self.text_file(),
+                                         '--session', 's1', '--prompt', 'p1'), 'unknown flow')
+        self.assertFalse(decide.decisions_dir(self.flow).exists())
+        self.assertEqual(self.launch.calls, [])
+
+    def test_show_prints_the_record(self):
+        self.start_cli('--session', 's1', '--prompt', 'p1')
+        code, [line] = self.run_cli('decide', 'show', f'{self.flow}.d1')
+        self.assertEqual(code, 0)
+        self.assertEqual(line, decide.view(decide.read_record(self.flow, 'd1')))
+        self.assertEqual(line['session'], self.launch.calls[0]['sid'])
+        self.assertNotIn('EVENT-TEXT', json.dumps(line))
+
+    def test_show_and_wait_refuse_an_unknown_or_bad_id(self):
+        for cmd in ('show', 'wait'):
+            for ref, words in ((f'{self.flow}.d9', 'unknown decision'),
+                               ('d1', 'bad decision id')):
+                with self.subTest(cmd=cmd, ref=ref):
+                    self.assert_refused(self.run_cli('decide', cmd, ref), words)
+
+    def test_wait_moves_the_decision_on_until_it_is_settled(self):
+        self.start_cli('--session', 's1', '--prompt', 'p1')
+        naps = []
+
+        def sleep(seconds):  # each nap: the session of the newest start fails, no result
+            naps.append(seconds)
+            self.end(decide.view(decide.read_record(self.flow, 'd1')), status='failed')
+        with guards.own_sleep(decidecli, sleep):
+            code, [line] = self.run_cli('decide', 'wait', f'{self.flow}.d1', '--timeout', '60')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(naps), 2)  # the first start, then the retry
+        self.assertTrue(all(0 < s <= decidecli.POLL_S for s in naps))
+        self.assertEqual(len(self.launch.calls), 2)
+        self.assertEqual((line['state'], line['outcome'], line['problem'], line['timed_out']),
+                         ('settled', 'gave-up', 'session-failed', False))
+        self.assertEqual(line['driver_question'], self.driver_questions()[0]['qid'])
+
+    def test_wait_ends_at_its_time_limit(self):
+        self.start_cli('--session', 's1', '--prompt', 'p1')
+        with guards.own_sleep(decidecli, refuse('time.sleep')):
+            code, [line] = self.run_cli('decide', 'wait', f'{self.flow}.d1', '--timeout', '0')
+        self.assertEqual((code, line['state'], line['timed_out']), (0, 'running', True))
+
+    def test_wait_reads_the_record_when_another_caller_holds_the_lock(self):
+        self.start_cli('--session', 's1', '--prompt', 'p1')
+        with mock.patch.object(decide, 'advance', side_effect=common.LockTimeout('busy')):
+            code, [line] = self.run_cli('decide', 'wait', f'{self.flow}.d1', '--timeout', '0')
+        self.assertEqual((code, line['state'], line['timed_out']), (0, 'running', True))
 
 
 if __name__ == '__main__':

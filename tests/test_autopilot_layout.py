@@ -23,7 +23,7 @@ from autopilot_driver.cli import build_parser  # noqa: E402
 SKILLS = ROOT / 'autopilot/skills'
 DRIVER_DOC = SKILLS / 'autopilot/references/driver.md'
 # the commands with their own subcommands
-GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog')
+GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog', 'decide')
 # a path in a SKILL.md that the skill reads: its references, sibling skills and scripts
 SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
