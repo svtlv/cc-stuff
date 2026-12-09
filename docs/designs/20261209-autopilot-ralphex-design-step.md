@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | Not started. |
+| Status | Revision 3, waiting for approval. Stories 1, 6 and 7 are running. |
 | Date | 2026-12-09 |
 | Scope | The `autopilot` plugin: the driver package `autopilot/skills/autopilot/scripts/autopilot_driver/` (gate, capabilities, sessions, supervisor, events, doctor, routing), the skills `autopilot`, `autopilot-design` and `autopilot-setup` with their references, the plugin version, the backlog files that the stories fix, and the tests in `tests/`. No ralphex or agrouter change. |
-| How it was made | From the backlog item `docs/backlog/20261207-autopilot-use-ralphex-design-step.md` and four small backlog items on the same code, in autopilot flow `flow-20261209-093049-5a40`. The user settled the scope, the `design_model` setting, the version bump and the removal of the fallback. The user then added Story 9 (agrouter routes every worker start). The design worker decided the trivial questions. |
+| How it was made | From the backlog item `docs/backlog/20261207-autopilot-use-ralphex-design-step.md` and four small backlog items on the same code, in autopilot flow `flow-20261209-093049-5a40`. The user settled the scope, the `design_model` setting, the version bump and the removal of the fallback. The user then added Story 9 (agrouter routes every worker start). The design worker decided the trivial questions. Revision 3 adds the user decision of 11:11: the driver runs the steps, a decision model runs at events, and the user can send change requests. |
 | Next step | Each story in [Implementation stories](#6-implementation-stories) becomes its own plan in `docs/plans/`. The plan of a story settles its open questions. This file is in `docs/designs/` because the runner treats every file in `docs/plans/` as a plan. |
 
 <!-- autopilot:steps -->
@@ -14,30 +14,48 @@
 | 1 | Check the runner version and gate an epic | none | planning | — | `feature/autopilot-ralphex-design-step-1-check-the-runner-version-and-gate-an-epi` | — |
 | 2 | Start the design sessions of the runner | 1 | queued | — | — | — |
 | 3 | Read the prompts and the result of the design session | 2 | queued | — | — | — |
-| 4 | Let the design worker use the ralphex design step | 3 | queued | — | — | — |
+| 4 | Let the driver run the design step | 3, 10 | queued | — | — | — |
 | 5 | Offer design_model in the setup | 2 | queued | — | — | — |
 | 6 | Fix the two update lines of the runner output | none | planning | — | `bugfix/autopilot-ralphex-design-step-6-fix-the-two-update-lines-of-the-runner-o` | — |
 | 7 | Fix the faults of the answer commands | none | planning | — | `bugfix/autopilot-ralphex-design-step-7-fix-the-faults-of-the-answer-commands` | — |
-| 9 | Route every worker start with agrouter | 4 | queued | — | — | — |
-| 8 | Release Autopilot 2.2.0 | 4, 5, 6, 7, 9 | queued | — | — | — |
+| 10 | Start a decision model and read its result | none | queued | — | — | — |
+| 11 | Run the plan and the run of each story from the driver | 4 | queued | — | — | — |
+| 12 | Publish, wait for CI, merge and finish from the driver | 11 | queued | — | — | — |
+| 13 | Add change requests | 11 | queued | — | — | — |
+| 9 | Route each decision model start with agrouter | 10, 13 | queued | — | — | — |
+| 14 | Rewrite the orchestrator and the docs, and turn the driver on | 4, 9, 11, 12, 13 | queued | — | — | — |
+| 8 | Release Autopilot 2.2.0 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14 | queued | — | — | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
 
-Autopilot writes and reviews an epic with the ralphex design step: `ralphex --design "<task>"` and `ralphex --design-review <epic-file>`. A design worker no longer writes the epic itself. Autopilot gets the model of `design_model` through agrouter, one runner session that continues after each answer, a restart that repeats no finished work, and a review of the epic by the other model. The work is due now: ralphex.windows v1.7.0-windows.8 is installed, and the earlier epic `epic/autopilot-limit-recovery` is merged (Autopilot 2.1.0). The epic also makes agrouter decide the model and effort of every worker start, so the model follows the work. It fixes four small faults of the same driver and releases Autopilot 2.2.0.
+Autopilot writes and reviews an epic with the ralphex design step: `ralphex --design "<task>"` and `ralphex --design-review <epic-file>`. Revision 3 goes one step further: the driver runs every step that needs no judgment, for the design step and for every story, with no worker and no subagent. A model runs only at an event that needs judgment. The user can also ask for a change during the flow, and the driver tells the current run about it.
+
+Four parts make the target:
+
+1. **The driver runs the steps.** The claim, the worktree, the plan, the run, the reviews, the publish, the CI wait, the merge and the next ready story, and for the design step `ralphex --design`, `--design-review` and `design start`. No resident worker and no worker for a step with no judgment.
+2. **A decision model at events.** A planner or design prompt, a failed run that the supervisor cannot fix, failed CI, a merge conflict and a review finding that needs a choice start a decision model. agrouter picks its model and effort for each start. The model answers or fixes the problem itself when it can. When it cannot, it adds a critical question with a recommendation to the flow queue, and the orchestrator shows it to the user, as today.
+3. **Change requests.** The user asks the orchestrator for a change. A driver command records it, and the driver applies it at the next safe point of the story or the flow.
+4. **A design from the ralphex step.** The first design step uses `design_model` and a review of the epic by the other model (Stories 1 to 5).
+
+The work is due now: ralphex.windows v1.7.0-windows.8 is installed, and the earlier epic `epic/autopilot-limit-recovery` is merged (Autopilot 2.1.0). The epic also fixes four small faults of the same driver. It ends with one release. The release is Autopilot 2.2.0, as the user decided (open question 29).
 
 ### Non-goals
 
 - `ralphex --story=<id>` for the story plans. Autopilot keeps the parallel stories, the worktrees and the merges.
 - A fallback for an older runner. An epic needs ralphex.windows v1.7.0-windows.7 or newer.
-- A change to `AP design check`, to the design-review question or to `AP design start`.
-- A change to the SIMPLE path: it keeps working with every runner that it works with today.
-- A change in ralphex or agrouter. Autopilot only changes the brief text that it sends to agrouter and what it does with the answer.
-- A new routing rule for the `watch` worker. It keeps the cheapest model with no agrouter call.
+- A change to `AP design check`, to the design-review question or to `AP design start`. The driver calls them as the worker does today.
+- A change to the SIMPLE path: it keeps its worker and works with every runner that it works with today. A backlog item records its move to the driver (Story 14).
+- A change in ralphex or agrouter. Autopilot only changes what it sends to agrouter and what it does with the answer. Ralphex takes no new text in the middle of a task, so a change request waits for a safe point.
+- A new routing rule for the `watch` worker: after this epic no epic flow has a watch worker, and the driver waits with no model.
 
 ## 2. Today
 
 Autopilot 2.1.0 writes an epic with a worker model. The worker follows `autopilot/skills/autopilot-design/SKILL.md`: it asks the questions, writes the drafts and writes the file with the template of `references/design-format.md`. Only the design check, the design-review question, `design start` and the story flow are driver work.
+
+A story worker does steps with no judgment: claim, `AP design worktree`, `AP plan`, `AP run`, `AP publish`, the CI hand-off and `AP design merge` ("Story Worker" in `worker.md`). It hands off each wait and ends. `AP flow next` then returns `WORKER NEEDED <label>`, and only the orchestrator chat can start a subagent for it: it runs `AP flow recover`, `AP route-agent` and the Agent tool. Each such start costs a model and a context that only repeat driver commands. The supervisor already restarts failed attempts and waits out limits with no model.
+
+Answers reach a running session through `inbox/`, then the supervisor, then the CLI stdin (`driver.md`, the inbox order). Ralphex takes stdin only for its prompts. It cannot take new text in the middle of a task. A change during a run is manual: `AP stop --after-task`, edit the plan, `AP resume` ("Mid-Run Requests" in `control.md`, "Changing a Plan During a Run" in `plan-revision.md`).
 
 The driver starts only `--plan` and `--plan-review` (`sessions.py`, `new_command`). It reads the output of these sessions in `supervisor/` and `patterns.py`:
 
@@ -86,30 +104,63 @@ Four backlog items sit on the same code:
 
 ## 3. Target architecture
 
-The design worker only starts the ralphex session, relays its prompts and asks the design-review question. Ralphex asks the clarifying questions, writes the epic and reviews it. The driver treats the design session as it treats a plan session: one supervised session of a flow, with prompts that go to the question queue.
+### The design step
+
+The driver starts the ralphex session, reads its prompts and asks the design-review question. Ralphex asks the clarifying questions, writes the epic and reviews it. A decision model answers a prompt of the session or sends it to the user. The driver treats the design session as it treats a plan session: one supervised session of a flow, with prompts that go to the question queue.
 
 ```
-task ─► AP design create ─► ralphex --design (one session) ─► epic file in docs/designs/
-          │ gate: runner ≥ v1.7.0-windows.7        │ prompts: question, draft, review, findings
+task ─► driver: ralphex --design (one session) ─► epic file in docs/designs/
+          │ gate: runner ≥ v1.7.0-windows.7        │ prompt: question, draft, review, findings
           │                                        ▼
-          │                          relay to the question queue (design time: 60 min)
+          │                  question or review? ─► decision model ─► answer, or a critical question
+          │                  draft?              ─► the user, through the queue (design time: 60 min)
           ▼
-   AP design check ─► explain ─► design-review question ─► AP design start ─► parallel stories
+   driver: design check ─► explain ─► design-review question ─► design start ─► the conductor runs the stories
 ```
-**Note:** the left box shows the new part. Ralphex owns the questions, the draft and the review. Autopilot owns the gate, the relay, the design check, the design-review question and the stories. The driver answers `Stop here` to `Start the first story now?` at the end of every design session.
+**Note:** the driver runs every box. A model starts only at a prompt that needs judgment. The driver answers `Stop here` to `Start the first story now?` at the end of every design session.
+
+### The story pipeline and the decision model
+
+One detached process of the driver, the conductor, runs a flow. It keeps its own record, and a watchdog restarts it. It needs no chat and no subagent.
+
+```
+conductor ─► claim ─► worktree ─► plan session ─► run session ─► publish ─► CI wait ─► merge ─► next ready story
+                          │            │               │                        │           │
+                          │     prompt ┘        failed run that the             │ failed CI │ conflict
+                          │     (planner)       supervisor cannot fix            │           │
+                          └──────────── each event: start a decision model (routed by agrouter) ◄─┘
+                                                      │
+                          answered / fixed ◄──────────┤  result.json
+                          asked ─► critical question with a recommendation ─► the chat shows it to the user
+                          gave up ─► a critical question of the driver (fixed text)
+```
+**Note:** the top row has no model. A model starts at an event, does one job, and writes a result file. The driver checks the result against the real state, and never trusts the text alone.
 
 Decisions of this design:
 
 - **The session kind.** A design session is a plan-kind session with a `mode` of `design` or `design-review`, as `plan-review` already uses `mode: review`. The supervisor, the watch, the resume, the recovery and the report then work with no new kind.
-- **The commands.** `AP design create --desc "<task>" --flow <flow>` starts `--design`. `AP design review <epic-file> --flow <flow>` starts `--design-review`. `AP design check`, `start`, `worktree`, `merge`, `step` and `publish` stay.
+- **The commands.** `AP design create --desc "<task>" --flow <flow>` starts `--design`. `AP design review <epic-file> --flow <flow>` starts `--design-review`. `AP design check`, `start`, `worktree`, `merge`, `step` and `publish` stay. The conductor calls them. `AP flow conduct --flow <flow>` runs the conductor. `AP change add|list|show` records and shows change requests.
 - **The gate.** An epic needs ralphex.windows v1.7.0-windows.7 or newer. A COMPLEX flow cannot start with an older runner: `flow kind` (and `flow start --kind complex`) report a required setup item with the upgrade fix. The SIMPLE path has no such item.
-- **The models.** `design_model` joins `plan_model`, `task_model` and `review_model` in the driver (`events.py`, `resumematch.py`, `capabilities.py`, `doctor.py`). Ralphex falls back from `design_model` to `plan_model`, then to `task_model`.
-- **The prompts.** The design draft and the review questions use the same relay as the plan ones. The draft uses the `design` response time (60 min). The review pick has a default answer. `Start the first story now?` always gets `Stop here`.
+- **The models of ralphex.** `design_model` joins `plan_model`, `task_model` and `review_model` in the driver (`events.py`, `resumematch.py`, `capabilities.py`, `doctor.py`). Ralphex falls back from `design_model` to `plan_model`, then to `task_model`.
+- **The prompts.** The design draft and the review questions use the same relay as the plan ones. The draft uses the `design` response time (60 min). The review pick has a default answer. `Start the first story now?` always gets `Stop here`. A question prompt of a plan or design session starts a decision model; a trivial one it answers with the `⏩` line and a decision log entry, a critical one it adds to the queue with a recommendation.
 - **The epic path.** It comes from the result line `created docs/designs/<file>.md`. `AP design check` still decides whether the epic is ready.
-- **A restart.** The same `--design` command continues: ralphex shows the saved question or draft and asks no answered question again. The driver resumes with the argv of the session (`resumed_command`).
-- **The routing of a worker.** Every worker start asks agrouter: the design worker, each story worker, each worker after a handoff (`WORKER NEEDED`), each restart of a lost worker and the final worker. No decision is reused across workers. The design worker has the same role and type as a story worker (`runner`, `run`), because after Story 4 it runs `ralphex --design` and relays its prompts as a story worker does. Today the table gives it `planner` and `plan`. (The role/type table of `orchestrator.md` is updated in Story 9.) The cache of Q25 goes. Only the same brief bytes of a retry reuse a successful decision.
-- **The routed brief.** The driver builds the text that agrouter rates. It holds the real work: the story section of the epic (the epic task for the design worker), the stage, what is done, and each change that the user asked for during the flow (revise answers, scope changes, notes). A change of the work then changes the brief, so a worker gets a weaker or a stronger model.
-- **The failure line.** On an agrouter error, a timeout or no decision, the worker starts with the host default model and effort. The user gets one `⚠` update line with the reason, sent through `wake.deliver` with fixed text and ids only, and the flow log gets an entry. The command still exits 0.
+- **A restart.** The same `--design` command continues: ralphex shows the saved question or draft and asks no answered question again. The driver resumes with the argv of the session (`resumed_command`). A decision model that a kill ended starts again once from its job file. A restart path makes no commit and no fetch (`AGENTS.md`).
+- **The decision model.** It is a headless `claude -p` or `codex exec` that the driver starts, not a subagent of the chat. The command of each host is a row of `hostenv.HOSTS`. It runs as a supervised session of kind `decide`, with the same permission mode and sandbox that the repository gives a ralphex agent. Its job file holds the event, the bounded text of the event, the flow decision log (the rules of the user), the commands it may use and the result contract. It writes `decisions/<id>/result.json` with `outcome` (`answered`, `fixed`, `asked` or `gave-up`), a one-line `summary` and the `qid` of a question that it asked. The driver checks the outcome: a prompt that is closed, a check that now passes (CI, merge, run), a queue question that is open and has a recommendation. A missing or wrong result counts as `gave-up`. One retry follows, then the driver adds its own critical question with fixed text and a recommendation.
+- **The routing of a decision model.** Every decision model start asks agrouter. The model and effort follow the work: the event, the story section, the stage, what is done and the change requests. No decision is reused across starts. Only the same job bytes of a retry reuse a successful decision. The cache of Q25 goes.
+- **The routed brief.** The driver builds the text that agrouter rates. It holds the real work: the event kind and its bounded text, the story section of the epic (the epic task for a design event), the stage, what is done, and each change request of the story or the flow. A change of the work then changes the brief, so a start gets a weaker or a stronger model.
+- **The failure line.** On an agrouter error, a timeout or no decision, the decision model starts with the host default model and effort. The user gets one `⚠` update line with a fixed reason class, sent through `wake.deliver` with fixed text and ids only, and the flow log gets an entry. The command still exits 0.
+- **Change requests.** The user asks the orchestrator for a change. `AP change add --flow <flow> [--step <id>] --text "<change>"` writes a record (`changes.jsonl` of the flow). The conductor applies it at the next safe point of its target:
+
+  | Target | The driver does |
+  |---|---|
+  | A running run | `stop --after-task`; a decision model revises the plan (a new or a revised task, never delete finished work, `plan-revision.md`); commit the plan on the run branch; resume from the first open task |
+  | A plan or design session | Send the change at the next prompt or draft review as `revise` feedback |
+  | A story that did not start | Put the change into the story text that `plan` gets, before the start |
+  | A story that is merged, or a stopping flow | Refuse, with the reason |
+
+  The user gets update lines: recorded, applied (with the task) or refused (with the reason). A change with no story id applies to every story that is not merged. The routed brief of later starts holds the change.
+- **Hosts and no chat.** The decision model needs only the CLI of the executor, so a host with no subagents works the same, and so does Codex (`hosts.md`). The chat only watches the flow (`flow next`), shows the questions and takes the change requests. When no chat watches, the conductor goes on: a question with a recommendation takes it at its time, a question with no recommendation waits for the user, and the watchdog restarts a dead conductor. When the CLI cannot start (a limit or a login), the event becomes a critical question of the driver.
+- **The switch.** Stories 4 to 13 add the driver path behind the key `driver_steps` of the autopilot config, off by default. The 2.1.0 worker path works until Story 14 turns the key on and removes the old text. So each story ships alone.
 
 ## 4. Components
 
@@ -119,37 +170,52 @@ Decisions of this design:
 | `sessions.py`, `design.py`, `cli.py` | changed: `design create` and `design review` start the sessions | The runner command of a design session |
 | `supervisor/prompts.py`, `supervisor/scan.py`, `patterns.py`, `events.py` | changed: the design draft, the review prompts, the end question, the outcome lines and the epic path | The reading of the design output |
 | `events.py`, `resumematch.py`, `capabilities.py` | changed: `design_model` | The phase model keys |
-| `autopilot-design` skill, `worker.md`, `orchestrator.md`, `driver.md`, `reviews.md`, `response-times.md` | changed: the worker only relays; the self-writing text and its template text are removed | The description of the epic flow |
+| `decide.py`, `hostenv.py` | new, changed: the start of a decision model, its job file and result contract; the `HOSTS` rows of the headless commands | The decision model |
+| `conductor.py` (and the modules it needs) | new: the flow process that runs the design step, the story pipeline, the next ready story and the final pull request | The steps with no judgment |
+| `changes.py`, `cli.py` | new: `change add`, `change list`, `change show`, the record, the safe points, the update lines | The change requests |
+| `autopilot-design` skill, `worker.md`, `orchestrator.md`, `driver.md`, `hosts.md`, `reviews.md`, `response-times.md`, `control.md`, `plan-revision.md` | changed: the skill becomes the job text of the design events; the chat only watches; the worker texts of the epic go; the change request text | The description of the flow |
 | `autopilot-setup` skill and its references | changed: `design_model` is offered like `plan_model` | The setup of `design_model` |
 | `supervisor/scan.py`, `patterns.py`, `answers.py`, `watch.py`, `questions.py` | changed: the four small faults are fixed | The update lines and the answer commands |
-| `routing.py`, `cli.py`, `wake.py` callers, `report.py` | changed: no flow cache, the routed brief, the failure line and the log entry; the report keeps the model, effort and source of each subagent | The model and effort of each worker start |
-| `orchestrator.md`, `worker.md`, `driver.md`, `report.md`, `SKILL.md` | changed: "Route the Worker" (role/type table, no cache, handoff and restart routing, the failure line), the Design Worker part | The description of the routing |
-| Manifests, `README.md` files | changed: version 2.2.0 and "What Is New in 2.2.0" | The release |
+| `routing.py`, `cli.py`, `wake.py` callers, `report.py` | changed: no flow cache, the routed brief of each decision model start (with the change requests), the failure line and the log entry; the report keeps the model, effort and source of each start | The model and effort of each decision model start |
+| `agents/story-worker.md`, `SKILL.md`, `report.md` | changed: the story worker agent goes; the skill describes the new flow | The orchestrator contract |
+| Manifests, `README.md` files | changed: the new version and "What Is New" | The release |
 
 ## 5. Security
 
-Ralphex reads the repository to write the epic. Repository text is untrusted, as it is in a plan session. The design session adds no new path to the owner chat: prompts go to the question queue, and the driver sends no repository text through `wake.deliver`. The routing failure line is fixed text with the flow id and the worker label. It holds no agrouter output and no repository text: the reason shows only as a short fixed class (error, timeout or no decision). The routed brief holds the epic text and the user's notes, which go to agrouter as the brief does today. The driver checks it for a secret as the brief is checked now, and adds no secret key name. The model of the design session goes through agrouter with the same key and the same classifier as the plan session. The epic file holds no secret that the user did not write. The driver adds no new secret key name. Test and smoke runs use their own temporary folders (`AGENTS.md`, "Autopilot Test Isolation"), and a fake runner replaces ralphex in the tests.
+Ralphex reads the repository to write the epic. Repository text is untrusted, as it is in a plan session. The decision model reads repository text too (prompts, diffs, CI logs, conflict markers). It runs with the same rights as a ralphex agent: the permission mode and the sandbox that the repository gives its agents, in the folder of its story, and no wider. The driver never runs text of a model result: it reads `result.json` with a strict parser and checks each outcome against the real state. A model can run only the driver commands that its job names, and every answer or question it adds goes through the same queue rules as a worker answer.
+
+The owner chat is the sensitive path. The driver sends no repository text, no model text and no change text through `wake.deliver`: it sends fixed text with ids only (`AGENTS.md`). The routing failure line is fixed text with the flow id and the event kind. It holds no agrouter output: the reason shows only as a short fixed class (error, timeout or no decision). The update lines of a change request (`recorded`, `applied`, `refused`) use fixed text, the change id, the story and a fixed reason class. The full reason goes to the flow log. The text of a model or a user goes to the user only through the question queue and `flow next`, as a worker question does today.
+
+A change request is user text. The driver checks it for a secret key name before it stores it (`ini.SECRET_KEY`), and refuses a text that holds one. It goes to the decision model job, to the routed brief and, as a revision, into the plan file that a model writes. The routed brief and the job file are bounded and checked for a secret, as the brief is checked now. The driver adds no new secret key name.
+
+The new records (the conductor, the decisions, the change requests) are written only through `common.atomic_write`, `write_json`, `append_jsonl` and `make_dirs`, and each record that must survive a lost state folder joins `mirror.MIRRORED`. Test and smoke runs use their own temporary folders (`AGENTS.md`, "Autopilot Test Isolation"), and a fake runner and a fake decision CLI replace ralphex and the model in the tests.
 
 ## 6. Implementation stories
 
-Each story ships alone and keeps the system working. Story 1 adds the gate, so an epic with an old runner stops early. Story 4 turns the new behaviour on: from then on the design worker starts the ralphex session. Story 9 turns the routing on for every worker: it needs Story 4, because both rewrite the design worker text of `worker.md` and the routing text of `orchestrator.md`. Stories 6 and 7 do not depend on the design step and run in parallel with it.
+Each story ships alone and keeps the system working. Story 1 adds the gate, so an epic with an old runner stops early. Story 10 adds the decision model, which nothing calls yet. Stories 4, 11, 12 and 13 add the driver path behind the key `driver_steps` (off by default), so the 2.1.0 worker path keeps working. Story 9 routes each decision model start. Story 14 rewrites the orchestrator and the worker texts, turns the key on and removes the old text. Stories 6 and 7 do not depend on the design step and run in parallel with it. Story 10 needs no other story and starts at once.
+
+Every story that adds driver code follows `AGENTS.md`: each test uses its own temporary state folder, imports `tests/autopilot_fence.py`, uses a fake CLI in place of ralphex or a model, and sets `AUTOPILOT_LAUNCH_METHOD=popen` when it starts a real supervisor. Each new module goes into the Code Layout diagram and table of `driver.md`, each new record into `mirror.MIRRORED`, and no new path restarts a `done` flow (`flows.QUIET_STATES`). The prose of `orchestrator.md`, `worker.md`, `hosts.md`, `report.md` and `SKILL.md` changes only in Story 14.
 
 ```
-1 Runner check and gate ─► 2 Start design sessions ─┬─► 3 Read the design prompts ─► 4 Design worker flow ─┬─► 9 Route every worker ─┐
-                                                    └─► 5 Setup offers design_model ───────────────────────┼─────────────────────────┤
-6 Runner output lines ─────────────────────────────────────────────────────────────────────────────────────┼─────────────────────────┼─► 8 Release 2.2.0
-7 Answer command faults ───────────────────────────────────────────────────────────────────────────────────┴─────────────────────────┘
+1 Runner gate ─► 2 Design sessions ─┬─► 3 Design prompts ─► 4 Driver runs design ─► 11 Plan and run ─┬─► 12 Publish, CI, merge ─┐
+                                    └─► 5 design_model ──────────────────────────────────────┐     └─► 13 Change requests ─┐  │
+10 Decision model ─► (feeds 4 and 9)                                                         │                  9 Route each start ─► 14 Docs, switch on ─► 8 Release
+6 Runner output lines ───────────────────────────────────────────────────────────────────────┤    (9 needs 10 and 13; 14 needs 4, 9, 11, 12, 13)
+7 Answer command faults ─────────────────────────────────────────────────────────────────────┴─► 8
 ```
-**Note:** stories 1, 6 and 7 start at once. Story 2 needs 1. Stories 3 and 5 need 2 and run in parallel. Story 4 needs 3. Story 9 needs 4. Story 8 needs 4, 5, 6, 7 and 9.
+**Note:** stories 1, 6, 7 and 10 start at once. Story 2 needs 1. Stories 3 and 5 need 2. Story 4 needs 3 and 10. Story 11 needs 4. Stories 12 and 13 need 11 and run in parallel. Story 9 needs 10 and 13. Story 14 needs 4, 9, 11, 12 and 13. Story 8 needs every other story.
 
 | Wave | Stories | Starts when |
 |---|---|---|
-| 1 | 1, 6, 7 | At once |
+| 1 | 1, 6, 7, 10 | At once |
 | 2 | 2 | 1 is merged |
 | 3 | 3, 5 | 2 is merged |
-| 4 | 4 | 3 is merged |
-| 5 | 9 | 4 is merged |
-| 6 | 8 | 4, 5, 6, 7 and 9 are merged |
+| 4 | 4 | 3 and 10 are merged |
+| 5 | 11 | 4 is merged |
+| 6 | 12, 13 | 11 is merged |
+| 7 | 9 | 10 and 13 are merged |
+| 8 | 14 | 4, 9, 11, 12 and 13 are merged |
+| 9 | 8 | Every other story is merged |
 
 ### Story 1 — Check the runner version and gate an epic
 **Depends on:** none
@@ -179,14 +245,15 @@ Each story ships alone and keeps the system working. Story 1 adds the gate, so a
 - Take the epic path from the result line `created docs/designs/<file>.md` and save it in the session state. `AP next` and the update lines show the path and the line `design review completed`.
 - **Done when:** a fake runner that prints each stable text of the contract gives the draft file and its four actions, the review prompts with their defaults, the outcome lines, the answer `Stop here` and the epic path in the state, and the draft question uses the `design` time. Tests cover each text.
 
-### Story 4 — Let the design worker use the ralphex design step
-**Depends on:** 3
+### Story 4 — Let the driver run the design step
+**Depends on:** 3, 10
 
-- Rewrite `autopilot-design/SKILL.md` and the "Design Worker" part of `worker.md`: the worker claims the stage, runs `AP design create`, relays the prompts of the session, runs `AP design check` on the epic of the result line, explains the epic, asks the design-review question and hands it off. `design start` and the story flow do not change.
-- Remove the instructions that tell the worker to write the questions, the drafts and the epic itself. Remove the template text of `references/design-format.md` that only served that path. Keep the story format, the `design check` rules and the conversion of an svtlv design (it then goes to `AP design review`).
-- Update `SKILL.md` (COMPLEX path), `orchestrator.md` (the design stage and the relay), `driver.md` (the new commands and the layout), `reviews.md` (the design review by the other model) and `response-times.md` (the design draft).
-- Add a test of the whole path with a fake runner: create, relay, result line, design check, design-review question, `design start`. Add a test of the restart: the same command continues and asks no answered question again.
-- **Done when:** a fake-runner flow goes from a task to the ready stories with no worker-written epic, a restart of the design session asks no answered question again, no text of the skills or references tells the worker to write the epic itself, and the layout tests pass.
+- Add the conductor (`conductor.py`, `AP flow conduct --flow <flow>`) with the design stage only: it starts when `driver_steps` is on and a COMPLEX flow starts. It runs `design create`, reads the session with the logic of Story 3, and takes the prompts as follows. A question prompt starts a decision model (Story 10, event `design-prompt`), which answers it (a trivial answer keeps the `⏩` line and the decision log entry) or adds a critical question with a recommendation. A design draft goes to the queue with no model, with the `design` time. A review pick and a findings question take the defaults of Story 3. `Start the first story now?` gets `Stop here`.
+- On the result line, the conductor runs `AP design check` on the epic. A not-ready result starts a decision model (event `design-format`) that fixes the epic in its folder. The conductor then writes the explanation of the epic (the compact built-in report, no model, open question 18) to `<flow_dir>/epic-explain.md`, adds the design-review question with `--approve-design` and `--details-file`, and waits. A yes runs `design start`. A no or a rejected draft stops the flow.
+- Add the decision-model mode to `autopilot-design/SKILL.md`: the job text for the events `design-prompt` and `design-format`, with the critical and trivial rules of "Clarifying Questions", the epic format checks and the conversion of an svtlv design (it goes to `AP design review`). The worker mode and the template text stay until Story 14 removes them.
+- The conductor keeps the claim and step records that `flow status` reads, with the label `driver`. A restart of the conductor continues at the same step and asks no answered question again.
+- Add the layout rows to `driver.md` for the new module. Add tests with a fake runner and a fake decision CLI.
+- **Done when:** with `driver_steps = on`, a fake-runner flow goes from a task to the ready stories with no worker and no chat: a trivial prompt is answered by the fake decision model with the `⏩` line, a critical prompt becomes a queue question with a recommendation, the draft question uses the `design` time, the design-review question has the explanation file, and a yes runs `design start`. A kill of the conductor in the middle of the session restarts it at the same step and asks no answered question again. With the key off, nothing changes, and the layout tests pass.
 
 ### Story 5 — Offer design_model in the setup
 **Depends on:** 2
@@ -210,24 +277,69 @@ Each story ships alone and keeps the system working. Story 1 adds the gate, so a
 - Give one JSON error line with the path and exit code 1 for a missing or unreadable `--text-file` in `question answer`, `answer` and `recommend`. Delete `docs/backlog/20261209-autopilot-missing-text-file-traceback.md` and its README line.
 - **Done when:** a test of each of the two held-prompt cases and a test of each of the three commands with a missing `--text-file` pass, and both backlog files and their README lines are gone.
 
-### Story 9 — Route every worker start with agrouter
+### Story 10 — Start a decision model and read its result
+**Depends on:** none
+
+- Add `decide.py` and the `hostenv.HOSTS` rows of the headless commands: `claude -p` for Claude Code and `codex exec` for Codex. No other module names a host variable. The command starts as a supervised session of kind `decide` through the launch path of the other sessions, so `AP list`, `resume`, the recovery after a kill and the report know it.
+- Define the job file `decisions/<id>/job.md` and the result `decisions/<id>/result.json`. The job holds the event kind, the bounded text of the event, the flow decision log, the commands the model may use and the result contract. The result holds `outcome` (`answered`, `fixed`, `asked`, `gave-up`), `summary` (one line, short) and `qid` for `asked`. Parse it strictly. Check the job file for a secret.
+- Define the event kinds and their checks: `design-prompt`, `design-format`, `plan-prompt`, `run-failed`, `review-choice`, `ci-failed`, `merge-conflict`, `plan-change`. The check of an `answered` outcome is a closed prompt. The check of `fixed` is the real state (the run goes on, the CI passes, the merge works). The check of `asked` is an open queue question with a recommendation. A failed check counts as `gave-up`.
+- Start the model in the folder of its story, with the rights of a ralphex agent. Allow two starts for one event (one retry with the same job), and a time limit for each. A start that fails, a missing result or a `gave-up` makes the driver add one critical question with fixed text, the ids and a recommendation to stop the story. A `done` or stopping flow starts no model (`flows.QUIET_STATES`).
+- This story has no router: the model starts with the host default. Story 9 adds the routing. Nothing calls the module yet except its tests and a debug command `AP decide start --flow <flow> --event <kind> --text-file <file>`.
+- **Done when:** a fake CLI as the decision model gives each outcome and the driver checks it against the state (an `answered` with an open prompt is `gave-up`), a missing result gets one retry and then the driver question, a start with no CLI gives the driver question, a kill of the model restarts it once from its job file with no commit and no fetch, the job holds no secret, and tests cover each case with the fence and `AUTOPILOT_LAUNCH_METHOD=popen`.
+
+### Story 11 — Run the plan and the run of each story from the driver
 **Depends on:** 4
 
-- Ask agrouter at every worker start: the design worker, each story worker, each worker after a handoff (`WORKER NEEDED`), each restart of a lost worker and the final worker. Drop the flow cache of Q25 (`routes.json`, `cached_route`). Keep a reuse only for the same brief bytes of a retry, and only for a successful decision. Record the reason in the decision log of this epic. It supersedes Q25 of Story 16 of the earlier epic.
-- Build the brief that agrouter rates from the real work. The driver composes it from the flow state: the story section of the epic (read from the epic worktree or the saved copy of the accepted revision, because the base checkout has no epic file after `design start`), or the epic task for the design worker; the stage and the step; what is done; and each change that the user asked for during the flow (revise answers, scope changes, notes of the user). Keep the text bounded and check it for a secret as the brief is checked today. A worker brief file stays as it is: the routed text is a second text for agrouter only.
-- Give the design worker the role `runner` and the type `run` of a story worker (today the table gives it `planner` and `plan`, with the SIMPLE worker), and update the role/type table in `orchestrator.md` and the matching text in `worker.md` and `driver.md`. The design worker runs `ralphex --design` and relays its prompts as a story worker does. A watch-only worker keeps the cheapest model with no call.
-- On an agrouter error, a timeout or no decision, start the worker with the host default model and effort, and send one `⚠` update line with a fixed reason class through `wake.deliver` (fixed text, the flow id and the worker label, no repository text and no agrouter output). Add an entry to the flow log with the full reason. The command exits 0. A repository with no router sends no line.
-- Keep the model, effort and source of each subagent in the report (`report.md`, `report.py`): one row for each worker start, with the source `agrouter`, `default` or `rule`.
-- Update "Route the Worker" in `orchestrator.md`, the Design Worker and handoff text of `worker.md`, `driver.md` (the command and its layout rows), `report.md` and `SKILL.md` where they name the cache or the role/type table.
-- **Done when:** a fake agrouter is called once for each worker start with no cache reuse across workers, the same worker brief bytes of a retry reuse the decision and a changed brief gives a new call, a worker after a handoff and a restarted worker are routed, a design worker and a story worker use the same role and type, the brief that agrouter receives holds the story section and a user change, a failed, timed-out and undecided call each start the host default with one `⚠` line (fixed text) and a log entry, the report lists model, effort and source of each subagent, and the layout tests pass.
+- Add the story stages to the conductor: for each ready story, in parallel as the epic allows, the claim (label `driver`), `design worktree`, `plan` with the story description from the epic, `run` and the reviews of the runner. The conductor reads the sessions with the supervisor events and waits with no model.
+- A planner prompt starts a decision model (event `plan-prompt`): it answers a trivial one (the `⏩` line and the log entry) and adds a critical one to the queue with a recommendation. A plan that changes the scope of the story is critical. The plan review choices follow the rules of the user in the flow decision log (the reviewer, the skip rule); the conductor applies the code-review rule of a Codex limit (`skip-review`) with no model when the log holds it, else it starts the event `review-choice`.
+- A run that failed and that the supervisor cannot fix starts a decision model (event `run-failed`) that fixes it or asks. A fixed run resumes through the existing recovery path.
+- The next ready story starts when a merge makes it ready (Story 12 calls this path). The `done` states of a flow start nothing.
+- The conductor stays idempotent: each step reads the flow record first, so a kill and a restart run no plan or run twice.
+- **Done when:** with a fake runner, a fake decision CLI and `driver_steps = on`, an epic with three stories (one depends on another) goes from the ready stories to the end of each run with no worker and no chat. The `plan-prompt` answered, asked and `gave-up` cases give the `⏩` line, the queue question and the driver question. A kill of the conductor restarts it at the same step with no second plan or run. `flow status` shows the `driver` claim, and with the key off nothing changes. The layout tests pass.
+
+### Story 12 — Publish, wait for CI, merge and finish from the driver
+**Depends on:** 11
+
+- Add the end stages to the conductor: `AP publish` after a run, the CI wait (the lookup of `gh` or `glab` that `flow next` does now, moved to the conductor), `AP design merge`, the cleanup and the call of the next ready story. With no `gh` or `glab` the story goes on with no CI wait.
+- Failed CI starts a decision model (event `ci-failed`): it fixes the cause in the story worktree, commits and publishes again, or asks. Two fix attempts, then a critical question. A merge conflict starts the event `merge-conflict` ("Flows, Workers and Conflicts" in `recovery.md`). A story that has no work left is `done`, `failed` or `blocked` as today.
+- When every story is `done`, the conductor builds the pull request body of the epic from the epic text and the merged pull requests (no model) and runs `AP design publish`. The flow state becomes `done`, with the `FLOW done` line.
+- **Done when:** with a fake `gh` and a fake decision CLI, a story passes publish, CI and merge with no worker, a failed CI gets a fix and a second publish or a queue question, a merge conflict starts its event, a repository with no `gh` merges with no CI wait, the last merge opens the epic pull request and the flow is `done`, a kill in each stage restarts with no second publish or merge, and tests cover each case.
+
+### Story 13 — Add change requests
+**Depends on:** 11
+
+- Add `AP change add --flow <flow> [--step <id>] --text <text> | --text-file <file>`, `AP change list --flow <flow>` and `AP change show <id>`. The record (`changes.jsonl` of the flow, through `append_jsonl`, in `mirror.MIRRORED`) holds the id, the target (a story or the flow), the text, the state (`recorded`, `applying`, `applied`, `refused`), the task and the reason class. A text with a secret key name is refused. A missing `--text-file` gives one JSON error line.
+- Apply a change at the next safe point of its target (the table in "Decisions of this design"): a running run is stopped after the current task, a decision model (event `plan-change`) revises the plan as `plan-revision.md` says (a new or a revised task, never delete finished work), the conductor commits the plan on the run branch with only its own paths (`worktree.staged_paths`, `worktree.without_runner`) and resumes from the first open task; a plan or design session gets the change as `revise` feedback at its next prompt or draft review; a story that did not start gets the change in its story text before `plan`; a merged story or a stopping flow refuses it. A change with no story id applies to every story that is not merged. Apply each change once: a restart of the conductor in the middle of an apply never applies it twice.
+- Give the user update lines through `flow next`: recorded, applied (with the task) or refused (with the reason). The lines hold fixed text, the id, the story and a fixed reason class. The full reason goes to the flow log. Nothing goes through `wake.deliver` except fixed text and ids.
+- Keep the change text for the routed brief of later starts (Story 9 reads it). With `driver_steps` off, `change add` refuses and names the manual path of "Mid-Run Requests" in `control.md`.
+- **Done when:** with a fake runner and a fake decision CLI, a change for a running run stops after the task, adds a task, commits the plan and resumes at the first open task with no finished task deleted; a change for a plan session reaches the next prompt as `revise` feedback; a change for a queued story changes the description that `plan` gets; a change for a merged story is refused with its reason; a flow-wide change reaches every unmerged story; a kill in the middle of an apply applies the change once; the three update lines show with fixed text; a secret text and a missing file are refused; and tests cover each case.
+
+### Story 9 — Route each decision model start with agrouter
+**Depends on:** 10, 13
+
+- Ask agrouter at every decision model start (`decide.py` calls `routing.py`). Drop the flow cache of Q25 (`routes.json`, `cached_route`). Keep a reuse only for the same job bytes of a retry, and only for a successful decision. Record the reason in the decision log of this epic. It supersedes Q25 of Story 16 of the earlier epic.
+- Build the brief that agrouter rates from the real work. The driver composes it from the flow state: the event kind and its bounded text; the story section of the epic (read from the epic worktree or the saved copy of the accepted revision, because the base checkout has no epic file after `design start`), or the epic task for a design event; the stage and the step; what is done; and each change request of the story or the flow (Story 13). Keep the text bounded and check it for a secret as the brief is checked today. The job file stays as it is: the routed text is a second text for agrouter only. A repository with no router starts the model with the host default and no call.
+- Choose the role and type by the event: role `decider`, type `plan` for `design-prompt`, `design-format`, `plan-prompt` and `plan-change`, type `run` for `run-failed`, `ci-failed` and `merge-conflict`, and type `review` for `review-choice`. `AP route-agent` stays for the diagnosis and for the SIMPLE worker.
+- On an agrouter error, a timeout or no decision, start the model with the host default model and effort, and send one `⚠` update line with a fixed reason class through `wake.deliver` (fixed text, the flow id and the event kind, no repository text and no agrouter output). Add an entry to the flow log with the full reason. The command exits 0.
+- Keep the model, effort and source of each start in the report (`report.md`, `report.py`): one row for each decision model start, with the source `agrouter`, `default` or `rule`.
+- **Done when:** a fake agrouter is called once for each decision model start with no cache reuse across starts, the same job bytes of a retry reuse the decision and a changed brief gives a new call, the brief that agrouter receives holds the event, the story section and a change request, a failed, timed-out and undecided call each start the host default with one `⚠` line (fixed text) and a log entry, a repository with no router makes no call, the report lists model, effort and source of each start, and the layout tests pass.
+
+### Story 14 — Rewrite the orchestrator and the docs, and turn the driver on
+**Depends on:** 4, 9, 11, 12, 13
+
+- Set `driver_steps` on by default. Epic flows then have no design worker, no story worker, no final worker, no `WORKER NEEDED` and no worker restart. `flow recover` still reports a lost session and a dead conductor, and the watchdog restarts the conductor.
+- Rewrite `orchestrator.md` (the chat only watches `flow next`, relays the queue questions, shows the update lines and takes the change requests; remove "The Handoff", "Restart a Worker" for an epic and "Route the Worker"; add the routing of the decision model and the change request flow), `worker.md` (remove the Story, Design and Final worker parts and the epic hand-off text; keep the SIMPLE worker), `hosts.md` (the subagent row now names only the SIMPLE worker; add the decision model rows for Claude Code, Codex and a host with no subagents), `control.md` ("Mid-Run Requests": a change request is the first answer for a change), `plan-revision.md`, `driver.md`, `report.md`, `reviews.md`, `response-times.md` and `SKILL.md`.
+- Remove the worker mode and the template text of `autopilot-design` that only served the self-writing path. Keep the story format, the `design check` rules and the conversion of an svtlv design. Remove `agents/story-worker.md`. The inline mode text keeps one role of the chat: the watcher.
+- Add a backlog item for the move of the SIMPLE flow to the driver (`AP backlog add`).
+- **Done when:** no text of the skills or references tells a worker to run a story step, write the epic or relay a plan prompt for an epic flow, the layout tests and `python3 scripts/validate_plugins.py` pass, a fake-runner epic flow goes from a task to the final pull request with no subagent and no chat, the same flow with a chat that never calls `flow next` still ends and takes each recommendation at its time, and `driver.md`, `hosts.md` and `orchestrator.md` name the change request flow and the decision model for Claude Code and Codex.
 
 ### Story 8 — Release Autopilot 2.2.0
-**Depends on:** 4, 5, 6, 7, 9
+**Depends on:** 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14
 
-- Set version 2.2.0 in both manifests, in the `metadata.version` of every autopilot skill and in the root `README.md` plugin table.
-- Add "What Is New in 2.2.0" to `autopilot/README.md`: the ralphex design step, the epic gate for an old runner, `design_model`, the two new commands, the routing of every worker start with its failure line, and the four fixes. Document the install and invocation for both hosts.
+- Set the version 2.2.0 (open question 29) in both manifests, in the `metadata.version` of every autopilot skill and in the root `README.md` plugin table.
+- Add "What Is New in 2.2.0" to `autopilot/README.md`: the driver runs the steps, the decision model, the change requests, the ralphex design step, the epic gate for an old runner, `design_model`, the routing of each decision model start with its failure line, the removal of the story worker agent, and the four fixes. Add the upgrade notes: the chat contract changed. Document the install and invocation for both hosts.
 - Check every acceptance criterion of `docs/backlog/20261207-autopilot-use-ralphex-design-step.md` against the merged stories, then delete that file and its README line.
-- **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 scripts/run_tests.py` pass with version 2.2.0, `docs/backlog/` holds no file of the five items of this epic, and `autopilot/README.md` names the new commands for both hosts.
+- **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 scripts/run_tests.py` pass with the new version, `docs/backlog/` holds no file of the five items of this epic, and `autopilot/README.md` names the new commands and the upgrade notes for both hosts.
 
 ## 7. Open questions, settled per story
 
@@ -238,16 +350,32 @@ The plan of each story settles the questions of its rows and records the answer.
 | 1 | 1 | Which command shows the epic gate item before triage? | `flow kind` refuses it; `setup-check` lists it as "needed for an epic" |
 | 2 | 1 | How does a test fake the runner version? | A test-only variable, as `AUTOPILOT_PLAN_REVIEW` does |
 | 3 | 2 | Is the session kind `plan` with a `mode`, or a new kind? | `plan` with `mode` `design` and `design-review` |
-| 4 | 2 | Does `design review` also run for a file that the user edited after a no? | Yes, only for an explicit file; the worker never runs it on its own |
+| 4 | 2 | Does `design review` also run for a file that the user edited after a no? | Yes, only for an explicit file; the driver never runs it on its own |
 | 5 | 3 | Which exact log lines of a design review reach the chat? | Read them from the ralphex source of tag v1.7.0-windows.8, and reuse the plan review lines |
 | 6 | 3 | Does the draft question show the format problems that ralphex prints with a draft? | Yes, in the details file of the question |
-| 7 | 4 | How does the worker find the epic when the result line is missing? | Ask a recovery question; never guess a file |
+| 7 | 4 | How does the conductor find the epic when the result line is missing? | Add a critical question of the driver; never guess a file |
 | 8 | 5 | Is `design_model` an optional change of `AP config-changes` for a user config that lacks it? | Yes, as `plan_model` is |
 | 9 | 6 | How does the parser tell agent text from a real runner failure? | A line after a line that the runner wrapped is agent text; the plan settles the rule from the real logs |
 | 10 | 7 | Does `AP extend` on a held prompt move the timer or refuse? | Move the timer of the queue question |
-| 11 | 9 | What brief text goes to agrouter for a handoff worker or a restarted worker? | The same routed text as for the first worker of that story, with the stage, the step and what is done now, so a late worker rates the work that is left |
-| 12 | 9 | Which user changes enter the routed brief, and how long can it be? | Answers and notes of the user that name the story or the flow since the story started, newest first, cut to a fixed size; the plan settles the size |
-| 13 | 9 | Is the fallback line sent once for each worker start or once for each failure class? | Once for each worker start, so a user who sees many lines knows agrouter stays down |
+| 11 | 9 | What brief text goes to agrouter for each event kind? | The routed text of the story (the story section, the stage, what is done, the change requests), plus the event kind and its bounded text, so a late event rates the work that is left |
+| 12 | 9 | Which user changes enter the routed brief, and how long can it be? | The change requests that name the story or the flow since the story started, newest first, cut to a fixed size; the plan settles the size |
+| 13 | 9 | Is the fallback line sent once for each start or once for each failure class? | Once for each decision model start, so a user who sees many lines knows agrouter stays down |
+| 14 | 10 | What is the decision model? | A headless `claude -p` or `codex exec` that the driver starts through agrouter, not a subagent of the chat. The `HOSTS` row of the host names the command |
+| 15 | 10 | How does the driver learn the result? | `decisions/<id>/result.json` with `outcome`, `summary` and `qid`; the driver checks the outcome against the real state, and a missing or wrong result is `gave-up` |
+| 16 | 10 | How many starts for one event, and what then? | Two starts (one retry with the same job), then one critical question of the driver with fixed text and a recommendation to stop the story. The plan settles a limit of starts for each flow |
+| 17 | 10 | Which rights does the decision model have? | The permission mode and the sandbox that the repository gives a ralphex agent, in the story worktree; no wider |
+| 18 | 4 | Who writes the explanation of the epic for the design-review question? | The driver, with the compact built-in report and no model start. The user can ask the chat for `explain-summarize` after |
+| 19 | 4 | How does the driver path stay off until the rewrite? | The key `driver_steps` of the autopilot config, off in Stories 4 to 13 and on in Story 14 |
+| 20 | 11 | Is the conductor a new process or a part of the supervisor? | One detached conductor process for each flow, started by `design start` and by the flow start, restarted by the watchdog; each step is idempotent from the flow record |
+| 21 | 11 | Where are the rules of the user (the reviewer, the skip of a code review) kept? | In the decision log of the flow. Every job holds them, and the conductor applies the code-review rule with no model |
+| 22 | 12 | How many parallel stories and how many CI fix attempts? | The parallel limit of 2.1.0; two decision model starts for failed CI, then a critical question |
+| 23 | 13 | How does a change reach a running run? | `stop --after-task`, a decision model revises the plan, its own commit of the plan on the run branch, then `resume` with the same flags. The plan checks that the resume has the same inputs |
+| 24 | 13 | What happens to a change for a story that is merged? | Refused with the reason `story merged`. The user may ask for a new change of the flow |
+| 25 | 13 | Where does a change for a story that did not start go? | Into the story text that `plan` gets (a block "Changes asked by the user"). The epic file stays as accepted |
+| 26 | 13 | Which prompt of a plan or design session gets a change? | The next draft review gets it as `revise` feedback; a question prompt gets it in the job of its decision model; a session at no prompt waits for the next one |
+| 27 | 14 | What happens to the SIMPLE flow? | It keeps its worker in this epic. A backlog item records its move to the driver |
+| 28 | 14 | What replaces `WORKER NEEDED` and the worker restart for an epic? | Nothing for the worker: `flow recover` reports a lost session and a dead conductor, and the watchdog restarts the conductor |
+| 29 | 8 | Which version does the release get? | 2.2.0, decided by the user at 11:22 (revision 3 proposed 3.0.0 because the worker model changes; the user keeps the version of the epic as before). |
 
 ## 8. Decision log
 
@@ -257,14 +385,21 @@ The plan of each story settles the questions of its rows and records the answer.
 | No fallback for an older runner: an epic needs v1.7.0-windows.7 or newer, and the gate reports it | Keep the old worker as a fallback | The user wants one epic path. The SIMPLE path keeps working | user |
 | Add four small backlog items of the same code to the epic | Leave them in the backlog | The code is the same; the user accepted the list | user |
 | `design_model` is routed (`:`) in the repository config, and the setup offers it as `plan_model` | Leave it unset | The user set it in commit `acfa25d` and in the user config | user |
-| Release as 2.2.0 in a last story | A separate release epic | A feature release; the version change is small | user |
+| Release in a last story (the version number is reopened by revision 3, open question 29) | A separate release epic | A feature release; the version change is small | user |
+| Ask agrouter at every start, with no flow cache (supersedes Q25 of Story 16 of the earlier epic) | Keep the cache for each host, role and type; ask only at a story start | The user wants the model to follow the work: a user change during the flow makes a start weaker or stronger. A cache hid every later change | user |
+| Rate the real work: the event, the story section, the stage, what is done and the change requests | Rate the job text as it is | The job holds almost no story text, and the epic file is gone from the base checkout where agrouter runs | user |
+| On an agrouter error, a timeout or no decision: start the host default and send one `⚠` line plus a log entry | Stay silent; stop the flow | The flow must not stop, and the user must know that the default model runs | user |
+| The driver runs every step that needs no judgment, for the design step and for each story. No resident worker | Keep a worker for the stories; keep the workers for plan and design | The user decided (11:11, option 2): "following this logic we don't need subagents also for plan and design". A worker that only repeats driver commands costs a model and a context | user |
+| A decision model runs at an event that needs judgment. It answers or fixes the problem, or asks the user through the orchestrator as for tasks and reviews | A subagent of the chat for each event | The same user decision: on any question or failure the driver returns to a model, and the model decides whether it can answer itself | user |
+| The user can ask the orchestrator for a change, and the driver notifies the current run | No change during a run; a manual stop and edit | The user decided: the other way must also be supported. Ralphex takes no text mid-task, so the driver applies the change at a safe point (stop after the task, revise the plan, resume) | user |
+| The decision model is a headless `claude -p` or `codex exec` that the driver starts, not a subagent of the chat | A subagent of the chat; an API call of the driver | It works with no chat, on a host with no subagents and on Codex, and agrouter can route each start | agent |
+| The driver path stays behind the key `driver_steps` until Story 14 | Turn it on in Story 4 | Each story ships alone, and the orchestrator text of 2.1.0 works until the rewrite | agent |
+| Story 4 is "the driver runs the design step", and Story 9 routes each decision model start | Keep Story 4 as the design worker and Story 9 as the worker routing | Revision 3 removes the design and story workers; the routing now follows the decision model starts | user |
+| New stories 10 to 14 split by concern: the decision model, the plan and run stages, the publish and merge stages, the change requests, the docs and the switch | One large pipeline story | Each story is one plan in size and keeps the work separate | agent |
+| Release Autopilot 2.2.0 (open question 29) | 3.0.0, proposed in revision 3 | The user keeps the version of the epic as before (answer to the revision 3 question, 11:22) | user |
 | A design session is a plan-kind session with a `mode` | A new session kind | Every part of the driver that reads a plan session then works at once | agent |
 | Commands `design create` and `design review` | `design write`, a new top-level command | They sit with the other `design` commands and name what they start | agent |
 | Always answer `Stop here` to `Start the first story now?` | Take the first option; ask the user | Autopilot keeps the stories, the worktrees and the merges | agent |
-| Ask agrouter at every worker start, with no flow cache (supersedes Q25 of Story 16 of the earlier epic) | Keep the cache for each host, role and type; ask only at a story start | The user wants the model to follow the work: a user change during the flow makes a worker weaker or stronger. A cache hid every later change | user |
-| Rate the real work: the story section, the stage, what is done and the user changes | Rate the worker brief as it is | The brief holds almost no story text, and the epic file is gone from the base checkout where agrouter runs | user |
-| The design worker uses the role `runner` and the type `run` of a story worker | A separate design role | After Story 4 it runs `ralphex --design` and relays prompts like a story worker | user |
-| On an agrouter error, a timeout or no decision: start the host default and send one `⚠` line plus a log entry | Stay silent; stop the flow | The flow must not stop, and the user must know that the default model runs | user |
-| Story 9 depends on Story 4, and Story 8 depends on Story 9 | Run Story 9 first | Both stories rewrite the design worker text of `worker.md` and the routing text of `orchestrator.md` | agent |
+| Story 9 needs Story 10 and Story 13 (the routed brief holds the change requests); Story 8 needs every story | Run Story 9 first | The routing reads the decision model start and the change records | agent |
 | Stories 6 and 7 combine two items each | One story for each item | The items touch the same files and are small | agent |
 | Story 8 removes the main backlog item | Story 4 removes it | Only the last story shows that every criterion is done | agent |
