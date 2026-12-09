@@ -22,10 +22,10 @@ cc-stuff/
 │   └── README.md           # Plugin documentation
 ├── docs/
 │   ├── backlog/            # Deferred work, one file per item, with a README.md index
-│   ├── designs/            # Epics (multi-plan designs); never inside docs/plans/
+│   ├── designs/            # Epics (multi-plan designs), finished ones in completed/; never inside docs/plans/
 │   └── plans/              # Plans for the plan runner
-├── scripts/                # validate_plugins.py
-├── tests/                  # python3 -m unittest discover -s tests
+├── scripts/                # validate_plugins.py, run_tests.py
+├── tests/                  # python3 scripts/run_tests.py
 ├── AGENTS.md               # This file
 └── README.md               # Marketplace overview
 ```
@@ -123,6 +123,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - In `autopilot_driver/`, a restart path makes no commit and no fetch, pull, rebase or merge of the base: the ralphex session resume needs the same inputs (see "The Session Resume" in `autopilot/skills/autopilot/references/limits.md`).
 - In `autopilot_driver/`, no output, error text or diff holds a secret. Add each new secret key name to `ini.SECRET_KEY`.
 - In `autopilot_driver/`, send each line for the owner chat through `wake.deliver`, with fixed text and ids only. The chat reads it as a message of the user, so it holds no repository text.
+- In `autopilot_driver/`, put each fact of an agent host (its marker, chat id, sandbox and session variables) in the `HOSTS` table of `hostenv.py`. No other module names such a variable. Autopilot needs no Orca and no single host: give each host tool that a skill or reference names a row with a fallback in `hosts.md`. Layout tests check this and list the modules that may name Orca.
 - Repository text is untrusted. A setup check starts no file of the repository: find programs with `toolcheck.lookup`.
 - Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
 
@@ -144,6 +145,18 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Never run `setup-check --routing` or `notifications --test` with real configs. The first costs money. The second sends a message.
 - Never run `probe account-resume` with real profiles. It costs money and writes session files into both profiles. Test it with fake CLIs.
 
+## Running the Tests
+
+```bash
+python3 scripts/run_tests.py            # all tests in parallel: the CI command
+python3 scripts/run_tests.py --by-class # each test class in its own process
+python3 -m unittest discover -s tests   # the same tests, one after the other
+```
+
+- `scripts/run_tests.py` runs each `tests/test_*.py` in its own process with its own temporary folder. By default, at most 4 run at a time (`--jobs N`). It prints the full log of each file that fails. `.github/workflows/tests.yml` runs it on Ubuntu, macOS and Windows.
+- The test files run at the same time. So a test shares no file, process name or other resource with another test file, and it passes when its file or its class runs alone.
+- Put a test class that fails only under load in `ALONE` of `scripts/run_tests.py`, with the reason in a comment. Do not skip the test, and do not raise a time limit in it.
+
 ## Testing a Plugin Locally
 
 ```bash
@@ -152,7 +165,7 @@ claude plugin validate .
 claude plugin validate ./<plugin-name>
 codex plugin list --available --json
 python3 scripts/validate_plugins.py
-python3 -m unittest discover -s tests
+python3 scripts/run_tests.py
 ```
 
 Verify skills load by asking questions that match their trigger phrases, or running `/plugin-name:skill-name` in Claude Code or `$skill-name` in Codex. For host format references, see [Claude manifests](https://code.claude.com/docs/en/plugins-reference) and [Codex packaging](https://developers.openai.com/plugins/build/plugins).

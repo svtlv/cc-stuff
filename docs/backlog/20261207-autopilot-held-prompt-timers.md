@@ -1,7 +1,7 @@
 ---
 worth: later
 added: 2026-12-07
-where: autopilot/skills/autopilot/scripts/autopilot_driver/answers.py:134
+where: autopilot/skills/autopilot/scripts/autopilot_driver/answers.py:191
 finding_key: autopilot-held-prompt-timers
 priority: P3
 ---

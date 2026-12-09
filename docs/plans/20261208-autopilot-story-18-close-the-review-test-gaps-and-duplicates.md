@@ -302,11 +302,11 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 - Modify: `AGENTS.md`, `autopilot/README.md`, `autopilot/skills/autopilot/references/driver.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] `AGENTS.md`: add `scripts/run_tests.py`, the CI command and the rule for the host table.
-- [ ] README: describe the `done` state, the completed designs, the network wait and the idle wake.
-- [ ] `driver.md`: check that each new command, record and module is in the document.
-- [ ] Check that the backlog index matches the files. Record each new side finding.
-- [ ] Run the layout tests and `python3 scripts/validate_plugins.py`.
+- [x] `AGENTS.md`: add `scripts/run_tests.py`, the CI command and the rule for the host table.
+- [x] README: describe the `done` state, the completed designs, the network wait and the idle wake.
+- [x] `driver.md`: check that each new command, record and module is in the document.
+- [x] Check that the backlog index matches the files. Record each new side finding. Result: 44 files and 44 links; no new finding.
+- [x] Run the layout tests and `python3 scripts/validate_plugins.py`.
 
 ### Task 13: Verify acceptance criteria
 

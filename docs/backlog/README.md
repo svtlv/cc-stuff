@@ -58,7 +58,7 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).
   Only the check of the repository tools skips the current folder today.
 - [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
-  A user config can change their results.
+  A config variable of the user can change their results.
 - [Take the URL of a new pull request only from its own line](20261209-autopilot-request-url-of-a-notice.md) (P3).
   A notice with a link in the output of `gh` or `glab` gives a wrong URL.
 - [Show a notification when the iTerm session of the chat is gone](20261209-autopilot-iterm-missing-session.md) (P3).
@@ -85,7 +85,7 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Let the watchdog compare the selected Orca profile](20261208-autopilot-watchdog-ignores-orca-profile.md) (P3).
   A profile switch with no new chat call moves no run.
 - [Wake a chat that hits a limit while no runner is limited](20261208-autopilot-chat-only-limit-no-wake-up.md) (P3).
-  Such a flow continues only after a message of the user.
+  Only a line of the idle wake-up, which does not know the reset time, can continue such a flow.
 - [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
   The restart cannot resume the session, and no decision line says it.
 - [Keep the wake-up of a limited runner on a separate account](20261208-autopilot-wake-up-separate-runner-account.md) (P3).

@@ -260,6 +260,23 @@ class DocsMatchTheDriver(unittest.TestCase):
             with self.subTest(doc=name, named=' '.join(words)):
                 self.assertIsNotNone(self.parser_of(words), f"{name}: AP {' '.join(words)}")
 
+    def test_each_command_of_the_parser_is_in_driver_md(self):
+        documented = {' '.join(words) for words, _ in documented_commands()}
+        for name, parser in self.top.items():
+            if name.startswith('_'):  # the driver starts it itself
+                continue
+            for full in [f'{name} {sub}' for sub in subparsers(parser)] if name in GROUPS else [name]:
+                with self.subTest(command=full):
+                    self.assertIn(full, documented)
+
+    def test_the_readme_names_each_module(self):
+        text = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
+        table = text.split('### Code Layout', 1)[1].split('\n## ', 1)[0]
+        for path in package_modules():
+            if path.stem != '__init__':
+                with self.subTest(module=path.relative_to(PACKAGE).as_posix()):
+                    self.assertIn(f'`{path.stem}`', table)
+
     def test_the_new_flow_commands_are_documented(self):
         documented = {' '.join(words) for words, _ in documented_commands()}
         for name in ('flow kind', 'flow stop', 'flow next', 'flow list', 'question add'):
@@ -700,6 +717,64 @@ class WatchdogDocs(unittest.TestCase):
                       'progress` |', self.section('recovery.md', '## Known Problems'))
 
 
+class FlowEndAndNetworkDocs(unittest.TestCase):
+    """The README and driver.md describe the end of a flow, a lost network and an idle flow."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    README = ROOT / 'autopilot/README.md'
+
+    def test_the_readme_has_the_done_state_and_the_completed_epics(self):
+        from autopilot_driver import layout
+        body = self.section(self.README, '## The End of a Flow')
+        for text in ('| The flow is `done` |', 'stops its watcher', '`AP flow done --flow <flow>`',
+                     f'`{layout.DESIGNS_COMPLETED}/`', 'A new run, also after `AP resume`, opens it'):
+            with self.subTest(text=text):
+                self.assertIn(text, body)
+        self.assertIn(f'| `{layout.DESIGNS_COMPLETED}/` |',
+                      self.section(self.README, '## Docs Layout'))
+        commands = self.section(self.README, '### Driver Commands')
+        for command in ('flow done', 'mark-reported --flow'):
+            with self.subTest(command=command):
+                self.assertIn(f'| `{command}` |', commands)
+
+    def test_the_readme_has_the_network_wait_and_the_idle_wake_up(self):
+        from autopilot_driver import idlewake
+        from autopilot_driver.supervisor import network
+        body = self.section(self.README, '### Sleep and Network Loss')
+        for text in (f'after {network.FIRST_PAUSE_S} seconds',
+                     f'pauses of up to {network.LONGEST_PAUSE_S // 60} minutes',
+                     f'After {network.LONGEST_WAIT_S // 3600} hours with no progress',
+                     f'After {idlewake.IDLE_S // 60} minutes the watchdog sends a wake line, then '
+                     f'{idlewake.RESENDS} more, {idlewake.RESEND_S // 60} minutes apart',
+                     f'no activity for {idlewake.OLD_S // 3600} hours', 'no restart used'):
+            with self.subTest(text=text):
+                self.assertIn(text, body)
+        self.assertIn('| A wait for the network |', self.section(self.README, '### After a Kill'))
+
+    def test_driver_md_has_each_state_of_a_flow_and_each_record_of_its_end(self):
+        from autopilot_driver import flows
+        start = next(line for line in self.text('driver.md').splitlines()
+                     if line.startswith('| `flow start '))
+        for name in ('active', *flows.QUIET_STATES, 'reported', 'reopened'):
+            with self.subTest(name=name):
+                self.assertIn(f'`{name}`', start)
+
+    def test_driver_md_has_the_restart_rule_of_a_lost_network(self):
+        from autopilot_driver.supervisor import network
+        self.assertIn('| network | a network error of the Claude or Codex CLI |',
+                      self.section('driver.md', '## Restart Policy'))
+        self.assertIn(f'`no network for {network.LONGEST_WAIT_S // 3600} hours` '
+                      '(`category: network`)', self.section('driver.md', '## The `wait` Report'))
+
+    def test_each_heading_of_a_reference_is_there_once(self):
+        # the references name a part by its heading
+        for path in sorted(SKILLS.rglob('references/*.md')):
+            text = re.sub(r'(?ms)^ *(`{3,}).*?^ *\1`*$', '', path.read_text(encoding='utf-8'))
+            headings = re.findall(r'(?m)^#{1,6} .+$', text)
+            with self.subTest(file=path.relative_to(SKILLS).as_posix()):
+                self.assertEqual([h for h in headings if headings.count(h) > 1], [])
+
+
 class AccountSwitchDocs(unittest.TestCase):
     """The references follow a change of the chat account, and never wait for the old reset."""
 
@@ -915,6 +990,11 @@ class AnyTerminalAndHost(unittest.TestCase):
         steps = self.section('recovery.md', '## Checking What Survives the End of a Chat')
         self.assertRegex(steps, r'2\. End the chat, [^.]*for example [^.]*switch the profile in Orca')
         self.assertTrue(probe.NEXT_STEP.startswith('End this chat (for example in Orca: '))
+
+    def test_the_repository_rules_have_the_host_table(self):
+        rules = self.section(ROOT / 'AGENTS.md', '## Large Helper Scripts')
+        self.assertIn('the `HOSTS` table of `hostenv.py`', rules)
+        self.assertIn('a row with a fallback in `hosts.md`', rules)
 
     def test_hosts_md_says_how_to_add_a_host(self):
         body = self.section('hosts.md', '## Add a New Host')
