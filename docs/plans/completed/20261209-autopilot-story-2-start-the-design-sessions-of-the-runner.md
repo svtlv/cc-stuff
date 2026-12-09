@@ -113,11 +113,11 @@ Decisions of this plan:
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] check each "Done when" item of Story 2 against a test: a fake runner receives `--design "<task>"` and `--design-review <file>` with `--no-color`; `AP list` shows the mode; `AP resume` of a lost design session starts the same command; `design_model` shows in the effective settings and in the model line; the refusals work
-- [ ] run the unit run once: `python3 scripts/run_tests.py`
-- [ ] run the plugin checks: `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] run the changed integration files that test the changed code: `python3 -m unittest tests.test_autopilot_recover tests.test_autopilot_resume`
-- [ ] move this plan to `docs/plans/completed/` as the runner does
+- [x] check each "Done when" item of Story 2 against a test: a fake runner receives `--design "<task>"` and `--design-review <file>` with `--no-color`; `AP list` shows the mode; `AP resume` of a lost design session starts the same command; `design_model` shows in the effective settings and in the model line; the refusals work
+- [x] run the unit run once: `python3 scripts/run_tests.py`
+- [x] run the plugin checks: `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
+- [x] run the changed integration files that test the changed code: `python3 -m unittest tests.test_autopilot_recover tests.test_autopilot_resume`
+- [x] move this plan to `docs/plans/completed/` as the runner does
 
 ## Post-Completion
 - The full suite (`--all`) runs in CI on the pull request. Story 3 reads the prompts and the result of these sessions and builds on the `mode` field.
