@@ -24,10 +24,17 @@ def runner_arg(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
+def router_split(claude_args):
+    """(head, tail) of claude_args at its first ' -- ' separator: the options of agrouter and
+    the ones that it passes to claude. tail is None when there is no separator."""
+    head, separator, tail = (claude_args or '').partition(' -- ')
+    return head, (tail if separator else None)
+
+
 def claude_docs(claude_args):
     """--doc paths in claude_args before its ' -- ' separator."""
     docs = []
-    for raw in DOC_ARG_RE.findall((claude_args or '').split(' -- ')[0]):
+    for raw in DOC_ARG_RE.findall(router_split(claude_args)[0]):
         if raw.startswith('"') and raw.endswith('"') and len(raw) > 1:
             raw = re.sub(r'\\(.)', r'\1', raw[1:-1])
         docs.append(raw)
@@ -207,7 +214,7 @@ def set_docs(args, repo):
     new_args = None
     claude_args = eff.get('claude_args', '')
     if ROUTER in eff.get('claude_command', '') and ' -- ' in claude_args:
-        head, tail = claude_args.split(' -- ', 1)
+        head, tail = router_split(claude_args)
         head = re.sub(r'\s*' + DOC_ARG_RE.pattern, '', head).strip()
         files = list(args.docs) + sorted(
             str(p.relative_to(repo)).replace('\\', '/')

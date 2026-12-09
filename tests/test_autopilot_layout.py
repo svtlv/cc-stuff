@@ -23,7 +23,7 @@ from autopilot_driver.cli import build_parser  # noqa: E402
 SKILLS = ROOT / 'autopilot/skills'
 DRIVER_DOC = SKILLS / 'autopilot/references/driver.md'
 # the commands with their own subcommands
-GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog')
+GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog', 'decide')
 # a path in a SKILL.md that the skill reads: its references, sibling skills and scripts
 SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
@@ -72,6 +72,7 @@ SUPERVISOR_METHODS = {
     'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restart',
                 'release_dropped_login', 'other_account', 'report_restored', 'match_restored',
                 'settle_question'],
+    'decision': ['decide_env', 'start_decision', 'run_decide', 'end_decision'],
 }
 
 

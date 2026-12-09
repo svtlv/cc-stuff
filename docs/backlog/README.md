@@ -98,3 +98,5 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Keep the wake-up of a limited runner on a separate account](20261208-autopilot-wake-up-separate-runner-account.md) (P3).
 - [Do not read a heading such as `## Tasks` as a task in the wrong format](20261209-autopilot-plan-check-plural-headings.md) (P3).
   A correct plan gets a false warning.
+- [Name the test files that read a changed file](20261209-run-tests-files-that-read-a-changed-file.md) (P3).
+  A test of a file text fails one or more tasks late, because a task runs only the tests of its modules.

@@ -10,7 +10,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, common, gate, guard, hostenv, jobs, resumematch, watchdogjob
+from . import (
+    account, common, decidelaunch, gate, guard, hostenv, jobs, launchlog, resumematch,
+    watchdogjob)
 from .common import (
     die, emit, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
@@ -436,14 +438,29 @@ def resumed_command(source, cli):
             **({'executor_fallback_reason': reason} if reason else {})}, decisions
 
 
+def ralphex_command(cli, kind, target, cli_args, repo, prompt, review_only, flow, source):
+    """(session.json keys, decisions to log) of a ralphex runner session: the argv of source for
+    a resume, else a new one, with the executor that it starts with the configs of now."""
+    command, decisions = resumed_command(source, cli) if source else new_command(
+        cli, kind, target, cli_args, repo, prompt, review_only, flow_exists(flow, repo))
+    # a resume keeps the argv, so a changed config can still change what the runner starts
+    command['executor'], command['runner_command'] = runner_of(repo, command['argv'])
+    decisions += resumematch.start_decisions(list_sessions(repo), kind, repo, target, command,
+                                             source)
+    return command, decisions
+
+
 def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, sid=None):
     """The checks, the session folder and the supervisor of start_session.
 
     session.json is the last file of the folder, written before the supervisor starts: a
     folder without it is a launch that a kill stopped early, and nothing reads it. With
-    restore_from in extra (a resume), the runner command is the one of that session.
+    restore_from in extra (a resume), the runner command is the one of that session. A session
+    of kind decide (decidelaunch) starts a decision model and no ralphex runner.
     """
-    cli = require_tools(cli_args)
+    chosen = decidelaunch.command(kind, extra, cli_args)  # a decision model: no ralphex runner
+    extra = decidelaunch.prepare(extra) if chosen else extra
+    cli = None if chosen else require_tools(cli_args)
     repo = common.git_root()
     if not repo:
         die('not inside a git repository')
@@ -459,12 +476,8 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
             die(f"session already active for this target: {s['session']}")
     review_only = (extra or {}).get('mode') == 'review'
     source = (extra or {}).get('restore_from')
-    command, decisions = resumed_command(source, cli) if source else new_command(
-        cli, kind, target, cli_args, repo, prompt, review_only, flow_exists(flow, repo))
-    # a resume keeps the argv, so a changed config can still change what the runner starts
-    command['executor'], command['runner_command'] = runner_of(repo, command['argv'])
-    decisions += resumematch.start_decisions(list_sessions(repo), kind, repo, target, command,
-                                             source)
+    command, decisions = chosen or ralphex_command(cli, kind, target, cli_args, repo, prompt,
+                                                   review_only, flow, source)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
@@ -500,31 +513,8 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     queued = load_flow(flow) is not None
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
                                      **({'plan_file': target} if review_only else {})})
-    log_decision(sdir, kind='note', by='autopilot', text=f'account: {account.label(record)}',
-                 reason='the supervisor and the runner run under this account')
-    if kind == 'plan' and review_native is False:
-        log_decision(sdir, kind='note', by='autopilot',
-                     text='the runner has no plan review: the plan gets no review by another model',
-                     reason=f'{Path(cli).name} is older than v1.7.0-windows.4; upgrade it with '
-                            'autopilot-setup')
-    for text, reason, *noted in decisions:
-        log_decision(sdir, kind=noted[0] if noted else 'decision', by='autopilot', text=text,
-                     reason=reason)
     wt = (extra or {}).get('worktree') or {}
-    if wt.get('moved'):
-        names = ', '.join(wt['moved'][:8]) + (f" (+{len(wt['moved']) - 8} more)"
-                                              if len(wt['moved']) > 8 else '')
-        log_decision(sdir, kind='decision', by='autopilot',
-                     text=f"moved {len(wt['moved'])} file(s) changed during the flow to "
-                          f"{wt['path']}: {names}",
-                     reason='the run works in a new worktree; the source checkout got these '
-                            'files back as committed'
-                            + (f"; restore problems: {'; '.join(wt['restore_problems'])}"
-                               if wt.get('restore_problems') else ''))
-    if wt.get('kept_here'):
-        log_decision(sdir, kind='decision', by='autopilot',
-                     text=f"copied but kept in the source checkout: {', '.join(wt['kept_here'][:8])}",
-                     reason='these files had changes before the flow started; only a copy moved')
+    launchlog.write(sdir, kind, cli, review_native, decisions, record, wt)
     meta = {
         'start_branch': start_branch or None,
         'kind': kind, 'target': target, 'repo': repo, **command,

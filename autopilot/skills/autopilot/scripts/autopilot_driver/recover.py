@@ -15,7 +15,9 @@ The next stage comes from what is done: a merged story, a published pull request
 draft never gives its own stage again.
 
 After an account switch (switchreport.FlowSwitch) the chat gets one more item, for the sessions
-that still must move: their parts get none. And a worker that was silent since then gets `continue`
+that still must move: their parts get none. The chat also gets the items of a kill in the question
+queue or in `flow wake`, and of a lost decision model (recoverchat). A decision model (a session
+of kind decide) is no session of a part. And a worker that was silent since then gets `continue`
 under its own label, in place of `watch` and `new-worker`: it can be alive or gone.
 
 A part whose claim has a handoff (`flow handoff`) gets no `watch`, no `question wait` and, for a
@@ -29,7 +31,8 @@ import re
 import shlex
 from pathlib import Path
 
-from . import ciwait, common, guard, handoff, journal, switchreport, wakeplan
+from . import (
+    ciwait, common, decidelaunch, guard, handoff, journal, recoverchat, switchreport, wakeplan)
 from .common import one_line, read_json
 from .flows import (
     claim_key, DONE, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
@@ -77,7 +80,7 @@ class Flow:
         self.lapsed = {w['worker'] for w in lapsed_workers(flow, self.info)}
         self.switch = switchreport.FlowSwitch(flow, self.info)
         self.questions = flow_questions(flow)
-        self.sessions = []
+        self.sessions, self.decisions = [], []  # the decision models are no part of the work
         for entry in flow_sessions(flow):
             folder = common.state_root() / 'sessions' / entry['session']
             s = dict(entry, step=step_id(entry['step']), dir=folder,
@@ -85,7 +88,7 @@ class Flow:
                      st=read_json(folder / 'state.json', {}) or {})
             if s['status'] == 'starting' and not s['st'].get('pid'):  # it registers soon
                 s['alive'] = common.now() - created(s) < REGISTER_WAIT_S
-            self.sessions.append(s)
+            (self.decisions if decidelaunch.is_decide(s['meta']) else self.sessions).append(s)
         self.sessions.sort(key=lambda s: (created(s), s['session']))
         self.metas = {s['session']: s['meta'] for s in self.sessions}
         self.ops = [self.op(op) for op in journal.open_ops(common.flow_dir(flow) / 'ops')]
@@ -532,43 +535,6 @@ def publish_result(s):
                  if d.get('by') == 'autopilot' and RESULT_RE.match(d.get('text') or '')])
 
 
-def queue_item(data):
-    """The item of the queue answers that a kill stopped: any call of the queue delivers them."""
-    stopped = [op for op in data.ops if op['kind'] == 'answer' and not op['running']]
-    if not stopped:
-        return None
-    part = Part(data)
-    part.by_chat()
-    bad = next((op for op in stopped if op.get('error')), None)
-    if bad:
-        return part.finish(bad)
-    return part.item('finish-op', data.info.get('stage'), 'a kill stopped the answer of '
-                     f"{', '.join(op['key'] for op in stopped)}", f'AP question list --flow {data.flow}')
-
-
-def switch_item(data):
-    """The item of the account switch: a call of the chat moves the sessions that are left."""
-    why = data.switch.due(data.ops)
-    if not why:
-        return None
-    part = Part(data)
-    part.by_chat()
-    return part.item('finish-op', data.info.get('stage'), why,
-                     f'AP flow next --flow {data.flow} --timeout 0')
-
-
-def wake_item(data):
-    """The item of a `flow wake` that a kill stopped: the chat runs the same command again."""
-    op = next((op for op in data.ops if op['kind'] == 'wake' and not op['running']
-               and not op.get('error')), None)
-    if not op:
-        return None
-    part = Part(data)
-    part.by_chat()
-    return part.item('finish-op', data.info.get('stage'), 'a kill stopped the record of a wake-up',
-                     f"AP flow wake --flow {data.flow} --at {(op.get('params') or {}).get('at')}")
-
-
 def plan(flow):
     """What continues the flow: {items, why, notes}; it reads the state and changes nothing.
 
@@ -582,8 +548,9 @@ def plan(flow):
         return dict(out, why=f'it is {state}')
     parts = [Part(data)] + [Part(data, sid) for sid in data.steps]
     found = [(part, part.recover()) for part in parts]
-    items = [x for x in [switch_item(data), queue_item(data), wake_item(data),
-                         *(x for _, x in found)] if isinstance(x, dict)]
+    chat = Part(data)
+    chat.by_chat()  # the items that the chat does itself
+    items = recoverchat.items(data, chat) + [x for _, x in found if isinstance(x, dict)]
     if state == 'stopping':  # it starts nothing, but a runner that ends its task can still ask
         items = [i for i in items if i['action'] == 'watch']
         return dict(out, items=items, why=None if items else 'it is stopping')

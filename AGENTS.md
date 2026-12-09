@@ -119,8 +119,9 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Give the package a name that differs from the entry file. A package named `autopilot` would hide `autopilot.py` on `import autopilot`.
 - Split the package by concern into small modules without import cycles. Keep the standard library only.
 - In `autopilot_driver/`, add each new module to the Code Layout diagram and table in `autopilot/skills/autopilot/references/driver.md` at its import level; a layout test checks them against the imports. Write state files only through `common.atomic_write`, `write_json`, `append_jsonl` and `make_dirs`; a test fails on a raw state write outside `common`.
-- In `autopilot_driver/`, add each new flow or session record that must survive a lost state folder to `mirror.MIRRORED`. Call `common.on_removed(path)` before the driver deletes a mirrored file or a session folder. Call `common.on_missing(folder)` before the driver treats a missing `flow.json` or `session.json` as unknown.
+- In `autopilot_driver/`, add each new flow or session record that must survive a lost state folder to `mirror.MIRRORED`; a folder of subfolders of plain files (such as `decisions/<id>/`) goes into `mirror.NESTED`. Call `common.on_removed(path)` before the driver deletes a mirrored file or a session folder. Call `common.on_missing(folder)` before the driver treats a missing `flow.json` or `session.json` as unknown.
 - In `autopilot_driver/`, a new path that restarts, moves or wakes a flow skips a `done` flow: test `flows.QUIET_STATES` or `flowdone.flow_finished`.
+- In `autopilot_driver/`, a decision model (session kind `decide`) has no ralphex runner, no usage limit and no story `step`. A new path of the watchdog, `resume`, `flow recover`, the account switch or the supervisor that assumes one of them handles this kind (`decidelaunch.is_decide`, or the `decision` key of its meta).
 - In `autopilot_driver/`, filter the paths of each new file move or commit with `worktree.without_runner`. Commit only your own paths (`worktree.staged_paths`).
 - In `autopilot_driver/`, a restart path makes no commit and no fetch, pull, rebase or merge of the base: the ralphex session resume needs the same inputs (see "The Session Resume" in `autopilot/skills/autopilot/references/limits.md`).
 - In `autopilot_driver/`, no output, error text or diff holds a secret. Add each new secret key name to `ini.SECRET_KEY`.
@@ -147,6 +148,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - A test or smoke command sets `HOME`, `USERPROFILE`, `CODEX_HOME`, `AGROUTER_CONFIG_DIR`, `RALPHEX_CONFIG_DIR` and `AUTOPILOT_CONFIG` to temporary paths.
 - Never run `setup-check --routing` or `notifications --test` with real configs. The first costs money. The second sends a message.
 - Never run `probe account-resume` with real profiles. It costs money and writes session files into both profiles. Test it with fake CLIs.
+- A test of the decision model (`decide.py`) uses a fake `claude` or `codex` on `PATH`, `AUTOPILOT_LAUNCH_METHOD=popen` and its own state folder. No real model starts.
 
 ## Running the Tests
 

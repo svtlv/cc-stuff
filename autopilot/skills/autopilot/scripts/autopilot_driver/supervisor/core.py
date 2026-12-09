@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import common, hostenv, loginwait, netwait, resumematch
+from .. import common, decidelaunch, hostenv, loginwait, netwait, resumematch
 from ..patterns import (
     CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FAILED_FOOTER_RE, FATAL_RE, STRONG_LIMIT_RE,
     WARNING_HOLD_S)
@@ -426,6 +426,8 @@ class SupervisorCore(RestoreMixin):
                          text='did not start the runner', reason=problem)
             self.event('stopped', reason=problem)
             return
+        if decidelaunch.is_decide(self.meta):
+            return self.run_decide()  # one attempt of a decision model (supervisor/decision.py)
         self.report_restored()
         if not self.wait_restored_limit() or not self.wait_restored_login() \
                 or not self.wait_restored_network():

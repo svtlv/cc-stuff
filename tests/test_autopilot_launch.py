@@ -1459,6 +1459,8 @@ class RunnerSurvives(unittest.TestCase):
             'SupervisorCore.break_external_review',  # restart path: skip the external review
             'SupervisorCore.kill_child',             # the stop itself (os.killpg)
             'SupervisorCore.safe_point'],            # the stop-after-task point
+        # the time limit of a decision model, and its stop, switch or loss; never a ralphex runner
+        'supervisor/decision.py': ['DecisionMixin.run_decide'],
         'supervisor/prompts.py': ['PromptMixin.process_inbox',  # the stop message
                                   'PromptMixin.take_switch'],   # the account switch message
         'supervisor/survive.py': [
