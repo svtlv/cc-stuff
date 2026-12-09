@@ -388,5 +388,36 @@ class ParserTests(unittest.TestCase):
                     parser.parse_args(argv)
 
 
+class DriverReferenceText(unittest.TestCase):
+    """driver.md names the design sessions in the command table and in each gate list."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = ROOT / 'autopilot/skills/autopilot/references/driver.md'
+        cls.lines = path.read_text(encoding='utf-8').splitlines()
+
+    def row(self, start):
+        """The one table row that starts with `start`."""
+        rows = [line for line in self.lines if line.startswith(start)]
+        self.assertEqual(len(rows), 1, start)
+        return rows[0]
+
+    def test_the_command_table_has_both_commands_and_the_mode(self):
+        create, review = self.row('| `design create '), self.row('| `design review ')
+        self.assertIn('`--design TEXT`', create)
+        self.assertIn('the mode `design`', create)
+        self.assertIn('`--design-review FILE`', review)
+        self.assertIn('the mode `design-review`', review)
+        self.assertIn('`design_model`', create)
+        self.assertIn('the field `mode`', self.row('| `list [--all]` '))
+
+    def test_each_gate_list_names_both_commands(self):
+        for start in ('| `flow kind ', '| `_supervise ', '| `plan`, `plan-review`, '):
+            with self.subTest(start=start):
+                row = self.row(start)
+                self.assertIn('`design create`', row)
+                self.assertIn('`design review`', row)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -221,7 +221,7 @@ agent ──► autopilot.py plan|run ──► detached supervisor ──► ru
 ```
 **Note:** planning and the run both go through this path, so agrouter
 picks the model for plan creation as well as for tasks and reviews (unless
-`plan_model` pins it). The supervisor keeps the runner alive between agent turns. The
+`plan_model` pins it; `design_model` pins the design sessions). The supervisor keeps the runner alive between agent turns. The
 agent keeps one `next` in flight (it returns on milestones: a task starts or
 finishes, with the model agrouter picked, a review, a commit, a router
 fallback, a problem, or a runner prompt it has not shown yet) and replies
@@ -564,7 +564,7 @@ every flag.
 | `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
 | `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
 | `probe account-resume` | A manual check that a session resumes under another account folder. It makes two model calls |
-| `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request and move the finished epic to `docs/designs/completed/` |
+| `design create`, `design review`, `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Start the runner's design creation or review of an epic file, check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request and move the finished epic to `docs/designs/completed/` |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `tools`, `classifier`, `notifications`, `setup-check`, `config-changes` | The file work and the checks of [Setup](#setup): check the tools, write the classifier lines, set up ralphex notifications, check the setup by use, and handle the changed settings of a new version. They print no secret |
 | `backlog add`, `backlog list` | Write a backlog item, list the items |
