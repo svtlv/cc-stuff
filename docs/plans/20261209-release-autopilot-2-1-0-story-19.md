@@ -103,14 +103,14 @@ No new config section, key or setup question is added. No git tag and no GitHub 
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] run `python3 scripts/validate_plugins.py`
-- [ ] run `claude plugin validate ./autopilot` and `claude plugin validate .`
-- [ ] a foreground shell call stops at 10 minutes (600000 ms), and the suite needs about 27 minutes. So never run the full suite in the foreground. Run each full run with `run_in_background` and a timeout of 5400000 ms, then wait for the end notification (or poll the log file with a Monitor until-loop). Write the output to a log file in the scratchpad folder.
-- [ ] first run `python3 scripts/run_tests.py` in the background: this is the CI command, it runs the test files in parallel and prints the full log of each failed file. It must pass with version 2.1.0.
-- [ ] then run `python3 -m unittest discover -s tests` in the background with the same cap, because the epic Done-when names it. Do not override HOME, CODEX_HOME or any other config variable: `tests/autopilot_fence.py` and `tests/temp_home.py` isolate the tests.
-- [ ] when a test fails only under load or in the background (for example an ignored SIGINT), run its test file alone first (under 10 minutes, so a foreground call is fine), then search for the cause
-- [ ] confirm that `git status` shows no stray file, no tag was made and no release was made
-- [ ] confirm that the real `~/.claude`, `~/.codex` and `/Users/svtlv/.local/state/autopilot` were not changed by this plan (the temp folders of Task 3 are removed)
+- [x] run `python3 scripts/validate_plugins.py` Result: passed (4 plugins, 12 shared skills).
+- [x] run `claude plugin validate ./autopilot` and `claude plugin validate .` Result: both passed (only an icon warning for the plugin directory, no failure).
+- [x] a foreground shell call stops at 10 minutes (600000 ms), and the suite needs about 27 minutes. So never run the full suite in the foreground. Run each full run with `run_in_background` and a timeout of 5400000 ms, then wait for the end notification (or poll the log file with a Monitor until-loop). Write the output to a log file in the scratchpad folder. Result: followed; both full runs used run_in_background with a 5400000 ms cap and a log file in the scratchpad.
+- [x] first run `python3 scripts/run_tests.py` in the background: this is the CI command, it runs the test files in parallel and prints the full log of each failed file. It must pass with version 2.1.0. Result: passed, 3806 tests in 68 files, 1 skipped (Windows-only), 0 failed runs, 671 s.
+- [x] then run `python3 -m unittest discover -s tests` in the background with the same cap, because the epic Done-when names it. Do not override HOME, CODEX_HOME or any other config variable: `tests/autopilot_fence.py` and `tests/temp_home.py` isolate the tests. Result: passed, 3806 tests in 1870 s, OK (skipped=1); no config variable overridden.
+- [x] when a test fails only under load or in the background (for example an ignored SIGINT), run its test file alone first (under 10 minutes, so a foreground call is fine), then search for the cause Result: not needed - no test failed.
+- [x] confirm that `git status` shows no stray file, no tag was made and no release was made Result: git status clean; no tag exists on HEAD and no release was made.
+- [x] confirm that the real `~/.claude`, `~/.codex` and `/Users/svtlv/.local/state/autopilot` were not changed by this plan (the temp folders of Task 3 are removed) Result: no test or step of this plan wrote there (the tests use the fence and a temporary HOME). The mtimes of ~/.claude.json and ~/.codex logs/models cache changed during the run; the running host sessions write there, not this plan. The state folder holds flows, sessions and updates.json.
 
 ### Task 6: Update documentation
 
