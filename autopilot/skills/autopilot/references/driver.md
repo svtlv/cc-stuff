@@ -236,7 +236,8 @@ the gate and before the flow is made, so no flow folder stays. `flow kind --flow
 refuses with it after the check of the pending state: a flow that is not `pending` gets the
 "already recorded" error, and the flow stays `pending` after the refusal. The error lists the item
 with its fix (`run the autopilot-setup skill`) and ends with the line "run flow kind again after
-the upgrade". `epic_items` finds the runner with `find_cli()` in the environment of the driver
+the upgrade". `flow start` makes no flow, so its line is "run flow start again after the
+upgrade". `epic_items` finds the runner with `find_cli()` in the environment of the driver
 process, as `doctor` does, and reads the cached version record; a missing runner (the gate says
 that) or an unknown version never blocks. A SIMPLE flow, `plan` and `run` never read it.
 `setup-check` shows the same advice as a row (see "The Final Check").
@@ -280,7 +281,7 @@ run gets. Only `--routing` adds the paid router decision.
 | `git_push` | never true: false for a read-only remote, else null | no |
 | `repo_tool:<command>` | the listed tool is on the run `PATH`, starts and fits the wanted version | yes |
 | `gh` or `glab` | it is logged in for the host of the remote | no |
-| `epic_runner` | the runner has the design step (v1.7.0-windows.7 or newer, from the version of its own probe in the launch environment; null when the version is unknown). It has `needed_for: "epic"` and starts no extra process | no |
+| `epic_runner` | the runner has the design step (v1.7.0-windows.7 or newer, from the full version line of the runner of the launch environment, read from its version record; null when the version is unknown). It has `needed_for: "epic"` and starts no extra process | no |
 
 `ready` of an item is true, false or null (the driver cannot check it). The top `ready` is
 false only when a required item is false. A tool that the `PATH` of the chat has and the run

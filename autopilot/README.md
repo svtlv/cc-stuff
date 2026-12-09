@@ -767,7 +767,7 @@ as it was.
 | Need | For |
 |---|---|
 | Python 3.9+, git | the driver |
-| `ralphex.windows` or `ralphex` (v1.7.0-windows.6+ recommended) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume, v1.7.0-windows.6 the session resume after a restart |
+| `ralphex.windows` or `ralphex` (v1.7.0-windows.6+ recommended) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume, v1.7.0-windows.6 the session resume after a restart, v1.7.0-windows.7 the design step that an epic needs (an older runner refuses an epic) |
 | `agrouter` (v1.0.0+ recommended) + classifier key | model routing (optional: runs work with fixed models too); v1.0.0 names who set each model and effort |
 | `claude` and/or `codex` CLI, logged in | the models doing the work |
 | [code-explainer](../code-explainer/) (optional) | the style of each report (`explain-summarize`): a short summary with links, then an explanation with diagrams. The reports are the explanation of an epic or a plan, the final report, a setup, failure, recovery, limit, plan check or review report, and "what did it build?". A compact built-in report with the same layout is used without it. The pull request description uses its `summarize` |

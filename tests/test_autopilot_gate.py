@@ -865,15 +865,17 @@ class NewWork(GateCase):
 
     def test_an_old_runner_refuses_only_an_epic(self):
         os.environ.pop('AUTOPILOT_DESIGN', None)  # the fence value; the cleanup restores it
-        self.patch(capabilities, 'tool_info', side_effect=lambda name: {
+        info = self.patch(capabilities, 'tool_info', side_effect=lambda name: {
             'path': shutil.which(name), 'version': 'v1.7.0-windows.6'})
         commands = self.commands()
         error = self.refused(commands['flow start'])  # kind complex
-        self.assertEqual(error, gate.epic_refusal())
+        self.assertEqual(error, gate.epic_refusal('flow start'))
         self.assertIn('cannot write an epic', error)
         self.assertIn('- the plan runner is older than v1.7.0-windows.7', error)
-        self.assertTrue(error.endswith(f'{gate.SETUP}\nrun flow kind again after the upgrade'))
+        # `flow start` makes no flow, so it cannot say "run flow kind again"
+        self.assertTrue(error.endswith(f'{gate.SETUP}\nrun flow start again after the upgrade'))
         self.assertEqual(list(self.state.glob('flows/*')), [])  # no flow folder
+        reads = info.call_count
         simple = self.commands()['flow start']
         simple[1].kind = 'simple'
         self.started('flow start --kind simple', simple)
@@ -882,6 +884,9 @@ class NewWork(GateCase):
         self.started('plan', commands['plan'])
         self.started('plan-review', commands['plan-review'])
         self.started('run', commands['run'])
+        self.started('run --new-worktree', commands['run --new-worktree'])
+        # only an epic reads the version record, which can start a version process
+        self.assertEqual(info.call_count, reads)
 
     def test_a_new_runner_starts_an_epic(self):
         os.environ.pop('AUTOPILOT_DESIGN', None)
@@ -1108,10 +1113,19 @@ class DesignVersion(OldRunner):
     def test_the_version_decides(self):
         for text, expected in (('ralphex v1.7.0-windows.6', False), ('v1.7.0-windows.4', False),
                                ('v1.7.0-windows.7', True), ('v1.7.0-windows.8', True),
-                               ('v1.8.0', True), ('ralphex dev build', None), ('', None),
-                               (None, None)):
+                               ('v1.8.0', True), ('ralphex v1.7.1', True),
+                               ('v1.7.0', False),  # no `-windows.N`: it counts as .0
+                               ('ralphex dev build', None), ('', None), (None, None)):
             with self.subTest(text=text):
                 self.assertIs(capabilities.design_supported(text), expected)
+
+    def test_a_value_of_the_override_that_is_no_switch_leaves_the_version_to_decide(self):
+        for override in ('', 'yes', '2', 'true'):
+            for text, expected in (('v1.7.0-windows.6', False), ('v1.7.0-windows.7', True),
+                                   ('dev build', None)):
+                with self.subTest(override=override, text=text), \
+                        mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': override}):
+                    self.assertIs(capabilities.design_supported(text), expected)
 
     def test_the_override_wins_over_the_version(self):
         for override, expected in (('0', False), ('1', True)):
@@ -1232,7 +1246,10 @@ class EpicItems(OldRunner):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             gate.require_epic()
-        self.assertEqual(json.loads(out.getvalue())['error'], gate.epic_refusal())
+        # `flow start` makes no flow, so its next step is `flow start` and not `flow kind`
+        self.assertEqual(json.loads(out.getvalue())['error'], gate.epic_refusal('flow start'))
+        self.assertEqual(gate.epic_refusal('flow start').splitlines()[-1],
+                         'run flow start again after the upgrade')
         self.version = 'v1.7.0-windows.7'
         self.assertIsNone(gate.epic_refusal())
         gate.require_epic()  # no exit
@@ -1306,7 +1323,8 @@ class GateInTheSkills(TextCase):
                  'one more item, `epic_runner`', 'no part of the gate above',
                  '`flow start --kind complex` refuses with it after the gate',
                  'no flow folder stays', 'already recorded', 'stays `pending`',
-                 'run flow kind again after the upgrade', '`find_cli()`')
+                 'run flow kind again after the upgrade',
+                 'run flow start again after the upgrade', '`find_cli()`')
         self.has(flat(driver, 'The Setup State of doctor'), '`epic` is a third list',
                  'neither `required` nor `optional`', 'never changes `ready` or `setup_case`')
         self.has(flat(driver, 'The Final Check'), '`epic_runner`', '`needed_for: "epic"`')

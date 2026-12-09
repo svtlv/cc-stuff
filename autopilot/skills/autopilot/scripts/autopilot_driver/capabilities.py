@@ -370,7 +370,7 @@ def runner_has_plan_review(cli):
 
 
 def design_supported(version_text):
-    """True if the runner has the design step, None if unknown; AUTOPILOT_DESIGN=0|1 wins."""
+    """True, False (an older runner) or None (unknown); AUTOPILOT_DESIGN=0|1 wins."""
     if os.environ.get('AUTOPILOT_DESIGN') in ('0', '1'):
         return os.environ['AUTOPILOT_DESIGN'] == '1'
     version = runner_version(version_text)

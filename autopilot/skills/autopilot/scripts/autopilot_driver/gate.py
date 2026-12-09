@@ -1,9 +1,9 @@
 """The setup gate: the items without which new work cannot start, and the setup case.
 
 It only reads files and looks up commands, so it is quick: it starts no login or template
-process. Only `epic_items` reads a runner version. It reads the version record, and `tool_info`
-starts `--version` only when the record is missing: a version process starts only when the
-record is missing, and only for an epic. A caller that has run such checks gives their results
+process. Only `epic_items` reads a runner version, and only for an epic. It reads the version
+record: `tool_info` starts `--version` only when the record is missing. A caller that has run
+such checks gives their results
 (tool rows and login states) as arguments, and the config changes come from the record of the
 last detection.
 Each open item is {item, text, fix}. A text names a file, a key or a tool, never a value. The
@@ -400,19 +400,19 @@ def epic_items():
                                 'an epic', f'upgrade it: {SETUP}')]
 
 
-def epic_refusal():
-    """The refusal text of an epic: one line for each open item, then the next step; None when
-    no item is open."""
+def epic_refusal(command='flow kind'):
+    """The refusal text of an epic: one line for each open item, then the next step (run command
+    again); None when no item is open."""
     items = epic_items()
     if not items:
         return None
     return '\n'.join([f'- {line(entry)}' for entry in items]
-                     + ['run flow kind again after the upgrade'])
+                     + [f'run {command} again after the upgrade'])
 
 
 def require_epic():
-    """End the command when the item of an epic is open: the error lists each item with its fix
-    and says to run flow kind again after the upgrade."""
-    refusal = epic_refusal()
+    """End `flow start` when the item of an epic is open: the error lists each item with its fix
+    and says to run flow start again after the upgrade. `flow start` makes no flow before it."""
+    refusal = epic_refusal('flow start')
     if refusal:
         common.die(refusal)

@@ -193,7 +193,7 @@ and the timed offer of "Optional Items" ignore it.
 ```
 flow kind ... complex ─► runner has the design step ─ yes ─► kind recorded
 flow start --kind complex            └─ no ─► error: epic_runner + fix
-                                                  └─► setup ─► flow kind again
+                                                  └─► setup ─► same command again
 ```
 **Note:** only the epic path checks the runner for the design step. The
 refusal leaves the flow `pending`, and `flow start` makes no flow.
@@ -202,7 +202,8 @@ When `AP flow kind --flow <flow> --kind complex` or
 `AP flow start --kind complex` refuses with `epic_runner`, show the item in
 one line with its `text` and `fix`. Then ask the untimed question of "A
 Required Item": run setup now (Recommended), or stop. After the upgrade,
-run `flow kind` again. A runner with an unknown version never blocks.
+run `flow kind` again (or `flow start --kind complex`, which made no flow). A runner with an
+unknown version never blocks.
 
 `setup-check` (the row `epic_runner`, `needed_for: "epic"`) and
 `doctor --json` (`setup_gate.epic`) show the same item earlier. They are

@@ -77,7 +77,8 @@ class Triage(FlowState):
         self.assertTrue(Path(recorded).samefile(self.repo / 'plan.md'), recorded)
 
 
-# a fake runner: only its version line matters; the note changes the file size at an upgrade
+# a fake runner: only its version line matters; the note pads the file, so each install has
+# its own size (the version record is stale at a new size, with no help of a time stamp)
 RUNNER = """import sys
 if sys.argv[1:] == ['--version']:
     print('ralphex {version}')
@@ -93,6 +94,7 @@ class EpicGate(FlowState):
         folder = Path(self.tmp.name) / 'runner'
         folder.mkdir()
         self.runner = folder / 'ralphex-fake'
+        self.installs = 0
         self.install('v1.7.0-windows.6')
         # the fence says that the runner has the design step; this test needs the real check
         self.env.pop('AUTOPILOT_DESIGN', None)
@@ -100,14 +102,16 @@ class EpicGate(FlowState):
 
     def install(self, version):
         """The fake runner prints this version; a new size makes the version record stale."""
-        self.runner = kill.executable(self.runner, RUNNER.format(version=version, note=version))
+        self.installs += 1
+        self.runner = kill.executable(self.runner, RUNNER.format(version=version,
+                                                                 note='x' * self.installs))
 
-    def refusal(self, *argv):
+    def refusal(self, *argv, again='flow kind'):
         code, out = self.ap(*argv, ok=False)
         self.assertEqual(code, 1)
         self.assertIn('- the plan runner is older than v1.7.0-windows.7 and cannot write an epic: '
                       'upgrade it: run the autopilot-setup skill', out['error'])
-        self.assertTrue(out['error'].endswith('\nrun flow kind again after the upgrade'))
+        self.assertTrue(out['error'].endswith(f'\nrun {again} again after the upgrade'))
         return out['error']
 
     def test_flow_kind_complex_is_refused_and_the_flow_stays_pending(self):
@@ -144,7 +148,8 @@ class EpicGate(FlowState):
         self.assertIn('unknown flow', err['error'])
 
     def test_flow_start_complex_is_refused_and_makes_no_flow(self):
-        self.refusal('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform')
+        self.refusal('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform',
+                     again='flow start')
         self.assertEqual(list((self.state / 'flows').glob('*')), [])
         self.install('v1.7.0-windows.7')
         out = self.ap('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform')

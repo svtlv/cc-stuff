@@ -357,6 +357,7 @@ class FakeTools(GateCase):
             os.environ.pop(name, None)  # patch.dict restores them
         self.claude, self.codex_code, self.gh_code = LOGGED_IN, 0, 0
         self.probes = {}   # file name: (starts, versions)
+        self.lines = {}    # file name: the line of `--version` (the default is one number)
         self.probed, self.runs = [], []
         self.push, self.pushes = (0, ''), []  # the answer of each dry run; (argv, env, folder)
         self.commit = 0    # the exit code of `git rev-parse HEAD`
@@ -397,7 +398,7 @@ class FakeTools(GateCase):
         argv = [str(part) for part in argv]
         self.runs.append((argv, kwargs.get('env')))
         if argv[1:] == ['--version']:
-            return 0, '0.150.0'
+            return 0, self.lines.get(tool_name(argv[0]), '0.150.0')
         if argv[1:] == ['auth', 'status', '--json']:
             return self.claude
         if argv[1:] == ['login', 'status']:
@@ -626,7 +627,11 @@ class EpicRunnerRow(CheckCase):
         os.environ.pop('AUTOPILOT_DESIGN', None)
 
     def runner(self, version):
-        self.probes = {'ralphex.windows': (True, [version])}
+        """The real probe keeps only the number of a version line (1.7.0 of v1.7.0-windows.8): the
+        row must read the full line, which `--version` prints and the version record holds."""
+        number = toolcheck.VERSION_RE.search(version)
+        self.probes = {'ralphex.windows': (True, [number.group() if number else None])}
+        self.lines = {'ralphex.windows': version}
         return self.check()
 
     def test_an_old_runner_opens_a_row_that_is_no_required_item(self):
@@ -666,6 +671,22 @@ class EpicRunnerRow(CheckCase):
         self.runner('ralphex v1.7.0-windows.6')
         runner = [args for path, args in self.probed if tool_name(path) == 'ralphex.windows']
         self.assertEqual(len(runner), 1)
+        # the one run of `--version` is the one that read_again makes for the version record
+        started = [argv for argv, _ in self.runs if tool_name(argv[0]) == 'ralphex.windows']
+        self.assertEqual([argv[1:] for argv in started], [['--version']])
+
+    def test_a_runner_that_is_there_but_does_not_start_has_no_version_to_judge(self):
+        for starts in (False, None):
+            with self.subTest(starts=starts):
+                self.probes = {'ralphex.windows': (starts, None)}
+                self.lines = {'ralphex.windows': 'ralphex v1.7.0-windows.6'}
+                report, items = self.check()
+                self.assertEqual(self.state(items, 'ralphex'), (True, starts))
+                self.assertEqual(self.state(items, 'epic_runner'), (False, None))
+                self.assertIsNone(items['epic_runner']['fix'])  # no advice to upgrade
+                self.assertIs(report['ready'], starts is None)  # the `ralphex` row decides
+                self.assertEqual([a for a, _ in self.runs
+                                  if tool_name(a[0]) == 'ralphex.windows'], [])  # never started
 
     def test_the_override_decides_before_the_version(self):
         for override, version, expected in (('1', 'v1.7.0-windows.6', True),

@@ -1,8 +1,9 @@
 """The final check of setup: each part that new work needs, used one time.
 
 It looks up and starts the commands that a run starts, in the environment of the launch. Each
-item is {item, required, ready, text, fix}: ready is True, False, or None when the driver cannot
-check it, which never blocks. A command that a repository file sets never starts, and no check
+item is {item, required, needed_for, ready, text, fix}: ready is True, False, or None when the
+driver cannot check it, which never blocks. needed_for is 'epic' for advice that only an epic
+needs, else None. A command that a repository file sets never starts, and no check
 goes through a routing wrapper or `agrouter exec`: that can send a paid request. The Git remote
 gets one push dry run, which changes nothing and cannot ask for a password. Only with
 `routing` does the router make one paid decision (routecheck). No text holds a config value or
@@ -14,7 +15,7 @@ import secrets
 import shlex
 from concurrent.futures import ThreadPoolExecutor
 
-from . import capabilities, common, gate, remotes, routecheck, toolcheck, tools
+from . import capabilities, common, gate, remotes, routecheck, toolcheck, tools, updates
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
 from .ini import merged, redact, router_config_paths, runner_settings
@@ -122,8 +123,10 @@ def tool_row(name, key, label, result, host, folder):
 def epic_row(found, version_text):
     """The row `epic_runner`: advice for an epic, never required, so `ready` ignores it.
 
-    It uses the version of the probe of the runner, so it starts no process. No runner and an
-    unknown version are None: the `ralphex` row says what is wrong. `flow kind` is the final
+    version_text is the full version line of the runner (`ralphex v1.7.0-windows.7`), not the
+    number of the probe: that has no `-windows.N` end. It comes from the version record, so the
+    row starts no process. No runner and an unknown version are None: the `ralphex` row says
+    what is wrong. `flow kind` is the final
     check, and it refuses an epic with the item `epic_runner`.
     """
     ready = capabilities.design_supported(version_text) if found else None
@@ -144,11 +147,13 @@ def runner_rows(env, host, repo):
     command = find_cli(env)
     result = program(command, host, repo) if command else {'found': False}
     tools.read_again(result, env)
+    # the record that read_again made: only a runner that started has one, and it starts nothing
+    line = updates.tool_info(result['path'], env)['version'] if result.get('starts') else None
     other = None if result['found'] else find_cli()  # the runner that the chat finds
     folder = os.path.dirname(other) if other and os.path.isfile(other) else None
     return [tool_row('ralphex', CLI_NAMES[0], 'the plan runner (ralphex.windows)', result, host,
                      folder),
-            epic_row(result['found'], result.get('version'))]
+            epic_row(result['found'], line)]
 
 
 def named_row(name, host, chat, repo):
