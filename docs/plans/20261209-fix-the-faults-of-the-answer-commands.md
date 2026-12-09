@@ -110,9 +110,9 @@ Answer to open question 10 (Does `AP extend` on a held prompt move the timer or 
 
 ### Task 6: Update documentation
 
-- [ ] in `autopilot/skills/autopilot/references/driver.md`, edit the `extend SESSION` row (line 81): on a held prompt `extend` moves the timer of its queue question, and refuses when that question is answered
-- [ ] in the `question extend` row (line 66), add that `extend SESSION` on a held prompt does the same
-- [ ] in the Code Layout table, add `extend` of a held prompt (`cmd_extend`) to the `questions.py` row (line 1926)
-- [ ] in the `--text-file` text of the `answer` row (line 79), add that a missing or unreadable file gives one JSON error line with the path and exit code 1 (the same for `recommend` and `question answer`)
-- [ ] no version change here: the release is Story 8
-- [ ] update `AGENTS.md` only if an internal pattern changed (none expected)
+- [x] in `autopilot/skills/autopilot/references/driver.md`, edit the `extend SESSION` row (line 81): on a held prompt `extend` moves the timer of its queue question, and refuses when that question is answered
+- [x] in the `question extend` row (line 66), add that `extend SESSION` on a held prompt does the same
+- [x] in the Code Layout table, add `extend` of a held prompt (`cmd_extend`) (the `qextend.py` row, added in Task 3, already names it)
+- [x] in the `--text-file` text of the `answer` row (line 79), add that a missing or unreadable file gives one JSON error line with the path and exit code 1 (the same for `recommend` and `question answer`)
+- [x] no version change here: the release is Story 8
+- [x] update `AGENTS.md` only if an internal pattern changed (none expected; no internal pattern changed)
