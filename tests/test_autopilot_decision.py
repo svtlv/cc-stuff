@@ -907,7 +907,9 @@ class Rights(DecisionCase):
             self.assertIsNone(FIND_PROGRAM('claude', str(self.repo)))
         with mock.patch.dict(os.environ, {
                 'PATH': os.pathsep.join([str(self.repo / 'bin'), str(outside)])}):
-            self.assertEqual(FIND_PROGRAM('claude', str(self.repo)), str(paths[1]))
+            # Windows matches PATHEXT case-insensitively (claude.CMD == claude.cmd).
+            self.assertEqual(os.path.normcase(FIND_PROGRAM('claude', str(self.repo))),
+                             os.path.normcase(str(paths[1])))
 
 
 class Advance(DecisionCase):
