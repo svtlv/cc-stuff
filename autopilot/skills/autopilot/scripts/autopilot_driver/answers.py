@@ -121,11 +121,26 @@ def to_runner(w, a):
     return send + '\n', a['summary']
 
 
+def read_text_file(args):
+    """Put the content of --text-file into args.text: one JSON error and exit code 1 if it fails.
+
+    The commands call it before any lock or write, so a bad file sends nothing. It reads the
+    file once: a second call finds `text_file` cleared.
+    """
+    path = getattr(args, 'text_file', None)
+    if not path:
+        return
+    try:
+        args.text = Path(path).read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        die(f'cannot read --text-file {path}: {getattr(exc, "strerror", None) or exc}')
+    args.text_file = None
+
+
 def build_answer(w, args):
     """Turn answer flags into (stdin text, one-line summary) for prompt w."""
     kind, choice = w['kind'], None
-    if getattr(args, 'text_file', None):
-        args.text = Path(args.text_file).read_text(encoding='utf-8')
+    read_text_file(args)
     if kind in ('question', 'choice'):
         choice = args.choice or None
     elif kind == 'yesno' and args.yes != args.no:
@@ -154,6 +169,7 @@ def post_answer(sdir, w, send, summary, by, reason=None, **extra):
 
 def cmd_answer(args):
     sdir = session_dir(args.session)
+    read_text_file(args)
     with answer_lock(sdir):
         w = open_prompt(sdir, getattr(args, 'prompt', None))
         send, summary = build_answer(w, args)
@@ -164,6 +180,7 @@ def cmd_answer(args):
 def cmd_recommend(args):
     """Register the answer to take when nobody replies before the deadline."""
     sdir = session_dir(args.session)
+    read_text_file(args)
     with answer_lock(sdir):
         w = open_prompt(sdir, getattr(args, 'prompt', None))
         send, summary = build_answer(w, args)

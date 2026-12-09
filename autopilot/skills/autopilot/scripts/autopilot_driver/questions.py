@@ -22,7 +22,7 @@ from .common import DRAFT_ACTIONS, now, one_line, read_json, YESNO
 from .timing import fmt_duration, load_policy, NOT_ASKED, parse_duration
 from .watch import queue_lock
 from .design import blob_hash, flow_design_rel
-from .answers import answer_to, AnswerError
+from .answers import answer_to, AnswerError, read_text_file
 from .delivery import (
     find_session, flow_log, move_questions, OPEN, open_prompt_of, prompt_question, save, STALE)
 from .qshow import never_expires, prompt_shape
@@ -552,8 +552,7 @@ def cmd_question_add(args):
 
 
 def cmd_question_answer(args):
-    if args.text_file:
-        args.text = Path(args.text_file).read_text(encoding='utf-8')
+    read_text_file(args)
     if args.reply is None:
         if not args.by:
             common.die('give --by user|agent (or --reply TEXT: then --by is user)')

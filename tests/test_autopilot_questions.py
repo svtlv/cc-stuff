@@ -578,6 +578,50 @@ class OneAnswerRule(AnswerCommands):
             self.assertEqual(sorted(words), sorted(questions.KINDS + ('text', 'revise')))
 
 
+class MissingTextFile(AnswerCommands):
+    """A missing or unreadable --text-file gives one JSON error line and exit code 1, and sends
+    nothing."""
+
+    def check(self, sdir, qid, code_out, path):
+        code, out = code_out
+        self.assertEqual(code, 1)
+        self.assertEqual(list(out), ['error'])
+        self.assertIn(str(path), out['error'])
+        self.assertIn('--text-file', out['error'])
+        self.assertEqual(self.inbox(sdir), [])
+        self.assertFalse((sdir / 'answered.json').exists())
+        self.assertFalse((sdir / 'recommend.json').exists())
+        self.assertEqual(self.get(qid)['state'], 'open')
+
+    def test_the_three_commands_refuse_a_missing_file(self):
+        gone = Path(self.tmp.name) / 'gone.txt'
+        sdir, qid = self.queued('text', None)
+        self.check(sdir, qid, self.command('answer', sdir.name, '--text-file', str(gone),
+                                           '--by', 'user'), gone)
+        self.check(sdir, qid, self.command('recommend', sdir.name, '--text-file', str(gone),
+                                           '--reason', 'r'), gone)
+        self.check(sdir, qid, self.ask(qid, ['--text-file', str(gone)]), gone)
+
+    def test_a_directory_and_a_file_that_is_not_utf8_are_refused(self):
+        sdir, qid = self.queued('text', None)
+        folder = Path(self.tmp.name) / 'a-folder'
+        folder.mkdir()
+        binary = Path(self.tmp.name) / 'binary.txt'
+        binary.write_bytes(b'\xff\xfe\x00bad')
+        for path in (folder, binary):
+            with self.subTest(path=path.name):
+                self.check(sdir, qid, self.command('answer', sdir.name, '--text-file', str(path),
+                                                   '--by', 'user'), path)
+                self.check(sdir, qid, self.ask(qid, ['--text-file', str(path)]), path)
+
+    def test_a_readable_file_is_still_the_text_of_the_answer(self):
+        sdir = self.prompt('text', None)
+        path = self.write('feedback.txt', 'shorter\n')
+        code, out = self.command('answer', sdir.name, '--text-file', str(path), '--by', 'user')
+        self.assertEqual((code, out['answered']), (0, 'shorter'))
+        self.assertEqual(self.inbox(sdir)[0]['send'], 'shorter\n')
+
+
 class ClosedPrompts(AnswerCommands):
     """The errors of an answer that comes for no open prompt or question. Nothing changes then."""
 
