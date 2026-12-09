@@ -97,11 +97,11 @@ An unwrapped agent line that looks like a runner line (for example `ERROR: test_
 
 ### Task 4: Verify acceptance criteria
 
-- [ ] check that the test with the wrapped heredoc line gives no failure line, that a real failure line gives one, that the two-line router warning gives one update line with the reason
-- [ ] check that both backlog files and their README lines are gone (`ls docs/backlog`, `grep` README)
-- [ ] run the test files of every module changed in this plan, each with `python3 -m unittest tests.test_<module>`; do not run `python3 scripts/run_tests.py` or the kill tests locally: the full suite runs in CI on the pull request (user rule 14:27). The earlier full run of this task is done; its failures were load timeouts and known base failures
-- [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] run the layout test (`tests/test_autopilot_layout.py`): no new module was added, so the Code Layout table of `driver.md` stays as it is
+- [x] check that the test with the wrapped heredoc line gives no failure line, that a real failure line gives one, that the two-line router warning gives one update line with the reason (`AgentTextIsNotAFailure` and `RouterWarning` in `tests/test_autopilot_grouped.py` pass)
+- [x] check that both backlog files and their README lines are gone (`ls docs/backlog`, `grep` README) (both files are gone; the README holds only the new item of Task 3)
+- [x] run the test files of every module changed in this plan, each with `python3 -m unittest tests.test_<module>`; do not run `python3 scripts/run_tests.py` or the kill tests locally: the full suite runs in CI on the pull request (user rule 14:27). The earlier full run of this task is done; its failures were load timeouts and known base failures (`tests.test_autopilot_grouped` and `tests.test_autopilot_layout`: 125 tests pass; `tests.test_autopilot`: 218 tests pass)
+- [x] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot` (both pass; the only warning is the missing plugin icon)
+- [x] run the layout test (`tests/test_autopilot_layout.py`): no new module was added, so the Code Layout table of `driver.md` stays as it is (the layout test passes)
 
 ### Task 5: Update documentation
 
