@@ -4,8 +4,9 @@ A chat can end because the network is off, its API fails or its window closes. W
 nothing in the flow sees that. The watchdog does: `watch_pass` runs in each check, with no model
 call.
 
-    busy    a chat watches the flow, a session of it runs, a question waits for the user, or a
-            wake-up for a usage limit waits. The 10 minutes start again
+    busy    a chat watches the flow, a session of it runs, a question waits for the user, a
+            wake-up for a usage limit waits, or the user stopped the run of a simple flow. The
+            10 minutes start again
     idle    after 10 minutes of awake time, with the network on, the chat gets one line. It gets
             RESENDS more, RESEND_S apart, until a chat watches the flow
 
@@ -86,7 +87,22 @@ def wanted(flow, info, sessions, t):
     return work_left(info, sessions) and t - last_activity(flow, info, sessions) <= OLD_S
 
 
-def busy(flow, sessions):
+def newest_session(sessions):
+    return max(sessions, key=lambda s: guard.age_key(s.id, s.meta), default=None)
+
+
+def paused(info, sessions):
+    """True for a simple flow whose newest session the user stopped, with no claim and no handoff
+    after that: it waits for the user. The other stories of an epic go on."""
+    last = newest_session(sessions)
+    if info.get('kind') != 'simple' or last is None or last.st.get('status') != 'stopped':
+        return False
+    handoffs = [c.get('handoff') or {} for c in (info.get('workers') or {}).values()]
+    return newest(last_start(info, sessions), *(h.get('t') for h in handoffs)) \
+        <= newest(last.st.get('ended'))
+
+
+def busy(flow, info, sessions):
     """Why the flow needs no idle line now, or None."""
     if flows.watcher_state(flow)['watched']:
         return 'a chat watches it'
@@ -96,6 +112,8 @@ def busy(flow, sessions):
         return 'a question waits for the user'
     if wakeplan.sends_left(wakeplan.read(flow)):  # not `pending`: that is true after the last line
         return 'its limit wake-up waits'
+    if paused(info, sessions):
+        return 'the user stopped its run'
     return None
 
 
@@ -150,7 +168,7 @@ def in_charge(flow, started):
 def online(sessions):
     """True when the network to the API of the newest session is on; with no session, to the API
     of Claude or of Codex."""
-    last = max(sessions, key=lambda s: guard.age_key(s.id, s.meta), default=None)
+    last = newest_session(sessions)
     tool = last.meta.get('executor') if last else None
     tools = [tool] if tool in netwait.API_URLS else netwait.API_URLS
     return any(netwait.online(netwait.api_url(name)) for name in tools)
@@ -185,7 +203,7 @@ def pass_flow(flow, sessions, t):
     record = read(flow)
     if spent(record):
         return None
-    why = busy(flow, sessions)
+    why = busy(flow, info, sessions)
     if why:
         if record['checked']:
             write(flow, dict(record, checked=None, awake=0))

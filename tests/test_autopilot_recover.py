@@ -459,14 +459,18 @@ class SimpleFlow(Recover):
                    worker='simple-1-r1')
         self.assertEqual(item['brief']['done']['plan'], PLAN)
 
-    def test_a_stopped_and_a_failed_run(self):
+    def test_a_run_that_the_user_stopped_waits_for_the_user(self):
         s = self.add_session(self.flow, status='stopped')
         item = self.one(self.flow)
-        self.check(item, action='resume', worker='simple-1', replaces=[], command=f'AP resume {s}')
-        self.assertIn('was stopped', item['why'])
+        self.check(item, action='blocked', command=None, why=f'session {s} was stopped')
+        self.assertIn(f'Run AP resume {s} only when the user wants', item['user_step'])
+
+    def test_a_failed_run(self):
         s = self.add_session(self.flow, status='failed', age=300)
         self.change(s, 'state.json', last_error='no\nmodel')
-        self.assertIn('failed: no model', self.one(self.flow)['why'])
+        item = self.one(self.flow)
+        self.check(item, action='resume', worker='simple-1', replaces=[], command=f'AP resume {s}')
+        self.assertIn('failed: no model', item['why'])
 
     def test_a_lost_run_with_ticked_work_and_no_commit_is_blocked(self):
         self.claim(self.flow, 'simple-1', 'run')
@@ -548,7 +552,8 @@ class SimpleFlow(Recover):
             with self.subTest(status=status):
                 self.flow = self.simple()
                 s = self.add_session(self.flow, status=status)
-                self.check(self.one(self.flow), action='resume')  # not published yet
+                self.check(self.one(self.flow), action={  # not published yet
+                    'failed': 'resume', 'stopped': 'blocked'}[status])
                 common.log_decision(self.sdir(s), kind='decision', by='autopilot',
                                     text='Opened pull request https://github.com/o/r/pull/1')
                 self.assertIn('it is finished: Opened pull request', self.none(self.flow))

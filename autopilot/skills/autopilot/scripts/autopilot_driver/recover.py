@@ -7,7 +7,7 @@ one item with one action, or nothing. The first that fits counts:
 
     finish-op   an operation that a kill stopped: the same command again
     watch       a live session that no worker watches
-    resume      a lost, stopped or failed session (blocked: the user must do a step first)
+    resume      a lost or failed session (blocked: the user must do a step first, or stopped it)
     continue    the worker lives: it runs the command of the next stage
     new-worker  no worker lives: a new one starts with the brief
 
@@ -20,8 +20,8 @@ under its own label, in place of `watch` and `new-worker`: it can be alive or go
 
 A part whose claim has a handoff (`flow handoff`) gets no `watch`, no `question wait` and, for a
 CI wait, no `merge` while the driver waits. When it is due, the item goes to a new worker under
-the same label, with the record in its brief, and counts no restart. A session that was stopped,
-or that waits for the reset of a long limit, is `blocked`: only the user brings it back early.
+the same label, with the record in its brief, and counts no restart. A session that waits for the
+reset of a long limit is `blocked`: only the user brings it back early.
 """
 import collections
 import os
@@ -270,7 +270,7 @@ class Part:
 
     def resume(self, s):
         """The item of a session that ended before its work was done."""
-        blocked = resume_lost(s['meta'], s['kind']) or self.handed and self.user_first(s)
+        blocked = resume_lost(s['meta'], s['kind']) or self.user_first(s)
         if blocked:
             return self.block(stage_of(s), blocked)
         status = s['status']
@@ -281,7 +281,7 @@ class Part:
             return self.block(stage_of(s), f'{RESUME_LOST}{problem}\nBring the branch of the '
                               'session back in its folder, then run AP flow recover again. If '
                               f"the change is wanted, run AP resume {s['session']}.")
-        why = {'stopped': 'was stopped',
+        why = {'stopped': 'was stopped',  # and the answer of the user came after that
                'failed': f"failed: {one_line(s['st'].get('last_error'))[:200] or 'no error text'}"
                }.get(status, f'is lost (its supervisor is gone, status {status})')
         switched = status not in ENDED and self.data.switch.why_stopped(s['session'])
@@ -294,15 +294,16 @@ class Part:
         return self.item('resume', stage_of(s), why, f"AP resume {s['session']}")
 
     def user_first(self, s):
-        """Why a handed session that ended must not just resume, with the step of the user in
-        the next line, or None. The driver asks for a worker at each end of such a session, but
-        a stop is a choice of the user, and a long limit waits for the user or for its reset."""
-        sid = s['session']
-        if s['status'] == 'stopped' and self.handed.get('session'):
+        """Why a session that ended must not just resume, with the step of the user in the next
+        line, or None. A stop is a choice of the user, and the idle wake-up brings the chat here
+        with no word of the user; only a handed question or CI wait tells what comes after it. A
+        long limit of a handed session waits for the user or for its reset."""
+        sid, handed = s['session'], self.handed or {}
+        if s['status'] == 'stopped' and not (handed.get('question') or handed.get('ci')):
             return (f'session {sid} was stopped\nStart no worker. Run AP resume {sid} only when '
                     'the user wants this work to go on.')
-        reset = wakeplan.long_limit(s['dir'], s['meta'], s['st'], common.now())
-        if reset is None:
+        reset = handed and wakeplan.long_limit(s['dir'], s['meta'], s['st'], common.now())
+        if not reset:
             return None
         return (f'session {sid} hit a usage limit that resets at {wakeplan.local_iso(reset)}\n'
                 'Start no worker. Ask the user first ("Long Limits" in references/limits.md). '

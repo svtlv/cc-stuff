@@ -253,6 +253,38 @@ class NoLine(IdleCase):
         wakeplan.fire(self.flow)
         self.assert_idle()
 
+    def test_while_the_user_pauses_the_run(self):
+        sdir = self.ended_session(status='stopped', kind='run')
+        flows.claim(self.flow, 'simple-1', 'run')
+        self.t += MIN
+        self.set_state(sdir, ended=self.t)
+        self.assertEqual(self.check()[1], 'the user stopped its run')
+        self.assert_quiet(work=True)
+        self.t += MIN
+        flows.claim(self.flow, 'simple-1', 'publish')  # work after the stop
+        self.assert_idle()
+
+    def test_a_handoff_after_the_stop_is_work(self):
+        self.set_state(self.ended_session(status='stopped', kind='run'), ended=self.t)
+        flows.claim(self.flow, 'simple-1', 'run')
+        self.assertEqual(self.check()[1], 'the user stopped its run')
+        self.t += MIN
+        workers = flows.load_flow(self.flow)['workers']
+        workers['simple-1']['handoff'] = {'question': 'q1', 't': self.t}
+        self.edit_flow_json(self.flow, workers=workers)
+        self.assert_idle()
+
+    def test_not_for_a_paused_story_or_a_run_that_a_later_one_replaced(self):
+        self.set_state(self.ended_session(status='stopped', kind='run'), ended=self.t)
+        self.t += MIN
+        self.ended_session('s2', status='failed', kind='run')
+        self.assert_idle()
+        self.edit_flow_json(self.flow, state='stopped')
+        self.flow = flows.start_flow('complex', 'an epic', str(self.repo))['flow']
+        self.set_state(self.ended_session('s3', status='stopped', kind='run', step='1'),
+                       ended=self.t)
+        self.assert_idle()
+
     def test_each_reason_starts_the_10_minutes_again(self):
         self.checks(8 * MIN)
         sdir = self.ended_session(status='running')

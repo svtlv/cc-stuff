@@ -50,7 +50,7 @@ the account first, then the quota ("Check the Account First" in `limits.md`).
 | `watch` | The session still runs. Watch it with the given `AP next` command. |
 | `resume` | Run `AP resume <session>`: for a run and for a plan session. For a `failed` session, find and fix the cause first ("Known Problems"). |
 | `continue`, `new-worker` | The worker, or a new one, runs the given command of the next stage. |
-| `blocked` | The user must do a step first ("Exact Resume Lost"). |
+| `blocked` | The user must do a step first ("Exact Resume Lost"). A session that the user stopped waits for "resume". |
 
 The watchdog resumes a lost session too, without the chat ("The Watchdog"
 below). Do not wait for it: only one new session starts.
