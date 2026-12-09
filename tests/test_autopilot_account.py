@@ -313,14 +313,16 @@ class SwitchHelpers(TempHome):
 class TestHome(unittest.TestCase):
     """`tests/temp_home.py`: no test reads the real home folder."""
 
-    def child(self, environ):
-        """(home, folder exists) of a new process that imports temp_home under `environ`."""
-        code = ('import os, sys; sys.path.insert(0, sys.argv[1]); import temp_home; import json; '
+    def child(self, environ, module='temp_home'):
+        """(home, folder exists) of a new process that imports `module` under `environ`."""
+        code = ('import os, sys; sys.path.insert(0, sys.argv[1]); __import__(sys.argv[2]); '
+                'import json; temp_home = sys.modules["temp_home"]; '
                 'names = ("HOME", "USERPROFILE", "AUTOPILOT_TEST_HOME") + temp_home.REMOVED; '
                 'print(json.dumps([[os.environ.get(n) for n in names], '
                 'os.path.isdir(os.environ["HOME"])]))')
-        res = subprocess.run([sys.executable, '-c', code, str(Path(__file__).resolve().parent)],
-                             env=environ, capture_output=True, text=True, encoding='utf-8')
+        folder = str(Path(__file__).resolve().parent)
+        res = subprocess.run([sys.executable, '-c', code, folder, module], env=environ,
+                             capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(res.returncode, 0, res.stderr)
         return json.loads(res.stdout)
 
@@ -340,6 +342,13 @@ class TestHome(unittest.TestCase):
         self.assertEqual(removed, [None, None, None])
         self.assertTrue(exists)
         self.assertFalse(os.path.exists(home))
+
+    def test_a_test_file_that_runs_alone_gets_the_home_from_the_fence(self):
+        real = os.environ['HOME'] + '-real'
+        (home, _profile, mark, *_rest), exists = self.child(dict(os.environ, HOME=real),
+                                                            'autopilot_fence')
+        self.assertEqual((home, exists), (mark, True))
+        self.assertNotIn(home, (real, os.environ['HOME']))
 
     def test_a_child_of_a_test_keeps_the_home_and_the_variables_of_the_test(self):
         environ = dict(os.environ, CLAUDE_CONFIG_DIR='/x/c')

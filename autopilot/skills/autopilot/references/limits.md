@@ -23,6 +23,8 @@ run is never mistaken for a hung or failed one, and never waited on twice.
 the exact step and keeps the run's context. That is why the driver adds
 `--wait=900s` whenever `wait_on_limit` is not configured.
 
+A lost network is no usage limit: see "Sleep and Network Loss" in `recovery.md`.
+
 ## The Session Resume
 
 A retry can continue the agent session of the step. Then the agent does not
@@ -345,6 +347,7 @@ for the interrupted step, and the new run logs `session not resumable:
 executor changed`. The supervisor logs the same line when it changes to
 Codex itself. Say this in the question, so the user can choose to wait.
 
+A report of a limit has the style of "Reports for the User" in `report.md`.
 When waiting days, say so plainly in the report and leave the session
 stopped rather than holding a process open: the run resumes from the first
 unchecked task whenever it is started again. `AP resume <session>` keeps the

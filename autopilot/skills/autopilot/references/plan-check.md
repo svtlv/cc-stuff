@@ -41,6 +41,11 @@ unchecked box) or `complete`.
 | `redesign` | Explain in one or two lines why the runner cannot use it, then ask: **Redesign with autopilot-plan** (recommended, the default after the `plan_check` time, 15 min) or Stop. Never run a `redesign` plan. |
 | `status: complete` | Offer review only (`-- --review`) or stop; no default run. |
 
+Show the problems and the warnings as a report of the plan check ("Reports for
+the User" in `report.md`): a bullet for each one, with a link to its line in the
+plan, then a short explanation. The question comes last. A `ready` plan needs no
+report.
+
 Log the outcome: `AP log <session> --kind decision --text "Redesigned <file>:
 <reason>"` once a session exists (the redesign's plan session).
 

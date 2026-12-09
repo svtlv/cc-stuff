@@ -1,4 +1,50 @@
-# Final Report
+# Reports
+
+"Reports for the User" has the style of each report. The other parts are for
+the final report and the pull request description.
+
+## Reports for the User
+
+This part is the single source of the rule. Other files link to it.
+
+Each report that explains something to the user has one style, in Claude Code,
+Codex and every other host:
+
+- the layout of code-explainer's `explain-summarize` ("Finding
+  explain-summarize" in `hosts.md`, also for a host without that skill);
+- ASD-STE100 Simplified Technical English ("Output Language" in `../SKILL.md`).
+
+```
+title, one or two sentences ─► Summary ─────────────► Explanation
+                               short bullets,         diagrams, each with a Note,
+                               each with a link       tables and links
+```
+**Note:** the reader gets the main points first. The Explanation then gives
+the details of the same points.
+
+| Report | Style | Made in |
+|---|---|---|
+| Explanation of an epic (design) or a plan | `explain-summarize` | `orchestrator.md`, `worker.md`, `../../autopilot-design/SKILL.md` |
+| Final report | `explain-summarize`, inside the parts of "Layout" below. "Decided without you" stays first | `orchestrator.md`, `../SKILL.md`, `../../autopilot-design/SKILL.md`, `../../autopilot-plan/SKILL.md`, `../../autopilot-run/SKILL.md` |
+| Report of a setup | `explain-summarize` | `preflight.md`, `../../autopilot-setup/SKILL.md`, `../../autopilot-setup/references/final-check.md` |
+| Report of a failure or a recovery | `explain-summarize` | `recovery.md` |
+| Report of a limit | `explain-summarize` | `limits.md` |
+| Report of a plan check | `explain-summarize` | `plan-check.md` |
+| Report of a review | `explain-summarize` | `reviews.md` |
+| "What did it build?" | `explain-summarize` | `control.md` |
+| Status of all stories | Its own short layout | `monitoring.md` |
+| Update lines, questions, short answers and the pull request description | Their own formats: they are not reports | Each file that has one |
+
+- The rule changes only the style. The content of a report stays as its file
+  says.
+- The length follows the size of the subject. A small report has a few bullets
+  and one short explanation.
+- The rule adds no new report. With `decide = 0`, there is still no plan
+  explanation.
+- A question after a report is still the last part of the message ("Showing a
+  Question" in `hosts.md`).
+
+## The Final Report
 
 Write the final report whenever a flow ends: done, failed after recovery,
 stopped by the user, or rejected at the plan stage. The report has two
@@ -7,8 +53,7 @@ main parts, in this order:
 1. **Decided without you:** every decision that the user did not make.
 2. **Goal and what was done:** the goal of the work and the result.
 
-Keep all other content short. Write the report in ASD-STE100 Simplified
-Technical English ("Output Language" in `../SKILL.md`).
+Keep all other content short. "Reports for the User" above has the style.
 
 ## Gather
 
@@ -52,16 +97,17 @@ commits are empty when its branch is gone too. A flow that stopped before any ru
 the epic) has an empty `sessions` list; the report then comes from the
 flow state, the decisions and the questions.
 
-For "what was done", summarize the branch changes with code-explainer's
-`summarize` on the branch (`branch` or `changes` target) when it is
-available; otherwise read the diff of the main files and summarize them
-directly. Give the full walkthrough (`explain-summarize`) only when the
-user asks for it.
+For "what was done", use `explain-summarize` on the branch changes (`branch`
+or `changes` target). Put its Summary and its Explanation into part 2 of the
+layout, without its title. A flow with no code changes uses its plan or its
+epic as the target, in short form.
 
 ## Pull Request Description
 
 `AP publish` takes it as `--body-file`. Write it before publishing, in the
-same Simplified Technical English, short:
+same Simplified Technical English, short. For "What changed", use
+code-explainer's `summarize` on the branch when it is available. Otherwise
+read the diff of the main files and summarize them directly.
 
 ```
 ## Goal
@@ -116,8 +162,16 @@ For both, "How to change it" is "nothing to do". Neither is an open item.
 **Goal:** one or two sentences: the task as the user gave it, and the
 plan file path.
 
-**What was done:** the `summarize` bullets for the branch changes, with
-links to the code. Then the plan tasks as a table:
+**What was done:** the branch changes in the style of `explain-summarize`:
+
+### Summary
+Short bullets, each with a link to the code.
+
+### Explanation
+A diagram of the changes, with a **Note:** under it. Then the important parts,
+with links and tables. A small change needs one short part.
+
+Then the plan tasks as a table:
 | Task | Status ✓/✗/– | What was done | Model and effort | Chosen by | Minutes | Commit |
 Then the review steps as a second table (phases other than "implementing
 tasks"):
@@ -170,7 +224,8 @@ branch and open a PR). When nothing is open, write "None." and give the
 one next step.
 ```
 
-Do not add other sections. Problems that autopilot solved are already
+Do not add other sections. A part of the Explanation that needs a heading gets
+`####`. Problems that autopilot solved are already
 rows in "Decided without you". Routine restarts need only a count in the
 **Result** line when there are any. Give the executor and models used
 only in the task and step tables and in the "Subagents" section.

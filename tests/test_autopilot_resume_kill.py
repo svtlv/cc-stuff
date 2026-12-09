@@ -22,7 +22,6 @@ from autopilot_driver import common, sessions  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 import test_autopilot_kill as kill  # noqa: E402
 
-PLAN = 'docs/plans/20261206-catalog-kill.md'
 # each box is the gate of its task (FAKE_MODE=gates)
 PLAN_TEXT = '# Plan: Catalog\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [ ] b\n'
 REVIEWS = ('claude review 1', 'claude review 2')
@@ -57,8 +56,8 @@ class SupervisorKilled(kill.KillCase):
             'TMUX': None, 'KITTY_LISTEN_ON': None,
             'PATH': autopilot_ready.tool_path(str(tools) + os.pathsep + os.environ['PATH'])}
         kill.git_out(self.dir, 'init', '-q', '-b', 'master', str(self.repo))
-        (self.repo / PLAN).parent.mkdir(parents=True)
-        (self.repo / PLAN).write_text(PLAN_TEXT, encoding='utf-8')
+        (self.repo / self.plan).parent.mkdir(parents=True)
+        (self.repo / self.plan).write_text(PLAN_TEXT, encoding='utf-8')
         autopilot_ready.configs(self.repo)
         kill.git_out(self.repo, 'add', '.')
         kill.git_out(self.repo, 'commit', '-qm', 'init')
@@ -128,7 +127,7 @@ class SupervisorKilled(kill.KillCase):
         return self.state / 'sessions' / self.cli(*args)['session']
 
     def run_plan(self):
-        return self.start('run', '--plan', PLAN)
+        return self.start('run', '--plan', self.plan)
 
     def open(self, *gates):
         """Let the runner end these steps."""
@@ -301,7 +300,7 @@ class KilledWithAQueuedStop(SupervisorKilled):
         self.open('a')
         self.stopped(old, new, 'Task 1/2')
         self.assertEqual(self.commits(), ['init', 'work: a'])
-        self.assertIn('- [ ] b', (self.repo / PLAN).read_text(encoding='utf-8'))
+        self.assertIn('- [ ] b', (self.repo / self.plan).read_text(encoding='utf-8'))
 
     def test_during_a_review_round(self):
         self.open('a', 'b')
@@ -417,7 +416,7 @@ class KilledAtAPrompt(SupervisorKilled):
         self.assertEqual([log.count('ANSWER: In-memory, local') for log in logs], [0, 1])
 
     def test_at_the_reviewer_question_of_a_plan_review(self):
-        old = self.start('plan-review', PLAN)
+        old = self.start('plan-review', self.plan)
         self.assertEqual(self.prompt(old)['review']['round'], 1)
         self.kill_supervisor(old, runner_lives=False)
         new = self.resume(old)
@@ -426,7 +425,7 @@ class KilledAtAPrompt(SupervisorKilled):
         self.cli('answer', new.name, '--choice', '3')  # skip the review
         st = self.ends(new, 'done')
         self.started_twice(old, new)
-        self.assertEqual((st['plan_file'], st['review_rounds']), (PLAN, 1))
+        self.assertEqual((st['plan_file'], st['review_rounds']), (self.plan, 1))
 
 
 if __name__ == '__main__':

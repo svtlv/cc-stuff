@@ -139,7 +139,7 @@ class FlowText(unittest.TestCase):
             'unwatched': [{'session': 's-quiet', 'kind': 'plan', 'step': None, 'quiet_s': 300,
                            'worker': 'plan-1'}],
             'lapsed': [{'worker': 'story-3', 'stage': 'run', 'step': '3', 'quiet_s': 240}],
-            'titles': {'2': 'Api', '3': 'Web'}}
+            'steps': {'2': {'title': 'Api'}, '3': {'title': 'Web'}}}
         self.assertEqual(flowwatch.flow_text(out).splitlines(), [
             'flow flow-1 · complex · stage steps · epic Digest · stopping · stories 1/3 done '
             '(2 running, 3 failed) · waiting for you: flow-1.q1 (worker story-2) · 2 more open '
@@ -356,6 +356,28 @@ class FlowNext(Clocked):
                       'exited', flowwatch.flow_text(out))
         self.assert_names_recover(out, 'LOST', flow)
         self.assertTrue(self.next(flow=flow)['heartbeat'])  # reported once
+
+    def test_the_report_has_the_story_titles_in_the_shape_that_a_tag_reads(self):
+        self.assertEqual(self.next()['steps'], {})  # a simple flow has no stories
+        flow = self.design_flow()
+        out = json.loads(json.dumps(self.next(flow=flow)))  # as --json prints it
+        self.assertEqual(out['steps']['1'], {'title': 'Crawler catalog'})
+        self.assertEqual(sorted(out['steps']), sorted(flows.load_flow(flow)['steps']))
+        self.assertNotIn('titles', out)
+        for meta in ({'kind': 'run', 'step': '1'}, {'kind': 'plan', 'step': 1},
+                     {'kind': 'run', 'step': '99'}, {'kind': 'plan'}):
+            with self.subTest(meta=meta):
+                self.assertEqual(flowtext.tag(meta, out), flowtext.tag(meta, flows.load_flow(flow)))
+        self.assertEqual(flowtext.tag({'kind': 'run', 'step': '1'}, out),
+                         '[Story 1: Crawler catalog · run]')
+
+    def test_an_account_change_names_the_story_of_a_session(self):
+        flow = self.design_flow()
+        out = dict(self.next(flow=flow), switches=[{
+            'old': 'a', 'new': 'b', 'stage': 'steps', 'story': '1', 'sessions': [{
+                'session': 's1', 'outcome': 'ended', 'text': 'x', 'at': None, 'kind': 'run',
+                'step': '1', 'user_step': None}]}])
+        self.assertIn('\n- ENDED (Story 1: Crawler catalog · run): x\n', flowwatch.flow_text(out))
 
     def test_a_worker_without_a_lease_for_the_watch_gap(self):
         flows.claim(self.flow, 'plan-1', 'plan')
@@ -686,7 +708,7 @@ class AccountHook(Clocked):
         self.assertTrue(chataccount.pending(self.flow))
         self.runner(pid=dead_pid())  # its session is lost
         self.assertEqual(len(self.changed('b')), 1)
-        for state in flows.STOP_STATES:
+        for state in flows.QUIET_STATES:
             with flows.edit_flow(self.flow) as info:
                 info['state'] = state
             flows.claim(self.flow, 'plan-1', 'plan')
@@ -992,7 +1014,7 @@ class WakeTheFlowChat(FlowState):
                           status['owner']), (False, True, True, 'chat-1'))
         typed = []
         with unittest.mock.patch.object(attention, 'wake_mode', return_value='type'), \
-                unittest.mock.patch.object(attention.common, 'run_quiet',
+                unittest.mock.patch.object(common, 'run_quiet',
                                            lambda argv, **kw: typed.append(argv) or (0, '')):
             one.check_wake()
             two.check_wake()  # one wake line for the flow, not one per session

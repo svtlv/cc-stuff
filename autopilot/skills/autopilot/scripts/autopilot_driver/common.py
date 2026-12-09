@@ -32,6 +32,8 @@ CLI_NAMES = ('ralphex.windows', 'ralphex')
 ROUTER = 'agrouter'
 OTHER = 'Other (type your own answer)'
 DRAFT_OPTIONS = ['Accept', 'Revise', 'Interactive review', 'Reject']
+DRAFT_ACTIONS = ['accept', 'revise', 'edited', 'reject']  # how a command names them
+YESNO = ['yes', 'no']
 
 # no output this long while running (not waiting on a prompt or a limit) is worth a look
 STALL_S = int(os.environ.get('AUTOPILOT_STALL_S', 1200))
@@ -420,6 +422,11 @@ def detach_kwargs():
 
 def clean_line(line):
     return TS_RE.sub('', line).strip()
+
+
+def one_line(text):
+    """text with each run of white space, also a line end, as one space; '' for None."""
+    return ' '.join(str(text or '').split())
 
 
 def log_decision(sdir, **entry):

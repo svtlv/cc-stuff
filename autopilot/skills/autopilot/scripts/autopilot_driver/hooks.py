@@ -8,18 +8,14 @@ import time
 from pathlib import Path
 
 from . import account, acctswitch, chataccount, common, switchreport, watchdog
-from .common import emit, now, read_json, SCRIPT, session_dir, state_root, write_json
+from .common import one_line, read_json, SCRIPT, state_root
 from .sessions import in_repo
 from .watch import (
     limit_line, recent_sessions, short_text, TO_POST, unreported_end, watch_status)
-from .flows import FlowError, load_flow, step_id, watcher_state
+from .flows import DONE, FlowError, load_flow, step_id, watcher_state
 from .flowwatch import CURSOR, flow_activity, flow_list
 
 AP = f'python3 "{SCRIPT}"'
-
-
-def squash(text):
-    return ' '.join(str(text or '').split())
 
 
 def iso_epoch(text):
@@ -32,7 +28,7 @@ def iso_epoch(text):
 
 
 def last_message(data, since):
-    """The chat's last message of this turn, whitespace squashed; None when unknown.
+    """The chat's last message of this turn, as one line; None when unknown.
 
     Only the last message stays in the chat history: the hosts fold text written between
     tool calls into the step view. Claude Code and Codex give it as last_assistant_message;
@@ -40,7 +36,7 @@ def last_message(data, since):
     output in "user" entries, so only what the agent wrote counts).
     """
     if data.get('last_assistant_message') is not None:
-        return squash(data['last_assistant_message'])
+        return one_line(data['last_assistant_message'])
     path = data.get('transcript_path')
     if not path:
         return None
@@ -71,7 +67,7 @@ def last_message(data, since):
                 texts = []  # text before a tool call is folded away
             elif c.get('type') == 'text':
                 texts.append(c.get('text') or '')
-    return squash('\n'.join(texts)) if known else None
+    return one_line('\n'.join(texts)) if known else None
 
 
 def unposted_updates(data, chat):
@@ -103,7 +99,7 @@ def unposted_updates(data, chat):
             (d / TO_POST).unlink()
         except OSError:
             pass
-        missing = [line for line in pending['lines'] if squash(line) not in text]
+        missing = [line for line in pending['lines'] if one_line(line) not in text]
         if missing:
             out.append((name, missing))
     return out
@@ -133,7 +129,8 @@ def runs_needing_attention(cwd):
 
 def flows_needing_attention(cwd):
     """The flows of this repository (any of its worktrees) that no chat watches although they
-    still run, or their sessions have updates the chat has not seen, or one of them is lost.
+    still run, or their sessions have updates the chat has not seen, or one of them is lost. A
+    done flow needs no chat.
 
     `lost` and `resumed` are the watch_status of their lost sessions and of their live sessions
     that resumed another one.
@@ -153,7 +150,7 @@ def flows_needing_attention(cwd):
         return []
     out, everyone = [], watchdog.load_sessions()
     for f in flows:
-        if f['watched']:
+        if f['watched'] or f['state'] == DONE:
             continue
         seen = [watch_status(state_root() / 'sessions' / sid, everyone) for sid in f['sessions']]
         unseen = sum(w['unseen_updates'] for w in seen if not w['reported'])
@@ -385,8 +382,3 @@ def cmd_hook(args):
     print(json.dumps({'hookSpecificOutput': {
         'hookEventName': 'SessionStart' if args.event == 'session-start' else 'UserPromptSubmit',
         'additionalContext': ' '.join(lines)}}))
-
-
-def cmd_mark_reported(args):
-    write_json(session_dir(args.session) / 'reported.json', {'t': now()})
-    emit({'ok': True})

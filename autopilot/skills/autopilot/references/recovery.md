@@ -18,6 +18,9 @@ failed ─► classify ─► known fix? ──yes──► apply ─► log ─
 playbook starts where the driver gives up: fatal errors, the restart limit,
 or the same error three times.
 
+Recovery works the same in any terminal and in any agent host. Orca is
+optional.
+
 Every question of this playbook is timed (`recovery` or `limit`), unless
 the table says that only the user can fix it. Show it as plain text with a
 push notification, as the last part of the message, and end the turn
@@ -47,7 +50,7 @@ the account first, then the quota ("Check the Account First" in `limits.md`).
 | `watch` | The session still runs. Watch it with the given `AP next` command. |
 | `resume` | Run `AP resume <session>`: for a run and for a plan session. For a `failed` session, find and fix the cause first ("Known Problems"). |
 | `continue`, `new-worker` | The worker, or a new one, runs the given command of the next stage. |
-| `blocked` | The user must do a step first ("Exact Resume Lost"). |
+| `blocked` | The user must do a step first ("Exact Resume Lost"). A session that the user stopped waits for "resume". |
 
 The watchdog resumes a lost session too, without the chat ("The Watchdog"
 below). Do not wait for it: only one new session starts.
@@ -80,6 +83,7 @@ restores this state:
 | Limit wait | The old retry time stays, and the supervisor waits only the rest. When that time has passed, the runner starts at once. When ralphex handles the limit, only the record is restored and ralphex keeps its own wait. |
 | Queued stop | A `stop --after-task` still stops the run at the next task end or review round end. |
 | Open prompt | In a flow, its queue question keeps its `qid`, its timer and its shown state. An answer in between is kept. It goes to the runner once, when the runner asks the same prompt again. Outside a flow, the new runner asks with a new id and a new timer: answer the new session. |
+| Network wait | The start time of the wait stays. The runner starts at once when the network is on. Else the wait goes on. |
 | Counters | The restart and attempt counters go on. |
 
 **Note:** each row is one part of the state. A session that ended as
@@ -148,7 +152,8 @@ session. They block nothing: report them, and ask nothing.
 The watchdog is a plain process that looks at each session every 2 minutes.
 It resumes a lost session with `AP resume`, so a run continues also when no
 chat and no worker is alive. It also sends the wake line of a limited flow
-("Wake the Chat at the Reset" in `limits.md`).
+("Wake the Chat at the Reset" in `limits.md`) and of a flow that no chat watches
+("Sleep and Network Loss" below).
 
 ```
 lost session ─► is a restart allowed? ── yes ─► limit open? ── no ──► AP resume
@@ -179,7 +184,36 @@ round or an answered question. Progress starts the count again. A resume by
 a worker or the user keeps the count and adds nothing to it.
 
 `AP watchdog status` shows whether the watchdog runs, its last check and the
-sessions that it looks after. The log is `watchdog/watchdog.log` in the state folder.
+sessions and flows that it looks after. The log is `watchdog/watchdog.log` in the
+state folder.
+
+## Sleep and Network Loss
+
+After a sleep of the laptop, the network can be off for a time. A run, a worker
+or the chat can then end with a network error, for example `Can't reach the API
+server (ENOTFOUND)`. Autopilot waits for the network and goes on by itself.
+
+```
+network off ─┬─► the run ────────► the supervisor waits ─────► same step, no restart used
+             ├─► the CI wait ────► flow next waits ──────────► next lookup
+             ├─► a worker ───────► the chat continues it ────► flow recover
+             └─► the chat ───────► the watchdog waits 10 min ► one line ─► flow recover, flow next
+```
+**Note:** each line is one part that the loss can stop, who waits for it, and how
+it goes on.
+
+| What happens | Who continues it | What the user must do |
+|---|---|---|
+| A run cannot reach its API | The supervisor. It waits up to 24 hours and starts the same step again ("The Lost Network" in `driver.md`) | Nothing. After 24 hours, the run is `failed` with the category `network`: the chat runs `AP resume <session>` when the network is on |
+| The CI checks cannot be read | `flow next`. A lookup with no network does not count as an error ("The CI Wait" in `driver.md`) | Nothing |
+| A worker subagent ends with a network or API error | The chat, with `AP flow recover --flow <flow>`. It checks the branch, the pull request and CI first ("Restart a Worker" in `orchestrator.md`) | Nothing |
+| The chat ends or stops, and a session still runs | The supervisor wakes the chat when the run needs it ("Waking the Chat" in `control.md`) | Nothing. With a notification only: open the chat |
+| The chat ends or stops, and nothing of the flow runs | The watchdog. 10 minutes after the machine is awake, with the network on, it sends one line, then 3 more, 30 minutes apart ("The Idle Wake-up" in `driver.md`) | Nothing. With a notification only: open the chat. On Windows in a terminal that cannot be typed into: write "continue" |
+| No chat came after the 4 lines, or the flow had no activity for 24 hours | Nobody | Write "continue" in the chat, or run `AP flow recover --flow <flow>` in a new one |
+
+On the line `autopilot: reattach to flow <flow> (no chat watches it): ...`, run
+`AP flow recover --flow <flow>`, do each item, then run `AP flow next --flow
+<flow>`. A usage limit has its own wake-up (`limits.md`).
 
 ## After an Account Change
 
@@ -286,7 +320,7 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 |---|---|
 | epic branch | the owner mark of the flow, else `--epic` |
 | base branch | `--base`, else the branch of the main checkout |
-| design | the file in `docs/designs/` with the slug of the branch that the epic changes |
+| design | the file in `docs/designs/` or its `completed/` folder with the slug of the branch that the epic changes |
 | story `done` | a `Merge story N:` commit of the epic |
 | story `running` | a story branch with a plan that has ticked boxes |
 | story `planning` | a story branch with no ticked box |
@@ -330,6 +364,8 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 | Claude missing or logged out during planning or execution | The driver restarts with Codex when usable and already configured for execution, keeping completed steps (not the interrupted session: `session not resumable: executor changed`). Otherwise a missing `claude` fails the run: fix the reported fallback blocker through setup. A logged-out `claude` pauses the run (next row but one). See `reviews.md`. | yes (compatible fallback); login needs user |
 | The runner's plan review fails, times out or trips its read-only guard (`⚠ Plan review:`) | Ralphex ends the review and keeps the plan; planning goes on. Post the line. After a guard warning, check `git status` for files the reviewer changed and tell the user. Offer `AP plan-review <plan>` for one more try. | yes |
 | `login` event: a login stopped working | The run is paused and no restart is used. Show the login question or prompt. The user runs the login command and replies. The driver also goes on when the login status gets good ("The Expired Login" in `driver.md`). | pause automatic; login needs user |
+| `network` event: a CLI cannot reach its API | Nothing to do. The run waits, uses no restart and goes on by itself when the network is back ("The Lost Network" in `driver.md`). | yes (automatic) |
+| Category `network` (no network for 24 hours) | When the network is on, run `AP resume <session>`. Change no plan and no code. | yes |
 | `the worktree ... is gone` | Something removed the worktree of the run. Find out what did it. Committed work is on the branch: make the worktree again (`git worktree prune`, `git worktree add <path> <branch>`), then start the same `run` with the same `--flow`. Uncommitted work of the removed folder is lost: say so. | yes |
 | `the state folder of the session cannot be written again` | Check the disk space and the rights of the state folder. Then run `AP resume <session>`. | no |
 | Category `limit` (reset far away) | Check the account first. After `ACCOUNT CHANGED`, run `AP resume <session>`. Else decide per "Long Limits" in `limits.md`: continue on the other executor, skip the limited external review, or wait for the reset. In a flow, a wait needs an armed wake-up ("Wake the Chat at the Reset" in `limits.md`). | yes, with the `limit` response time |
@@ -368,7 +404,8 @@ three dummy processes, so it costs no run.
 1. Run `AP probe host-lifetime`. It starts the dummies `inherited` (host
    variables kept), `clean` (clean environment) and `job` (the user job, as
    the supervisor starts) and prints their pids.
-2. End the Orca chat through a profile switch.
+2. End the chat, in the way that it ended before: for example close the
+   terminal, quit the app or switch the profile in Orca.
 3. Run `AP probe host-lifetime --report`. Read which dummies `survived`.
 4. Run `AP probe host-lifetime --stop`, so no dummy stays.
 
@@ -415,7 +452,9 @@ profiles that are logged in. No other command reads the result.
 
 ## Guardrails
 
-- At most **3 recovery rounds** per flow. After that, stop and report.
+- At most **3 recovery rounds** per flow. After that, stop and report. A
+  report of a failure or a recovery has the style of "Reports for the User" in
+  `report.md`.
 - Never: `git reset --hard`, `git clean`, `git push --force`, deleting
   branches with unmerged commits, discarding or stashing the user's
   uncommitted work, editing the user's global configs without saying so,

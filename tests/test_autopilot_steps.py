@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -22,7 +23,7 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    account, backlog, cleanup, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
+    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
     questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
@@ -172,10 +173,27 @@ if args[:2] == ['mr', 'update'] and '--ready' in args:
     sys.exit(0)
 sys.exit(2)
 '''
+# a glab that stores its arguments, prints FAKE_GLAB_SAYS and ends with FAKE_GLAB_EXIT
+GLAB_CREATE = '''\
+import json, os, sys
+from pathlib import Path
+Path(os.environ['FAKE_GLAB_ARGS']).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')
+print(os.environ['FAKE_GLAB_SAYS'])
+sys.exit(int(os.environ.get('FAKE_GLAB_EXIT', 0)))
+'''
 
 
 class Interrupted(Exception):
     """A design merge killed at one point."""
+
+
+def request_tool(fakebin, name, source):
+    """A fake gh or glab in fakebin; the environment that it needs beside PATH."""
+    if os.name == 'nt':  # cmd.exe cuts %* at a newline of --body: run <name>.py without CMD
+        (fakebin / f'{name}.py').write_text(source, encoding='utf-8')
+        return {'PATHEXT': os.environ.get('PATHEXT', '') + os.pathsep + '.PY'}
+    python_tool(fakebin / name, source)
+    return {}
 
 
 class EpicRepo(FlowRepo):
@@ -191,12 +209,8 @@ class EpicRepo(FlowRepo):
         fakebin.mkdir()
         self.calls = base / 'gh.jsonl'
         extra = {'PATH': f"{fakebin}{os.pathsep}{os.environ['PATH']}",
-                 'FAKE_GH_CALLS': str(self.calls), **fake_ssh(fakebin, self.remote)}
-        if os.name == 'nt':  # cmd.exe cuts %* at a newline of --body: run gh.py without CMD
-            (fakebin / 'gh.py').write_text(GH, encoding='utf-8')
-            extra['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
-        else:
-            python_tool(fakebin / 'gh', GH)
+                 'FAKE_GH_CALLS': str(self.calls), **fake_ssh(fakebin, self.remote),
+                 **request_tool(fakebin, 'gh', GH)}
         self.env.update(extra)
         patcher = unittest.mock.patch.dict(os.environ, extra)
         patcher.start()
@@ -223,6 +237,14 @@ class EpicRepo(FlowRepo):
     def remote_sha(self, branch):
         out = git(self.repo, 'ls-remote', str(self.remote), f'refs/heads/{branch}')
         return out.split()[0] if out else None
+
+    def reject_pushes(self):
+        """The remote rejects each push until the returned hook file is deleted."""
+        hook = self.remote / 'hooks' / 'pre-receive'
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(b'#!/bin/sh\necho rejected by policy >&2\nexit 1\n')
+        hook.chmod(0o755)
+        return hook
 
     def epic_wt(self, flow):
         return Path(self.flow_json(flow)['epic']['worktree'])
@@ -974,6 +996,130 @@ class RunAndResume(EpicRepo):
         self.assertEqual(control.resume_extra({'kind': 'run', 'repo': 'r', 'flow': 'f'}), {})
 
 
+class RunStepGuards(FlowRepo):
+    """Each guard of `run --step` refuses before the driver starts, records or makes anything."""
+
+    FILE = 'docs/plans/20261201-catalog.md'
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.FILE, PLAN)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+
+    def flow(self, **changes):
+        """A flow whose story 1 passes each guard in this folder, with changes to its record."""
+        flow = self.design_flow(SMALL)
+        stories = self.flow_json(flow)['steps']
+        stories['1'].update({'state': 'planning', 'worktree': str(self.repo), **changes})
+        self.edit_flow_json(flow, steps=stories)
+        return flow
+
+    def run_args(self, *argv, runner=()):
+        args = cli.build_parser().parse_args(['run', '--plan', self.FILE, *argv])
+        args.cli_args = list(runner)
+        return args
+
+    def everything(self):
+        """The flows, sessions and journals, and the worktrees and branches of the repository."""
+        files = {path: path.read_bytes() for name in ('flows', 'sessions', 'ops')
+                 for path in (self.state / name).rglob('*') if path.is_file()}
+        return files, git(self.repo, 'worktree', 'list'), git(self.repo, 'branch', '--list')
+
+    def refused(self, *argv, runner=()):
+        """The error of the command that argv refuses."""
+        args, before = self.run_args(*argv, runner=runner), self.everything()
+        with unittest.mock.patch.object(sessions, 'start_session') as start, \
+                redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as end:
+            args.fn(args)
+        start.assert_not_called()
+        self.assertEqual(end.exception.code, 1)
+        self.assertEqual(self.everything(), before)
+        return json.loads(out.getvalue())['error']
+
+    def accepted(self, *argv):
+        """The story that the guards give to the launch."""
+        args = self.run_args(*argv)
+        with unittest.mock.patch.object(runcmd, 'run_story') as launch, \
+                unittest.mock.patch.object(sessions, 'start_session') as start:
+            args.fn(args)
+        start.assert_not_called()  # the launch of a plain run
+        launch.assert_called_once()
+        return launch.call_args[0][3]
+
+    def test_a_story_in_its_worktree_passes(self):
+        for state in ('planning', 'running'):
+            for name in ('1', 'Story 1'):
+                with self.subTest(state=state, step=name):
+                    self.assertEqual(
+                        self.accepted('--flow', self.flow(state=state), '--step', name),
+                        {'step': '1', 'design': DESIGN, 'worktree': str(self.repo)})
+
+    def test_a_story_needs_a_flow(self):
+        error = '--step needs --flow: the story belongs to the design of a flow'
+        self.assertEqual(self.refused('--step', '1'), error)
+        self.assertEqual(self.refused('--step', '1', '--new-worktree'), error)
+
+    def test_a_flow_with_no_record_is_refused_and_gets_no_folder(self):
+        flow = 'flow-20261201-100000-abcd'
+        for extra in ([], ['--new-worktree']):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.refused('--flow', flow, '--step', '1', *extra),
+                                 f'flow {flow} has no flow.json: start it with flow start')
+                self.assertFalse((self.state / 'flows' / flow).exists())
+
+    def test_a_story_that_the_flow_lacks_is_refused(self):
+        simple = flows.start_flow('simple', 'x', str(self.repo))['flow']
+        for flow, step in ((self.flow(), '9'), (simple, '1'), (simple, '')):
+            with self.subTest(flow=flow, step=step):
+                self.assertEqual(self.refused('--flow', flow, '--step', step),
+                                 f'flow {flow} has no story {step}')
+
+    def test_a_story_with_no_worktree_is_refused(self):
+        flow = self.flow(worktree=None)
+        self.assertEqual(
+            self.refused('--flow', flow, '--step', '1'),
+            f'story 1 has no worktree yet: run design worktree 1 --flow {flow}')
+
+    def test_a_story_runs_only_in_its_own_worktree(self):
+        trees = [Path(self.tmp.name) / name for name in ('story-1', 'story-2')]
+        for tree in trees:
+            git(self.repo, 'worktree', 'add', '-q', '-b', tree.name, str(tree))
+            (tree / self.FILE).parent.mkdir(parents=True)
+            (tree / self.FILE).write_text(PLAN, encoding='utf-8')
+        flow = self.flow(worktree=str(trees[0]))
+        for folder in (self.repo, trees[1]):  # the main checkout, the worktree of another story
+            os.chdir(folder)
+            for extra in ([], ['--new-worktree']):
+                with self.subTest(folder=folder.name, extra=extra):
+                    self.assertEqual(self.refused('--flow', flow, '--step', '1', *extra),
+                                     f'run story 1 from its worktree: {trees[0]}')
+        os.chdir(trees[0])
+        self.assertEqual(self.accepted('--flow', flow, '--step', '1')['worktree'], str(trees[0]))
+
+    def test_a_story_in_another_state_is_refused(self):
+        others = [state for state in flows.STEP_STATES if state not in ('planning', 'running')]
+        self.assertEqual(len(others), 5)
+        for state in (*others, None):  # an old record has no state: the story is queued
+            with self.subTest(state=state):
+                self.assertEqual(
+                    self.refused('--flow', self.flow(state=state), '--step', '1'),
+                    f'story 1 is {state or "queued"}: a run starts from planning (design '
+                    'worktree) or continues a running story')
+
+    def test_a_story_gets_no_second_worktree(self):
+        flow = self.flow()
+        path = str(Path(self.tmp.name) / 'second')
+        for extra, runner in ((['--new-worktree'], []), (['--worktree-path', path], []),
+                              ([], ['--worktree'])):
+            with self.subTest(extra=extra, runner=runner):
+                self.assertEqual(
+                    self.refused('--flow', flow, '--step', '1', *extra, runner=runner),
+                    f'story 1 runs in its own worktree ({self.repo}): drop --new-worktree, '
+                    '--worktree-path and the runner flag --worktree')
+        self.assertFalse(os.path.exists(path))
+
+
 class PublishStory(EpicRepo):
 
     def setUp(self):
@@ -1196,10 +1342,7 @@ class PublishStory(EpicRepo):
         flow, _ = self.start()
         wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
         branch = 'feature/digest-1-crawler-catalog'
-        hook = self.remote / 'hooks' / 'pre-receive'
-        hook.parent.mkdir(exist_ok=True)
-        hook.write_bytes(b'#!/bin/sh\necho rejected by policy >&2\nexit 1\n')
-        hook.chmod(0o755)
+        hook = self.reject_pushes()
         ops = self.state / 'flows' / flow / 'ops'
         out = self.publish(name, wt)
         self.assertTrue(out['skipped'].startswith('git push failed (never forced): '), out)
@@ -1712,6 +1855,202 @@ class Merge(EpicRepo):
         self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
 
 
+class MergeRecovery(EpicRepo):
+    """design merge after a stop inside Git, with a commit that it cannot take, a second time, and
+    with a push that fails."""
+
+    @staticmethod
+    def merging(wt):
+        """True while a merge without its commit is in the worktree."""
+        return (Path(git(wt, 'rev-parse', '--absolute-git-dir')) / 'MERGE_HEAD').exists()
+
+    def stop_inside_git(self, flow, sid):
+        """Stop the merge of a story as a kill inside `git merge` does: the files are merged (or
+        in conflict), and no commit is made."""
+        def stopped(wt, sha, message):
+            subprocess.run(['git', 'merge', '--no-ff', '--no-commit', sha], cwd=wt,
+                           capture_output=True)
+            raise Interrupted
+
+        with unittest.mock.patch.object(epicmerge, 'merge_commit', stopped), \
+                self.assertRaises(Interrupted):
+            epicmerge.merge_step(flow, sid)
+        self.assertTrue(self.merging(self.epic_wt(flow)))
+
+    def journal(self, flow, sid='1'):
+        return self.state / 'flows' / flow / 'ops' / f'merge-{sid}.json'
+
+    def assert_merged_once(self, flow, out, head=None):
+        """Story 1 is done with one merge commit, one table commit and one push of both."""
+        wt = self.epic_wt(flow)
+        tip = git(wt, 'rev-parse', EPIC)
+        self.assertEqual((out['state'], out['resumed'], out['pushed']), ('done', True, True))
+        if head:  # the commits that the stopped merge made
+            self.assertEqual(tip, head)
+        self.assertEqual([s for s in git(wt, 'log', '--format=%s', EPIC).splitlines()
+                          if s.startswith(('Merge story', 'docs(epic)'))],
+                         ['docs(epic): story 1 done', 'Merge story 1: Crawler catalog '
+                          '(https://github.com/o/r/pull/11)'])
+        self.assertEqual(self.remote_sha(EPIC), tip)
+        self.assertEqual(git(wt, 'status', '--porcelain'), '')
+        self.assertFalse(self.merging(wt) or self.journal(flow).exists())
+        history = [h['to'] for h in self.flow_json(flow)['steps']['1']['history']]
+        self.assertEqual(history, ['planning', 'running', 'merging', 'done'])
+
+    def test_a_merge_that_stopped_inside_git_is_made_again(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        self.stop_inside_git(flow, '1')
+        self.assertEqual((self.states(flow)['1'], self.merges(flow)), ('merging', []))
+        self.assert_merged_once(flow, epicmerge.merge_step(flow, '1'))
+        self.assertTrue((self.epic_wt(flow) / 'a.txt').is_file())
+
+    def test_a_leftover_conflict_of_one_story_does_not_block_another_one(self):
+        flow, _ = self.start(FLAT)
+        for sid, files in (('1', {'shared.txt': 'one\n'}), ('2', {'shared.txt': 'two\n'}),
+                           ('3', {'c.txt': 'c\n'})):
+            self.story(flow, sid, files)
+        epicmerge.merge_step(flow, '1')
+        self.stop_inside_git(flow, '2')
+        # its journal cannot be read, so the merge of story 3 does not settle story 2 first
+        self.journal(flow, '2').write_text('{torn', encoding='utf-8')
+        out = epicmerge.merge_step(flow, '3')
+        self.assertEqual((out['state'], out['merged']), ('done', True))
+        wt = self.epic_wt(flow)
+        self.assertEqual((wt / 'shared.txt').read_text(encoding='utf-8'), 'one\n')
+        self.assertEqual((self.merging(wt), git(wt, 'status', '--porcelain')), (False, ''))
+        self.assertEqual(self.states(flow)['2'], 'merging')
+
+    def test_a_merge_on_another_branch_of_the_integration_worktree_stays(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        sha = self.flow_json(flow)['steps']['1']['published_sha']
+        wt = self.epic_wt(flow)
+        git(wt, 'switch', '-qc', 'debug')
+        git(wt, 'merge', '-q', '--no-ff', '--no-commit', sha)  # the merge of the user
+        with self.assertRaisesRegex(flows.FlowError, f'does not have {EPIC} checked out'):
+            epicmerge.merge_step(flow, '1')
+        self.assertTrue(self.merging(wt) and (wt / 'a.txt').is_file())
+        self.assertEqual(self.states(flow)['1'], 'running')
+
+    def test_a_published_commit_that_the_repository_lacks_is_refused(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'})
+        info = self.flow_json(flow)
+        info['steps']['1']['published_sha'] = 'f' * 40
+        self.edit_flow_json(flow, steps=info['steps'])
+        tip = self.remote_sha(EPIC)
+        with self.assertRaisesRegex(flows.FlowError, 'the published commit f{12} of story 1 is not '
+                                                     'in the repository: publish the story again'):
+            epicmerge.merge_step(flow, '1')
+        self.assertEqual((self.states(flow)['1'], self.merges(flow), self.remote_sha(EPIC)),
+                         ('running', [], tip))
+        self.assertFalse(self.journal(flow).exists())
+        self.publish(name, wt, env=dict(self.env, FAKE_PR_BASE=EPIC))
+        self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
+
+    def test_a_commit_that_is_merged_by_hand_is_not_merged_again(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'})
+        sha, epic = self.flow_json(flow)['steps']['1']['published_sha'], self.epic_wt(flow)
+        git(epic, 'merge', '-q', '--no-ff', '-m', 'by hand', sha)
+        head = git(epic, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(flows.FlowError, f'{sha[:12]} of story 1 is already in {EPIC}: '
+                                                     'publish the new work of the story first'):
+            epicmerge.merge_step(flow, '1')
+        self.assertEqual((git(epic, 'rev-parse', 'HEAD'), self.states(flow)['1']),
+                         (head, 'running'))
+        self.assertFalse(self.journal(flow).exists())
+        self.work(wt, {'b.txt': 'b\n'}, 'the rest')
+        self.publish(name, wt)
+        out = epicmerge.merge_step(flow, '1')
+        self.assertEqual((out['state'], out['retry']), ('done', False))
+        self.assertEqual([m.split(':')[0] for m in self.merges(flow)], ['Merge story 1', 'by hand'])
+
+    def test_a_second_merge_of_a_done_story_changes_nothing(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        first = epicmerge.merge_step(flow, '1')
+
+        def found():
+            return (git(self.epic_wt(flow), 'rev-parse', 'HEAD'), self.remote_sha(EPIC),
+                    self.flow_json(flow)['steps'], len(self.gh()))
+
+        before = found()
+        again = epicmerge.merge_step(flow, '1')
+        self.assertEqual((again['already'], again['state'], again['merged_sha']),
+                         (True, 'done', first['merged_sha']))
+        self.assertEqual(found(), before)
+        self.assertFalse(self.journal(flow).exists())
+
+    def test_two_merges_of_one_story_at_once_make_one_merge(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        second, waited, real = [], [], epicmerge.merge_commit
+        thread = threading.Thread(target=lambda: second.append(epicmerge.merge_step(flow, '1')))
+
+        def merge(*args):
+            if not waited:
+                waited.append(None)
+                thread.start()
+                thread.join(timeout=0.5)
+                waited[0] = thread.is_alive()
+            return real(*args)
+
+        with unittest.mock.patch.object(epicmerge, 'merge_commit', merge):
+            first = epicmerge.merge_step(flow, '1')
+            thread.join(timeout=60)
+        self.assertEqual(waited, [True])  # the second one waits for the first one
+        self.assertEqual((first['state'], [out['already'] for out in second]), ('done', [True]))
+        self.assertEqual(second[0]['merged_sha'], first['merged_sha'])
+        self.assertEqual(len(self.merges(flow)), 1)
+
+    def test_a_rejected_push_keeps_the_merge_open_and_a_rerun_pushes_it(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        wt, tip, hook = self.epic_wt(flow), self.remote_sha(EPIC), self.reject_pushes()
+        heads = []
+        for _ in range(2):  # a rerun before the cause is gone makes no second commit
+            with self.assertRaisesRegex(flows.FlowError,
+                                        f'git push of {EPIC} failed \\(never forced\\)'):
+                epicmerge.merge_step(flow, '1')
+            heads.append(git(wt, 'rev-parse', EPIC))
+            self.assertEqual((self.remote_sha(EPIC), self.states(flow)['1']), (tip, 'merging'))
+            self.assertEqual(list(common.read_json(self.journal(flow))['done']),
+                             ['begin', 'merge', 'table'])
+        self.assertEqual(heads[0], heads[1])
+        hook.unlink()
+        self.assert_merged_once(flow, epicmerge.merge_step(flow, '1'), heads[0])
+
+    def test_the_push_of_a_merge_never_replaces_a_commit_of_the_remote(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        wt, tip = self.epic_wt(flow), self.remote_sha(EPIC)
+        other = git(wt, 'commit-tree', f'{tip}^{{tree}}', '-p', tip, '-m', 'of another clone')
+        git(wt, 'push', '-q', 'origin', f'{other}:refs/heads/{EPIC}')
+        with self.assertRaisesRegex(flows.FlowError, f'git push of {EPIC} failed'):
+            epicmerge.merge_step(flow, '1')
+        self.assertEqual((self.remote_sha(EPIC), self.states(flow)['1']), (other, 'merging'))
+        git(wt, 'merge', '-q', '--no-edit', other)  # the user takes the commit
+        self.assert_merged_once(flow, epicmerge.merge_step(flow, '1'))
+        self.assertEqual(git(wt, 'merge-base', other, EPIC), other)
+
+    def test_a_remote_that_cannot_be_read_gets_no_blind_push(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        away = self.remote.with_name('away.git')
+        self.remote.rename(away)
+        with unittest.mock.patch.object(epicmerge, 'push_branch') as push, \
+                self.assertRaisesRegex(flows.FlowError, 'cannot read the branches of origin: check '
+                                       'the network and the login, then merge again'):
+            epicmerge.merge_step(flow, '1')
+        push.assert_not_called()
+        self.assertEqual(self.states(flow)['1'], 'merging')
+        head = git(self.epic_wt(flow), 'rev-parse', EPIC)
+        away.rename(self.remote)
+        self.assert_merged_once(flow, epicmerge.merge_step(flow, '1'), head)
+
+
 class MergeCleanup(EpicRepo):
     """design merge removes the story worktree and branches, and nothing that can hold work."""
 
@@ -2129,9 +2468,31 @@ class FinalPullRequest(EpicRepo):
                 out = steps.publish_epic(flow)
             self.assertEqual((out['draft'], out['skipped']),
                              (True, 'the pull request stays a draft: not allowed'))
+            self.assertTrue(out['flow_done'])  # every story is done and the request exists
             out = steps.publish_epic(flow)
         self.assertEqual((out['draft'], out['skipped']), (False, None))
         self.assertEqual(self.gh()[-1], ['pr', 'ready', 'https://github.com/o/r/pull/7'])
+
+    def test_a_remote_that_cannot_be_read_stops_the_final_pull_request(self):
+        flow, _ = self.start()
+        self.set_done(flow, '1', '2', '3')
+        wt, calls = self.epic_wt(flow), len(self.gh())
+        head, away = git(wt, 'rev-parse', EPIC), self.remote.with_name('away.git')
+        self.remote.rename(away)
+        with self.assertRaisesRegex(flows.FlowError, 'cannot read the branches of origin: check '
+                                                     'the network and the login, then publish'):
+            steps.publish_epic(flow)
+        # nothing is half done: no design move, no commit, no request, no done flow
+        self.assertTrue((wt / DESIGN).is_file())
+        self.assertEqual((git(wt, 'rev-parse', EPIC), git(wt, 'status', '--porcelain')), (head, ''))
+        self.assertEqual(self.gh()[calls:], [])
+        info = self.flow_json(flow)
+        self.assertEqual((info['state'], info['design']['path'], info['epic'].get('pr')),
+                         ('active', DESIGN, None))
+        away.rename(self.remote)
+        out = steps.publish_epic(flow)
+        self.assertEqual((out['pushed'], out['draft'], out['flow_done']), (True, False, True))
+        self.assertEqual(self.remote_sha(EPIC), git(wt, 'rev-parse', EPIC))
 
     def test_a_remote_added_later_does_not_take_the_requests_of_the_epic(self):
         git(self.repo, 'remote', 'rename', 'origin', 'upstream')
@@ -2245,6 +2606,65 @@ class GitLabRequests(unittest.TestCase):
         out, argv = self.glab('', lambda: publish.mark_ready('.', 'gitlab', self.URL))
         self.assertIsNone(out)
         self.assertEqual(argv, ['glab', 'mr', 'update', '12', '--ready', *self.REPO])
+
+
+class GitLabCreate(unittest.TestCase):
+    """The arguments of a new merge request, as a glab on PATH gets them."""
+
+    URL = 'https://gitlab.com/o/r/-/merge_requests/12'
+    BODY = 'The first line.\n\n- "quoted", $HOME, `code` and 50%\n'
+    # what glab prints for a new request
+    SAYS = f'Creating merge request for feature/x into master in o/r\n\n!12 Add x (feature/x)\n {URL}'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.args = self.folder / 'args.json'
+        fakebin = self.folder / 'bin'
+        fakebin.mkdir()
+        extra = request_tool(fakebin, 'glab', GLAB_CREATE)
+        patcher = unittest.mock.patch.dict(os.environ, {
+            'PATH': f"{fakebin}{os.pathsep}{os.environ['PATH']}", 'PYTHONUTF8': '1',
+            'FAKE_GLAB_ARGS': str(self.args), 'FAKE_GLAB_SAYS': self.SAYS, **extra})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def create(self, url='https://gitlab.com/o/r.git', draft=False, body=BODY):
+        """(the result of create_pr, the arguments that glab got)"""
+        out = publish.create_pr(str(self.folder), 'gitlab', url, 'feature/x', 'master', 'Add x: é',
+                                body, draft)
+        return out, json.loads(self.args.read_text(encoding='utf-8'))
+
+    def test_the_arguments_of_a_request_and_of_a_draft(self):
+        for draft in (False, True):
+            with self.subTest(draft=draft):
+                out, argv = self.create(draft=draft)
+                self.assertEqual(argv, [
+                    'mr', 'create', '--source-branch', 'feature/x', '--target-branch', 'master',
+                    '--title', 'Add x: é', '--description', self.BODY, '--yes',
+                    *(['--draft'] if draft else []), '--repo', 'https://gitlab.com/o/r'])
+                self.assertEqual(out, ({'url': self.URL, 'created': True, 'draft': draft,
+                                        'base': 'master'}, None))
+
+    def test_the_repository_of_the_request(self):
+        for url, repo in (
+                ('https://me:secret@gitlab.example.com:8443/group/sub/r.git',
+                 ['--repo', 'https://gitlab.example.com:8443/group/sub/r']),
+                (str(self.folder / 'gitlab.git'), [])):  # a folder: glab finds the repository
+            with self.subTest(url=url):
+                _, argv = self.create(url)
+                self.assertEqual(argv[argv.index('--yes') + 1:], repo)
+                self.assertNotIn('secret', ' '.join(argv))
+
+    def test_a_request_that_glab_does_not_make(self):
+        for says, code in (('ERROR\n409: a request exists already', '1'),
+                           ('409: a request exists already', '0'),  # no link: no request
+                           (f'{self.URL}\n409: a request exists already', '1')):
+            with self.subTest(says=says, code=code), unittest.mock.patch.dict(
+                    os.environ, {'FAKE_GLAB_SAYS': says, 'FAKE_GLAB_EXIT': code}):
+                self.assertEqual(self.create()[0], (
+                    None, 'pull request not created: 409: a request exists already'))
 
 
 class RewrittenRemotes(EpicRepo):

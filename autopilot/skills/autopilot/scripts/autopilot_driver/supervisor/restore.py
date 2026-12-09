@@ -1,9 +1,10 @@
 """The state that a new supervisor takes over from a lost one.
 
 A session is lost when its supervisor died before the session ended. The supervisor that starts
-again for it continues with the restart counters, the queued stop, an open limit wait and the
-open prompt. A session that ended (done, failed, stopped) gives nothing: its queued stop would
-stop the new run at once, and its spent restart counter would fail it at once.
+again for it continues with the restart counters, the queued stop, an open wait (for a limit, a
+login or the network) and the open prompt. A session that ended (done, failed, stopped) gives
+nothing: its queued stop would stop the new run at once, and its spent restart counter would fail
+it at once.
 
 A switch of the chat account ends a supervisor with no end status, so its session reads as lost and
 gives the same state. Only its limit and its login pause do not count any more: they are of the old
@@ -21,10 +22,10 @@ from ..sessions import ENDED, session_lost
 # the keys of state.json that a new supervisor takes over
 RESTORED_KEYS = ('restarts', 'attempt', 'skip_external', 'stop_after', 'review_rounds',
                  'review_revised', 'review_reviewer', 'task_log', 'steps', 'limit',
-                 'router_warned', 'login')
+                 'router_warned', 'login', 'network')
 # what a new start in the folder of an ended session must not keep
 ENDED_KEYS = ('stop_after', 'stopped_after', 'limit', 'restored_prompt', 'router_warned',
-              'login')
+              'login', 'network')
 QUEUE_WAIT_S = 10  # how long the runner may wait for the queue lock
 
 
@@ -129,6 +130,8 @@ class RestoreMixin:
             kept.append('the open question')
         if self.state.get('login'):
             kept.append('the login pause')
+        if self.state.get('network'):
+            kept.append('the network wait')
         log_decision(self.sdir, kind='recovery', by='autopilot',
                      text=f'restored state of {self.restored}',
                      reason='its supervisor was lost'

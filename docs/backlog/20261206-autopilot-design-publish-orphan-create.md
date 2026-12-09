@@ -1,7 +1,7 @@
 ---
 worth: yes
 added: 2026-12-06
-where: autopilot/skills/autopilot/scripts/autopilot_driver/steps.py:519
+where: autopilot/skills/autopilot/scripts/autopilot_driver/steps.py:440
 finding_key: autopilot-design-publish-orphan-create
 priority: P3
 ---

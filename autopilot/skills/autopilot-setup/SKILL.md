@@ -205,9 +205,10 @@ The last step of each path. Follow `references/final-check.md`.
 4. Do the build check. Show one table: ready, the problem or "not checked" for
    each item. Fix each required problem, then check again. An optional problem
    does not block.
-5. Only when each required item is ready, say "Setup is complete". Summarize
-   the setup and add the account note. Then continue with the original request
-   and its arguments.
+5. Only when each required item is ready, say "Setup is complete". Report the
+   setup ("Reports for the User" in `../autopilot/references/report.md`) and
+   add the account note. Then continue with the original request and its
+   arguments.
 
 ## Parallel Work
 

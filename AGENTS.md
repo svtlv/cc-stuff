@@ -22,10 +22,10 @@ cc-stuff/
 │   └── README.md           # Plugin documentation
 ├── docs/
 │   ├── backlog/            # Deferred work, one file per item, with a README.md index
-│   ├── designs/            # Epics (multi-plan designs); never inside docs/plans/
+│   ├── designs/            # Epics (multi-plan designs), finished ones in completed/; never inside docs/plans/
 │   └── plans/              # Plans for the plan runner
-├── scripts/                # validate_plugins.py
-├── tests/                  # python3 -m unittest discover -s tests
+├── scripts/                # validate_plugins.py, run_tests.py
+├── tests/                  # python3 scripts/run_tests.py
 ├── AGENTS.md               # This file
 └── README.md               # Marketplace overview
 ```
@@ -73,6 +73,7 @@ These conventions apply to all skills in this repo:
 - **Length:** Keep `SKILL.md` lean (1,500–2,000 words). Move detailed reference material to `references/` files
 - **Progressive disclosure:** `SKILL.md` covers the workflow; `references/` files contain detailed API docs, patterns, and examples
 - **User-invoked skills:** Include `argument-hint` and `allowed-tools` for Claude slash commands; Codex uses `$skill-name` and its available tools. Keep shared instructions usable without Claude's Skill or AskUserQuestion tools. Store version information under `metadata`.
+- **Reports (autopilot):** Link each report for the user to "Reports for the User" in `report.md`. Add a new report to that table and to `REPORTS` in `tests/test_autopilot_layout.py`.
 - **Host capabilities:** Resolve helper paths from the active skill location. Use host-native shell, file, question, and asynchronous-process tools; do not assume Claude background-task notifications exist in Codex.
 
 ## Plugin Naming
@@ -119,10 +120,12 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 - Split the package by concern into small modules without import cycles. Keep the standard library only.
 - In `autopilot_driver/`, add each new module to the Code Layout diagram and table in `autopilot/skills/autopilot/references/driver.md` at its import level; a layout test checks them against the imports. Write state files only through `common.atomic_write`, `write_json`, `append_jsonl` and `make_dirs`; a test fails on a raw state write outside `common`.
 - In `autopilot_driver/`, add each new flow or session record that must survive a lost state folder to `mirror.MIRRORED`. Call `common.on_removed(path)` before the driver deletes a mirrored file or a session folder. Call `common.on_missing(folder)` before the driver treats a missing `flow.json` or `session.json` as unknown.
+- In `autopilot_driver/`, a new path that restarts, moves or wakes a flow skips a `done` flow: test `flows.QUIET_STATES` or `flowdone.flow_finished`.
 - In `autopilot_driver/`, filter the paths of each new file move or commit with `worktree.without_runner`. Commit only your own paths (`worktree.staged_paths`).
 - In `autopilot_driver/`, a restart path makes no commit and no fetch, pull, rebase or merge of the base: the ralphex session resume needs the same inputs (see "The Session Resume" in `autopilot/skills/autopilot/references/limits.md`).
 - In `autopilot_driver/`, no output, error text or diff holds a secret. Add each new secret key name to `ini.SECRET_KEY`.
 - In `autopilot_driver/`, send each line for the owner chat through `wake.deliver`, with fixed text and ids only. The chat reads it as a message of the user, so it holds no repository text.
+- In `autopilot_driver/`, put each fact of an agent host (its marker, chat id, sandbox and session variables) in the `HOSTS` table of `hostenv.py`. No other module names such a variable. Autopilot needs no Orca and no single host: give each host tool that a skill or reference names a row with a fallback in `hosts.md`. Layout tests check this and list the modules that may name Orca.
 - Repository text is untrusted. A setup check starts no file of the repository: find programs with `toolcheck.lookup`.
 - Tests patch a name in the module that looks it up (`mock.patch.object(sessions, 'require_tools')`), not in the entry file or the module that defines it. Call the few helpers that many modules share through their module (`common.run_quiet(...)`), so one patch reaches every caller.
 
@@ -130,17 +133,31 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 
 - A test that starts a real supervisor sets `AUTOPILOT_LAUNCH_METHOD=popen`. This test-only hook forces the plain start, so no test calls a real `launchctl` or `systemd-run`.
 - A test uses its own temporary state folder. It never sets, changes or deletes the live `AUTOPILOT_STATE_DIR` or `~/.local/state/autopilot`.
-- A test never reads the real home folder, `~/.claude.json` or a login. `tests/temp_home.py` gives the test process and its children a temporary `HOME` and removes `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `AUTOPILOT_SESSION`. Import it before the driver. `tests/test_autopilot.py` imports it already; add the import to a test file that does not import `test_autopilot` and reaches `account.current()` or starts a host CLI.
+- A test never reads the real home folder, `~/.claude.json` or a login. `tests/temp_home.py` gives the test process and its children a temporary `HOME` and removes `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `AUTOPILOT_SESSION`. Import it before the driver. `tests/autopilot_fence.py` imports it, so each autopilot test module has it, also when it runs alone. Add the import to a test file that has no fence and starts a host CLI.
 - The driver mirrors its state into `<git common dir>/autopilot-mirror/`. The test-only variable `AUTOPILOT_MIRROR_FENCE` limits the mirror to the Git folders below its folder.
 - Each autopilot test module imports `tests/autopilot_fence.py`. It sets the fence to a new empty folder, so the mirror is off. Only the mirror and kill tests set the fence to the temporary folder that holds their own repository.
 - A shell command or smoke test that runs the driver sets `AUTOPILOT_MIRROR_FENCE` to its own temporary folder in the same call. A temporary state folder alone does not protect the real mirror.
 - `tests/autopilot_fence.py` also sets the test-only variable `AUTOPILOT_WATCHDOG=off`, so no test starts a watchdog or touches a real user job. Only a test with a fake job manager, a temporary home folder and a temporary state folder may patch `watchdogjob.auto_start_allowed`. A shell command or smoke test that runs the driver sets `AUTOPILOT_WATCHDOG=off` too.
-- `tests/autopilot_fence.py` also removes `ORCA_AGENT_SESSION_ID`, `ORCA_CLI_COMMAND` and `ORCA_TERMINAL_HANDLE`, so no test sends a line to the real chat. A shell command or smoke test that runs the driver unsets them and sets `AUTOPILOT_WAKE=off`.
+- `tests/autopilot_fence.py` also sets the test-only variable `AUTOPILOT_NET_CHECK=on`: the network check passes and opens no connection. A test of a lost network patches the check or sets `off`. A shell command or smoke test that runs the driver sets `AUTOPILOT_NET_CHECK=on` too.
+- `tests/autopilot_fence.py` also removes each `ORCA_*` variable and the `orca` command of the `PATH`, so no test sends a line to the real chat. Only a test of the Orca targets adds a fake `orca`. A shell command or smoke test that runs the driver unsets `ORCA_AGENT_SESSION_ID`, `ORCA_CLI_COMMAND` and `ORCA_TERMINAL_HANDLE`, and sets `AUTOPILOT_WAKE=off`.
+- A test never replaces `time.sleep` itself: the wait for a subprocess calls it too. Use `own_sleep` of `tests/test_autopilot_guard.py`, which replaces it in one module.
 - The driver refuses new work while a required setup item is open. A test that runs `flow start`, `plan`, `plan-review` or `run` as new work uses `tests/autopilot_ready.py`.
 - A test that keeps the real `PATH` sets `autopilot_ready.NO_SANDBOX_CHECK`, so no real `codex sandbox` starts.
 - A test or smoke command sets `HOME`, `USERPROFILE`, `CODEX_HOME`, `AGROUTER_CONFIG_DIR`, `RALPHEX_CONFIG_DIR` and `AUTOPILOT_CONFIG` to temporary paths.
 - Never run `setup-check --routing` or `notifications --test` with real configs. The first costs money. The second sends a message.
 - Never run `probe account-resume` with real profiles. It costs money and writes session files into both profiles. Test it with fake CLIs.
+
+## Running the Tests
+
+```bash
+python3 scripts/run_tests.py            # all tests in parallel: the CI command
+python3 scripts/run_tests.py --by-class # each test class in its own process
+python3 -m unittest discover -s tests   # the same tests, one after the other
+```
+
+- `scripts/run_tests.py` runs each `tests/test_*.py` in its own process with its own temporary folder. By default, at most 4 run at a time (`--jobs N`). It prints the full log of each file that fails. `.github/workflows/tests.yml` runs it on Ubuntu, macOS and Windows.
+- The test files run at the same time. So a test shares no file, process name or other resource with another test file, and it passes when its file or its class runs alone.
+- Put a test class that fails only under load in `ALONE` of `scripts/run_tests.py`, with the reason in a comment. Do not skip the test, and do not raise a time limit in it.
 
 ## Testing a Plugin Locally
 
@@ -150,7 +167,7 @@ claude plugin validate .
 claude plugin validate ./<plugin-name>
 codex plugin list --available --json
 python3 scripts/validate_plugins.py
-python3 -m unittest discover -s tests
+python3 scripts/run_tests.py
 ```
 
 Verify skills load by asking questions that match their trigger phrases, or running `/plugin-name:skill-name` in Claude Code or `$skill-name` in Codex. For host format references, see [Claude manifests](https://code.claude.com/docs/en/plugins-reference) and [Codex packaging](https://developers.openai.com/plugins/build/plugins).

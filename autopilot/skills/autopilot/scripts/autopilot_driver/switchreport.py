@@ -23,9 +23,9 @@ import os
 from pathlib import Path
 
 from . import account, acctswitch, chataccount, common, control, uncommitted
+from .common import one_line
 from .flows import lease_file, lease_time, story_label
 from .wake import host_session_id
-from .watch import one_line
 
 SEEN = 'switch-seen.json'  # {lines, chat, t}, in the folder of a holder with no flow
 

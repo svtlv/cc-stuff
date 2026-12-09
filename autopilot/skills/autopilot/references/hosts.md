@@ -6,6 +6,10 @@ and others. Decide by **capability**, not by host name. `doctor` reports a
 `host` hint (`claude-code`, `codex`, `gemini-cli`, `opencode` or
 `unknown`); trust the tools actually available over the hint.
 
+**Any terminal works, and Orca is optional.** The terminal changes only one
+thing: how a wake line reaches an idle chat ("Waking a Limited Chat"). For a
+host that autopilot does not know yet, see "Add a New Host".
+
 ## Required
 
 For native Windows shells, read `windows.md`: use `py -3` or `python`,
@@ -14,9 +18,9 @@ are optional. The driver uses the same Python implementation on all platforms.
 
 | Capability | Why | When missing |
 |---|---|---|
-| Shell commands | Every step calls the driver (`python3`, `git`, the runner) | The skills cannot work; say so and stop. |
+| Shell commands (Claude Code: `Bash`) | Every step calls the driver (`python3`, `git`, the runner) | The skills cannot work; say so and stop. |
 | Long-lived processes with network | The driver's supervisor outlives the command that starts it; models need the network; the setup checks log in to the agents and the Git remote | Run autopilot commands with full access (outside the sandbox, or with the host's escalation/approval), also `doctor`, `setup-check` and the build commands of setup. `doctor` adds a `setup_incomplete` item when the shell has no network. |
-| Reading files | Sibling skills and references are loaded by path | — |
+| Reading and writing files (Claude Code: `Read`, `Write`, `Edit`, `Glob`, `Grep`) | Sibling skills and references are loaded by path; plans, epics and configs are written | Shell commands do it |
 
 State goes to `~/.local/state/autopilot` (`%LOCALAPPDATA%\autopilot`), or
 to `<repo>/.git/autopilot` when a sandbox blocks the home directory (the
@@ -30,20 +34,21 @@ a nested `claude` or `codex` never believes it runs inside the host.
 
 | Capability | Use | Fallback |
 |---|---|---|
-| Background command with completion notice (Claude Code: `run_in_background`) | Run `next` (Bash timeout 7200000 ms) or `ask-timer wait` in the background, end the turn, continue on the notice; the user can talk meanwhile | — |
-| Async process polling (Codex: `exec_command` yielding a session, polled with `write_stdin`) | Start `next`, poll the same process until it exits; keep the turn active | — |
+| Background command with completion notice (Claude Code: `run_in_background`) | Run `next` (Bash timeout 7200000 ms) or `ask-timer wait` in the background, end the turn, continue on the notice; the user can talk meanwhile | Async process polling (next row), else the row "Neither" |
+| Async process polling (Codex: `exec_command` yielding a session, polled with `write_stdin`) | Start `next`, poll the same process until it exits; keep the turn active | The row "Neither" |
 | Neither | Run `next --timeout 60` and `ask-timer wait --max 60` in the foreground in a loop, posting updates between calls | Runner prompts still auto-answer on the driver's timer |
 | Question tool (AskUserQuestion and similar) | Only for an untimed question, and only when the user wrote in the last 5 minutes ("Showing a Question") | Numbered options in plain text |
 | Push notification tool (Claude Code: `PushNotification`) | One push for each shown question and each re-post | `AP question shown <qid> --notify` or `AP notify`: a desktop notification on macOS and Linux |
-| Terminal that can be typed into (Orca tab, tmux, WezTerm, kitty or iTerm2) | The supervisor wakes the owner chat after its usage limit by typing one line: any provider (`control.md`) | Orca chat message, else desktop notification |
+| Terminal that can be typed into (tmux, WezTerm, kitty, iTerm2 or an Orca tab) | The supervisor wakes the owner chat after its usage limit by typing one line: any provider (`control.md`) | Orca chat message, else desktop notification |
 | Orca chat session (`ORCA_AGENT_SESSION_ID` and the `orca` command), only in a flow | The same line goes to the chat with `orca agent send` | Desktop notification. Every other terminal and Codex need no Orca |
-| Scheduled prompts (Claude Code: `CronCreate`) | The wake-up of a limited flow ("Waking a Limited Chat"). Also the optional chat wake cron when the tab cannot be typed into: it wakes an idle chat (`control.md`) | Typed wake line, notification |
+| Scheduled prompts (Claude Code: `CronCreate`, and `CronDelete` to end one) | The wake-up of a limited flow ("Waking a Limited Chat"). Also the optional chat wake cron when the tab cannot be typed into: it wakes an idle chat (`control.md`) | Typed wake line, notification |
 | User job manager of the system (launchd, `systemd --user`, Task Scheduler) | Keeps the watchdog alive, which restarts a lost supervisor with no chat and no tool of the host, the same in every host (`control.md`). It starts the watchdog again after a kill and at the login | A detached watchdog process: no restart after a kill and no start at the login |
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
 | Chat id in the environment (Claude Code: `CLAUDE_CODE_SESSION_ID`; Codex: `CODEX_THREAD_ID`) | Tells the owner chat from another chat; the hooks and `flow next` then see a change of its account | A flow or session with no owner counts every `flow next` and `next` call as its chat. With no hooks, the account check is the start of the next `flow next` or `next` ("Check the Account First" in `limits.md`). To continue the work of a chat with an id in a host without one, log in to the new account, then run `AP stop <session>` and `AP resume <session>` |
-| Loading a skill by name (Skill tool, `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
+| Loading a skill by name (Claude Code: the Skill tool; Codex: `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
 | Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
-| Plugin agent `autopilot:story-worker` (Claude Code with this plugin) | Starts each story worker with a prompt cache of 1 hour ("The Story Worker Agent" in `orchestrator.md`) | A general worker with the same brief, in Codex and in every other host, also in Claude Code with copied skills. Its prompt cache keeps the default of the host |
+| Message to a subagent that lives or ended (Claude Code: `SendMessage`) | The brief of `AP flow recover` goes to the same worker, which keeps its context | A new subagent with the same brief; with no subagents, the chat runs the item |
+| Plugin agent `autopilot:story-worker` (Claude Code with this plugin: the `subagent_type` of the Agent tool) | Starts each story worker with a prompt cache of 1 hour ("The Story Worker Agent" in `orchestrator.md`) | A general worker with the same brief, in Codex and in every other host, also in Claude Code with copied skills. Its prompt cache keeps the default of the host |
 
 A worker subagent never talks to the user and never uses a question tool:
 it sends critical questions to the flow's queue (`worker.md`). Only the
@@ -89,7 +94,7 @@ The watchdog is the fallback in every host. It needs no tool of the host:
 
 | The chat runs in | At the wake time the watchdog |
 |---|---|
-| An Orca tab, tmux, WezTerm, kitty or iTerm2 | types the wake line into the tab |
+| tmux, WezTerm, kitty, iTerm2 or an Orca tab | types the wake line into the tab |
 | An Orca chat | sends the line with `orca agent send` |
 | Another terminal on macOS or Linux, or a failed command above | shows a desktop notification |
 | Another terminal on Windows | cannot reach the chat: the user sends a message after the reset |
@@ -105,6 +110,9 @@ Each feature of a long run works without a tool of one host:
 | Grouped updates of `flow next` | `flow next` in the background | Poll the same process | `flow next` in short chunks. The driver groups in each case |
 | Pause on an expired login ("Expired Login" in `orchestrator.md`) | Relay the question; the user runs `claude auth login` | The same; the user runs `codex login` | The same. The script sends a desktop notification on macOS and Linux |
 | Long waits | "Long Waits of a Worker" | The same table | The same table |
+| Wait of a run for the network ("Sleep and Network Loss" in `recovery.md`) | The supervisor waits for the API of the CLI that runs the work | The same, also for the API of Codex | The same. It needs no chat, no host tool and no Orca |
+| Wake-up of a flow that no chat watches ("The Idle Wake-up" in `driver.md`) | The watchdog sends the line to the tab or the Orca chat, else a notification | The same | The same table as "Waking a Limited Chat". In a terminal that cannot be typed into: a notification on macOS and Linux, and on Windows the next message of the user |
+| End of the watcher of a `done` flow ("End the Flow" in `orchestrator.md`) | `flow next` in the background ends by itself with `FLOW done`. Start no new one | The polled `flow next` process ends by itself. Start no new one | The next short `flow next` call prints `FLOW done`. Stop the loop |
 
 ## Showing a Question
 
@@ -199,12 +207,43 @@ Write next-step commands in the form the current host uses:
 
 ## Finding explain-summarize
 
+Each report for the user has the style of this skill ("Reports for the User"
+in `report.md`). Find the skill in this order:
+
 1. The host lists a skill named `explain-summarize` (in Claude Code
    `code-explainer:explain-summarize`): invoke it the host's way.
 2. Otherwise read `code-explainer/skills/explain-summarize/SKILL.md` when it
    exists next to this plugin (`<autopilot-skill-dir>/../../../code-explainer/`)
    and follow it.
-3. Otherwise write the compact built-in report.
+3. Otherwise write the compact built-in report. Do this also when the skill
+   says that one of its sibling skills is missing. The report has the same
+   layout:
+
+   ````markdown
+   # <plain title>
+
+   <One or two sentences: what it is and why it matters.>
+
+   ## Summary
+
+   - **[<main point>](<file>:<line>)**, <short explanation>.
+
+   ## Explanation
+
+   ### <important part>
+
+   ```
+   <diagram>
+   ```
+
+   **Note:** <what the diagram shows>
+
+   <table, with links>
+   ````
+
+   Put a **Note:** under each diagram. A point with no file has no link.
+   The length follows the size of the subject: a small report has a few
+   bullets and one short explanation.
 
 ## The Work Itself
 
@@ -234,10 +273,47 @@ When the executor CLI keeps its conversations in another store, the log gets
 the line `exact resume lost: session not on the new account (<reason>)`. The
 resume goes on, and the runner starts a new conversation.
 
+## Add a New Host
+
+A host that loads a `SKILL.md` and runs shell commands works with no change.
+`doctor` calls it `unknown`. These parts need nothing from the host:
+
+| Works with no change | How |
+|---|---|
+| Plan, run, publish, epics | The driver does the work |
+| Watch | Short foreground calls (the row "Neither" in "Optional, With Fallbacks") |
+| Questions | Plain text, and the timer of the driver |
+| Wake-up after a limit or of a flow that no chat watches, restart of a lost run | The watchdog |
+| Recovery after a kill | `AP watch-status`, then `AP flow recover --flow <flow>` |
+
+To give a host more than that, add these parts. Change no other code:
+
+| Add | Where | It gives |
+|---|---|---|
+| One row | `HOSTS` in `scripts/autopilot_driver/hostenv.py` | The name in `doctor`, the owner chat, the sandbox facts and a clean environment for the runner |
+| The tools of the host | The tables of this file, each with its fallback | The chat uses these tools |
+| The form of its commands | "Naming the Commands" | Next steps that the user can type |
+| The hooks, when the host has them | Its plugin files: call `autopilot.py hook prompt`, `hook stop` and `hook session-start` with JSON on stdin (`session_id`, `cwd`) | The chat hears about unwatched work |
+
+One row has these fields. Only the first two are necessary:
+
+| Field of the row | Holds |
+|---|---|
+| `name` | The name of the host in `doctor` |
+| `markers` | Variables that are set only in this host |
+| `session_id` | The variable with the id of the chat. The hooks must send the same id |
+| `sandbox` | Variables that are set only in a sandbox of the host |
+| `no_network` | Variables that are set only in a sandbox with no network |
+| `removed` | More session variables that the runner must not see. `NAME*` is each name that starts with `NAME` |
+
+```python
+Host('my-host', markers=('MY_HOST',), session_id='MY_HOST_CHAT', removed=('MY_HOST_*',))
+```
+
 ## Installing Outside the Plugin Hosts
 
 Copy or symlink the five directories `autopilot`, `autopilot-design`,
 `autopilot-plan`, `autopilot-run` and `autopilot-setup` (from `autopilot/skills/`) into a
 directory the host loads skills from. Keep them side by side: the skills
 reference each other with `../`. Add `code-explainer/skills/*` the same way
-for the plan report.
+for the reports.

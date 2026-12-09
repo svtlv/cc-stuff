@@ -18,13 +18,11 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, common, control, flows, guard, hostenv, mirror, sessions, wake, watchdog)
+    account, common, control, flowdone, flows, guard, hostenv, mirror, sessions, wake, watchdog)
 
 T = 1_800_000_000.0  # the time of the check
 GONE = 99_999_999  # no system gives a process this pid
 FLOW = 'flow-1'
-PLAN = 'docs/plans/20261206-catalog.md'
-BRANCH = 'catalog'  # the branch that the runner makes for PLAN
 OLD, NEW, NEWER = '20270115-01-run-a', '20270115-02-run-b', '20270115-03-run-c'
 LOST = {'status': 'running', 'pid': GONE, 'pid_token': 'its start'}
 GIT_ID = ('-c', 'user.name=t', '-c', 'user.email=t@t')
@@ -85,7 +83,8 @@ def lock_by(path, pid, proc):
 
 
 class GuardCase(unittest.TestCase):
-    """A state folder for each test and one repository, on the branch `work`, for the class."""
+    """A state folder and a plan path for each test, and one repository, on the branch `work`, for
+    the class."""
 
     @classmethod
     def setUpClass(cls):
@@ -93,6 +92,8 @@ class GuardCase(unittest.TestCase):
 
     def setUp(self):
         self.dir = temp_folder(self)
+        self.branch = f'catalog-{self.dir.name}'  # the branch that the runner makes for the plan
+        self.plan = f'docs/plans/20261206-{self.branch}.md'
         self.repo = self.shared
         self.state = self.dir / 'state'
         patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state)})
@@ -109,7 +110,7 @@ class GuardCase(unittest.TestCase):
         return self.state / 'sessions' / sid
 
     def session(self, sid=OLD, age=3600, st=LOST, record=None, **meta):
-        """A session of the plan PLAN, age seconds old: lost and guarded, unless st or record
+        """A session of the plan self.plan, age seconds old: lost and guarded, unless st or record
         (the fields of its guard record, or False for none) say something else."""
         sdir = common.make_dirs(self.folder(sid) / 'inbox').parent
         common.write_json(sdir / 'state.json', dict(st))
@@ -117,8 +118,9 @@ class GuardCase(unittest.TestCase):
             guard.write(sdir, {'follows_chat': False, 'branch': 'work', 'branches': ['work'],
                                'restarts': 0, 'mark': {}, **(record or {})})
         common.write_json(sdir / 'session.json', {
-            'kind': 'run', 'target': PLAN, 'repo': str(self.repo), 'argv': ['ralphex', PLAN],
-            'flow': FLOW, 'start_branch': 'work', 'created': T - age, **meta})
+            'kind': 'run', 'target': self.plan, 'repo': str(self.repo),
+            'argv': ['ralphex', self.plan], 'flow': FLOW, 'start_branch': 'work',
+            'created': T - age, **meta})
         return sdir
 
     def flow(self, kind='complex', **info):
@@ -242,7 +244,7 @@ class RuleFinished(GuardCase):
 
     def test_a_draft_pull_request_with_work_left_is_not_the_end(self):
         self.session()
-        for state in (*watchdog.WORK_LEFT, None):
+        for state in (*flowdone.WORK_LEFT, None):
             with self.subTest(state=state):
                 self.flow(epic={'pr': 'https://x/1'}, steps={'1': {'state': 'done'},
                                                              '2': {'state': state}})
@@ -340,21 +342,21 @@ class RuleFolder(GuardCase):
         self.assert_user('is gone')
 
     def test_a_branch_that_a_check_saw_is_gone(self):
-        self.session(record={'branches': ['work', BRANCH]})
-        self.assert_user(f'its branch {BRANCH} is gone')
+        self.session(record={'branches': ['work', self.branch]})
+        self.assert_user(f'its branch {self.branch} is gone')
 
     def test_the_folder_is_on_another_branch(self):
         self.session(record={'branch': 'feature', 'branches': []})
-        self.assert_user(f'is on work, not on feature or {BRANCH}')
+        self.assert_user(f'is on work, not on feature or {self.branch}')
         self.session(kind='plan', record={'branch': 'feature', 'branches': []})
         self.assert_user('is on work, not on feature')
 
     def test_the_plan_branch_is_right_for_a_run_only(self):
-        git(self.own_repo(), 'checkout', '-q', '-b', BRANCH)
+        git(self.own_repo(), 'checkout', '-q', '-b', self.branch)
         self.session()
         self.assert_restart()
         self.session(kind='plan')
-        self.assert_user(f'is on {BRANCH}, not on work')
+        self.assert_user(f'is on {self.branch}, not on work')
 
     def test_a_detached_head(self):
         git(self.own_repo(), 'checkout', '-q', '--detach')
@@ -368,13 +370,14 @@ class RuleFolder(GuardCase):
         self.assert_user('Git cannot read its folder')
 
     def test_a_worktree_run_does_not_need_the_branch_of_the_source_checkout(self):
-        worktree = self.own_repo() / '.ralphex' / 'worktrees' / BRANCH
-        git(self.repo, 'worktree', 'add', '-q', '-b', BRANCH, str(worktree))
+        worktree = self.own_repo() / '.ralphex' / 'worktrees' / self.branch
+        git(self.repo, 'worktree', 'add', '-q', '-b', self.branch, str(worktree))
         git(self.repo, 'checkout', '-q', '-b', 'other')
-        self.session(argv=['ralphex', '--worktree', PLAN], record={'branches': ['work', BRANCH]})
+        self.session(argv=['ralphex', '--worktree', self.plan],
+                     record={'branches': ['work', self.branch]})
         self.assert_restart()
         git(worktree, 'checkout', '-q', '-b', 'topic')
-        self.assert_user(f'is on topic, not on work or {BRANCH}')
+        self.assert_user(f'is on topic, not on work or {self.branch}')
         git(self.repo, 'worktree', 'remove', '--force', str(worktree))
         self.assert_user('is on other')  # no worktree: the session folder counts
 
@@ -510,10 +513,10 @@ class OutsideAFlow(GuardCase):
 
 
 class GuardRecord(GuardCase):
-    META = {'kind': 'run', 'target': PLAN, 'flow': FLOW, 'start_branch': 'work'}
+    META = {'kind': 'run', 'flow': FLOW, 'start_branch': 'work'}
 
     def meta(self, **more):
-        return {**self.META, 'repo': str(self.repo), **more}
+        return {**self.META, 'target': self.plan, 'repo': str(self.repo), **more}
 
     def test_a_first_record(self):
         sdir = self.folder(OLD)
@@ -563,9 +566,9 @@ class GuardRecord(GuardCase):
         with mock.patch.object(guard, 'write') as write:
             self.assertEqual(guard.keep(sdir, self.meta()), record)
             write.assert_not_called()  # nothing changed
-            with mock.patch.object(guard, 'current_branch', side_effect=[BRANCH, '', None]):
+            with mock.patch.object(guard, 'current_branch', side_effect=[self.branch, '', None]):
                 kept = [guard.keep(sdir, self.meta())['branches'] for _ in range(3)]
-        self.assertEqual(kept, [['work', BRANCH], ['work'], ['work']])
+        self.assertEqual(kept, [['work', self.branch], ['work'], ['work']])
         self.assertEqual(write.call_count, 1)
 
     def test_a_check_keeps_the_count(self):

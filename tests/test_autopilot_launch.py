@@ -31,6 +31,7 @@ import temp_home  # noqa: E402,F401  (before the driver: no test reads the real 
 from autopilot_driver import (cli, common, control, hostenv, jobs, layout,  # noqa: E402
                               plancheck, probe, procinfo, sessions, sleepguard, supervisor, wake,
                               watch)
+from test_autopilot_guard import own_sleep  # noqa: E402
 
 # the session variables that an Orca chat, Claude Code and Codex set
 SESSION_VARS = {
@@ -1738,8 +1739,7 @@ class SleepGuardFailures(GuardBase):
     def test_the_grace_time_passes_before_the_helper_is_asked(self):
         order = []
         self.proc.poll.side_effect = lambda: order.append('poll')
-        with unittest.mock.patch.object(sleepguard.time, 'sleep',
-                                        side_effect=lambda s: order.append(('sleep', s))), \
+        with own_sleep(sleepguard, lambda s: order.append(('sleep', s))), \
                 unittest.mock.patch.object(sleepguard, 'GRACE_S', 0.5):
             self.acquire('darwin')
         self.assertEqual(order[:2], [('sleep', 0.5), 'poll'])
@@ -1941,6 +1941,10 @@ class RegisteringTools(FakeTools):
 
 
 class ProbeStart(ProbeBase):
+    def setUp(self):
+        super().setUp()
+        procinfo.own_token()  # it starts `ps` once for each process: not through the fake Popen
+
     def popen_pids(self):
         pids = iter(range(101, 200))
         return lambda *a, **k: types.SimpleNamespace(pid=next(pids), poll=lambda: None)
@@ -2407,7 +2411,7 @@ class ProbeBeat(ProbeBase):
             real_sleep(0.005)
 
         with unittest.mock.patch.dict(os.environ, {'ORCA_X': '1', 'CLAUDECODE': '1'}), \
-                unittest.mock.patch.object(probe.time, 'sleep', spy):
+                own_sleep(probe, spy):
             probe.cmd_probe_beat(self.args())
         state, beat = seen
         self.assertEqual(state['pid'], os.getpid())
@@ -2426,7 +2430,7 @@ class ProbeBeat(ProbeBase):
             seen.append(job.pid)
             real_sleep(0.005)
 
-        with unittest.mock.patch.object(probe.time, 'sleep', spy):
+        with own_sleep(probe, spy):
             probe.cmd_probe_beat(self.args(method='systemd-run', label='autopilot-job-x'))
         self.assertEqual(seen[0], os.getpid())
 
@@ -2479,7 +2483,7 @@ class ProbeBeat(ProbeBase):
             real_sleep(0.005)
 
         with unittest.mock.patch.object(probe, 'LIFETIME_S', 60), \
-                unittest.mock.patch.object(probe.time, 'sleep', spy):
+                own_sleep(probe, spy):
             probe.cmd_probe_beat(self.args(method='launchd', label='autopilot-job-x'))
         self.assertIsNot(fired[0], before)  # the beat had its own handler
         self.assertEqual(common.read_json(self.folder / 'state.json')['status'], 'ended')
@@ -2494,7 +2498,7 @@ class ProbeBeat(ProbeBase):
             real_sleep(0.005)
 
         with unittest.mock.patch.object(probe, 'LIFETIME_S', 60), \
-                unittest.mock.patch.object(probe.time, 'sleep', spy):
+                own_sleep(probe, spy):
             probe.cmd_probe_beat(self.args(method='launchd', label='x'))
         self.release.assert_called_once_with('launchd', 'x')
 

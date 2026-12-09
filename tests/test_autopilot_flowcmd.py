@@ -351,8 +351,8 @@ class RecoverCommand(FlowState):
         self.assertFalse((self.state / 'flows' / 'flow-none').exists())
 
 
-class StopDuringALaunch(FlowState):
-    """flow stop while start_session prepares or registers its runner."""
+class LaunchCase(FlowState):
+    """A simple flow (self.flow), and start_session with a fake supervisor process."""
 
     def setUp(self):
         super().setUp()
@@ -375,13 +375,17 @@ class StopDuringALaunch(FlowState):
         return unittest.mock.patch.object(jobs, 'subprocess', types.SimpleNamespace(
             Popen=popen, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT))
 
+
+class StopDuringALaunch(LaunchCase):
+    """flow stop while start_session prepares or registers its runner."""
+
     def test_a_stop_before_the_launch_starts_no_runner(self):
         popen = unittest.mock.Mock()
         def stop_in_the_launch(flow):  # a step of the launch before the flow lock
             flowcmd.stop_flow(self.flow)
-            return False
+            return None, None
 
-        with unittest.mock.patch.object(sessions, 'queue_prompts', stop_in_the_launch), \
+        with unittest.mock.patch.object(sessions, 'session_owner', stop_in_the_launch), \
                 self.fake_processes(popen), \
                 unittest.mock.patch.object(common, 'emit') as emit, \
                 unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:
@@ -502,6 +506,7 @@ class WithRunner(unittest.TestCase):
     wait = test_autopilot.AutopilotDriver.wait
     until = test_autopilot.AutopilotDriver.until
     milestone_env = test_autopilot.AutopilotDriver.milestone_env
+    until_plan_seen = test_autopilot.AutopilotDriver.until_plan_seen
 
     def test_inline_loop_relays_its_own_question_without_question_wait(self):
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
@@ -555,7 +560,9 @@ class WithRunner(unittest.TestCase):
 
     def test_flow_stop_after_the_task_keeps_the_queue_until_the_run_stops(self):
         gate = Path(self.tmp.name) / 'gate'  # task 1 ends only after the stop request
-        env = dict(self.milestone_env(), FAKE_GATE=str(gate))
+        env = dict(self.milestone_env(), FAKE_GATE=str(gate),
+                   FAKE_GATE_2=str(gate.with_name('closed')),  # task 2 starts in no case
+                   AUTOPILOT_PROGRESS_S='3')  # the supervisor sees the commit late
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'add caching',
                           env=env)['flow']
         self.drive('flow', 'claim', '--flow', flow, '--worker', 'simple-1', '--stage', 'run',
@@ -578,6 +585,9 @@ class WithRunner(unittest.TestCase):
         # the worker can still answer what its runner needs before the task boundary
         self.assertEqual(self.drive('question', 'answer', q['qid'], '--choice', '1', '--by',
                                     'user', env=env)['state'], 'answered')
+        while not any(u.startswith('⏸') for u in rep['updates']):
+            rep = self.wait(sid, rep['seq'])
+        self.until_plan_seen(sid)
         gate.write_text('go')
         deadline = time.time() + 30
         while rep['status'] not in ('stopped', 'done', 'failed') and time.time() < deadline:

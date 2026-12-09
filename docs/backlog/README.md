@@ -10,12 +10,11 @@ The linked records contain the requirements, status, and owner decisions. This o
    Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
 3. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
-4. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-5. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+4. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
    `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
-6. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+5. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
    The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
-7. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+6. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
    A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
@@ -35,7 +34,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 ## Actionable (`worth: yes`)
 
 - [Share limits, quota checks and a run cap per account across projects](20261206-autopilot-multi-project-account-limits.md) (P2).
-- [End a finished flow and its watcher](20261206-autopilot-finished-flow-stays-active.md) (P2).
 - [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
 - [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
 - [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
@@ -45,12 +43,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
 - [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
   Closes the gap between the driver check and the agrouter config read.
-- [Let each autopilot test class run alone](20261207-autopilot-tests-run-alone.md) (P3).
-  `ProbeStart` fails alone, and two test files then use the real home folder.
-- [Let two test runs on one machine not disturb each other](20261207-autopilot-parallel-test-runs.md) (P3).
-  A fake runner of another worktree makes a resume test fail.
-- [Give the stop-after-task tests no time window](20261208-autopilot-stop-after-task-test-race.md) (P3).
-  On a loaded machine the fake runner ticks task 2 before the stop.
 - [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
   `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
 - [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).
@@ -61,14 +53,16 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Let `AP stop` stop a session whose supervisor has not registered yet](20261207-autopilot-stop-during-start.md) (P3).
   It prints `stopped`, but the runner starts.
 - [Keep the owner chat when a process with no chat id resumes a session](20261207-autopilot-resume-loses-owner.md) (P3).
-- [Isolate the resume tests from test runs of other checkouts](20261207-autopilot-resume-tests-match-other-checkouts.md) (P3).
-  A fixed plan path lets a runner of another worktree match, so the resume is refused.
 - [Keep notification secrets of a run log out of the chat](20261207-autopilot-runner-log-notification-secrets.md) (P2).
   A ralphex send error can hold a webhook URL, and autopilot shows log lines.
 - [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).
   Only the check of the repository tools skips the current folder today.
 - [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
-  A user config can change their results.
+  A config variable of the user can change their results.
+- [Take the URL of a new pull request only from its own line](20261209-autopilot-request-url-of-a-notice.md) (P3).
+  A notice with a link in the output of `gh` or `glab` gives a wrong URL.
+- [Show a notification when the iTerm session of the chat is gone](20261209-autopilot-iterm-missing-session.md) (P3).
+  The wake line is lost, and the driver counts it as sent.
 
 ## Later (`worth: later`)
 
@@ -83,15 +77,22 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   Four functions hold the agent rule, and doctor keys its setup lines by their text.
 - [Give a run with no flow the Orca chat target](20261208-autopilot-standalone-run-no-orca-chat.md) (P3).
   In an Orca chat, its wake line is only a desktop notification.
-- [Send a line for a run end after the last wake line](20261208-autopilot-wake-cap-silences-later-end.md) (P3).
-  After 4 wake lines that no chat took, a later run end sends no line.
+- [Wake the chat for a question that it never showed](20261209-autopilot-question-never-shown-no-wake-up.md) (P3).
+  With no live session, such a question holds the idle wake-up back.
+- [Wake the chat for a done flow with no final report](20261209-autopilot-done-flow-report-no-wake-up.md) (P3).
+  A limit or a closed chat after the publish leaves no report.
+- [Send the idle wake line when the network check is wrong](20261209-autopilot-idle-wake-wrong-network-check.md) (P3).
+  A firewall can block the public APIs while a gateway works.
 - [Arm a wake-up for a limit that gives its reset only as text](20261208-autopilot-text-reset-gets-no-wake-up.md) (P3).
   With no disk record of the CLI, such a limit gets no wake-up.
 - [Cancel the login question when the watchdog gives up on a paused run](20261208-autopilot-login-question-after-watchdog-gives-up.md) (P3).
 - [Let the watchdog compare the selected Orca profile](20261208-autopilot-watchdog-ignores-orca-profile.md) (P3).
   A profile switch with no new chat call moves no run.
 - [Wake a chat that hits a limit while no runner is limited](20261208-autopilot-chat-only-limit-no-wake-up.md) (P3).
-  Such a flow continues only after a message of the user.
+  Only a line of the idle wake-up, which does not know the reset time, can continue such a flow.
 - [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
   The restart cannot resume the session, and no decision line says it.
 - [Keep the wake-up of a limited runner on a separate account](20261208-autopilot-wake-up-separate-runner-account.md) (P3).
+- [Give an error line for a `--text-file` that cannot be read](20261209-autopilot-missing-text-file-traceback.md) (P3).
+- [Do not read a heading such as `## Tasks` as a task in the wrong format](20261209-autopilot-plan-check-plural-headings.md) (P3).
+  A correct plan gets a false warning.

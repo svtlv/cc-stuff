@@ -5,10 +5,27 @@ import time
 from pathlib import Path
 
 from . import common
-from .common import die, emit, log_decision, now, OTHER, read_json, session_dir, write_json
+from .common import (
+    die, DRAFT_ACTIONS, emit, log_decision, now, one_line, OTHER, read_json, session_dir,
+    write_json, YESNO)
 from .timing import parse_duration
-from .watch import answer_lock, answer_pending, claimed, one_line
+from .watch import answer_lock, answer_pending, claimed
 from .flows import load_flow
+
+# what `answer` and `recommend` say when the answer to a prompt of this kind is missing (`revise`:
+# the text of that action)
+PROMPT_WORDS = {
+    'draft': 'draft needs --action accept|revise|edited|reject',
+    'revise': 'revise needs --text with the feedback',
+    'yesno': 'give --yes or --no',
+    'question': 'give --choice N or --text',
+    'choice': 'give --choice N, or --text matching an option',
+    'text': 'give --text',
+}
+
+
+class AnswerError(ValueError):
+    """An answer that does not fit its prompt; the text says why, with the flags of the command."""
 
 
 def open_prompt(sdir, meant=None):
@@ -52,57 +69,73 @@ def prompt_key(prompt):
     return key
 
 
-def build_answer(w, args):
-    """Turn answer flags into (stdin text, one-line summary) for prompt w."""
-    kind = w['kind']
-    if getattr(args, 'text_file', None):
-        args.text = Path(args.text_file).read_text(encoding='utf-8')
-    text = one_line(args.text) if args.text is not None else None
-    if kind == 'question':
-        if args.choice:
-            if not 1 <= args.choice <= len(w['options']):
-                die(f"choice must be 1-{len(w['options'])}")
-            text = w['options'][args.choice - 1]
-        if not text:
-            die('give --choice N or --text')
-        return text + '\n', text
-    if kind == 'choice':
-        opts = w['options']
-        if args.choice:
-            if not 1 <= args.choice <= len(opts):
-                die(f'choice must be 1-{len(opts)}')
-            return f'{args.choice}\n', opts[args.choice - 1]
-        if text and text in opts:
-            return f'{opts.index(text) + 1}\n', text
-        if text and OTHER in opts:
-            return f'{opts.index(OTHER) + 1}\n{text}\n', text
-        die('give --choice N, or --text matching an option')
+def answer_to(kind, options, words, choice=None, action=None, text=None):
+    """The answer {choice, action, text, summary} to a prompt or a queue question of this kind.
+
+    The one rule of `answer`, `recommend` and the question queue: yes and no are the options 1 and
+    2, a draft takes an action (revise with its text), a choice takes an option (other text only
+    with the Other option), a question takes an option or text, and the rest takes text. words:
+    what the command says when the answer is missing, for each kind (PROMPT_WORDS).
+    """
+    text = one_line(text) or None
     if kind == 'draft':
-        action = args.action
-        if action == 'accept':
-            send = '1\n'
-        elif action == 'revise':
-            if not text:
-                die('revise needs --text with the feedback')
-            send = f'2\n{text}\n'
-        elif action == 'edited':
+        if action not in DRAFT_ACTIONS:
+            raise AnswerError(words['draft'])
+        if action == 'revise' and not text:
+            raise AnswerError(words['revise'])
+        return {'choice': DRAFT_ACTIONS.index(action) + 1, 'action': action, 'text': text,
+                'summary': action + (f': {text}' if text else '')}
+    if kind == 'yesno':
+        if choice not in (1, 2):
+            raise AnswerError(words['yesno'])
+        options = YESNO
+    elif choice is None:
+        if not text:
+            raise AnswerError(words[kind])
+        if kind == 'choice' and text in options:
+            choice = options.index(text) + 1
+        elif kind == 'choice' and OTHER not in options:
+            raise AnswerError('give --choice N, or --text matching an option')
+        else:
+            return {'choice': None, 'action': None, 'text': text, 'summary': text}
+    if not 1 <= choice <= len(options):
+        raise AnswerError(f'choice must be 1-{len(options)}')
+    return {'choice': choice, 'action': None, 'text': None, 'summary': options[choice - 1]}
+
+
+def to_runner(w, a):
+    """(stdin text, one-line summary) of the answer a (answer_to) for the session prompt w."""
+    kind, send = w['kind'], a['summary']
+    if kind == 'draft':
+        if a['action'] == 'edited':
             edited, draft = Path(w['edited_file']), Path(w['draft_file'] or '')
             if not edited.exists() or (draft.exists() and
                                        edited.read_text() == draft.read_text()):
                 die(f'edit {edited} first: it still matches the draft')
-            send = '3\n'
-        elif action == 'reject':
-            send = '4\n'
-        else:
-            die('draft needs --action accept|revise|edited|reject')
-        return send, action + (f': {text}' if text else '')
-    if kind == 'yesno':
-        if args.yes == args.no:
-            die('give --yes or --no')
-        return ('y\n', 'yes') if args.yes else ('n\n', 'no')
-    if not text:
-        die('give --text')
-    return text + '\n', text
+        send = str(a['choice']) + (f"\n{a['text']}" if a['action'] == 'revise' else '')
+    elif kind == 'yesno':
+        send = 'y' if a['choice'] == 1 else 'n'
+    elif kind == 'choice':
+        send = str(a['choice']) if a['choice'] else \
+            f"{w['options'].index(OTHER) + 1}\n{a['text']}"
+    return send + '\n', a['summary']
+
+
+def build_answer(w, args):
+    """Turn answer flags into (stdin text, one-line summary) for prompt w."""
+    kind, choice = w['kind'], None
+    if getattr(args, 'text_file', None):
+        args.text = Path(args.text_file).read_text(encoding='utf-8')
+    if kind in ('question', 'choice'):
+        choice = args.choice or None
+    elif kind == 'yesno' and args.yes != args.no:
+        choice = 1 if args.yes else 2
+    try:
+        a = answer_to(kind, w.get('options') or [], PROMPT_WORDS, choice,
+                      args.action if kind == 'draft' else None, args.text)
+    except AnswerError as exc:
+        die(str(exc))
+    return to_runner(w, a)
 
 
 def post_answer(sdir, w, send, summary, by, reason=None, **extra):

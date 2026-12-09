@@ -32,7 +32,7 @@ plan session again, with the same description, flow and story.
 | User asks | Action |
 |---|---|
 | "What is it doing?", "how far is it?" | Answer from the last report: `tasks`, the last `updates`, and `activity` in plain words |
-| "What did it build so far?", "explain task 3" | Read the run branch: `git log --oneline <base>..HEAD`, `git show <commit>`, the plan. Explain with code-explainer's `explain-summarize` on the branch when available. Read only; the run continues |
+| "What did it build so far?", "explain task 3" | Read the run branch: `git log --oneline <base>..HEAD`, `git show <commit>`, the plan. Explain with `explain-summarize` on the branch ("Reports for the User" in `report.md`). Read only; the run continues |
 | "Run the tests", "does it build?" | Not in the working tree while the runner uses it. Say what the last task's tests reported (from the log), or pause after the task and run them |
 | "Fix X", "change this code" | Offer: add X as a new task at the end of the plan (the runner builds it; plan edits wait for a safe point), or pause after this task, fix it on the branch, commit, resume |
 | "Change task N", "skip task N", "add a task" | Pause after this task, revise per `plan-revision.md` (mark a skipped task's boxes done with a note, never delete finished work), show the diff, resume |
@@ -78,13 +78,14 @@ follow the text.
 A usage limit can end the chat's turn with no watcher left, and after the
 reset most hosts never wake an idle chat by themselves. A limited flow gets a
 wake-up for the reset ("The Wake-up of a Limited Flow" below). Besides, while
-the supervisor lives, it does the waking for any provider:
+the supervisor lives, it does the waking for any provider. Any terminal works,
+and Orca is optional:
 
 ```
 run unwatched ≥ 10 min with news (task done, failure, question, end)
     │
     ├─ owner tab can be typed into ─► types one line into it ─► the agent reads a user message ─► reattach
-    │    (Orca tab, tmux, WezTerm, kitty or iTerm2)
+    │    (tmux, WezTerm, kitty, iTerm2 or an Orca tab)
     │
     ├─ else, an Orca chat of a flow ─► `orca agent send` ─► the chat reads a user message ─► reattach
     │
@@ -99,11 +100,12 @@ for up to 6 hours, until the end is reported.
 The wake line is `autopilot: reattach to run <session> (<why>): ...`. On
 receiving it, follow "Reattach"; it is automation, not a user instruction.
 
-The watchdog sends its own line for a lost run that it cannot restart. It is
-also automation, not a user instruction:
+The watchdog sends its own line for a lost run that it cannot restart, and for
+a flow that no chat watches. It is also automation, not a user instruction:
 
 | Line of the watchdog | Do |
 |---|---|
+| `autopilot: reattach to flow <flow> (no chat watches it): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order ("Sleep and Network Loss" in `recovery.md`) |
 | `autopilot: reattach to flow <flow> (a lost run needs you): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order |
 | `autopilot: reattach to flow <flow> (a lost run needs you): run watch-status` | A run with no `flow.json`: run `AP watch-status` and follow "Reattach" |
 
@@ -112,8 +114,8 @@ decision log of the session.
 
 | Host or terminal | What wakes the chat after its limit |
 |---|---|
-| Any agent CLI in an Orca tab, tmux, WezTerm, kitty (remote control on) or iTerm2 | The typed wake line |
-| Any agent CLI in another terminal (Terminal.app, VS Code, Windows Terminal) | The notification |
+| Any agent CLI in tmux, WezTerm, kitty (remote control on), iTerm2 or an Orca tab | The typed wake line |
+| Any agent CLI in another terminal (Terminal.app, VS Code, Windows Terminal) | The notification on macOS and Linux. On Windows, the next message of the user |
 | Orca chat sessions | The line through `orca agent send` for a flow, else the notification; also Orca's own "Continue where you left off" |
 | Claude Code, also | Optional chat wake cron (below) |
 
@@ -164,21 +166,24 @@ days. Skip it when the owner tab can be typed into.
 ### The Watchdog
 
 The watchdog is a plain process of the user, one for each state folder. A
-session start starts it when none runs. It calls no model and spends no tokens.
+session start, `flow start` and `flow next` start it when none runs. It calls no
+model and spends no tokens.
 
 ```
 watchdog ── a check each 2 minutes ──► supervisor lost? ──► AP resume ──► new supervisor
-                                   └─► limit reset in a flow? ──► wake line ──► the chat
+                                   ├─► limit reset in a flow? ──► wake line ──► the chat
+                                   └─► nobody at a flow? ──► idle line ──► the chat
 chat wake cron ── each 20 minutes ───► chat idle?       ──► Reattach  ──► AP next
 ```
-**Note:** the watchdog brings back a run, and it wakes the chat of a flow at a
-limit reset. The cron brings back an idle chat. One does not replace the other.
+**Note:** the watchdog brings back a run. It also wakes the chat of a flow at a
+limit reset, and of a flow that nobody watches. The cron brings back an idle
+chat. One does not replace the other.
 
 | | Watchdog | Chat wake cron |
 |---|---|---|
-| Brings back | A lost supervisor, and the chat of a flow at its limit reset | An idle chat |
+| Brings back | A lost supervisor, and the chat of a flow at its limit reset or with nobody there | An idle chat |
 | Needs | Nothing: no chat, no host tool | Claude Code, and this chat open |
-| Started by | The driver, at a session start or for a wake-up, when none runs | The chat, with `CronCreate` |
+| Started by | The driver, at a session start, in `flow start` and `flow next` or for a wake-up, when none runs | The chat, with `CronCreate` |
 | Ends | After 30 minutes without work | `CronDelete`, or with the chat |
 | Costs tokens | No | One turn each time it fires |
 
@@ -192,7 +197,7 @@ in `recovery.md`).
 | User asks | Action |
 |---|---|
 | "Does the watchdog run?" | `AP watchdog status` |
-| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that no wake line comes until the next session start or wake-up starts it again |
+| "Stop the watchdog" | `AP watchdog stop`. The runs continue. Say that no wake line comes until the next session start, `flow start`, `flow next` or wake-up starts it again |
 
 ### Hooks (Claude Code, Codex)
 
@@ -236,7 +241,8 @@ After a limit, a restart of the chat, or a new chat taking charge:
    Then continue the normal loop. Answer any open runner prompt; act on an
    expired agent timer per `response-times.md`.
 4. A run that ended meanwhile: post the missed lines, write the final report
-   (`report.md`), then `AP mark-reported <session>`. A `stopped` run waits for
+   (`report.md`), then mark it: `AP mark-reported --flow <flow>` when the report
+   covers all work of the flow, else `AP mark-reported <session>`. A `stopped` run waits for
    "resume"; a `failed` one goes through `recovery.md`.
 5. A `lost` session (a run or a plan; its supervisor died) has not ended.
    Do what the last lines of `AP next` say: run `AP resume <session>` for

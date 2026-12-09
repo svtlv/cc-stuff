@@ -6,7 +6,8 @@ import time
 from . import common, grouped, guard, watchdog
 from .patterns import REVIEW_ALL, REVIEW_NONE
 from .common import (
-    clean_line, emit, now, read_json, read_jsonl, session_active, session_dir, write_json)
+    clean_line, emit, now, one_line, read_json, read_jsonl, session_active, session_dir,
+    write_json)
 from .timing import clock
 from .limits import limit_view
 from .wake import host_session_id, own_tab
@@ -367,10 +368,6 @@ def cmd_wait(args):
               'note': 'a newer wait watches this run; nothing to report'})
         return
     emit(out)
-
-
-def one_line(text):
-    return ' '.join((text or '').split())
 
 
 def limit_line(limit):

@@ -3,7 +3,8 @@ import hashlib
 import re
 from pathlib import Path
 
-from .common import emit
+from . import layout
+from .common import emit, one_line
 from .plancheck import scan
 
 # at most this many steps plan, run or merge at the same time (rate limits; not a setting)
@@ -291,22 +292,13 @@ def blob_hash(data):
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
-def design_rel(path, repo):
-    """The path of a design file relative to repo (posix), or its absolute path outside it."""
-    path = Path(path).resolve()
-    try:
-        return path.relative_to(Path(repo).resolve()).as_posix()
-    except ValueError:
-        return path.as_posix()
-
-
 def flow_design_rel(path, info):
-    """design_rel in the repository of a flow. After design start the epic file lives in the
-    epic worktree: it has the same path there."""
+    """The path of a design file in the repository of a flow (layout.rel). After design start
+    the epic file lives in the epic worktree: it has the same path there."""
     root = (info.get('epic') or {}).get('worktree')
     if not root or Path(root).resolve() not in Path(path).resolve().parents:
         root = info['repo']
-    return design_rel(path, root)
+    return layout.rel(root, path)
 
 
 def design_problem(info, rel, data):
@@ -461,10 +453,6 @@ def step_questions(text, sid):
     return out
 
 
-def flat(text):
-    return ' '.join(str(text or '').split())
-
-
 def step_brief(text, sid, design_path, limit=SCOPE_LIMIT):
     """The plan description of step sid of a design, in one line; None for an unknown id.
 
@@ -477,23 +465,23 @@ def step_brief(text, sid, design_path, limit=SCOPE_LIMIT):
     if step is None:
         return None
     label = f"{step['keyword']} {step['id']}"
-    scope = flat(step['scope'])
+    scope = one_line(step['scope'])
     if len(scope) > limit:
         scope = scope[:limit].rstrip() + ' ... (the rest is in the epic)'
     deps = step['depends_on']
-    parts = [f"{label} — {flat(step['title'])}, one story of the epic {design_path}: read "
+    parts = [f"{label} — {one_line(step['title'])}, one story of the epic {design_path}: read "
              f'its section "### {label}" and the parts of the epic it names.']
     if scope:
         parts.append(f'Scope: {scope}')
     parts.append('Depends on: ' + (f"{', '.join(deps)} (merged before this story starts)."
                                    if deps else 'none.'))
     if step['done_when']:
-        parts.append(f"Done when: {flat(step['done_when']).rstrip('.')}.")
+        parts.append(f"Done when: {one_line(step['done_when']).rstrip('.')}.")
     questions = step_questions(text, step['id'])
     if questions:
         parts.append('Open questions assigned to this story (settle each one in the plan and '
                      'record the answer): ' + ' '.join(
-                         f'({n}) ' + '; '.join(f'{flat(k)}: {flat(v)}' for k, v in q.items())
+                         f'({n}) ' + '; '.join(f'{one_line(k)}: {one_line(v)}' for k, v in q.items())
                          for n, q in enumerate(questions, 1)) + '.')
     return ' '.join(parts)
 

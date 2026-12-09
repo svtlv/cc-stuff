@@ -181,6 +181,7 @@ important event, or after 30 minutes ("Grouped Updates" in `driver.md`).
 | `WAKE: the usage limit reset ...` | Run `AP flow wake --flow <flow> --fire` and do its plan ("The Wake Path"). |
 | `⏸ The <tool> login does not work any more ...` | Post it. Relay the untimed question of `autopilot` ("Expired Login"). |
 | `FLOW stopping → stopped` | The flow stopped: stop the finished worker subagents, then report. |
+| `FLOW done ...` | The work is published. Write the final report. Do not run `flow next` again ("End the Flow"). |
 | `NO NEWS` | Post nothing. Run `flow next` again. |
 
 A worker subagent that returns gives a short JSON summary (`worker.md`).
@@ -240,7 +241,8 @@ default. This includes the answer to an unrelated message of the user.
 ## Restart a Worker
 
 A worker is lost when its subagent ends without a summary, or `flow
-next` reports `LOST`, `NO WORKER` or `QUIET WORKER`.
+next` reports `LOST`, `NO WORKER` or `QUIET WORKER`. A subagent that ends with a
+network or API error (for example `Can't reach the API server`) is lost too.
 
 ```
 lost worker, session or command ─► AP flow recover --flow <flow> ─► one item for each lost part
@@ -272,6 +274,17 @@ state. The orchestrator only starts or informs the worker.
 | `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>`, a journal that cannot be read, a stopped session or a long limit. Do the step below it. It needs the user ("Exact Resume Lost" in `recovery.md`). |
 | `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |
 | `worker <label> has no work left` | Run the `flow release` command of the line. |
+
+**After a network or API error.** Continue the worker: do not start its part
+from the beginning, and do not report it as failed. The error can come after the
+last step was done. So check its state first:
+
+1. Run `AP flow recover --flow <flow>` when the network is on. It reads the
+   branch, the pull request and the CI wait, and the brief says what is done.
+2. Look at the branch (`git status`, `git log`) and at the open pull request
+   when the brief does not name them.
+3. Continue the worker ("Continue a lost worker" in "The Wake Path"). Its brief
+   starts at the first step that is not done.
 
 When the user says how to publish a single plan ("push only", "keep it
 local", "open it as a draft"), record it at once with `AP flow publish-choice
@@ -389,7 +402,9 @@ allows at most 3 active stories (planning, running or merging).
 3. When a story becomes `done`, read `ready` again and start the next
    ones.
 4. When every story is `done`, start one worker for the final pull
-   request (`design publish`), then report.
+   request (`design publish`). It also moves the epic to
+   `docs/designs/completed/`. Then report and stop the flow watcher ("End the
+   Flow").
 
 `design merge` removes the story worktree and branches. It keeps a worktree
 that can hold work and logs a `recovery` decision with the reason.
@@ -416,8 +431,8 @@ AP question add --flow <flow> --from design-1 --approve-design docs/designs/<fil
 ```
 
 The explanation comes before the question. The design worker runs
-`explain-summarize` on the accepted epic ("Finding explain-summarize" in
-`hosts.md`; the fallback is the compact built-in report) and writes the
+`explain-summarize` on the accepted epic ("Reports for the User" in
+`report.md`; the fallback is the compact built-in report) and writes the
 result to `<flow_dir>/epic-explain.md`. That file is the `--details-file`
 of the question: the design-review details file. The driver warns when the
 file is missing, not found or empty. The orchestrator reads the file and
@@ -464,10 +479,29 @@ text is the last part and the turn ends. The `--timeout 60` calls of
 line) starts.
 
 Run `flow next` in short chunks (`--timeout 60`) while a session works.
-Post the update lines between the chunks.
+Post the update lines between the chunks. In long work with no session (an
+epic draft, a merge conflict), run `AP flow next --flow <flow> --timeout 0`
+at least each 5 minutes: after 10 minutes with no watch, the watchdog sends
+the idle wake line.
 This is for the inline chat only. A worker of type `watch` never uses short
 chunks ("Route the Worker"). The inline chat runs no `flow handoff`: it is
 also the chat that watches.
+
+## End the Flow
+
+The publish makes the flow `done`: `design publish` of an epic with every
+story `done`, or the publish of a SIMPLE run that is `done`. `flow next` then
+ends with `FLOW done`.
+
+1. Write the final report ("Reports for the User" in `report.md`, then the
+   parts below it).
+2. Run `AP mark-reported --flow <flow>`.
+3. Stop the flow watcher when one still runs in the background. Do not start a
+   new one.
+
+When a flow ends with no publish, or with a failed run, run steps 1 to 3 too.
+Run `AP flow done --flow <flow>` only when the user says that the flow is
+finished. A new run in a `done` flow opens it again: then watch it again.
 
 ## Stop the Flow
 
@@ -482,7 +516,9 @@ and continues with `AP flow next --flow <flow>`. A flow that exists never
 waits for the setup gate, also with a restart of a worker. The head
 question comes back with `REPLAY` and its deadline. The wake line
 `autopilot: reattach to flow <flow> (...)` and the hook text name the same
-command.
+command. The line `(no chat watches it)` comes from the watchdog, for example
+after a lost network: run `AP flow recover --flow <flow>` first ("Sleep and
+Network Loss" in `recovery.md`).
 
 When a flow that must exist is not in the list, its state can be lost.
 Follow "A Lost State Folder" in `recovery.md`: a flow command with its ID

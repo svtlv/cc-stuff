@@ -8,21 +8,19 @@ Every test has its own temporary state folder, home and accounts, and signals on
 it started. No test needs a login, a model CLI, an `orca` command or an `ORCA_*` variable.
 """
 import json
-import os
 from pathlib import Path
-import shutil
 import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+import autopilot_fence  # noqa: E402,F401  (no state mirror and no Orca in tests)
 from autopilot_driver import common, flowwatch, sessioncarry  # noqa: E402
 import test_autopilot_account as accounts  # noqa: E402  (modules: their tests do not run twice)
 import test_autopilot_resume_kill as resumes  # noqa: E402
 
-PLAN, REVIEWS = resumes.PLAN, resumes.REVIEWS
+REVIEWS = resumes.REVIEWS
 
 
 class StoryDoneWhen(resumes.SupervisorKilled):
@@ -32,12 +30,6 @@ class StoryDoneWhen(resumes.SupervisorKilled):
 
     def setUp(self):
         super().setUp()
-        folders = [f for f in self.env['PATH'].split(os.pathsep)
-                   if f and not shutil.which('orca', path=f)]
-        self.env.update({name: None for name in os.environ if name.startswith('ORCA_')},
-                        PATH=os.pathsep.join(folders))
-        if not shutil.which('git', path=self.env['PATH']):
-            self.skipTest('git and orca are in one folder of the PATH')
         for name in 'abc':
             self.log_in(name, f'uuid-{name}')
         self.chat('a')
@@ -73,7 +65,7 @@ class StoryDoneWhen(resumes.SupervisorKilled):
         self.flow = self.cli('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
 
     def run_plan(self):
-        return self.start('run', '--plan', PLAN, '--flow', self.flow)
+        return self.start('run', '--plan', self.plan, '--flow', self.flow)
 
     # what the test sees
 

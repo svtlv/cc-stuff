@@ -10,7 +10,7 @@ failed, total}. `result` is None while the checks run. Then it does not change a
     manual           a GitLab pipeline that waits for a manual job
     closed, merged   the request is not open any more
     none             no checks NO_CHECKS_S after the handoff
-    unknown          MAX_ERRORS lookups in a row failed
+    unknown          MAX_ERRORS lookups in a row failed; one with no network does not count
 
 No text holds the name of a check or the error output of the tool.
 
@@ -125,11 +125,12 @@ def poll_due(record, now):
     return not checks.get('result') and now - last >= POLL_S
 
 
-def advance(record, seen, now):
-    """The `checks` of record after one lookup (seen: of look_up, None when it failed)."""
+def advance(record, seen, now, network=True):
+    """The `checks` of record after one lookup (seen: of look_up, None when it failed). network:
+    False when the network was off: the failed lookup is no error."""
     checks = {'polled': now, 'errors': 0, 'result': None}
     if seen is None:
-        checks['errors'] = ((record.get('checks') or {}).get('errors') or 0) + 1
+        checks['errors'] = ((record.get('checks') or {}).get('errors') or 0) + bool(network)
         if checks['errors'] >= MAX_ERRORS:
             checks['result'] = 'unknown'
     elif seen['result'] == 'pending' or (

@@ -10,9 +10,9 @@ It is a plain process. It calls no model and spends no tokens: a check reads fil
     needs the user   a lost session that the watchdog must not touch: its folder or its branch
                      is gone, or the folder is on another branch
 
-`check` does it for all sessions, then the wake pass of the flows (`wakeplan.watch_pass`): the
-wake-up of a chat after a usage limit. A restart is the child `AP resume <session> --by
-watchdog`. It ends as one of these:
+`check` does it for all sessions, then the two wake passes of the flows: the wake-up of a chat
+after a usage limit (`wakeplan`), and of a flow that no chat watches (`idlewake`). A restart is the
+child `AP resume <session> --by watchdog`. It ends as one of these:
 
     restarted        another session goes on
     retry            a lock was busy, or the child crashed: the next check tries again
@@ -33,9 +33,10 @@ import os
 import time
 import traceback
 
-from . import account, chataccount, common, guard, hostenv, wakeplan, watchdogjob
+from . import account, chataccount, common, guard, hostenv, idlewake, wakeplan, watchdogjob
 from .events import current_run
-from .flows import load_flow, step_id, STOP_STATES
+from .flowdone import flow_finished
+from .flows import load_flow, QUIET_STATES, step_id, STOP_STATES
 from .sessions import ENDED, launched, session_lost
 from .wake import deliver, wake_mode
 
@@ -47,7 +48,6 @@ CHILD_TIMEOUT_S = 20 * 60  # longer than one lock wait of the child (common.LOCK
 CHECK_S = 120  # from one check to the next
 IDLE_S = 30 * 60  # the watchdog ends after this time without work
 LOG_MAX = 1_000_000  # bytes: a longer watchdog.log becomes watchdog.log.1
-WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # a story with work left
 # a story in one of these states restarts no session (`design merge` handles a merging story)
 STORY_ENDS = ('done', 'failed', 'blocked', 'merging')
 
@@ -188,16 +188,6 @@ def stop_request(sdir):
     return queued
 
 
-def flow_finished(info):
-    """A complex flow needs its pull request and no story with work left, because that pull
-    request can be a draft. A simple flow needs its publish record."""
-    if info.get('kind') == 'complex':
-        return bool((info.get('epic') or {}).get('pr')) and all(
-            (story.get('state') or 'queued') not in WORK_LEFT
-            for story in (info.get('steps') or {}).values())
-    return info.get('kind') == 'simple' and bool(info.get('publish'))
-
-
 def story_ended(s, info):
     """Why the story of s restarts no session, or None."""
     sid = step_id(s.meta['step'])
@@ -246,6 +236,8 @@ def check(t=None):
             found[s.id] = Decision(ERROR, f'{type(exc).__name__}: {exc}', False)
     for flow, outcome in wakeplan.watch_pass(t, everyone.values(), flow_finished).items():
         found[flow] = Decision(*outcome)
+    for flow, outcome in idlewake.watch_pass(t, everyone.values()).items():
+        found.setdefault(flow, Decision(*outcome))
     return found
 
 
@@ -278,7 +270,7 @@ def account_point(everyone):
             holder = chataccount.holder_of(s.dir)
             info = chataccount.pending(holder)
             if holder in holders or not info or info['account_switch'].get('settled') \
-                    or info.get('state') in STOP_STATES:
+                    or info.get('state') in QUIET_STATES:
                 continue
             env = child_env(s)
             if not login_problem(s, env):
@@ -516,7 +508,8 @@ def new_work(t, failed):
             if s.id not in failed and (common.session_active(s.st)
                                        or decide(s, everyone, t).work):
                 return True
-    return wakeplan.has_work(t, everyone.values(), flow_finished, failed)
+    return wakeplan.has_work(t, everyone.values(), flow_finished, failed) \
+        or idlewake.has_work(t, everyone.values(), failed)
 
 
 def save(started, t, worked, found):

@@ -1,7 +1,7 @@
 """The probe `AP probe host-lifetime`: what survives the end of a chat (Story 1).
 
-The host (Orca) seems to end the supervisor when a chat ends. The probe checks that with three
-dummy processes, each a heartbeat that writes a file every 10 s:
+A host can end the supervisor when a chat ends (Orca seems to do it). The probe checks that with
+three dummy processes, each a heartbeat that writes a file every 10 s:
 
 | Dummy       | Started as                                            | What it tests            |
 |-------------|-------------------------------------------------------|--------------------------|
@@ -12,7 +12,7 @@ dummy processes, each a heartbeat that writes a file every 10 s:
 Use:
 
 1. `AP probe host-lifetime` starts the three dummies and prints their pids.
-2. End the chat (for Orca: switch the profile).
+2. End the chat, in any host and terminal (for example in Orca: switch the profile).
 3. `AP probe host-lifetime --report` shows which dummy survived.
 4. `AP probe host-lifetime --stop` ends the dummies and releases the job.
 
@@ -70,7 +70,7 @@ IDENTITY_PROBE = 'probe'
 IDENTITY_REUSED = 'pid reused'
 IDENTITY_UNKNOWN = 'identity unknown'
 
-NEXT_STEP = ('End this chat (for Orca: switch the profile). Then run '
+NEXT_STEP = ('End this chat (for example in Orca: switch the profile). Then run '
              f'`AP probe {PROBE} --report` in the new chat.')
 
 

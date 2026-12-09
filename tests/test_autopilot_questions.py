@@ -1,6 +1,7 @@
 """Autopilot 2: the question queue of a flow (question add, shown, wait, answer, extend, list)."""
 import argparse
 import contextlib
+import io
 import json
 import os
 import shutil
@@ -20,7 +21,8 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    answers, common, delivery, flows, flowwatch, qshow, questions, supervisor, timing, watch)
+    answers, backlog, cli, common, delivery, design, flows, flowwatch, hooks, qshow, questions,
+    supervisor, timing, watch)
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
@@ -288,6 +290,7 @@ class Kinds(Queue):
             ({'kind': 'draft', 'options': None, 'recommend': None}, 'needs a recommendation'),
             ({'kind': 'question', 'options': None, 'recommend': 1}, 'has no options'),
             ({'options': ['only']}, 'two or more --option'),
+            ({'kind': 'poll', 'options': None, 'recommend': None}, "bad kind 'poll': use question"),
             ({'kind': 'yesno', 'options': ['ok', 'cancel']}, 'has the options yes, no'),
             ({'decision': 'nope'}, 'unknown decision'),
             ({'sender': ' '}, '--from is empty'),
@@ -396,6 +399,383 @@ class SessionQuestions(Queue):
                                **dict({'recommend': None}, **rec))['qid']
                 self.assertTrue(questions.answer(qid, by='user', **flags)['sent'])
                 self.assertEqual(self.inbox(sdir)[0]['send'], send)
+
+
+OTHERS = ['SQLite', 'Files', common.OTHER]
+MISSING, NO_OPTION = 'give --choice N or --text', 'give --choice N, or --text matching an option'
+# (kind, options, flags of `answer`, flags of `question answer`, what the runner reads, summary)
+ANSWERS = [
+    ('question', ['Redis', 'Disk'], ['--choice', '2'], ['--choice', '2'], 'Disk\n', 'Disk'),
+    ('question', ['Redis'], ['--text', 'a\n b'], ['--text', 'a\n b'], 'a b\n', 'a b'),
+    ('question', ['Redis'], ['--text', 'Redis'], ['--text', 'Redis'], 'Redis\n', 'Redis'),
+    ('question', ['Redis'], ['--choice', '1', '--text', 'x'], ['--choice', '1', '--text', 'x'],
+     'Redis\n', 'Redis'),
+    ('question', [], ['--text', 'x'], ['--text', 'x'], 'x\n', 'x'),
+    ('choice', ['SQLite', 'Files'], ['--choice', '2'], ['--choice', '2'], '2\n', 'Files'),
+    ('choice', ['SQLite', 'Files'], ['--text', 'Files'], ['--text', ' Files\n'], '2\n', 'Files'),
+    ('choice', OTHERS, ['--text', 'Files'], ['--text', 'Files'], '2\n', 'Files'),
+    ('choice', OTHERS, ['--text', 'a\tkv  store'], ['--text', 'a\tkv  store'],
+     '3\na kv store\n', 'a kv store'),
+    ('choice', OTHERS, ['--choice', '3'], ['--choice', '3'], '3\n', common.OTHER),
+    ('yesno', None, ['--yes'], ['--choice', '1'], 'y\n', 'yes'),
+    ('yesno', None, ['--no'], ['--choice', '2'], 'n\n', 'no'),
+    ('yesno', None, ['--yes'], ['--text', ' Y'], 'y\n', 'yes'),
+    ('yesno', None, ['--no'], ['--text', 'No'], 'n\n', 'no'),
+    ('draft', None, ['--action', 'accept'], ['--action', 'accept'], '1\n', 'accept'),
+    ('draft', None, ['--action', 'accept', '--text', 'fine'],
+     ['--action', 'accept', '--text', 'fine'], '1\n', 'accept: fine'),
+    ('draft', None, ['--action', 'revise', '--text', 'split\nit'],
+     ['--choice', '2', '--text', 'split\nit'], '2\nsplit it\n', 'revise: split it'),
+    ('draft', None, ['--action', 'edited'], ['--choice', '3'], '3\n', 'edited'),
+    ('draft', None, ['--action', 'reject'], ['--choice', '4'], '4\n', 'reject'),
+    ('text', None, ['--text', 'shorter,\nplease'], ['--text', 'shorter,\nplease'],
+     'shorter, please\n', 'shorter, please'),
+]
+# (kind, options, flags of `answer`, its error, flags of `question answer`, its error)
+REFUSED = [
+    ('question', ['Redis'], [], MISSING, [], MISSING),
+    ('question', ['Redis'], ['--text', ' \n'], MISSING, ['--text', ' \n'], MISSING),
+    ('question', ['Redis'], ['--choice', '2'], 'choice must be 1-1',
+     ['--choice', '2'], 'choice must be 1-1'),
+    ('question', ['Redis'], ['--choice', '0'], MISSING, ['--choice', '0'], 'choice must be 1-1'),
+    ('question', [], ['--choice', '1'], 'choice must be 1-0',
+     ['--choice', '1'], 'this question has no options: give --text'),
+    ('choice', OTHERS, ['--choice', '4'], 'choice must be 1-3',
+     ['--choice', '4'], 'choice must be 1-3'),
+    ('choice', OTHERS, [], NO_OPTION, [], MISSING),
+    ('choice', ['SQLite', 'Files'], ['--text', 'Redis'], NO_OPTION, ['--text', 'Redis'], NO_OPTION),
+    ('choice', ['SQLite', 'Files'], ['--text', 'files'], NO_OPTION,
+     ['--choice', '1', '--action', 'accept'],
+     '--action is only for a draft; this question is a choice'),
+    ('yesno', None, [], 'give --yes or --no', [],
+     'a yes/no question takes --choice 1 (yes) or 2 (no), or --text yes|no'),
+    ('yesno', None, ['--yes', '--no'], 'give --yes or --no', ['--text', 'maybe'],
+     'a yes/no question takes --choice 1 (yes) or 2 (no), or --text yes|no'),
+    ('yesno', None, ['--choice', '1'], 'give --yes or --no', ['--choice', '3'],
+     'a yes/no question takes --choice 1 (yes) or 2 (no), or --text yes|no'),
+    ('draft', None, ['--text', 'x'], 'draft needs --action accept|revise|edited|reject',
+     ['--text', 'x'], 'a draft takes --action accept|revise|edited|reject (or --choice 1-4)'),
+    ('draft', None, ['--action', 'revise'], 'revise needs --text with the feedback',
+     ['--action', 'revise'], 'revise needs --text with the revision text'),
+    ('draft', None, ['--choice', '1'], 'draft needs --action accept|revise|edited|reject',
+     ['--choice', '5'], 'choice must be 1-4: accept, revise, edited, reject'),
+    ('draft', None, ['--action', 'revise', '--text', ' '], 'revise needs --text with the feedback',
+     ['--choice', '1', '--action', 'accept'], 'give --choice or --action, not both'),
+    ('text', None, [], 'give --text', [], MISSING),
+    ('text', None, ['--choice', '1'], 'give --text',
+     ['--choice', '1'], 'this question has no options: give --text'),
+]
+
+
+class AnswerCommands(Queue):
+    """The answer commands in this process, for a session prompt and for a queue question."""
+
+    def setUp(self):
+        super().setUp()
+        self.parser = cli.build_parser()
+        self.draft = self.write('draft.md', 'x\n')
+        self.edited = self.write('draft-edited.md', 'y\n')
+
+    def command(self, *argv):
+        """Run a command in this process: (its exit code, its JSON output)."""
+        args, out, code = self.parser.parse_args(argv), io.StringIO(), 0
+        with contextlib.redirect_stdout(out):
+            try:
+                args.fn(args)
+            except SystemExit as exc:
+                code = exc.code
+        return code, json.loads(out.getvalue())
+
+    def prompt(self, kind, options, edited=None):
+        """A session that waits on a prompt of this kind."""
+        files = {'draft_file': str(self.draft), 'edited_file': str(edited or self.edited)}
+        return self.session({'id': 3, 'kind': kind, 'question': 'Which?',
+                             **({'options': options} if options is not None else {}),
+                             **(files if kind == 'draft' else {})})
+
+    def queued(self, kind, options, edited=None):
+        """(session, question id) of a question about such a prompt."""
+        sdir = self.prompt(kind, options, edited)
+        rec = {'recommend': 1 if kind in questions.NEEDS_RECOMMENDATION else None}
+        return sdir, self.add('Which?', options=None, session=sdir.name, prompt=3, **rec)['qid']
+
+    def ask(self, qid, flags):
+        return self.command('question', 'answer', qid, *flags, '--by', 'user')
+
+
+class OneAnswerRule(AnswerCommands):
+    """`answer`, `recommend` and `question answer` use one rule for the answer to a prompt. Each
+    one keeps its flags and its words."""
+
+    def test_each_answer_through_both_commands(self):
+        for kind, options, flags, queue_flags, send, summary in ANSWERS:
+            with self.subTest(kind=kind, options=options, flags=flags, queue_flags=queue_flags):
+                sdir = self.prompt(kind, options)
+                code, out = self.command('answer', sdir.name, *flags)
+                self.assertEqual((code, out['answered']), (0, summary))
+                direct, = self.inbox(sdir)
+                self.assertEqual((direct['send'], direct['summary']), (send, summary))
+                sdir, qid = self.queued(kind, options)
+                code, out = self.ask(qid, queue_flags)
+                self.assertEqual((code, out['sent'], out['answer']['summary']), (0, True, summary))
+                queued, = self.inbox(sdir)
+                self.assertEqual((queued['send'], queued['summary']), (send, summary))
+                sdir = self.prompt(kind, options)
+                code, out = self.command('recommend', sdir.name, *flags, '--reason', 'r')
+                self.assertEqual((code, out['recommended']), (0, summary))
+                self.assertEqual(common.read_json(sdir / 'recommend.json')['send'], send)
+
+    def test_each_refused_answer_through_both_commands(self):
+        for kind, options, flags, error, queue_flags, queue_error in REFUSED:
+            with self.subTest(kind=kind, options=options, flags=flags, queue_flags=queue_flags):
+                sdir = self.prompt(kind, options)
+                for command, more in (('answer', []), ('recommend', ['--reason', 'r'])):
+                    self.assertEqual(self.command(command, sdir.name, *flags, *more),
+                                     (1, {'error': error}))
+                queued, qid = self.queued(kind, options)
+                self.assertEqual(self.ask(qid, queue_flags), (1, {'error': queue_error}))
+                self.assertEqual(self.get(qid)['state'], 'open')
+                questions.cancel(self.flow, 'the next case', qid=qid)
+                for folder in (sdir, queued):
+                    self.assertEqual(self.inbox(folder), [])
+                    self.assertFalse((folder / 'answered.json').exists())
+                    self.assertFalse((folder / 'recommend.json').exists())
+
+    def test_an_edited_draft_without_an_edit_is_refused_by_both_commands(self):
+        for name, text in (('same.md', 'x\n'), ('none.md', None)):
+            with self.subTest(name=name):
+                path = self.repo / name
+                if text:
+                    self.write(name, text)
+                error = {'error': f'edit {path} first: it still matches the draft'}
+                sdir = self.prompt('draft', None, path)
+                self.assertEqual(self.command('answer', sdir.name, '--action', 'edited'), (1, error))
+                queued, qid = self.queued('draft', None, path)
+                self.assertEqual(self.ask(qid, ['--action', 'edited']), (1, error))
+                self.assertEqual((self.inbox(sdir), self.inbox(queued)), ([], []))
+                self.assertEqual(self.get(qid)['state'], 'open')
+
+    def test_the_text_file_of_both_commands(self):
+        path = self.write('answer.txt', 'two\nlines\n')
+        sdir = self.prompt('text', None)
+        self.assertEqual(self.command('answer', sdir.name, '--text-file', str(path))[0], 0)
+        queued, qid = self.queued('text', None)
+        self.assertEqual(self.ask(qid, ['--text-file', str(path)])[0], 0)
+        self.assertEqual([m['send'] for d in (sdir, queued) for m in self.inbox(d)],
+                         ['two lines\n'] * 2)
+
+    def test_a_question_with_no_session_takes_the_same_answer(self):
+        qid = self.add('Which store?', options=OTHERS)['qid']
+        _, out = self.ask(qid, ['--text', 'a\nkv'])
+        answer = {k: out['answer'][k] for k in ('choice', 'action', 'text', 'summary')}
+        self.assertEqual(answer, answers.answer_to('choice', OTHERS, answers.PROMPT_WORDS,
+                                                   text='a kv'))
+        self.assertEqual(answer, {'choice': None, 'action': None, 'text': 'a kv',
+                                  'summary': 'a kv'})
+
+    def test_both_commands_have_words_for_each_kind(self):
+        for words in (answers.PROMPT_WORDS, questions.QUEUE_WORDS):
+            self.assertEqual(sorted(words), sorted(questions.KINDS + ('text', 'revise')))
+
+
+class ClosedPrompts(AnswerCommands):
+    """The errors of an answer that comes for no open prompt or question. Nothing changes then."""
+
+    @staticmethod
+    def files(sdir):
+        return {p.relative_to(sdir).as_posix(): p.read_bytes()
+                for p in sdir.rglob('*') if p.is_file()}
+
+    def test_a_prompt_that_is_not_open(self):
+        open_, closed = {'status': 'waiting', 'waiting': dict(CHOICE)}, {'status': 'running'}
+        no_wait, pending = 'the session is not waiting for input', {'prompt_id': 3}
+        cases = [  # (state.json, answered.json, flags, error)
+            (dict(closed, waiting=None), None, [], no_wait),
+            (dict(closed, waiting=dict(CHOICE)), None, [], no_wait),  # the runner goes on
+            (dict(open_, waiting=None), None, [], no_wait),
+            (open_, None, ['--prompt', '2'],
+             'prompt 2 is closed: nothing done. The session waits on prompt 3'),
+            (dict(open_, auto_closed=2), None, [],
+             'a response time answered prompt 2: nothing done. Add --prompt with the id this is '
+             'for (open now: 3)'),
+            (open_, pending, [], 'this prompt is already answered; run wait for the next one'),
+            (open_, pending, ['--prompt', '3'],
+             'this prompt is already answered; run wait for the next one'),
+        ]
+        commands = (('answer', ['--choice', '1']), ('extend', []),
+                    ('recommend', ['--choice', '1', '--reason', 'r']))
+        for state, answered, flags, error in cases:
+            sdir = self.session(None)
+            common.write_json(sdir / 'state.json', state)
+            if answered:
+                common.write_json(sdir / 'answered.json', answered)
+            before = self.files(sdir)
+            for command, more in commands:
+                with self.subTest(command=command, error=error, flags=flags):
+                    self.assertEqual(self.command(command, sdir.name, *more, *flags),
+                                     (1, {'error': error}))
+                    self.assertEqual(self.files(sdir), before)
+        # the same commands for the open prompt
+        sdir = self.session(dict(CHOICE))
+        for command, more in reversed(commands):
+            self.assertEqual(self.command(command, sdir.name, *more, '--prompt', '3')[0], 0)
+
+    def test_a_question_that_is_not_open(self):
+        answered, cancelled = self.add()['qid'], self.add()['qid']
+        questions.answer(answered, choice=2, by='user')
+        questions.cancel(self.flow, 'the worker ended', qid=cancelled)
+        before = self.files(self.state / 'flows' / self.flow)
+        for qid, error in (
+                ('q1', "bad question id 'q1': it looks like <flow>.q<N>"),
+                (f'{self.flow}.q9', f'unknown question {self.flow}.q9'),
+                ('flow-none.q1', 'unknown flow flow-none: it has no flow.json; start it with flow '
+                                 'start'),
+                (answered, f'question {answered} is answered (by user: Files)'),
+                (cancelled, f'question {cancelled} is cancelled')):
+            for flags in (['--choice', '1', '--by', 'user'], ['--reply', '1'], ['--reply', 'x']):
+                with self.subTest(qid=qid, flags=flags):
+                    self.assertEqual(self.command('question', 'answer', qid, *flags),
+                                     (1, {'error': error}))
+            if qid != 'q1':
+                with self.subTest(qid=qid, extend=True):
+                    self.assertEqual(self.command('question', 'extend', qid), (1, {'error': error}))
+        self.assertEqual(self.files(self.state / 'flows' / self.flow), before)
+
+    def test_the_flags_of_an_answer(self):
+        qid = self.add()['qid']
+        no_by = 'give --by user|agent (or --reply TEXT: then --by is user)'
+        whole = '--reply takes the whole answer: drop --choice, --action and --text'
+        for flags, error in (
+                (['--choice', '1'], no_by), ([], no_by), (['--reply', '1', '--choice', '0'], whole),
+                (['--reply', '1', '--action', 'accept'], whole),
+                (['--reply', '1', '--text', 'SQLite', '--by', 'user'], whole)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.command('question', 'answer', qid, *flags),
+                                 (1, {'error': error}))
+        for by in ('auto', 'autopilot', None):  # only the driver answers by itself
+            with self.subTest(by=by), \
+                    self.assertRaisesRegex(questions.QuestionError, '--by is user or agent'):
+                questions.answer(qid, choice=1, by=by)
+        self.assertEqual(self.get(qid)['state'], 'open')
+
+
+class SettledAnswers(Queue):
+    """questions.settle: an epic that cannot be approved, and a session prompt that is gone."""
+
+    def settle(self, qid, **flags):
+        """The question record after questions.settle, which a queue call runs under its lock."""
+        with watch.queue_lock(self.flow):
+            q = questions.pick(flows.flow_questions(self.flow), qid)
+            questions.settle(q, questions.resolve(q, **flags), 'user', 'ready')
+        flow = self.state / 'flows' / self.flow
+        self.assertEqual(common.read_json(flow / 'questions' / f"q{q['seq']}.json"), q)
+        self.assertEqual(list((flow / 'ops').glob('*.json')), [])  # its journal ended
+        return q
+
+    def design_flow(self):
+        self.flow = flows.start_flow('complex', 'build the digest', str(self.repo))['flow']
+        return self.write('docs/designs/20261201-digest.md', '# Digest\n')
+
+    def design_question(self, epic, **kw):
+        return self.add('Start the stories of this epic?', options=None, decision='design',
+                        approve_design=str(epic), **kw)['qid']
+
+    def lines(self):
+        return [(d['kind'], d.get('answer')) for d in self.flow_log()]
+
+    def test_the_answer_stays_when_the_epic_cannot_be_approved(self):
+        for error in (flows.FlowError, common.LockTimeout):
+            with self.subTest(error=error.__name__):
+                qid = self.design_question(self.design_flow())
+                if error is flows.FlowError:  # a real one: the flow changed after the question
+                    self.edit_flow_json(self.flow, kind='simple')
+                    text = f'flow {self.flow} is simple: only a complex flow has an epic'
+                    q = self.settle(qid, choice=1)
+                else:
+                    text = 'flow.lock is still locked'
+                    with unittest.mock.patch.object(delivery, 'accept_design',
+                                                    side_effect=error(text)):
+                        q = self.settle(qid, choice=1)
+                self.assertEqual((q['state'], q['answer']['summary'], q['accept_error']),
+                                 ('answered', 'yes', text))
+                self.assertNotIn('accepted', q)
+                self.assertEqual(self.get(qid)['accept_error'], text)  # the chat sees it
+                self.assertIsNone(self.flow_json(self.flow).get('accepted_design'))
+                self.assertEqual(self.lines(), [('answer', 'yes')])
+
+    def test_only_a_yes_approves_the_epic(self):
+        for choice, summary in ((1, 'yes'), (2, 'no')):
+            with self.subTest(summary=summary):
+                q = self.settle(self.design_question(self.design_flow()), choice=choice)
+                self.assertEqual((q['state'], q['answer']['summary']), ('answered', summary))
+                accepted = self.flow_json(self.flow).get('accepted_design')
+                self.assertEqual(bool(accepted), choice == 1)
+                self.assertEqual(q.get('accepted'), accepted)
+                self.assertNotIn('accept_error', q)
+
+    def test_an_answer_to_a_prompt_that_is_gone_is_not_sent(self):
+        dropped = 'the session prompt was answered, dropped or ended'
+        for state, why in (
+                ({'status': 'waiting', 'waiting': dict(CHOICE, id=4)},
+                 'the session now waits on prompt 4'),
+                ({'status': 'running', 'waiting': None}, dropped),
+                ({'status': 'done', 'waiting': dict(CHOICE)}, 'the session ended (done)'),
+                ('answered', 'the session prompt was answered outside the queue'),
+                (None, 'the session is gone')):
+            with self.subTest(why=why):
+                sdir = self.session(dict(CHOICE))
+                qid = self.add('Pick a store', options=None, session=sdir.name, prompt=3)['qid']
+                if state is None:
+                    shutil.rmtree(sdir)
+                elif state == 'answered':
+                    common.write_json(sdir / 'answered.json', {'prompt_id': 3})
+                else:
+                    common.write_json(sdir / 'state.json', state)
+                self.clock += 60
+                q = self.settle(qid, choice=2)
+                self.assertEqual((q['state'], q['stale_reason'], q['ended'], q['answer']),
+                                 ('stale', why, self.clock, None))
+                self.assertNotIn('delivered', q)
+                self.assertEqual(self.inbox(sdir), [])
+                self.assertEqual((sdir / 'answered.json').exists(), state == 'answered')
+                note = self.flow_log()[-1]
+                self.assertEqual((note['qid'], note['kind'], note['reason']), (qid, 'note', why))
+        self.assertEqual({kind for kind, _ in self.lines()}, {'note'})
+
+    def test_a_yes_to_a_prompt_that_closes_meanwhile_approves_nothing(self):
+        for closes in (True, False):
+            with self.subTest(closes=closes):
+                epic = self.design_flow()
+                sdir = self.session({'id': 3, 'kind': 'yesno', 'question': 'Start?'})
+                qid = self.design_question(epic, session=sdir.name, prompt=3)
+
+                def at(point):  # the prompt is open when the answer begins
+                    if closes and point == 'answer.post.before':
+                        common.write_json(sdir / 'state.json',
+                                          {'status': 'running', 'waiting': None})
+
+                with unittest.mock.patch.object(common, 'crash_point', at):
+                    q = self.settle(qid, choice=1)
+                accepted = self.flow_json(self.flow).get('accepted_design')
+                self.assertEqual((q['state'], bool(accepted)),
+                                 ('stale', False) if closes else ('answered', True))
+                self.assertEqual(q.get('accepted'), accepted)
+                self.assertEqual([m['send'] for m in self.inbox(sdir)], [] if closes else ['y\n'])
+                self.assertEqual(self.lines(), [('note', None)] if closes else [])
+
+
+class OneLine(unittest.TestCase):
+    def test_empty_and_multi_line_text(self):
+        for text, line in ((None, ''), ('', ''), (' \n\t ', ''), ('a', 'a'), (' a  b ', 'a b'),
+                           ('a\nb\r\nc', 'a b c'), ('a\n\n  - b\tc\n', 'a - b c'),
+                           (12, '12'), ('é \u2028→', 'é →')):
+            with self.subTest(text=text):
+                self.assertEqual(common.one_line(text), line)
+
+    def test_the_modules_have_no_helper_of_their_own(self):
+        for module in (answers, backlog, design, hooks, qshow, questions, watch):
+            self.assertIs(module.one_line, common.one_line, module.__name__)
+        self.assertFalse(hasattr(design, 'flat') or hasattr(hooks, 'squash'))
 
 
 class PendingAnswers(Queue):

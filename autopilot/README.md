@@ -109,6 +109,25 @@ branch. A story worktree lives only until its merge.
 | A SIMPLE flow is merged | You merge its pull request. Then tell the chat: `AP flow cleanup --flow <flow>` removes the run worktree and its branches, also after a squash or rebase merge. It needs a flow from `flow start` and a pull request from `publish`; for any other run, use `git worktree remove <path>`. |
 | Tests of a plan | Each run adds a safety rules section to the plan. The runner gets a throwaway state folder, so a test cannot delete the live state by its variable. |
 
+## The End of a Flow
+
+```
+           the work is published
+ active ──────────────────────────► done ──► final report, no watcher
+   ▲                                  │
+   └────── a new run in the flow ─────┘
+```
+**Note:** the publish ends the flow. A new run, also after `AP resume`, opens it
+again.
+
+| Situation | Behavior |
+|---|---|
+| An epic is published, and every story is merged | `design publish` moves the epic to `docs/designs/completed/` and corrects the links to it. This commit is in the final pull request. Then the flow is `done`. |
+| The run of a SIMPLE flow is done and published | The flow is `done`, also with "push only" and "keep it local". |
+| A run failed or was stopped, a push failed, or a story is not merged | The flow is not `done`, and the epic stays in `docs/designs/`. |
+| The flow is `done` | The chat writes the final report and stops its watcher. The hooks ask for no watcher. Nothing restarts a run or wakes the chat. |
+| A flow is finished with no publish | Tell the chat. It runs `AP flow done --flow <flow>`. |
+
 ## Lost State
 
 ```
@@ -136,6 +155,7 @@ Autopilot keeps its documents in fixed folders. `AP layout` shows them and
 | Folder | Holds |
 |---|---|
 | `docs/designs/` | Epics. Never inside the plans folder: the runner reads every file there as a plan. |
+| `docs/designs/completed/` | Finished epics. `design publish` moves them there |
 | `docs/plans/` (the runner's `plans_dir`) | Stories: one plan per story or SIMPLE task |
 | `docs/plans/completed/` | Plans the runner finished |
 | `docs/backlog/` | Backlog items and their `README.md` navigation |
@@ -197,7 +217,8 @@ commits) come together: with the next important event, or after 30 minutes.
 | Plan draft ready | Digest shown; accept, revise with feedback, edit the draft file directly, or reject. |
 | Plan finished, you want changes | With `decide = 0` the run starts at once, so a change stops it first. Else ask any time before the run ("drop task 3", "use Redis instead"), as many rounds as you like. Small changes are edited in place, keeping checked boxes; bigger ones are re-planned. Each round shows a task-level diff and is checked against ralphex's format. A replaced plan is kept as a backup. Mid-run changes stop the run at a safe point, edit, and resume. |
 | "Continue with implementation?" | Answered "no" by the plan step; implementation starts only after you choose it, or at once with `decide = 0`. |
-| Run fails (crash, kill, network) | Restarted after 30 s, 60 s, 120 s … up to 5 times; finished tasks are kept. |
+| Run fails (crash, kill) | Restarted after 30 s, 60 s, 120 s … up to 5 times; finished tasks are kept. |
+| The network is lost, for example after a sleep of the laptop | The run waits and goes on at the same step, with no restart used. See "Sleep and Network Loss" below. |
 | A driver command is killed (closed terminal, reboot, power loss) | Run the same command again. `run`, `resume`, `publish`, `design start`, `design worktree`, `design merge` and `question answer` continue at the first open step. They do not push, open a pull request, merge or send an answer twice (`resumed: true`). In a flow, `AP flow recover` names the command. |
 | A session is lost (its supervisor was killed) | `AP resume <session>` starts it again, a run or a plan session: the same runner arguments, folder, flow and story. A runner that the dead supervisor left behind is stopped first, so two runners never work on one plan. The watchdog does it without you. See "After a Kill" and "The Watchdog" below. |
 | Codex can't do the external code review (not installed, logged out, or its sandbox does not start) | Setup tells you up front and shows the fix commands when it knows them; runs skip the review automatically and say why. A failed sandbox check of the work also stops the switch from Claude to Codex. If Codex fails mid-review, the run restarts without it, keeping finished tasks. |
@@ -220,12 +241,12 @@ commits) come together: with the next important event, or after 30 minutes.
 | Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan draft (accept or revise), the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
 | You don't answer | Each critical question has a recommended answer, chosen with a reason, and a response time that fits it: 10 min for planner questions, 15 min for triage, 30 min for the plan draft, 60 min for the epic draft, the design review and the decision to implement (each question is shown again once before it ends; say "wait" for more). Then the recommendation is taken and the work continues to the end. `decide = 0` means: do not ask about implementation. Response times are the only autopilot setting: set them in the repository's `.autopilot/config` (committed) or your `~/.config/autopilot/config`. Installing software and credentials always wait for you. |
 | You ask about or change the run mid-way | The chat that started it stays in charge: it answers from the log and the branch's commits while the run continues. Code, plan or model changes go through a safe point: "pause after this task", change, "resume". `resume` refuses while ticked work has no commit, and lists the files to commit or discard. |
-| The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (Orca tab, tmux, WezTerm, kitty or iTerm2), which works for Claude Code, Codex or any other agent CLI. For a flow in an Orca chat with no tab, it sends the line with `orca agent send`. Otherwise it shows a desktop notification. The chat then posts the updates you missed. For a flow, the wake line is `autopilot: reattach to flow <flow>`, one per flow, and the chat continues with `AP flow next`. |
+| The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (tmux, WezTerm, kitty, iTerm2 or an Orca tab), which works for Claude Code, Codex or any other agent CLI. For a flow in an Orca chat with no tab, it sends the line with `orca agent send`. Otherwise it shows a desktop notification. The chat then posts the updates you missed. For a flow, the wake line is `autopilot: reattach to flow <flow>`, one per flow, and the chat continues with `AP flow next`. |
 | You change the account of the chat | Another `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, or a new `/login`, at any stage and with or without a limit. Autopilot moves the runs of the old account to the new one at once and does not wait for the old reset. See "After an Account Change" below. |
 | The host ends the chat | The supervisor does not belong to the chat. It starts as a user job with a clean environment: no `ORCA_*`, `CLAUDE_CODE_*` or other session variable, so the host has nothing to match when it ends the chat. The job is a LaunchAgent on macOS, `systemd-run --user` on Linux and a job breakaway on Windows (with no console window, so closing a window cannot stop the run), with a plain detached start as the last fallback. While a run is active, the supervisor also holds an idle-sleep assertion (`caffeinate` on macOS, `systemd-inhibit` on Linux, `SetThreadExecutionState` on Windows), so limit retries happen on time. A sleep that you start (lid close, sleep command) still stops the run until the machine wakes. `doctor --json` shows the launch method and the sleep guard of each active session, and `AP probe host-lifetime` checks what survives the end of a chat. |
 | A Codex session is resumed | ralphex resumes a Codex session through `codex_command` as `exec <options> resume <id> -`, so the wrapper must pass every argument on. The generated wrapper does. `doctor` lists an older generated wrapper (`AP upgrade-wrapper` writes it again and keeps its doc lists) and warns about a hand-written wrapper that may drop arguments. `AP probe codex-resume` checks with the real `codex` and `agrouter` that a resume keeps the session; it needs a classifier key and Codex quota. |
 | Run finished | Autopilot pushes the run branch and opens a pull request into the branch the run started from (for example `master` for a worktree run planned on `master`), or into the default branch when that branch is not on the remote. A `done` run opens a ready pull request. So does a stopped run with all tasks committed, no changed tracked file and finished (or skipped) reviews. Every other run opens a draft with the reasons. An open pull request is reused; a reused draft of a single plan stays a draft, so mark it ready on the host. It needs `gh` or `glab`; without them it pushes only. No config changes this: tell the chat "push only", "keep it local" or "open a draft" during the flow. |
-| Flow ends (any outcome) | A short report in two main parts: first every decision made without you (with why and how to change it), then the goal and what was done. An epic adds the "Epic" line (file, integration branch, final pull request) and the "Stories" table with each story's tasks; every flow lists the backlog items added and who answered each relayed question. A flow that ends at triage or at the epic gets a report too. Open items follow only when you must act. Saved next to the session state. |
+| Flow ends (any outcome) | A short report in two main parts: first every decision made without you (with why and how to change it), then the goal and what was done: a short summary with links to the code, then an explanation with diagrams. An epic adds the "Epic" line (file, integration branch, final pull request) and the "Stories" table with each story's tasks; every flow lists the backlog items added and who answered each relayed question. A flow that ends at triage or at the epic gets a report too. Open items follow only when you must act. Saved next to the session state. |
 
 In hosts that notify on background commands (Claude Code) the monitor runs
 in the background, so you can keep chatting during a run; elsewhere it runs
@@ -254,10 +275,11 @@ A session is lost when its supervisor is dead but the session did not end.
 | A usage-limit wait | A retry time in the future stays: the supervisor waits only the rest. When the time has passed, the runner starts at once. A limit that ralphex handles restores only the record. |
 | A queued "stop after this task" | It still stops the run at the next task end or review round end. |
 | An open question | In a flow, it stays open with the same id and timer. An answer that you give in between is kept. It goes to the runner only when the runner asks the same question again. Outside a flow, the new runner asks again with a new id and a new timer. |
+| A wait for the network | It goes on with its start time. When the network is on, the runner starts at once. |
 | The restart counters | They go on. |
 
 **Note:** a session that ended as `stopped` or `failed` restores nothing.
-It resumes with new counters, no queued stop and no limit wait.
+It resumes with new counters, no queued stop and no wait.
 
 A resume changes no file of the run folder first: no commit, no rebase and
 no plan edit. When a change must come first, autopilot says
@@ -305,18 +327,18 @@ and spends no tokens. It works the same in Claude Code, in Codex and in every
 other host: it needs no hook and no tool of the host.
 
 ```
-you start a run ─► the watchdog starts ─► one check each 2 minutes ─► lost run? ─► AP resume
-                                                  │
-                                                  └─ no work for 30 minutes ─► it ends
+you start work ─► the watchdog starts ─► one check each 2 minutes ─► lost run? ─► AP resume
+                                                 │
+                                                 └─ no work for 30 minutes ─► it ends
 ```
-**Note:** you start nothing. Each run and each planning session starts the
-watchdog when none runs.
+**Note:** you do not start it yourself. Each flow, run and planning session
+starts the watchdog when none runs.
 
 | Situation | Behavior |
 |---|---|
 | A supervisor dies | The next check resumes the session: the same flow, the same step. The chat shows `↻ The watchdog restarted the lost session ...`. |
 | The lost run waits for a usage limit | The watchdog waits until 2 minutes after the reset. |
-| You stopped the run or the flow, or the flow is finished | The watchdog leaves it alone. |
+| You stopped the run or the flow, or the flow is `done` or finished | The watchdog leaves it alone. |
 | The folder or a branch of the run is gone, or the folder is on another branch | It starts nothing. You get one wake line or notification. |
 | 3 restarts with no progress | The session becomes `failed`, and you get one wake line or notification. |
 | The plugin is updated | The next session start replaces the older watchdog. The runs continue. |
@@ -339,13 +361,14 @@ A user job keeps the watchdog alive. It needs no admin right.
 | Windows | a task with the same name in the Task Scheduler, with no console window | starts again in 5 minutes | starts at your login |
 | Other, or the system refuses the job | a detached process | stays off | stays off |
 
-**Note:** where the watchdog stays off, the next session start starts it. macOS
+**Note:** where the watchdog stays off, the next session start or `flow next`
+starts it. macOS
 can tell you that a new background item was added.
 
 | Command | Purpose |
 |---|---|
 | `AP watchdog status` | Does it run, when was its last check, which sessions does it look after |
-| `AP watchdog stop` | End the watchdog and remove its job. Your runs continue. No wake line comes until the next session start or wake-up starts it again. |
+| `AP watchdog stop` | End the watchdog and remove its job. Your runs continue. No wake line of the watchdog comes until the next session start, `flow start`, `flow next` or wake-up starts it again. |
 
 Before you uninstall the plugin, run `AP watchdog stop`. Otherwise the job file
 can stay on your machine.
@@ -367,8 +390,33 @@ then records the new reset or prints what to continue: the chat sends the
 brief to each lost worker (Claude Code) or starts a new one. For a reset more
 than 6 hours away, the chat asks you first.
 
-For the other wake lines, see "Waking the Chat" in
-[control.md](skills/autopilot/references/control.md).
+For the other wake lines, see "Sleep and Network Loss" below and "Waking the
+Chat" in [control.md](skills/autopilot/references/control.md).
+
+### Sleep and Network Loss
+
+After a sleep of the laptop, the network can be off for a time. A run, a worker
+or the chat can then end with a network error. Autopilot waits for the network
+and goes on by itself, with no model call and no setting.
+
+```
+network off ─┬─► the run ─────► the supervisor waits ─► same step, no restart used
+             ├─► the CI wait ─► flow next waits ──────► next lookup
+             └─► the chat ────► the watchdog waits ───► wake line ─► the chat goes on
+```
+**Note:** each line is one part that the loss can stop, and who waits for it.
+
+| Situation | Behavior |
+|---|---|
+| A run cannot reach Claude or Codex | It waits and tries again: after 30 seconds, then with pauses of up to 5 minutes. You get one line at the start and one when the work goes on. After 24 hours with no progress the run is `failed`: `AP resume <session>` continues it. |
+| The CI checks of a pull request cannot be read | The lookup goes on when the network is back. |
+| A worker ends with a network error | The chat checks what is done and continues the worker. |
+| The chat ends, and nothing of the flow runs (the idle wake-up) | After 10 minutes the watchdog sends a wake line, then 3 more, 30 minutes apart. The time while the machine sleeps does not count, and the network must be on. The cause does not matter: a lost network, an API error or a closed window. |
+| The flow gets no idle wake-up | It is stopped, `done` or reported, it had no activity for 24 hours, or it waits for you or for a usage limit. |
+
+The network check opens one connection: to the API, for CI to the Git host, or to
+your proxy. It sends no data. "Sleep and Network Loss" in
+[recovery.md](skills/autopilot/references/recovery.md) has the details.
 
 ### After an Account Change
 
@@ -484,6 +532,8 @@ every flag.
 | `flow handoff` | A worker ends, and the driver waits for its session, its question or the checks of its pull request |
 | `flow wake` | Record when the chat of a limited flow must wake (`--at`), or fire that wake-up: account check, quota probe, then the new reset or the `flow recover` plan (`--fire`) |
 | `flow cleanup` | Remove the run worktree and branches of a SIMPLE flow after the merge of its pull request |
+| `flow done` | Make a flow `done` by hand, for example one that ended with no publish |
+| `mark-reported --flow` | The final report is written: the hooks ask for it no more |
 | `flow rebuild` | Bring a lost flow back: from the state mirror, else an epic flow from its Git branches |
 | `flow recover` | What continues a flow after a kill: one action (`finish-op`, `watch`, `resume`, `continue`, `new-worker` or `blocked`) and a brief for each lost part. It changes nothing |
 | `resume` | Start a stopped, failed or lost session again, a run or a plan session |
@@ -491,7 +541,7 @@ every flag.
 | `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
 | `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
 | `probe account-resume` | A manual check that a session resumes under another account folder. It makes two model calls |
-| `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request |
+| `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request and move the finished epic to `docs/designs/completed/` |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `tools`, `classifier`, `notifications`, `setup-check`, `config-changes` | The file work and the checks of [Setup](#setup): check the tools, write the classifier lines, set up ralphex notifications, check the setup by use, and handle the changed settings of a new version. They print no secret |
 | `backlog add`, `backlog list` | Write a backlog item, list the items |
@@ -516,17 +566,17 @@ it. See "Which Account Is Limited" in
 | `templates`, `configfile`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, atomic writes of config files, routing docs and the wrapper (`set-docs`, `upgrade-wrapper`), tool versions, host capabilities, `doctor` |
 | `setupcli`, `userconfig`, `classifier`, `notify`, `findcli`, `toolcheck`, `tools`, `gate`, `setupcheck`, `routecheck` | the setup commands: the global configs, the classifier key lines, ralphex notifications, the runner lookup, the tool checks, the gate for new work, the final check and its paid router decision |
 | `templaterecord`, `configvalid`, `configchanges`, `configwrite` | the questions after a new version: the record of the config templates, the validity check, the open changes and the write of one change |
-| `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `control` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, stop and resume |
+| `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `readiness`, `control`, `resumematch` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, the reasons for a draft, stop and resume, the checks of the session resume |
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
-| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `flowtext`, `recover`, `recoverbrief`, `recovertext`, `questions`, `steps`, `designstart`, `epicmerge`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
+| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `flowtext`, `flowdone`, `recover`, `recoverbrief`, `recovertext`, `questions`, `steps`, `designstart`, `epicmerge`, `designmove`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the end of a flow, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the move of a finished epic, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
 | `account`, `chataccount`, `quota`, `quotadisk` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
 | `acctswitch`, `switchreport`, `sessioncarry` | the account switch: move the sessions to the new account of the chat, the `ACCOUNT CHANGED` text, and the copy of the conversation files in `resume` |
 | `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume`, `probeaccount` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, and the checks `probe host-lifetime`, `probe codex-resume` and `probe account-resume` |
 | `guard`, `watchdog`, `watchdogjob` | the watchdog: the guard record and the progress of a session, the checks and restarts, the user job on each system |
-| `wakeplan`, `wakecmd`, `waitcli` | the wake-up at a limit reset: the wake record of a flow, `flow wake` and its parser |
-| `grouped`, `handoff`, `ciwait`, `loginwait` | less model use and the login pause: held updates, the handoff of a wait, the CI checks, the login status and its question |
+| `wakeplan`, `wakecmd`, `waitcli`, `idlewake` | the wake-up at a limit reset: the wake record of a flow, `flow wake` and its parser; the wake-up of an idle flow |
+| `grouped`, `handoff`, `ciwait`, `loginwait`, `netwait` | less model use and the waits: held updates, the handoff of a wait, the CI checks, the login status and its question, the network error of a CLI and the network check |
 | `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
-| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor), `login` (the pause on an expired login) |
+| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor), `login` (the pause on an expired login), `network` (the wait for a lost network) |
 | `cli` | the argparse parser and `main` |
 
 The full module table and the import order are in "Code Layout" in
@@ -696,7 +746,7 @@ as it was.
 | `ralphex.windows` or `ralphex` (v1.7.0-windows.6+ recommended) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume, v1.7.0-windows.6 the session resume after a restart |
 | `agrouter` (v1.0.0+ recommended) + classifier key | model routing (optional: runs work with fixed models too); v1.0.0 names who set each model and effort |
 | `claude` and/or `codex` CLI, logged in | the models doing the work |
-| [code-explainer](../code-explainer/) (optional) | the plan report in the full run and the "what was done" bullets in the final report; a compact built-in summary is used without it |
+| [code-explainer](../code-explainer/) (optional) | the style of each report (`explain-summarize`): a short summary with links, then an explanation with diagrams. The reports are the explanation of an epic or a plan, the final report, a setup, failure, recovery, limit, plan check or review report, and "what did it build?". A compact built-in report with the same layout is used without it. The pull request description uses its `summarize` |
 
 ## Install
 
@@ -705,7 +755,7 @@ Claude Code:
 ```bash
 claude plugin marketplace add svtlv/cc-stuff
 claude plugin install autopilot@svtlv-cc-stuff
-claude plugin install code-explainer@svtlv-cc-stuff   # optional, for plan reports
+claude plugin install code-explainer@svtlv-cc-stuff   # optional, for the reports
 ```
 
 Codex:
@@ -713,15 +763,18 @@ Codex:
 ```bash
 codex plugin marketplace add svtlv/cc-stuff
 codex plugin add autopilot@svtlv-cc-stuff
-codex plugin add code-explainer@svtlv-cc-stuff        # optional
+codex plugin add code-explainer@svtlv-cc-stuff        # optional, for the reports
 ```
 
 Local development: `claude --plugin-dir ./autopilot`.
 
+Autopilot works in any terminal and in any agent host. Orca is optional: it
+only adds one more way to wake an idle chat.
+
 Any other agent host that loads `SKILL.md` skills (Gemini CLI, OpenCode,
 Cursor, Copilot, ...): copy or symlink the five directories in
 `autopilot/skills/` side by side into the host's skills directory (they
-reference each other with `../`), plus `code-explainer/skills/*` for plan
+reference each other with `../`), plus `code-explainer/skills/*` for the
 reports. Invoke them by name ("use the autopilot skill to add caching").
 
 The skills adapt to what the host can do, not to its name:
@@ -741,14 +794,15 @@ autopilot commands; session state falls back to `.git/autopilot` (the main
 checkout's `.git`, shared by all its worktrees) when the home directory is
 not writable. The host and the executor are independent:
 a Codex or Gemini host can drive runs executed by Claude Code, and the
-other way round.
+other way round. To give another host its own tools, see "Add a New Host" in
+[hosts.md](skills/autopilot/references/hosts.md).
 
 ## Limitations
 
 - Native Windows scripts use Python (`py -3` or `python`) and the
   `codex-agrouter.cmd` + `.py` wrapper. See the
   [Windows guide](skills/autopilot/references/windows.md). CI runs the driver
-  suite on Windows and Linux; real ralphex/model calls still need an
+  suite on Windows, Linux and macOS; real ralphex/model calls still need an
   integration run.
 - A Codex session resume through the generated wrapper is checked with the real
   CLIs on macOS only (codex 0.174.0, agrouter v1.0.2). Run `AP probe
@@ -760,13 +814,17 @@ other way round.
 - Planning runs through the runner's numbered-answer fallback, so the
   planner's questions arrive as plain text, not a fuzzy picker.
 - Waking by typing needs a terminal that can be typed into from outside
-  (Orca, tmux, WezTerm, kitty or iTerm2). A flow in an Orca chat gets the line with
-  `orca agent send`. Elsewhere you get a desktop notification on macOS
+  (tmux, WezTerm, kitty, iTerm2 or Orca). A flow in an Orca chat gets the line with
+  `orca agent send`. In every other terminal you get a desktop notification on macOS
   and Linux, none on Windows. A closed terminal leaves the run going; the
   hooks or the `autopilot-run` skill pick it up in the next chat in the repository.
 - The wake-up at a limit reset needs a flow and the reset time of a runner
   limit. A run with no flow, a limit that gives its reset only as text (with no
-  record of the CLI on disk), and a limit of the chat alone get no wake-up.
+  record of the CLI on disk), and a limit of the chat alone get no such wake-up.
+  The idle wake-up does not know the reset time.
+- The wait for a lost network knows fixed error texts of Claude and Codex, which
+  are not yet checked with a real network loss. Another text gets the normal
+  restarts.
 - Restarts rely on the runner resuming from the first unchecked task. A run
   in a new worktree restarts in place in its folder; the folder is kept
   after the run for review, until `AP flow cleanup` removes it after the

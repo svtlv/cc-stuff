@@ -122,27 +122,29 @@ class DocsLayout(Repo):
     def test_empty_repository(self):
         found = layout.detect_layout(str(self.repo))
         self.assertEqual({name: f['exists'] for name, f in found['folders'].items()},
-                         dict.fromkeys(('designs', 'plans', 'completed', 'backlog',
-                                        'architecture'), False))
+                         dict.fromkeys(('designs', 'designs_completed', 'plans', 'completed',
+                                        'backlog', 'architecture'), False))
         self.assertEqual(found['folders']['plans']['path'], 'docs/plans')
         self.assertEqual(found['plans_dir_source'], 'default')
-        self.assertTrue(found['folders']['architecture']['optional'])
+        self.assertEqual([name for name, f in found['folders'].items() if f.get('optional')],
+                         ['designs_completed', 'architecture'])
         self.assertEqual(found['missing'], EMPTY_MISSING)
         self.assertEqual(found['context_files'], [])
         self.assertEqual(found['problems'], [])
         self.assertFalse(any(found['files'].values()))
 
     def test_each_folder_is_detected(self):
-        for name, path in (('designs', 'docs/designs'), ('plans', 'docs/plans'),
-                           ('completed', 'docs/plans/completed'), ('backlog', 'docs/backlog'),
-                           ('architecture', 'docs/architecture')):
+        for name, path in (('designs', 'docs/designs'),
+                           ('designs_completed', 'docs/designs/completed'),
+                           ('plans', 'docs/plans'), ('completed', 'docs/plans/completed'),
+                           ('backlog', 'docs/backlog'), ('architecture', 'docs/architecture')):
             with self.subTest(folder=name):
                 (self.repo / path).mkdir(parents=True)
                 found = layout.detect_layout(str(self.repo))
                 self.assertTrue(found['folders'][name]['exists'])
                 self.assertNotIn(path, found['missing'])
-                # the optional architecture folder is never missing
-                self.assertNotIn('docs/architecture', found['missing'])
+                for optional in ('docs/architecture', 'docs/designs/completed'):  # never missing
+                    self.assertNotIn(optional, found['missing'])
         self.assertEqual(layout.detect_layout(str(self.repo))['missing'], ['docs/backlog/README.md'])
         self.write('docs/backlog/README.md', '# Backlog\n')
         found = layout.detect_layout(str(self.repo))
@@ -191,6 +193,7 @@ class DocsLayout(Repo):
         # the plans folder holds completed/, so it needs no .gitkeep
         self.assertFalse((self.repo / 'docs/plans/.gitkeep').exists())
         self.assertFalse((self.repo / 'docs/architecture').exists())
+        self.assertFalse((self.repo / 'docs/designs/completed').exists())
         readme = (self.repo / 'docs/backlog/README.md').read_text(encoding='utf-8')
         self.assertTrue(readme.startswith('# Backlog navigation\n'))
         for heading in layout.BACKLOG_HEADINGS.values():

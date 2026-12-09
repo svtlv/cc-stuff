@@ -7,9 +7,11 @@ from .ini import cli_config_paths, runner_settings
 from .plancheck import TASK_HEADER_RE, scan
 
 DESIGNS_DIR = 'docs/designs'
+DESIGNS_COMPLETED = f'{DESIGNS_DIR}/completed'  # the finished epics: design publish makes it
 BACKLOG_DIR = 'docs/backlog'
 ARCHITECTURE_DIR = 'docs/architecture'
 DEFAULT_PLANS_DIR = 'docs/plans'
+OPTIONAL_FOLDERS = ('architecture', 'designs_completed')  # never missing, never made by --create
 ROOT_CONTEXT = ('CLAUDE.md', 'AGENTS.md')
 # the section that every run adds to its plan: it holds no checkbox, so it is no task
 SAFETY_HEADING = '## Safety rules for every task (autopilot)'
@@ -67,13 +69,14 @@ def detect_layout(repo):
     plans, source = plans_dir(repo)
     completed = f'{plans}/completed'
     folders = {
-        'designs': DESIGNS_DIR, 'plans': plans, 'completed': completed,
-        'backlog': BACKLOG_DIR, 'architecture': ARCHITECTURE_DIR,
+        'designs': DESIGNS_DIR, 'designs_completed': DESIGNS_COMPLETED, 'plans': plans,
+        'completed': completed, 'backlog': BACKLOG_DIR, 'architecture': ARCHITECTURE_DIR,
     }
     out = {'repo': str(root), 'plans_dir_source': source, 'folders': {}, 'problems': []}
     for name, path in folders.items():
         out['folders'][name] = {'path': path, 'exists': (root / path).is_dir()}
-    out['folders']['architecture']['optional'] = True
+    for name in OPTIONAL_FOLDERS:
+        out['folders'][name]['optional'] = True
     readme = f'{BACKLOG_DIR}/README.md'
     out['files'] = {name: (root / name).is_file() for name in ROOT_CONTEXT + (readme,)}
     arch = root / ARCHITECTURE_DIR
@@ -87,7 +90,7 @@ def detect_layout(repo):
             f'(default {DEFAULT_PLANS_DIR})')
     # on that problem --create makes nothing at or below the designs folder
     out['missing'] = [path for name, path in folders.items()
-                      if name != 'architecture' and not out['folders'][name]['exists']
+                      if name not in OPTIONAL_FOLDERS and not out['folders'][name]['exists']
                       and (designs_ok or not inside(root / path, root / DESIGNS_DIR))]
     if not out['files'][readme]:
         out['missing'].append(readme)
@@ -97,8 +100,8 @@ def detect_layout(repo):
 def create_layout(repo):
     """Make the missing folders (.gitkeep in empty ones) and the backlog README skeleton.
 
-    It never makes docs/architecture (optional, written by people) and never makes the
-    designs folder inside the plans folder.
+    It never makes an optional folder (docs/architecture is written by people) and never makes
+    the designs folder inside the plans folder.
     """
     root = Path(repo)
     before = detect_layout(repo)
@@ -116,7 +119,7 @@ def create_layout(repo):
         created.append(f'{BACKLOG_DIR}/README.md')
     for name, info in before['folders'].items():
         folder = root / info['path']
-        if name != 'architecture' and folder.is_dir() and not any(folder.iterdir()):
+        if name not in OPTIONAL_FOLDERS and folder.is_dir() and not any(folder.iterdir()):
             (folder / '.gitkeep').write_text('', encoding='utf-8')
             created.append(f"{info['path']}/.gitkeep")
     return dict(detect_layout(repo), created=created)

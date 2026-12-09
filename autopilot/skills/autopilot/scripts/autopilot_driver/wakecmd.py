@@ -50,7 +50,7 @@ def arm(flow, at, reason=None):
     if when is None:
         raise flows.FlowError(f'--at: bad time {at!r}: give epoch seconds, or ISO text such as '
                               '2026-12-08T15:02:00+01:00')
-    record, changed = wakeplan.arm(flow, when, ' '.join((reason or '').split()) or REASON)
+    record, changed = wakeplan.arm(flow, when, common.one_line(reason) or REASON)
     return {'flow': flow, 'changed': changed, 'pending': wakeplan.pending(record),
             'at': record['at'], 'at_iso': local_iso(record['at']), 'reset': record['reset'],
             'reason': record['reason'], 'cli': record['cli'], 'session': record['session']}
@@ -60,7 +60,7 @@ def arm(flow, at, reason=None):
 
 def nothing_to_fire(info, record):
     """Why a fire writes nothing and only prints the plan, or None."""
-    if info.get('state') in flows.STOP_STATES:
+    if info.get('state') in flows.QUIET_STATES:
         return f"the flow is {info['state']}"
     if not record:
         return 'no wake-up is armed'

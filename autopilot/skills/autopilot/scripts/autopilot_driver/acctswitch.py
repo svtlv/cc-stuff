@@ -50,7 +50,7 @@ import time
 
 from . import (
     account, capabilities, chataccount, common, control, jobs, journal, sessions, uncommitted)
-from .flows import FlowError, step_id, STOP_STATES
+from .flows import FlowError, QUIET_STATES, step_id
 
 KIND = 'account-switch'
 SWITCH_STEPS = ('stop', 'resume')  # of one move: the steps are stop-<session>, resume-<session>
@@ -123,8 +123,8 @@ def moving(meta, info):
 
 
 def stops(info):
-    """True for a flow that stops or is stopped: nothing of it moves."""
-    return info.get('state') in STOP_STATES
+    """True for a flow that stops, is stopped or is done: nothing of it moves."""
+    return info.get('state') in QUIET_STATES
 
 
 def scan(holder, info):

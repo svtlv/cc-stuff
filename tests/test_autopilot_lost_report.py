@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
-from autopilot_driver import common, flows, guard, hooks, recover, watch, watchdog  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, flowdone, flows, guard, hooks, recover, watch, watchdog)
 import test_autopilot_guard as guards  # noqa: E402  (module imports: their tests do not run twice)
 import test_autopilot_watchdog as watchdogs  # noqa: E402
 from test_autopilot_guard import FLOW, LOST, NEW, NEWER, OLD, T  # noqa: E402
@@ -77,7 +78,7 @@ class LostCase(watchdogs.CheckCase):
         out = io.StringIO()
         data = json.dumps({'session_id': chat, 'cwd': str(self.repo)})
         with mock.patch.object(sys, 'stdin', io.StringIO(data)), \
-                mock.patch.object(hooks.time, 'sleep'), contextlib.redirect_stdout(out):
+                guards.own_sleep(hooks, mock.Mock()), contextlib.redirect_stdout(out):
             hooks.cmd_hook(argparse.Namespace(event=event))
         if not out.getvalue():
             return ''
@@ -286,7 +287,7 @@ class RunHooks(LostCase):
     def test_a_new_chat_hears_of_a_lost_session_and_resumes_it(self):
         self.session()
         text = self.hook(chat='chat-2')
-        self.assertIn(f'autopilot run session {OLD} ({guards.PLAN}) is lost, its supervisor is '
+        self.assertIn(f'autopilot run session {OLD} ({self.plan}) is lost, its supervisor is '
                       f'gone (last write {STAMP}); 0 update(s) not posted yet. Another chat '
                       f'started it. Resume it first: run `{AP} resume {OLD}` and start `{AP} next '
                       '<the session that it returns>` in the background.', text)
@@ -305,7 +306,7 @@ class RunHooks(LostCase):
         self.assertIn(f'`{AP} mark-reported {OLD}`', text)
         self.assertEqual(self.hook('stop', chat='chat-2'), '')
         with contextlib.redirect_stdout(io.StringIO()):
-            hooks.cmd_mark_reported(argparse.Namespace(session=OLD))
+            flowdone.cmd_mark_reported(argparse.Namespace(session=OLD, flow=None))
         self.assertEqual(self.hook('stop') + self.hook(), '')
 
     def test_a_folder_that_the_user_must_look_at(self):
@@ -319,7 +320,7 @@ class RunHooks(LostCase):
         self.session()
         new = self.restart()
         text = self.hook()
-        self.assertIn(f'autopilot run session {new} ({guards.PLAN}) goes on for session {OLD} '
+        self.assertIn(f'autopilot run session {new} ({self.plan}) goes on for session {OLD} '
                       f'(last write {STAMP}) and is running; no chat is watching it', text)
         self.assertNotIn(f'resume {OLD}', text)
         self.assertIn(f'start `{AP} next {new} --catch-up` in the background', self.hook('stop'))

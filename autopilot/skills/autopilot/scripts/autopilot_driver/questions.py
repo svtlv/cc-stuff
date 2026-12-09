@@ -18,19 +18,29 @@ import time
 from pathlib import Path
 
 from . import common, delivery, qshow
-from .common import OTHER, now, read_json
+from .common import DRAFT_ACTIONS, now, one_line, read_json, YESNO
 from .timing import fmt_duration, load_policy, NOT_ASKED, parse_duration
-from .watch import one_line, queue_lock
+from .watch import queue_lock
 from .design import blob_hash, flow_design_rel
+from .answers import answer_to, AnswerError
 from .delivery import (
     find_session, flow_log, move_questions, OPEN, open_prompt_of, prompt_question, save, STALE)
-from .qshow import DRAFT_ACTIONS, never_expires, prompt_shape, YESNO
+from .qshow import never_expires, prompt_shape
+from .flowdone import reopen
 from .flows import (
+    DONE,
     FlowError, flow_questions, load_flow, renew_lease, require_flow,
     run_flow_command, story_label, unanswered, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
 NEEDS_RECOMMENDATION = ('choice', 'yesno', 'draft')
+MISSING = 'give --choice N or --text'
+QUEUE_WORDS = {  # what `question answer` says when the answer is missing: see answers.answer_to
+    'draft': 'a draft takes --action accept|revise|edited|reject (or --choice 1-4)',
+    'revise': 'revise needs --text with the revision text',
+    'yesno': 'a yes/no question takes --choice 1 (yes) or 2 (no), or --text yes|no',
+    'question': MISSING, 'choice': MISSING, 'text': MISSING,
+}
 QID_RE = re.compile(r'(?P<flow>[A-Za-z0-9][A-Za-z0-9._-]*)\.q(?P<n>[0-9]+)')
 POLL_S = float(os.environ.get('AUTOPILOT_QUESTION_POLL_S', 1))  # `question wait` checks
 
@@ -50,54 +60,30 @@ def parse_qid(qid):
 def resolve(q, choice=None, action=None, text=None):
     """The answer {choice, action, text, summary} to q from the answer flags.
 
-    The same rules as build_answer, so every answer the queue keeps can be sent to a
-    session prompt: yes/no are options 1 and 2, a draft takes an action (revise with its
-    text), a choice takes an option (other text only with the Other option).
+    The rule is answers.answer_to, as for a session prompt. The queue also takes a draft action
+    as --choice 1-4 and a yes or no as --text.
     """
     kind, opts = q['kind'], q.get('options') or []
-    text = one_line(text) or None if text is not None else None
-    if kind == 'draft':
-        if choice is not None:
-            if action is not None:
-                raise QuestionError('give --choice or --action, not both')
-            if not 1 <= choice <= len(DRAFT_ACTIONS):
-                raise QuestionError('choice must be 1-4: accept, revise, edited, reject')
-            action = DRAFT_ACTIONS[choice - 1]
-        if action not in DRAFT_ACTIONS:
-            raise QuestionError('a draft takes --action accept|revise|edited|reject '
-                                '(or --choice 1-4)')
-        if action == 'revise' and not text:
-            raise QuestionError('revise needs --text with the revision text')
-        return {'choice': DRAFT_ACTIONS.index(action) + 1, 'action': action, 'text': text,
-                'summary': action + (f': {text}' if text else '')}
-    if action is not None:
+    if kind == 'draft' and choice is not None:
+        if action is not None:
+            raise QuestionError('give --choice or --action, not both')
+        if not 1 <= choice <= len(DRAFT_ACTIONS):
+            raise QuestionError('choice must be 1-4: accept, revise, edited, reject')
+        action = DRAFT_ACTIONS[choice - 1]
+    elif kind != 'draft' and action is not None:
         raise QuestionError(f'--action is only for a draft; this question is a {kind}')
-    if kind == 'yesno':
-        if choice is None and text:
-            choice = {'yes': 1, 'y': 1, 'no': 2, 'n': 2}.get(text.lower())
-        if choice not in (1, 2):
-            raise QuestionError('a yes/no question takes --choice 1 (yes) or 2 (no), '
-                                'or --text yes|no')
-        return {'choice': choice, 'action': None, 'text': None, 'summary': YESNO[choice - 1]}
-    if choice is not None:
-        if not opts:
-            raise QuestionError('this question has no options: give --text')
-        if not 1 <= choice <= len(opts):
-            raise QuestionError(f'choice must be 1-{len(opts)}')
-        return {'choice': choice, 'action': None, 'text': None, 'summary': opts[choice - 1]}
-    if not text:
-        raise QuestionError('give --choice N or --text')
-    if kind == 'choice':
-        if text in opts:
-            return {'choice': opts.index(text) + 1, 'action': None, 'text': None,
-                    'summary': text}
-        if OTHER not in opts:
-            raise QuestionError('give --choice N, or --text matching an option')
-    return {'choice': None, 'action': None, 'text': text, 'summary': text}
+    if kind == 'yesno' and choice is None:
+        choice = {'yes': 1, 'y': 1, 'no': 2, 'n': 2}.get(one_line(text).lower())
+    elif kind not in ('draft', 'yesno') and choice is not None and not opts:
+        raise QuestionError('this question has no options: give --text')
+    try:
+        return answer_to(kind, opts, QUEUE_WORDS, choice, action, text)
+    except AnswerError as exc:
+        raise QuestionError(str(exc)) from None
 
 
 def recommendation(q, number, text):
-    """The recommended answer of a new question; refused when build_answer could not use it."""
+    """The recommended answer of a new question; refused when it is no answer to q."""
     try:
         if q['kind'] == 'draft':
             action = None
@@ -304,6 +290,9 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
     file's revision as accepted (design start takes only that revision).
     """
     info = require_flow(flow)
+    if info.get('state') == DONE:  # a done flow shows no question
+        with common.file_lock(common.flow_dir(flow) / 'flow.lock'):
+            reopen(flow, 'a new question comes in it')
     review = design_review(flow, info, approve_design, kind) if approve_design else None
     if review:
         if decision == 'decide':  # `decide = 0` answers it unasked: never approve an epic so

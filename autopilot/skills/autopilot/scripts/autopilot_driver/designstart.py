@@ -10,7 +10,7 @@ from . import common, journal
 from .backlog import mark_landed, write_pending
 from .common import now
 from .design import (
-    blob_hash, check_design, design_problem, design_rel, parse_steps, render_steps, story_text)
+    blob_hash, check_design, design_problem, parse_steps, render_steps, story_text)
 from .flows import (
     FlowError, edit_flow, ready_steps, require_flow, run_flow_command, set_design, with_lease)
 from .gitlock import git_lock, require_launch

@@ -182,7 +182,8 @@ def restore_paths(repo, paths):
         if code != 0:
             problems.append(out[-200:])
     if new:
-        common.run_quiet(['git', 'rm', '-q', '--cached', '--ignore-unmatch', '--', *new], cwd=repo)
+        # -f: also a file that changed after it was staged
+        common.run_quiet(['git', 'rm', '-qf', '--cached', '--ignore-unmatch', '--', *new], cwd=repo)
     for p in new:
         f = repo / p
         try:

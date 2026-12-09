@@ -6,29 +6,21 @@ import subprocess
 import sys
 import tempfile
 
+from . import hostenv
+
 ON_WINDOWS = os.name == 'nt'
 
 
 def detect_host():
     """Best-effort hint about the agent host running this script.
 
-    It reads the launcher environment, so it runs before `hostenv.clean_env()` removes the
-    session variables (the clean environment of the supervisor and the runner is in `hostenv`).
+    The facts of each host are in `hostenv.HOSTS`. It reads the launcher environment, so it runs
+    before `hostenv.clean_env()` removes the session variables.
     """
-    env = os.environ
-    if env.get('CLAUDECODE') or env.get('CLAUDE_CODE_SESSION_ID'):
-        name = 'claude-code'
-    elif env.get('CODEX_THREAD_ID') or env.get('CODEX_SANDBOX'):
-        name = 'codex'
-    elif env.get('GEMINI_CLI'):
-        name = 'gemini-cli'
-    elif env.get('OPENCODE'):
-        name = 'opencode'
-    else:
-        name = 'unknown'
-    sandboxed = bool(env.get('CODEX_SANDBOX') or env.get('CODEX_SANDBOX_NETWORK_DISABLED'))
-    return {'name': name, 'sandboxed': sandboxed,
-            'network_disabled': bool(env.get('CODEX_SANDBOX_NETWORK_DISABLED'))}
+    name = next((host.name for host in hostenv.HOSTS if hostenv.any_set(host.markers)), 'unknown')
+    offline = any(hostenv.any_set(host.no_network) for host in hostenv.HOSTS)
+    sandboxed = offline or any(hostenv.any_set(host.sandbox) for host in hostenv.HOSTS)
+    return {'name': name, 'sandboxed': sandboxed, 'network_disabled': offline}
 
 
 def alive_by_api(pid):

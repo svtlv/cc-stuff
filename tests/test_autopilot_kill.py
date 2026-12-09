@@ -35,7 +35,7 @@ DRIVER_DOC = ROOT / 'autopilot/skills/autopilot/references/driver.md'
 sys.path.insert(0, str(SCRIPTS))
 from autopilot_driver import (  # noqa: E402
     backlog, chataccount, cleanup, common, delivery, designstart, epicmerge, flows, gate, gitlock,
-    journal, procinfo, publish, questions, runcmd, sessions, steps)
+    journal, layout, procinfo, publish, questions, runcmd, sessions, steps)
 from autopilot_driver.supervisor import Supervisor  # noqa: E402
 from autopilot_driver.worktree import porcelain_paths  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -173,13 +173,15 @@ def remove_folder(tmp):
 
 
 class KillCase(unittest.TestCase):
-    """A test with its own temporary folder and state folder."""
+    """A test with its own temporary folder, state folder and plan path. `AP resume` looks at the
+    processes of the whole machine, so a plan name that another test run has too can match."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(remove_folder, tmp)
         self.dir = Path(tmp.name).resolve()
         self.state = self.dir / 'state'
+        self.plan = f'docs/plans/20261206-catalog-{self.dir.name}.md'
         # the mirror is on for the temporary repositories below this folder only
         patcher = mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': str(self.state),
                                                'AUTOPILOT_MIRROR_FENCE': str(self.dir)})
@@ -1667,7 +1669,7 @@ class Publish(KillCase):
             path.parent.mkdir(parents=True)
             path.write_text(SMALL, encoding='utf-8')
             flow = flows.start_flow('complex', 'build the digest platform', str(repo))['flow']
-            flows.accept_design(flow, {'path': flows.design_rel(path, repo),
+            flows.accept_design(flow, {'path': layout.rel(repo, path),
                                        'blob': flows.blob_hash(path.read_bytes())}, 'user')
             designstart.start_epic(flow, path)
             wt = Path(steps.open_step(flow, '1')['worktree'])

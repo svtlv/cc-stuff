@@ -25,15 +25,16 @@ import contextlib
 import os
 from pathlib import Path
 
-from . import acctswitch, ciwait, common, guard, sessions
+from . import acctswitch, ciwait, common, guard, netwait, sessions
 from .acctswitch import session_folder
-from .common import read_json
+from .common import one_line, read_json
 from .flows import (
-    FlowError, edit_flow, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
+    DONE, FlowError, edit_flow, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
     step_id, story_label)
 from .waiting import held_claims
-from .watch import answer_pending, claimed, events_since, one_line
+from .watch import answer_pending, claimed, events_since
 
+ENDED_FLOW = ('stopped', DONE)  # a flow in which the driver waits for nothing
 NEXT_MAX = 500  # the --next text is a short note for the brief, not a document
 
 
@@ -123,7 +124,7 @@ def needed(flow, info, metas):
     needs no worker.
     """
     out, steps = [], info.get('steps') or {}
-    if info.get('state') == 'stopped':
+    if info.get('state') in ENDED_FLOW:
         return out
     for label, claim in held_claims(info).items():
         step = step_id(claim.get('step'))
@@ -142,10 +143,11 @@ def poll_checks(flow):
     each poll.
 
     The lookup runs outside the flow lock. Its result goes only to the handoff that asked for
-    it: a claim that came meanwhile ended that one.
+    it: a claim that came meanwhile ended that one. After a failed lookup, the network check to the
+    host of the request tells whether it counts as an error.
     """
     info = load_flow(flow) or {}
-    if info.get('state') == 'stopped':
+    if info.get('state') in ENDED_FLOW:
         return
     repo, steps = info.get('repo'), info.get('steps') or {}
     for label, claim in held_claims(info).items():
@@ -154,13 +156,14 @@ def poll_checks(flow):
                 or not ciwait.poll_due(asked, common.now()):
             continue
         seen = ciwait.look_up(asked['ci'], repo if repo and os.path.isdir(repo) else None)
+        network = seen is not None or netwait.online(asked['ci'])
         with contextlib.suppress(FlowError, common.LockTimeout):  # the next poll asks again
             with edit_flow(flow) as fresh:
                 mine = (fresh.get('workers') or {}).get(label) or {}
                 record = mine.get('handoff') or {}
                 if mine.get('state') == 'active' \
                         and (record.get('ci'), record.get('t')) == (asked['ci'], asked['t']):
-                    record['checks'] = ciwait.advance(record, seen, common.now())
+                    record['checks'] = ciwait.advance(record, seen, common.now(), network)
 
 
 def driver_waits(info, metas):
@@ -187,11 +190,12 @@ def driver_waits(info, metas):
 def record(flow, worker, text, session=None, question=None, ci=None):
     """`flow handoff`: store on the claim of worker what it waits for and what comes next."""
     info = require_flow(flow)
-    if info.get('state') == 'stopped':
-        raise FlowError(f'flow {flow} is stopped: release the claim, there is nothing to wait for')
+    if info.get('state') in ENDED_FLOW:
+        raise FlowError(f"flow {flow} is {info['state']}: release the claim, there is nothing to "
+                        'wait for')
     worker = (worker or '').strip()
     claim = active_claim(info, flow, worker)
-    text = ' '.join((text or '').split())[:NEXT_MAX]
+    text = one_line(text)[:NEXT_MAX]
     if not text:
         raise FlowError('--next is empty: say in one line what the next worker does')
     step = step_id(claim.get('step'))

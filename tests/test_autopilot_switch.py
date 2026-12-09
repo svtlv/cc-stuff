@@ -42,8 +42,6 @@ class SwitchCase(accounts.SwitchCase):
 
     def setUp(self):
         super().setUp()
-        for name in [n for n in os.environ if n.startswith('ORCA_')]:
-            del os.environ[name]  # SwitchCase of the account tests puts the environment back
         os.environ['RALPHEX_CONFIG_DIR'] = str(self.tmp_home / 'none')
         self.repo = self.tmp_home / 'repo'
         self.repo.mkdir()
@@ -289,8 +287,8 @@ class WhichSessions(SwitchCase):
             self.session(f's{n}', self.profile('A'), status=status, step=str(n))
         self.assert_stays(self.switched('A', 'B', holder=flow))
 
-    def test_a_flow_that_stops_moves_nothing(self):
-        for state in flows.STOP_STATES:
+    def test_a_flow_that_stops_or_is_done_moves_nothing(self):
+        for state in flows.QUIET_STATES:
             with self.subTest(state):
                 flow = self.one('A', 'B')
                 with flows.edit_flow(flow) as info:
@@ -1999,8 +1997,8 @@ class RealResume(resumes.ResumeCase):
 
     def test_ticked_work_with_no_commit_is_held_until_the_commit(self):
         ctx = self.switch_case()
-        (ctx.repo / resumes.PLAN).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
-                                             encoding='utf-8')
+        (ctx.repo / self.plan).write_text('# Plan: Catalog\n\n### Task 1: a\n\n- [x] a\n',
+                                          encoding='utf-8')
         result, _ = self.poll(ctx)
         value = result['sessions'][resumes.OLD]
         self.assertEqual(value['outcome'], 'held')

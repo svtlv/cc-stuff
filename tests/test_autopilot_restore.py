@@ -19,6 +19,7 @@ from autopilot_driver import (  # noqa: E402
     common, control, events, patterns, sessions, supervisor, timing, watch)
 from autopilot_driver.supervisor import limits, restore  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
+from test_autopilot_guard import own_sleep  # noqa: E402
 
 OLD, NEW = '20261206-100000-run-0001', '20261206-110000-run-0002'
 FLOW = 'flow-20261206-100000-abcd'
@@ -130,7 +131,9 @@ class RestoredState(RestoreCase):
              'stop_after': True, 'review_rounds': 2, 'review_revised': 1,
              'review_reviewer': 'Same agent', 'task_log': {'Task 1': {'index': 1, 'models': []}},
              'steps': [{'section': 'task iteration 1'}], 'limit': limit(), 'router_warned': True,
-             'login': {'tool': 'claude', 'since': CLOCK - 60, 'first': None, 'qid': None}}
+             'login': {'tool': 'claude', 'since': CLOCK - 60, 'first': None, 'qid': None},
+             'network': {'tool': 'claude', 'since': CLOCK - 60, 'slept': 0, 'pauses': 1,
+                         'done': None, 'started': None}}
 
     @both_ways
     def test_every_key_of_a_lost_session_is_restored(self, start):
@@ -163,7 +166,8 @@ class RestoredState(RestoreCase):
         [event] = [e for e in sup.state['events'] if e['kind'] == 'restored']
         self.assertEqual((event['session'], event['attempt']), (session, 3))
         self.assertEqual(event['kept'], ['2 restarts', 'the limit wait (next try in 5 min)',
-                                         'the queued stop', 'the login pause'])
+                                         'the queued stop', 'the login pause',
+                                         'the network wait'])
         self.assertIn(f'The supervisor of {session} was lost', events.event_line(event))
         self.assertIn('the queued stop', events.event_line(event))
 
@@ -673,7 +677,7 @@ class SwitchStop(RestoreCase):
                 mock.patch.object(sup, 'kill_child', kill_child), \
                 mock.patch.object(sup, 'check_wake') as self.wake, \
                 mock.patch.object(supervisor.core, 'PROGRESS_S', 0), \
-                mock.patch.object(supervisor.core.time, 'sleep'):
+                own_sleep(supervisor.core, mock.Mock()):
             sup.run()
         return kills
 
@@ -794,7 +798,7 @@ class SwitchStop(RestoreCase):
                 self.post(sup, '1', self.SWITCH)
         if not message_after:
             self.post(sup, '1', self.SWITCH)
-        with mock.patch.object(supervisor.core.time, 'sleep', sleep), \
+        with own_sleep(supervisor.core, sleep), \
                 mock.patch.object(supervisor.core, 'now', lambda: clock[0]), \
                 mock.patch.object(limits, 'now', lambda: clock[0]), \
                 mock.patch.object(sup, 'check_wake') as wake:

@@ -8,6 +8,9 @@ the main one produced, so it catches what that model missed.
 | **External code review** | The runner (ralphex), after the tasks | The branch's code changes | `external_review_tool = codex` in the Claude setup; skipped in the Codex setup |
 | **Plan review** | The runner (ralphex), after it writes the plan file; autopilot relays its questions | The plan, read-only | Ralphex always asks; the recommended answer is always External reviewer (Same agent when it is not offered), taken after `review_pick`; the user picks another one in the chat |
 
+A report of a review has the style of "Reports for the User" in `report.md`.
+The questions of a review and the one line for a skip are not reports.
+
 ## Can Either CLI Review Here?
 
 `doctor` and `config-summary` report `reviews`:
