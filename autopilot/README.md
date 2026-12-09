@@ -55,7 +55,7 @@ nothing to you.
 
 Version 2.1.0 makes a long run safe against a usage limit, a kill, a
 sleep and a change of account. It adds no config key. The config stays
-`[timeouts]` only.
+`[timeouts]` only. `AP` is the driver; see [Driver Commands](#driver-commands).
 
 | Change | What it does | Details |
 |---|---|---|
@@ -802,7 +802,11 @@ Codex:
 
 ```bash
 codex plugin marketplace upgrade svtlv-cc-stuff
+codex plugin add autopilot@svtlv-cc-stuff
 ```
+
+Codex has no `plugin update` command. The `add` command installs the new
+version from the upgraded marketplace.
 
 To start a flow after the install, use the commands of the [Skills](#skills)
 table.

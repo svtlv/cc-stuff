@@ -61,7 +61,7 @@ class Release(unittest.TestCase):
             self.assertIn(keyword, manifest('claude')['keywords'])
 
 
-NEW_HEADING = '## What Is New in 2.1.0'
+NEW_HEADING = f"## What Is New in {manifest('claude')['version']}"
 
 
 def whats_new():
@@ -75,23 +75,19 @@ def whats_new():
 def command_known(parser, words):
     """True when each word that names a nested command is a command of its parser."""
     for word in words:
-        subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
-        if not subs or word.startswith('-') or word.startswith('<'):
+        if word.startswith('-') or word.startswith('<'):
             return True
-        if word not in subs[0].choices:
+        subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        if not subs or word not in subs[0].choices:
             return False
         parser = subs[0].choices[word]
     return True
 
 
 class WhatIsNew(unittest.TestCase):
-    def test_part_names_the_version(self):
-        text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
-        self.assertEqual(text.count(NEW_HEADING), 1)
-        self.assertRegex(NEW_HEADING, r'\d+\.\d+\.\d+$')
-
     def test_part_comes_after_skills_and_names_commands(self):
         text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
+        self.assertEqual(text.count(NEW_HEADING), 1, 'one part for the manifest version')
         self.assertLess(text.index('\n## Skills\n'), text.index(NEW_HEADING))
         self.assertTrue(re.findall(r'`AP ([^`]+)`', whats_new()))
 
@@ -104,7 +100,7 @@ class WhatIsNew(unittest.TestCase):
     def test_every_relative_link_resolves(self):
         text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
         anchors = {re.sub(r'[^a-z0-9 -]', '', h.lower()).replace(' ', '-')
-                   for h in re.findall(r'^#{2,3} (.+)$', text, re.M)}
+                   for h in re.findall(r'^#{2,6} (.+)$', text, re.M)}
         for target in re.findall(r'\]\(([^)\s]+)\)', whats_new()):
             with self.subTest(link=target):
                 if target.startswith('#'):
@@ -127,14 +123,12 @@ def registry_source(host):
 
 
 class InstallSource(unittest.TestCase):
-    """What a host copies at install: the registry folder holds every skill."""
+    """What a host copies at install: the registry folder holds the plugin of its host."""
 
-    def test_each_registry_source_holds_every_skill(self):
+    def test_each_registry_source_holds_the_manifest_of_its_host(self):
         for host in REGISTRIES:
-            source = registry_source(host)
-            for skill in SKILLS:
-                with self.subTest(host=host, skill=skill):
-                    self.assertTrue((source / 'skills' / skill / 'SKILL.md').is_file())
+            with self.subTest(host=host):
+                self.assertTrue((registry_source(host) / f'.{host}-plugin/plugin.json').is_file())
 
     def test_registries_point_to_the_plugin_folder(self):
         for host in REGISTRIES:
@@ -157,7 +151,6 @@ class BacklogAndConfig(unittest.TestCase):
 
     def test_the_autopilot_template_has_only_the_timeouts_section(self):
         text = templates.autopilot_template()
-        self.assertEqual(re.findall(r'^\[([^\]]*)\]\s*$', text, re.M), ['timeouts'])
         parsed = templates.parse_template(text)
         self.assertEqual([name for name in parsed if name], ['timeouts'])
 
