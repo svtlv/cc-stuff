@@ -75,15 +75,15 @@ No new config section, key or setup question is added. No git tag and no GitHub 
 - Modify: `tests/test_autopilot_release.py`
 - Record the evidence in the progress notes of this plan (no repository file)
 
-- [ ] the temp folder is the only place that a host CLI may write. In each shell call, create it with `mktemp -d` and run `export CLAUDE_CONFIG_DIR=<temp>` (or `export CODEX_HOME=<temp>`) in the SAME call, before every host command. Never rely on a variable from an earlier call.
-- [ ] Claude Code, one shell call: export `CLAUDE_CONFIG_DIR`, then `claude plugin marketplace add <this repository folder>` (the local marketplace shows the 2.1.0 files, not the published master), `claude plugin install autopilot@svtlv-cc-stuff`, `claude plugin list`
-- [ ] Codex, one shell call: export `CODEX_HOME`, then `codex plugin marketplace add <this repository folder>`, `codex plugin add autopilot@svtlv-cc-stuff`, `codex plugin list`
-- [ ] never run a host command against the real `~/.claude` or `~/.codex`; never log in; never read or print a credential file
-- [ ] confirm that each host lists autopilot in version 2.1.0 and that the installed folder holds all five skills (autopilot, autopilot-design, autopilot-plan, autopilot-run, autopilot-setup)
-- [ ] when a host CLI cannot install without a login in the temp folder, do not log in; record the exact command, its error text and what else was checked (for example `claude plugin validate ./autopilot` and `codex plugin list --available --json` against the temp folder) in the progress notes
-- [ ] remove only the temp folders that this task made, with a check that each path starts with the `mktemp` base folder and is not a home folder
-- [ ] add a test to `tests/test_autopilot_release.py` that reads files only: the plugin source folder of each registry entry for autopilot exists and holds one `skills/<name>/SKILL.md` for each of the five skills, and the Codex manifest declares `skills: "./skills/"`. Do not repeat the path checks of `scripts/validate_plugins.py`.
-- [ ] run `python3 -m unittest tests.test_autopilot_release` - must pass before task 4
+- [x] the temp folder is the only place that a host CLI may write. In each shell call, create it with `mktemp -d` and run `export CLAUDE_CONFIG_DIR=<temp>` (or `export CODEX_HOME=<temp>`) in the SAME call, before every host command. Never rely on a variable from an earlier call. Result: each call made its own `mktemp -d` and exported the variable in the same call.
+- [x] Claude Code, one shell call: export `CLAUDE_CONFIG_DIR`, then `claude plugin marketplace add <this repository folder>` (the local marketplace shows the 2.1.0 files, not the published master), `claude plugin install autopilot@svtlv-cc-stuff`, `claude plugin list` Result: marketplace add, install and list worked without a login; `claude plugin list` shows autopilot@svtlv-cc-stuff Version 2.1.0, read from this repository.
+- [x] Codex, one shell call: export `CODEX_HOME`, then `codex plugin marketplace add <this repository folder>`, `codex plugin add autopilot@svtlv-cc-stuff`, `codex plugin list` Result: marketplace add, plugin add and list worked without a login; `codex plugin list` shows autopilot@svtlv-cc-stuff installed, enabled, 2.1.0.
+- [x] never run a host command against the real `~/.claude` or `~/.codex`; never log in; never read or print a credential file Result: kept; no login, no credential file read.
+- [x] confirm that each host lists autopilot in version 2.1.0 and that the installed folder holds all five skills (autopilot, autopilot-design, autopilot-plan, autopilot-run, autopilot-setup) Result: both hosts list 2.1.0; each installed cache folder (.../autopilot/2.1.0/skills/) holds autopilot, autopilot-design, autopilot-plan, autopilot-run and autopilot-setup.
+- [x] when a host CLI cannot install without a login in the temp folder, do not log in; record the exact command, its error text and what else was checked (for example `claude plugin validate ./autopilot` and `codex plugin list --available --json` against the temp folder) in the progress notes (not needed - both installs worked without a login)
+- [x] remove only the temp folders that this task made, with a check that each path starts with the `mktemp` base folder and is not a home folder Result: both temp folders removed after a check that each path starts with the mktemp base folder.
+- [x] add a test to `tests/test_autopilot_release.py` that reads files only: the plugin source folder of each registry entry for autopilot exists and holds one `skills/<name>/SKILL.md` for each of the five skills, and the Codex manifest declares `skills: "./skills/"`. Do not repeat the path checks of `scripts/validate_plugins.py`. Result: added class InstallSource (3 tests).
+- [x] run `python3 -m unittest tests.test_autopilot_release` - must pass before task 4 Result: 12 tests pass.
 
 ### Task 4: Check the backlog and the config template
 

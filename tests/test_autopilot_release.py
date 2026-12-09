@@ -113,5 +113,37 @@ class WhatIsNew(unittest.TestCase):
                     self.assertTrue((PLUGIN / target.split('#')[0]).exists())
 
 
+REGISTRIES = {
+    'claude': ROOT / '.claude-plugin/marketplace.json',
+    'codex': ROOT / '.agents/plugins/marketplace.json',
+}
+
+
+def registry_source(host):
+    """The plugin folder that the registry of a host gives for autopilot."""
+    entries = json.loads(REGISTRIES[host].read_text(encoding='utf-8'))['plugins']
+    source = next(e['source'] for e in entries if e['name'] == 'autopilot')
+    return ROOT / (source['path'] if isinstance(source, dict) else source)
+
+
+class InstallSource(unittest.TestCase):
+    """What a host copies at install: the registry folder holds every skill."""
+
+    def test_each_registry_source_holds_every_skill(self):
+        for host in REGISTRIES:
+            source = registry_source(host)
+            for skill in SKILLS:
+                with self.subTest(host=host, skill=skill):
+                    self.assertTrue((source / 'skills' / skill / 'SKILL.md').is_file())
+
+    def test_registries_point_to_the_plugin_folder(self):
+        for host in REGISTRIES:
+            with self.subTest(host=host):
+                self.assertEqual(registry_source(host).resolve(), PLUGIN.resolve())
+
+    def test_codex_manifest_declares_the_skills_folder(self):
+        self.assertEqual(manifest('codex')['skills'], './skills/')
+
+
 if __name__ == '__main__':
     unittest.main()
