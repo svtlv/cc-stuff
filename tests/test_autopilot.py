@@ -3499,15 +3499,25 @@ class DesignSessionTests(unittest.TestCase):
     def test_a_second_start_of_the_same_target_is_refused_while_the_first_lives(self):
         gates = self.repo.parent / 'gates'
         gates.mkdir()
-        self.addCleanup((gates / 'open').write_text, '')  # the runners end, so the folder goes
         flow, epic = self.flow(), self.design()
         env = dict(self.env, FAKE_GATE=str(gates / 'open'))
-        for args in (('create', '--desc', 'add caching'), ('review', epic)):
-            first = self.drive('design', *args, '--flow', flow, env=env)
-            self.assertNotIn('error', first)
-            err = self.drive('design', *args, '--flow', flow, env=env)['error']
-            self.assertIn('session already active for this target', err)
-            self.assertIn(first['session'], err)
+        sessions = []
+        try:
+            for args in (('create', '--desc', 'add caching'), ('review', epic)):
+                first = self.drive('design', *args, '--flow', flow, env=env)
+                self.assertNotIn('error', first)
+                sessions.append(first['session'])
+                err = self.drive('design', *args, '--flow', flow, env=env)['error']
+                self.assertIn('session already active for this target', err)
+                self.assertIn(first['session'], err)
+        finally:
+            # open the gate and wait for each runner to end: on Windows a live runner
+            # holds output.log open, so the temporary folder cannot go before it ends
+            (gates / 'open').write_text('')
+            for sid in sessions:
+                rep, deadline = self.wait(sid), time.time() + 30
+                while rep['status'] not in ('done', 'failed', 'stopped') and time.time() < deadline:
+                    rep = self.wait(sid, rep['seq'])
 
     def test_the_model_line_of_a_design_session_names_design_model(self):
         (self.repo / '.ralphex/config').write_text('design_model = opus:high\n', encoding='utf-8')
