@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
     common, designstart, flowcmd, flows, jobs, layout, questions, sessions, supervisor)
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
+import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
 from test_autopilot_questions import default_policy  # noqa: E402
@@ -74,6 +75,103 @@ class Triage(FlowState):
         out = self.ap(*start, 'plan.md')
         recorded = flows.load_flow(out['flow'])['plan']
         self.assertTrue(Path(recorded).samefile(self.repo / 'plan.md'), recorded)
+
+
+# a fake runner: only its version line matters; the note pads the file, so each install has
+# its own size (the version record is stale at a new size, with no help of a time stamp)
+RUNNER = """import sys
+if sys.argv[1:] == ['--version']:
+    print('ralphex {version}')
+# {note}
+"""
+
+
+class EpicGate(FlowState):
+    """flow kind and flow start refuse an epic when the runner has no design step."""
+
+    def setUp(self):
+        super().setUp()
+        folder = Path(self.tmp.name) / 'runner'
+        folder.mkdir()
+        self.runner = folder / 'ralphex-fake'
+        self.installs = 0
+        self.install('v1.7.0-windows.6')
+        # the fence says that the runner has the design step; this test needs the real check
+        self.env.pop('AUTOPILOT_DESIGN', None)
+        self.env['AUTOPILOT_CLI'] = str(self.runner)
+
+    def install(self, version):
+        """The fake runner prints this version; a new size makes the version record stale."""
+        self.installs += 1
+        self.runner = kill.executable(self.runner, RUNNER.format(version=version,
+                                                                 note='x' * self.installs))
+
+    def refusal(self, *argv, again='flow kind'):
+        code, out = self.ap(*argv, ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('- the plan runner is older than v1.7.0-windows.7 and cannot write an epic: '
+                      'upgrade it: run the autopilot-setup skill', out['error'])
+        self.assertTrue(out['error'].endswith(f'\nrun {again} again after the upgrade'))
+        return out['error']
+
+    def test_flow_kind_complex_is_refused_and_the_flow_stays_pending(self):
+        flow = self.ap('flow', 'start', '--task', 'build the digest platform')['flow']
+        self.refusal('flow', 'kind', '--flow', flow, '--kind', 'complex')
+        info = self.flow_json(flow)
+        self.assertEqual((info['kind'], info['stage']), ('pending', 'triage'))
+        self.assertNotIn('triage', info)
+        decisions = self.state / 'flows' / flow / 'decisions.jsonl'
+        self.assertNotIn('triage', decisions.read_text(encoding='utf-8') if decisions.exists()
+                         else '')
+        self.install('v1.7.0-windows.7')  # the upgrade: the same command passes
+        out = self.ap('flow', 'kind', '--flow', flow, '--kind', 'complex')
+        self.assertEqual(out, {'flow': flow, 'kind': 'complex', 'stage': 'design'})
+        self.assertEqual(self.flow_json(flow)['kind'], 'complex')
+
+    def test_flow_kind_simple_needs_no_design_step(self):
+        flow = self.ap('flow', 'start', '--task', 'add caching')['flow']
+        out = self.ap('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        self.assertEqual((out['kind'], out['stage']), ('simple', 'plan'))
+
+    def test_a_flow_that_is_not_pending_gets_the_already_recorded_error(self):
+        flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
+        code, err = self.ap('flow', 'kind', '--flow', flow, '--kind', 'complex', ok=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(err['error'], f'flow {flow} is simple already: triage records its '
+                                       'result once')
+        self.assertEqual(self.flow_json(flow)['kind'], 'simple')
+
+    def test_an_unknown_flow_gets_the_unknown_flow_error(self):
+        code, err = self.ap('flow', 'kind', '--flow', 'flow-20261207-120000-ffff', '--kind',
+                            'complex', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('unknown flow', err['error'])
+
+    def test_flow_start_complex_is_refused_and_makes_no_flow(self):
+        self.refusal('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform',
+                     again='flow start')
+        self.assertEqual(list((self.state / 'flows').glob('*')), [])
+        self.install('v1.7.0-windows.7')
+        out = self.ap('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform')
+        self.assertEqual((out['kind'], out['stage']), ('complex', 'design'))
+
+    def test_the_other_ways_to_start_still_work(self):
+        simple = self.ap('flow', 'start', '--kind', 'simple', '--task', 'add caching')
+        self.assertEqual((simple['kind'], simple['stage']), ('simple', 'plan'))
+        pending = self.ap('flow', 'start', '--task', 'build the digest platform')
+        self.assertEqual((pending['kind'], pending['stage']), ('pending', 'triage'))
+
+    def test_a_runner_that_prints_no_version_never_blocks(self):
+        self.runner = kill.executable(self.runner, 'print("ralphex dev build")\n')
+        out = self.ap('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform')
+        self.assertEqual(out['kind'], 'complex')
+
+    def test_a_missing_runner_is_a_matter_of_the_general_gate(self):
+        self.env['AUTOPILOT_CLI'] = str(self.runner) + '-gone'
+        code, err = self.ap('flow', 'start', '--kind', 'complex', '--task', 'x', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('nothing starts', err['error'])
+        self.assertNotIn('cannot write an epic', err['error'])
 
 
 class DesignApproval(EpicRepo):

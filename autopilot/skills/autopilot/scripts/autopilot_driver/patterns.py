@@ -106,6 +106,8 @@ REVIEW_APPLY_Q = 'Which findings should be applied?'
 REVIEW_EXTERNAL, REVIEW_SAME, REVIEW_SKIP = 'External reviewer', 'Same agent', 'Skip review'
 REVIEW_ALL, REVIEW_NONE = 'All findings', 'None'
 PLAN_REVIEW_MIN = (1, 7, 0, 4)
+# the design step that writes an epic (ralphex.windows v1.7.0-windows.7+)
+DESIGN_MIN = (1, 7, 0, 7)
 # a retried review round resumes its own session (ralphex.windows v1.7.0-windows.5+)
 REVIEW_RESUME_MIN = (1, 7, 0, 5)
 # agrouter names the source of each field (effective.*.source) on every selection (v1.0.0+)

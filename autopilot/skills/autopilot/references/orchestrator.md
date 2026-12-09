@@ -45,7 +45,8 @@ a plan (`docs-layout.md`).
 3. Relay it ("Relay a Question" below). On the answer, run
    `AP flow kind --flow <flow> --kind simple|complex --reason "<answer>"`.
    The driver records the result once. `plan`, `run` and `design start`
-   refuse a `pending` flow.
+   refuse a `pending` flow. A refused `complex` leaves the flow `pending`:
+   follow "An Epic Item" in `preflight.md`, then run `flow kind` again.
 
 A plan file as the input skips triage: run `AP flow start --kind simple
 --task "<plan title>" --plan <plan file> -- <runner flags>` and start a
