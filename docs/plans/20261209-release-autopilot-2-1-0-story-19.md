@@ -114,5 +114,5 @@ No new config section, key or setup question is added. No git tag and no GitHub 
 
 ### Task 6: Update documentation
 
-- [ ] do not edit the epic `docs/designs/20261206-autopilot-limit-recovery.md`: the driver (design merge) sets the Story 19 state and owns the steps table; `design publish` moves the epic to `docs/designs/completed/`
-- [ ] update AGENTS.md only if a new internal rule came out of this work (expected: none)
+- [x] do not edit the epic `docs/designs/20261206-autopilot-limit-recovery.md`: the driver (design merge) sets the Story 19 state and owns the steps table; `design publish` moves the epic to `docs/designs/completed/` Result: the epic is untouched; no commit of this plan changes it.
+- [x] update AGENTS.md only if a new internal rule came out of this work (expected: none) Result: no new internal rule came out of this work; AGENTS.md is unchanged.
