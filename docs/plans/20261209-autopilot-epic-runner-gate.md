@@ -99,11 +99,11 @@ Answers to the open questions assigned to this story:
 - Modify: `autopilot/skills/autopilot/references/driver.md`
 - Modify: `tests/test_autopilot_gate.py`
 
-- [ ] in `preflight.md`, add a short section "An Epic Item" (with a Note if a diagram is added): the item `epic_runner` is no item of the general gate. `flow kind` or `flow start --kind complex` refuses with it. The orchestrator shows it as an untimed required setup question ("A Required Item" options: run setup now, or stop), then runs `flow kind` again after the upgrade. In the section "Optional Items" (the real heading), add the rule: skip each row with `needed_for: "epic"` when the orchestrator offers the rows of `setup-check` with `required: false` and `ready: false`, because the epic item is shown only when `flow kind` refuses
-- [ ] in `SKILL.md` Step 2 (Triage), add one sentence: when `flow kind ... complex` is refused, show the item as an untimed required question, run setup, and run `flow kind` again. A SIMPLE answer has no such gate
-- [ ] in `driver.md`, update the rows of `gate.py` (`epic_items`, `require_epic`) and `capabilities.py` (`runner_has_design`), and the `doctor` fields `cli.design` and `setup_gate.epic`
-- [ ] write tests, as the existing gate tests check the gate text: `preflight.md` and `SKILL.md` name `epic_runner` and `flow kind`; and the text of the section "Optional Items" (read with `flat(PREFLIGHT, 'Optional Items')`) names `needed_for` and says to skip the epic row
-- [ ] run only the test files of the changed modules (`python3 -m unittest tests.test_<module>`); the full suite runs in CI on the pull request (user rule 14:27) - must pass before task 5
+- [x] in `preflight.md`, add a short section "An Epic Item" (with a Note if a diagram is added): the item `epic_runner` is no item of the general gate. `flow kind` or `flow start --kind complex` refuses with it. The orchestrator shows it as an untimed required setup question ("A Required Item" options: run setup now, or stop), then runs `flow kind` again after the upgrade. In the section "Optional Items" (the real heading), add the rule: skip each row with `needed_for: "epic"` when the orchestrator offers the rows of `setup-check` with `required: false` and `ready: false`, because the epic item is shown only when `flow kind` refuses
+- [x] in `SKILL.md` Step 2 (Triage), add one sentence: when `flow kind ... complex` is refused, show the item as an untimed required question, run setup, and run `flow kind` again. A SIMPLE answer has no such gate
+- [x] in `driver.md`, update the rows of `gate.py` (`epic_items`, `require_epic`) and `capabilities.py` (`runner_has_design`), and the `doctor` fields `cli.design` and `setup_gate.epic`
+- [x] write tests, as the existing gate tests check the gate text: `preflight.md` and `SKILL.md` name `epic_runner` and `flow kind`; and the text of the section "Optional Items" (read with `flat(PREFLIGHT, 'Optional Items')`) names `needed_for` and says to skip the epic row
+- [x] run only the test files of the changed modules (`python3 -m unittest tests.test_<module>`); the full suite runs in CI on the pull request (user rule 14:27) - must pass before task 5 (the files of the gate, layout, question_rules, setup, setup_hosts, release, design and changes pass)
 
 ### Task 5: Verify acceptance criteria
 

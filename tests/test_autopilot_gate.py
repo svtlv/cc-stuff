@@ -1045,6 +1045,27 @@ class PreflightText(TextCase):
                  'The offer is timed', 'Without a reply within the response time, continue',
                  '`design start` must push `epic/<slug>`')
 
+    def test_the_epic_row_is_skipped_in_the_optional_offer(self):
+        optional = flat(PREFLIGHT, 'Optional Items')
+        self.has(optional, '`needed_for: "epic"`', '`epic_runner`',
+                 'Skip each row with `needed_for: "epic"`',
+                 'The epic item is shown only when `flow kind` refuses', '"An Epic Item"')
+        # the skip rule comes before the generic list of the other items
+        self.assertLess(optional.index('Skip each row'), optional.index('`update:<tool>`'))
+
+    def test_an_epic_item_is_an_untimed_required_question_after_a_refusal_of_flow_kind(self):
+        epic = flat(PREFLIGHT, 'An Epic Item')
+        self.has(epic, '`epic_runner`', 'v1.7.0-windows.7',
+                 'no item of the general gate',
+                 'neither `setup_gate.required` nor `setup_gate.optional`',
+                 'AP flow kind --flow <flow> --kind complex', 'AP flow start --kind complex',
+                 'the untimed question of "A Required Item"',
+                 'run setup now (Recommended), or stop',
+                 'run `flow kind` again', 'A runner with an unknown version never blocks',
+                 'The refusal leaves the flow `pending`', '`flow start` makes no flow',
+                 '`setup_gate.epic`', 'the refusal of `flow kind` is the final check')
+        self.assertIn('**Note:**', section(PREFLIGHT, 'An Epic Item'))
+
     def test_a_new_file_that_can_name_a_tool_makes_the_chat_read_the_repository_again(self):
         self.has(flat(PREFLIGHT, 'When to Check'),
                  'Another repository, a changed or removed source, or a new file that can name '
@@ -1271,6 +1292,27 @@ class GateInTheSkills(TextCase):
         self.has(flat(SKILLS / 'autopilot/references/response-times.md'),
                  'an optional item, doc drift, a newer tool release',
                  'a required item of the setup gate (`preflight.md`)')
+
+    def test_triage_shows_the_epic_item_and_runs_flow_kind_again(self):
+        triage = flat(SKILLS / 'autopilot/SKILL.md', 'Step 2 — Triage')
+        self.has(triage, '`complex` is refused with `epic_runner`',
+                 'untimed required question', '"An Epic Item" in `references/preflight.md`',
+                 'run setup', 'run `flow kind` again', 'A SIMPLE answer has no such gate')
+        self.assertLess(triage.index('AP flow kind'), triage.index('`epic_runner`'))
+
+    def test_the_driver_reference_describes_the_epic_gate(self):
+        driver = SKILLS / 'autopilot/references/driver.md'
+        self.has(flat(driver, 'The Gate for New Work'),
+                 'one more item, `epic_runner`', 'no part of the gate above',
+                 '`flow start --kind complex` refuses with it after the gate',
+                 'no flow folder stays', 'already recorded', 'stays `pending`',
+                 'run flow kind again after the upgrade', '`find_cli()`')
+        self.has(flat(driver, 'The Setup State of doctor'), '`epic` is a third list',
+                 'neither `required` nor `optional`', 'never changes `ready` or `setup_case`')
+        self.has(flat(driver, 'The Final Check'), '`epic_runner`', '`needed_for: "epic"`')
+        text = flat(driver)
+        self.has(text, '`cli.design`', '`epic_items`', '`require_epic`', '`runner_has_design`',
+                 '`design_supported`')
 
     def test_flow_start_gets_the_runner_flags(self):
         self.has(flat(SKILLS / 'autopilot/references/orchestrator.md', 'Start the Flow'),
