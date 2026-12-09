@@ -33,7 +33,8 @@ import os
 import time
 import traceback
 
-from . import account, chataccount, common, guard, hostenv, idlewake, wakeplan, watchdogjob
+from . import (
+    account, chataccount, common, decidelaunch, guard, hostenv, idlewake, wakeplan, watchdogjob)
 from .events import current_run
 from .flowdone import flow_finished
 from .flows import load_flow, QUIET_STATES, step_id, STOP_STATES
@@ -95,13 +96,16 @@ def decide(s, everyone, t):
         return Decision(SKIP, 'no supervisor registered it', False)
     if s.guard.get('refused'):
         return Decision(SKIP, f"its restart was refused: {s.guard['refused']}", False)
+    if decidelaunch.is_decide(s.meta) and s.meta.get('restore_from'):
+        return Decision(SKIP, 'a decision model restarts once', False)
     reason = not_allowed(s, everyone, resuming)
     if reason:
         return Decision(SKIP, reason, False)
     problem = guard.folder_problem(s.meta, s.guard)
     if problem:
         return Decision(USER, problem, False)
-    if starts_runner(s) and t < limit_end(s):
+    # a decision model has no ralphex usage limit
+    if not decidelaunch.is_decide(s.meta) and starts_runner(s) and t < limit_end(s):
         return Decision(WAIT, 'its usage limit has not reset', True)
     return Decision(RESTART, f'its resume as {resuming} is not finished' if resuming
                     else 'its supervisor is lost', True)
@@ -303,7 +307,8 @@ def resume(s, t):
         problem = login_problem(s, env)
         if problem:
             return refuse(s, problem)
-        if not count(s):
+        # the one restart of a decision model is its budget: no count, no progress mark
+        if not decidelaunch.is_decide(s.meta) and not count(s):
             return give_up(s, t)
     common.crash_point('watchdog.restart.decided')
     result = resume_child(s.id, env)

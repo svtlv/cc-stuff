@@ -28,7 +28,8 @@ from test_autopilot_flowwatch import Clocked, FlowState, dead_pid  # noqa: E402
 HOLD = grouped.HOLD_S
 REFERENCES = ROOT / 'autopilot/skills/autopilot/references'
 
-# one event of each routine kind that has a line (review-skip-queued has none)
+# one event of each routine kind that has a line (review-skip-queued and the two events of a
+# decision model have none)
 ROUTINE_EVENTS = [
     {'kind': 'task-start', 'task': 1, 'tasks': 2, 'title': 'Cache'},
     {'kind': 'task-done', 'task': 1, 'tasks': 2, 'title': 'Cache'},
@@ -73,7 +74,7 @@ class Kinds(unittest.TestCase):
 
     def test_the_routine_kinds(self):
         self.assertEqual(grouped.ROUTINE, {e['kind'] for e in ROUTINE_EVENTS}
-                         | {'review-skip-queued'})
+                         | {'review-skip-queued', 'decision-start', 'decision-end'})
         for event in ROUTINE_EVENTS:
             with self.subTest(kind=event['kind']):
                 self.assertTrue(grouped.routine(event))
@@ -88,6 +89,8 @@ class Kinds(unittest.TestCase):
         self.assertTrue(grouped.holds(ROUTINE_EVENTS[:1]))
         self.assertFalse(grouped.holds([{'kind': 'review-skip-queued'}, {'kind': 'section'},
                                         {'kind': 'done'}]))
+        self.assertFalse(grouped.holds([{'kind': 'decision-start', 'decision': 'd1'},
+                                        {'kind': 'decision-end', 'status': 'done'}]))
 
     def test_a_routine_update_is_held_for_30_minutes(self):
         self.assertEqual(HOLD, 1800)

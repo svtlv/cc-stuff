@@ -3,7 +3,7 @@ import argparse
 import functools
 import sys
 
-from . import common, designsession, flowdone, setupcli, waitcli
+from . import common, decidecli, designsession, flowdone, setupcli, waitcli
 from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
@@ -68,6 +68,7 @@ def build_parser(description=None):
                    help='with --setup: the tool list of this repository (JSON, as `tools --list`)')
     s.set_defaults(fn=cmd_doctor)
     setupcli.add_parsers(sub)
+    decidecli.add_parsers(sub)
     s = sub.add_parser('plan')
     s.add_argument('--desc', help='what to plan (required unless --flow and --step)')
     s.add_argument('--max-restarts', type=int, default=2)

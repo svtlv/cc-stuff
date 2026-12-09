@@ -34,8 +34,8 @@ import sys
 import time
 
 from . import (
-    acctswitch, chataccount, common, grouped, handoff, qshow, switchreport, waiting, wakeplan,
-    watchdogjob)
+    acctswitch, chataccount, common, decidelaunch, grouped, handoff, qshow, switchreport, waiting,
+    wakeplan, watchdogjob)
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import NOT_ASKED
 from .events import event_line
@@ -199,7 +199,9 @@ class FlowWatch:
                                  'last_error': st.get('last_error'),
                                  'log': str(d / 'output.log')})
                 continue
-            quiet = None if d.name in driven else worker_quiet(flow, d, st)
+            # a decision model has no worker: the driver reads its result
+            quiet = None if d.name in driven or decidelaunch.is_decide(meta) \
+                else worker_quiet(flow, d, st)
             if quiet is not None:
                 quiet_sessions.add(d.name)
             if quiet is not None and d.name not in (cur.get('unwatched') or {}):

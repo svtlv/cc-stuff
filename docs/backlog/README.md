@@ -100,3 +100,5 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A correct plan gets a false warning.
 - [Check the headers of a real design session against a real ralphex log](20261209-autopilot-design-session-headers.md) (P3).
   The model line of a design session assumes `plan iteration N` and `plan review round N`.
+- [Name the test files that read a changed file](20261209-run-tests-files-that-read-a-changed-file.md) (P3).
+  A test of a file text fails one or more tasks late, because a task runs only the tests of its modules.

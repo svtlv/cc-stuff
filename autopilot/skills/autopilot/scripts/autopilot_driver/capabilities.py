@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import common
+from . import common, decidelaunch
 from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, DESIGN_MIN, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
@@ -434,11 +434,10 @@ def tools_used(meta):
     """The CLIs whose account a session (its session.json) uses, as a list of `claude` and `codex`.
 
     Its executor, and Codex when that is the external review tool of a Claude run. The tool in the
-    runner argv wins over the config of the repository; a config that cannot be read counts as one
-    that sets nothing.
+    runner argv wins over the config; an unreadable config sets nothing. A decision model: executor.
     """
-    if meta.get('executor') == 'codex':
-        return ['codex']  # the Codex executor runs no external review
+    if decidelaunch.is_decide(meta) or meta.get('executor') == 'codex':
+        return [meta.get('executor') or 'claude']  # no external review
     argv, tool = [str(arg) for arg in meta.get('argv') or []], None
     for arg, after in zip(argv, [*argv[1:], None]):
         flag, _, value = arg.partition('=')
