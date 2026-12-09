@@ -1,7 +1,8 @@
 """The facts of each agent host, and the clean environment of the supervisor and the runner.
 
-`HOSTS` is the one table of the agent hosts: the variables that show a host, the id of its chat and
-its sandbox. `procinfo.detect_host`, `wake.host_session_id` and `clean_env` read it at call time.
+`HOSTS` is the one table of the agent hosts: the variables that show a host, the id of its chat,
+its sandbox and the headless command of a decision model (`headless_of`). `procinfo.detect_host`,
+`wake.host_session_id` and `clean_env` read it at call time.
 So a new host needs one row there, and no other code ("Add a New Host" in `hosts.md`).
 
 The chat that starts a run sets session variables (`CLAUDECODE`, `ORCA_*`, `CLAUDE_CODE_*`,
@@ -47,15 +48,18 @@ class Host(NamedTuple):
     sandbox: tuple = ()     # one of these is set: the host runs the command in a sandbox
     no_network: tuple = ()  # one of these is set: the sandbox has no network
     removed: tuple = ()     # more session variables; `NAME*` is each name that starts with NAME
+    executor: str = ''      # the ralphex `executor` value whose CLI this host is
+    headless: tuple = ()    # the command of a decision model with no chat (the prompt follows)
 
 
 # the first host with a set marker is the host of the command
 HOSTS = (
     Host('claude-code', markers=('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID'),
-         session_id='CLAUDE_CODE_SESSION_ID', removed=('CLAUDE_CODE_*',)),
+         session_id='CLAUDE_CODE_SESSION_ID', removed=('CLAUDE_CODE_*',),
+         executor='claude', headless=('claude', '-p')),
     Host('codex', markers=('CODEX_THREAD_ID', 'CODEX_SANDBOX'), session_id='CODEX_THREAD_ID',
          sandbox=('CODEX_SANDBOX',), no_network=('CODEX_SANDBOX_NETWORK_DISABLED',),
-         removed=('CODEX_SANDBOX*',)),
+         removed=('CODEX_SANDBOX*',), executor='codex', headless=('codex', 'exec')),
     Host('gemini-cli', markers=('GEMINI_CLI',)),
     Host('opencode', markers=('OPENCODE',)),
 )
@@ -78,6 +82,14 @@ KEPT_NAMES = frozenset(ACCOUNT_VARS) | {'CLAUDE_CONFIG_DIR', 'CODEX_HOME'}
 # (config folder variable, its default below the home folder, the folder whose content belongs to
 # a session): one Codex session, and the plugin folders that Claude Code puts on PATH
 SESSION_ROOTS = (('CODEX_HOME', '.codex', 'tmp'), ('CLAUDE_CONFIG_DIR', '.claude', 'plugins'))
+
+
+def headless_of(executor):
+    """The command tuple of the decision model of the ralphex `executor`; None for no such host."""
+    for host in HOSTS:
+        if host.executor and host.executor == executor and host.headless:
+            return host.headless
+    return None
 
 
 def any_set(names):

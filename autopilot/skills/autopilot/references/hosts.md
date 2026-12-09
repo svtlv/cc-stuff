@@ -305,6 +305,8 @@ One row has these fields. Only the first two are necessary:
 | `sandbox` | Variables that are set only in a sandbox of the host |
 | `no_network` | Variables that are set only in a sandbox with no network |
 | `removed` | More session variables that the runner must not see. `NAME*` is each name that starts with `NAME` |
+| `executor` | The ralphex `executor` value (`claude`, `codex`) whose CLI this host is |
+| `headless` | The command of a decision model with no chat, such as `('claude', '-p')`. The driver adds the prompt and the rights |
 
 ```python
 Host('my-host', markers=('MY_HOST',), session_id='MY_HOST_CHAT', removed=('MY_HOST_*',))

@@ -598,6 +598,7 @@ it. See "Which Account Is Limited" in
 | `guard`, `watchdog`, `watchdogjob` | the watchdog: the guard record and the progress of a session, the checks and restarts, the user job on each system |
 | `wakeplan`, `wakecmd`, `waitcli`, `idlewake` | the wake-up at a limit reset: the wake record of a flow, `flow wake` and its parser; the wake-up of an idle flow |
 | `grouped`, `handoff`, `ciwait`, `loginwait`, `netwait` | less model use and the waits: held updates, the handoff of a wait, the CI checks, the login status and its question, the network error of a CLI and the network check |
+| `decidejob` | the decision model: the event table, the limits, the job file and its secret check, the strict reader of the result file |
 | `qshow`, `qnudge`, `qextend`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, `extend` of a held prompt, the workers that wait for you |
 | `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor), `login` (the pause on an expired login), `network` (the wait for a lost network) |
 | `cli` | the argparse parser and `main` |
