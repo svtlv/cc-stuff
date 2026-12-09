@@ -369,7 +369,7 @@ def new_command(cli, kind, target, cli_args, repo, prompt, mode, existing=False)
         blocker = codex_fallback_blocker(repo, effective, cli_args) \
             if execution['fallback'] else None
         if execution['fallback'] and not blocker:
-            cli_args = codex_fallback_args(cli_args)
+            cli_args = codex_fallback_args(cli_args, runner_has_design(cli) is not False)
             executor, fallback = 'codex', {'executor_fallback_reason': execution['reason']}
             decisions.append(('switched this session to the Codex executor; phase models reset '
                               'to routing', execution['reason']))

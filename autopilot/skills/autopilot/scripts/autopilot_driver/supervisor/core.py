@@ -17,7 +17,8 @@ from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
     write_json)
 from ..ini import cli_config_paths, is_true, runner_settings
-from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
+from ..capabilities import (codex_fallback_args, codex_fallback_blocker, review_capability,
+                            runner_has_design)
 from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
@@ -494,7 +495,8 @@ class SupervisorCore(RestoreMixin):
                 codex = review_capability(self.meta['repo'], cfg)['codex_executor']
                 blocker = codex_fallback_blocker(self.meta['repo'], cfg, self.meta['argv'])
                 if codex['usable'] and not blocker:
-                    argv = codex_fallback_args(self.meta['argv'])
+                    argv = codex_fallback_args(self.meta['argv'],
+                                               runner_has_design(self.meta['argv'][0]) is not False)
                     executor, command = runner_of(self.meta['repo'], argv)
                     changed = resumematch.executor_change(self.meta, executor, command)
                     # all three: the next resume compares this command, not the Claude one

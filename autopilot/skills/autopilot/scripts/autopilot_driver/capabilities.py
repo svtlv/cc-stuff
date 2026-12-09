@@ -311,8 +311,8 @@ def executor_state(repo, cfg, name, checked, fallback=False, cli_args=(), env=No
     return (False, problem) if problem else command_state(repo, cfg, name, checked, env)
 
 
-def codex_fallback_args(cli_args):
-    """Clear Claude phase selections for this run, including explicit phase flags."""
+def codex_fallback_args(cli_args, design=True):
+    """Clear Claude phase selections; design is false for a runner without --design-model."""
     result, skip = [], False
     flags = ('--plan-model', '--design-model', '--task-model', '--review-model')
     for arg in cli_args:
@@ -324,7 +324,7 @@ def codex_fallback_args(cli_args):
             continue
         else:
             result.append(arg)
-    return result + ['--codex'] + [f + '=:' for f in flags]
+    return result + ['--codex'] + [f + '=:' for f in flags if design or f != flags[1]]
 
 
 def plan_review_pick(executor, offered, external_tool='codex', revised=0):

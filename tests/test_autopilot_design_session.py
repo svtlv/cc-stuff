@@ -26,6 +26,11 @@ class CodexFallbackArgs(unittest.TestCase):
         self.assertEqual(args, ['--keep', '--codex', '--plan-model=:', '--design-model=:',
                                 '--task-model=:', '--review-model=:'])
 
+    def test_an_older_runner_gets_no_design_model_flag(self):
+        args = capabilities.codex_fallback_args(['--keep'], design=False)
+        self.assertEqual(args, ['--keep', '--codex', '--plan-model=:', '--task-model=:',
+                                '--review-model=:'])
+
 
 class ModelRepo(unittest.TestCase):
     """A temporary repository and a temporary global runner config."""
