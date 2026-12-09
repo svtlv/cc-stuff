@@ -2,7 +2,7 @@
 
 ## Overview
 
-Story 12 of the epic `docs/designs/20261206-autopilot-limit-recovery.md`. It depends on Story 2 (merged).
+Story 12 of the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`. It depends on Story 2 (merged).
 
 The story has two parts:
 
@@ -152,7 +152,7 @@ queued prompt ──▶ safety deadline (3 x runtime)
 ### Task 5: Close the story
 
 **Files:**
-- Modify: `docs/designs/20261206-autopilot-limit-recovery.md`
+- Modify: `docs/designs/completed/20261206-autopilot-limit-recovery.md`
 - Delete: `docs/backlog/20261202-autopilot-flow-prompt-safety-deadline.md`
 - Modify: `docs/backlog/README.md`
 

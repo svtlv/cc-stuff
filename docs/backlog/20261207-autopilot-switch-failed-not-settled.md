@@ -27,4 +27,4 @@ The value is not decided: the case needs a failed start, and the user must resum
 
 ## Related work
 
-- [Follow an account switch at any stage (Story 6 of the epic)](../designs/20261206-autopilot-limit-recovery.md): Task 5 of its plan found this.
+- [Follow an account switch at any stage (Story 6 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md): Task 5 of its plan found this.

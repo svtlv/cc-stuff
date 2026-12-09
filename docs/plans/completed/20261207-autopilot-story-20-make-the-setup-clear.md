@@ -43,7 +43,7 @@ tool version is new ──► read the template ─► compare with the record �
 ```
 **Note:** the driver finds the changes. The chat asks the questions. An answered change does not come back.
 
-Epic: `docs/designs/20261206-autopilot-limit-recovery.md`, "Story 20". Depends on: none.
+Epic: `docs/designs/completed/20261206-autopilot-limit-recovery.md`, "Story 20". Depends on: none.
 
 ## Context
 - Files involved:
@@ -1009,7 +1009,7 @@ Done also, as fixes of the checks: `classifier.py` (TypeSafe writes only the lin
 Done also: the same account advice in `limits.md` and `final-check.md`, the new setup modules and commands in the README, the command forms of one host in three other README places, and tests for these texts in `tests/test_autopilot_setup_hosts.py`.
 
 **Files:**
-- Modify: `autopilot/README.md`, `docs/designs/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`
+- Modify: `autopilot/README.md`, `docs/designs/completed/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`
 - Create: `docs/backlog/20261207-autopilot-runner-log-notification-secrets.md`, `docs/backlog/20261207-autopilot-windows-current-folder-lookup.md`, `docs/backlog/20261207-autopilot-older-tests-read-user-configs.md`
 
 Note from Task 25: a traced run showed that older tests (for example `test_autopilot_restore.py`, `test_autopilot_taskcommit.py`, `test_autopilot_questions.py`, `test_autopilot.py`) open the global configs of the user (`~/.config/ralphex`, `agrouter`, `autopilot`, `~/.codex/config.toml`). So a user config can change their result. The story 20 tests do not. `autopilot/README.md` also says "a separate Claude account for the chat", which assumes a Claude chat, and `proberesume.py` says `run /autopilot-setup`, a form of one host.

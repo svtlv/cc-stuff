@@ -2,7 +2,7 @@
 
 ## Overview
 
-This plan does Story 18 of `docs/designs/20261206-autopilot-limit-recovery.md` (flow `flow-20261206-110659-9e29`, step 18). It is the last story before the release.
+This plan does Story 18 of `docs/designs/completed/20261206-autopilot-limit-recovery.md` (flow `flow-20261206-110659-9e29`, step 18). It is the last story before the release.
 
 | Part | Result |
 |---|---|
@@ -36,7 +36,7 @@ Not in this plan: Story 19 and a version change.
 7. No change to ralphex or agrouter. Never read `.ralphex/progress`.
 8. Tests pass on macOS, Linux and Windows, with no Claude or Codex login on the machine.
 9. Python 3.9 compatible, standard library only. New code goes in new small modules (about 600 lines at most, no import cycles; `tests/test_autopilot_layout.py`).
-10. The tests of the design move use a temporary repository. No task moves the real epic `docs/designs/20261206-autopilot-limit-recovery.md` or marks the live flow as done. The final publish does that later.
+10. The tests of the design move use a temporary repository. No task moves the real epic `docs/designs/completed/20261206-autopilot-limit-recovery.md` or marks the live flow as done. The final publish does that later.
 
 Side findings: fix a small issue inside the scope of this plan now. Record each other real issue in `docs/backlog/`, one file per item, and do not fix it here.
 

@@ -12,7 +12,7 @@ Autopilot keeps every input of the ralphex session resume the same, and says whe
 No new config key. `doctor` only warns: the setup gate and `setup_case` do not change.
 
 ## Context
-- Epic: `docs/designs/20261206-autopilot-limit-recovery.md`, "Story 15". Stories 4 and 14 are merged.
+- Epic: `docs/designs/completed/20261206-autopilot-limit-recovery.md`, "Story 15". Stories 4 and 14 are merged.
 - New module (below `autopilot/skills/autopilot/scripts/autopilot_driver/`): `resumematch.py`.
 - Existing modules with small changes: `worktree.py`, `uncommitted.py`, `place.py`, `designstart.py`, `steps.py`, `publish.py`, `readiness.py`, `capabilities.py`, `doctor.py`, `ini.py`, `sessions.py`, `supervisor/core.py`.
 - Docs: `autopilot/README.md`, `skills/autopilot/references/{limits,reviews,recovery,driver}.md`, `skills/autopilot-setup/SKILL.md`, `skills/autopilot-setup/references/{config-recipes,repo-config}.md`. Also the epic (Task 6).
@@ -170,7 +170,7 @@ Skill references: `config-recipes.md` adds named files, and `reconfigure.md` add
 **Files:**
 - Modify: `autopilot/README.md`
 - Modify: `autopilot/skills/autopilot/references/limits.md`, `reviews.md`, `recovery.md`, `driver.md`
-- Modify: `docs/designs/20261206-autopilot-limit-recovery.md`
+- Modify: `docs/designs/completed/20261206-autopilot-limit-recovery.md`
 
 - [x] in `README.md` and `limits.md`, explain the resume for both hosts: the Claude path and the Codex path
 - [x] in the same two files, list what autopilot keeps the same: plan path, folder, branch, executor, command, HEAD, plan content, base ref and base commit (merge base of base ref and HEAD)

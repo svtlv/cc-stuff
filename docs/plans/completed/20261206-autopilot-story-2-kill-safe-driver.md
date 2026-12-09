@@ -2,7 +2,7 @@
 
 ## Overview
 
-Story 2 of the epic `docs/designs/20261206-autopilot-limit-recovery.md`. A kill at any moment (SIGKILL, reboot, power loss) of any autopilot process must leave no half state. A new run of the same command then continues at the step where the kill came and repeats no finished side effect.
+Story 2 of the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`. A kill at any moment (SIGKILL, reboot, power loss) of any autopilot process must leave no half state. A new run of the same command then continues at the step where the kill came and repeats no finished side effect.
 
 The plan has four parts:
 

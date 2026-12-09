@@ -8,7 +8,7 @@ priority: P3
 
 ## Evidence
 
-Story 5 of the epic `docs/designs/20261206-autopilot-limit-recovery.md` added `AP quota-probe`. The epic named agrouter's quota data as probe step 2. The probe does not have this step, because agrouter 1.0.x gives no way to read its quota check without a prompt:
+Story 5 of the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md` added `AP quota-probe`. The epic named agrouter's quota data as probe step 2. The probe does not have this step, because agrouter 1.0.x gives no way to read its quota check without a prompt:
 
 | Way to read the quota | Why autopilot cannot use it |
 |---|---|

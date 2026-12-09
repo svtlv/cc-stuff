@@ -16,7 +16,7 @@ Restore applies only to a LOST session: its status is not an end status (`runnin
   - `delivery.py` and `questions.py` (`open_prompt_of`, `sweep`, queue records), `journal.py` (resume operation), `flows.py` (`record_step`)
   - `common.py` (`pid_alive`, `kill_tree`), `procinfo.py` (`process_token`; `process_command` moves here), `probe.py`, `uncommitted.py` (`resume_block`), `flows.py`, `flowwatch.py`, `waiting.py`, `cli.py`
   - new `recover.py` (the `flow recover` logic)
-  - references: `recovery.md`, `orchestrator.md`, `control.md`, `worker.md`, `driver.md`, `autopilot/README.md`; open-questions table, row 8, in `docs/designs/20261206-autopilot-limit-recovery.md`
+  - references: `recovery.md`, `orchestrator.md`, `control.md`, `worker.md`, `driver.md`, `autopilot/README.md`; open-questions table, row 8, in `docs/designs/completed/20261206-autopilot-limit-recovery.md`
 - Related patterns: Story 2 journals (`journal.begin`, `op_lock`, `crash_points`, `AUTOPILOT_CRASH_AT`); kill matrix in `tests/test_autopilot_kill.py`; fake runner in `tests/test_autopilot.py`; `common.atomic_write` / `write_json` for all state writes.
 - Dependencies: Story 2 (merged). No ralphex or agrouter change.
 - Rules from AGENTS.md: Python 3.9 compatible; standard library only; a new `autopilot_driver` module goes in the Code Layout diagram and table of `driver.md`; tests use their own temp state folder and `AUTOPILOT_LAUNCH_METHOD=popen`.
@@ -158,6 +158,6 @@ Restore applies only to a LOST session: its status is not an end status (`runnin
 ### Task 8: Update documentation
 
 - [x] `autopilot/README.md`: `AP flow recover`, `AP resume` for plan sessions, the restored state of a lost session
-- [x] epic `docs/designs/20261206-autopilot-limit-recovery.md`: in the open-questions table (about line 470), row 8 gets `**Settled in the Story 4 plan:** as proposed ...` (the same wording as rows 6 and 7). Do not edit the story table, where row 8 is Story 8
+- [x] epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`: in the open-questions table (about line 470), row 8 gets `**Settled in the Story 4 plan:** as proposed ...` (the same wording as rows 6 and 7). Do not edit the story table, where row 8 is Story 8
 - [x] record any real side finding as one file in `docs/backlog/` of this worktree plus a line in `docs/backlog/README.md`; fix only small issues in scope (done in Tasks 2 and 4: `20261206-autopilot-stop-checks-process-identity.md` and `20261206-autopilot-reused-supervisor-pid.md`; no new finding)
 - [x] update `AGENTS.md` only if an internal pattern changed (none changed)

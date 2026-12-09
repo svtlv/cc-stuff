@@ -20,4 +20,4 @@ Found on 2026-12-08 in Task 5 of the Story 9 plan, which asks for a wake-up on a
 
 ## Related work
 
-- [Wake the chat at the reset and continue the flow (Story 9 of the epic)](../designs/20261206-autopilot-limit-recovery.md)
+- [Wake the chat at the reset and continue the flow (Story 9 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md)

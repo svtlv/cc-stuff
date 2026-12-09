@@ -4,7 +4,7 @@
 
 Today the supervisor (`autopilot.py _supervise`) inherits the chat environment, including `ORCA_*` and `CLAUDE_CODE_*` values. Orca then seems to kill it, with the runner, when the chat ends. This plan starts the supervisor in a clean environment as a user job, outside the chat. It holds an idle-sleep assertion while a run is active. It adds the probe `AP probe host-lifetime`, which checks what survives the end of a chat.
 
-This is Story 1 of `docs/designs/20261206-autopilot-limit-recovery.md`. It depends on no other story. Stories 5, 8 and 17 build on it.
+This is Story 1 of `docs/designs/completed/20261206-autopilot-limit-recovery.md`. It depends on no other story. Stories 5, 8 and 17 build on it.
 
 ## Settled open questions
 

@@ -22,4 +22,4 @@ The failed send was not reproduced for this item.
 
 ## Related work
 
-- Story 20 of [the epic](../designs/20261206-autopilot-limit-recovery.md) redacts these keys in the config commands and the test message.
+- Story 20 of [the epic](../designs/completed/20261206-autopilot-limit-recovery.md) redacts these keys in the config commands and the test message.

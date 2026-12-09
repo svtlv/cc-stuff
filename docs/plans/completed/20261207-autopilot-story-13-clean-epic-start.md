@@ -2,7 +2,7 @@
 
 ## Overview
 
-Story 13 of the epic `docs/designs/20261206-autopilot-limit-recovery.md`. It depends on Story 2 (merged). It reuses the journals and the durable writes of Story 2.
+Story 13 of the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`. It depends on Story 2 (merged). It reuses the journals and the durable writes of Story 2.
 
 ```
 source checkout ──design start──▶ epic/<slug> worktree ──▶ story worktrees ──merge──▶ removed

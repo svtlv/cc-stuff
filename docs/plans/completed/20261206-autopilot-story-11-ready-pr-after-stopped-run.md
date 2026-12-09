@@ -2,7 +2,7 @@
 
 ## Overview
 
-`publish` now opens a draft for every session that is not `done`. This story makes the facts decide, as the epic asks (Story 11 of `docs/designs/20261206-autopilot-limit-recovery.md`).
+`publish` now opens a draft for every session that is not `done`. This story makes the facts decide, as the epic asks (Story 11 of `docs/designs/completed/20261206-autopilot-limit-recovery.md`).
 
 A session that is `stopped` gets a ready pull request when three things hold:
 
@@ -112,7 +112,7 @@ Note: each failed check adds one reason. No reason gives a ready pull request. A
 
 - [x] `driver.md` publish row: replace "Draft when the run did not finish" with the new rule, the three ways to count the reviews as finished, the `--tasks-only` skip, the archived-plan lookup in `completed/`, the `draft_reasons` output field, and the note that a draft that is reused and stays a draft gets `draft_reasons` in the output while the body of the existing request is not changed
 - [x] `worker.md`, `report.md` (the `Pull request:` line) and `README.md` (Run finished row): say that a run that did not finish its tasks or reviews opens a draft with the reason, and that a stopped run that finished opens a ready pull request
-- [x] delete the backlog item `20261203-autopilot-ready-pr-after-stopped-run.md`. In `docs/backlog/README.md` remove its one entry (item 13, with its wrapped second text line) and renumber the entries 14 to 16 to 13 to 15. The only other reference is line 346 of the epic `docs/designs/20261206-autopilot-limit-recovery.md`: the flow edits the epic, so do not touch it, and no search for other links is needed
+- [x] delete the backlog item `20261203-autopilot-ready-pr-after-stopped-run.md`. In `docs/backlog/README.md` remove its one entry (item 13, with its wrapped second text line) and renumber the entries 14 to 16 to 13 to 15. The only other reference is line 346 of the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`: the flow edits the epic, so do not touch it, and no search for other links is needed
 - [x] run the backlog and layout tests; add a check only if a test covers deleted-item links
 - [x] run project test suite - must pass before task 4
 

@@ -24,4 +24,4 @@ Found on 2026-12-08 while the Story 9 plan was made. The value is open: a real f
 
 ## Related work
 
-- [Follow an account switch at any stage (Story 6 of the epic)](../designs/20261206-autopilot-limit-recovery.md)
+- [Follow an account switch at any stage (Story 6 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md)

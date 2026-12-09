@@ -22,4 +22,4 @@ The chat cannot arm the wake-up after the limit, because it has no quota. Found 
 
 ## Related work
 
-- [Wake the chat at the reset and continue the flow (Story 9 of the epic)](../designs/20261206-autopilot-limit-recovery.md)
+- [Wake the chat at the reset and continue the flow (Story 9 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md)

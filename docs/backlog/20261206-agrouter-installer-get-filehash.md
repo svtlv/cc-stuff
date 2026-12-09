@@ -22,4 +22,4 @@ Autopilot now runs its own PowerShell commands with `pwsh`, or with `powershell.
 
 ## Related work
 
-- Epic `docs/designs/20261206-autopilot-limit-recovery.md`, Story 17 (clean Windows process launches): the Windows install rows in `install.md` use `pwsh` first.
+- Epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`, Story 17 (clean Windows process launches): the Windows install rows in `install.md` use `pwsh` first.

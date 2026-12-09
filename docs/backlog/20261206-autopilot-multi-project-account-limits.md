@@ -1,7 +1,7 @@
 ---
 worth: yes
 added: 2026-12-06
-where: docs/designs/20261206-autopilot-limit-recovery.md:280
+where: docs/designs/completed/20261206-autopilot-limit-recovery.md:280
 finding_key: autopilot-multi-project-account-limits
 priority: P2
 ---
@@ -11,7 +11,7 @@ priority: P2
 
 On 2026-12-06 the user asked how autopilot behaves when several projects run at the same time. All projects share one state folder (`~/.local/state/autopilot`); at that moment the ralphex flow `flow-20261203-143539-9fab` and the cc-stuff flow `flow-20261206-085231-4afd` were both active in it.
 
-The epic `docs/designs/20261206-autopilot-limit-recovery.md` already separates state by flow and session ID and runs one watchdog per state root, but it has these gaps:
+The epic `docs/designs/completed/20261206-autopilot-limit-recovery.md` already separates state by flow and session ID and runs one watchdog per state root, but it has these gaps:
 
 | Topic | Gap |
 |---|---|
@@ -32,4 +32,4 @@ The user did not choose to add this to the epic before the design-review yes, so
 
 ## Related work
 
-- docs/designs/20261206-autopilot-limit-recovery.md (Stories 5, 6, 8, 9)
+- docs/designs/completed/20261206-autopilot-limit-recovery.md (Stories 5, 6, 8, 9)

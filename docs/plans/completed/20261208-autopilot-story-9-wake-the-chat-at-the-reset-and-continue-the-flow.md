@@ -2,7 +2,7 @@
 
 ## Overview
 
-This plan builds Story 9 of `docs/designs/20261206-autopilot-limit-recovery.md` (flow `flow-20261206-110659-9e29`, step 9).
+This plan builds Story 9 of `docs/designs/completed/20261206-autopilot-limit-recovery.md` (flow `flow-20261206-110659-9e29`, step 9).
 
 It has five parts:
 
@@ -298,7 +298,7 @@ Other new files: `autopilot/agents/story-worker.md` and `tests/test_autopilot_wa
 **Files:**
 - Modify: `autopilot/README.md`, `references/limits.md`, `orchestrator.md`, `worker.md`, `hosts.md`, `control.md`, `recovery.md`, `driver.md`
 - Modify: `autopilot/skills/autopilot-plan/SKILL.md`, `autopilot/skills/autopilot-run/SKILL.md`, `autopilot/skills/autopilot-design/SKILL.md`
-- Modify: `docs/designs/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`, `docs/backlog/20261207-autopilot-worker-restart-has-no-budget.md`
+- Modify: `docs/designs/completed/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`, `docs/backlog/20261207-autopilot-worker-restart-has-no-budget.md`
 - Delete: `docs/backlog/20261204-autopilot-flow-no-auto-continue-after-limit.md`, `docs/backlog/20261202-autopilot-supervisor-dies-with-chat.md`
 - Create: two backlog items in `docs/backlog/`
 

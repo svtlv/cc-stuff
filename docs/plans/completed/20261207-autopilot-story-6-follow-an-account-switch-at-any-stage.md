@@ -63,7 +63,7 @@ This story gives one detection function and one switch operation. `flow next`, `
   - `supervisor/core.py`, `supervisor/prompts.py`, `supervisor/restore.py`, `supervisor/__init__.py`, `events.py`
   - `flowwatch.py`, `watch.py`, `cli.py`, `hooks.py`, `recover.py`, `report.py`
 - Documents: `autopilot/skills/autopilot/references/*.md`, `autopilot/README.md`
-- Epic: `docs/designs/20261206-autopilot-limit-recovery.md`, section "### Story 6" and the parts it names
+- Epic: `docs/designs/completed/20261206-autopilot-limit-recovery.md`, section "### Story 6" and the parts it names
 - Related patterns: Story 2 journals ("Add a Journaled Operation" in `driver.md`), Story 4 `resume_session`, `questions.rebind` and the restore of a lost session, Story 5 account record. Tests: `tests/test_autopilot_resume.py` (in process) and `tests/test_autopilot_resume_kill.py` (real processes, fake runner).
 - Dependencies: Stories 1, 2, 4, 5 (merged). No ralphex or agrouter change.
 - Stories 13 and 20 run in parallel. Keep each change small and local. Do not edit `doctor.py`, `design.py`, `steps.py` or the setup skill.
@@ -277,7 +277,7 @@ This story gives one detection function and one switch operation. `flow next`, `
 
 **Files:**
 - Modify: `references/limits.md`, `references/orchestrator.md`, `references/recovery.md`, `references/worker.md`, `references/control.md`, `references/driver.md`, `references/report.md`, `autopilot/README.md`
-- Modify: `docs/designs/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`, `AGENTS.md`
+- Modify: `docs/designs/completed/20261206-autopilot-limit-recovery.md`, `docs/backlog/README.md`, `AGENTS.md`
 - Delete: `docs/backlog/20261203-autopilot-account-switch-stalls-flow.md`
 
 - [x] `limits.md`, `orchestrator.md`, `recovery.md`: a new chat, "Continue where you left off" or a wake-up checks the account first, then the quota probe. After `ACCOUNT CHANGED` it does not wait for the old reset. A session that failed on a long limit does not move by itself: use `AP resume`

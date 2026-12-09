@@ -163,7 +163,7 @@ Not verified for row 14: codex 0.174.0, and a resume under another account. A ro
 
 **Files:**
 - Modify: `references/recovery.md`, `references/driver.md`, `references/hosts.md`, `references/report.md`, `autopilot/README.md`
-- Modify: `docs/designs/20261206-autopilot-limit-recovery.md` (only rows 13 and 14), `docs/backlog/README.md`
+- Modify: `docs/designs/completed/20261206-autopilot-limit-recovery.md` (only rows 13 and 14), `docs/backlog/README.md`
 - Create: `docs/backlog/20261208-autopilot-carry-older-copy-after-switch-back.md`
 
 - [x] `recovery.md`: what the carry copies; the lost line "session not on the new account" needs no user step; the probe as a manual check, with its cost and the files that it leaves in both profiles

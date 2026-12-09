@@ -27,4 +27,4 @@ After an account switch the result is the opposite: a part that does not follow 
 
 ## Related work
 
-- [Follow an account switch at any stage (Story 6 of the epic)](../designs/20261206-autopilot-limit-recovery.md): point (c) and Task 4 of its plan.
+- [Follow an account switch at any stage (Story 6 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md): point (c) and Task 4 of its plan.

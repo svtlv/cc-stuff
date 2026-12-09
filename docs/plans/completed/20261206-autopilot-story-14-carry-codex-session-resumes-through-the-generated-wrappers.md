@@ -11,7 +11,7 @@ On a resume, ralphex calls `<codex_command> exec <options> resume <id> -`. The g
 - It checks with the real CLIs where agrouter puts its flags, and records the result.
 - It deletes the old backlog item.
 
-Decisions for the open questions of the epic (`docs/designs/20261206-autopilot-limit-recovery.md`, Story 14):
+Decisions for the open questions of the epic (`docs/designs/completed/20261206-autopilot-limit-recovery.md`, Story 14):
 
 - Question 21 (where to fix a wrong agrouter flag place): fix it in the wrapper when the wrapper can. When only agrouter can fix it, write a note for the agrouter repository. Record which one in `config-recipes.md`.
 - Question 22 (how to test the cmd wrapper off Windows): run the real `.cmd` tests only on Windows. Elsewhere, test the Python wrapper and check that the cmd text passes `%*` to `codex-agrouter.py`.

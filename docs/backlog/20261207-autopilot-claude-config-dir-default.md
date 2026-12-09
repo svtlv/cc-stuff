@@ -30,5 +30,5 @@ So for a chat with `CLAUDE_CONFIG_DIR=~/.claude`:
 
 ## Related work
 
-- [Follow an account switch at any stage (Story 6 of the epic)](../designs/20261206-autopilot-limit-recovery.md): point (e) of its plan reads the account file.
+- [Follow an account switch at any stage (Story 6 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md): point (e) of its plan reads the account file.
 - [Tell apart accounts that log in with a token or an API key](20261206-autopilot-account-record-token-logins.md): the same record.

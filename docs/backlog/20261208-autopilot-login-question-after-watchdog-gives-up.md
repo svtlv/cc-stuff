@@ -20,4 +20,4 @@ Found on 2026-12-08 in Task 9 of the Story 9 plan. The case needs 3 lost supervi
 
 ## Related work
 
-- [Expired login (Story 9 of the epic)](../designs/20261206-autopilot-limit-recovery.md)
+- [Expired login (Story 9 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md)

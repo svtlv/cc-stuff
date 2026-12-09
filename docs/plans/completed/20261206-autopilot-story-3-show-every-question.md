@@ -2,7 +2,7 @@
 
 ## Overview
 
-Story 3 of the epic `docs/designs/20261206-autopilot-limit-recovery.md`. No dependency.
+Story 3 of the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`. No dependency.
 
 Every timed question of autopilot becomes plain text. It is the last part of the last message of the turn, with a push notification. A blocking dialog (`AskUserQuestion` or an equal tool) is never used for a timed question.
 
@@ -182,7 +182,7 @@ The design worker explains the epic with `explain-summarize` and passes the resu
 
 ### Task 8: Update documentation
 
-- [x] Update `docs/designs/20261206-autopilot-limit-recovery.md`: in the Story 3 row of the step table set the plan and the branch; record the answers to open questions 6 and 7 (with the one-third fallback). (Done. The State column stays `queued`: the driver owns it. `design check` still gives `ready`.)
+- [x] Update `docs/designs/completed/20261206-autopilot-limit-recovery.md`: in the Story 3 row of the step table set the plan and the branch; record the answers to open questions 6 and 7 (with the one-third fallback). (Done. The State column stays `queued`: the driver owns it. `design check` still gives `ready`.)
 - [x] Update `AGENTS.md` only if an internal pattern changed (none is expected: `qshow.py` follows the existing package layout). (No change: `qshow.py`, `waiting.py` and `qnudge.py` follow the existing package layout.)
 
 ## Post-Completion

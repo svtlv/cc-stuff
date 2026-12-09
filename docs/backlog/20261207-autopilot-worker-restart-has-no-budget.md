@@ -24,4 +24,4 @@ The value is not decided: no run has shown such a loop. The known supervisor dea
 
 ## Related work
 
-- Story 8 of the [limit-recovery epic](../designs/20261206-autopilot-limit-recovery.md): the budget of the watchdog.
+- Story 8 of the [limit-recovery epic](../designs/completed/20261206-autopilot-limit-recovery.md): the budget of the watchdog.

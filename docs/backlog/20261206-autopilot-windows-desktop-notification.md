@@ -29,6 +29,6 @@ So a Windows user with a host that has no notification tool can miss a timed que
 
 ## Related work
 
-- Epic `docs/designs/20261206-autopilot-limit-recovery.md`, Story 17 (clean Windows process launches): the same Windows PowerShell and window rules apply to this call.
+- Epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`, Story 17 (clean Windows process launches): the same Windows PowerShell and window rules apply to this call.
 - `common.NO_WINDOW` and `common.powershell_command` (Story 17): the process rules on Windows. A PowerShell call from the driver uses `pwsh`, or `powershell.exe` without `PSModulePath`.
 - Epic Story 3 (show every question): it adds `AP notify` and `--notify`, and found this gap.

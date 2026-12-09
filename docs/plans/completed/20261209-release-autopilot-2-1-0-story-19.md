@@ -2,7 +2,7 @@
 
 ## Overview
 
-Release autopilot 2.1.0, Story 19 of the epic `docs/designs/20261206-autopilot-limit-recovery.md`. The work has four parts. First, set version 2.1.0 everywhere the plugin names its current version. Second, add a "What Is New in 2.1.0" part to `autopilot/README.md` that names only real features and commands. Third, check the install from both marketplaces in temp folders. Fourth, check the backlog and the config template, then run all acceptance commands.
+Release autopilot 2.1.0, Story 19 of the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`. The work has four parts. First, set version 2.1.0 everywhere the plugin names its current version. Second, add a "What Is New in 2.1.0" part to `autopilot/README.md` that names only real features and commands. Third, check the install from both marketplaces in temp folders. Fourth, check the backlog and the config template, then run all acceptance commands.
 
 No new config section, key or setup question is added. No git tag and no GitHub release is made. The epic file is not edited: the driver (design merge) sets the Story 19 state.
 
@@ -114,5 +114,5 @@ No new config section, key or setup question is added. No git tag and no GitHub 
 
 ### Task 6: Update documentation
 
-- [x] do not edit the epic `docs/designs/20261206-autopilot-limit-recovery.md`: the driver (design merge) sets the Story 19 state and owns the steps table; `design publish` moves the epic to `docs/designs/completed/` Result: the epic is untouched; no commit of this plan changes it.
+- [x] do not edit the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`: the driver (design merge) sets the Story 19 state and owns the steps table; `design publish` moves the epic to `docs/designs/completed/` Result: the epic is untouched; no commit of this plan changes it.
 - [x] update AGENTS.md only if a new internal rule came out of this work (expected: none) Result: no new internal rule came out of this work; AGENTS.md is unchanged.

@@ -21,4 +21,4 @@ Found on 2026-12-09 in Task 6 of the Story 18 plan, which sets the rule "no open
 
 ## Related work
 
-- [Close the review test gaps and duplicates (Story 18 of the epic)](../designs/20261206-autopilot-limit-recovery.md)
+- [Close the review test gaps and duplicates (Story 18 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md)

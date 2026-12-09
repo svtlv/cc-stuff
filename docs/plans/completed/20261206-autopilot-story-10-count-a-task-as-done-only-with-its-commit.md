@@ -13,7 +13,7 @@ This plan makes a task count as done only with its commit. It has four parts:
 
 The plan also removes the two backlog items that this story fixes.
 
-Source: "### Story 10" of `docs/designs/20261206-autopilot-limit-recovery.md`.
+Source: "### Story 10" of `docs/designs/completed/20261206-autopilot-limit-recovery.md`.
 
 ## Context
 

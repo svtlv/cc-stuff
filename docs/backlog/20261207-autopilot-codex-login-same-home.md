@@ -27,4 +27,4 @@ The open point: Codex keeps its account id in `$CODEX_HOME/auth.json`, the same 
 
 ## Related work
 
-- [Follow an account switch at any stage (Story 6 of the epic)](../designs/20261206-autopilot-limit-recovery.md): points (e) and (h) of its plan.
+- [Follow an account switch at any stage (Story 6 of the epic)](../designs/completed/20261206-autopilot-limit-recovery.md): points (e) and (h) of its plan.

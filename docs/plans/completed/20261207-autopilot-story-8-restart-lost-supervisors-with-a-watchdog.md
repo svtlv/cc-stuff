@@ -168,7 +168,7 @@ The Windows task shows no console window:
 - Small edits: `sessions.py`, `control.py`, `cli.py`, `doctor.py`, `hooks.py`, `watch.py`, `events.py`, `mirror.py`, `jobs.py`, `supervisor/restore.py`.
 - References in `autopilot/skills/autopilot/references/`: `control.md`, `hosts.md`, `recovery.md`, `limits.md`, `worker.md`, `driver.md`, `monitoring.md`.
 - Skills: `autopilot/skills/autopilot/SKILL.md` and `autopilot/skills/autopilot-run/SKILL.md`.
-- Also `autopilot/README.md`, `tests/autopilot_fence.py`, `tests/test_autopilot_layout.py` and the epic `docs/designs/20261206-autopilot-limit-recovery.md`.
+- Also `autopilot/README.md`, `tests/autopilot_fence.py`, `tests/test_autopilot_layout.py` and the epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`.
 - Related patterns: `jobs.py` (user jobs), `common.file_lock`, `common.write_json`, `common.crash_point`, `common.NO_WINDOW`, `journal.py`, `control.resume_session`, `account.env_for`, `hostenv.clean_env`, `wake.wake_argv` and `wake.notify`.
 - Test patterns: `tests/test_autopilot_resume.py` (in-process) and `tests/test_autopilot_resume_kill.py` (real processes).
 - Dependencies: Stories 1 and 4 are merged. Stories 6 and 20 change shared files now, so keep each shared edit small.
