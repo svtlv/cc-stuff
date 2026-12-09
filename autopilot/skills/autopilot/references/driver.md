@@ -1729,6 +1729,25 @@ its lines are printed, so the order stays and a kill loses none.
 | A run with no flow | `next` of its chat does not change |
 | Router warning | One for each run, also after a supervisor restart (`router_warned`) |
 
+### Runner Lines
+
+The runner wraps agent text at a width W and writes a timestamp on every
+wrapped line (ralphex tag v1.7.0-windows.8, `pkg/progress/progress.go`; the
+source is not in this repo). W is `COLUMNS - 22`
+(at least 40). W is 58 when `COLUMNS` is not set and stdout is a pipe, as it is
+for the supervisor. The wrapped part loses its indent. So a wrapped line of
+agent text can start with `failed:`, and the reason of a router warning can sit
+alone on the next line. The settled rule (question 9 of the epic
+`docs/designs/20261209-autopilot-ralphex-design-step.md`):
+
+| Rule | Detail |
+|---|---|
+| Failure line (`ERROR_RE`) | `Failed:` matches only the case-sensitive footer form `Failed: YYYY-MM-DD HH:MM:SS (elapsed) - <reason>`. The other alternatives (`ERROR:`, `panic:`, `fatal:`, `error:`, `hit your ... limit`, `API Error: \d{3}`) stay case-insensitive. A bare `failed: ...` line gives no update |
+| No wrap rule for failures | A wrap rule would drop a real `[ts] ERROR: ...` line that follows a line of 51 characters or more, and agent text often fills a line to about 58 characters. So only the footer form decides |
+| Continuation (`continues_wrapped`) | A line B continues the line A before it when A is at most W long and `len(A) + 1 + len(first word of B)` is more than W. Only the router warning uses this rule: the supervisor joins the reason of a held `availability unknown:` warning (`warn_pending`). It never decides whether a line is a failure |
+| `COLUMNS` | `wrap_width` reads `COLUMNS` from the environment that the supervisor gives to the runner, not from its own `os.environ` |
+| Known limit | An unwrapped agent line that starts like a runner line (`ERROR: test_x` of unittest output) cannot be told apart. It is a backlog item (`20261209-autopilot-agent-error-line-false-update.md`) |
+
 ## The Handoff
 
 A wait needs no model. A worker that started a plan or a run, that asked a

@@ -105,6 +105,6 @@ An unwrapped agent line that looks like a runner line (for example `ERROR: test_
 
 ### Task 5: Update documentation
 
-- [ ] in `autopilot/skills/autopilot/references/driver.md`, add the settled rule (footer form for `Failed:`, continuation for the router warning only) in the existing section "Grouped Updates" (the section of the update lines; or add a short subsection "Runner Lines" under "The Runner Environment" if the text does not fit), and record the answer to question 9
-- [ ] in the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`, write the answer to question 9 in the open questions table
-- [ ] do not change the version or the release notes (Story 8 does it)
+- [x] in `autopilot/skills/autopilot/references/driver.md`, add the settled rule (footer form for `Failed:`, continuation for the router warning only) in the existing section "Grouped Updates" (the section of the update lines; or add a short subsection "Runner Lines" under "The Runner Environment" if the text does not fit), and record the answer to question 9
+- [x] in the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`, write the answer to question 9 in the open questions table
+- [x] do not change the version or the release notes (Story 8 does it)
