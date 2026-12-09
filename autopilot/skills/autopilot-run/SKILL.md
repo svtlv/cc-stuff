@@ -1,10 +1,10 @@
 ---
 name: autopilot-run
-description: This skill should be used when the user runs "/autopilot-run" or "$autopilot-run", or asks to "run this plan with autopilot", "execute the plan", "implement docs/plans/x.md autonomously", "start the autopilot run", "resume the autopilot run", "watch the run", "pause after this task", or sends an "autopilot: reattach to run" wake line. It first checks that the plan file suits the runner (task sections, checkboxes, tests) and offers to redesign an unsuitable one with autopilot-plan, then executes it with the autonomous plan runner, monitors every phase, restarts failed attempts automatically, diagnoses and fixes blocking problems itself, shows errors as they happen, keeps the user posted on what the run is doing right now and ends with a short report: decisions made without the user, then the goal and what was done.
+description: This skill should be used when the user runs "/autopilot-run" or "$autopilot-run", or asks to "run this plan with autopilot", "execute the plan", "implement docs/plans/x.md autonomously", "start the autopilot run", "resume the autopilot run", "watch the run", "pause after this task", or sends an "autopilot: reattach to run" or "reattach to flow ... run watch-status" wake line. It first checks that the plan file suits the runner (task sections, checkboxes, tests) and offers to redesign an unsuitable one with autopilot-plan, then executes it with the autonomous plan runner, monitors every phase, restarts failed attempts automatically, diagnoses and fixes blocking problems itself, shows errors as they happen, keeps the user posted on what the run is doing right now and ends with a short report: decisions made without the user, then the goal and what was done.
 argument-hint: "<plan file> [-- extra runner flags such as --tasks-only]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Agent, CronCreate, CronDelete
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
 ---
 
 # Autopilot Run
@@ -20,16 +20,26 @@ brief (`../autopilot/references/worker.md`). In worker mode:
 
 - never ask the user: answer trivial prompts at once (`--by agent`) and
   send the critical ones to the flow's queue with `AP question add
-  --session <session> --prompt <id>`, then `AP question wait <qid> --worker
-  <label>`;
-- watch with `AP next <session> --worker <label>`, and post nothing;
+  --session <session> --prompt <id>`;
+- read the session with `AP next <session> --worker <label>`, and post
+  nothing;
+- wait for no run and no CI: after `AP run` starts, and after each relayed
+  prompt, run `AP flow handoff --flow <flow> --worker <label> --session
+  <session> --next "<what is left>"`, then end with `"state":
+  "handed-off"` ("Hand Off a Wait" in `worker.md`). The queue sends the
+  answer to the runner;
+- wait for an own question (one with no session) with `AP question wait
+  <qid> --worker <label>`, never with a background command, a timer or a
+  loop of `AP next`. This replaces the loop of Step 4;
 - pass the brief's `--flow`; for a story of an epic run `AP run --plan
   <plan> --flow <flow> --step <id>` in the story's worktree, then `AP
-  publish <session> --step <id> --worker <label>` and `AP design merge
-  <id> --flow <flow> --worker <label>`;
-- skip Step 0 and the start question of Step 2 (the decide question or
-  the approved epic is the consent), recover per `recovery.md`, and
-  return the JSON summary of `worker.md` instead of Step 5.
+  publish <session> --step <id> --worker <label>`, hand off the checks of
+  its pull request (`--ci <url>`), and `AP design merge <id> --flow <flow>
+  --worker <label>` only when they pass or there are none;
+- skip Step 0 and the start question of Step 2 (the decide question,
+  `decide = 0` or the approved epic is the consent), recover per
+  `recovery.md`, and return the JSON summary of `worker.md` instead of
+  Step 5.
 
 A flow stop (`flow stop`) cancels the open questions of the worker: end
 the stage and return `"state": "stopped"`.
@@ -49,8 +59,8 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Plan check and redesign | `../autopilot/references/plan-check.md` |
 | Changing a finished plan | `../autopilot/references/plan-revision.md` |
 | Self-recovery | `../autopilot/references/recovery.md` |
-| Mid-run control, watchdog, reattach | `../autopilot/references/control.md` |
-| Final report | `../autopilot/references/report.md` |
+| Mid-run control, chat wake cron, watchdog, reattach | `../autopilot/references/control.md` |
+| Reports for the user, final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
 | Worker brief (worker mode) | `../autopilot/references/worker.md` |
@@ -66,10 +76,8 @@ latest stable version.
 
 ## Step 0 — Setup Gate
 
-Before anything else, even before choosing a plan, follow `preflight.md`.
-When ralphex.windows or agrouter is not installed, ask to run the
-`autopilot-setup` skill and do not continue until setup succeeds or the user
-stops.
+For a new run, follow `preflight.md` before anything else. Skip it with a
+flow id (worker or inline mode), and to resume, watch or reattach.
 
 ## Step 1 — Pick the Plan
 
@@ -100,8 +108,8 @@ original file stays untouched.
 
 ## Step 2 — Preflight
 
-Use the Step 0 `doctor` report (rerun `AP doctor --json` from the
-repository root when setup ran in between).
+Use the Step 0 `doctor` report. Without one, or after setup, run `AP
+doctor --json` from the repository root.
 
 | Finding | Action |
 |---|---|
@@ -119,13 +127,37 @@ phases (Codex: no external review), extra flags, and publish (push and
 pull request into the start branch, unless the user asked otherwise in
 the chat). Starting is an outward action (it commits on a branch, may run for
 hours and spends model usage), so ask unless the user already asked to
-start right away or the `autopilot` skill obtained consent. Offer three
-answers: start, **change the plan first** (revision rounds per
+start right away, the `autopilot` skill obtained consent, or `decide` is
+0 (below).
+
+**No start question (`decide = 0`).** This part is not for worker mode: a
+worker logs the decision on the flow only ("No Implement Question" in
+`../autopilot/references/worker.md`). Run `AP policy`. A `timeout` of 0
+for `decide` means that `[timeouts] decide = 0` (`0s`, `now`) is set.
+Then skip the start question and start no `ask-timer`. Start the run
+(Step 3) in the recommended place. Log the decision on the run session:
+
+```
+AP log <session> --kind decision --by auto --question "Implement <plan>?" \
+  --text "Implement <plan> → implement in <place>" --reason "decide = 0"
+```
+
+Then post one line: `⏩ Implement <plan> → implement in <place> (decide = 0)`.
+
+With any other `decide` value, the default too, ask the start question.
+Offer three answers: start, **change the plan first** (revision rounds per
 `plan-revision.md`, then this question again with a fresh timer), or stop.
 Ask in plain text with the start time ("starting at 16:10 unless you say
-stop"), run an
-`ask-timer` with `--decision run_start` (30 min, reminder 10 min before) per
-`response-times.md`, and start when it expires. Log the
+stop"). The start question is timed ("Showing a Question" in
+`../autopilot/references/hosts.md`). Run `ask-timer start` with
+`--decision run_start` (30 min, reminder 10 min before) and `--text`
+(the form to show) per `response-times.md`. Where a completion notice
+wakes the chat (Claude Code), start `ask-timer wait` in the background.
+Elsewhere (Codex) add `--nudge` to `ask-timer start` instead (the
+timer process wakes the chat; "Waking the chat after a question" in
+`../autopilot/references/hosts.md`). Send a push notification (`AP notify`). Write the
+question as the last part of the last message. Nothing follows it, and
+the turn ends. Start the run when the timer expires. Log the
 start decision on the run session once it exists (`--by auto --question
 ... --waited <N>` when it started on the timeout, per "Logging Critical
 Decisions" in `monitoring.md`).
@@ -153,16 +185,22 @@ the effort and the `Plan:` line. The table says what to add or do on top.
 | Report | Response |
 |---|---|
 | `NO NEWS` | Post nothing; run `next` again. |
-| `task-start`, `task-done`, `phase-start`, `commit`, `error`, `restart` | The line only. |
+| `task-start`, `task-waiting`, `task-done`, `all-tasks-done`, `phase-start`, `commit`, `error`, `restart` | The line only. |
 | `stalled` | The line, plus one sentence from the log's last lines on what it is stuck on. |
-| `PROMPT` | The runner needs input. Register a recommendation and triage it ("Critical or Trivial" in `response-times.md`): answer a trivial one at once with `--by agent`; relay a critical one verbatim with its auto-answer time (`runtime`, 10 min: the run is blocked meanwhile), answer with the user's reply ("Unattended Defaults"). |
+| `PROMPT` | The runner needs input. Register a recommendation and triage it ("Critical or Trivial" in `response-times.md`): answer a trivial one at once with `--by agent`; show a critical one in plain text as the last part of the message, verbatim with its auto-answer time (`runtime`, 10 min: the run is blocked meanwhile), with a push notification and nothing after it ("Showing a Question" in `hosts.md`); answer with the user's reply ("Unattended Defaults"). |
+| `reminder` | The prompt got no reply at its reminder time. Show the whole form again as the last part, run `AP notify` and end the turn. |
 | `auto-answered` | The line (what was chosen without a reply, and why). |
 | `limit` / `limit-cleared` | The line, with the reset as a clock time. See `limits.md`. |
-| `failed`, category `limit` | Reset is hours away: pick and recommend an option per "Long Limits" in `limits.md`; `ask-timer` with `--decision limit` (30 min). |
-| `failed` / `lost` | Show the error in one or two lines, then recover on your own per `recovery.md`: known fix or diagnosis (a read-only subagent may help), log every step, start again with the same `--flow`. Stop only when recovery needs the user or 3 rounds are used. |
+| `login` / `login-restored` | The line. The user logs in, not the agent. Show the login question or `PROMPT` as it is, with no recommendation. Answer it only after the user says so. |
+| `network` / `network-restored` | The line. The driver waits for the network: do nothing. |
+| `failed`, category `limit` | Reset is hours away: pick and recommend an option per "Long Limits" in `limits.md`; `ask-timer` with `--decision limit` (30 min), shown in plain text with a push notification. |
+| `failed`, category `network` | No network for 24 hours. When the network is on, run `AP resume <session>`. Change no plan and no code. |
+| `lost` | The supervisor died. Do what the last lines of `AP next` say: `RESUMED as <id>`: watch that session. `resume:`: run that command. `no resume yet`: ask the user first. `no resume needed`: resume nothing ("After a Kill" in `recovery.md`). |
+| `ACCOUNT CHANGED` | The lines. Then run the command of the `next:` line and watch the new id. Do not run `AP resume` for a session that the driver moves ("After an Account Change" in `control.md`). |
+| `failed` | Show the error in one or two lines, then recover on your own per `recovery.md`: known fix or diagnosis (a read-only subagent may help), log every step, start again with the same `--flow`. Stop only when recovery needs the user or 3 rounds are used. |
 | `review-skipped` / `review-skip-queued` | The external code review was ended (or will be when it starts). One line; note it for the report. |
 | User: "skip the external review" | `AP skip-review <session>` ("External Code Review" in `reviews.md`); before the start, `-- --external-review-tool=none` instead. |
-| `stopped` | Confirm, with tasks done so far, then Step 5. |
+| `stopped` | Confirm, with tasks done so far, then Step 5. When it names uncommitted ticked work, say so: `AP resume` refuses until the changes are committed or the listed files are discarded. |
 | `done` | Step 5. |
 
 ### Staying in Charge
@@ -175,7 +213,7 @@ Changes to code, the plan or models go through a safe point: `AP stop
 `next` in flight ("One Watcher"). If the chat goes quiet (its own usage
 limit), the supervisor wakes it by typing a line into its terminal tab, for
 any provider ("Waking the Chat"); on Claude Code in a terminal that cannot
-be typed into, arm the watchdog cron when the run starts. On a wake line, in
+be typed into, arm the chat wake cron when the run starts. On a wake line, in
 a new chat, or after any interruption, reattach with `AP next <session>
 --catch-up` ("Reattach").
 
@@ -186,12 +224,27 @@ and return the JSON summary: the orchestrator writes the report for the
 whole flow. Otherwise publish first, as "Publish" in
 `../autopilot/references/worker.md` describes (`AP publish <session> --body-file <file>`: push the branch,
 open a pull request against the branch the run started from), then
-follow `report.md` with `AP report --flow <id>`: first every decision
+follow "Reports for the User" in `report.md` and the parts below it, with
+`AP report --flow <id>`: first every decision
 made without the user (`without_user`), then the goal and what was done
-(summarize on the branch changes when available, plan tasks and their
+(`explain-summarize` on the branch changes, plan tasks and their
 status), then only the open items that need the user. Note where the plan went when the runner moved it to `completed/`.
-Then `AP mark-reported <session>` (the supervisor stops waking) and delete
-the watchdog cron job if one was made.
+Then run `AP mark-reported --flow <flow>` (the supervisor stops waking) and
+delete the chat wake cron job if one was made. Stop the watcher of the run and
+do not start a new one.
+
+## Showing Questions
+
+Show every question as "Showing a Question" in
+`../autopilot/references/hosts.md` says. A timed question is plain text,
+with a push notification, as the last part of the last message. Nothing
+follows a question. Never use a blocking dialog for a timed question.
+
+| Question | Kind |
+|---|---|
+| The start question (`run_start`, Step 2), a critical `PROMPT` of the run (`runtime`), a long limit (`limit`), a recovery step (`recovery`) | Timed: plain text, then the notification |
+| An old plan to redesign or run (`plan_check`), a dirty tree, a model-spec fix, an optional setup item, an update or doc drift (`preflight`) | Timed: plain text, then the notification |
+| A required setup item (Step 0), which plan to run (`plan_pick`, Step 1), free text without a default | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 
 ## Rules
 

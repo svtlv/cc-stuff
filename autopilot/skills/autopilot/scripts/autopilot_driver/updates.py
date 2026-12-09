@@ -8,7 +8,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import common
+from . import common, templaterecord
 from .common import CLI_NAMES, ROUTER, state_root
 
 
@@ -28,12 +28,23 @@ def latest_release(repo, contains=None, timeout=10):
     return None
 
 
-def tool_info(name):
-    path = shutil.which(name)
+def tool_info(name, env=None, fresh=False):
+    """{path, version line} of a tool; env: the environment of the lookup and the run.
+
+    The line comes from the record while the tool file is the same, so no process starts.
+    fresh (the setup commands) reads it again.
+    """
+    path = shutil.which(name) if env is None else shutil.which(name, path=env.get('PATH', ''))
     if not path:
         return {'path': None, 'version': None}
-    code, out = common.run_quiet([path, '--version'])
-    return {'path': path, 'version': out.splitlines()[0] if out else None}
+    stamp = templaterecord.file_stamp(path)  # before the run: an upgrade during it shows later
+    version = None if fresh or not stamp else templaterecord.cached_version(path, stamp)
+    if version is None:
+        code, out = common.run_quiet([path, '--version'], env=env)
+        version = out.splitlines()[0] if out else None
+        if code == 0 and version and stamp:
+            templaterecord.keep_version(path, stamp, version)
+    return {'path': path, 'version': version}
 
 
 # where the newest releases come from: doctor key -> (GitHub repository, tag filter)
@@ -98,10 +109,7 @@ def read_update_cache():
 def write_update_cache(data):
     path = update_cache_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(f'.{os.getpid()}.tmp')
-        tmp.write_text(json.dumps(data, indent=1), encoding='utf-8')
-        os.replace(tmp, path)
+        common.atomic_write(path, json.dumps(data, indent=1))
     except OSError:
         pass  # the check still works, it just runs again next time
 

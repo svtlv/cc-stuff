@@ -13,31 +13,34 @@ with the recommendation, so the flow does not stop on each small choice.
 
 ```
 PROMPT ─► pick the recommendation ─► triage ─┬─ trivial  ─► answer now (--by agent) ─► post one ⏩ line
-                                             └─ critical ─► ask with the response time (table below)
+                                             └─ critical ─► show it in plain text with the response time (table below)
 ```
 **Note:** the triage happens after the recommendation is known. Only a
 critical prompt waits for the user.
 
 | Always critical: ask the user | Trivial: answer at once |
 |---|---|
-| The implement-or-stop decision (`decide`) | The plan draft: accept, or revise with the gaps found |
+| The implement-or-stop decision (`decide`), unless `decide = 0` | The plan draft: accept, or revise with the gaps found |
 | The architecture, the data model, a public API or a storage format | The plan review: which reviewer, which findings to apply |
 | A new dependency, a library or a service to use | A name: of a file, a class, a branch, a flag or a test |
 | Security, credentials, data loss, or changes to shared or remote state | A file location or a code style that the codebase already shows |
 | The scope: what is in or out, behavior the user sees | A choice the codebase, the task or an earlier answer settles |
 | Two or more good options with real trade-offs and no clear winner | Yes/no questions with one safe answer that keeps work moving |
 | A recommendation that goes against an earlier wish of the user | A runtime prompt with one safe answer |
-| Recovery steps, long rate limits, plan redesign, active sessions | Preflight: a worktree for a dirty tree, doc drift, a model-spec fix |
+| Recovery steps, long rate limits, plan redesign, active sessions | Preflight: a worktree for a dirty tree, a model-spec fix |
 | Free text without a safe default, and the plan to run (`plan_pick`) | |
 
 When in doubt, the question is critical. A trivial answer must be easy to
-change later: the user still sees the full plan at the `decide` step.
+change later: the user still sees the full plan at the `decide` step. With
+`decide = 0` there is no such step: the user sees the result in the pull
+request and the report.
 
 To answer a trivial prompt:
 
-1. Register the recommendation as usual (`AP recommend ...`).
-2. Answer it: `AP answer <session> <answer flags> --by agent --reason
-   "trivial: <why>"`. For an agent-level question, act on it and log it with
+1. Register the recommendation as usual (`AP recommend <session> --prompt
+   <id> ...`).
+2. Answer it: `AP answer <session> --prompt <id> <answer flags> --by agent
+   --reason "trivial: <why>"`. For an agent-level question, act on it and log it with
    `AP log <session> --kind decision --by agent --reason "trivial: <why>"`.
 3. Post one line: `⏩ <question, short> → <answer> (<why>)`. Do not ask
    for a reply. A later wish of the user applies at the next chance ("Late
@@ -57,7 +60,7 @@ To answer a trivial prompt:
 | `runtime` | Runner prompt during execution (the run is blocked) | 10 min | — | safe answer |
 | `limit` | Long rate limit: switch executor or wait | 30 min | — | recommended (waiting continues meanwhile) |
 | `recovery` | Recovery step that needs a choice | 15 min | — | recommended safe fix |
-| `preflight` | Worktree for a dirty tree, model-spec override, doc drift, active session, incomplete config, newer tool release (timeout keeps the installed versions) | 10 min | — | recommended |
+| `preflight` | Worktree for a dirty tree, model-spec override, active session; in the setup gate: an optional item, doc drift, a newer tool release (a timeout continues and changes nothing; for a config change of a new version it also records `keep`) | 10 min | — | recommended |
 | `plan_pick` | Which plan to run when several exist | never | — | waits |
 | `plan_review` | "Any changes?" after plan-only planning | 30 min | — | no changes |
 | `review_pick` | The runner's "Review the plan before implementation?": External reviewer, Same agent or Skip review | 10 min | — | External reviewer, else Same agent (after a revision: Skip review) |
@@ -67,9 +70,27 @@ To answer a trivial prompt:
 | `design` | Design (epic) draft review | 60 min | 15 min before | accept, or revise with the gaps found |
 | `text` | Free-text prompt without a safe default | never | — | waits |
 
-Never timed, always waiting for the user: the task description, missing
-tools, setup (installs, keys, logins) and anything the recovery guardrails
-forbid.
+Never timed, always waiting for the user: the task description, a required
+item of the setup gate (`preflight.md`), setup (installs, keys, logins) and
+anything the recovery guardrails forbid.
+
+### Implement Without Asking
+
+`decide = 0` (also `0s`, `now`) means: do not ask the implement question.
+It is a value of the `decide` key, not a new config key. The default stays
+60 min.
+
+| Who | With `decide = 0` |
+|---|---|
+| SIMPLE worker | Skips the explanation and the question. Runs after the plan review. |
+| Story worker | Runs in its story worktree, as before. |
+| `autopilot-run` | Skips the start question and starts no `ask-timer`. |
+| The question queue | Answers a `decide` question that still arrives with its recommendation, at once, `by auto`. |
+
+The workers and `autopilot-run` log the decision `by auto` with the reason
+`decide = 0`. The chat posts one line: `⏩ Implement <story or plan> →
+implement in <place> (decide = 0)`. The report lists the decision with
+those made without the user, not with the timeouts.
 
 Overrides, later wins:
 
@@ -84,7 +105,9 @@ question = never
 ```
 
 `AUTOPILOT_TIMEOUTS="decide=2h,question=15m"` overrides for one shell.
-Values: `90s`, `10m`, `1h`, `1h30m`, `never`. A session keeps the policy it
+`decide` also takes `0`, `0s` or `now` ("Implement Without Asking").
+Values: `90s`, `10m`, `1h`, `1h30m`, `never`. `<key>.remind = never` turns the
+reminder of that key off, also the built-in third-of-the-wait default. A session keeps the policy it
 started with.
 
 ## Three Kinds of Timers
@@ -92,8 +115,8 @@ started with.
 | Asked by | Timer | Commands |
 |---|---|---|
 | The runner (planner questions, draft, plan review, runtime prompts) | The driver's supervisor: fires even when the chat is idle | `recommend` (what to send), `extend`, `answer` |
-| The agent (`decide`, `run_start`, `limit`, `recovery`, `preflight`, `plan_pick`) | `ask-timer` | `start`, `wait`, `cancel`, `extend` |
-| A flow worker or the orchestrator (`triage`, `design`, `decide`, and every runner prompt of a worker session) | The queue head timer of the flow | `question add`, `shown`, `answer`, `extend` |
+| The agent (`decide`, `run_start`, `limit`, `recovery`, `preflight`, `plan_pick`) | `ask-timer` | `start` (with `--text`: the form to show again), `wait`, `cancel`, `extend` |
+| A flow worker or the orchestrator (`triage`, `design`, `decide`, and every runner prompt of a worker session) | The queue head timer of the flow; the safety deadline for a runner prompt that no question claims | `question add`, `shown`, `answer`, `extend` |
 
 ## The Queue Head Timer
 
@@ -108,26 +131,36 @@ question add ─► queued ─► head (the oldest open question) ─► questio
                      no reply ─► the recommendation (by auto) ◄───┘ at the deadline
 ```
 **Note:** only the head has a running timer, and it starts when the
-orchestrator shows it. No question expires before the user saw it.
+orchestrator shows it. No queued question expires before the user saw it.
 
 - The response time is the `--decision` key of `question add`: `triage`
   (15 min) for one story or an epic, `design` (60 min, reminder 15 min
   before) for the epic draft and the design-review question, `decide` for
   the implement-or-stop question of a SIMPLE worker.
-- A session prompt in the queue has no timer of its own (`queue: true`):
-  the head timer decides for it.
+- A runner prompt of a worker session (`queue: true`) has a safety
+  deadline: 3 times the `runtime` timeout (30 minutes by default). It is
+  built in, not a config key. `runtime = never` gives no safety deadline. A `never` on another key,
+  such as `question` or `draft`, does not stop it.
+- `question add --session` claims the prompt: the head timer decides for
+  it, and the safety deadline waits. A cancelled question gives the
+  deadline back; a deadline that passed meanwhile applies at once.
+- When nobody claims the prompt, the supervisor sends the registered
+  recommendation, else the safe fallback, and logs it `by auto` with
+  `safety deadline, no question add`. Free text without a recommendation
+  gets no answer: the prompt stays open and still needs input.
 - A head that is not shown never expires. A shown head that comes back to
-  a new chat (`REPLAY`) keeps its deadline.
+  a new chat (`REPLAY`) keeps its deadline. A shown head with no reply comes
+  back once as `REPOST` ("Reminders" below).
 - `question extend <qid> --by 30m` gives more time; `--never` turns the
   auto-answer off.
 
 Agent timer flow:
 
 ```
-ask in plain text ─► AP ask-timer start --id <flow>-decide --decision decide
+show the form ─► AP ask-timer start --id <flow>-decide --decision decide --text "<the form>"
         │
         ▼
-AP ask-timer wait --id <flow>-decide ─┬─ reminder ─► post reminder ─► wait again
+AP ask-timer wait --id <flow>-decide ─┬─ reminder ─► show the whole form again (last), AP notify, end the turn
    (≤ 25 min per call)                ├─ pending  ─► wait again (chunk ended)
                                       ├─ expired  ─► act on the recommendation, log it --by auto
                                       └─ never    ─► no timer: wait for the user
@@ -136,43 +169,70 @@ user replies ─► AP ask-timer cancel --id ... ─► act on the reply, log it
 **Note:** each `wait` call returns within 25 minutes (`--max 1500`), so
 background commands in hosts with a 30-minute limit never time out. In
 hosts without completion notices, use `--max 60` so a reply is noticed
-between calls.
+between calls, and add `--nudge` to `ask-timer start` so a timer process wakes the
+chat at the reminder time and at the deadline. A `reminder` result carries the whole stored form as `text`
+(`ask-timer start --text`): show it again as the last part, run `AP notify`,
+and end the turn ("Reminders of runner prompts" in `hosts.md`).
 
 ## Asking
 
-Always state the recommendation and the time:
+Show every timed question as plain text, as the last part of the last
+message, and end the turn ("Showing a Question" in `hosts.md`). Nothing
+follows the question. Never use a blocking dialog for it. Always state the worker that waits, the
+recommendation and the clock time of the default. For a queue question the
+driver builds this form (`text` of `question shown`), so the chat copies it:
 
 ```
-Plan explained above. Implement it now?
-  1. Implement in a new worktree (recommended: plan accepted, 6 tasks, tests
-     included; planned on master, so the run gets its own worktree)
+Question f1.q2: Implement the plan now?
+  1. Implement in a new worktree
   2. Implement here, on a new branch
   3. Revise the plan
   4. Stop here
-I'll start implementing at 16:40 (in 60 min) if you don't answer.
-Say "wait" for more time.
+Recommended: Implement in a new worktree (plan accepted, 6 tasks, tests included)
+Default: the recommended answer is taken at 16:40 (in 60 min).
+Reply a number from 1 to 4. Reply wait for 30 more minutes.
+The simple worker waits for this answer.
 ```
 
-Use the clock time and the duration. For runner prompts, read
+Use the clock time and the duration. A question with no auto-answer says
+that it waits for the user, with no clock time. For runner prompts, read
 `auto_answer_in_s` from the report; it is null when auto-answer is off.
+A timer that the agent keeps (`ask-timer`) stores the form with `--text`.
 
 ## Reminders
 
-Decisions with a reminder (`draft`, `decide`, `run_start`) get one message
-before the deadline: "⏰ 15 min left to review the plan; then I'll start
-implementing." Runner prompts raise a `reminder` event; agent timers return
-`reminder` from `wait`. When the host can notify outside the chat (for
-example a push notification tool), use it for reminders and for the first
-ask of `draft` and `decide`.
+Decisions with a reminder (`draft`, `decide`, `design`, `run_start`) get one
+message before the deadline. A queue question that has no reminder in the
+table gets one when a third of its wait is left (a built-in default, not a
+config key). A question with no timer gets none. A reminder shows the
+whole form again, never a short line:
+
+- A queue question comes back from `flow next` as `REPOST`. Show its text
+  again as the last part, send the push notification, and end the turn.
+- A runner prompt raises a `reminder` event, and an agent timer returns
+  `reminder` from `wait`. Both carry the whole stored form (`text`). Show it
+  again as the last part, run `AP notify --text "<question and time>"`, and
+  end the turn. The agent timers post the whole form again at their
+  `reminder`.
+
+When the host can notify outside the chat (for example a push notification
+tool), use it for every reminder and for the first ask of each question.
 
 ## More Time, or None
 
 | User says | Action |
 |---|---|
-| "wait", "give me more time", "I'm reading" | `AP extend <session> --by 30m` (runner prompt) or `AP ask-timer extend --id ... --by 30m`; confirm the new time |
-| "I'll answer later", "don't decide for me" | `--never`: no auto-answer for this question |
+| "wait", "more time", "give me more time", "I'm reading" | A queue question: `AP question answer <qid> --reply "wait"` (30 min more). A runner prompt: `AP extend <session> --prompt <id> --by 30m`. An agent timer: `AP ask-timer extend --id ... --by 30m`. Confirm the new time. |
+| "never", "no auto-answer", "I'll answer later", "don't decide for me" | `--never`: no auto-answer for this question |
 | "don't wait for me", "decide yourself" | Answer now with the recommendation (`--by agent`), log it |
 | "for this run, wait an hour on everything" | Pass `AUTOPILOT_TIMEOUTS` on the next `plan`/`run`, and use `--seconds` on agent timers |
+
+The words of `--reply` for a queue question are: a number or an option text;
+a draft's `accept`, `revise: <text>`, `edited` and `reject`; `yes` and `no`;
+`recommended` or `default`; `wait` or `more time`; `never` or
+`no auto-answer`. Any other reply on a question that needs an option or an
+action comes back with `understood: false` and the form again. A free-text
+question takes any text.
 
 ## Late Replies
 

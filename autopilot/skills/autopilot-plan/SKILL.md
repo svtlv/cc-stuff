@@ -4,7 +4,7 @@ description: This skill should be used when the user runs "/autopilot-plan" or "
 argument-hint: "[task description | --redesign <file> | --review <file>] [-- extra runner flags]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Agent
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
 ---
 
 # Autopilot Plan
@@ -22,9 +22,16 @@ brief (`../autopilot/references/worker.md`). In worker mode:
 
 - never ask the user: answer trivial prompts at once (`--by agent`) and
   send the critical ones to the flow's queue with `AP question add
-  --session <session> --prompt <id>`, then `AP question wait <qid> --worker
-  <label>`;
-- watch with `AP next <session> --worker <label>`, and post nothing;
+  --session <session> --prompt <id>`;
+- read the session with `AP next <session> --worker <label>`, and post
+  nothing;
+- wait for no plan: after `AP plan` starts, and after each relayed prompt,
+  run `AP flow handoff --flow <flow> --worker <label> --session <session>
+  --next "<what is left>"`, then end with `"state": "handed-off"` ("Hand
+  Off a Wait" in `worker.md`). The queue sends the answer to the runner;
+- wait for an own question (one with no session) with `AP question wait
+  <qid> --worker <label>`, never with a background command, a timer or a
+  loop of `AP next`. This replaces the loop of Step 4;
 - pass the brief's `--flow`; for a story of an epic also `--step <id>`
   (the description comes from the epic, and the plan runs in the story's
   worktree);
@@ -49,7 +56,7 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Plan check and redesign | `../autopilot/references/plan-check.md` |
 | Changing a finished plan | `../autopilot/references/plan-revision.md` |
 | Self-recovery | `../autopilot/references/recovery.md` |
-| Final report | `../autopilot/references/report.md` |
+| Reports for the user, final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
 | Worker brief (worker mode) | `../autopilot/references/worker.md` |
@@ -65,10 +72,8 @@ latest stable version.
 
 ## Step 0 — Setup Gate
 
-Before anything else, even before asking for a task, follow
-`preflight.md`. When ralphex.windows or agrouter is not installed, ask to run
-the `autopilot-setup` skill and do not continue until setup succeeds or the
-user stops.
+For new work, follow `preflight.md` before anything else, even before asking
+for a task. With a flow id (worker or inline mode), skip it.
 
 ## Step 1 — Get the Task
 
@@ -159,18 +164,27 @@ limits during planning are handled as in a run ("Planning Sessions" in
 Handle each `PROMPT` in this fixed order, one prompt at a time:
 
 1. Pick one recommended answer (see below) and register it once:
-   `AP recommend <session> ... --reason "..."`. Register again only when the
-   user's words change it.
+   `AP recommend <session> --prompt <id> ... --reason "..."`, with the id
+   from the `PROMPT` line. Register again only when the user's words change
+   it.
 2. Triage it per "Critical or Trivial" in `response-times.md`. A trivial
    prompt (the draft, the plan review questions, a name, a choice the
-   codebase settles) gets the answer now: `AP answer <session> ... --by
-   agent --reason "trivial: <why>"`. Post one `⏩` line and go to step 5.
+   codebase settles) gets the answer now: `AP answer <session> --prompt
+   <id> ... --by agent --reason "trivial: <why>"`. Post one `⏩` line and go to step 5.
 3. Show a critical prompt in plain text with numbered options, the
-   recommended one marked, "or answer in your own words", and the
-   auto-answer clock time from the `PROMPT` line.
-4. On the user's reply, send `AP answer <session> ...`. Put feedback with
+   recommended one marked, "or answer in your own words", the
+   auto-answer clock time from the `PROMPT` line and the worker that waits.
+   Send a push notification (`PushNotification` or `AP notify`). The text
+   is the last part of the last message ("Showing a Question" in
+   `../autopilot/references/hosts.md`). Nothing follows it, and the turn
+   ends. Start step 5 first, because no tool call can follow the text.
+4. On the user's reply, send `AP answer <session> --prompt <id> ...`, with
+   the id of the prompt the user saw. Put feedback with
    quotes, `$` or backticks in a file and pass `--text-file <file>`.
-5. Start `AP next <session>` again in the background and end the turn.
+5. Keep one `AP next <session>` in flight in the background: start it
+   before the text of step 3, or after the answer of step 4. On a
+   `reminder` event, show the whole form again as the last part, run
+   `AP notify` and end the turn.
 
 **`question`** — Pick the option that best fits the task and the codebase;
 read the relevant code briefly when the choice depends on it. Answer with
@@ -220,7 +234,8 @@ in `../autopilot/references/reviews.md`:
   planning goes on.
 
 **`choice`, `yesno`, `text`** — Relay the prompt verbatim with a registered
-recommendation and answer with the matching flag.
+recommendation and answer with the matching flag. A `text` prompt has no
+safe default and no timer: it is untimed.
 
 **`⏱` auto-answered line** — Tell the user in one line what was chosen and
 why. When they reply later with a different wish, apply it at the next
@@ -228,6 +243,16 @@ prompt (usually the draft, as revise feedback).
 
 **`⚠` error or restart line** — Post the line. A restart happens
 automatically; the runner keeps earlier answers.
+
+**`LOST`** — The supervisor died. Do what the last lines of `AP next` say.
+`resume:` gives `AP resume <session>`: the same planner starts again; watch the
+new session. `RESUMED as <id>`: watch that session. `no resume yet`: ask the
+user first. `no resume needed`: resume nothing ("After a Kill" in
+`recovery.md`).
+
+**`ACCOUNT CHANGED`** — Post the lines. Run the command of the `next:` line
+and watch the new id. Do not run `AP resume` for a session that the driver
+moves ("After an Account Change" in `control.md`).
 
 **`FAILED`** — Show the error lines, then recover per `recovery.md` and
 start `AP plan` again with the same description and `--flow`. Stop only
@@ -244,16 +269,18 @@ Ralphex reviewed the plan in Step 4. On `DONE`, run `AP check-plan <plan>`
 once and fix nothing yourself: report a problem in Step 6.
 
 When this skill was invoked by the `autopilot` skill, return to it after
-this step: its decide step offers further revisions. Otherwise ask "Plan
+this step: its decide step offers further revisions (none with `decide = 0`). Otherwise ask "Plan
 ready. Any changes?" with the `plan_review` response time (30 min; no reply
-means no changes). On a change request, run revision rounds per
+means no changes). Show it in plain text as the last part of the message,
+with a push notification. On a change request, run revision rounds per
 `plan-revision.md` until the user is done.
 
 ## Step 6 — Hand Over
 
 When this skill was invoked by the `autopilot` skill, return control to it
-with the plan path and the flow id. Otherwise give a short report per
-`report.md`, limited to planning: the plan path and task table, the
+with the plan path and the flow id. Otherwise give a short report
+("Reports for the User" in `report.md`, with the layout of the final
+report), limited to planning: the plan path and task table, the
 decisions taken (by user or by default after the response time, with reasons, from
 `AP report --flow <id>`), the plan review (reviewer, findings applied),
 plan revisions, problems and recoveries. End with
@@ -265,6 +292,19 @@ Run it with <run-only command in the host's form> docs/plans/<name>.md
 ```
 
 Do not start implementation from this skill.
+
+## Showing Questions
+
+Show every question as "Showing a Question" in
+`../autopilot/references/hosts.md` says. A timed question is plain text,
+with a push notification, as the last part of the last message. Nothing
+follows a question. Never use a blocking dialog for a timed question.
+
+| Question | Kind |
+|---|---|
+| A critical `question`, `choice`, `yesno` or `draft` prompt of the runner (Step 4) | Timed: plain text, then the notification |
+| Resume or stop an active session (Step 2), "Plan ready. Any changes?" (Step 5), an optional setup item or update (Step 0) | Timed: plain text, then the notification |
+| The task description (Step 1), a required setup item (Step 0), a `text` prompt, which plan to pick | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 
 ## Rules
 

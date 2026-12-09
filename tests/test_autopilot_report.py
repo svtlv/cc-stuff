@@ -1,5 +1,8 @@
 """Autopilot 2: the report of a flow (decisions, design, stories, backlog, questions) and the
 agrouter log lines of parallel sessions that share one log."""
+import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -12,10 +15,14 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import DESIGN, FlowRepo  # noqa: E402
 from test_autopilot_steps import EPIC, EpicRepo  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, flows, questions, report, routerlog, steps, supervisor, timing)
+    account, chataccount, common, epicmerge, flows, questions, report, routerlog, steps, supervisor,
+    timing, wakeplan)
 
 NEW_FIELDS = ('design', 'steps', 'backlog', 'questions')
 
@@ -82,6 +89,111 @@ class FlowReport(FlowRepo):
                           (q2['qid'], 'worker-1', 'answered', 'yes', 'auto')])
         self.assertGreater(out['questions'][1]['waited_min'], 0)
 
+    def route(self, fdir, role, type_, model, effort, source='agrouter', cached=False):
+        common.log_decision(fdir, kind='route', by='rule' if source == 'rule' else 'agrouter',
+                            role=role, type=type_, host='claude', model=model, effort=effort,
+                            source=source, cached=cached, reason=None, session=None)
+
+    def test_the_report_lists_the_routed_model_of_each_subagent(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.plan_session(flow)
+        fdir = self.state / 'flows' / flow
+        self.route(fdir, 'planner', 'plan', 'opus', 'high')
+        self.route(fdir, 'planner', 'plan', 'opus', 'high', cached=True)
+        self.route(fdir, 'watcher', 'watch', 'haiku', 'low', source='rule')
+        common.log_decision(fdir, kind='recovery', by='orchestrator', worker='plan-1',
+                            text='restarted the plan worker')
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual([(s['role'], s['type'], s['model'], s['effort'], s['source'], s['cached'])
+                          for s in out['subagents']],
+                         [('planner', 'plan', 'opus', 'high', 'agrouter', False),
+                          ('planner', 'plan', 'opus', 'high', 'agrouter', True),
+                          ('watcher', 'watch', 'haiku', 'low', 'rule', False)])
+        self.assertEqual({s['host'] for s in out['subagents']}, {'claude'})
+        # a route entry is a subagent row, not a decision made without the user
+        self.assertEqual([d['kind'] for d in out['without_user']], ['draft', 'recovery'])
+
+    def test_route_entries_of_the_flow_log_have_no_session(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        fdir = self.state / 'flows' / flow
+        self.route(fdir, 'runner', 'run', 'sonnet', None)
+        entries = report.read_decisions(fdir / 'decisions.jsonl', None)
+        self.assertEqual([(e['session'], e['kind']) for e in entries], [(None, 'route')])
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual(out['sessions'], [])
+        self.assertEqual([(s['role'], s['model'], s['effort']) for s in out['subagents']],
+                         [('runner', 'sonnet', None)])
+        self.assertEqual(out['without_user'], [])
+
+    def report(self, **args):
+        """The report, made in this process."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report.cmd_report(argparse.Namespace(**{'flow': None, 'session': None, **args}))
+        return json.loads(out.getvalue())
+
+    def observe(self, holder, *names):
+        """The chat of a holder uses each of the Claude folders; the id of each switch."""
+        ids = []
+        for name in names:
+            self.assertTrue(chataccount.observe(holder, account.current(
+                {'CLAUDE_CONFIG_DIR': str(Path(self.tmp.name) / name)}), 'chat-1'))
+            ids.append((chataccount.load_holder(holder).get('account_switch') or {}).get('id'))
+        return ids[1:]
+
+    def test_the_report_has_one_entry_for_each_account_switch(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        name = self.plan_session(flow).name
+        self.edit_flow_json(flow, owner='chat-1')
+        common.log_decision(self.state / 'flows' / flow, kind='recovery', by='orchestrator',
+                            text='restarted the plan worker')
+        self.assertEqual(self.report(flow=flow)['switches'], [])
+        first, second = self.observe(flow, 'a', 'b', 'c')
+        for outcome, new in (('blocked', None), ('moved', 's2')):  # the newest outcome counts
+            chataccount.log_switch(flow, first, session=name, outcome=outcome, text=outcome,
+                                   at='Task 2: b', new_session=new)
+        out = self.report(flow=flow)
+        a, b = out['switches']
+        self.assertEqual([(x['switch'], Path(x['old']).name, Path(x['new']).name, x['stage'])
+                          for x in (a, b)],
+                         [(first, 'a', 'b', 'plan'), (second, 'b', 'c', 'plan')])
+        self.assertTrue(a['t'])
+        self.assertEqual([(s['session'], s['outcome'], s['at'], s['new_session'], s['kind'])
+                          for s in a['sessions']], [(name, 'moved', 'Task 2: b', 's2', 'plan')])
+        self.assertEqual(b['sessions'], [])
+        # a switch is no decision that was made without the user
+        self.assertEqual([d['kind'] for d in out['without_user']], ['draft', 'recovery'])
+        self.assertEqual(sum(d.get('kind') == 'switch' for d in out['decisions']), 4)
+        self.assertEqual(self.report(session=name)['switches'], out['switches'])
+
+    def test_the_report_of_a_resumed_session_with_no_flow_has_the_switches_of_its_chain(self):
+        root = self.plan_session(None)
+        new = self.plan_session(None, '20261201-110000-plan-0002')
+        common.write_json(new / 'session.json', dict(common.read_json(new / 'session.json'),
+                                                     restore_from=root.name, owner='chat-1'))
+        [switch] = self.observe(root, 'a', 'b')
+        for sdir in (root, new):
+            with self.subTest(sdir.name):
+                out = self.report(session=sdir.name)
+                self.assertEqual([x['session'] for x in out['sessions']], [sdir.name])
+                self.assertEqual([x['switch'] for x in out['switches']], [switch])
+                self.assertEqual([d['kind'] for d in out['without_user']], ['draft'])
+
+    def test_the_report_names_the_pending_backlog_items_and_their_folder(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.assertIsNone(self.ap('report', '--flow', flow)['backlog_pending'])
+        evidence = Path(self.tmp.name) / 'evidence.md'
+        evidence.write_text('Seen.\n', encoding='utf-8')
+        item = self.ap('backlog', 'add', '--title', 'Clear the cache', '--slug', 'cache',
+                       '--worth', 'yes', '--priority', 'P2', '--finding-key', 'cache',
+                       '--evidence-file', str(evidence), '--criterion', 'Done', '--flow', flow)
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual([(b['finding_key'], b['state']) for b in out['backlog']],
+                         [('cache', 'pending')])
+        self.assertEqual(out['backlog_pending'], {
+            'folder': str(Path(item['path']).parent),
+            'items': [{'finding_key': 'cache', 'title': 'Clear the cache', 'path': item['path']}]})
+
     def test_a_flow_without_runner_sessions_gives_a_report(self):
         flow = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']
         q = questions.add(flow, 'orchestrator', 'One story or an epic?', 'size', 'triage',
@@ -98,6 +210,82 @@ class FlowReport(FlowRepo):
         self.assertNotEqual(code, 0)
 
 
+class LimitWaits(FlowRepo):
+    """The `waits` list of a report, from the wake-ups of the flow, on a fake clock."""
+
+    T0 = 1_800_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.t = self.T0
+        patcher = unittest.mock.patch.object(common, 'now', lambda: self.t)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+
+    def arm(self, minute, at, reason='usage limit', by='chat'):
+        self.t = self.T0 + minute * 60
+        return wakeplan.arm(self.flow, self.T0 + at, reason, by)[0]
+
+    def fire(self, minute):
+        self.t = self.T0 + minute * 60
+        self.assertTrue(wakeplan.fire(self.flow))
+
+    def report(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report.cmd_report(argparse.Namespace(flow=self.flow, session=None))
+        return json.loads(out.getvalue())
+
+    def at(self, minute):
+        return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.T0 + minute * 60))
+
+    def test_a_flow_with_no_wait_has_an_empty_list(self):
+        self.assertEqual(self.report()['waits'], [])
+
+    def test_a_fired_wake_up_gives_the_reason_the_times_and_the_minutes(self):
+        self.arm(0, 18000, 'weekly limit of claude')
+        self.fire(302)
+        out = self.report()
+        self.assertEqual(out['waits'], [{'reason': 'weekly limit of claude', 'armed': self.at(0),
+                                         'fired': self.at(302), 'waited_min': 302}])
+        # the arm and the fire are in the decision log, and no one of them is a choice
+        self.assertEqual([d['kind'] for d in out['decisions']], ['wake', 'wake'])
+        self.assertEqual((out['without_user'], out['timeouts']), ([], []))
+
+    def test_a_wake_up_of_the_watchdog_is_no_decision_without_the_user(self):
+        self.arm(0, 3600, 'usage limit (no wake-up of the chat)', by='watchdog')
+        out = self.report()
+        self.assertEqual(out['waits'], [{'reason': 'usage limit (no wake-up of the chat)',
+                                         'armed': self.at(0), 'fired': None, 'waited_min': None}])
+        self.assertEqual(out['without_user'], [])
+
+    def test_a_wake_time_that_the_chat_arms_after_the_watchdog_is_one_wait(self):
+        reason = 'usage limit (no wake-up of the chat)'
+        self.arm(0, 3600, reason, by='watchdog')
+        self.arm(10, 3600, 'usage limit')
+        self.fire(61)
+        self.assertEqual(self.report()['waits'], [{'reason': reason, 'armed': self.at(0),
+                                                   'fired': self.at(61), 'waited_min': 61}])
+
+    def test_a_wake_up_that_moved_after_a_fire_gives_two_waits(self):
+        record = self.arm(0, 3600)
+        self.t = self.T0 + 61 * 60  # the fire finds the quota still limited
+        wakeplan.put_off(self.flow, record['armed'], self.T0 + 7200, (None, {}), 'still limited')
+        self.fire(121)
+        self.assertEqual(
+            [(w['reason'], w['armed'], w['fired'], w['waited_min'])
+             for w in self.report()['waits']],
+            [('usage limit', self.at(0), self.at(61), 61),
+             ('still limited', self.at(61), self.at(121), 60)])
+
+    def test_another_wake_time_stays_a_wait_of_its_own(self):
+        self.arm(0, 3600, 'five hour limit')
+        self.arm(5, 18000, 'weekly limit')
+        self.assertEqual([(w['reason'], w['fired']) for w in self.report()['waits']],
+                         [('five hour limit', None), ('weekly limit', None)])
+
+
 class ComplexFlowReport(EpicRepo):
 
     def test_a_complex_flow_report_has_the_epic_the_stories_and_the_backlog(self):
@@ -106,8 +294,8 @@ class ComplexFlowReport(EpicRepo):
         self.backlog_add(flow, wt1, 'cache-ttl')
         self.publish(s1, wt1)
         wt2, s2 = self.story(flow, '2', {'b.txt': 'b\n'})
-        steps.merge_step(flow, '1')
-        steps.merge_step(flow, '2')
+        epicmerge.merge_step(flow, '1')
+        epicmerge.merge_step(flow, '2')
         final = steps.publish_epic(flow)
         out = self.ap('report', '--flow', flow)
         epic_wt = str(self.epic_wt(flow))
@@ -225,6 +413,33 @@ class ProcessTree(unittest.TestCase):
         with unittest.mock.patch.object(common, 'run_quiet', return_value=(1, 'no ps')):
             self.assertEqual(routerlog.process_tree(10), set())
         self.assertEqual(routerlog.process_tree(None), set())
+
+    def table_call(self, windows, pwsh):
+        env = {'PSModulePath': 'C:\\pwsh7', 'psmodulepath': 'x', 'KEEP': '1'}
+        with unittest.mock.patch.object(common, 'WINDOWS', windows), \
+                unittest.mock.patch.object(common.shutil, 'which',
+                                           return_value='pwsh' if pwsh else None), \
+                unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(common, 'run_quiet',
+                                           return_value=(0, '5 1\n')) as run:
+            self.assertEqual(routerlog.process_table(), {5: 1})
+        return run.call_args.args[0], run.call_args.kwargs
+
+    def test_the_windows_table_runs_in_powershell_7_when_it_exists(self):
+        argv, kwargs = self.table_call(windows=True, pwsh=True)
+        self.assertEqual(argv[:4], ['pwsh', '-NoProfile', '-NonInteractive', '-Command'])
+        self.assertIn('Win32_Process', argv[-1])
+        self.assertIsNone(kwargs['env'])
+
+    def test_the_windows_table_drops_psmodulepath_for_windows_powershell(self):
+        argv, kwargs = self.table_call(windows=True, pwsh=False)
+        self.assertEqual(argv[:4], ['powershell', '-NoProfile', '-NonInteractive', '-Command'])
+        self.assertEqual(kwargs['env'], {'KEEP': '1'})
+
+    def test_the_posix_table_stays_ps(self):
+        argv, kwargs = self.table_call(windows=False, pwsh=True)
+        self.assertEqual(argv, ['ps', '-A', '-o', 'pid=,ppid='])
+        self.assertIsNone(kwargs['env'])
 
     @unittest.skipIf(common.WINDOWS, 'the real process table check uses ps')
     def test_a_real_child_is_in_the_tree_and_recorded(self):

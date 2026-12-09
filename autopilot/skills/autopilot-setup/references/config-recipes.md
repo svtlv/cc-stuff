@@ -2,7 +2,7 @@
 
 ## Reference Layout
 
-Two setups, chosen by the executor (setup Stage 4, question 1):
+Two setups, chosen by the executor (question 1 in `repo-config.md`):
 
 | Setup | Planning and tasks go through | External review | Recipe |
 |---|---|---|---|
@@ -52,6 +52,27 @@ embedded < global < local < flags; autopilot = built in < global < local <
 its global value: `doctor` shows the effective values. When the global
 config pins a key the recipe routes (for example `plan_model = opus:high`),
 show it and ask whether this repository inherits it or overrides it.
+
+## The Config Table
+
+Show the user all configs in one table. Read the paths and if each file
+exists from `AP doctor --json` (`cli_config`, `router_config` and
+`autopilot_config`):
+
+| Tool | Scope | Path | Exists | Created by | Needed |
+|---|---|---|---|---|---|
+| ralphex | global | `~/.config/ralphex/config` | yes / no | ralphex, or `AP notifications` | no: personal values and notifications |
+| ralphex | repository | `.ralphex/config` | yes / no | `AP config-init --tool ralphex` | yes |
+| agrouter | global | `~/.config/agrouter/config` | yes / no | `AP classifier --provider`, or agrouter | yes, for the key; no with "No router" or with the key in the environment |
+| agrouter | repository | `.agrouter/config` | yes / no | `AP config-init --tool agrouter` | yes; no with "No router" |
+| autopilot | global | `~/.config/autopilot/config` | yes / no | the response times step (Stage 4b) | no: personal response times |
+| autopilot | repository | `.autopilot/config` | yes / no | `AP config-init --tool autopilot` | yes |
+
+Say two rules below the table:
+
+- A commented line uses the built-in value.
+- The order is built-in, then global, then repository, then environment. The
+  later one wins.
 
 ## Driver Commands for Config
 
@@ -106,11 +127,9 @@ external Codex review go through the router.
 native Claude flags the runner needs. `claude_args` cannot glob, so list
 every doc explicitly; the wrapper globs its `--doc-dirs` itself.
 
-Keep `exec claude` as the first two words of `claude_args`, and never add
-`--no-session-persistence`. ralphex.windows v1.7.0-windows.5 resumes a
-retried review round only for `claude` or for `agrouter` with `exec
-claude` first. Any other form starts the round again with the full prompt.
-The Codex wrapper never resumes: routing has priority over the resume.
+Keep `exec claude` as the first two words of `claude_args` and the `--`
+before the Claude flags, and never add `--no-session-persistence`: the
+session resume needs all three ("Settings for the Session Resume").
 
 Empty `codex_model`/`codex_reasoning_effort` are required for routing: the
 runner's own defaults would otherwise pin both.
@@ -186,7 +205,7 @@ that CLI. For Codex, efforts are `low`, `medium`, `high`, `xhigh`.
 | Pinned model | `opus:` | effort |
 | Pinned effort | `:high` | model |
 | Fixed | `opus:high` | nothing (availability and quota still checked) |
-| No router | `claude_command = claude`, default `claude_args` | nothing |
+| No router | `opus:high`, with the direct recipe ("No Router" in `repo-config.md`) | nothing; no agrouter and no key |
 
 Note: an empty `review_model` falls back to `task_model`; `:` routes it.
 Names come from `AP catalog`. For Codex, specs resolve against
@@ -210,7 +229,7 @@ template:
 
 | Section | Key | Value | Why |
 |---|---|---|---|
-| `[agrouter]` | `classifier_provider` | `typesafe` or `openai` (Stage 3) | every user of the repository routes with the same classifier; each keeps the key for it in the global config or `AGROUTER_CLASSIFIER_API_KEY` |
+| `[agrouter]` | `classifier_provider` | `typesafe` or `openai` (Stage 2) | every user of the repository routes with the same classifier; each keeps the key for it in the global config or `AGROUTER_CLASSIFIER_API_KEY` |
 | `[cli.codex.availability.limits]` | `error_prefix` | `"ERROR: agrouter: "` | when Codex is routed: the runner then reads a Codex quota block as a limit and waits; an old global config may hold `"agrouter: "` |
 | `[cli.<name>]` | `enabled` | `false` | only for a CLI that is missing or unwanted for this repository |
 | `[agrouter]`, `[classifier.typesafe]` | "Long Context" keys | see below | every repository with routing docs and the TypeSafe classifier |
@@ -265,16 +284,21 @@ and `AP config-summary` list a missing `long_context = true` as an issue
 | TypeSafe (default) | `[classifier.typesafe] api_key` |
 | OpenAI | `[agrouter] classifier_provider = openai`, `[classifier.openai] api_key` |
 
-```
-printf '%s\n' '<key>' | AP config-set ~/.config/agrouter/config api_key \
-  --section classifier.typesafe --value-stdin --private
-```
-
+`AP classifier --provider <name>` makes these lines active, with an empty
+`api_key =`, and the user types the key in an editor (`classifier-key.md`).
 `AGROUTER_CLASSIFIER_API_KEY` overrides the config key, for users who keep
 secrets in a manager.
 
-The `printf` pipeline above is for Unix shells. Use the key-input example
-in `../../autopilot/references/windows.md` for PowerShell.
+Only for a key that the user pasted into the chat anyway, with `path` and
+`section` of `AP classifier`:
+
+```
+printf '%s\n' '<key>' | AP config-set <path> api_key \
+  --section <section> --value-stdin --private
+```
+
+The `printf` pipeline above is for Unix shells. Use the form of
+`../../autopilot/references/windows.md` for PowerShell.
 
 ## Quota Lines and Timeouts
 
@@ -294,6 +318,70 @@ The router prints nothing while routing (up to its `timeout`). A runner
 `idle_timeout` must exceed that plus the model's time to first output;
 leave it unset or at several minutes, especially with a 120 s timeout.
 
+## Settings for the Session Resume
+
+ralphex.windows v1.7.0-windows.6 resumes the agent session of an
+interrupted step after a restart. v1.7.0-windows.5 resumes only a retried
+review round of a runner that still runs, and for Codex only with `codex`
+itself. The recipes above keep every setting that the resume needs:
+
+| Setting | Value | Why the resume needs it |
+|---|---|---|
+| `claude_command`, `claude_args` | `claude`, or `agrouter` with `exec claude ... --` | ralphex resumes a Claude session only for these two forms. With `--no-session-persistence`, Claude keeps no session. |
+| `codex_command` | `codex`, or the wrapper from `AP install-wrapper` | a resume adds arguments to the command ("Codex session resume"). A wrapper that drops them starts a new session. |
+| `use_worktree` | unset (`false`) | autopilot cannot restart a run in a runner worktree when its branch holds the plan. |
+| `wait_on_limit` | `15m` | at a limit, the runner waits and retries the same step in place, so it does not stop. |
+| `.ralphex/.gitignore` | written by ralphex | it keeps the session files of `.ralphex/progress/` out of Git. |
+
+`AP doctor --json` reports `cli.session_resume` (`yes`, `no` or `unknown`)
+and puts each setting that breaks the resume into `warnings`. A phase key
+that pins a model gets a line in `notes`: ralphex still sends the pin on a
+resume. Neither list blocks a run. A new clone or worktree has no
+`.ralphex/.gitignore` until ralphex runs there, so that warning is normal
+after setup.
+
+## Codex session resume
+
+ralphex resumes a Codex session through `codex_command` as
+`exec <options> resume <id> -`. The generated wrappers pass this form
+to `agrouter exec codex` unchanged. Unit tests with a fake `agrouter`
+cover the argv for bash, Python and cmd.
+
+A custom `codex_command` wrapper must forward all arguments. A wrapper
+that drops the tail starts a new session on every resume. These one-line
+forms count as forwarding:
+
+| File type | Form |
+|---|---|
+| sh, bash | `-- "$@"` |
+| cmd | `%*` |
+| Python | `sys.argv[1:]` |
+
+`doctor` warns about a hand-written wrapper when it cannot see one of
+these forms. The check is a heuristic. A generated wrapper that is older
+than the current version gets a `doctor` line: run `AP upgrade-wrapper`.
+It writes the wrapper again with its doc lists kept and leaves a
+hand-written wrapper alone.
+
+Manual check `AP probe codex-resume`. It needs `codex` and `agrouter` on
+`PATH`, an agrouter classifier key, Codex quota and a generated
+`codex_command` (or `--wrapper <path>`).
+
+1. Run `AP probe codex-resume` from the repository root.
+2. The probe works in a temporary folder. It runs one short Codex
+   session through the wrapper and reads `session id` from the banner.
+3. It resumes that session through the wrapper as
+   `exec <options> resume <id> -` and reads the second banner.
+4. Read the JSON result. `same_session: true` means the resume kept the
+   session and gives `ok: true`. `ok: false` means a run failed (its stderr tail
+   is shown) or the resume opened another session.
+
+The probe is a check only. No command reads its result.
+
+Real-CLI check: verified on 2026-12-06 on macOS with codex 0.174.0 and
+agrouter v1.0.2. The resumed run kept the session id (`same_session: true`).
+After an update of either CLI, run `AP probe codex-resume` again.
+
 ## Committing
 
 On the default branch the runner refuses to start when files other than
@@ -301,10 +389,12 @@ the plan are uncommitted, and new config files count. Teammates and CI
 also need the files. Recommend committing:
 
 ```
-git add .ralphex/config .ralphex/.gitignore .ralphex/scripts .agrouter/config .agrouter/.gitignore .autopilot/config
+git add .ralphex/config .ralphex/scripts .agrouter/config .autopilot/config
 git commit -m "Add ralphex, agrouter and autopilot configs"
 ```
 
-The `.gitignore` files inside `.ralphex/` and `.agrouter/` come from the
-tools. The alternative is keeping the files local by listing them in
-`.git/info/exclude`.
+With "No router", leave out `.agrouter/config`, and `.ralphex/scripts` when
+setup installed no wrapper. The `.gitignore` files inside `.ralphex/` and
+`.agrouter/` come from the tools. Each one ignores itself, so do not add
+it: `git add` reports an error. The alternative is keeping the files local
+by listing them in `.git/info/exclude`.

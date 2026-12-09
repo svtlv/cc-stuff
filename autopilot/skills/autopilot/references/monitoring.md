@@ -83,19 +83,26 @@ are timed by the driver, so they fire even when the chat is idle:
      requirement from the task missing, a wrong file, no tests): then
      `revise` with that gap as feedback;
    - yes/no: the answer that keeps work safe and moving.
-2. Register it: `AP recommend <session> <answer flags> --reason "<one line why>"`.
+2. Register it: `AP recommend <session> --prompt <id> <answer flags>
+   --reason "<one line why>"`, with the id from the `PROMPT` line.
    Then triage it ("Critical or Trivial" in `response-times.md`): answer a
-   trivial prompt now with `--by agent --reason "trivial: ..."`, post one
-   `⏩` line and skip steps 3–4.
-3. Ask a critical prompt in **plain text**, not a blocking question tool, so the monitor keeps
-   running: question, numbered options, the recommended one marked, and the
-   clock time of the auto-answer from the `PROMPT` line ("Asking" in
-   `response-times.md`).
-4. Keep `AP next` running: an open prompt wakes the agent only once, then
-   `next` blocks until a `reminder`, the reply's effect, or an
-   `auto-answered` event. A reply → `AP answer <session> ...` (add
-   `--reason` when the user explained); "more time" → `AP extend`. An
-   `auto-answered` event → tell the user what was chosen and why.
+   trivial prompt now with `--prompt <id> --by agent --reason "trivial: ..."`,
+   post one `⏩` line and skip steps 3–4.
+3. Show a critical prompt as **plain text**, never in a blocking dialog, so the monitor keeps
+   running ("Showing a Question" in `hosts.md`): question, numbered options,
+   the recommended one marked, the clock time of the auto-answer from the
+   `PROMPT` line ("Asking" in `response-times.md`), and the worker that
+   waits. Send a push notification. The text is the last part of the last
+   message. Nothing follows it, and the turn ends. Start step 4 first,
+   because no tool call can follow the text.
+4. Keep `AP next` running in the background: an open prompt wakes the agent
+   only once, then `next` blocks until a `reminder`, the reply's effect, or
+   an `auto-answered` event. A `reminder` event carries the whole form
+   (`text`): show it again as the last part, send `AP notify`, and end the
+   turn. A reply → the `answer:` line of that prompt, with its
+   `--prompt <id>` (add `--reason` when the user explained); "more time" →
+   `AP extend` with the same `--prompt`. An `auto-answered` event → tell the
+   user what was chosen and why.
 5. Late replies: see `response-times.md`.
 
 Without a registered recommendation the driver falls back to the first
@@ -103,9 +110,11 @@ option, accepting the draft, or "no", and logs that as the reason. Prompts
 whose policy is `never` (free text, plan choice) wait for the user.
 
 **Agent-level questions** (`decide`, `run_start`, `limit`, `recovery`,
-`preflight`) use `AP ask-timer` with the policy key: start it when asking,
-`wait` in chunks, `cancel` on a reply, act on `expired`, post a reminder on
-`reminder` ("Two Kinds of Timers" in `response-times.md`). Log the outcome
+`preflight`) use `AP ask-timer` with the policy key: start it when asking
+(`--text` stores the form that the chat showed), `wait` in chunks, `cancel`
+on a reply, act on `expired`, and on `reminder` show the whole form again,
+send `AP notify` and end the turn ("Three Kinds of Timers" in
+`response-times.md`; "Showing a Question" in `hosts.md`). Log the outcome
 with `AP log <session> --kind decision ...`.
 
 ## Logging Critical Decisions
@@ -120,7 +129,7 @@ own section.
 
 ```
 AP log <session> --kind decision --by auto --question "Implement the plan now?" --waited 60 --text "Implement in a new worktree" --reason "plan accepted, 6 tasks, tests included; planned on master"
-AP log <session> --kind recovery --text "Committed WIP in the worktree, resumed its branch" --reason "worktree already exists"
+AP log <session> --kind recovery --text "Kept the worktree as it is, resumed the run" --reason "worktree already exists"
 AP log <session> --kind fix --text "a1b2c3d: pin protobuf to 4.x" --reason "codegen broke on 5.x"
 ```
 
@@ -176,18 +185,29 @@ start line also says what the task is going to do, and a done line with its time
 and what it did. The plan file is not counted in the changed files: the
 runner commits its ticked boxes with the code. When agrouter could not
 route a step, a fallback line comes first: why routing failed, and the CLI
-defaults it ran on instead. Reviews get one line
+defaults it ran on instead. A task counts as done only with its commit.
+When all its boxes are ticked and the commit is not there, the line is
+`… Task N/M: title: boxes ticked, waiting for the commit` (once). When a task
+section starts and no box is open, the line is `▶ All tasks done; checking the
+plan, then reviews`. Reviews get one line
 each, and commits outside tasks (review fixes) get their own line.
 
 | Event | Line starts with | Extra from the agent |
 |---|---|---|
-| `task-start`, `phase-start` | `▶` | None |
+| `task-start`, `phase-start`, `all-tasks-done` | `▶` | None |
+| `task-waiting` | `…` | None. All boxes are ticked and the commit is not there yet; the real `✓ done` line follows with the commit |
 | `task-done`, `commit` | `✓`, `•` | None |
 | `restart`, `error` | `⚠` | None; recovery follows only on `failed` |
+| `restored` | `↻` | None. A new supervisor continues a lost session |
+| `supervisor-restarted` | `↻` | None. The watchdog resumed a lost session. The line names the old and the new session: watch the new one |
+| `switch` | `↻ ACCOUNT CHANGED` | The chat account changed: the session stops and continues on the new account. Run the command of the `next:` line, when there is one ("After an Account Change" in `control.md`) |
 | `router-fallback`, `router-warning` | `⚠` | None. A fallback is not a failure: the step runs on the CLI's defaults. When the same code repeats (`classifier_no_key`, `classifier_unauthorized`), say once that routing setup needs `autopilot-setup` after the run. For `request_too_long`, recommend the long-context keys and apply them between tasks (`limits.md`) |
 | `stalled` (no output for 20 min) | `⚠` | Read the last lines of `log` and add one plain sentence on what it is stuck on; recover only when the process is gone |
 | `limit`, `limit-cleared` | `⏸`, `▶` | The reset as a clock time, per `limits.md` |
+| `login`, `login-restored` | `⏸`, `▶` | None. The run is paused until the login works. Show the login question (or the prompt) to the user. Never answer it yourself and never log in for the user |
+| `network`, `network-restored` | `⏸`, `▶` | None. The run waits until the network is back, then it goes on by itself ("The Lost Network" in `driver.md`) |
 | `auto-answered` | `⏱` | None |
+| `state-restored` | `⚠` | None. The run goes on. When the line says that the flow record is lost, see "A Lost State Folder and Mirror" in `recovery.md` |
 | `failed` | `✗` | One or two lines of diagnosis, then recovery (`recovery.md`) |
 | `waiting` | (no line) | Ask the question per "Unattended Defaults" |
 
@@ -202,7 +222,10 @@ Final report: always, whatever the outcome, per `report.md`.
 |---|---|
 | `limit` event / `limit` field set | Not a failure: the runner or the driver is waiting on purpose. Report it per `limits.md`; never stop or restart a quiet limited run. |
 | `failed` with category `limit` | The reset is far away: decide per "Long Limits" in `limits.md`. |
-| `failed` or `lost` | Show `last_error` and `recent_errors` in one or two lines, then recover on your own per `recovery.md`: apply the known fix or diagnose, log it, start again with the same `--flow`. Stop only when recovery needs the user or the 3 rounds are used. |
+| `failed` | Show `last_error` and `recent_errors` in one or two lines, then recover on your own per `recovery.md`: apply the known fix or diagnose, log it, start again with the same `--flow`. Stop only when recovery needs the user or the 3 rounds are used. |
+| `lost` | The supervisor died; nothing failed. Do what the last lines of `AP next` say. `resume:` gives `AP resume <session>` now; in a flow with workers run `AP flow recover --flow <flow>` ("After a Kill" in `recovery.md`). `RESUMED as <new id>`: the watchdog or another chat resumed it, so run `AP next <new id>`. `no resume yet`: ask the user first ("The Watchdog" in `recovery.md`). |
+| `failed` with category `network` | No network for 24 hours. When the network is on, run `AP resume <session>`. Change no plan and no code. |
+| `failed` with category `watchdog` | The watchdog restarted the work 3 times with no progress. Find the cause before the next resume ("The Watchdog" in `recovery.md`). |
 | `stale-answer` event | An answer arrived for an old prompt and was dropped. Run `next` and answer the current prompt. |
 | `needs-input` event | See "Unattended Defaults". |
 
@@ -239,11 +262,52 @@ above stays the same:
 | `AP next <session>` | `AP flow next --flow <flow>` |
 | Update lines as written | Update lines with a tag: `[Story 3: UserService · run] ✓ Task 2/5 done ...`, or `[plan] ...` for a session without a story |
 | `PROMPT <kind> (id N)` | `QUESTION <qid> (from <worker>, Story 3: UserService, <kind>)`: relay it ("Relay a Question" in `orchestrator.md`) |
-| `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: restart the worker |
+| `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: run `AP flow recover --flow <flow>` ("Restart a Worker" in `orchestrator.md`) |
+| `ACCOUNT CHANGED` with a `next:` line | `ACCOUNT CHANGED` with one line for each session ("After an Account Change" in `orchestrator.md`) |
 | — | `Story 3: UserService: planning → running`, `FLOW stopping → stopped` |
+| — | `WORKER NEEDED <label>`: run `AP flow recover --flow <flow>` ("The Handoff" in `orchestrator.md`) |
+| — | `LIMIT`, `LONG LIMIT`, `WAKE`: the wake-up at a limit reset ("The Wake Path" in `orchestrator.md`) |
 
-Post the tagged lines as they are, with their tag. A worker watches its
-own session with `AP next <session> --worker <label>`. The `next` text of
+`flow next` holds routine lines for up to 30 minutes ("Grouped Updates" in
+`driver.md`). Post the tagged lines as they are, with their tag. A worker reads
+its own session with `AP next <session> --worker <label>`, then hands off the
+wait. The `next` text of
 a story session names the story too: `session <id> · Story 3: UserService
 · run · running` and `[Story 3: UserService] ...` lines. The worker posts
 nothing: only the orchestrator writes to the user.
+
+### The Status of All Stories
+
+When the user asks for the status ("status of all stories", "how far is
+it?"), read `AP flow status --flow <flow>` and the plan of each running
+story. Answer always in this layout, also after a context compaction or in
+a new chat. Do not design another one.
+
+````markdown
+2 of the 6 stories are done, and 2 are running. There are no open questions.
+
+| # | Story | State | Now |
+|---|---|---|---|
+| 1 | Add the user table | ✅ done | PR #5 |
+| 2 | Add the login page | ✅ done | PR #6 |
+| 3 | Send the welcome mail | ▶ running | Task 3/8 |
+| 4 | Show the profile | ▶ running | PR #8, waits for CI |
+| 5 | Export the data | 🟢 ready | starts when a place opens |
+| 6 | Release | ⏳ waiting | needs 3, 4, 5 |
+
+```
+3, 4, 5 ──▶ 6
+```
+
+**Note:** Each arrow points to a story that waits for the story before it.
+Story 3 is the main blocker.
+````
+
+| Part | Rule |
+|---|---|
+| First line | The number of done and running stories, and the open questions. |
+| `#`, `Story` | Every story of the epic, in the order of its number. |
+| `State` | ✅ done, ▶ running (planning, running, merging), 🟢 ready, ⏳ waiting, ⛔ blocked, ❌ failed. |
+| `Now` | A few words: the pull request, `Task 3/8`, the review round, or the open dependencies (`needs 4`). |
+| Diagram | Only the stories that are left and their dependencies. Leave it out when one story is left. |
+| **Note:** | What the arrows mean, the main blocker and what starts next. |

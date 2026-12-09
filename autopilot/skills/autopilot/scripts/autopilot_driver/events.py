@@ -3,12 +3,20 @@ import re
 from pathlib import Path
 
 from .common import ROUTER
-from .ini import cli_config_paths, merged
+from .ini import cli_config_paths, runner_settings
 from .docsconfig import parse_wrapper
 
 
 SPEC_FLAGS = {'plan_model': '--plan-model', 'task_model': '--task-model',
               'review_model': '--review-model'}
+
+
+def current_run(events):
+    """The events after the last place where seq goes back: an older supervisor started seq
+    again at each restart, and only the current run of numbers counts."""
+    seqs = [e.get('seq', 0) for e in events]
+    cut = max((i for i in range(1, len(seqs)) if seqs[i] < seqs[i - 1]), default=0)
+    return events[cut:]
 
 
 def model_setup(repo, cli_args=(), executor='claude'):
@@ -22,7 +30,7 @@ def model_setup(repo, cli_args=(), executor='claude'):
     names = [str(paths[0]).replace(str(Path.home()), '~'), '.ralphex/config']
     specs = {}
     for path, name in zip(paths, names):
-        for key, value in merged([path]).get('', {}).items():
+        for key, value in runner_settings([path]).items():
             if key in SPEC_FLAGS or key in ('codex_model', 'codex_reasoning_effort'):
                 specs[key] = {'value': value, 'where': f'{key} = {value} in {name}'}
     args = list(cli_args or [])
@@ -32,7 +40,7 @@ def model_setup(repo, cli_args=(), executor='claude'):
                 args[i + 1] if arg == flag and i + 1 < len(args) else None
             if value is not None:
                 specs[key] = {'value': value, 'where': f'{flag}={value} on the run'}
-    eff = merged(paths).get('', {})
+    eff = runner_settings(paths)
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
     return {'specs': specs, 'executor': executor or 'claude',
             'routed': {'claude': ROUTER in eff.get('claude_command', ''),
@@ -219,12 +227,31 @@ def steps_summary(steps, limit=200, most=3):
     return '; '.join(out) + (f' (+{rest} more)' if rest > 0 else '')
 
 
+def uncommitted_stop_line(e, shown=6):
+    """The `stopped` line when ticked tasks have no commit: it names them and the files."""
+    files = e.get('files') or []
+    names = ', '.join(files[:shown]) + (f', +{len(files) - shown} more' if len(files) > shown else '')
+    head = f"■ Stopped after {e['after']}." if e.get('after') else '■ Run stopped.'
+    tasks = '; '.join(e.get('tasks') or []) or 'a task'
+    return (f"{head} Boxes are ticked but not committed: {tasks}"
+            + (f" (files: {names})" if names else '')
+            + '. Commit or discard these changes before "resume".')
+
+
+def task_label(e):
+    """The label of the task of an event: `Task n/m`, `Task n` or `An unknown task`; never `?`."""
+    if not e.get('task'):
+        return 'An unknown task'
+    return f"Task {e['task']}/{e['tasks']}" if e.get('tasks') else f"Task {e['task']}"
+
+
 def event_line(e):
     """The fixed one-line chat update for an event; None for events the chat skips."""
     k = e['kind']
-    task = f"Task {e.get('task') or '?'}/{e.get('tasks') or '?'}"
+    task = task_label(e)
     # "### Task 2: Seed migration" -> "Seed migration": the number is already in `task`
-    title = re.sub(r'^Task\s+\d+\s*[:.\-–]?\s*', '', e.get('title') or '') or e.get('title') or '?'
+    title = (re.sub(r'^Task\s+\d+\s*[:.\-–]?\s*', '', e.get('title') or '') or e.get('title')
+             or 'title unknown')
     steps = f"steps {e['steps_done']}/{e['steps_total']}" if e.get('steps_total') else None
     if k == 'task-start':
         how = f"continued (iteration {e['iteration']})" if e.get('continued') and e.get('iteration') \
@@ -233,14 +260,18 @@ def event_line(e):
                                       model_label(e.get('model'), e.get('how')),
                                       e.get('how'), steps) if x)
         return line + (f"\n   Plan: {e['about']}" if e.get('about') else '')
+    if k == 'all-tasks-done':
+        return '▶ All tasks done; checking the plan, then reviews'
     if k == 'task-done':
         took = f" in {e['minutes']} min" if e.get('minutes') is not None else ''
-        commit = f"{e['commit']} {e['subject']}" if e.get('commit') else 'no commit yet'
+        commit = f"{e['commit']} {e['subject']}" if e.get('commit') else None
         models = ', '.join(e.get('models') or []) or 'runner default model'
         line = ' · '.join(x for x in (f"✓ {task} done{took}: {title}",
                                       models, steps, commit) if x)
         done = ' · '.join(x for x in (e.get('did'), e.get('changes')) if x)
         return line + (f"\n   Done: {done}" if done else '')
+    if k == 'task-waiting':
+        return f"… {task}: {title}: boxes ticked, waiting for the commit"
     if k == 'phase-start':
         return ' · '.join(x for x in (
             f"▶ {e['phase'][:1].upper()}{e['phase'][1:]}: {e['section']}",
@@ -265,7 +296,18 @@ def event_line(e):
                 f"Restarting{delay} (restart {e.get('restart')}{of}); finished tasks are kept.")
     if k == 'failed':
         return f"✗ Run failed ({e.get('category')}): {e.get('error')}"
+    if k == 'restored':
+        kept = ', '.join(e.get('kept') or [])
+        return (f"↻ The supervisor of {e.get('session')} was lost. A new one continues the work"
+                + (f'; kept: {kept}.' if kept else '.'))
+    if k == 'supervisor-restarted':
+        return f"↻ The watchdog restarted the lost session {e.get('old')} as {e.get('new')}."
+    if k == 'switch':
+        return (f"↻ ACCOUNT CHANGED: {e.get('old')} → {e.get('new')}. This session stops and "
+                'continues on the new account.')
     if k == 'stopped':
+        if e.get('uncommitted'):
+            return uncommitted_stop_line(e)
         if e.get('after'):
             return f"■ Stopped after {e['after']}. Say \"resume\" to continue from the next one."
         return '■ Run stopped.'
@@ -290,8 +332,28 @@ def event_line(e):
         return ' · '.join(x for x in (
             f"{line} on {e.get('title') or e.get('section') or 'this step'}",
             model_label(e.get('model'), e.get('how')) + was, e.get('how')) if x)
+    if k == 'login':
+        how = f"answer question {e['qid']}" if e.get('qid') else 'reply done to its prompt'
+        return (f"⏸ The {e.get('tool')} login does not work any more: the run is paused. Run "
+                f"{e.get('command')}, then {how}. Finished tasks are kept.")
+    if k == 'login-restored':
+        why = 'you answered' if e.get('how') == 'answer' else 'the login works again'
+        return (f"▶ The {e.get('tool')} login pause ended after {e.get('minutes')} min "
+                f"({why}); the work continues.")
+    if k == 'network':
+        return (f"⏸ The {e.get('tool')} CLI cannot reach its API: the network is off or blocked. The run "
+                'waits for it and goes on by itself. Finished tasks are kept.')
+    if k == 'network-restored':
+        return f"▶ The network is back after {e.get('minutes')} min; the work continues."
+    if k == 'needs-input':
+        return f"⚠ Still needs input: {e.get('question')}. No safe answer: reply to it."
     if k == 'auto-answered':
         return f"⏱ No reply: answered \"{e.get('summary')}\". {e.get('reason') or ''}".strip()
+    if k == 'reminder':  # the form follows: the chat shows all of it again, then `AP notify`
+        left = f" ({max(1, round(e['left_s'] / 60))} min left)" if e.get('left_s') is not None else ''
+        return (f"⏰ REMINDER: {e.get('question')} still waits for you{left}. Show this form "
+                'again as the last part of your message, and run AP notify.'
+                + (f"\n{e['text']}" if e.get('text') else ''))
     if k == 'review-skipped':
         return f"• External review skipped ({e.get('how')})."
     if k == 'plan-review':
@@ -306,6 +368,11 @@ def event_line(e):
             (' · agent active now' if e['active_min'] < 1 else f" · agent active {e['active_min']} min ago")
         return (f"… {where} still running ({e.get('minutes')} min) · last output "
                 f"{e.get('output_min')} min ago{active}")
+    if k == 'state-restored':
+        how = 'restored from the state mirror' if e.get('source') == 'mirror' \
+            else 'written again from memory'
+        flow = ' The flow record is lost.' if e.get('flow_lost') else ''
+        return f'⚠ The state folder lost records of this run: {how}. The run goes on.{flow}'
     if k == 'wake':
         return None  # for the chat that was asleep: the catch-up shows what happened
     return None

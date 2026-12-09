@@ -2,41 +2,68 @@
 list` finds the flows of a repository.
 
 It holds the flow watcher lease (flows/<flow>/watcher.json) and blocks until the head of the
-question queue is new (or is replayed to a new chat), the reminder time of the head comes, a
-session of the flow has notable news, a story changes its state, a session is lost or no
-worker watches it, a claimed worker renews no lease for the watch gap, or the timeout ends.
+question queue is new (or is replayed to a new chat, or was reported but never shown), the
+reminder time of the head comes, a session of the flow has notable news, a story changes its state, a session is lost or no
+worker watches it, a claimed worker renews no lease for the watch gap, a handoff needs a new
+worker, a worker logs an implement decision that `decide = 0` made, the account of the chat
+changes, a limit with a known reset has no wake-up of the chat, the wake-up of the flow reaches
+its time, the flow is done (then it ends at once, with `FLOW done`), or the timeout ends.
+
+A routine update (grouped) ends no wait by itself: it waits for one of the findings above, or for
+grouped.HOLD_S. The flow cursor keeps when that wait began (`held`).
+
+The wake-up (wakeplan): only a call that started after the wake time takes it. A call of a chat
+that was limited can be older than that time, so it reports the wake-up and takes nothing.
+
+The account of the chat: the start of the call records it; the wait records only a new login in
+the same folders. Each poll runs the stored switch (acctswitch), also one that a hook recorded.
+It also looks up the checks that a handoff waits for (handoff.poll_checks), about once a minute.
+
+The cursors move only after the report is printed.
 
 The flow cursor (flows/<flow>/seen.json) keeps what was reported: the head, the story states,
-the closed questions and the problems. The update lines of each session continue after the
-chat's cursor of that session (its seen.json), are tagged with the story and kind, and go to
-flows/<flow>/to-post.json for the Stop hook.
+the closed questions, the problems, the counts of the `decide = 0` lines and the switch lines, the
+limit resets whose wake-up command it gave (`limits`) and the worker requests of the handoffs
+(`needed`).
+The update lines of each session continue after the chat's cursor of that session (its seen.json),
+are tagged with the story and kind, and go to flows/<flow>/to-post.json for the Stop hook.
 """
+import contextlib
 import os
+import sys
 import time
 
-from . import common
+from . import (
+    acctswitch, chataccount, common, grouped, handoff, qshow, switchreport, waiting, wakeplan,
+    watchdogjob)
 from .common import die, emit, now, read_json, session_active, write_json
-from .timing import clock
+from .timing import NOT_ASKED
 from .events import event_line
-from .watch import WAIT_QUIET, events_since, lease_live, note_to_post, one_line
-from .wake import host_session_id, own_tab
+from .watch import (
+    WAIT_QUIET, before_unsaved_prompt, events_since, lease_live, note_to_post, superseded)
+from .wake import host_session_id, own_agent, own_tab, targets_of
 from pathlib import Path
 
 from .flows import (
-    FlowError, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow, queue_summary,
-    require_flow, run_flow_command, session_entry, story_label, watcher_state)
+    DONE, FlowError, QUIET_STATES, edit_flow, flow_sessions, lapsed_workers, lease_file, load_flow,
+    queue_summary, require_flow, run_flow_command, session_entry, step_id, unanswered,
+    watcher_state)
 from .flowcmd import settle_stop
-from .questions import poll as poll_queue
+from .flowdone import WORK_LEFT
+from .flowtext import flow_text, tag
+from .questions import poll as poll_queue, unmark_reminder
 
 POLL_S = float(os.environ.get('AUTOPILOT_FLOW_POLL_S', 1))
 CURSOR = 'seen.json'  # the flow cursor, in the flow folder
 LIVE = ('running', 'waiting', 'restarting', 'starting')
-KEEP_CLOSED = 200  # closed question ids the cursor keeps
+# what a done flow still reports: its last news, but no question and no problem to solve
+DONE_NEWS = ('flow_state', 'not_asked', 'switches', 'restored', 'closed', 'steps', 'news')
 
 
 def flow_session_dirs(flow, cache):
     """The session folders of the flow, oldest first; the listing is read again only when the
     sessions folder changes (a new session)."""
+    common.on_sessions(flow)
     root = common.state_root() / 'sessions'
     try:
         stamp = root.stat().st_mtime_ns
@@ -55,13 +82,6 @@ def flow_session_dirs(flow, cache):
     return cache['dirs']
 
 
-def tag(meta, info=None):
-    """The tag of a session's update lines: its story ("Story 3: UserService") and kind."""
-    kind = meta.get('kind') or 'session'
-    return (f"[{story_label(info, meta['step'])} · {kind}]" if meta.get('step') is not None
-            else f'[{kind}]')
-
-
 def worker_quiet(flow, d, st):
     """Seconds no worker watched the live session d (worker.json and the worker's lease), or
     None while a worker watches it or did so within the watch gap."""
@@ -76,6 +96,20 @@ def worker_quiet(flow, d, st):
     last = last or st.get('started') or 0
     quiet = now() - last if last else None
     return quiet if quiet is not None and quiet > common.WATCH_GAP_S else None
+
+
+def not_asked(folder):
+    """The implement decisions that workers logged in the flow log because of `decide = 0`.
+
+    A queue answer has a qid and comes as a closed question, so it is not one of them.
+    """
+    return [d for d in common.read_jsonl(folder / 'decisions.jsonl')
+            if d.get('by') == 'auto' and d.get('reason') == NOT_ASKED and not d.get('qid')]
+
+
+def restores(folder):
+    """The restores from the state mirror (mirror.py) in the flow log."""
+    return [d for d in common.read_jsonl(folder / 'decisions.jsonl') if d.get('restored')]
 
 
 def new_chat(old, cursor, owner):
@@ -99,6 +133,7 @@ class FlowWatch:
         self.folder = common.flow_dir(flow)
         self.cursor = read_json(self.folder / CURSOR, {}) or {}
         self.cache = {}
+        self.first = True  # the first check of this call
 
     def check(self, replay):
         """What needs the chat now: a dict of findings (empty: nothing yet)."""
@@ -108,12 +143,28 @@ class FlowWatch:
         state = info.get('state') or 'active'
         if state != (cur.get('state') or 'active'):
             found['flow_state'] = {'from': cur.get('state') or 'active', 'to': state}
+        skipped = not_asked(self.folder)
+        if skipped[cur.get('not_asked') or 0:]:
+            found['not_asked'] = skipped[cur.get('not_asked') or 0:]
+        switch_lines = switchreport.switch_lines(self.folder)
+        switches = switchreport.unseen(switch_lines, cur.get('switch_lines') or 0)
+        if switches:
+            found['switches'] = switches
+        restored = restores(self.folder)
+        if restored[cur.get('restored') or 0:]:
+            found['restored'] = restored[cur.get('restored') or 0:]
         questions, head, due = poll_queue(flow)
         if head:
-            if head['qid'] != cur.get('head'):
-                found['question'] = dict(head, replay=False, reminder=due)
-            elif replay or due:
-                found['question'] = dict(head, replay=bool(replay), reminder=due)
+            new = head['qid'] != cur.get('head')
+            # a new switch: the user can be in a new chat, or away from the open question
+            replay = replay or any(x['first'] for x in switches)
+            # a head that an earlier call reported but the chat never marked shown comes again
+            unshown = self.first and not new and not head['shown']
+            if new or replay or due or unshown:
+                found['question'] = dict(
+                    head, replay=bool(replay) and not new, reminder=due, not_shown=unshown,
+                    text=qshow.plain_form(head, head['default_in_s']))
+        self.first = False
         closed = set(cur.get('closed') or [])
         news = [q for q in questions if q['state'] != 'open' and q['qid'] not in closed and (
             q['state'] == 'stale' or (q.get('answer') or {}).get('by') == 'auto')]
@@ -131,27 +182,34 @@ class FlowWatch:
             if changed:
                 found['steps'] = changed
         lost, unwatched, sessions, quiet_sessions = [], [], [], set()
-        for d, meta in flow_session_dirs(flow, self.cache):
+        folders = flow_session_dirs(flow, self.cache)
+        metas = {d.name: meta for d, meta in folders}
+        driven = handoff.driver_waits(info, metas)
+        for d, meta in folders:
             st = read_json(d / 'state.json', {}) or {}
             seen = (read_json(d / 'seen.json', {}) or {}).get('seq', 0)
-            fresh = events_since(d, st, seen)
+            fresh = before_unsaved_prompt(st, events_since(d, st, seen))
             sessions.append((d, meta, st, fresh))
             if st.get('status') in LIVE and st.get('status') != 'starting' \
-                    and not common.pid_alive(st.get('pid')):
-                if d.name not in (cur.get('lost') or []):
+                    and common.owner_gone(st.get('pid'), st.get('pid_token')):
+                if d.name not in (cur.get('lost') or []) \
+                        and not acctswitch.explains_loss(flow, d):
                     lost.append({'session': d.name, 'kind': meta.get('kind'),
                                  'step': meta.get('step'), 'status': st.get('status'),
                                  'last_error': st.get('last_error'),
                                  'log': str(d / 'output.log')})
                 continue
-            quiet = worker_quiet(flow, d, st)
+            quiet = None if d.name in driven else worker_quiet(flow, d, st)
             if quiet is not None:
                 quiet_sessions.add(d.name)
             if quiet is not None and d.name not in (cur.get('unwatched') or {}):
                 unwatched.append({'session': d.name, 'kind': meta.get('kind'),
                                   'step': meta.get('step'), 'quiet_s': int(quiet),
                                   'worker': (read_json(d / 'worker.json', {}) or {}).get('worker')})
-        if any(e['kind'] not in WAIT_QUIET for _, _, _, fresh in sessions for e in fresh):
+        unseen = [e for _, _, _, fresh in sessions for e in fresh]
+        held_long = self.hold_over(grouped.holds(unseen))
+        if held_long or any(e['kind'] not in WAIT_QUIET and not grouped.routine(e)
+                            for e in unseen):
             found['news'] = True
         if lost:
             found['lost'] = lost
@@ -161,34 +219,81 @@ class FlowWatch:
                   if (cur.get('lapsed') or {}).get(w['worker']) != w['since']]
         if lapsed:
             found['lapsed'] = lapsed
+        needed = handoff.needed(flow, info, metas)
+        told = cur.get('needed') or {}
+        fresh = [n for n in needed if told.get(n['worker']) != n['mark']]
+        if fresh:
+            found['needed'] = fresh
+        wake, arm = wakeplan.read(flow), None
+        if state not in QUIET_STATES:  # a stopped or done flow wakes nobody
+            if wakeplan.due(wake, now()):
+                found['wake_due'] = wake
+            arm = wakeplan.to_arm(wake, [(d, meta, st) for d, meta, st, _ in sessions], now())
+            if arm and arm['reset'] not in (cur.get('limits') or []):
+                found['wake_to_arm'] = True
         self.last = {'info': info, 'questions': questions, 'head': head, 'steps': steps,
-                     'state': state,
-                     'sessions': sessions, 'quiet_sessions': quiet_sessions}
+                     'state': state, 'not_asked': len(skipped), 'restored': len(restored),
+                     'switch_lines': len(switch_lines), 'wake_to_arm': arm,
+                     'sessions': sessions, 'quiet_sessions': quiet_sessions, 'needed': needed}
+        if state == DONE:  # it ends each wait at once
+            return {'done': True, **{k: v for k, v in found.items() if k in DONE_NEWS}}
         return found
 
+    def hold_over(self, held):
+        """True when the routine lines that wait for the chat are HOLD_S old.
+
+        The flow cursor gets the start of that wait at once: a kill does not start it again."""
+        if not held:
+            self.cursor.pop('held', None)
+            return False
+        since = self.cursor.get('held')
+        if not since:
+            since = self.cursor['held'] = now()
+            with watch_lock(self.folder):
+                if holds_watch(self.folder):
+                    path = self.folder / CURSOR
+                    write_json(path, dict(read_json(path, {}) or {}, held=since))
+        return now() - since >= grouped.HOLD_S
+
     def report(self, found):
-        """The report of found plus the update lines of every session; moves the cursors."""
+        """The report of found plus the update lines of every session; commit() moves the cursors.
+
+        With nothing found (the timeout), a session that has routine lines stays as it is."""
         last, cur = self.last, self.cursor
-        updates = []
+        self.moves, held = [], False
+        workers, waiting_sessions = waiting.waiting_map(
+            self.flow, [q for q in last['questions'] if unanswered(q)])
+        stories = waiting.waiting_stories(last['info'], workers)
+        updates = [f"⏩ {d.get('text')} ({NOT_ASKED})" for d in found.get('not_asked') or []]
+        updates += [f"♻ {d.get('text')}" for d in found.get('restored') or []]
         for d, meta, st, fresh in last['sessions']:
-            label = tag(meta, last['info'])
+            if not found and grouped.holds(fresh):
+                held = True
+                continue
+            step = step_id(meta.get('step'))
+            label = tag(meta, last['info'],
+                        waiting_sessions.get(d.name) or (stories.get(step) if step else None))
             lines = [f'{label} {line}' for line in (event_line(e) for e in fresh) if line]
             updates += lines
             if fresh:
-                write_json(d / 'seen.json', {'seq': st.get('seq', 0), 't': now()})
+                # past every event shown here, also one that the state does not hold yet
+                self.moves.append((d / 'seen.json', {'seq': max(
+                    [st.get('seq', 0)] + [e.get('seq', 0) for e in fresh]), 't': now()}))
         info, steps = last['info'], last['info'].get('steps') or {}
         states = [s.get('state') for s in steps.values()]
         active = {sid: s.get('state') for sid, s in steps.items()
                   if s.get('state') in ('planning', 'running', 'merging', 'blocked', 'failed')}
         questions = last['questions']
         head = last['head']
+        wake, arm = found.get('wake_due'), last['wake_to_arm']
         out = {'flow': self.flow, 'kind': info.get('kind'), 'stage': info.get('stage'),
                'state': last['state'], 'flow_state': found.get('flow_state'),
-               'task': info.get('task'),
+               'task': info.get('task'), 'switches': found.get('switches') or [],
                'epic': (info.get('design') or {}).get('title'),
                'stories': {'done': states.count('done'), 'total': len(states),
                            'active': active} if steps else None,
-               'open_questions': sum(q['state'] == 'open' for q in questions),
+               'open_questions': sum(unanswered(q) for q in questions),
+               'waiting_for_you': [{'worker': w, 'qid': qid} for w, qid in workers.items()],
                'updates': updates, 'question': found.get('question'),
                'closed': [{'qid': q['qid'], 'state': q['state'], 'question': q['question'],
                            'answer': q.get('answer'), 'stale_reason': q.get('stale_reason'),
@@ -196,157 +301,124 @@ class FlowWatch:
                           for q in found.get('closed') or []],
                'steps_changed': found.get('steps') or [], 'lost': found.get('lost') or [],
                'unwatched': found.get('unwatched') or [], 'lapsed': found.get('lapsed') or [],
-               'titles': {sid: st.get('title') for sid, st in steps.items()}}
-        out['heartbeat'] = not (updates or any(out[k] for k in (
-            'question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed', 'flow_state')))
+               'needed': found.get('needed') or [],
+               'wake_due': wake and {'at_iso': wakeplan.local_iso(wake['at']),
+                                     'reset_iso': wakeplan.local_iso(wake['reset'])},
+               'wake_to_arm': arm,
+               # the story titles, in the shape of flow.json (flowtext.tag reads them)
+               'steps': {sid: {'title': s.get('title')} for sid, s in steps.items()}}
+        # a wake-up that is not armed stays in each report, but it is news only once
+        out['heartbeat'] = not (updates or found.get('wake_to_arm') or found.get('done') or any(
+            out[k] for k in ('question', 'closed', 'steps_changed', 'lost', 'unwatched', 'lapsed',
+                             'needed', 'flow_state', 'switches', 'wake_due')))
         # the cursor: what this chat has now; problems that went away may be reported again
         lapsed_now = {w['worker']: w['since'] for w in lapsed_workers(self.flow, info)}
         reported_lapsed = dict(cur.get('lapsed') or {}, **{w['worker']: w['since']
                                                           for w in out['lapsed']})
         cur.update(
             head=head['qid'] if head else None, steps=last['steps'], state=last['state'],
-            closed=sorted({q['qid'] for q in questions if q['state'] != 'open'},
-                          key=lambda x: int(x.rsplit('.q', 1)[-1]))[-KEEP_CLOSED:],
+            # every closed id: the records stay, so a dropped id is news again at each call
+            closed=sorted(q['qid'] for q in questions if q['state'] != 'open'),
             lost=sorted(set(cur.get('lost') or []) | {x['session'] for x in out['lost']}),
+            not_asked=last['not_asked'], restored=last['restored'],
+            switch_lines=last['switch_lines'],
             unwatched={sid: t for sid, t in dict(
                 cur.get('unwatched') or {},
                 **{x['session']: now() for x in out['unwatched']}).items()
                 if sid in last['quiet_sessions']},
             lapsed={k: v for k, v in reported_lapsed.items() if lapsed_now.get(k) == v},
-            t=now())
-        write_json(self.folder / CURSOR, cur)
-        note_to_post(self.folder, updates)
+            needed={n['worker']: n['mark'] for n in last['needed']},
+            limits=sorted({*(cur.get('limits') or []), *([arm['reset']] if arm else [])})[-20:],
+            held=cur.get('held') if held else None, t=now())
+        self.updates = updates
         return out
 
+    def commit(self):
+        """Move the cursors past the last report. Call it after the report is printed: a kill
+        before that loses no line."""
+        for path, seen in self.moves:
+            write_json(path, seen)
+        write_json(self.folder / CURSOR, self.cursor)
+        note_to_post(self.folder, self.updates)
 
-def flow_next(flow, timeout):
-    """Block until something in the flow needs the chat; the report, or None when superseded."""
+
+def watch_lock(folder):
+    """Held while a `flow next` takes over the watch, and while it reports: one report each."""
+    return common.file_lock(folder / 'watcher.lock')
+
+
+def holds_watch(folder):
+    """True while no newer `flow next` has taken over the watch of this process."""
+    return (read_json(folder / 'watcher.json', {}) or {}).get('pid') == os.getpid()
+
+
+def take_over(flow, owner, tab, agent):
+    """The chat of this call is in charge of the flow now: it is the owner, at its wake targets,
+    and its account is recorded. The caller holds watch_lock, so an older call never writes its
+    chat over that of a newer one."""
     info = require_flow(flow)
-    watch = FlowWatch(flow)
-    folder = watch.folder
-    owner, tab = host_session_id(), own_tab()
-    old = read_json(folder / 'watcher.json', {}) or {}
-    replay = new_chat(old, watch.cursor, owner)
-    me = {'pid': os.getpid(), 'owner': owner, 'started': now()}
-    write_json(folder / 'watcher.json', me)  # a newer flow next replaces this one
-    if (owner and info.get('owner') != owner) or (tab and info.get('tab') != tab):
-        with edit_flow(flow) as fresh:  # the chat that watches now is in charge, in its tab
+    if (owner and info.get('owner') != owner) or any(
+            info.get(key) != value
+            for key, value in targets_of(info, owner, tab, agent).items()):
+        with edit_flow(flow) as fresh:
+            fresh.update(targets_of(fresh, owner, tab, agent))  # reads the old owner
             fresh['owner'] = owner or fresh.get('owner')
-            fresh['tab'] = tab or fresh.get('tab')
+    # outside the block above: a flow whose owner is already right still gets its record
+    chataccount.record_chat(flow, owner)
+
+
+def flow_next(flow, timeout, show=None):
+    """Block until something in the flow needs the chat; the report, or None when superseded.
+
+    show(report) prints it; the cursors move after it returns."""
+    require_flow(flow)
+    folder = common.flow_dir(flow)
+    owner, tab, agent = host_session_id(), own_tab(), own_agent()
+    login = switchreport.LoginFile()  # before the account is read: a later login changes the file
+    me = {'pid': os.getpid(), 'owner': owner, 'started': now()}
+    with watch_lock(folder):
+        watch = FlowWatch(flow)  # reads the cursor after the report of the older call
+        old = read_json(folder / 'watcher.json', {}) or {}
+        replay = new_chat(old, watch.cursor, owner)
+        write_json(folder / 'watcher.json', me)  # a newer flow next replaces this one
+        take_over(flow, owner, tab, agent)  # still under the lock
+    if (load_flow(flow) or {}).get('state') not in QUIET_STATES:
+        watchdogjob.session_start(folder)  # it wakes the chat when nobody watches any more
     if replay:  # a new chat hears about every open problem again
-        watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={})
+        watch.cursor.update(chat=owner, lost=[], unwatched={}, lapsed={}, limits=[], needed={},
+                            switch_lines=switchreport.for_new_chat(
+                                load_flow(flow) or {}, switchreport.switch_lines(folder),
+                                watch.cursor.get('switch_lines') or 0))
     end = now() + timeout
     while True:
+        acctswitch.switch(flow)  # with the stored account: an old process does no harm
+        handoff.poll_checks(flow)  # the CI waits of the handoffs, about once a minute each
         found = watch.check(replay)
         if found or now() >= end:
             break
-        if (read_json(folder / 'watcher.json', {}) or {}).get('pid') != os.getpid():
+        if superseded(folder / 'watcher.json', me, folder / 'watcher.lock'):
             return None
         time.sleep(POLL_S)
-    if (read_json(folder / 'watcher.json', {}) or {}).get('pid') == os.getpid():
+        if login.changed():
+            with watch_lock(folder):
+                if holds_watch(folder):
+                    chataccount.record_chat(flow, owner, login_only=True)
+    with watch_lock(folder):
+        if (read_json(folder / 'watcher.json') or me).get('pid') != os.getpid():
+            if (found.get('question') or {}).get('reminder'):
+                unmark_reminder(flow, found['question']['qid'])
+            return None
         # the chat starts the next watch in a moment: the hooks must not call that gap unwatched
         write_json(folder / 'watcher.json', {'pid': None, 'owner': owner, 'ended': now()})
-    return watch.report(found)
-
-
-def answer_line(q):
-    ap, qid = 'AP', q['qid']
-    kind = q['kind']
-    if kind == 'draft':
-        how = ('--action accept | --action revise --text "..." | --action edited '
-               '| --action reject')
-    elif kind == 'yesno':
-        how = '--choice 1 (yes) | --choice 2 (no)'
-    elif kind in ('choice', 'question') and q.get('options'):
-        how = '--choice N' + (' | --text "..."' if kind == 'question' else '')
-    else:
-        how = '--text "..."'
-    return f'answer: {ap} question answer {qid} {how} --by user'
-
-
-def question_lines(q):
-    ap = 'AP'
-    left = q.get('auto_answer_in_s')
-    when = ('no auto-answer: waits for the user' if q.get('never_expires')
-            else f'auto-answer at {clock(left)}' if left is not None
-            else 'not shown yet: its timer starts at question shown')
-    mark = ' · REPLAY (shown to an earlier chat)' if q.get('replay') else ''
-    mark += ' · REMINDER' if q.get('reminder') else ''
-    about = f", {q['story']}" if q.get('story') else ''
-    lines = [f"QUESTION {q['qid']} (from {q['from']}{about}, {q['kind']}){mark} · {when}",
-             'question: ' + one_line(q['question'])]
-    lines += [f'  {i}. {one_line(opt)}' for i, opt in enumerate(q.get('options') or [], 1)]
-    if q.get('recommended'):
-        lines.append(f"recommended: {q['recommended']} ({one_line(q.get('reason'))})")
-    else:
-        lines.append(f"reason: {one_line(q.get('reason'))}")
-    if q.get('details_file'):
-        lines.append(f"details: {q['details_file']}")
-    if q.get('shown'):
-        lines.append(f"shown before: keep its timer; run {ap} question shown {q['qid']} again")
-    else:
-        lines.append(f"show it to the user, then run {ap} question shown {q['qid']}")
-    lines.append(answer_line(q))
-    lines.append(f"more time: {ap} question extend {q['qid']} --by 30m | --never")
-    return lines
-
-
-def named(out):
-    """The story titles of a report as tag() takes them (a flow.json shape)."""
-    return {'steps': {sid: {'title': t} for sid, t in (out.get('titles') or {}).items()}}
-
-
-def flow_text(out):
-    """The `flow next` report as short plain text: one line per fact, the question last."""
-    ap, flow = 'AP', out['flow']
-    head = [f"flow {flow} · {out.get('kind')} · stage {out.get('stage')}"]
-    if out.get('epic'):
-        head.append(f"epic {out['epic']}")
-    if (out.get('state') or 'active') != 'active':
-        head.append(out['state'])
-    stories = out.get('stories')
-    if stories:
-        active = ', '.join(f'{sid} {state}' for sid, state in stories['active'].items())
-        head.append(f"stories {stories['done']}/{stories['total']} done"
-                    + (f' ({active})' if active else ''))
-    if out.get('open_questions'):
-        head.append(f"{out['open_questions']} open question(s)")
-    lines = [' · '.join(head)]
-    if out.get('flow_state'):
-        lines.append(f"FLOW {out['flow_state']['from']} → {out['flow_state']['to']}")
-    lines += out.get('updates') or []
-    for c in out.get('steps_changed') or []:
-        why = f" ({one_line(c['reason'])})" if c.get('reason') and c['to'] in (
-            'failed', 'blocked') else ''
-        name = f"Story {c['step']}" + (f": {c['title']}" if c.get('title') else '')
-        lines.append(f"{name}: {c.get('from') or 'new'} → {c['to']}{why}")
-    for q in out.get('closed') or []:
-        a = q.get('answer') or {}
-        lines.append(f"⏱ {q['qid']} no reply in {round(a.get('waited_min') or 0)} min: took "
-                     f"\"{a.get('summary')}\"" if q['state'] == 'answered' else
-                     f"• {q['qid']} is stale, nothing sent: {q.get('stale_reason')}")
-    for q in out.get('closed') or []:
-        if q.get('accept_error'):
-            lines.append(f"! {q['qid']}: the epic was not accepted: {q['accept_error']}")
-    for s in out.get('lost') or []:
-        lines.append(f"LOST session {s['session']} ({tag(s, named(out))[1:-1]}): "
-                     f"{s['status']} but its supervisor exited · log: {s['log']}")
-    for s in out.get('unwatched') or []:
-        who = f" (worker {s['worker']})" if s.get('worker') else ''
-        lines.append(f"NO WORKER session {s['session']} ({tag(s, named(out))[1:-1]}){who}: "
-                     f"no worker watched it for {round(s['quiet_s'] / 60)} min")
-    for w in out.get('lapsed') or []:
-        where = w['stage'] + (f", Story {w['step']}" if w.get('step') is not None else '')
-        lines.append(f"QUIET WORKER {w['worker']} ({where}): no lease for "
-                     f"{round(w['quiet_s'] / 60)} min · check it; restart it with a new label "
-                     f'(flow claim)')
-    if out.get('question'):
-        lines += question_lines(out['question'])
-    if out.get('heartbeat'):
-        lines.append(f'NO NEWS · run {ap} flow next --flow {flow} again')
-    else:
-        lines.append(f'next: run {ap} flow next --flow {flow} again')
-    return '\n'.join(lines)
+        out = watch.report(found)
+        if show:
+            show(out)
+        watch.commit()
+        if found.get('wake_due'):
+            # after the report, so a kill leaves it to the watchdog; a held lock to the next call
+            with contextlib.suppress(common.LockTimeout):
+                wakeplan.take(flow, me['started'])
+        return out
 
 
 def sessions_by_flow(limit=200):
@@ -360,12 +432,11 @@ def sessions_by_flow(limit=200):
     return out
 
 
-WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # step states that need more work
-
-
 def flow_activity(flow, info, sessions=None):
     """Why the flow still runs (empty: it ended or was left): claims, questions, sessions, steps."""
     why = []
+    if info.get('state') == DONE:
+        return why
     sessions = flow_sessions(flow) if sessions is None else sessions
     active = sorted(k for k, w in (info.get('workers') or {}).items() if w.get('state') == 'active')
     if active:
@@ -428,7 +499,8 @@ def flow_list(repo=None, active_only=False, limit=None):
         queue = queue_summary(folder.name)
         found.append({
             'flow': folder.name, 'kind': info.get('kind'), 'stage': info.get('stage'),
-            'task': info.get('task'), 'repo': info.get('repo'), 'owner': info.get('owner'),
+            'state': info.get('state') or 'active', 'task': info.get('task'),
+            'repo': info.get('repo'), 'owner': info.get('owner'),
             'created': info.get('created'), 'created_iso': info.get('created_iso'),
             'active': bool(why), 'why_active': why, **watcher_state(folder.name),
             'open_questions': queue['open'], 'head': queue['head'],
@@ -450,14 +522,16 @@ def cmd_flow_list(args):
 
 def cmd_flow_next(args):
     """The one call of the orchestrator chat: block until the flow needs it, then print text."""
+    def show(out):
+        if args.json:
+            emit(out)
+        else:
+            print(flow_text(out))
+        sys.stdout.flush()  # out of this process before the cursors move
+
     try:
-        out = flow_next(args.flow, args.timeout)
+        out = flow_next(args.flow, args.timeout, show)
     except (FlowError, common.LockTimeout) as exc:
         die(str(exc))
     if out is None:
         print(f'flow {args.flow}: a newer watch took over; nothing to report')
-        return
-    if args.json:
-        emit(out)
-        return
-    print(flow_text(out))

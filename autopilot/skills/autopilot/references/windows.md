@@ -48,8 +48,11 @@ Options and answers travel through stdin and files and stay exact. Batch invocat
 
 ## Stop, Review Skip and Recovery
 
-Windows stops a runner and its descendants with `taskkill /T /F`. There
-is no SIGQUIT review break. A skip during external review stops that
+The runner starts with `CREATE_NO_WINDOW`, so no console window opens
+and a closed window cannot stop the run. Its Claude and Codex children
+share the hidden console and open no window. The supervisor sends no
+console control event. Windows stops a runner and its descendants with
+`taskkill /T /F`. There is no SIGQUIT review break. A skip during external review stops that
 attempt and restarts with `--external-review-tool=none`, replacing an
 explicit external-review flag too. A skip requested during tasks waits
 until external review starts. Completed plan steps remain checked.
@@ -59,17 +62,40 @@ executor fallback work as described in `reviews.md` on both platforms.
 
 ## PowerShell Setup Commands
 
-Use a PowerShell pipeline instead of `printf` when storing a key. Read
-it without echoing it, then pass it to the global config helper:
+The user types the classifier key in an editor: `AP classifier` gives the
+file, the line and the command (`notepad "<path>"`). Notepad does not open
+at a line, so tell the user the line number. Never place the key inside the
+repository.
+
+A user who prefers no editor runs this in their own PowerShell window. It
+reads the key without echoing it. Take `<path>` and `<section>` from
+`AP classifier`:
 
 ```powershell
 $key = [System.Net.NetworkCredential]::new('', (Read-Host 'Classifier key' -AsSecureString)).Password
-$key | py -3 "<driver>" config-set "$HOME/.config/agrouter/config" api_key --section classifier.typesafe --value-stdin --private
+$key | py -3 "<driver>" config-set "<path>" api_key --section "<section>" --value-stdin --private
 Remove-Variable key
 ```
 
-Use the correct provider section for the chosen classifier. Never place
-the key inside the repository.
+For a key that the user pasted into the chat anyway, pipe it instead of
+`printf`: `'<key>' | py -3 "<driver>" config-set ...` with the same arguments.
+
+`AGROUTER_CLASSIFIER_API_KEY` overrides the key in the file. Windows keeps it
+in the user variables. The user replaces it with the first two commands, or
+clears it with the last one:
+
+```powershell
+$key = [System.Net.NetworkCredential]::new('', (Read-Host 'Classifier key' -AsSecureString)).Password
+[Environment]::SetEnvironmentVariable('AGROUTER_CLASSIFIER_API_KEY', $key, 'User'); Remove-Variable key
+[Environment]::SetEnvironmentVariable('AGROUTER_CLASSIFIER_API_KEY', $null, 'User')
+```
+
+Then the user restarts the terminal and the chat: a running program keeps its
+old variables.
+
+Run PowerShell commands from the chat with `pwsh` first. If `pwsh` is not
+installed, use `powershell.exe` with `PSModulePath` removed from its
+environment, as in `install.md`.
 
 PowerShell does not support `< NUL` input redirection. For the optional
 paid routing check, use:

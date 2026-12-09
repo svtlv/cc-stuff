@@ -1,109 +1,177 @@
 """Answer prompts: answer, recommend, extend, skip-review and log."""
+import hashlib
 import json
-import os
 import time
 from pathlib import Path
 
 from . import common
-from .common import die, emit, log_decision, now, OTHER, read_json, session_dir, write_json
+from .common import (
+    die, DRAFT_ACTIONS, emit, log_decision, now, one_line, OTHER, read_json, session_dir,
+    write_json, YESNO)
 from .timing import parse_duration
-from .watch import answer_pending, one_line
+from .watch import answer_lock, answer_pending, claimed
 from .flows import load_flow
 
+# what `answer` and `recommend` say when the answer to a prompt of this kind is missing (`revise`:
+# the text of that action)
+PROMPT_WORDS = {
+    'draft': 'draft needs --action accept|revise|edited|reject',
+    'revise': 'revise needs --text with the feedback',
+    'yesno': 'give --yes or --no',
+    'question': 'give --choice N or --text',
+    'choice': 'give --choice N, or --text matching an option',
+    'text': 'give --text',
+}
 
-def open_prompt(sdir):
+
+class AnswerError(ValueError):
+    """An answer that does not fit its prompt; the text says why, with the flags of the command."""
+
+
+def open_prompt(sdir, meant=None):
+    """The open prompt of the session. meant (`--prompt`) is the id the caller writes for:
+    another open prompt is refused. After a response time answered a prompt, the id is required,
+    so a late reply never answers the next prompt."""
     st = read_json(sdir / 'state.json', {}) or {}
     w = st.get('waiting')
     if not w or st.get('status') != 'waiting':
         die('the session is not waiting for input')
+    if meant is not None and meant != w.get('id'):
+        die(f"prompt {meant} is closed: nothing done. The session waits on prompt {w.get('id')}")
+    if meant is None and st.get('auto_closed') is not None:
+        die(f"a response time answered prompt {st['auto_closed']}: nothing done. Add --prompt "
+            f"with the id this is for (open now: {w.get('id')})")
     if answer_pending(sdir, st):
         die('this prompt is already answered; run wait for the next one')
     return w
 
 
-def build_answer(w, args):
-    """Turn answer flags into (stdin text, one-line summary) for prompt w."""
-    kind = w['kind']
-    if getattr(args, 'text_file', None):
-        args.text = Path(args.text_file).read_text(encoding='utf-8')
-    text = one_line(args.text) if args.text is not None else None
-    if kind == 'question':
-        if args.choice:
-            if not 1 <= args.choice <= len(w['options']):
-                die(f"choice must be 1-{len(w['options'])}")
-            text = w['options'][args.choice - 1]
-        if not text:
-            die('give --choice N or --text')
-        return text + '\n', text
-    if kind == 'choice':
-        opts = w['options']
-        if args.choice:
-            if not 1 <= args.choice <= len(opts):
-                die(f'choice must be 1-{len(opts)}')
-            return f'{args.choice}\n', opts[args.choice - 1]
-        if text and text in opts:
-            return f'{opts.index(text) + 1}\n', text
-        if text and OTHER in opts:
-            return f'{opts.index(OTHER) + 1}\n{text}\n', text
-        die('give --choice N, or --text matching an option')
+def describe_prompt(w):
+    return w.get('question') or w.get('prompt') or w.get('kind')
+
+
+def prompt_key(prompt):
+    """What makes two prompts the same one: the kind, the text and the options.
+
+    The text of a draft is the draft, and the text of the findings question of a plan review
+    includes its findings: an answer to the old ones must not reach new ones.
+    """
+    key = {'kind': prompt.get('kind'), 'question': describe_prompt(prompt),
+           'options': list(prompt.get('options') or prompt.get('actions') or [])}
+    if prompt.get('draft_file'):
+        try:
+            key['draft'] = hashlib.sha1(Path(prompt['draft_file']).read_bytes()).hexdigest()
+        except OSError:
+            key['draft'] = None
+    findings = (prompt.get('review') or {}).get('findings')
+    if findings:
+        key['findings'] = [[f.get('severity'), f.get('text')] for f in findings]
+    return key
+
+
+def answer_to(kind, options, words, choice=None, action=None, text=None):
+    """The answer {choice, action, text, summary} to a prompt or a queue question of this kind.
+
+    The one rule of `answer`, `recommend` and the question queue: yes and no are the options 1 and
+    2, a draft takes an action (revise with its text), a choice takes an option (other text only
+    with the Other option), a question takes an option or text, and the rest takes text. words:
+    what the command says when the answer is missing, for each kind (PROMPT_WORDS).
+    """
+    text = one_line(text) or None
     if kind == 'draft':
-        action = args.action
-        if action == 'accept':
-            send = '1\n'
-        elif action == 'revise':
-            if not text:
-                die('revise needs --text with the feedback')
-            send = f'2\n{text}\n'
-        elif action == 'edited':
+        if action not in DRAFT_ACTIONS:
+            raise AnswerError(words['draft'])
+        if action == 'revise' and not text:
+            raise AnswerError(words['revise'])
+        return {'choice': DRAFT_ACTIONS.index(action) + 1, 'action': action, 'text': text,
+                'summary': action + (f': {text}' if text else '')}
+    if kind == 'yesno':
+        if choice not in (1, 2):
+            raise AnswerError(words['yesno'])
+        options = YESNO
+    elif choice is None:
+        if not text:
+            raise AnswerError(words[kind])
+        if kind == 'choice' and text in options:
+            choice = options.index(text) + 1
+        elif kind == 'choice' and OTHER not in options:
+            raise AnswerError('give --choice N, or --text matching an option')
+        else:
+            return {'choice': None, 'action': None, 'text': text, 'summary': text}
+    if not 1 <= choice <= len(options):
+        raise AnswerError(f'choice must be 1-{len(options)}')
+    return {'choice': choice, 'action': None, 'text': None, 'summary': options[choice - 1]}
+
+
+def to_runner(w, a):
+    """(stdin text, one-line summary) of the answer a (answer_to) for the session prompt w."""
+    kind, send = w['kind'], a['summary']
+    if kind == 'draft':
+        if a['action'] == 'edited':
             edited, draft = Path(w['edited_file']), Path(w['draft_file'] or '')
             if not edited.exists() or (draft.exists() and
                                        edited.read_text() == draft.read_text()):
                 die(f'edit {edited} first: it still matches the draft')
-            send = '3\n'
-        elif action == 'reject':
-            send = '4\n'
-        else:
-            die('draft needs --action accept|revise|edited|reject')
-        return send, action + (f': {text}' if text else '')
-    if kind == 'yesno':
-        if args.yes == args.no:
-            die('give --yes or --no')
-        return ('y\n', 'yes') if args.yes else ('n\n', 'no')
-    if not text:
-        die('give --text')
-    return text + '\n', text
+        send = str(a['choice']) + (f"\n{a['text']}" if a['action'] == 'revise' else '')
+    elif kind == 'yesno':
+        send = 'y' if a['choice'] == 1 else 'n'
+    elif kind == 'choice':
+        send = str(a['choice']) if a['choice'] else \
+            f"{w['options'].index(OTHER) + 1}\n{a['text']}"
+    return send + '\n', a['summary']
+
+
+def build_answer(w, args):
+    """Turn answer flags into (stdin text, one-line summary) for prompt w."""
+    kind, choice = w['kind'], None
+    if getattr(args, 'text_file', None):
+        args.text = Path(args.text_file).read_text(encoding='utf-8')
+    if kind in ('question', 'choice'):
+        choice = args.choice or None
+    elif kind == 'yesno' and args.yes != args.no:
+        choice = 1 if args.yes else 2
+    try:
+        a = answer_to(kind, w.get('options') or [], PROMPT_WORDS, choice,
+                      args.action if kind == 'draft' else None, args.text)
+    except AnswerError as exc:
+        die(str(exc))
+    return to_runner(w, a)
 
 
 def post_answer(sdir, w, send, summary, by, reason=None, **extra):
     """Put the answer to prompt w in the session inbox; the supervisor sends it to the runner.
 
     extra goes into the inbox message (the question queue adds qid, recommended, waited_min).
+    The answer of a queue question has the fixed name answer-<qid>.json: a second write of it
+    replaces the first, so the inbox never holds it twice.
     """
-    inbox = Path(sdir) / 'inbox'
-    tmp = inbox / f'.{time.time_ns()}.tmp'
-    tmp.write_text(json.dumps({'send': send, 'summary': summary[:200], 'by': by,
-                               'reason': reason, 'prompt_id': w.get('id'), **extra}),
-                   encoding='utf-8')
-    os.replace(tmp, inbox / f'{time.time_ns()}.json')
+    name = f"answer-{extra['qid']}" if extra.get('qid') else str(time.time_ns())
+    common.atomic_write(Path(sdir) / 'inbox' / f'{name}.json',
+                        json.dumps({'send': send, 'summary': summary[:200], 'by': by,
+                                    'reason': reason, 'prompt_id': w.get('id'), **extra}))
     write_json(Path(sdir) / 'answered.json', {'prompt_id': w.get('id')})
 
 
 def cmd_answer(args):
     sdir = session_dir(args.session)
-    w = open_prompt(sdir)
-    send, summary = build_answer(w, args)
-    post_answer(sdir, w, send, summary, args.by, args.reason)
+    with answer_lock(sdir):
+        w = open_prompt(sdir, getattr(args, 'prompt', None))
+        send, summary = build_answer(w, args)
+        post_answer(sdir, w, send, summary, args.by, args.reason)
     emit({'ok': True, 'answered': summary[:200], 'by': args.by})
 
 
 def cmd_recommend(args):
     """Register the answer to take when nobody replies before the deadline."""
     sdir = session_dir(args.session)
-    w = open_prompt(sdir)
-    send, summary = build_answer(w, args)
-    write_json(sdir / 'recommend.json', {'prompt_id': w.get('id'), 'send': send,
-                                         'summary': summary[:200], 'reason': args.reason})
-    left = int(w['deadline'] - now()) if w.get('deadline') else None
+    with answer_lock(sdir):
+        w = open_prompt(sdir, getattr(args, 'prompt', None))
+        send, summary = build_answer(w, args)
+        write_json(sdir / 'recommend.json', {'prompt_id': w.get('id'), 'send': send,
+                                             'summary': summary[:200], 'reason': args.reason})
+    # a queue question holds the safety deadline: no time of this prompt applies
+    held = w.get('queue') and claimed(sdir, read_json(sdir / 'session.json', {}) or {}, w)
+    left = int(w['deadline'] - now()) if w.get('deadline') and not held else None
     emit({'ok': True, 'recommended': summary[:200],
           'auto_answer_in_s': max(0, left) if left is not None else None})
 
@@ -112,11 +180,10 @@ def cmd_skip_review(args):
     """Skip the external code review of a run: now if it runs, otherwise when it starts."""
     sdir = session_dir(args.session)
     st = read_json(sdir / 'state.json', {}) or {}
-    if not common.pid_alive(st.get('pid')):
+    if common.owner_gone(st.get('pid'), st.get('pid_token')):
         die('the session is not running')
-    inbox = sdir / 'inbox'
-    (inbox / f'{time.time_ns()}.json').write_text(
-        json.dumps({'skip_external': True, 'by': args.by, 'reason': args.reason}), encoding='utf-8')
+    common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps(
+        {'skip_external': True, 'by': args.by, 'reason': args.reason}))
     emit({'ok': True, 'when': 'now' if st.get('phase') == 'external review'
           else 'when the external review starts'})
 
@@ -124,11 +191,11 @@ def cmd_skip_review(args):
 def cmd_extend(args):
     """Give the user more time on the open prompt (or switch its auto-answer off)."""
     sdir = session_dir(args.session)
-    w = open_prompt(sdir)
     seconds = None if args.never else parse_duration(args.by)
-    inbox = sdir / 'inbox'
-    (inbox / f'{time.time_ns()}.json').write_text(
-        json.dumps({'extend': seconds, 'prompt_id': w.get('id')}), encoding='utf-8')
+    with answer_lock(sdir):
+        w = open_prompt(sdir, getattr(args, 'prompt', None))
+        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
+                            json.dumps({'extend': seconds, 'prompt_id': w.get('id')}))
     emit({'ok': True, 'auto_answer_in_s': seconds})
 
 

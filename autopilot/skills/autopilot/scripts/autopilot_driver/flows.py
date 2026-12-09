@@ -1,7 +1,6 @@
 """Flow state: <state>/flows/<flow>/flow.json, worker claims and leases, the step states of a
 design, the flow watcher lease and the flows of a repository."""
 import contextlib
-import hashlib
 import os
 import re
 import secrets
@@ -9,15 +8,19 @@ import threading
 import time
 from pathlib import Path
 
-from . import common
+from . import common, layout
 from .common import FLOW_ID_RE, die, emit, now, read_json, session_active, write_json
-from .design import ACTIVE_STATES, MAX_ACTIVE, check_design, ready, step_brief
-from .wake import host_session_id, own_tab
+from .design import (
+    ACTIVE_STATES, MAX_ACTIVE, blob_hash, check_design, design_problem, ready,
+    step_brief)
+from .wake import host_session_id, own_agent, own_tab
 from .worktree import dirty_snapshot
 
 KINDS = ('simple', 'complex')
 PENDING = 'pending'  # a flow in triage: its kind comes with flow kind
 STOP_STATES = ('stopping', 'stopped')
+DONE = 'done'  # its work is finished (flowdone)
+QUIET_STATES = (*STOP_STATES, DONE)  # a flow that nothing restarts, moves or wakes
 STAGES = ('triage', 'design', 'design-review', 'plan', 'explain', 'decide', 'run', 'publish',
           'merge', 'report')
 FIRST_STAGE = {'simple': 'plan', 'complex': 'design', PENDING: 'triage'}
@@ -36,7 +39,8 @@ SETTABLE = tuple(s for s in MOVES if s not in ('done', 'merging'))  # what `desi
 HISTORY = 50  # state changes kept per step
 # the step fields that flow status shows
 STATUS_STEP_KEYS = ('title', 'state', 'depends_on', 'blocked_by', 'reason', 'plan', 'session',
-                    'pr', 'branch', 'worktree', 'published_sha', 'merged_sha', 'conflicts')
+                    'pr', 'branch', 'worktree', 'published_sha', 'merged_sha', 'conflicts',
+                    'worktree_removed')
 
 
 class FlowError(ValueError):
@@ -55,7 +59,10 @@ def load_flow(flow):
     """The flow.json of a flow, or None for no flow, a bad id or a flow without one (v1)."""
     if not flow or not FLOW_ID_RE.fullmatch(flow):
         return None
-    info = read_json(flow_file(flow))
+    path = flow_file(flow)
+    if not path.exists():
+        common.on_missing(path.parent)  # a lost state folder: the mirror brings it back
+    info = read_json(path)
     return info if isinstance(info, dict) else None
 
 
@@ -77,6 +84,8 @@ def edit_flow(flow):
         raise FlowError(f'bad flow id: {flow!r}')
     folder = common.flow_dir(flow)
     missing = f'unknown flow {flow}: it has no flow.json; start it with flow start'
+    if not (folder / 'flow.json').is_file():
+        common.on_missing(folder)
     if not (folder / 'flow.json').is_file():  # no lock file in the folder of an unknown flow
         raise FlowError(missing)
     with common.file_lock(folder / 'flow.lock'):
@@ -92,11 +101,14 @@ def abs_state_root():
     return Path(os.path.abspath(common.state_root()))
 
 
-def start_flow(kind, task, repo, base_branch=None, flow=None):
+def start_flow(kind, task, repo, base_branch=None, flow=None, plan=None, record=None,
+               path_rule=False):
     """Make the flow folder and its flow.json; the dirty files of repo become the baseline.
 
     No kind (or `pending`) starts the flow in triage: the triage question gets a flow id for
-    the queue, and flow kind records the result.
+    the queue, and flow kind records the result. plan: the input plan file, for flow recover.
+    record holds more fields of flow.json (flow rebuild): one write, so no other command sees
+    the flow without them. path_rule: the PATH mark of its new sessions.
     """
     kind = kind or PENDING
     if kind not in KINDS + (PENDING,):
@@ -108,12 +120,13 @@ def start_flow(kind, task, repo, base_branch=None, flow=None):
         base_branch = out if code == 0 and out else None
     root = abs_state_root()
     info = {'flow': flow, 'kind': kind, 'task': task, 'owner': host_session_id(),
-            'tab': own_tab(), 'repo': str(repo), 'base_branch': base_branch,
+            'tab': own_tab(), 'agent': own_agent(), 'repo': str(repo), 'base_branch': base_branch,
             'created': now(), 'created_iso': time.strftime('%Y-%m-%dT%H:%M:%S'),
             'state_root': str(root), 'stage': FIRST_STAGE[kind], 'state': 'active',
-            'design': None, 'steps': {},
+            'design': None, 'steps': {}, 'path_rule': path_rule,
             'workers': {}, 'restarts': {}, 'baseline': dirty_snapshot(repo),
-            'git_dir': str(common.git_common_dir(repo) or '') or None}
+            'git_dir': str(common.git_common_dir(repo) or '') or None, 'plan': plan and str(plan),
+            **(record or {})}
     with common.file_lock(folder / 'flow.lock'):
         if (folder / 'flow.json').exists():
             raise FlowError(f'flow {flow} exists already')
@@ -158,20 +171,6 @@ def launch_problem(flow, info=None):
     return None
 
 
-def blob_hash(data):
-    """The Git blob hash of a file's bytes (what `git hash-object` gives without filters)."""
-    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
-
-
-def design_rel(path, repo):
-    """The path of a design file relative to repo (posix), or its absolute path outside it."""
-    path = Path(path).resolve()
-    try:
-        return path.relative_to(Path(repo).resolve()).as_posix()
-    except ValueError:
-        return path.as_posix()
-
-
 def accept_design(flow, revision, by, qid=None):
     """Record the design revision the user approved (design-review question): path and blob."""
     with edit_flow(flow) as info:
@@ -185,20 +184,6 @@ def accept_design(flow, revision, by, qid=None):
         return dict(info['accepted_design'])
 
 
-def design_problem(info, rel, data):
-    """Why design start must not take these bytes of the file rel, or None."""
-    accepted = info.get('accepted_design') or {}
-    if not accepted.get('blob'):
-        return ('the epic has no accepted revision: ask the design-review question (question '
-                'add --approve-design FILE) and get it approved first')
-    if accepted.get('path') != rel:
-        return f"the accepted epic is {accepted.get('path')}, not {rel}"
-    if blob_hash(data) != accepted['blob']:
-        return (f'the epic {rel} changed after its approval: ask the design-review question '
-                'again for this revision')
-    return None
-
-
 def claim_key(stage, step):
     return f"{stage}:{step if step is not None else '-'}"
 
@@ -206,9 +191,12 @@ def claim_key(stage, step):
 def claim(flow, worker, stage, step=None):
     """Record that worker works on stage (and step) of the flow, before any runner starts.
 
-    An active claim of another worker for the same stage and step belongs to a lost worker:
-    it becomes `lost` and the restart count of that stage and step goes up by one. A claim of
-    the same worker for the same stage and step only renews it.
+    An active claim of another worker for the same step belongs to a lost worker when it has
+    the same stage or its lease lapsed: it becomes `lost` and the restart count of this stage
+    and step goes up by one. A claim of the same worker for the same stage and step renews it.
+
+    A new claim ends each handoff of the step: the record of its own claim goes, and another
+    claim with one becomes `released` and counts no restart, because its worker ended on purpose.
     """
     if stage not in STAGES:
         raise FlowError(f"bad stage {stage!r}: use {', '.join(STAGES)}")
@@ -222,10 +210,14 @@ def claim(flow, worker, stage, step=None):
         workers = info.setdefault('workers', {})
         restarts = info.setdefault('restarts', {})
         key = claim_key(stage, step)
-        replaced = []
+        replaced, handed, gone = [], [], {w['worker'] for w in lapsed_workers(flow, info)}
         for label, other in workers.items():
-            if label != worker and other.get('state') == 'active' and \
-                    other.get('stage') == stage and other.get('step') == step:
+            if label == worker or other.get('state') != 'active' or other.get('step') != step:
+                continue
+            if other.get('handoff'):
+                other.update(state='released', ended=now(), replaced_by=worker)
+                handed.append(label)
+            elif other.get('stage') == stage or label in gone:
                 other.update(state='lost', ended=now(), replaced_by=worker)
                 replaced.append(label)
         if replaced:
@@ -233,6 +225,7 @@ def claim(flow, worker, stage, step=None):
         mine = workers.get(worker) or {}
         if mine.get('state') == 'active' and (mine.get('stage'), mine.get('step')) == (stage, step):
             mine['renewed'] = now()
+            mine.pop('handoff', None)
         else:
             mine = {'worker': worker, 'stage': stage, 'step': step, 'claimed': now(),
                     'claimed_iso': time.strftime('%Y-%m-%dT%H:%M:%S'), 'state': 'active'}
@@ -240,7 +233,7 @@ def claim(flow, worker, stage, step=None):
         workers[worker] = mine
         info['stage'] = 'steps' if step is not None else stage
     renew_lease(flow, worker, 'flow claim')
-    return dict(mine, flow=flow, replaced=replaced)
+    return dict(mine, flow=flow, replaced=replaced + handed)
 
 
 def release(flow, worker):
@@ -273,7 +266,7 @@ def set_design(flow, path, repo=None):
     if result['verdict'] != 'ready':
         raise FlowError('the design is not ready: ' + '; '.join(result['problems']))
     path = Path(path).resolve()
-    rel = design_rel(path, repo) if repo else path.as_posix()
+    rel = layout.rel(repo, path) if repo else path.as_posix()
     with edit_flow(flow) as info:
         old = info.get('steps') or {}
         info['design'] = {'path': rel, 'file': str(path), 'title': result['title']}
@@ -320,14 +313,14 @@ def free_dependents(steps, sid):
     return freed
 
 
-def record_step(flow, sid, drop=(), **fields):
-    """Record fields of one design step (None values are skipped) and remove the drop ones."""
-    sid = step_id(sid)
+def record_step(flow, sid, drop=(), unless=None, **fields):
+    """Record fields of a design step (not None), remove drop ones; unless(step) keeps it."""
     with edit_flow(flow) as info:
-        step = (info.get('steps') or {}).get(sid)
+        step = (info.get('steps') or {}).get(step_id(sid))
         if step is None:
-            raise FlowError(f'flow {flow} has no step {sid}')
-        step.update({k: v for k, v in fields.items() if v is not None})
+            raise FlowError(f'flow {flow} has no step {step_id(sid)}')
+        if not (unless and unless(step)):
+            step.update({k: v for k, v in fields.items() if v is not None})
         for name in drop:
             step.pop(name, None)
         return dict(step)
@@ -405,6 +398,7 @@ def session_entry(d, meta):
 
 def flow_sessions(flow):
     """The runner sessions of a flow, oldest first."""
+    common.on_sessions(flow)
     root = common.state_root() / 'sessions'
     out = []
     if not flow or not root.exists():
@@ -424,9 +418,13 @@ def flow_questions(flow):
                   key=lambda q: q['seq'])
 
 
+def unanswered(q):  # an open question that waits for the user: no answer is kept for it
+    return q.get('state') == 'open' and not q.get('kept_answer')
+
+
 def queue_summary(flow):
-    """The open questions of the flow and its head (the oldest open question)."""
-    open_ = [q for q in flow_questions(flow) if q.get('state') == 'open']
+    """The unanswered questions of the flow and its head (the oldest of them)."""
+    open_ = [q for q in flow_questions(flow) if unanswered(q)]
     head = open_[0] if open_ else None
     return {'open': len(open_), 'head': head['qid'] if head else None,
             'head_shown': bool(head and head.get('shown'))}
@@ -445,12 +443,11 @@ def status(flow):
                                               'claimed_iso')} for w in workers.values()],
             'active_claims': sorted(k for k, w in workers.items() if w.get('state') == 'active'),
             'restarts': info.get('restarts') or {},
-            'epic': info.get('epic'),
+            'epic': info.get('epic'), 'run': info.get('run'), 'publish': info.get('publish'),
             'steps': {sid: {k: s.get(k) for k in STATUS_STEP_KEYS if s.get(k) not in (None, [])}
                       for sid, s in (info.get('steps') or {}).items()},
             'ready': ready_steps(info) if info.get('steps') else [],
-            'baseline_files': len(info.get('baseline') or {}),
-            'questions': queue_summary(flow),
+            'baseline_files': len(info.get('baseline') or {}), 'questions': queue_summary(flow),
             'sessions': flow_sessions(flow)}
 
 
@@ -478,15 +475,6 @@ def session_owner(flow):
     return info.get('owner'), info.get('tab')
 
 
-def queue_prompts(flow):
-    """True when the prompts of a new session go to the flow's question queue.
-
-    Every session of a flow with flow.json belongs to a worker (or the inline loop), which
-    sends the critical prompts with `question add`; the queue head timer decides then.
-    """
-    return load_flow(flow) is not None
-
-
 # a worker command renews its lease this often while it runs (well under the watch gap)
 LEASE_RENEW_S = float(os.environ.get('AUTOPILOT_LEASE_RENEW_S', 30))
 LABEL_RE = re.compile(r'[^A-Za-z0-9._-]+')
@@ -500,9 +488,7 @@ def lease_file(flow, worker):
 
 def _write_lease(flow, worker, command, holding):
     try:
-        path = lease_file(flow, worker)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, {'worker': worker, 'pid': os.getpid(), 't': now(), 'command': command,
+        write_json(lease_file(flow, worker), {'worker': worker, 'pid': os.getpid(), 't': now(), 'command': command,
                           'holding': holding})
     except OSError:
         pass  # a lease is a hint for the flow watcher: it never fails a command
@@ -551,11 +537,13 @@ def lease_time(flow, claim_info):
 
 
 def lapsed_workers(flow, info=None):
-    """The active claims whose worker renewed no lease for longer than the watch gap."""
+    """The active claims whose worker renewed no lease for longer than the watch gap.
+
+    A claim with a handoff keeps its lease: the driver waits in place of its worker."""
     info = info or load_flow(flow) or {}
     out = []
     for label, w in (info.get('workers') or {}).items():
-        if w.get('state') != 'active':
+        if w.get('state') != 'active' or w.get('handoff'):
             continue
         quiet = now() - lease_time(flow, dict(w, worker=label))
         if quiet > common.WATCH_GAP_S:

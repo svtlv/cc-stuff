@@ -14,6 +14,9 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot import FAKE, python_tool  # noqa: E402
 from test_autopilot_flows import DESIGN, DRIVER, git  # noqa: E402
 from test_autopilot_steps import EPIC, PLAN, SMALL, EpicRepo  # noqa: E402
@@ -55,6 +58,8 @@ class EndToEnd(EpicRepo):
             self.env.pop(var, None)
         self.env.update(
             AUTOPILOT_CLI=str(fake), AUTOPILOT_BACKOFF='0', AUTOPILOT_NO_ROUTER='1',
+            AUTOPILOT_LAUNCH_METHOD='popen',  # no test calls a real launchctl
+            AUTOPILOT_SLEEP_GUARD='off',  # no test holds a real power assertion
             AUTOPILOT_LIMIT_MIN='1', AUTOPILOT_CODEX_LOGIN_OK='1', AUTOPILOT_TIMEOUTS='',
             AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), FAKE_COUNTER=str(base / 'counter'),
             FAKE_MODE='commit', PATH=f"{clis}{os.pathsep}{self.env['PATH']}")
@@ -149,7 +154,9 @@ class SimpleFlow(EndToEnd):
         sid = self.launch('plan', '--desc', 'add caching', '--flow', flow)['session']
         # the planner asks: the worker sends the prompt to the queue, which owns its timer
         rep = self.until(sid, 'waiting', worker='simple-1')
-        self.assertEqual((rep['waiting']['kind'], rep['waiting']['deadline']), ('question', None))
+        self.assertEqual(rep['waiting']['kind'], 'question')
+        self.assertAlmostEqual(rep['waiting']['deadline'] - rep['waiting']['asked_at'], 1800,
+                               delta=5)  # only the safety deadline
         q = self.ask(flow, 'simple-1', sid, rep['waiting'], 'Which cache backend?', 2,
                      'question', 'no new service')
         shown, got = self.relay(flow, q['qid'], '--choice', '2')
@@ -259,8 +266,9 @@ class ComplexFlow(EndToEnd):
         self.assertNotIn('--draft', create)
         # the report: the epic line, the story table and the Git summary of epic/<slug>
         report = self.ap('report', '--flow', flow)
+        moved = f'docs/designs/completed/{Path(DESIGN).name}'  # the publish ends the epic
         self.assertEqual((report['design']['path'], report['design']['branch'],
-                          report['design']['pr']), (DESIGN, EPIC, final['pr']['url']))
+                          report['design']['pr']), (moved, EPIC, final['pr']['url']))
         self.assertEqual([(s['id'], s['state'], s['sessions']) for s in report['steps']],
                          [('1', 'done', [one['run']]), ('2', 'done', [two['run']]),
                           ('3', 'done', [three['run']])])

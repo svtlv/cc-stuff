@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from . import common
-from .common import FLOW_ID_RE, die, emit, read_json, write_json
+from .common import FLOW_ID_RE, die, emit, one_line, read_json, write_json
 from .layout import BACKLOG_DIR, BACKLOG_HEADINGS, BACKLOG_README
 from .worktree import dirty_snapshot, flow_baseline
 from .flows import load_flow, step_id, with_lease
@@ -14,10 +14,6 @@ PRIORITIES = ('P1', 'P2', 'P3')
 # step states after which the items a step wrote will never reach the integration branch
 LOST_STEP_STATES = ('failed', 'blocked', 'queued')
 README = 'README.md'
-
-
-def one_line(text):
-    return ' '.join(str(text or '').split())
 
 
 def same_path(a, b):
@@ -74,19 +70,20 @@ def render_item(f):
     return '\n'.join(head + body) + '\n'
 
 
-def readme_add(repo, worth, title, name, priority):
-    """Add the link line of an item under the heading of its worth in docs/backlog/README.md.
+def readme_template():
+    """The text of a new docs/backlog/README.md."""
+    return BACKLOG_README.format(dir=BACKLOG_DIR, headings='\n\n'.join(BACKLOG_HEADINGS.values()))
+
+
+def readme_text(raw, worth, title, name, priority):
+    """raw with the link line of an item under the heading of its worth; None when a line
+    links the file already.
 
     The heading is made when it is missing (before the headings of the next worth values,
-    else at the end). All other text stays as it is. 'exists' when a line links the file.
+    else at the end). All other text stays as it is.
     """
-    path = Path(repo) / BACKLOG_DIR / README
-    if path.is_file():
-        raw = path.read_bytes().decode('utf-8')
-    else:
-        raw = BACKLOG_README.format(dir=BACKLOG_DIR, headings='\n\n'.join(BACKLOG_HEADINGS.values()))
     if f']({name})' in raw:
-        return 'exists'
+        return None
     nl = '\r\n' if '\r\n' in raw else '\n'
     lines = raw.split(nl)
     if lines and lines[-1] == '':  # the text after the last newline
@@ -115,9 +112,21 @@ def readme_add(repo, worth, title, name, priority):
             lines += ['', heading, '', link]
         else:
             lines[at:at] = [heading, '', link, '']
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, 'w', encoding='utf-8', newline='') as fh:
-        fh.write(nl.join(lines) + nl)
+    return nl.join(lines) + nl
+
+
+def readme_add(repo, worth, title, name, priority):
+    """Add the link line of an item to docs/backlog/README.md of repo (readme_text).
+
+    'exists' when a line links the file already, else 'added'. The file is replaced
+    atomically, so a kill leaves the old or the new text.
+    """
+    path = Path(repo) / BACKLOG_DIR / README
+    raw = path.read_bytes().decode('utf-8') if path.is_file() else readme_template()
+    text = readme_text(raw, worth, title, name, priority)
+    if text is None:
+        return 'exists'
+    common.write_text_atomic(path, text)
     return 'added'
 
 
@@ -153,9 +162,10 @@ def lost(entry, steps, repo, step):
     """True when a reserved item will never reach the integration branch from where it is.
 
     That is: its step failed, was blocked or queued again, the same step works in a new
-    worktree now, or its file is gone. A merged item is never lost.
+    worktree now, or its file is gone. A merged item is never lost, and neither is a pending
+    one: its text waits in the flow folder.
     """
-    if entry.get('state') == 'merged':
+    if entry.get('state') in ('merged', 'pending'):
         return False
     if same_path(entry.get('worktree'), repo):
         return not (Path(repo) / entry['file']).is_file()
@@ -165,6 +175,41 @@ def lost(entry, steps, repo, step):
     if first is not None and steps.get(str(first), {}).get('state') in LOST_STEP_STATES:
         return True
     return not entry.get('worktree') or not (Path(entry['worktree']) / entry['file']).is_file()
+
+
+def pending_path(flow, rel_file):
+    """Where a pending item waits for the worktree of its flow: <flow folder>/backlog/<name>."""
+    return common.flow_dir(flow) / 'backlog' / Path(rel_file).name
+
+
+def runs_here(flow, repo):
+    """True when the flow started a run in the checkout repo."""
+    root = common.state_root() / 'sessions'
+    for d in root.iterdir() if root.is_dir() else ():
+        meta = read_json(d / 'session.json', {}) or {}
+        if meta.get('flow') == flow and meta.get('kind') == 'run' \
+                and same_path(meta.get('repo'), repo):
+            return True
+    return False
+
+
+def waits_for_worktree(flow, info, repo):
+    """True when a new item of the flow must not be written into repo yet (it stays pending);
+    die when it belongs to the worktree that the flow has already.
+
+    Only the base checkout of a flow (`repo` in flow.json) is kept clean. A simple flow that
+    runs in that checkout writes there after its run starts.
+    """
+    if not same_path(info.get('repo'), repo):
+        return False
+    if info.get('kind') != 'complex' and runs_here(flow, repo):
+        return False
+    for name, folder in (('epic', (info.get('epic') or {}).get('worktree')),
+                         ('run', (info.get('run') or {}).get('path'))):
+        if folder and Path(folder).is_dir() and not same_path(folder, repo):
+            die(f'{repo} is the base checkout of flow {flow}: add the item in the {name} '
+                f'worktree {folder} (run the same command there)')
+    return True
 
 
 def git_out(repo, *argv):
@@ -178,6 +223,10 @@ def add_item(repo, fields, flow=None, step=None):
     With a flow, the check and the write happen under the flow's backlog lock, so the same
     finding_key from two worktrees of the flow gives one file. In a step worktree of a complex
     flow the README stays as it is: `design merge` updates it in the integration worktree.
+    The same holds in the integration worktree itself: an uncommitted README there stops the
+    next merge, so `design publish` adds the line.
+    In the base checkout of a flow nothing is written (waits_for_worktree): the item waits in
+    the flow folder as `pending`, or the add is refused.
     """
     repo = Path(repo).resolve()
     key = fields['finding_key']
@@ -196,8 +245,9 @@ def add_item(repo, fields, flow=None, step=None):
                'recovered': False, 'readme': None}
         if entry and not lost(entry, steps, repo, step):
             where = f" (step {entry['step']})" if entry.get('step') is not None else ''
-            return dict(out, file=entry['file'], worktree=entry.get('worktree'),
-                        path=str(Path(entry.get('worktree') or repo) / entry['file']),
+            held = pending_path(flow, entry['file']) if entry.get('state') == 'pending' \
+                else Path(entry.get('worktree') or repo) / entry['file']
+            return dict(out, file=entry['file'], worktree=entry.get('worktree'), path=str(held),
                         reason=f'the flow already has this finding_key{where}')
         existing = find_key(repo, key)
         if entry:  # the first copy is lost: this checkout gets the stored item
@@ -205,8 +255,15 @@ def add_item(repo, fields, flow=None, step=None):
         else:
             text = render_item(fields)
             rel_file, item = f"{BACKLOG_DIR}/{fields['name']}", fields
-        path = repo / rel_file
-        if not existing:
+        pending = bool(flow) and not existing and waits_for_worktree(
+            flow, load_flow(flow) or {}, repo)
+        path = pending_path(flow, rel_file) if pending else repo / rel_file
+        if pending:
+            if (repo / rel_file).exists() or \
+                    path.is_file() and path.read_bytes() != text.encode('utf-8'):
+                die(f'{rel_file} already holds another item: choose another --slug')
+            common.write_text_atomic(path, text)
+        elif not existing:
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with open(path, 'x', encoding='utf-8', newline='') as fh:
@@ -215,8 +272,10 @@ def add_item(repo, fields, flow=None, step=None):
                 die(f'{rel_file} already holds another item: choose another --slug')
         if record is not None and (entry or not existing):
             new = {'file': existing or rel_file, 'title': item['title'], 'worth': item['worth'],
-                   'priority': item['priority'], 'step': step, 'state': 'written',
-                   'worktree': str(repo), 'branch': branch, 'text': text,
+                   'priority': item['priority'], 'step': step,
+                   'state': 'pending' if pending else 'written',
+                   'worktree': None if pending else str(repo),
+                   'branch': None if pending else branch, 'text': text,
                    'written': time.strftime('%Y-%m-%d %H:%M:%S')}
             if entry:
                 new['moved_from'] = entry.get('moved_from', []) + [
@@ -227,8 +286,15 @@ def add_item(repo, fields, flow=None, step=None):
             return dict(out, file=existing, worktree=str(repo), path=str(repo / existing),
                         recovered=bool(entry),
                         reason='this checkout already has an item with this finding_key')
+        if pending:
+            return dict(out, created=True, recovered=bool(entry), pending=True, file=rel_file,
+                        path=str(path), worktree=None,
+                        readme='skipped: pending until the flow has its worktree')
         if kind == 'complex' and step is not None:
             readme = 'skipped: a step worktree; design merge updates the navigation'
+        elif kind == 'complex' and same_path(
+                ((load_flow(flow) or {}).get('epic') or {}).get('worktree'), repo):
+            readme = 'skipped: the epic worktree; design publish updates the navigation'
         else:
             readme = readme_add(repo, item['worth'], item['title'], Path(rel_file).name,
                                 item['priority'])
@@ -236,14 +302,86 @@ def add_item(repo, fields, flow=None, step=None):
                     readme=readme)
 
 
-def land_items(flow, folder, step=None, steps=None):
-    """Bring backlog items of the flow into the integration worktree folder and its README.
+def write_pending(flow, folder, source=None):
+    """Write the pending items of the flow and their README lines into folder.
 
-    With step (design merge): the items of that step whose files the merge brought. Without
-    a step (design publish): every item that is not merged yet and that no step brings any
-    more (an item without a step, or of a step that is done, failed, blocked or queued); the
-    stored text is written when its file is missing. Each landed item becomes `merged` in
-    the flow record. Returns the landed items: finding_key, file, written, readme.
+    (items, paths): items is {finding_key: file} of what folder has now, paths the files to
+    commit. It records nothing (mark_written does), so a rerun after a kill gives the same
+    result. An item whose file name holds another text stays pending. source (design start):
+    also the items without a story that were written into that checkout; a file that folder
+    has already, with their finding_key, stays as it is.
+    """
+    folder = Path(folder)
+    items, paths = {}, []
+    if load_flow(flow) is None:
+        return items, paths
+    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
+        for key, entry in load_record(flow)['items'].items():
+            pending = entry.get('state') == 'pending'
+            if not pending and not (entry.get('state') != 'merged' and entry.get('step') is None
+                                    and entry.get('file')
+                                    and same_path(entry.get('worktree'), source)):
+                continue
+            path, raw = folder / entry['file'], entry['text'].encode('utf-8')
+            if not path.is_file():
+                other = find_key(folder, key)
+                if other:
+                    items[key] = other
+                    continue
+                common.write_text_atomic(path, entry['text'])
+            elif path.read_bytes() != raw and \
+                    (pending or parse_item(path).get('finding_key') != key):
+                continue
+            readme_add(folder, entry['worth'], entry['title'], path.name, entry['priority'])
+            items[key] = entry['file']
+            paths.append(entry['file'])
+    if paths:
+        paths.append(f'{BACKLOG_DIR}/{README}')
+    return items, paths
+
+
+def update_items(flow, keys, wanted, fields):
+    """Under the backlog lock: update each item of keys that wanted(entry) takes with
+    fields(key). Writes the flow record only when an item changed."""
+    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
+        record = load_record(flow)
+        changed = [key for key in keys if key in record['items'] and wanted(record['items'][key])]
+        for key in changed:
+            record['items'][key].update(fields(key))
+        if changed:
+            write_json(record_path(flow), record)
+
+
+def not_merged(entry):
+    return entry.get('state') != 'merged'
+
+
+def mark_written(flow, items, folder, branch):
+    """Record the pending items of items ({finding_key: file}) as written in folder."""
+    if items:
+        update_items(flow, items, lambda e: e.get('state') == 'pending',
+                     lambda key: {'state': 'written', 'file': items[key], 'worktree': str(folder),
+                                  'branch': branch})
+
+
+def mark_landed(flow, items, folder, branch):
+    """Record the items of items ({finding_key: file}) as merged: the commit of design start
+    in folder holds them."""
+    if items:
+        update_items(flow, items, not_merged,
+                     lambda key: {'state': 'merged', 'file': items[key], 'worktree': str(folder),
+                                  'branch': branch,
+                                  'merged': time.strftime('%Y-%m-%d %H:%M:%S')})
+
+
+def land_items(flow, folder, steps=None):
+    """Bring the backlog items of the flow that no story merge brings into the integration
+    worktree folder and its README (design publish).
+
+    That is every item that is not merged yet: an item without a step, or of a step that is
+    done, failed, blocked or queued; the stored text is written when its file is missing.
+    Each landed item becomes `merged` in the flow record. Returns the landed items:
+    finding_key, file, written, readme.
     """
     folder = Path(folder)
     landed = []
@@ -254,10 +392,7 @@ def land_items(flow, folder, step=None, steps=None):
                 continue
             path, owner = folder / entry['file'], entry.get('step')
             written = False
-            if step is not None:
-                if owner is None or str(owner) != str(step) or not path.is_file():
-                    continue
-            elif not path.is_file():
+            if not path.is_file():
                 state = (steps or {}).get(str(owner), {}).get('state')
                 if owner is not None and state not in ('done',) + LOST_STEP_STATES:
                     continue  # an active step: its merge brings the item
@@ -265,6 +400,8 @@ def land_items(flow, folder, step=None, steps=None):
                 with open(path, 'w', encoding='utf-8', newline='') as fh:
                     fh.write(entry['text'])
                 written = True
+            elif entry.get('state') == 'pending' and parse_item(path).get('finding_key') != key:
+                continue  # the name holds another item: this one stays pending, not lost
             readme = readme_add(folder, entry['worth'], entry['title'], Path(entry['file']).name,
                                 entry['priority'])
             entry.update(state='merged', merged=time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -274,6 +411,31 @@ def land_items(flow, folder, step=None, steps=None):
         if landed:
             write_json(record_path(flow), record)
     return landed
+
+
+def story_items(flow, folder, step):
+    """The items of a story that its merge brought into folder and that are not merged yet:
+    finding_key, file, title, worth, priority (design merge stores them in its journal)."""
+    with common.file_lock(common.flow_dir(flow, create=True) / 'backlog.lock'):
+        record = load_record(flow)
+    return [{'finding_key': key, **{k: entry.get(k) for k in (
+                'file', 'title', 'worth', 'priority')}}
+            for key, entry in record['items'].items()
+            if entry.get('state') != 'merged' and entry.get('file')
+            and entry.get('step') is not None and str(entry['step']) == str(step)
+            and (Path(folder) / entry['file']).is_file()]
+
+
+def items_merged(flow, keys):
+    """True when the flow record has every item of keys merged (or no longer has it)."""
+    items = load_record(flow)['items']
+    return all((items.get(key) or {}).get('state', 'merged') == 'merged' for key in keys)
+
+
+def mark_merged(flow, keys):
+    """Set the items of keys `merged` in the flow record; an item merged already stays."""
+    update_items(flow, keys, not_merged,
+                 lambda key: {'state': 'merged', 'merged': time.strftime('%Y-%m-%d %H:%M:%S')})
 
 
 def check_fields(args):
@@ -316,10 +478,19 @@ def cmd_backlog_add(args):
             die(str(exc))
 
 
+def item_exists(flow, entry, epic):
+    """True when the file of an item of the flow record is there. The clean-up removes the
+    worktree of a merged story: its item is in the integration worktree epic then."""
+    if entry.get('state') == 'pending':
+        return pending_path(flow, entry['file']).is_file()
+    folders = [entry.get('worktree'), epic if entry.get('state') == 'merged' else None]
+    return any(f and (Path(f) / entry['file']).is_file() for f in folders)
+
+
 def cmd_backlog_list(args):
     if args.flow:
-        items = [{'finding_key': key, 'exists': bool(e.get('worktree')) and
-                  (Path(e['worktree']) / e['file']).is_file(),
+        epic = ((load_flow(args.flow) or {}).get('epic') or {}).get('worktree')
+        items = [{'finding_key': key, 'exists': item_exists(args.flow, e, epic),
                   **{k: e.get(k) for k in ('file', 'title', 'worth', 'priority', 'step', 'state',
                                            'worktree', 'branch')}}
                  for key, e in sorted(load_record(args.flow)['items'].items())]
@@ -347,12 +518,17 @@ def flow_files(flow, folder, baseline=None, whole=False):
 def publish_backlog(meta, branch, folder):
     """Commit the flow's uncommitted backlog files on the run branch before the push.
 
+    The pending items that are left are written into folder first, except for a story or a
+    complex flow: `design publish` brings those to the epic branch.
+
     {'files', 'commit', 'message'} (with 'error' when the commit failed), or None when there
     is nothing to commit or the folder does not have the run branch checked out.
     """
     if git_out(folder, 'rev-parse', '--abbrev-ref', 'HEAD') != branch:
         return None
     flow = meta.get('flow')
+    if flow and not meta.get('step') and (load_flow(flow) or {}).get('kind') != 'complex':
+        mark_written(flow, write_pending(flow, folder)[0], folder, branch)
     whole = bool(meta.get('worktree')) or not same_path(folder, meta['repo'])
     paths = flow_files(flow, folder, flow_baseline(flow), whole)
     if not paths:

@@ -2,43 +2,74 @@
 import argparse
 import ast
 import inspect
+import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
 ENTRY = SCRIPTS / 'autopilot.py'
 PACKAGE = SCRIPTS / 'autopilot_driver'
 sys.path.insert(0, str(SCRIPTS))
-from autopilot_driver import supervisor  # noqa: E402
+from autopilot_driver import hostenv, probe, supervisor  # noqa: E402
 from autopilot_driver.cli import build_parser  # noqa: E402
 
 SKILLS = ROOT / 'autopilot/skills'
 DRIVER_DOC = SKILLS / 'autopilot/references/driver.md'
-GROUPS = ('flow', 'question', 'design', 'backlog')  # commands with their own subcommands
+# the commands with their own subcommands
+GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog')
 # a path in a SKILL.md that the skill reads: its references, sibling skills and scripts
 SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
 MAX_MODULE_LINES = 600
 MAX_ENTRY_LINES = 40
 
+# the modules outside the package that the driver imports. Each one is in the standard library of
+# Python 3.9 and of every newer version; a list here works on each Python version that runs the tests
+STANDARD_MODULES = frozenset((
+    'argparse', 'ast', 'base64', 'codecs', 'collections', 'concurrent', 'contextlib', 'csv',
+    'ctypes', 'dataclasses', 'datetime', 'difflib', 'email', 'errno', 'fcntl', 'functools',
+    'hashlib', 'http', 'io', 'json', 'math', 'os', 'pathlib', 'plistlib', 'posixpath', 're',
+    'secrets', 'shlex', 'shutil', 'signal', 'smtplib', 'socket', 'ssl', 'stat', 'subprocess',
+    'sys', 'tempfile', 'threading', 'time', 'traceback', 'typing', 'urllib', 'xml'))
+
 # every method of the Supervisor class (1.x and v2), by the mixin module that holds it now
 SUPERVISOR_METHODS = {
-    'core': ['__init__', 'save', 'event', 'worktree_mode', 'run_branch', 'launch', 'spawn',
-             'break_external_review', 'kill_child', 'safe_point', 'attempt', 'classify', 'run',
-             'sleep_interruptible'],
+    'core': ['__init__', 'register', 'save', 'replay_events', 'event', 'worktree_mode',
+             'run_branch', 'launch', 'runner_env', 'remove_runner_folder', 'spawn',
+             'break_external_review', 'kill_child',
+             'safe_point', 'attempt', 'classify', 'run', 'sleep_interruptible'],
     'scan': ['reader', 'scan_line', 'scan_review', 'scan_model', 'codex_step', 'router_log',
              'router_log_mark', 'take_selection', 'use_logged_selection', 'selection_from_log',
              'use_selection', 'count_model', 'record_router_pids'],
-    'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit'],
+    'limits': ['new_limit', 'scan_limit', 'end_limit', 'record_resumed', 'wait_out_limit',
+               'restored_wait', 'wait_restored_limit'],
+    'login': ['wait_out_login', 'wait_restored_login', 'login_flow', 'ask_login',
+              'login_answered', 'login_pause', 'login_question_over', 'login_renewed',
+              'end_login', 'leave_login'],
+    'network': ['wait_out_network', 'wait_restored_network', 'network_pause', 'give_up_network',
+                'note_progress', 'end_network'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'handle_prompt', 'review_prompt',
-                'review_plan_file', 'process_inbox', 'deliver', 'set_deadline', 'check_deadline'],
+                'review_plan_file', 'process_inbox', 'take_switch', 'take_answer',
+                'queue_answer_line', 'deliver', 'set_deadline', 'check_deadline', 'extend_pending',
+                'answer_at_deadline'],
     'progress': ['plan_progress', 'task_position', 'announce_step', 'agent_activity_age',
                  'heartbeat', 'git_here', 'new_commits', 'track_progress', 'flush_done',
-                 'commit_changes', 'emit_done'],
-    'attention': ['needs_chat', 'check_wake', 'superseded_in_flow', 'linger'],
+                 'commit_changes', 'emit_done', 'end_waits', 'emit_waiting', 'report_stop'],
+    'attention': ['needs_chat', 'check_wake', 'left_to_wake_up', 'late_end', 'left_to_idle_wake',
+                  'superseded_in_flow', 'linger'],
+    'survive': ['start_watch', 'watch_checkout', 'worktree_gone', 'leave_worktree',
+                'records_lost', 'check_loss', 'restore_records', 'reopen_log', 'rewrite_events',
+                'rewrite_shims', 'give_up_state', 'give_up_worktree'],
+    'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restart',
+                'release_dropped_login', 'other_account', 'report_restored', 'match_restored',
+                'settle_question'],
 }
 
 
@@ -69,10 +100,29 @@ class DriverLayout(unittest.TestCase):
             with self.subTest(module=path.name):
                 ast.parse(path.read_text(encoding='utf-8'), str(path), feature_version=(3, 9))
 
-    @unittest.skipUnless(hasattr(sys, 'stdlib_module_names'),
-                         'sys.stdlib_module_names needs Python 3.10 or newer')
+    def test_design_merge_lives_in_epicmerge_and_steps_does_not_import_it(self):
+        from autopilot_driver import epicmerge, steps
+        tree = ast.parse((PACKAGE / 'steps.py').read_text(encoding='utf-8'))
+        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                    for alias in node.names} | \
+            {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+        self.assertNotIn('epicmerge', imported)  # epicmerge imports steps: no cycle
+        moved = ('last_run', 'check_run', 'begin_merge', 'abort_leftover', 'merge_commit',
+                 'update_epic_files', 'finish_merge', 'merge_step', 'merge_locked',
+                 'cmd_design_merge')
+        for name in moved:
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(steps, name))
+                self.assertEqual(getattr(epicmerge, name).__module__,
+                                 'autopilot_driver.epicmerge')
+        merge = subparsers(subparsers(build_parser())['design'])['merge']
+        self.assertIs(merge.get_default('fn'), epicmerge.cmd_design_merge)
+
     def test_every_import_is_the_standard_library_or_the_package(self):
-        allowed = set(sys.stdlib_module_names) | {'autopilot_driver'}
+        # Python 3.10 and newer can check the list itself
+        self.assertLessEqual(STANDARD_MODULES,
+                             getattr(sys, 'stdlib_module_names', STANDARD_MODULES))
+        allowed = STANDARD_MODULES | {'autopilot_driver'}
         for path in [ENTRY, *package_modules()]:
             tree = ast.parse(path.read_text(encoding='utf-8'), str(path))
             for node in ast.walk(tree):
@@ -85,6 +135,43 @@ class DriverLayout(unittest.TestCase):
                 for root in roots:
                     with self.subTest(module=path.name, line=node.lineno, imports=root):
                         self.assertIn(root, allowed)
+
+    def test_no_file_imports_itself_through_other_files(self):
+        imports = file_imports()
+        self.assertEqual(len(imports), len(package_modules()))
+        self.assertLess({'common', 'supervisor.prompts', 'supervisor.restore'},
+                        imports['supervisor.core'])
+        self.assertIsNone(import_cycle(imports))
+
+    def test_the_finder_of_import_cycles(self):
+        init = 'sub/__init__.py'
+        cases = (
+            ({'a.py': 'from . import b', 'b.py': 'from .a import x'}, ['a', 'b', 'a']),
+            ({'a.py': 'import os, pkg.b', 'b.py': 'from pkg import a'}, ['a', 'b', 'a']),
+            ({'a.py': 'from .a import x'}, ['a', 'a']),
+            ({'a.py': 'def f():\n    from . import b', 'b.py': 'from . import c',
+              'c.py': 'try:\n    from .a import x\nexcept ImportError:\n    pass'},
+             ['a', 'b', 'c', 'a']),
+            # inside a package, to its __init__ and through the package around it
+            ({init: '', 'sub/x.py': 'from . import y', 'sub/y.py': 'from .x import z'},
+             ['sub.x', 'sub.y', 'sub.x']),
+            ({init: 'from .x import z', 'sub/x.py': 'from . import helper'},
+             ['sub', 'sub.x', 'sub']),
+            ({init: 'from ..a import z', 'sub/x.py': '', 'a.py': 'from .sub.x import z'},
+             ['a', 'sub', 'a']),
+            ({init: '', 'sub/x.py': 'from .. import a', 'a.py': 'from .sub import x'},
+             ['a', 'sub.x', 'a']),
+            # no cycle: a module with the same name one folder up, and another library
+            ({init: 'from .x import z', 'sub/x.py': 'from ..x import z\nfrom a import b',
+              'x.py': 'import a', 'a.py': 'from .sub import x\nfrom . import x'}, None),
+        )
+        for files, cycle in cases:
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as tmp:
+                package = Path(tmp) / 'pkg'
+                for name, text in {'__init__.py': '', **files}.items():
+                    (package / name).parent.mkdir(parents=True, exist_ok=True)
+                    (package / name).write_text(text, encoding='utf-8')
+                self.assertEqual(import_cycle(file_imports(package)), cycle)
 
 
 class SupervisorComposition(unittest.TestCase):
@@ -138,7 +225,8 @@ def named_commands():
     `AP commands` (a label in a diagram of control.md) is no command.
     """
     docs = sorted(SKILLS.glob('*/SKILL.md')) + sorted(SKILLS.glob('autopilot/references/*.md')) \
-        + sorted(SKILLS.glob('autopilot-design/references/*.md'))
+        + sorted(SKILLS.glob('autopilot-design/references/*.md')) \
+        + sorted(SKILLS.glob('autopilot-setup/references/*.md'))
     for path in docs:
         for m in re.finditer(r'\bAP ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?',
                              path.read_text(encoding='utf-8')):
@@ -172,6 +260,23 @@ class DocsMatchTheDriver(unittest.TestCase):
             with self.subTest(doc=name, named=' '.join(words)):
                 self.assertIsNotNone(self.parser_of(words), f"{name}: AP {' '.join(words)}")
 
+    def test_each_command_of_the_parser_is_in_driver_md(self):
+        documented = {' '.join(words) for words, _ in documented_commands()}
+        for name, parser in self.top.items():
+            if name.startswith('_'):  # the driver starts it itself
+                continue
+            for full in [f'{name} {sub}' for sub in subparsers(parser)] if name in GROUPS else [name]:
+                with self.subTest(command=full):
+                    self.assertIn(full, documented)
+
+    def test_the_readme_names_each_module(self):
+        text = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
+        table = text.split('### Code Layout', 1)[1].split('\n## ', 1)[0]
+        for path in package_modules():
+            if path.stem != '__init__':
+                with self.subTest(module=path.relative_to(PACKAGE).as_posix()):
+                    self.assertIn(f'`{path.stem}`', table)
+
     def test_the_new_flow_commands_are_documented(self):
         documented = {' '.join(words) for words, _ in documented_commands()}
         for name in ('flow kind', 'flow stop', 'flow next', 'flow list', 'question add'):
@@ -189,10 +294,995 @@ class DocsMatchTheDriver(unittest.TestCase):
                 with self.subTest(skill=skill.parent.name, path=rel):
                     self.assertTrue((skill.parent / rel).exists(), f'{skill}: {rel}')
 
+    def test_every_relative_path_a_setup_reference_names_exists(self):
+        found = [(path, rel) for path in sorted(SKILLS.glob('autopilot-setup/references/*.md'))
+                 for rel in SKILL_PATH_RE.findall(path.read_text(encoding='utf-8'))
+                 if rel.startswith('../')]
+        self.assertIn('repo-config.md', {path.name for path, _ in found})
+        for path, rel in found:  # a reference starts a path at its own folder
+            with self.subTest(reference=path.name, path=rel):
+                self.assertTrue((path.parent / rel).exists(), f'{path.name}: {rel}')
+
     def test_the_orchestrator_skill_links_its_new_references(self):
         text = (SKILLS / 'autopilot/SKILL.md').read_text(encoding='utf-8')
         for name in ('orchestrator.md', 'worker.md', 'backlog.md', 'docs-layout.md'):
             self.assertIn(f'`references/{name}`', text)
+
+    def test_each_line_of_the_code_layout_imports_only_from_the_lines_below(self):
+        level = layout_levels()
+        imports = package_imports()
+        self.assertEqual(sorted(level), sorted(imports), 'the diagram lists every module once')
+        for module, deps in sorted(imports.items()):
+            for dep in sorted(deps - {module}):
+                with self.subTest(module=module, imports=dep):
+                    self.assertLess(level[module], level[dep],
+                                    f'{module} imports {dep} from its own line or above')
+
+    def test_the_journaled_operations_table_lists_the_steps_of_the_code(self):
+        from autopilot_driver import (
+            acctswitch, control, delivery, designstart, epicmerge, publish, runcmd, steps,
+            wakeplan)
+        code = {runcmd.NEW_WORKTREE_STEPS, publish.PUBLISH_STEPS, designstart.DESIGN_START_STEPS,
+                steps.DESIGN_WORKTREE_STEPS, runcmd.RUN_STEP_STEPS, epicmerge.MERGE_STEPS,
+                delivery.ANSWER_STEPS, control.RESUME_STEPS, acctswitch.SWITCH_STEPS,
+                wakeplan.STEPS}
+        text = DRIVER_DOC.read_text(encoding='utf-8')
+        table = text.split('### The Journaled Operations', 1)[1].split('\n#', 1)[0]
+        rows = [line for line in table.splitlines() if line.startswith('|')][2:]
+        documented = {tuple(re.findall(r'`([a-z-]+)`', row.split('|')[3])) for row in rows}
+        self.assertEqual(len(rows), len(code))
+        self.assertEqual(documented, code)
+
+
+TEST_ONLY_HOOKS = re.compile(
+    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE|AUTOPILOT_NET_CHECK|'
+    r'AUTOPILOT_WATCHDOG)\b')
+
+
+class TestOnlyHooksStayHidden(unittest.TestCase):
+    """The hooks of TEST_ONLY_HOOKS are for the tests: driver.md documents them as test-only
+    hooks, and no skill, --help text or config template offers them to a user."""
+
+    def test_no_skill_names_a_test_only_hook(self):
+        skills = sorted(SKILLS.glob('*/SKILL.md'))
+        self.assertGreaterEqual(len(skills), 4)
+        for path in skills:
+            with self.subTest(skill=path.parent.name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(path.read_text(encoding='utf-8')))
+
+    def test_no_config_template_names_a_test_only_hook(self):
+        from autopilot_driver import templates
+        texts = {'autopilot config template': templates.autopilot_template()}
+        for path in sorted((SKILLS / 'autopilot-setup/assets').rglob('*')):
+            if path.is_file():
+                texts[path.name] = path.read_text(encoding='utf-8')
+        for name, text in texts.items():
+            with self.subTest(template=name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(text))
+
+    def test_no_help_text_names_a_test_only_hook(self):
+        helps = list(help_texts(build_parser(), 'autopilot.py'))
+        self.assertGreater(len(helps), 50)
+        for name, text in helps:
+            with self.subTest(command=name):
+                self.assertIsNone(TEST_ONLY_HOOKS.search(text))
+
+    def test_driver_md_documents_each_hook_as_test_only(self):
+        text = DRIVER_DOC.read_text(encoding='utf-8')
+        hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE',
+                     'AUTOPILOT_NET_CHECK', 'AUTOPILOT_WATCHDOG'):
+            self.assertIn(f'`{name}=', hooks)
+
+
+def help_texts(parser, name):
+    """(command, --help text) of parser and of every subcommand under it."""
+    yield name, parser.format_help()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub, child in action.choices.items():
+                yield from help_texts(child, f'{name} {sub}')
+
+
+def layout_levels():
+    """{module: line number} of the Code Layout diagram in driver.md (`supervisor/` is the
+    supervisor package); a smaller number is a line higher up."""
+    block = DRIVER_DOC.read_text(encoding='utf-8').split('## Code Layout', 1)[1]
+    block = block.split('```', 2)[1]
+    rows = block.split('└─► cli', 1)[1].splitlines()
+    level = {'cli': 0}
+    for n, row in enumerate((r for r in rows if r.strip()), start=1):
+        for name in re.split(r'\s*·\s*', row.strip()):
+            level[name.rstrip('/')] = n
+    return level
+
+
+def file_imports(package=PACKAGE):
+    """{file: the files of the package that it imports}, also inside a function. The name of a file
+    is its path with dots: `supervisor.core`, `supervisor` (its __init__.py) and '' (the package)."""
+    files = {}
+    for path in sorted(package.rglob('*.py')):
+        parts = path.relative_to(package).with_suffix('').parts
+        files[parts[:-1] if path.stem == '__init__' else parts] = path
+
+    def targets(node, home):
+        """The files that one statement of a file in the package home names."""
+        if isinstance(node, ast.Import):
+            names = [tuple(alias.name.split('.')) for alias in node.names]
+            return [name[1:] for name in names if name[0] == package.name]
+        base = tuple(node.module.split('.')) if node.module else ()
+        if node.level:
+            base = home[:len(home) - node.level + 1] + base
+        elif base[0] == package.name:
+            base = base[1:]
+        else:
+            return []
+        return [(*base, alias.name) if (*base, alias.name) in files else base
+                for alias in node.names]
+
+    out = {}
+    for name, path in files.items():
+        home, found = name if path.stem == '__init__' else name[:-1], set()
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'), str(path))):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for target in targets(node, home):
+                    # Python also runs the __init__.py of each package that the file is not in
+                    found.update(target[:n] for n in range(1, len(target)) if target[:n] != name[:n])
+                    found.add(target)
+        out['.'.join(name)] = {'.'.join(target) for target in found}
+    return out
+
+
+def import_cycle(imports):
+    """The files of one import cycle, with the first one again at the end; None without a cycle."""
+    clean = set()
+
+    def follow(name, way):
+        if name in way:
+            return [*way[way.index(name):], name]
+        for other in sorted(imports.get(name, ())) if name not in clean else ():
+            found = follow(other, [*way, name])
+            if found:
+                return found
+        clean.add(name)
+        return None
+
+    return next(filter(None, (follow(name, []) for name in sorted(imports))), None)
+
+
+def package_imports():
+    """{module: package modules it imports}; the supervisor package counts as one module."""
+    out = {}
+    for name, found in file_imports().items():
+        if name:
+            out.setdefault(name.split('.')[0], set()).update(
+                other.split('.')[0] for other in found if other)
+    return out
+
+
+class RouteAgentDocs(unittest.TestCase):
+    """The orchestrator, worker and driver references describe `AP route-agent`."""
+
+    def text(self, name):
+        return (SKILLS / 'autopilot/references' / name).read_text(encoding='utf-8')
+
+    def test_the_orchestrator_and_the_driver_name_the_command_and_its_flags(self):
+        for name in ('orchestrator.md', 'driver.md'):
+            text = self.text(name)
+            with self.subTest(doc=name):
+                self.assertIn('route-agent', text)
+                for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
+                    self.assertIn(flag, text)
+                for value in ('watch', 'plan', 'run', 'review'):
+                    self.assertIn(value, text)
+        parser = subparsers(build_parser())['route-agent']
+        flags = {o for a in parser._actions for o in a.option_strings}
+        for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
+            self.assertIn(flag, flags)
+
+    def test_the_allowed_types_in_the_docs_are_the_types_of_the_parser(self):
+        parser = subparsers(build_parser())['route-agent']
+        action = next(a for a in parser._actions if '--type' in a.option_strings)
+        self.assertEqual(sorted(action.choices), ['plan', 'review', 'run', 'watch'])
+        self.assertIn('watch|plan|run|review', self.text('orchestrator.md'))
+        self.assertIn('watch\\|plan\\|run\\|review', self.text('driver.md'))
+
+    def test_the_orchestrator_says_how_the_start_uses_the_route(self):
+        text = self.text('orchestrator.md')
+        self.assertIn('briefs/<label>.md', text)
+        self.assertIn('never a story id', text.replace('\n', ' '))
+        self.assertIn('first brief decides', text.replace('\n', ' '))
+        self.assertIn('--timeout 60', text)
+        self.assertIn('does not apply', text.replace('\n', ' '))
+
+    def test_the_watch_rule_is_in_the_three_references(self):
+        for name in ('orchestrator.md', 'worker.md', 'driver.md'):
+            with self.subTest(doc=name):
+                text = self.text(name).replace('\n', ' ')
+                self.assertIn('watch', text)
+        worker = self.text('worker.md').replace('\n', ' ')
+        self.assertIn('type `watch`', worker)
+        self.assertIn('AP next <session> --worker <label>', worker)
+        self.assertIn('never polls in short chunks', worker)
+        driver = self.text('driver.md')
+        self.assertIn('`haiku`', driver)
+        self.assertIn('gpt-6-luna', driver)
+
+
+# what each item of `flow recover` can ask for; recover.py and recovertext.py write these words
+RECOVER_ACTIONS = ('finish-op', 'watch', 'resume', 'continue', 'new-worker', 'blocked')
+RECOVER_WORDS = {'start worker': 'start worker <label> with this brief',
+                 'lives: send it this brief': 'worker <label> lives: send it this brief',
+                 'was silent since the account change':
+                 'worker <label> was silent since the account change',
+                 'run here': 'run here',
+                 'start no new worker': '<N> restarts: start no new worker',
+                 'has no work left': 'worker <label> has no work left'}
+
+
+class RecoveryDocs(unittest.TestCase):
+    """The references send a kill to `AP flow recover` and `AP resume`."""
+
+    def text(self, name):
+        return (SKILLS / 'autopilot/references' / name).read_text(encoding='utf-8')
+
+    def section(self, name, heading):
+        """The text under a heading, to the next heading of its level or above, in one line."""
+        head, _, body = self.text(name).partition(f'\n{heading}\n')
+        self.assertTrue(body, f'{name} has no {heading!r}')
+        level = len(heading) - len(heading.lstrip('#'))
+        return ' '.join(re.split(rf'\n#{{1,{level}}} ', body)[0].split())
+
+    def test_no_reference_commits_before_a_resume(self):
+        docs = sorted((ROOT / 'autopilot').rglob('*.md')) + package_modules()
+        self.assertGreater(len(docs), 50)
+        for path in docs:
+            with self.subTest(file=path.name):
+                text = ' '.join(path.read_text(encoding='utf-8').split())
+                self.assertNotIn('wip: autopilot recovery', text)
+        for name, heading in (('recovery.md', '### Exact Resume Lost'),
+                              ('driver.md', '### Resume and Recovery')):
+            body = self.section(name, heading)
+            self.assertIn('no commit, no rebase and no plan edit', body)
+            self.assertIn('exact resume lost: ', body)
+
+    def test_the_orchestrator_restarts_a_worker_with_flow_recover(self):
+        body = self.section('orchestrator.md', '## Restart a Worker')
+        self.assertIn('Run `AP flow recover --flow <flow>`', body)
+        self.assertIn('Write no brief by hand', body)
+        self.assertIn('exact resume lost: <reason>', body)
+        self.assertNotIn('flow status', body)
+        self.assertIn('| `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+
+    def test_the_orchestrator_knows_every_text_of_flow_recover(self):
+        code = ''.join((PACKAGE / name).read_text(encoding='utf-8')
+                       for name in ('recover.py', 'recovertext.py'))
+        body = self.section('orchestrator.md', '## Restart a Worker')
+        for word, documented in RECOVER_WORDS.items():
+            with self.subTest(word=word):
+                self.assertIn(word, code)
+                self.assertIn(f'`{documented}`', body)
+
+    def test_recovery_md_has_every_action_of_flow_recover(self):
+        code = (PACKAGE / 'recover.py').read_text(encoding='utf-8')
+        body = self.section('recovery.md', '## After a Kill')
+        self.assertIn('AP flow recover --flow <flow>', body)
+        self.assertIn('for a run and for a plan session', body)
+        for action in RECOVER_ACTIONS:
+            with self.subTest(action=action):
+                self.assertIn(f"'{action}'", code)
+                self.assertIn(f'`{action}`', body)
+        table = self.section('recovery.md', '## Flows, Workers and Conflicts')
+        for problem in ('JSON summary', '`LOST session`', '`NO WORKER` or `QUIET WORKER`'):
+            row = next(r for r in self.text('recovery.md').splitlines()
+                       if r.startswith('|') and problem in r)
+            with self.subTest(problem=problem):
+                self.assertIn('`AP flow recover --flow <flow>`', row)
+                self.assertIn(' '.join(row.split()), table)
+
+    def test_the_restored_state_is_for_a_lost_session_only(self):
+        from autopilot_driver.supervisor import restore
+        body = self.section('recovery.md', '### What a Resume Restores')
+        self.assertIn('For a lost session only', body)
+        self.assertIn('`stopped` or `failed` restores nothing', body)
+        for part in ('| Limit wait |', '| Queued stop |', '| Open prompt |', '| Counters |'):
+            self.assertIn(part, body)
+        driver = self.section('driver.md', '### Resume and Recovery')
+        for key in restore.RESTORED_KEYS:
+            with self.subTest(key=key):
+                self.assertIn(f'`{key}`', driver)
+
+    def test_the_worker_reads_every_line_of_the_brief(self):
+        from autopilot_driver import recoverbrief
+        names = re.findall(r"\('([a-z ]+)', ", inspect.getsource(recoverbrief.brief))
+        self.assertIn('open questions', names)
+        body = self.section('worker.md', '## After a Kill')
+        self.assertIn('Run `AP flow recover --flow <flow>`', body)
+        self.assertIn('a run or a plan session', body)
+        for name in names:
+            with self.subTest(line=name):
+                self.assertIn(f'`{name}`', body)
+
+    def test_resume_takes_a_plan_session_in_the_control_reference(self):
+        body = ' '.join(self.text('control.md').split())
+        self.assertIn('`AP resume <session>` (a run or a plan session)', body)
+        self.assertIn('AP flow recover --flow <flow>', body)
+
+    def test_the_readme_has_the_recovery_commands_and_the_restored_state(self):
+        readme = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
+        rows = [r for r in readme.splitlines() if r.startswith('|')]
+        command = next(r for r in rows if r.startswith('| `flow recover` |'))
+        for action in RECOVER_ACTIONS:
+            with self.subTest(action=action):
+                self.assertIn(f'`{action}`', command)
+        self.assertIn('a run or a plan session', next(r for r in rows
+                                                      if r.startswith('| `resume` |')))
+        self.assertIn('`AP flow recover`', next(r for r in rows
+                                                if r.startswith('| A worker is lost |')))
+        body = self.section(ROOT / 'autopilot/README.md', '### After a Kill')
+        self.assertIn('AP flow recover --flow <flow>', body)
+        self.assertIn('AP resume <session>', body)
+        for part in ('A usage-limit wait', 'A queued "stop after this task"', 'An open question',
+                     'The restart counters'):
+            with self.subTest(state=part):
+                self.assertIn(f'| {part} |', body)
+        self.assertIn('`stopped` or `failed` restores nothing', body)
+        self.assertIn('exact resume lost: <reason>', body)
+
+    def test_the_code_layout_has_the_recovery_modules(self):
+        levels = layout_levels()
+        self.assertLess(levels['recover'], levels['flowwatch'])  # it imports flowwatch
+        self.assertLess(levels['recovertext'], levels['recover'])  # it imports recover
+        self.assertLess(levels['flowwatch'], levels['flowtext'])  # no cycle: flowtext is below
+        self.assertLess(levels['supervisor'], levels['questions'])  # restore imports questions
+        table = self.section('driver.md', '## Code Layout')
+        for path in package_modules():
+            name = path.relative_to(PACKAGE).as_posix()
+            if name != '__init__.py':
+                with self.subTest(module=name):
+                    self.assertIn(f'| `{name}` |', table)
+
+
+class WatchdogDocs(unittest.TestCase):
+    """The references and the README describe the watchdog as the code has it."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def test_driver_md_has_each_watchdog_command(self):
+        documented = {' '.join(words) for words, _ in documented_commands()}
+        commands = subparsers(subparsers(build_parser())['watchdog'])
+        self.assertEqual({c for c in documented if c.startswith('watchdog ')},
+                         {f'watchdog {name}' for name in commands})
+
+    def test_driver_md_has_the_fixed_values(self):
+        from autopilot_driver import watchdog
+        body = self.section('driver.md', '### The Watchdog')
+        for row in (f'| {watchdog.CHECK_S // 60} min | From one check to the next |',
+                    f'| {watchdog.START_GRACE_S // 60} min | A younger session starts now',
+                    f'| {watchdog.LIMIT_MARGIN_S // 60} min | Margin after the reset',
+                    f'| {watchdog.CHILD_TIMEOUT_S // 60} min | Longest time of the `resume`',
+                    f'| {watchdog.MAX_RESTARTS} | Restarts with no progress',
+                    f'| {watchdog.MAX_CRASHES} | Crashes of the child',
+                    f'| {watchdog.IDLE_S // 60} min | The watchdog ends'):
+            with self.subTest(row=row):
+                self.assertIn(row, body)
+
+    def test_driver_md_has_the_state_files(self):
+        from autopilot_driver import guard, watchdogjob
+        body = self.section('driver.md', '### The Watchdog')
+        for name in (f'sessions/<id>/{guard.GUARD_FILE}', f'sessions/<id>/{guard.MOVE_LOCK}',
+                     *(f'watchdog/{name}' for name in (
+                         'run.lock', 'state.json', 'watchdog.log', 'job.json', 'env.json',
+                         'install.lock', 'errors.json', 'output.log'))):
+            with self.subTest(file=name):
+                self.assertIn(f'| `{name}` |', body)
+        for name in watchdogjob.ENV_NAMES:
+            with self.subTest(variable=name):
+                self.assertIn(f'`{name}`', body)
+
+    def test_driver_md_has_the_event_the_lock_and_the_crash_points(self):
+        driver = self.text('driver.md')
+        self.assertIn('`supervisor-restarted` (old, new', driver)
+        self.assertIn('move.lock', self.section('driver.md', '### Journals and Step Markers'))
+        hooks = self.section('driver.md', '### Test-Only Hooks')
+        code = (PACKAGE / 'watchdog.py').read_text(encoding='utf-8')
+        points = re.findall(r"crash_point\('([^']+)'\)", code)
+        self.assertEqual(len(points), 2)
+        for point in points:
+            with self.subTest(point=point):
+                self.assertIn(f'`{point}`', hooks)
+
+    def test_the_chat_wake_cron_is_not_the_watchdog(self):
+        docs = sorted((ROOT / 'autopilot').rglob('*.md'))
+        self.assertGreater(len(docs), 20)
+        for path in docs:
+            with self.subTest(file=path.name):
+                text = ' '.join(path.read_text(encoding='utf-8').split())
+                self.assertNotIn('watchdog cron', text.lower())
+                self.assertNotIn('No automatic restart exists', text)
+        self.assertIn('chat wake cron', self.section('control.md', '### The Watchdog'))
+        self.assertIn('chat wake cron', self.text('hosts.md'))
+
+    def test_the_readme_has_the_job_of_each_system_and_the_two_commands(self):
+        body = self.section(ROOT / 'autopilot/README.md', '### The Watchdog')
+        for text in ('| macOS |', '| Linux |', '| Windows |', '`AP watchdog status`',
+                     '`AP watchdog stop`'):
+            with self.subTest(text=text):
+                self.assertIn(text, body)
+
+    def test_the_fixed_error_of_a_used_budget_has_its_recovery_row(self):
+        from autopilot_driver import watchdog
+        self.assertIn(f'| `the watchdog restarted this work {watchdog.MAX_RESTARTS} times with no '
+                      'progress` |', self.section('recovery.md', '## Known Problems'))
+
+
+class FlowEndAndNetworkDocs(unittest.TestCase):
+    """The README and driver.md describe the end of a flow, a lost network and an idle flow."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    README = ROOT / 'autopilot/README.md'
+
+    def test_the_readme_has_the_done_state_and_the_completed_epics(self):
+        from autopilot_driver import layout
+        body = self.section(self.README, '## The End of a Flow')
+        for text in ('| The flow is `done` |', 'stops its watcher', '`AP flow done --flow <flow>`',
+                     f'`{layout.DESIGNS_COMPLETED}/`', 'A new run, also after `AP resume`, opens it'):
+            with self.subTest(text=text):
+                self.assertIn(text, body)
+        self.assertIn(f'| `{layout.DESIGNS_COMPLETED}/` |',
+                      self.section(self.README, '## Docs Layout'))
+        commands = self.section(self.README, '### Driver Commands')
+        for command in ('flow done', 'mark-reported --flow'):
+            with self.subTest(command=command):
+                self.assertIn(f'| `{command}` |', commands)
+
+    def test_the_readme_has_the_network_wait_and_the_idle_wake_up(self):
+        from autopilot_driver import idlewake
+        from autopilot_driver.supervisor import network
+        body = self.section(self.README, '### Sleep and Network Loss')
+        for text in (f'after {network.FIRST_PAUSE_S} seconds',
+                     f'pauses of up to {network.LONGEST_PAUSE_S // 60} minutes',
+                     f'After {network.LONGEST_WAIT_S // 3600} hours with no progress',
+                     f'After {idlewake.IDLE_S // 60} minutes the watchdog sends a wake line, then '
+                     f'{idlewake.RESENDS} more, {idlewake.RESEND_S // 60} minutes apart',
+                     f'no activity for {idlewake.OLD_S // 3600} hours', 'no restart used'):
+            with self.subTest(text=text):
+                self.assertIn(text, body)
+        self.assertIn('| A wait for the network |', self.section(self.README, '### After a Kill'))
+
+    def test_driver_md_has_each_state_of_a_flow_and_each_record_of_its_end(self):
+        from autopilot_driver import flows
+        start = next(line for line in self.text('driver.md').splitlines()
+                     if line.startswith('| `flow start '))
+        for name in ('active', *flows.QUIET_STATES, 'reported', 'reopened'):
+            with self.subTest(name=name):
+                self.assertIn(f'`{name}`', start)
+
+    def test_driver_md_has_the_restart_rule_of_a_lost_network(self):
+        from autopilot_driver.supervisor import network
+        self.assertIn('| network | a network error of the Claude or Codex CLI |',
+                      self.section('driver.md', '## Restart Policy'))
+        self.assertIn(f'`no network for {network.LONGEST_WAIT_S // 3600} hours` '
+                      '(`category: network`)', self.section('driver.md', '## The `wait` Report'))
+
+    def test_each_heading_of_a_reference_is_there_once(self):
+        # the references name a part by its heading
+        for path in sorted(SKILLS.rglob('references/*.md')):
+            text = re.sub(r'(?ms)^ *(`{3,}).*?^ *\1`*$', '', path.read_text(encoding='utf-8'))
+            headings = re.findall(r'(?m)^#{1,6} .+$', text)
+            with self.subTest(file=path.relative_to(SKILLS).as_posix()):
+                self.assertEqual([h for h in headings if headings.count(h) > 1], [])
+
+
+class AccountSwitchDocs(unittest.TestCase):
+    """The references follow a change of the chat account, and never wait for the old reset."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    OUTCOMES = {'moved', 'blocked', 'held', 'failed', 'ended', 'long-limit'}
+
+    def test_each_outcome_of_a_session_is_documented(self):
+        from autopilot_driver import acctswitch as code
+        self.assertEqual(self.OUTCOMES, {code.MOVED, code.BLOCKED, code.HELD, code.FAILED,
+                                         code.ENDED, code.LONG_LIMIT})
+        driver = self.section('driver.md', '### The Account Switch')
+        chat = self.section('orchestrator.md', '## After an Account Change')
+        for outcome in self.OUTCOMES:
+            with self.subTest(outcome=outcome):
+                self.assertIn(f'| `{outcome}` |', driver)
+                self.assertIn(f'| `{outcome.upper()}` |', chat)
+
+    def test_the_stored_keys_and_files_are_documented(self):
+        from autopilot_driver import account, chataccount, switchreport
+        old = {'claude_config_dir': '/a', 'codex_home': 'default', 'orca_profile': 'default',
+               'account_id': 'unknown'}
+        info = {}
+        for record in (old, dict(old, claude_config_dir='/b')):
+            chataccount.note_account(info, record, 'chat')
+        self.assertIn('account_switch', info)
+        record = self.section('driver.md', '## The Account Record')
+        fields = [field for part in account.PARTS.values() for field in part]
+        for name in (*info, *fields, chataccount.CHAT_ACCOUNT):
+            with self.subTest(name=name):
+                self.assertRegex(record, rf'[`{{ ]{re.escape(name)}[`,}}]')
+        switch = self.section('driver.md', '### The Account Switch')
+        for key in (*info['account_switch'], 'settled'):
+            with self.subTest(key=key):
+                self.assertIn(f'| `{key}` |', switch)
+        for name in (chataccount.SWITCH_FILE, chataccount.MOVE_LOCK, switchreport.SEEN):
+            with self.subTest(file=name):
+                self.assertIn(f'{name}`', switch)
+
+    def test_each_crash_point_of_the_switch_is_documented(self):
+        from autopilot_driver import acctswitch, journal
+        body = self.section('driver.md', '### The Account Switch After a Kill')
+        self.assertEqual(re.findall(r'\| `(account-switch\.[^`]+)` \|', body), journal.crash_points(
+            acctswitch.KIND, [f'{step}-<session>' for step in acctswitch.SWITCH_STEPS]))
+
+    def test_a_chat_that_comes_back_checks_the_account_then_the_quota(self):
+        rule = self.section('limits.md', '## Check the Account First')
+        places = [rule.index(text) for text in (
+            '1. **Account:** run `AP flow next --flow <flow> --timeout 0`',
+            '2. **Quota:** run `AP quota-probe`',
+            '3. **Continue:** run `AP flow recover --flow <flow>`')]
+        self.assertEqual(places, sorted(places))
+        for body in (rule, self.section('orchestrator.md', '## Reattach'),
+                     self.section('recovery.md', '## After a Kill')):
+            for part in ('new chat', '"Continue where you left off"', 'wake-up'):
+                self.assertIn(part, body)
+        for name in ('orchestrator.md', 'recovery.md', 'control.md'):
+            with self.subTest(file=name):
+                self.assertIn('"Check the Account First" in `limits.md`',
+                              ' '.join(self.text(name).split()))
+
+    def test_after_a_change_nobody_waits_for_the_old_reset(self):
+        for name in ('orchestrator.md', 'recovery.md', 'worker.md', 'control.md'):
+            body = self.section(name, '## After an Account Change')
+            with self.subTest(file=name):
+                self.assertRegex(body, 'Do not wait for the reset of the old account')
+                if name != 'control.md':  # it sends a long limit to the line of the block
+                    self.assertIn('does not move by itself', body)
+                    self.assertIn('`AP resume <session>`', body)
+        for name in ('recovery.md', 'worker.md', 'control.md'):
+            with self.subTest(file=name):
+                self.assertRegex(self.section(name, '## After an Account Change'),
+                                 'Do not run [^.]*`AP resume`[^.]* that the driver moves')
+        self.assertIn('It does not move by itself. Run `AP resume <session>`',
+                      self.section('limits.md', '## Check the Account First'))
+        self.assertIn('| `ACCOUNT CHANGED: <old> → <new> ...` |',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+
+    def test_the_watcher_of_a_session_follows_its_new_id(self):
+        self.assertIn('AP next <new id> --worker <label> --catch-up',
+                      self.section('worker.md', '## After an Account Change'))
+        self.assertIn('AP next <new id> --catch-up',
+                      self.section('control.md', '## After an Account Change'))
+
+    def test_the_report_has_one_line_for_each_change(self):
+        self.assertIn('`switches`, one entry for each change of the chat account',
+                      self.section('report.md', '## Gather'))
+        line = next(x for x in self.text('report.md').splitlines()
+                    if x.startswith('**Account change:**'))
+        self.assertIn('one line for each entry of `switches`', line)
+
+    def test_the_readme_has_the_change_in_short_form(self):
+        body = self.section(ROOT / 'autopilot/README.md', '### After an Account Change')
+        self.assertIn('`AP resume <session>`', body)
+        self.assertIn('never stores the id, the email or a token', body)
+
+    def test_the_test_rules_name_the_temporary_home(self):
+        rules = self.section(ROOT / 'AGENTS.md', '## Autopilot Test Isolation')
+        self.assertIn('`tests/temp_home.py`', rules)
+        self.assertTrue((ROOT / 'tests/temp_home.py').is_file())
+
+    def test_no_test_replaces_the_sleep_of_the_time_module(self):
+        # a subprocess that a test waits for sleeps with it too: under load that moves a fake clock
+        shared = re.compile(r"patch\.object\(\s*(?:\w+\.)*time,\s*'sleep'|patch\('time\.sleep'")
+        found = [path.name for path in sorted((ROOT / 'tests').glob('*.py'))
+                 if shared.search(path.read_text(encoding='utf-8'))]
+        self.assertEqual(found, [])
+        self.assertIn('`own_sleep`', self.section(ROOT / 'AGENTS.md', '## Autopilot Test Isolation'))
+
+
+# the modules that may name Orca, the terminal app: each one works without it too
+ORCA_MODULES = {'wake', 'account', 'hostenv', 'probe', 'jobs', 'chataccount', 'cli', 'watchdog',
+                'watchdogjob', 'wakeplan', 'wakecmd', 'supervisor/attention', 'doctor'}
+# the tools of one agent host that a text can name with no other mark
+HOST_TOOL_RE = re.compile(
+    r'\b(AskUserQuestion|CronCreate|CronDelete|CronList|PushNotification|ScheduleWakeup|SendMessage|'
+    r'TaskOutput|TaskStop|TodoWrite|ToolSearch|WebFetch|WebSearch|run_in_background|subagent_type|'
+    r'apply_patch|exec_command|request_user_input|spawn_agent|update_plan|wait_agent|write_stdin)\b')
+# a tool with a name of one common word counts as `Name` and as "the Name tool"
+WORD_TOOL_RE = re.compile(r'`(Agent|Bash|Edit|Glob|Grep|Monitor|Read|Skill|Task|Write)`|'
+                          r'\b(Agent|Bash|Edit|Glob|Grep|Monitor|Read|Skill|Task|Write) tool\b')
+# `TwoWords` in a skill is a host tool, when it is no name of the driver and none of these examples
+CODE_NAME_RE = re.compile(r'`([A-Z][a-z]+(?:[A-Z][a-z]+)+)`')
+EXAMPLE_NAMES = {'SaveDigest', 'TriggerDigest'}
+# the last column of a table in hosts.md that says what a host without the tool does
+FALLBACK_HEADS = ('Fallback', 'When missing', 'Another host or terminal')
+
+
+def host_tools(text, code):
+    """The host tools that a skill or a reference names. code: the source of the driver."""
+    found = set(HOST_TOOL_RE.findall(text))
+    found.update(a or b for a, b in WORD_TOOL_RE.findall(text))
+    found.update(name for name in CODE_NAME_RE.findall(text)
+                 if name not in EXAMPLE_NAMES and not re.search(rf'\b{name}\b', code))
+    for line in re.findall(r'(?m)^allowed-tools: (.+)$', text):
+        found.update(name.strip() for name in line.split(','))
+    return found
+
+
+def fallback_rows(text):
+    """The cells before the fallback, as one text, of each table row of hosts.md that has one."""
+    head = None
+    for line in text.splitlines():
+        if not line.startswith('|'):
+            head = None
+            continue
+        cells = [cell.strip() for cell in line.replace('\\|', '/').strip('|').split('|')]
+        if head is None:
+            head = cells[-1]
+        elif head in FALLBACK_HEADS and cells[-1].strip('-— '):
+            yield ' '.join(cells[:-1])
+
+
+class AnyTerminalAndHost(unittest.TestCase):
+    """Autopilot needs no Orca and no tool of one agent host."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def modules_with(self, pattern):
+        return {path.relative_to(SCRIPTS).with_suffix('').as_posix().replace('autopilot_driver/', '')
+                for path in [ENTRY, *package_modules()]
+                if re.search(pattern, path.read_text(encoding='utf-8'))}
+
+    def test_only_the_listed_modules_name_orca(self):
+        named = self.modules_with('(?i)orca')
+        self.assertIn('wake', named)
+        self.assertEqual(sorted(named - ORCA_MODULES), [])
+
+    def test_the_host_table_is_the_only_place_of_the_host_variables(self):
+        names = {name for host in hostenv.HOSTS
+                 for name in (*host.markers, *host.sandbox, *host.no_network, host.session_id)
+                 if name}
+        self.assertIn('CODEX_THREAD_ID', names)
+        for name in sorted(names):
+            with self.subTest(variable=name):
+                # capabilities: the sandbox check of the Codex CLI, also in another host
+                self.assertLessEqual(self.modules_with(rf'\b{name}\b'),
+                                     {'hostenv'} | ({'capabilities'} if name == 'CODEX_SANDBOX'
+                                                    else set()))
+
+    def test_each_host_tool_has_a_row_with_a_fallback(self):
+        code = '\n'.join(path.read_text(encoding='utf-8') for path in package_modules())
+        rows = list(fallback_rows(self.text('hosts.md')))
+        self.assertGreater(len(rows), 10)
+        used = {}
+        for path in sorted(SKILLS.rglob('*.md')):
+            for name in host_tools(path.read_text(encoding='utf-8'), code):
+                used.setdefault(name, path.relative_to(SKILLS).as_posix())
+        self.assertLess({'Agent', 'AskUserQuestion', 'Bash', 'CronDelete', 'SendMessage',
+                         'run_in_background'}, set(used))
+        for name, path in sorted(used.items()):
+            with self.subTest(tool=name, named_in=path):
+                self.assertTrue(any(re.search(rf'\b{name}\b', row) for row in rows),
+                                f'hosts.md has no row with a fallback for {name}')
+
+    def test_the_finder_of_host_tools(self):
+        text = ('---\nallowed-tools: Bash, CronCreate\n---\nUse `NewHostTool`, the Agent tool or '
+                '`Monitor`; run it with run_in_background. Read the file. `FlowError` and '
+                '`SaveDigest` are no tools.')
+        self.assertEqual(host_tools(text, 'class FlowError'), {
+            'Bash', 'CronCreate', 'NewHostTool', 'Agent', 'Monitor', 'run_in_background'})
+        table = ('| Tool | Use | Fallback |\n|---|---|---|\n| A | x | plain text |\n| B | x | — |\n'
+                 '\n| Tool | Use |\n|---|---|\n| C | x |\n')
+        self.assertEqual(list(fallback_rows(table)), ['A x'])
+
+    def test_the_documents_say_that_any_terminal_works(self):
+        for path in (ROOT / 'autopilot/README.md', *(SKILLS / 'autopilot/references' / name for name
+                     in ('hosts.md', 'control.md', 'recovery.md'))):
+            with self.subTest(file=path.name):
+                text = ' '.join(path.read_text(encoding='utf-8').split())
+                self.assertRegex(text, r'(?i)\bany terminal\b[^.]*\.?[^.]*Orca is optional')
+
+    def test_the_lifetime_check_ends_a_chat_of_any_host(self):
+        steps = self.section('recovery.md', '## Checking What Survives the End of a Chat')
+        self.assertRegex(steps, r'2\. End the chat, [^.]*for example [^.]*switch the profile in Orca')
+        self.assertTrue(probe.NEXT_STEP.startswith('End this chat (for example in Orca: '))
+
+    def test_the_repository_rules_have_the_host_table(self):
+        rules = self.section(ROOT / 'AGENTS.md', '## Large Helper Scripts')
+        self.assertIn('the `HOSTS` table of `hostenv.py`', rules)
+        self.assertIn('a row with a fallback in `hosts.md`', rules)
+
+    def test_hosts_md_says_how_to_add_a_host(self):
+        body = self.section('hosts.md', '## Add a New Host')
+        for field in hostenv.Host._fields:
+            with self.subTest(field=field):
+                self.assertIn(f'| `{field}` |', body)
+        self.assertIn('works with no change', body)
+        self.assertIn('Change no other code', body)
+        self.assertIn('`HOSTS` in `scripts/autopilot_driver/hostenv.py`', body)
+
+
+# each report for the user in the style of explain-summarize, with the places that make it: the path
+# from the folder of report.md, and the part that links to the rule (None: the part before the first)
+REPORTS = {
+    'Explanation of an epic (design) or a plan': (
+        ('orchestrator.md', '## The Design-Review Question'),
+        ('worker.md', '## SIMPLE Worker'),
+        ('worker.md', '## Design Worker'),
+        ('../../autopilot-design/SKILL.md', '## Step 4 — The Draft'),
+        ('../../autopilot-design/SKILL.md', '## Step 5 — Write and Check the Epic')),
+    'Final report': (
+        ('orchestrator.md', '## End the Flow'),
+        ('../SKILL.md', '## Step 6 — Report'),
+        ('../../autopilot-design/SKILL.md', '## Step 6 — Design Review and Hand-Over'),
+        ('../../autopilot-plan/SKILL.md', '## Step 6 — Hand Over'),
+        ('../../autopilot-run/SKILL.md', '## Step 5 — Final Report')),
+    'Report of a setup': (
+        ('preflight.md', '## Running Setup From Another Skill'),
+        ('../../autopilot-setup/SKILL.md', '## Stage 7 — Final Check'),
+        ('../../autopilot-setup/references/final-check.md', '## Setup Is Complete')),
+    'Report of a failure or a recovery': (('recovery.md', '## Guardrails'),),
+    'Report of a limit': (('limits.md', '## Long Limits: the Agent Decides'),),
+    'Report of a plan check': (('plan-check.md', '## Acting on the Verdict'),),
+    'Report of a review': (('reviews.md', None),),
+    '"What did it build?"': (('control.md', '## Mid-Run Requests'),)}
+# the rows of the table that keep their own format
+OTHER_TEXTS = {
+    'Status of all stories': 'Its own short layout',
+    'Update lines, questions, short answers and the pull request description':
+    'Their own formats: they are not reports'}
+REPORT_LINK_RE = re.compile(r'"Reports for the User" in `([^`]*report\.md)`')
+
+# the start of each heading, field and table of the final report, in this order
+FINAL_REPORT = (
+    '# Autopilot report: <task in a few words>',
+    '**Result:** done | partly done | failed | stopped · <branch> · <N> commits · <duration>',
+    '**Epic:** <title> · `<design path>` · `epic/<slug>`',
+    '**Pull request:** <link> into <base>',
+    '**Worktree:** <path>',
+    '**Account change:** <time> · <old> → <new>',
+    '**Limit wait:** <waited_min> min',
+    '**Decided without you:** <N> decisions',
+    '## 1. Decided without you',
+    '| When | Decision | Made by | Why | How to change it |',
+    '## 2. Goal and what was done',
+    '**Goal:** one or two sentences',
+    '**What was done:** the branch changes in the style of `explain-summarize`',
+    '### Summary',
+    '### Explanation',
+    '| Task | Status ✓/✗/– | What was done | Model and effort | Chosen by | Minutes | Commit |',
+    '| Step | Model and effort | Chosen by |',
+    '| Story | State | Plan | Pull request | Depends on |',
+    '## Subagents',
+    '| Role | Type | Model | Effort | Chosen by |',
+    '## Backlog items added',
+    '## 3. Open items')
+
+# the layout of the status in monitoring.md: no report, so it stays short and the same
+STATUS_EXAMPLE = '''
+````markdown
+2 of the 6 stories are done, and 2 are running. There are no open questions.
+
+| # | Story | State | Now |
+|---|---|---|---|
+| 1 | Add the user table | ✅ done | PR #5 |
+| 2 | Add the login page | ✅ done | PR #6 |
+| 3 | Send the welcome mail | ▶ running | Task 3/8 |
+| 4 | Show the profile | ▶ running | PR #8, waits for CI |
+| 5 | Export the data | 🟢 ready | starts when a place opens |
+| 6 | Release | ⏳ waiting | needs 3, 4, 5 |
+
+```
+3, 4, 5 ──▶ 6
+```
+
+**Note:** Each arrow points to a story that waits for the story before it.
+Story 3 is the main blocker.
+````
+'''
+STATUS_PARTS = ['First line', '`#`, `Story`', '`State`', '`Now`', 'Diagram', '**Note:**']
+
+
+class ReportStyle(unittest.TestCase):
+    """Each report for the user has one style, and its content stays."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def part(self, name, heading):
+        """The lines under a heading, to the next heading of its level or above."""
+        body = self.text(name).partition(f'\n{heading}\n')[2]
+        self.assertTrue(body, f'{name} has no {heading!r}')
+        return re.split(rf'(?m)^#{{1,{len(heading.split()[0])}}} ', body)[0]
+
+    def fence(self, name, heading):
+        """The first code block under a heading, as lines."""
+        return self.text(name).split(f'\n{heading}\n', 1)[1].split('\n```', 2)[1].splitlines()[1:]
+
+    def table(self):
+        """The rows of the table of the rule: report -> its style and the files that make it."""
+        rows = [[cell.strip() for cell in line.strip('|').split('|')]
+                for line in self.part('report.md', '## Reports for the User').splitlines()
+                if line.startswith('|')]
+        self.assertEqual(rows[0], ['Report', 'Style', 'Made in'])
+        return {name: (style, files) for name, style, files in rows[2:]}
+
+    def test_each_skill_has_the_simplified_english_rule(self):
+        skills = sorted(SKILLS.glob('*/SKILL.md'))
+        self.assertEqual([path.parent.name for path in skills], [
+            'autopilot', 'autopilot-design', 'autopilot-plan', 'autopilot-run', 'autopilot-setup'])
+        for path in skills:
+            with self.subTest(skill=path.parent.name):
+                self.assertTrue(self.section(path, '## Output Language').startswith(
+                    'Write all text for the user in ASD-STE100 Simplified Technical English:'))
+
+    def test_the_rule_has_the_style_and_every_report(self):
+        rule = self.section('report.md', '## Reports for the User')
+        for text in ('explains something to the user has one style, in Claude Code, Codex and '
+                     'every other host', '`explain-summarize` ("Finding explain-summarize" in '
+                     '`hosts.md`', 'ASD-STE100 Simplified Technical English',
+                     'The content of a report stays as its file says',
+                     'The length follows the size of the subject. A small report has a few bullets '
+                     'and one short explanation', 'The rule adds no new report. With `decide = 0`, '
+                     'there is still no plan explanation'):
+            with self.subTest(text=text):
+                self.assertIn(text, rule)
+        table = self.table()
+        self.assertEqual(list(table), [*REPORTS, *OTHER_TEXTS])
+        for name, places in REPORTS.items():
+            style, files = table[name]
+            with self.subTest(report=name):
+                self.assertTrue(style.startswith('`explain-summarize`'), style)
+                self.assertEqual(set(re.findall('`([^`]+)`', files)), {path for path, _ in places})
+        self.assertIn('"Decided without you" stays first', table['Final report'][0])
+        for name, style in OTHER_TEXTS.items():
+            with self.subTest(text=name):
+                self.assertEqual(table[name][0], style)
+
+    def test_each_report_links_to_the_rule(self):
+        target = (SKILLS / 'autopilot/references/report.md').resolve()
+        for report, places in REPORTS.items():
+            for name, heading in places:
+                with self.subTest(report=report, file=name, part=heading):
+                    body = (self.section(name, heading) if heading else
+                            ' '.join(self.text(name).split('\n## ', 1)[0].split()))
+                    self.assertRegex(body, REPORT_LINK_RE)
+                    folder = (target.parent / name).resolve().parent
+                    for path in REPORT_LINK_RE.findall(body):
+                        if '/' in path:  # a name with no folder is a file of the references
+                            self.assertEqual((folder / path).resolve(), target)
+
+    def test_the_final_report_keeps_each_part_and_field_in_its_order(self):
+        parts = self.section('report.md', '## The Final Report')
+        self.assertLess(parts.index('1. **Decided without you:**'),
+                        parts.index('2. **Goal and what was done:**'))
+        layout = self.fence('report.md', '## Layout')
+        found = [line for line in layout if re.match(r'#|\||\*\*[^*]+:\*\*', line)]
+        self.assertEqual(len(found), len(FINAL_REPORT), found)
+        for line, start in zip(found, FINAL_REPORT):
+            with self.subTest(part=start):
+                self.assertTrue(line.startswith(start), line)
+        text = ' '.join(' '.join(layout).split())
+        for field in ('Every entry of `without_user`, none skipped, oldest first',
+                      '"autopilot, not asked"', '"autopilot, no reply in <N> min"',
+                      '"agent, trivial"', '"model router"', '"plan runner"', '"⚠ review"',
+                      'the task as the user gave it, and the plan file path',
+                      'One row for each entry of `subagents`', 'One line per item of `backlog`',
+                      'Only items that need the user'):
+            with self.subTest(field=field):
+                self.assertIn(field, text)
+
+    def test_the_final_report_has_a_linked_summary_then_an_explanation(self):
+        text = ' '.join(' '.join(self.fence('report.md', '## Layout')).split())
+        self.assertIn('### Summary Short bullets, each with a link to the code. ### Explanation '
+                      'A diagram of the changes, with a **Note:** under it. Then the important '
+                      'parts, with links and tables.', text)
+        self.assertIn('For "what was done", use `explain-summarize` on the branch changes',
+                      self.section('report.md', '## Gather'))
+
+    def test_the_pull_request_description_keeps_its_format(self):
+        lines = self.fence('report.md', '## Pull Request Description')
+        self.assertEqual([line for line in lines if line.startswith('## ')], [
+            '## Goal', '## What changed', '## Tasks', '## Decided without the user'])
+        self.assertIn('<the summarize bullets for the branch>', lines)
+
+    def test_the_status_of_all_stories_keeps_its_short_layout(self):
+        body = self.part('monitoring.md', '### The Status of All Stories')
+        self.assertIn(STATUS_EXAMPLE, body)
+        rules = body.split('| Part | Rule |\n|---|---|\n')[1].strip().splitlines()
+        self.assertEqual([line.split(' | ')[0].lstrip('| ') for line in rules], STATUS_PARTS)
+        self.assertIn('✅ done, ▶ running (planning, running, merging), 🟢 ready, ⏳ waiting, '
+                      '⛔ blocked, ❌ failed', body)
+        self.assertNotIn('explain-summarize', body)
+        self.assertNotIn('Reports for the User', body)
+        self.assertIn('Answer a status request in the layout of "The Status of All Stories" in '
+                      '`references/monitoring.md`',
+                      self.section('../SKILL.md', '## Step 5 — Watch and Relay'))
+
+    def test_the_built_in_report_has_the_same_layout(self):
+        body = self.part('hosts.md', '## Finding explain-summarize')
+        self.assertIn('3. Otherwise write the compact built-in report.', body)
+        layout = [line.strip() for line in body.split('````')[1].splitlines() if line.strip()]
+        self.assertEqual(layout, [
+            'markdown', '# <plain title>', '<One or two sentences: what it is and why it matters.>',
+            '## Summary', '- **[<main point>](<file>:<line>)**, <short explanation>.',
+            '## Explanation', '### <important part>', '```', '<diagram>', '```',
+            '**Note:** <what the diagram shows>', '<table, with links>'])
+        flat = ' '.join(body.split())
+        self.assertIn('Put a **Note:** under each diagram', flat)
+        self.assertIn('The length follows the size of the subject: a small report has a few bullets '
+                      'and one short explanation', flat)
+
+    def test_the_readme_and_the_manifest_say_what_uses_code_explainer(self):
+        readme = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
+        row = next(x for x in readme.splitlines() if x.startswith('| [code-explainer]'))
+        manifest = json.loads((ROOT / 'autopilot/.claude-plugin/plugin.json').read_text(
+            encoding='utf-8'))
+        reason = next(item['reason'] for item in manifest['optionalDependencies']
+                      if item['name'] == 'code-explainer')
+        for text in (row, reason):
+            with self.subTest(text=text[:40]):
+                for part in ('style of each report', 'explain-summarize', 'final report'):
+                    self.assertIn(part, text)
+        self.assertIn('built-in report with the same layout', row)
+        self.assertNotIn('for plan reports', readme)
+
+
+class InstallDocWindowsRows(unittest.TestCase):
+    """The Windows install rows tell the chat to run PowerShell with `pwsh` first."""
+
+    TOKENS = ('pwsh', 'powershell.exe', 'PSModulePath')
+
+    def setUp(self):
+        path = SKILLS / 'autopilot-setup/references/install.md'
+        self.text = path.read_text(encoding='utf-8')
+
+    def windows_rows(self):
+        rows = [line for line in self.text.splitlines()
+                if line.startswith('| Windows (PowerShell)')]
+        self.assertEqual(len(rows), 2)
+        return rows
+
+    def test_both_windows_rows_name_the_shell_order_and_the_variable(self):
+        rows = self.windows_rows()
+        self.assertIn('ralphex', rows[0])
+        self.assertIn('agrouter', rows[1])
+        for row in rows:
+            for token in self.TOKENS:
+                with self.subTest(row=row[:40], token=token):
+                    self.assertIn(token, row)
+
+    def test_the_note_under_the_tables_has_the_shared_explanation_and_examples(self):
+        head = '## Windows PowerShell Commands'
+        self.assertEqual(self.text.count(head), 1)
+        note = self.text.split(head, 1)[1].split('\n## ', 1)[0]
+        for token in self.TOKENS:
+            with self.subTest(token=token):
+                self.assertIn(token, note)
+        self.assertIn('# Git Bash', note)
+        self.assertIn('```powershell', note)
+        for row in self.windows_rows():
+            self.assertIn('Windows PowerShell Commands', row)
+
+
+class BacklogLinks(unittest.TestCase):
+    """Every relative link in the backlog points to a file."""
+    BACKLOG = ROOT / 'docs/backlog'
+    LINK_RE = re.compile(r'\]\(([^)#\s]+\.md)\)')
+
+    def test_every_relative_link_in_the_backlog_resolves(self):
+        for path in sorted(self.BACKLOG.glob('*.md')):
+            for link in self.LINK_RE.findall(path.read_text(encoding='utf-8')):
+                if link.startswith('http'):
+                    continue
+                with self.subTest(file=path.name, link=link):
+                    target = path.parent / link
+                    # the runner moves a finished plan to completed/ after the last test run
+                    moved = target.parent / 'completed' / target.name
+                    self.assertTrue(target.exists() or moved.exists())
 
 
 if __name__ == '__main__':

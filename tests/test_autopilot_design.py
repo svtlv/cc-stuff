@@ -1,6 +1,7 @@
 """Autopilot 2: design (epic) files: steps, `design check`, dependency waves, the step table,
 the epic template of the autopilot-design skill and its questions through the flow queue."""
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -10,12 +11,16 @@ import tempfile
 import textwrap
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 FORMAT = ROOT / 'autopilot/skills/autopilot-design/references/design-format.md'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import design  # noqa: E402
 from test_autopilot_v2 import Repo  # noqa: E402  (test_autopilot_flows imports this module)
 
@@ -628,8 +633,9 @@ class DesignQuestions(Repo):
         from test_autopilot_flows import GIT_ID, HOST_VARS  # here: that module imports this one
         for var in HOST_VARS + ('AUTOPILOT_TIMEOUTS',):
             self.env.pop(var, None)
-        self.env.update(GIT_ID)
+        self.env.update(GIT_ID, **autopilot_ready.environment(os.environ['PATH']))
         self.write('README.md', 'readme\n')
+        autopilot_ready.configs(self.repo)
         for argv in (('add', '.'), ('commit', '-qm', 'init')):
             subprocess.run(['git', *argv], cwd=self.repo, env=self.env, check=True)
 

@@ -1,36 +1,53 @@
 """The argparse front end of autopilot.py."""
 import argparse
+import functools
 import sys
 
-from . import common
+from . import common, flowdone, setupcli, waitcli
+from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
+from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
-from .timing import cmd_ask_timer, cmd_policy, cmd_timer
+from .timing import cmd_policy, cmd_timer
 from .templates import cmd_config_init, cmd_install_wrapper, CONFIG_DEST
-from .docsconfig import cmd_set_docs
+from .docsconfig import cmd_set_docs, cmd_upgrade_wrapper
 from .capabilities import cmd_catalog
+from .routing import HOSTS as ROUTE_HOSTS, TYPES as ROUTE_TYPES, cmd_route_agent, role_name
 from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
-from .sessions import cmd_list, cmd_plan, cmd_plan_review, cmd_run
+from .sessions import cmd_list, cmd_plan, cmd_plan_review
+from .runcmd import cmd_run
+from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
+from .proberesume import PROBE as RESUME_PROBE
+from .probe import ACCOUNT_PROBE, NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
 from .flows import KINDS, STAGES, STEP_STATES
 from .flowcmd import (
-    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_kind, cmd_flow_release,
-    cmd_flow_start, cmd_flow_status, cmd_flow_stop)
+    cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_cleanup, cmd_flow_kind,
+    cmd_flow_publish_choice,
+    cmd_flow_release, cmd_flow_start, cmd_flow_status, cmd_flow_stop)
 from .flowwatch import cmd_flow_list, cmd_flow_next
+from .recovertext import cmd_flow_recover
+from .switchreport import cmd_watchdog_move, SessionSwitch
 from .watch import cmd_next, cmd_wait, cmd_watch_status
-from .hooks import cmd_hook, cmd_mark_reported
+from .hooks import cmd_hook
 from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
 from .questions import (
     cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
-    cmd_question_shown, cmd_question_wait, KINDS as QUESTION_KINDS)
+    cmd_question_wait, KINDS as QUESTION_KINDS)
+from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
+from .wake import cmd_notify
 from .publish import cmd_publish
-from .steps import (
-    cmd_design_merge, cmd_design_publish, cmd_design_start, cmd_design_worktree)
+from .rebuild import cmd_flow_rebuild
+from .steps import cmd_design_publish, cmd_design_worktree
+from .designstart import cmd_design_start
+from .epicmerge import cmd_design_merge
 from .report import cmd_report
 from .supervisor import cmd_supervise
 from .control import cmd_resume, cmd_shim, cmd_stop
+from .watchdog import cmd_watchdog_run, cmd_watchdog_status
+from .watchdogjob import cmd_watchdog_ensure, cmd_watchdog_stop
 
 
 def build_parser(description=None):
@@ -45,7 +62,11 @@ def build_parser(description=None):
                    help='report newer releases of the runner and router (looked up once a day)')
     s.add_argument('--skip-updates', action='store_true',
                    help='stop offering the releases --updates reports now')
+    s.add_argument('--setup', action='store_true', help='run each tool version and login check')
+    s.add_argument('--repo-tools', metavar='FILE|-',
+                   help='with --setup: the tool list of this repository (JSON, as `tools --list`)')
     s.set_defaults(fn=cmd_doctor)
+    setupcli.add_parsers(sub)
     s = sub.add_parser('plan')
     s.add_argument('--desc', help='what to plan (required unless --flow and --step)')
     s.add_argument('--max-restarts', type=int, default=2)
@@ -91,15 +112,16 @@ def build_parser(description=None):
     s.add_argument('--worker', metavar='LABEL',
                    help='a flow worker watches: worker lease and cursor, no owner change, no '
                         'update lines for the chat')
-    s.set_defaults(fn=cmd_next)
+    s.set_defaults(fn=functools.partial(cmd_next, switch=SessionSwitch))
     s = sub.add_parser('watch-status')
     s.add_argument('session', nargs='?')
     s.set_defaults(fn=cmd_watch_status)
-    s = sub.add_parser('mark-reported')
-    s.add_argument('session')
-    s.set_defaults(fn=cmd_mark_reported)
     s = sub.add_parser('resume')
     s.add_argument('session')
+    s.add_argument('--by', choices=['watchdog'],
+                   help='the watchdog starts it: no wait for another resume, and exit code 75 '
+                        'when it must try again later (a busy lock, a child of a killed resume '
+                        'that still runs, or a story that it could not record)')
     s.set_defaults(fn=cmd_resume)
     s = sub.add_parser('hook')
     s.add_argument('event', choices=['session-start', 'prompt', 'stop'])
@@ -114,6 +136,7 @@ def build_parser(description=None):
     s.add_argument('--no', action='store_true')
     s.add_argument('--by', default='user', choices=['user', 'agent'])
     s.add_argument('--reason')
+    s.add_argument('--prompt', type=int, help='the id of the open prompt this is for')
     s.set_defaults(fn=cmd_answer)
     s = sub.add_parser('recommend')
     s.add_argument('session')
@@ -124,6 +147,7 @@ def build_parser(description=None):
     s.add_argument('--yes', action='store_true')
     s.add_argument('--no', action='store_true')
     s.add_argument('--reason', required=True)
+    s.add_argument('--prompt', type=int, help='the id of the open prompt this is for')
     s.set_defaults(fn=cmd_recommend)
     s = sub.add_parser('log')
     s.add_argument('session', nargs='?', help='the session (or --flow for a flow decision)')
@@ -146,16 +170,28 @@ def build_parser(description=None):
     s.add_argument('session')
     s.add_argument('--by', default='30m', help='more time from now: 10m, 1h, ...')
     s.add_argument('--never', action='store_true', help='switch auto-answer off')
+    s.add_argument('--prompt', type=int, help='the id of the open prompt this is for')
     s.set_defaults(fn=cmd_extend)
     s = sub.add_parser('ask-timer')
     s.add_argument('action', choices=['start', 'wait', 'cancel', 'extend'])
     s.add_argument('--id', required=True)
     s.add_argument('--decision', help='policy key, for start')
     s.add_argument('--seconds', help='override the policy timeout, for start (10m, 1h, never)')
+    s.add_argument('--text', help='the full form the chat showed, for start: a `reminder` '
+                                  'result gives it back as `text`')
+    s.add_argument('--nudge', action='store_true',
+                   help='for start, on a host with no completion notice: start the process '
+                        'that types a wake line into this tab at the reminder time and at the '
+                        'deadline (no model call)')
     s.add_argument('--max', type=int, default=1500, help='longest single wait call (s)')
     s.add_argument('--by', default='30m')
     s.add_argument('--never', action='store_true')
-    s.set_defaults(fn=cmd_ask_timer)
+    s.set_defaults(fn=cmd_timer_nudged)
+    s = sub.add_parser('notify', description='send a desktop notification; exit code 0 when '
+                                             'sent, 1 when not (the chat then uses its own tool)')
+    s.add_argument('--text', required=True)
+    s.add_argument('--title', default='autopilot')
+    s.set_defaults(fn=cmd_notify)
     s = sub.add_parser('policy')
     s.set_defaults(fn=cmd_policy)
     s = sub.add_parser('timer')
@@ -181,7 +217,7 @@ def build_parser(description=None):
     s.add_argument('--title')
     s.add_argument('--body-file', help='pull request description (Markdown)')
     s.add_argument('--draft', action='store_true',
-                   help='open as a draft (always when the run did not finish)')
+                   help='open as a draft (also when the run did not finish its tasks or reviews)')
     s.add_argument('--step', help='the story of the run: the PR goes into the integration '
                                   'branch of the epic (default: the step of the session)')
     s.add_argument('--worker', metavar='LABEL',
@@ -206,8 +242,10 @@ def build_parser(description=None):
     s.add_argument('--comment', help='full-line comment(s) written above the key')
     s.set_defaults(fn=cmd_config_set)
     s = sub.add_parser('install-wrapper')
-    s.add_argument('--docs', nargs='*', default=[], help='doc files, relative to the repo root')
-    s.add_argument('--doc-dirs', nargs='*', default=[], help='directories whose *.md are docs')
+    s.add_argument('--docs', nargs='*', action='extend', default=[],
+                   help='doc files, relative to the repo root (repeat --docs=<file> for a name that starts with -)')
+    s.add_argument('--doc-dirs', nargs='*', action='extend', default=[],
+                   help='directories whose *.md are docs')
     s.add_argument('--windows', action='store_true', help='install the .cmd + .py pair')
     s.add_argument('--force', action='store_true')
     s.set_defaults(fn=cmd_install_wrapper)
@@ -239,11 +277,21 @@ def build_parser(description=None):
     s.add_argument('--replace-wrapper', action='store_true',
                    help='replace a hand-written wrapper with the template')
     s.set_defaults(fn=cmd_set_docs)
+    s = sub.add_parser('upgrade-wrapper')
+    s.set_defaults(fn=cmd_upgrade_wrapper)
     s = sub.add_parser('config-show')
     s.add_argument('file')
     s.set_defaults(fn=cmd_config_show)
     s = sub.add_parser('catalog')
     s.set_defaults(fn=cmd_catalog)
+    s = sub.add_parser('route-agent')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--role', required=True, type=role_name,
+                   help='worker role name, e.g. planner (never a story id)')
+    s.add_argument('--type', required=True, choices=ROUTE_TYPES, help='brief type')
+    s.add_argument('--brief-file', required=True, help='the worker brief (not parsed here)')
+    s.add_argument('--host', required=True, choices=ROUTE_HOSTS)
+    s.set_defaults(fn=cmd_route_agent)
     s = sub.add_parser('layout')
     s.add_argument('--create', action='store_true',
                    help='make the missing docs folders and the backlog README skeleton')
@@ -325,6 +373,7 @@ def build_parser(description=None):
                    help='without it the flow starts in triage (kind pending): see flow kind')
     s.add_argument('--task', required=True, help='the task of the user, in one line')
     s.add_argument('--base', help='the base branch (default: the current branch)')
+    s.add_argument('--plan', help='the plan file, when a plan file is the input of the flow')
     s.set_defaults(fn=cmd_flow_start)
     s = flow.add_parser('kind', help='record the triage result of a pending flow (once)')
     s.add_argument('--flow', required=True)
@@ -332,6 +381,12 @@ def build_parser(description=None):
                    help='simple: one story; complex: an epic')
     s.add_argument('--reason')
     s.set_defaults(fn=cmd_flow_kind)
+    s = flow.add_parser('publish-choice', help='record what the user chose for the publish of '
+                                               'a single run')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--mode', choices=['pr', 'push', 'off'], default='pr')
+    s.add_argument('--draft', action='store_true')
+    s.set_defaults(fn=cmd_flow_publish_choice)
     s = flow.add_parser('stop', help='stop the whole flow: no new runner, stop its sessions')
     s.add_argument('--flow', required=True)
     s.add_argument('--after-task', action='store_true',
@@ -339,6 +394,17 @@ def build_parser(description=None):
     s.add_argument('--by', default='user')
     s.add_argument('--reason')
     s.set_defaults(fn=cmd_flow_stop)
+    s = flow.add_parser('cleanup', help='simple flow: remove the run worktree and branch after '
+                                        'its pull request is merged')
+    s.add_argument('--flow', required=True)
+    s.set_defaults(fn=cmd_flow_cleanup)
+    s = flow.add_parser('rebuild', help='bring a lost flow back: from the state mirror, else '
+                                        'a complex flow from its Git branches')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--epic', help='the epic/<slug> branch (default: the one with the owner mark '
+                                  'of the flow)')
+    s.add_argument('--base', help='the base branch (default: the branch of the main checkout)')
+    s.set_defaults(fn=cmd_flow_rebuild)
     s = flow.add_parser('status', help='stage, claims, restarts, steps and sessions of a flow')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_flow_status)
@@ -348,6 +414,11 @@ def build_parser(description=None):
     s.add_argument('--timeout', type=int, default=6900)
     s.add_argument('--json', action='store_true', help='the full report instead of text')
     s.set_defaults(fn=cmd_flow_next)
+    s = flow.add_parser('recover', help='after a kill: one action and one brief for each lost '
+                                        'worker, session and unfinished operation (changes nothing)')
+    s.add_argument('--flow', required=True)
+    s.add_argument('--json', action='store_true', help='the full result instead of text')
+    s.set_defaults(fn=cmd_flow_recover)
     s = flow.add_parser('list', help='the flows of this repository (any of its worktrees)')
     s.add_argument('--repo', help='a folder of the repository (default: the current folder)')
     s.add_argument('--active', action='store_true', help='only flows that still run')
@@ -362,6 +433,8 @@ def build_parser(description=None):
     s.add_argument('--flow', required=True)
     s.add_argument('--worker', required=True)
     s.set_defaults(fn=cmd_flow_release)
+    waitcli.add_parsers(flow)
+    flowdone.add_parsers(sub, flow)
     s = sub.add_parser('question')
     question = s.add_subparsers(dest='question_cmd', required=True)
     s = question.add_parser('add', help='add a critical question of a worker to the flow\'s queue')
@@ -387,10 +460,17 @@ def build_parser(description=None):
     s = question.add_parser('shown', help='the orchestrator showed the head question: its '
                                           'timer starts')
     s.add_argument('qid')
+    s.add_argument('--notify', action='store_true',
+                   help='send one desktop notification (status in `notified`); also for a '
+                        'question shown before')
+    s.add_argument('--nudge', action='store_true',
+                   help='start the timer process that types a wake line into the chat tab at '
+                        'the reminder time and at the deadline (no model call)')
     s.set_defaults(fn=cmd_question_shown)
     s = question.add_parser('wait', help='wait for the answer of a question (worker)')
     s.add_argument('qid')
-    s.add_argument('--timeout', type=int, default=240)
+    # below the 10-minute command limit of Claude Code
+    s.add_argument('--timeout', type=int, default=540)
     s.add_argument('--worker', metavar='LABEL',
                    help='the flow worker that runs this: renews its lease while it runs')
     s.set_defaults(fn=cmd_question_wait)
@@ -401,7 +481,12 @@ def build_parser(description=None):
     s.add_argument('--action', choices=['accept', 'revise', 'edited', 'reject'])
     s.add_argument('--text', help='the answer text (with --action revise: the revision text)')
     s.add_argument('--text-file', help='read --text from a file (no shell quoting)')
-    s.add_argument('--by', required=True, choices=['user', 'agent'])
+    s.add_argument('--reply', metavar='TEXT',
+                   help='the plain-text reply of the user: a number, an option, a word '
+                        '(accept, revise: TEXT, yes, no, recommended, wait, never) or free '
+                        'text. An unclear reply is refused (exit code 2) with the form again')
+    s.add_argument('--by', choices=['user', 'agent'],
+                   help='who answers; required, except with --reply (then user)')
     s.add_argument('--reason')
     s.set_defaults(fn=cmd_question_answer)
     s = question.add_parser('extend', help='more time for a question, or no auto-answer')
@@ -412,11 +497,79 @@ def build_parser(description=None):
     s = question.add_parser('list', help='the questions of a flow, the head first among the open')
     s.add_argument('--flow', required=True)
     s.set_defaults(fn=cmd_question_list)
+    s = sub.add_parser('account', description='print the account of this environment: the '
+                                              'Claude config folder, the Codex home, the Orca '
+                                              'profile and a short hash of the Claude login '
+                                              '(no token), and the profile label')
+    s.add_argument('--json', action='store_true', help='accepted; the output is always JSON')
+    s.set_defaults(fn=cmd_account)
+    s = sub.add_parser('quota-probe', description='is the account of this environment free, or '
+                                                  'limited until a reset time? Reads the limit '
+                                                  'episodes and the CLI\'s own record on disk '
+                                                  'first; makes one cheap model call only when '
+                                                  'nothing else answers')
+    s.add_argument('--cli', choices=QUOTA_CLIS,
+                   help='the CLI to ask about (default: the executor of the repository config, '
+                        'else claude)')
+    s.add_argument('--session', help='read the limit episode of this session only')
+    s.set_defaults(fn=cmd_quota_probe)
+    s = sub.add_parser('probe')
+    s.add_argument('name', choices=[PROBE, RESUME_PROBE, ACCOUNT_PROBE],
+                   help=f'{PROBE}: check what survives the end of a chat (a check only): start '
+                   f'three dummy processes ({", ".join(PROBE_NAMES)}) and compare them after the '
+                   f'chat ends. {RESUME_PROBE}: check with the real codex and agrouter that a '
+                   'resume through the Codex wrapper keeps the session id. '
+                   f'{ACCOUNT_PROBE}: two model calls check a resume under another account folder')
+    s.add_argument('--report', action='store_true',
+                   help=f'({PROBE} only) read the dummies: alive, beat, host variables, survived')
+    s.add_argument('--stop', action='store_true',
+                   help=f'({PROBE} only) end the dummies and release the job')
+    s.add_argument('--wrapper', help=f'({RESUME_PROBE} only) the Codex wrapper to probe '
+                                     '(default: codex_command of the repository)')
+    s.add_argument('--from', dest='source', help=f'({ACCOUNT_PROBE} only) a folder or default')
+    s.add_argument('--to', dest='target', help=f'({ACCOUNT_PROBE} only) a folder or default')
+    s.add_argument('--cli', choices=QUOTA_CLIS, help=f'({ACCOUNT_PROBE} only) default: claude')
+    s.set_defaults(fn=cmd_probe)
+    s = sub.add_parser('watchdog')
+    watchdog = s.add_subparsers(dest='watchdog_cmd', required=True, metavar='{status,stop}')
+    s = watchdog.add_parser('status', help='the watchdog of this state folder: is it running, '
+                                           'its last check, the sessions that it looks after')
+    s.set_defaults(fn=cmd_watchdog_status)
+    s = watchdog.add_parser('stop', help='stop the watchdog and remove its user job; the '
+                                         'supervisors continue')
+    s.set_defaults(fn=cmd_watchdog_stop)
+    s = watchdog.add_parser('run')  # hidden: the watchdog process
+    s.add_argument('--once', action='store_true', help='one check only')
+    s.add_argument('--root', help='the state folder (its job has no environment variable for it)')
+    s.set_defaults(fn=cmd_watchdog_run)
+    s = watchdog.add_parser('move')  # hidden: the watchdog runs it for an account switch
+    s.add_argument('session')
+    s.set_defaults(fn=cmd_watchdog_move)
+    s = watchdog.add_parser('ensure')  # hidden: a session start runs it, detached
+    s.set_defaults(fn=cmd_watchdog_ensure)
+    s = sub.add_parser('_probe_beat')
+    s.add_argument('dir')
+    s.add_argument('--env-file', help='the clean environment of a service-manager start')
+    s.add_argument('--launch-method', default='popen', help='how the launcher started this process')
+    s.add_argument('--launch-label', default='', help='the job label in the service manager')
+    s.set_defaults(fn=cmd_probe_beat)
     s = sub.add_parser('_supervise')
     s.add_argument('sdir')
+    s.add_argument('--env-file', help='the clean environment of a service-manager start: load, '
+                                      'delete and re-execute with it')
+    s.add_argument('--launch-method', default='popen', help='how the launcher started this process')
+    s.add_argument('--launch-label', default='', help='the job label in the service manager')
     s.set_defaults(fn=cmd_supervise)
+    s = sub.add_parser('_nudge')
+    s.add_argument('flow')
+    s.add_argument('qid')
+    s.set_defaults(fn=cmd_nudge)
+    s = sub.add_parser('_timer_nudge')
+    s.add_argument('id')
+    s.set_defaults(fn=cmd_timer_nudge)
     s = sub.add_parser('_shim')
     s.add_argument('name')
+    s.add_argument('sdir')
     s.add_argument('rest', nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_shim)
     return p

@@ -73,4 +73,4 @@ The stable texts are in the ralphex `README.md`, section "Contract for autopilot
 - ralphex epic `docs/designs/completed/20261207-native-design-step.md`, released in ralphex.windows v1.7.0-windows.7.
 - Not in this item: `ralphex --story=<id>` for the story plans. Autopilot keeps the parallel stories, the worktrees and the merges.
 - The branch `epic/autopilot-limit-recovery` changes the same driver. Start after it is merged.
-- [Move design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md): ralphex also leaves the epic uncommitted in the source checkout.
+- [Move design-stage changes to the epic branch](../designs/completed/20261206-autopilot-limit-recovery.md) (Story 13, done): ralphex also leaves the epic uncommitted in the source checkout.

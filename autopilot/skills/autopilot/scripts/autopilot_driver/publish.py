@@ -1,208 +1,45 @@
 """Push the run branch and open its pull or merge request (publish); the pull request helpers."""
 import json
-import os
 import re
-import secrets
 import shutil
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
 
-from . import common
+from . import common, journal
 from .common import die, emit, log_decision, read_json, session_dir
-from .worktree import branch_owner, porcelain_paths
+from .readiness import branch_tip, draft_reasons
+from .worktree import branch_owner, porcelain_paths, without_runner
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
-from .flows import FlowError, load_flow, record_step, step_id, with_lease
-from .gitlock import publish_lock
+from .flowdone import close_run
+from .flows import FlowError, edit_flow, load_flow, record_step, step_id, with_lease
+from .gitlock import git_guard, publish_lock
+from .remotes import git_remote, remote_host, remote_sha, repo_args, safe_url
 
 TOOLS = {'github': 'gh', 'gitlab': 'glab'}
+# the result line that record() of push_run logs
+RESULT_RE = re.compile(r'(Opened (draft )?|Updated )pull request|Pushed |Did not publish')
+PUBLISH_STEPS = ('backlog', 'prepare', 'push', 'record-push', 'pull-request', 'record')
 
 
 class BaseMismatch(ValueError):
     """An open pull request of the head branch goes into another base than the recorded one."""
 
 
-def remote_host(url, folder=None):
-    """'github', 'gitlab' or None, by the host name only, never by the project path.
-
-    The real host of an SSH alias wins over the name in the URL.
-    """
-    names = (url_hostname(repo_url(url, folder)), url_hostname(url))
-    return next((host for name in names for host in ('github', 'gitlab') if host in (name or '')),
-                None)
-
-
-def url_hostname(url):
-    """The host name of a remote URL: https://, ssh:// or scp-like git@host:path."""
-    url = (url or '').strip()
-    if '://' in url:
-        return urlsplit(url).hostname
-    parts = scp_parts(url)
-    return parts[1] if parts else None
-
-
-def scp_parts(url):
-    """(user, host, port, path) of a short SSH URL ([user@]host:path) as Git reads it, or None.
-
-    Brackets hold an IPv6 address or host:port; the user can be inside or outside them.
-    """
-    found = re.match(r'^(?:([^@/\[\]]+)@)?\[([^\]/]+)\]:(.*)$', url)
-    if found:
-        user, host, path = found.groups()
-        inner, _, host = host.rpartition('@')
-        port = re.fullmatch(r'([^:]*):(\d+)', host)
-        if port:
-            host = port.group(1)
-        return user or inner or None, host, port and port.group(2), path
-    found = re.match(r'^(?:([^@/:]+)@)?([^:/]+):(.*)$', url)
-    return (found.group(1), found.group(2), None, found.group(3)) if found else None
-
-
-def safe_url(url):
-    """url without user, password, token and query: for messages and logs.
-
-    An insteadOf rule can put a credential into the URL that Git expands.
-    """
-    if '://' not in (url or ''):
-        return url
-    return re.sub(r'(?<=://)[^/?#]*@', '', url).split('?')[0].split('#')[0]
-
-
-def git_ssh(folder=None):
-    """The argv start of the ssh that Git uses in folder.
-
-    The order of Git: GIT_SSH_COMMAND, core.sshCommand, GIT_SSH, ssh. The first two are shell
-    commands, so a Git alias runs them in the same shell as Git does.
-    """
-    command = os.environ.get('GIT_SSH_COMMAND')
-    if not command:
-        code, out = common.run_quiet(['git', 'config', '--get', 'core.sshCommand'], cwd=folder)
-        command = out if code == 0 else ''
-    if command:
-        return ['git', '-c', f'alias.autopilot-ssh=!{command}', 'autopilot-ssh']
-    return [os.environ.get('GIT_SSH') or 'ssh']
-
-
-def ssh_hostname(alias, user=None, port=None, folder=None):
-    """The real host of an SSH host alias (~/.ssh/config), for the destination that Git uses.
-
-    A `Match user` rule can give another host, so the user and the port go to ssh too.
-    """
-    argv = git_ssh(folder) + ['-G'] + (['-p', port] if port else [])
-    code, out = common.run_quiet(argv + ['--', f'{user}@{alias}' if user else alias], cwd=folder)
-    found = re.search(r'^hostname (\S+)$', out or '', re.M) if code == 0 else None
-    host = found.group(1) if found else alias
-    return {'ssh.github.com': 'github.com', 'altssh.gitlab.com': 'gitlab.com'}.get(host, host)
-
-
-def ssh_url_parts(url):
-    """(user, host, port, path) of an ssh:// URL as Git reads it.
-
-    Git decodes the whole URL before it splits it, and it keeps the case of the host.
-    """
-    authority, _, path = unquote(url.split('://', 1)[1]).partition('/')
-    user, _, host = authority.rpartition('@')
-    port = re.search(r':(\d*)$', host)
-    if port:
-        host = host[:port.start()]
-    return user or None, host.strip('[]'), port and port.group(1), path
-
-
-def url_host(host):
-    """host as a URL holds it: an IPv6 address goes in brackets."""
-    return f'[{host}]' if ':' in host else host
-
-
-def repo_url(url, folder=None):
-    """The https URL of the repository of a remote URL, for --repo; None for a local path."""
-    url = (url or '').strip()
-    host = url_hostname(url)
-    if not host or len(host) < 2 or host.startswith('-'):  # one letter: a Windows drive
-        return None
-    if '://' in url:
-        parts = urlsplit(url)
-        if parts.scheme in ('http', 'https'):
-            host, path = parts.netloc.rsplit('@', 1)[-1], parts.path
-        elif 'ssh' in parts.scheme:
-            user, host, port, path = ssh_url_parts(url)
-            host = url_host(ssh_hostname(host, user, port, folder))
-        else:
-            return None
-    else:
-        user, host, port, path = scp_parts(url)
-        host = url_host(ssh_hostname(host, user, port, folder))
-    path = path.strip('/').removesuffix('.git')
-    return f'https://{host}/{path}' if '/' in path else None
-
-
-def repo_args(url, folder=None):
-    """--repo of the pushed remote: else gh and glab use their own default repository."""
-    repo = repo_url(url, folder)
-    return ['--repo', repo] if repo else []
-
-
-def remote_url(folder, remote, push=True):
-    """The URL that Git uses for remote, '' when there is none.
-
-    `get-url` applies insteadOf, and for a push also pushurl and pushInsteadOf.
-    """
-    argv = ['git', 'remote', 'get-url'] + (['--push'] if push else []) + [remote]
-    code, out = common.run_quiet(argv, cwd=folder)
-    return out.splitlines()[0] if code == 0 and out else ''
-
-
-def git_remote(folder, recorded=None):
-    """(remote name, its push URL): origin when it exists, else the first remote; (None, None).
-
-    recorded (the remote of an epic) wins over both: its URL is '' when it was removed.
-    """
-    remote = recorded
-    if not remote:
-        _, remotes = common.run_quiet(['git', 'remote'], cwd=folder)
-        remotes = (remotes or '').split()
-        remote = 'origin' if 'origin' in remotes else (remotes[0] if remotes else None)
-    if not remote:
-        return None, None
-    return remote, remote_url(folder, remote)
-
-
-def git_config_env(key, value):
-    """The environment that adds one config entry to a Git command (Git 2.31 or newer)."""
-    count = os.environ.get('GIT_CONFIG_COUNT') or ''
-    n = int(count) if count.isdigit() else 0
-    return {**os.environ, 'GIT_CONFIG_COUNT': str(n + 1), f'GIT_CONFIG_KEY_{n}': key,
-            f'GIT_CONFIG_VALUE_{n}': value}
-
-
-def remote_sha(folder, remote, branch):
-    """The commit of branch where a push to remote goes: '' without such a branch, None on error."""
-    push = remote_url(folder, remote)
-    env, target = None, remote
-    if push and push != remote_url(folder, remote, push=False):
-        # push is expanded already, and an insteadOf rule can change it again. Git expands a
-        # URL only one time, so give it a placeholder that expands to push. The random part
-        # keeps other rules away from it. The rule goes in the environment: push can hold a
-        # password, and `-c` shows it in the process list and splits at the first `=`.
-        target = f'autopilot-push-{secrets.token_hex(8)}:'
-        env = git_config_env(f'url.{push}.insteadOf', target)
-    ref = f'refs/heads/{branch}'
-    code, out = common.run_quiet(['git', 'ls-remote', '--heads', target, ref],
-                                 cwd=folder, timeout=60, env=env, stderr=False)
-    if code != 0:
-        return None
-    # the pattern of ls-remote matches the end of a name: refs/heads/x/refs/heads/<branch> too
-    lines = (line.partition('\t') for line in out.splitlines())
-    return next((sha for sha, _, name in lines if name == ref), '')
+class PrLookupError(RuntimeError):
+    """The lookup of an open pull or merge request failed: whether one exists is not known."""
 
 
 def open_pr_of(folder, host, branch, url):
-    """The open pull or merge request of branch: {'url', 'base', 'draft'}, or None.
+    """The open pull or merge request of branch: {'url', 'base', 'draft'}, or None when the
+    lookup worked and found none. PrLookupError when the lookup failed: then it is not known
+    whether one exists, so no new request may be opened.
 
-    GitLab: `mr view BRANCH` also matches closed and merged requests and then needs a number,
-    so the open ones come from `mr list`.
+    Both hosts list the open requests of the head branch (GitLab: `mr view BRANCH` also matches
+    closed and merged requests). A request from a fork with the same branch name does not count.
     """
     if host == 'github':
-        argv = ['gh', 'pr', 'view', branch, '--json', 'url,state,baseRefName,isDraft']
+        argv = ['gh', 'pr', 'list', '--head', branch, '--state', 'open', '--json',
+                'url,state,baseRefName,isDraft,isCrossRepository']
     else:
         argv = ['glab', 'mr', 'list', '--source-branch', branch, '--output', 'json']
     argv += repo_args(url, folder)
@@ -212,41 +49,45 @@ def open_pr_of(folder, host, branch, url):
         found = json.loads(view) if code == 0 else None
     except ValueError:
         found = None
-    if host == 'gitlab':  # the open requests; a fork can use the same source branch name
-        found = next((m for m in found if isinstance(m, dict)
-                      and m.get('source_project_id') == m.get('target_project_id')),
-                     None) if isinstance(found, list) else None
-    if not isinstance(found, dict):
-        return None
-    if host == 'github' and found.get('state') == 'OPEN':
-        return {'url': found.get('url'), 'base': found.get('baseRefName'),
-                'draft': bool(found.get('isDraft'))}
-    if host == 'gitlab' and found.get('state') == 'opened':
-        return {'url': found.get('web_url'), 'base': found.get('target_branch'),
-                'draft': bool(found.get('draft') or found.get('work_in_progress'))}
+    if not isinstance(found, list):
+        raise PrLookupError(
+            f'cannot look up the open pull request of {branch} ({argv[0]} exit {code}: '
+            f"{((view or '').splitlines() or ['no list'])[-1][:200]}): check the network and "
+            'the login of the tool, then run the same command again')
+    for item in (m for m in found if isinstance(m, dict)):
+        if host == 'github' and item.get('state') == 'OPEN' \
+                and not item.get('isCrossRepository'):
+            return {'url': item.get('url'), 'base': item.get('baseRefName'),
+                    'draft': bool(item.get('isDraft'))}
+        if host == 'gitlab' and item.get('state') == 'opened' \
+                and item.get('source_project_id') == item.get('target_project_id'):
+            return {'url': item.get('web_url'), 'base': item.get('target_branch'),
+                    'draft': bool(item.get('draft') or item.get('work_in_progress'))}
     return None
 
 
-def open_pr(folder, url, branch, base, title, body, draft, strict=False):
-    """Open (or reuse) the pull request of branch into base: (pr, skipped reason).
-
-    strict (the PRs of a design): look up an open request on GitLab too, and raise
-    BaseMismatch when an open request of branch goes into another base.
-    """
+def pr_tool(folder, url):
+    """(host, None) when the request tool of the remote's host is installed; else (host, why)."""
     host = remote_host(url, folder)
     tool = TOOLS.get(host)
     if not tool or not shutil.which(tool):
-        return None, (f'pushed only: install and log in to {tool} to open the pull request'
+        return host, (f'pushed only: install and log in to {tool} to open the pull request'
                       if tool else f'pushed only: no pull request support for {safe_url(url)}')
-    if host == 'github' or strict:
-        existing = open_pr_of(folder, host, branch, url)
-        if existing and strict and existing.get('base') != base:
-            raise BaseMismatch(
-                f"the open pull request {existing.get('url')} of {branch} goes into "
-                f"{existing.get('base')}, not into {base}: change its base to {base} or close it")
-        if existing:
-            return {'url': existing['url'], 'created': False, 'base': existing.get('base'),
-                    **({'draft': True} if existing.get('draft') else {})}, None
+    return host, None
+
+
+def reuse_pr(existing, branch, base, strict=False):
+    """The result of an open request that is reused; strict: BaseMismatch for another base."""
+    if strict and existing.get('base') != base:
+        raise BaseMismatch(
+            f"the open pull request {existing.get('url')} of {branch} goes into "
+            f"{existing.get('base')}, not into {base}: change its base to {base} or close it")
+    return {'url': existing['url'], 'created': False, 'base': existing.get('base'),
+            **({'draft': True} if existing.get('draft') else {})}
+
+
+def create_pr(folder, host, url, branch, base, title, body, draft):
+    """Open a new pull or merge request of branch into base: (pr, skipped reason)."""
     if host == 'github':
         argv = ['gh', 'pr', 'create', '--base', base, '--head', branch, '--title', title,
                 '--body', body] + (['--draft'] if draft else [])
@@ -254,11 +95,27 @@ def open_pr(folder, url, branch, base, title, body, draft, strict=False):
         argv = ['glab', 'mr', 'create', '--source-branch', branch, '--target-branch', base,
                 '--title', title, '--description', body, '--yes'] + (['--draft'] if draft else [])
     argv += repo_args(url, folder)
-    code, msg = common.run_quiet(argv, cwd=folder, timeout=120)
+    # a labelled child: a kill leaves it at work, and the rerun of a journal waits for it
+    code, msg = common.run_quiet(argv, cwd=folder, timeout=120, label='pr-create')
     link = re.findall(r'https?://\S+', msg or '')
     if code != 0 or not link:
         return None, 'pull request not created: ' + ((msg or '').splitlines() or ['?'])[-1][:300]
     return {'url': link[-1], 'created': True, 'draft': draft, 'base': base}, None
+
+
+def open_pr(folder, url, branch, base, title, body, draft, strict=False):
+    """Open (or reuse) the pull request of branch into base: (pr, skipped reason).
+
+    The open request of branch is looked up first on both hosts (PrLookupError when that
+    fails). strict (the PRs of a design) raises BaseMismatch when it goes into another base.
+    """
+    host, why = pr_tool(folder, url)
+    if why:
+        return None, why
+    existing = open_pr_of(folder, host, branch, url)
+    if existing:
+        return reuse_pr(existing, branch, base, strict), None
+    return create_pr(folder, host, url, branch, base, title, body, draft)
 
 
 def mark_ready(folder, host, url):
@@ -318,25 +175,113 @@ def cmd_publish(args):
 
 
 def publish_run(args):
-    """Push the run's branch and open (or reuse) a pull request against its base branch."""
+    """Push the run's branch and open (or reuse) a pull request against its base branch.
+
+    The operation lock comes first: flows/<flow>/ops/publish-<sid>.lock for a story (then its
+    story publish lock), sessions/<id>/ops/publish.lock for a single run.
+    """
     sdir = session_dir(args.session)
     meta = read_json(sdir / 'session.json', {}) or {}
     st = read_json(sdir / 'state.json', {}) or {}
     if meta.get('kind') != 'run':
         die('publish takes a run session')
     story = story_target(meta, args)
-    if not story:
-        return push_run(args, sdir, meta, st, None)
+    ops = journal.ops_dir(flow=story[0]) if story else journal.ops_dir(sdir=sdir)
     try:
-        with publish_lock(story[0], story[1]):  # read all again: a merge can end meanwhile
-            st = read_json(sdir / 'state.json', {}) or {}
-            push_run(args, sdir, meta, st, story_target(meta, args))
-    except common.LockTimeout as exc:
+        with journal.op_lock(ops, 'publish', story[1] if story else None):
+            if not story:
+                return push_run(args, sdir, meta, st, None, ops)
+            with publish_lock(story[0], story[1]):  # read all again: a merge can end meanwhile
+                st = read_json(sdir / 'state.json', {}) or {}
+                push_run(args, sdir, meta, st, story_target(meta, args), ops)
+    except (common.LockTimeout, journal.JournalError) as exc:  # OrphanRunning of a step
         die(str(exc))
 
 
-def push_run(args, sdir, meta, st, story):
-    """The publish itself; a story holds its publish lock until the commit is recorded."""
+def record_simple(flow, **published):
+    """Record the pull request of a simple flow in flow.json (`publish`): flow cleanup asks for
+    its state. A complex flow and a flow without flow.json record nothing."""
+    info = load_flow(flow)
+    if info is None or info.get('kind') == 'complex':
+        return
+    try:
+        with edit_flow(flow) as info:
+            info['publish'] = published
+    except (FlowError, common.LockTimeout) as exc:
+        die(f'published, but could not record it in flow.json: {exc}')
+
+
+class PushFailed(Exception):
+    """git push failed: the publish ends with the reason, and a new run starts again."""
+
+
+def backlog_commit(folder, branch, before):
+    """The backlog commit that a publish made on top of before: the data of its backlog step
+    ({'backlog', 'tip'}), or None when the branch has not exactly that one commit more."""
+    if not before:
+        return None
+    code, out = common.run_quiet(['git', 'rev-list', '--parents', f'{before}..refs/heads/{branch}'],
+                                 cwd=folder)
+    lines = out.splitlines() if code == 0 and out else []
+    if len(lines) != 1 or lines[0].split()[1:] != [before]:
+        return None
+    sha = lines[0].split()[0]
+    _, subject = common.run_quiet(['git', 'log', '-1', '--format=%s', sha], cwd=folder)
+    if not (subject or '').startswith('docs(backlog): '):
+        return None
+    _, files = common.run_quiet(['git', 'show', '--name-only', '--format=', sha], cwd=folder)
+    return {'backlog': {'files': sorted((files or '').split('\n')) if files else [],
+                        'commit': sha, 'message': subject}, 'tip': sha}
+
+
+def known_tip(old, folder, branch, tip):
+    """True when tip is the branch tip before or after the backlog step of the older run."""
+    mark = old.mark('backlog')
+    if mark:
+        return tip == (mark.get('data') or {}).get('tip')
+    return tip == old.data.get('tip') or \
+        (backlog_commit(folder, branch, old.data.get('tip')) or {}).get('tip') == tip
+
+
+def settle_older(sdir, old):
+    """reconcile of a publish: log what an older run did before a new run replaces it (the tip
+    or the options changed meanwhile). The new run pushes and reuses what is still needed."""
+    data = {name: (old.mark(name) or {}).get('data') or {} for name in old.marked}
+    pushed = data.get('push', {}).get('sha')
+    url = (data.get('pull-request', {}).get('pr') or {}).get('url')
+    log_decision(sdir, kind='decision', by='autopilot', op_id=old.op_id, superseded=old.marked,
+                 text=(f"A stopped publish of {(old.params or {}).get('branch')} is replaced "
+                       f"(done: {', '.join(old.marked)})"
+                       + (f'; it pushed {pushed[:12]}' if pushed else '')
+                       + (f'; its pull request: {url}' if url else '')),
+                 reason='the branch tip, the publish options or the run changed after it stopped')
+
+
+def log_backlog(sdir, op_id, done, branch):
+    """Log the backlog commit of a publish once: a rerun finds the line by its op_id and its
+    commit (None when the commit failed)."""
+    commit = done.get('commit')
+    if any(d.get('op_id') == op_id and 'backlog' in d and d['backlog'] == commit
+           for d in common.read_jsonl(sdir / 'decisions.jsonl')):
+        return
+    log_decision(sdir, kind='decision', by='autopilot', op_id=op_id, backlog=commit,
+                 text=(f"committed {len(done['files'])} backlog file(s) on {branch}: "
+                       f"{done['message']}") if commit else
+                 f"did not commit {len(done['files'])} backlog file(s): {done['error']}",
+                 reason='publish commits the backlog files of the flow before the push')
+
+
+def push_run(args, sdir, meta, st, story, ops):
+    """The publish itself: one journaled operation (kind publish, PUBLISH_STEPS) in ops.
+
+    params are the branch, the mode and the base. The branch tip is data: a rerun continues the
+    journal when the tip is the one before or after its backlog commit. Another tip, or a story
+    journal that recorded another run, makes a new run: settle_older logs the older one.
+    """
+    if not story and meta.get('flow'):  # what the user chose in the chat: flow publish-choice
+        choice = (load_flow(meta['flow']) or {}).get('publish_choice') or {}
+        args.mode = args.mode or choice.get('mode')
+        args.draft = args.draft or bool(choice.get('draft'))
     mode = args.mode or 'pr'
     branch, folder, base, base_why = run_work(meta)
     if story:
@@ -351,18 +296,13 @@ def push_run(args, sdir, meta, st, story):
            'mode': mode, 'pushed': False, 'pr': None, 'skipped': None, 'backlog': None}
     if story:
         out['step'] = story[1]
+    j, local, reasons = None, None, []
 
-    def finish(skipped=None, **extra):
-        out.update(extra, skipped=skipped)
-        text = (f"Opened pull request {out['pr']['url']} ({branch} into {base})"
-                if out['pr'] and out['pr'].get('created')
-                else f"Updated pull request {out['pr']['url']}" if out['pr']
-                else f'Pushed {branch} to {out.get("remote")}' if out['pushed']
-                else f'Did not publish {branch}')
-        log_decision(sdir, kind='decision', by='autopilot', text=text,
-                     reason=skipped or (f'publish mode {mode}; base: {base_why}'))
+    def record(skipped):
+        """The flow record (again: prepare dropped the request) and the decision line, which
+        carries op_id and the result: a rerun, also after the journal is gone, logs no second."""
+        url = (out['pr'] or {}).get('url')
         if story and out['pushed']:
-            url = (out['pr'] or {}).get('url')
             try:  # no request now: an older one must not make the new commit mergeable
                 record_step(story[0], story[1], drop=() if url else ('pr',),
                             published_sha=out.get('published_sha'), pr=url, session=sdir.name,
@@ -371,7 +311,60 @@ def push_run(args, sdir, meta, st, story):
                             published=common.now())
             except (FlowError, common.LockTimeout) as exc:
                 die(f'published, but could not record it in flow.json: {exc}')
-        emit(out)
+        elif url:
+            record_simple(meta.get('flow'), pr=url, branch=branch, base=base,
+                          remote=out.get('remote'), session=sdir.name)
+        draft = bool((out['pr'] or {}).get('draft'))  # the state of the request, not the decision
+        because = '; '.join(reasons) if draft else ''
+        text = (f"Opened {'draft ' if draft else ''}pull request {out['pr']['url']} "
+                f"({branch} into {base})" + (f' as a draft because: {because}' if because else '')
+                if out['pr'] and out['pr'].get('created')
+                else f"Updated pull request {out['pr']['url']}"
+                + (f' (a draft because: {because})' if because else '')
+                if out['pr']
+                else f'Pushed {branch} to {out.get("remote")}' if out['pushed']
+                else f'Did not publish {branch}')
+        if j and logged(skipped):
+            return {'logged': 'found'}
+        log_decision(sdir, kind='decision', by='autopilot', text=text,
+                     reason=skipped or (f'publish mode {mode}; base: {base_why}'),
+                     **({'op_id': j.op_id, 'result': result_id(skipped)} if j else {}))
+        return {'logged': True}
+
+    def result_id(skipped):
+        return journal.digest(local if out['pushed'] else None, (out['pr'] or {}).get('url'),
+                              st.get('status'), skipped, reasons)
+
+    def logged(skipped):
+        """True when the last result line of this operation is this result."""
+        mine = [d for d in common.read_jsonl(sdir / 'decisions.jsonl')
+                if d.get('op_id') == j.op_id and 'result' in d]
+        return bool(mine) and mine[-1]['result'] == result_id(skipped)
+
+    def end_flow(complete):
+        """The publish of a done run ends its simple flow (flowdone). A publish that the user must
+        repeat (complete False) does not."""
+        if complete and not story and st.get('status') == 'done':
+            try:
+                out['flow_done'] = close_run(meta.get('flow'))
+            except (FlowError, common.LockTimeout) as exc:
+                die(f'published, but could not record it in flow.json: {exc}')
+
+    def finish(skipped=None, note=None, complete=True, **extra):
+        # note shows as skipped, outside result_id: a rerun has none and must find the old line
+        out.update(extra, skipped=skipped or note)
+        if j is None:  # stopped before any change: nothing to journal
+            record(skipped)
+            end_flow(complete)
+            return emit(out)
+        recorded = j.mark('record')
+        j.step('record', lambda: record(skipped))
+        if recorded:  # stopped at the end: the request can be closed or replaced since then
+            record(skipped)
+        end_flow(complete)  # before the journal ends: a rerun after a kill does it too
+        resumed = j.resumed
+        j.finish()
+        emit(dict(out, resumed=True) if resumed else out)
 
     def git(*argv, timeout=60):
         return common.run_quiet(['git', *argv], cwd=folder, timeout=timeout)
@@ -384,27 +377,50 @@ def push_run(args, sdir, meta, st, story):
             die(f'cannot read --body-file: {exc}')
     if mode == 'off':
         return finish('publish --mode off: the user asked to keep the branch local')
-    if common.run_quiet(['git', 'rev-parse', '--verify', '-q', f'refs/heads/{branch}'],
-                        cwd=meta['repo'])[0] != 0:
+    tip = branch_tip(meta['repo'], branch)
+    if not tip:
         return finish(f'the run made no branch {branch}')
     if branch == base:
         return finish(f'the run worked on {base} itself: nothing to compare')
-    out['backlog'] = publish_backlog(meta, branch, folder)
+    decided = [sdir.name, st.get('status'), st.get('ended')]  # the run that decides on a draft
+    try:
+        j = journal.begin(ops, 'publish', story[1] if story else None,
+                          params={'branch': branch, 'mode': mode, 'base': base},
+                          steps=PUBLISH_STEPS,
+                          data={'tip': tip, 'asked': {'title': args.title, 'draft': args.draft,
+                                                      'body': body}},
+                          reconcile=lambda old: settle_older(sdir, old),
+                          resume=lambda old: known_tip(old, folder, branch, tip) and (
+                              not (story and old.mark('record'))
+                              or old.data.get('decided') == decided))
+    except journal.JournalError as exc:
+        die(str(exc))
+    # a rerun without these flags (the command of flow recover) keeps those of the first run
+    asked = j.data.get('asked') or {}
+    body = asked.get('body') if body is None else body
+    done = j.step('backlog', lambda: {'backlog': publish_backlog(meta, branch, folder),
+                                      'tip': branch_tip(folder, branch)},
+                  check=lambda: backlog_commit(folder, branch, j.data.get('tip')))
+    out['backlog'], local = done['backlog'], done['tip']
     if out['backlog']:
-        done = out['backlog']
-        log_decision(sdir, kind='decision', by='autopilot',
-                     text=(f"committed {len(done['files'])} backlog file(s) on {branch}: "
-                           f"{done['message']}") if done['commit'] else
-                     f"did not commit {len(done['files'])} backlog file(s): {done['error']}",
-                     reason='publish commits the backlog files of the flow before the push')
-    _, ahead = git('rev-list', '--count', f'{base}..{branch}')
+        log_backlog(sdir, j.op_id, out['backlog'], branch)
+    _, ahead = git('rev-list', '--count', f'{base}..{local}')
     out['commits'] = int(ahead) if (ahead or '').isdigit() else None
     if not out['commits']:
         return finish(f'{branch} has no commits ahead of {base}')
-    out['uncommitted'] = porcelain_paths(folder)
+    out['uncommitted'] = without_runner(porcelain_paths(folder))
+    if mode == 'pr':
+        # Decided once per run, after the backlog commit, so a later commit of the user changes
+        # neither the draft nor result_id. --draft is no reason of the run: it is added live.
+        if j.data.get('decided') != decided:
+            j.store(reasons=draft_reasons(meta, st, sdir, folder, branch, local),
+                    decided=decided)
+        drafted = args.draft or asked.get('draft')
+        reasons = (['--draft was set'] if drafted else []) + j.data['reasons']
+        out['draft_reasons'] = reasons
     # a story goes to the remote of its epic, also when another remote was added later
-    recorded = (load_flow(story[0])['epic'].get('remote')) if story else None
-    remote, url = git_remote(folder, recorded)
+    recorded_remote = (load_flow(story[0])['epic'].get('remote')) if story else None
+    remote, url = git_remote(folder, recorded_remote)
     out['remote'] = remote
     if not remote:
         return finish('the repository has no git remote')
@@ -415,27 +431,54 @@ def push_run(args, sdir, meta, st, story):
     if not base_sha:
         die(f'the integration branch {base} is not on {remote}: a story pull request goes '
             f'only into it; push it (git push -u {remote} {base}) and publish again')
-    _, local = git('rev-parse', f'refs/heads/{branch}')
-    # a story pushes the commit that it records, also when the branch advances meanwhile
-    refspec = f'{local}:refs/heads/{branch}' if story else f'{branch}:{branch}'
-    if story:
+    refspec = f'{local}:refs/heads/{branch}'  # the checked commit, also when the branch advances
+
+    def drop_pr():
         # The push can reach the remote and then stop at any point: from here, an older commit
-        # must not be mergeable. finish records the request again.
+        # must not be mergeable. The record step records the request again.
         try:
             record_step(story[0], story[1], drop=('pr',))
         except (FlowError, common.LockTimeout) as exc:
             die(f'cannot record the publish in flow.json: {exc}')
-    code, msg = git('push', '-u', remote, refspec, timeout=300)
-    if code != 0:
-        return finish('git push failed (never forced): ' + (msg or '').splitlines()[-1][:300])
-    out['pushed'] = True
-    if story:  # the commit this publish pushed, not a later push: design merge merges it
-        out['published_sha'] = local
+        return {}
+
+    j.step('prepare', drop_pr if story else dict)
+
+    def push():
+        with git_guard(None if story else meta.get('flow'))():
+            code, msg = git('push', '-u', remote, refspec, timeout=300)
+        if code != 0:
+            raise PushFailed('git push failed (never forced): ' + (msg or '').splitlines()[-1][:300])
+        return {'sha': local}
+
+    def on_remote():
+        there = remote_sha(folder, remote, branch)
+        if there is None:  # unclear: never push again blindly
+            die(f'cannot read the branches of {remote}: check the network and the login, then '
+                'publish again')
+        return {'sha': local} if there == local else None
+
+    try:
+        j.step('push', push, check=on_remote)
+    except PushFailed as exc:
+        return finish(str(exc), complete=False)
+    except common.LockTimeout as exc:
+        die(str(exc))
+
+    def record_push():
         git('branch', f'--set-upstream-to={remote}/{branch}', branch)  # -u needs a branch name
+        if not story:
+            return {}
         try:  # kept also when the pull request step stops the publish
             record_step(story[0], story[1], published_sha=local, session=sdir.name)
         except (FlowError, common.LockTimeout) as exc:
             die(f'pushed, but could not record it in flow.json: {exc}')
+        return {'published_sha': local}
+
+    j.step('record-push', record_push)
+    out['pushed'] = True
+    if story:  # the commit this publish pushed, not a later push: design merge merges it
+        out['published_sha'] = local
     if mode != 'pr':
         return finish()
     if not story:
@@ -443,18 +486,55 @@ def push_run(args, sdir, meta, st, story):
             default = (default_branch(meta['repo']) or '').removeprefix('origin/')
             base, base_why = default, f'{out["base"]} is not on {remote}: the default branch'
             out.update(base=base, base_why=base_why)
-    title = args.title or pr_title(st.get('plan_file') or meta['target'], branch)
-    draft = args.draft or st.get('status') != 'done'
+    title = args.title or asked.get('title') \
+        or pr_title(st.get('plan_file') or meta['target'], branch)
+    draft = bool(reasons)
     if body is None and story:
         body = (f"Story {story[1]} of the epic `{meta.get('design') or 'design'}`: "
                 f'implements `{Path(meta["target"]).name}` (autopilot run {sdir.name}).\n')
     elif body is None:
         body = f'Implements `{Path(meta["target"]).name}` (autopilot run {sdir.name}).\n'
+    if draft:
+        body = body.rstrip('\n') + '\n\nDraft because:\n' + ''.join(f'- {r}\n' for r in reasons)
+    host, why = pr_tool(folder, url)
+
+    def find_pr():
+        """The open request of the branch, reused; one that an earlier run of this operation
+        created (the journal holds its intent) counts as created by it."""
+        existing = None if why else open_pr_of(folder, host, branch, url)
+        if not existing:
+            return None
+        pr = reuse_pr(existing, branch, base, strict=bool(story))
+        if j.data.get('pr_create'):
+            pr = dict(pr, created=True, draft=bool(existing.get('draft')))
+        return {'pr': pr, 'skipped': None}
+
+    def create():
+        if why:
+            return {'pr': None, 'skipped': why}
+        j.store(pr_create=True)  # the intent: a rerun that finds the request knows it is ours
+        pr, skipped = create_pr(folder, host, url, branch, base, title, body, draft)
+        return {'pr': pr, 'skipped': skipped}
+
+    stored = j.mark('pull-request') is not None
     try:
-        pr, skipped = open_pr(folder, url, branch, base, title, body, draft, strict=bool(story))
-    except BaseMismatch as exc:  # only a story (strict) checks the base of an open request
+        made = j.step('pull-request', create, check=find_pr)
+        if stored and made['pr'] and not why:  # it can be closed or have a new base by now
+            first = made['pr']['url']
+            made = find_pr() or {'pr': None,
+                                 'skipped': f'{first} is not open any more: publish again'}
+            if made['pr'] and made['pr']['url'] != first:
+                made['pr']['created'] = False  # a replacement that this publish did not open
+    except BaseMismatch as exc:  # only a story: an older record must not stay mergeable
+        drop_pr()
         die(str(exc))
-    if story and pr and not draft and pr.get('draft'):  # reused: opened by an unfinished run
-        skipped = mark_ready(folder, remote_host(url, folder), pr['url'])
-        pr['draft'] = bool(skipped)
-    return finish(skipped, pr=pr)
+    except PrLookupError as exc:
+        die(str(exc))
+    pr, skipped, note = made['pr'], made['skipped'], None
+    # after the step: a draft of an older run, also one that the journal stored, becomes ready
+    if story and not draft and pr and pr.get('draft'):
+        skipped = mark_ready(folder, host, pr['url'])
+        pr = dict(pr, draft=bool(skipped))
+    if reasons and pr and pr.get('created') and pr.get('draft'):
+        note = 'opened as a draft: ' + '; '.join(reasons)
+    return finish(skipped, note=note, complete=bool(pr or why), pr=pr)

@@ -1,4 +1,5 @@
 """Read the runner's output: sections, plan review lines, model and router selections."""
+import codecs
 import json
 import os
 import re
@@ -10,7 +11,7 @@ from ..patterns import (
 from ..common import clean_line, log_decision, now
 from ..ini import router_log_path
 from ..events import fallback_values, selection_model
-from .. import routerlog
+from .. import routerlog, sessioncarry
 
 
 class ScanMixin:
@@ -18,25 +19,23 @@ class ScanMixin:
 
     def reader(self):
         fd = self.proc.stdout.fileno()
-        pending = b''
+        # a read can end inside a character; a bad byte becomes U+FFFD and holds nothing back
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
         partial = ''  # an unfinished line: a pipe read can end anywhere
-        while True:
+        chunk = True
+        while chunk:
             try:
                 chunk = os.read(fd, 4096)
             except OSError:
-                break
-            if not chunk:
-                break
-            pending += chunk
-            try:
-                text, pending = pending.decode('utf-8'), b''
-            except UnicodeDecodeError:
+                chunk = b''
+            text = decoder.decode(chunk, final=not chunk)
+            if not text:
                 continue
-            with self.lock:
+            with self.lock:  # survive.py swaps the log handle under this lock
                 self.buf += text
                 self.last_output = now()
-            self.log.write(text)
-            self.log.flush()
+                self.log.write(text)
+                self.log.flush()
             lines = (partial + text).split('\n')
             partial = lines.pop()
             for line in lines:
@@ -45,16 +44,22 @@ class ScanMixin:
             self.scan_line(clean_line(partial), TS_RE.sub('', partial))
 
     def scan_line(self, line, raw=None):
+        if self.switching:
+            return  # the last lines of a runner that a switch stops: no news, and no limit ends
         if self.meta['kind'] == 'plan' and self.scan_review(line, raw if raw is not None else line):
             return
+        sessioncarry.log_not_found(self.sdir, self.meta, line)
         m = SECTION_RE.match(line)
         if m:
             label = m.group(1)
             phase = next((p for rx, p in PHASES if rx.search(label)), label)
             self.state.update({'section': label, 'phase': phase})
+            self.limit_kept = False  # the work starts: what comes now tells about a limit
             self.event('section', section=label, phase=phase)
             self.sel_lines = None
-            self.flush_done(force=True)
+            with self.state_lock:  # the runner moved on: track_progress ends the wait for a commit
+                for pending in self.done_pending:
+                    pending['section_seen'] = True
             self.announce_step()  # a previous step that never reported its model
             if self.step and self.step['phase'] != 'implementing tasks':
                 self.safe_point(self.step['section'])  # a review round ended
@@ -77,8 +82,11 @@ class ScanMixin:
             return
         m = ROUTER_WARNING_RE.match(line)
         if m:
-            # the classifier-failure warning repeats the selection JSON's fallback: reported there
-            if not m.group(1).startswith('Classifier routing failed'):
+            # the classifier-failure warning repeats the selection JSON's fallback: reported there.
+            # A router warning comes at every step: one for each run is enough
+            if not m.group(1).startswith('Classifier routing failed') \
+                    and not self.state.get('router_warned'):
+                self.state['router_warned'] = True  # the event saves it
                 self.event('router-warning', text=m.group(1)[:300])
             return
         if line and ERROR_RE.search(line):

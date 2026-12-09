@@ -1,8 +1,10 @@
-"""Regular expressions and fixed texts that read the runner output."""
+"""Regular expressions and fixed texts that read the runner output, and the wrapper marker."""
 import re
 
 
 SECTION_RE = re.compile(r'^--- (.+) ---$')
+# the line that the supervisor writes into output.log before each attempt of the runner
+ATTEMPT_RE = re.compile(r'^===== autopilot attempt \d+ .*=====$')
 TS_RE = re.compile(r'^\[\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ?')
 # lines the CLI itself prints on trouble; model output mentioning "error" is ignored
 ERROR_RE = re.compile(r"(?i)^(ERROR:|Failed:|panic:|fatal:|error:)|^agrouter: (?!selection:|warning:)|"
@@ -19,6 +21,9 @@ FATAL_RE = re.compile(r'(?i)(unknown flag|unknown option|no such file|not found 
 LIMIT_WAIT_RE = re.compile(r'rate limit detected: "(.+?)" in (\S+) output, waiting (\S+) before retry')
 # ralphex retrying a transient API error as a session timeout
 TRANSIENT_RE = re.compile(r'transient (\S+) error detected: "(.+?)"')
+# ralphex: the CLI did not find the session that a phase (`task`, `claude-eval`, `codex`) resumes
+SESSION_GONE_RE = re.compile(r'^previous ([a-z]+(?:-[a-z]+)*) session no longer exists'
+                             r'(?:, starting a new session)?$')
 # reset time in agrouter's quota line ("resets at 2026-10-13T15:00:00Z") or the CLI's own text
 RESET_ISO_RE = re.compile(r'resets? at (\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:?\d\d)?)')
 RESET_TEXT_RE = re.compile(r'(?i)\bresets? (?:at |on )?([^;|]{2,60})')
@@ -82,3 +87,30 @@ REVIEW_LINE_RE = re.compile(
     r'applying selected findings to the plan|plan revised$|max plan review rounds|'
     r'warning: .*(plan review|plan revision|review round|read-only guard|valid findings selection)|'
     r'note: ralphex does not revert)')
+
+
+WRAPPER_MARKER = 'autopilot-wrapper'
+# The version of the generated Codex wrappers. The first marker line of a template reads
+# `autopilot-wrapper v<N>: ...`; a marker with no `v<N>` is version 1. v2 carries a Codex
+# session resume (`exec <options> resume <id> -`) through unchanged.
+WRAPPER_VERSION = 2
+# The marker counts only at the start of a comment line (`#`, `rem` or `::`): the name, an
+# optional ` v<N>`, then `:` or the end of the line. A script that names a path such as
+# tools/autopilot-wrapper, or a comment such as `# autopilot-wrapper is installed separately`,
+# holds no marker.
+WRAPPER_VERSION_RE = re.compile(
+    r'(?im)^[ \t]*(?:#|rem\b|::)[ \t]*' + re.escape(WRAPPER_MARKER)
+    + r'(?:[ \t]+v(\d+))?(?=:|[ \t]*$)')
+
+
+def is_generated_wrapper(text):
+    """True when the text holds the marker of a generated wrapper."""
+    return bool(WRAPPER_VERSION_RE.search(text or ''))
+
+
+def wrapper_version(text):
+    """The version a generated wrapper's marker names: 1 for a bare marker, None for no marker."""
+    found = WRAPPER_VERSION_RE.search(text or '')
+    if not found:
+        return None
+    return int(found.group(1)) if found.group(1) else 1

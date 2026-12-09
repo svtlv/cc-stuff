@@ -10,11 +10,15 @@ import time
 import unittest
 import unittest.mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import layout, sessions  # noqa: E402
+import autopilot_ready  # noqa: E402
+from autopilot_driver import common, layout, sessions  # noqa: E402
 from test_autopilot import python_tool  # noqa: E402
 
 # a runner that records its arguments and ends at once
@@ -46,7 +50,7 @@ class Repo(unittest.TestCase):
                         AGROUTER_CONFIG_DIR=str(base / 'no-router-config'),
                         AUTOPILOT_CONFIG=str(base / 'no-autopilot-config'),
                         AUTOPILOT_STATE_DIR=str(base / 'state'), PYTHONUTF8='1',
-                        AUTOPILOT_WAKE='off')
+                        AUTOPILOT_WAKE='off', **autopilot_ready.NO_SANDBOX_CHECK)
         patcher = unittest.mock.patch.dict(os.environ, {'RALPHEX_CONFIG_DIR': self.env['RALPHEX_CONFIG_DIR']})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -66,6 +70,7 @@ class Repo(unittest.TestCase):
 
     def start_plan(self, *flags, args=('--desc', 'add caching'), env_extra=None):
         """Start `plan` with a runner that records its argv; (session.json, runner argv)."""
+        autopilot_ready.configs(self.repo)
         base = Path(self.tmp.name)
         fake = base / ('fake-cli.py' if os.name == 'nt' else 'fake-cli')
         fake.write_text(f'#!{sys.executable}\n' + ARGS_RUNNER, encoding='utf-8')
@@ -84,6 +89,7 @@ class Repo(unittest.TestCase):
         if args_file.exists():  # from an earlier start in the same test
             args_file.unlink()
         env = dict(self.env, AUTOPILOT_CLI=str(fake), AUTOPILOT_NO_ROUTER='1',
+                   AUTOPILOT_LAUNCH_METHOD='popen', AUTOPILOT_SLEEP_GUARD='off',
                    AUTOPILOT_BACKOFF='0', AUTOPILOT_CODEX_LOGIN_OK='1',
                    AUTOPILOT_DRIVER_DIR=str(DRIVER.parent), FAKE_ARGS=str(args_file),
                    PATH=str(fakebin) + os.pathsep + os.environ['PATH'])
@@ -95,12 +101,18 @@ class Repo(unittest.TestCase):
         start = self.drive('plan', *args, '--max-restarts', '0', *flags, env=env)
         meta = json.loads((Path(start['state_dir']) / 'session.json').read_text(encoding='utf-8'))
         deadline = time.time() + 30
-        while not args_file.exists() and time.time() < deadline:
+        # the file exists before the runner writes its text: wait for the text
+        while time.time() < deadline and not (args_file.exists() and args_file.stat().st_size):
             time.sleep(0.1)
         runner = json.loads(args_file.read_text(encoding='utf-8'))
         state = Path(start['state_dir']) / 'state.json'
-        while time.time() < deadline and json.loads(state.read_text(encoding='utf-8')).get(
+        # read_json: on Windows a replace of the file briefly denies access
+        while time.time() < deadline and common.read_json(state, {}).get(
                 'status') not in ('done', 'failed', 'stopped'):
+            time.sleep(0.1)
+        # Windows cannot remove the temp folder while the supervisor has its log open
+        while os.name == 'nt' and time.time() < deadline \
+                and common.pid_alive(start['supervisor_pid']):
             time.sleep(0.1)
         return meta, runner
 
@@ -110,27 +122,29 @@ class DocsLayout(Repo):
     def test_empty_repository(self):
         found = layout.detect_layout(str(self.repo))
         self.assertEqual({name: f['exists'] for name, f in found['folders'].items()},
-                         dict.fromkeys(('designs', 'plans', 'completed', 'backlog',
-                                        'architecture'), False))
+                         dict.fromkeys(('designs', 'designs_completed', 'plans', 'completed',
+                                        'backlog', 'architecture'), False))
         self.assertEqual(found['folders']['plans']['path'], 'docs/plans')
         self.assertEqual(found['plans_dir_source'], 'default')
-        self.assertTrue(found['folders']['architecture']['optional'])
+        self.assertEqual([name for name, f in found['folders'].items() if f.get('optional')],
+                         ['designs_completed', 'architecture'])
         self.assertEqual(found['missing'], EMPTY_MISSING)
         self.assertEqual(found['context_files'], [])
         self.assertEqual(found['problems'], [])
         self.assertFalse(any(found['files'].values()))
 
     def test_each_folder_is_detected(self):
-        for name, path in (('designs', 'docs/designs'), ('plans', 'docs/plans'),
-                           ('completed', 'docs/plans/completed'), ('backlog', 'docs/backlog'),
-                           ('architecture', 'docs/architecture')):
+        for name, path in (('designs', 'docs/designs'),
+                           ('designs_completed', 'docs/designs/completed'),
+                           ('plans', 'docs/plans'), ('completed', 'docs/plans/completed'),
+                           ('backlog', 'docs/backlog'), ('architecture', 'docs/architecture')):
             with self.subTest(folder=name):
                 (self.repo / path).mkdir(parents=True)
                 found = layout.detect_layout(str(self.repo))
                 self.assertTrue(found['folders'][name]['exists'])
                 self.assertNotIn(path, found['missing'])
-                # the optional architecture folder is never missing
-                self.assertNotIn('docs/architecture', found['missing'])
+                for optional in ('docs/architecture', 'docs/designs/completed'):  # never missing
+                    self.assertNotIn(optional, found['missing'])
         self.assertEqual(layout.detect_layout(str(self.repo))['missing'], ['docs/backlog/README.md'])
         self.write('docs/backlog/README.md', '# Backlog\n')
         found = layout.detect_layout(str(self.repo))
@@ -179,6 +193,7 @@ class DocsLayout(Repo):
         # the plans folder holds completed/, so it needs no .gitkeep
         self.assertFalse((self.repo / 'docs/plans/.gitkeep').exists())
         self.assertFalse((self.repo / 'docs/architecture').exists())
+        self.assertFalse((self.repo / 'docs/designs/completed').exists())
         readme = (self.repo / 'docs/backlog/README.md').read_text(encoding='utf-8')
         self.assertTrue(readme.startswith('# Backlog navigation\n'))
         for heading in layout.BACKLOG_HEADINGS.values():
@@ -237,6 +252,7 @@ class PlanContext(Repo):
         prompt, extra = sessions.plan_prompt('add caching ', str(self.repo))
         self.assertTrue(prompt.startswith('add caching Autopilot context: Side findings:'), prompt)
         self.assertIn('backlog item in docs/backlog/', prompt)
+        self.assertIn('its own new folder from mktemp -d', prompt)
         self.assertEqual(extra, {'context': {'files': [], 'backlog': 'docs/backlog'}})
         self.write('CLAUDE.md')
         self.write('docs/architecture/overview.md')

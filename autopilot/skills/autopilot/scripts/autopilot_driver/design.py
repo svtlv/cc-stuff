@@ -1,9 +1,11 @@
 """Design (epic) files: the steps (stories), `design check`, dependency waves and the step table."""
+import hashlib
 import re
 from pathlib import Path
 
-from .common import emit
-from .plancheck import FENCE_RE
+from . import layout
+from .common import emit, one_line
+from .plancheck import scan
 
 # at most this many steps plan, run or merge at the same time (rate limits; not a setting)
 MAX_ACTIVE = 3
@@ -35,23 +37,6 @@ SECTIONS = (
     ('Open questions', r'open questions\b'),
     ('Decision log', r'decision log\b'),
 )
-
-
-def scan(lines):
-    """(number, line, in_fence) per line; a fence line itself counts as inside."""
-    fence = None
-    for number, line in enumerate(lines, 1):
-        m = FENCE_RE.match(line)
-        if fence:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
-                fence = None
-            yield number, line, True
-            continue
-        if m:
-            fence = m.group(1)
-            yield number, line, True
-            continue
-        yield number, line, False
 
 
 def headings(lines):
@@ -302,6 +287,34 @@ def check_design(path, data=None):
             'waves': waves(steps)}
 
 
+def blob_hash(data):
+    """The Git blob hash of a file's bytes (what `git hash-object` gives without filters)."""
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def flow_design_rel(path, info):
+    """The path of a design file in the repository of a flow (layout.rel). After design start
+    the epic file lives in the epic worktree: it has the same path there."""
+    root = (info.get('epic') or {}).get('worktree')
+    if not root or Path(root).resolve() not in Path(path).resolve().parents:
+        root = info['repo']
+    return layout.rel(root, path)
+
+
+def design_problem(info, rel, data):
+    """Why design start must not take these bytes of the file rel, or None."""
+    accepted = info.get('accepted_design') or {}
+    if not accepted.get('blob'):
+        return ('the epic has no accepted revision: ask the design-review question (question '
+                'add --approve-design FILE) and get it approved first')
+    if accepted.get('path') != rel:
+        return f"the accepted epic is {accepted.get('path')}, not {rel}"
+    if blob_hash(data) != accepted['blob']:
+        return (f'the epic {rel} changed after its approval: ask the design-review question '
+                'again for this revision')
+    return None
+
+
 def cell(text):
     return str(text).replace('|', '\\|').replace('\n', ' ').strip()
 
@@ -376,6 +389,13 @@ def render_steps(text, steps, states=None):
     return nl.join(lines)
 
 
+def story_text(text):
+    """The design text without what its story table says, with plain line ends: two texts with
+    the same story_text differ only in that output."""
+    text = text.replace('\r\n', '\n')
+    return render_steps(text, parse_steps(text)[0])
+
+
 def split_row(line):
     """The cells of one Markdown table row; an escaped pipe stays in its cell."""
     row = line.strip()
@@ -433,10 +453,6 @@ def step_questions(text, sid):
     return out
 
 
-def flat(text):
-    return ' '.join(str(text or '').split())
-
-
 def step_brief(text, sid, design_path, limit=SCOPE_LIMIT):
     """The plan description of step sid of a design, in one line; None for an unknown id.
 
@@ -449,23 +465,23 @@ def step_brief(text, sid, design_path, limit=SCOPE_LIMIT):
     if step is None:
         return None
     label = f"{step['keyword']} {step['id']}"
-    scope = flat(step['scope'])
+    scope = one_line(step['scope'])
     if len(scope) > limit:
         scope = scope[:limit].rstrip() + ' ... (the rest is in the epic)'
     deps = step['depends_on']
-    parts = [f"{label} — {flat(step['title'])}, one story of the epic {design_path}: read "
+    parts = [f"{label} — {one_line(step['title'])}, one story of the epic {design_path}: read "
              f'its section "### {label}" and the parts of the epic it names.']
     if scope:
         parts.append(f'Scope: {scope}')
     parts.append('Depends on: ' + (f"{', '.join(deps)} (merged before this story starts)."
                                    if deps else 'none.'))
     if step['done_when']:
-        parts.append(f"Done when: {flat(step['done_when']).rstrip('.')}.")
+        parts.append(f"Done when: {one_line(step['done_when']).rstrip('.')}.")
     questions = step_questions(text, step['id'])
     if questions:
         parts.append('Open questions assigned to this story (settle each one in the plan and '
                      'record the answer): ' + ' '.join(
-                         f'({n}) ' + '; '.join(f'{flat(k)}: {flat(v)}' for k, v in q.items())
+                         f'({n}) ' + '; '.join(f'{one_line(k)}: {one_line(v)}' for k, v in q.items())
                          for n, q in enumerate(questions, 1)) + '.')
     return ' '.join(parts)
 

@@ -1,4 +1,5 @@
-"""The flow commands: flow start, kind, status, claim, release and stop; design check and step.
+"""The flow commands: flow start, kind, status, claim, release, stop and cleanup; design check
+and step.
 
 `flow kind` records the triage result of a pending flow once. `flow stop` stops a whole
 flow: the flow becomes `stopping`, so start_session refuses every new runner launch of it;
@@ -7,13 +8,16 @@ the runner sessions stop (at once, or after their current task) and the flow bec
 """
 import time
 
+from pathlib import Path
+
 from . import common
-from .common import die, log_decision, now
-from . import design, questions
+from .common import die, log_decision, now, one_line
+from . import chataccount, design, gate, questions, waiting, watchdogjob
+from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
     edit_flow, FIRST_STAGE, flow_sessions, FlowError, KINDS, load_flow, PENDING, release,
-    run_flow_command, set_step, start_flow, status, step_id, with_lease, claim)
+    run_flow_command, set_step, start_flow, step_id, with_lease, claim)
 from .gitlock import idle_git_lock
 
 
@@ -35,6 +39,15 @@ def set_kind(flow, kind, reason=None):
     flow_note(flow, 'triage: ' + ('one story (simple)' if kind == 'simple' else 'an epic (complex)'),
               reason)
     return {'flow': flow, 'kind': kind, 'stage': FIRST_STAGE[kind]}
+
+
+def set_publish_choice(flow, mode, draft=False):
+    """Record what the user chose in the chat for the publish of a single run: `publish` reads it
+    from flow.json, so a worker that continues the flow after a kill keeps the choice."""
+    with edit_flow(flow) as info:
+        info['publish_choice'] = {'mode': mode, 'draft': draft}
+    flow_note(flow, f'publish choice: mode {mode}' + (', draft' if draft else ''), by='user')
+    return {'flow': flow, 'publish_choice': {'mode': mode, 'draft': draft}}
 
 
 def live_steps(flow):
@@ -124,12 +137,22 @@ def cmd_flow_start(args):
     repo = common.git_root()
     if not repo:
         die('not inside a git repository')
-    task = ' '.join((args.task or '').split())
+    task = one_line(args.task)
     if not task:
         die('--task is empty')
+    plan = Path(args.plan).resolve() if args.plan else None
+    if plan and not plan.is_file():
+        die(f'--plan: no such file: {args.plan}')
+    # a new flow is new work: before the first change, with the runner flags of the request
+    gate.require_ready(repo, getattr(args, 'cli_args', ()))
 
     def start():
-        info = start_flow(args.kind, task, repo, base_branch=args.base)
+        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan,
+                          path_rule=True)
+        # a switch before the first `flow next` is then a switch too
+        if info['owner']:
+            chataccount.record_chat(info['flow'], info['owner'])
+        watchdogjob.session_start(common.flow_dir(info['flow']))  # it wakes an idle flow
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],
@@ -143,11 +166,19 @@ def cmd_flow_kind(args):
     run_flow_command(set_kind, args.flow, args.kind, args.reason)
 
 
+def cmd_flow_publish_choice(args):
+    run_flow_command(set_publish_choice, args.flow, args.mode, args.draft)
+
+
 def cmd_flow_status(args):
     def current():
         settle_stop(args.flow)
-        return status(args.flow)
+        return waiting.status_view(args.flow)
     run_flow_command(current)
+
+
+def cmd_flow_cleanup(args):
+    run_flow_command(clean_flow, args.flow)
 
 
 def cmd_flow_stop(args):

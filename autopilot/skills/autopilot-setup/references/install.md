@@ -9,8 +9,10 @@ Both tools come from the user's own forks:
 
 Both tools ship ready-made release binaries. Install them only the way the
 operating system expects: Homebrew on macOS, a `.deb` or `.rpm` package on
-Linux, and the PowerShell installer on Windows. Never use `go install`, and
-never ask the user to install Go.
+Linux, and the PowerShell installer on Windows. Never use `go install` for
+ralphex or agrouter, and never ask the user to install Go for them. A
+repository that builds Go code needs Go: that is a repository tool
+(`tool-check.md`).
 
 `doctor --json --latest` reports the installed and the newest versions;
 `doctor --json --updates` adds the `updates` list the other skills offer at
@@ -45,7 +47,7 @@ The OS way for a new install:
 | Linux (Debian, Ubuntu) | `.deb` from the release, then `sudo apt install ./<file>.deb` ("Linux Packages") | install the newer package the same way |
 | Linux (Fedora, RHEL) | `.rpm` from the release, then `sudo dnf install ./<file>.rpm` | install the newer package the same way |
 | Linux / macOS without a package manager | `curl -fsSL https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install.sh \| sh` (installs to `~/.local/bin`; `RALPHEX_VERSION=<tag>` pins) | rerun the installer |
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install-windows.ps1 \| iex` (installs to `%LOCALAPPDATA%\Programs\ralphex`) | rerun the installer |
+| Windows (PowerShell) | `irm https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install-windows.ps1 \| iex` (installs to `%LOCALAPPDATA%\Programs\ralphex`). Run it with `pwsh`, else `powershell.exe` without `PSModulePath` (see "Windows PowerShell Commands") | rerun the installer |
 
 Notes:
 
@@ -65,7 +67,33 @@ Notes:
 | Linux (Debian, Ubuntu) | `.deb` from the release, then `sudo apt install ./<file>.deb` ("Linux Packages") | install the newer package the same way |
 | Linux (Fedora, RHEL) | `.rpm` from the release, then `sudo dnf install ./<file>.rpm` | install the newer package the same way |
 | Linux / macOS without a package manager | `curl -fsSL https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install.sh \| sh` (installs to `~/.local/bin`; `AGROUTER_VERSION=<tag>` pins) | rerun the installer |
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 \| iex` (installs to `%LOCALAPPDATA%\Programs\agrouter`) | rerun the installer |
+| Windows (PowerShell) | `irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 \| iex` (installs to `%LOCALAPPDATA%\Programs\agrouter`). Run it with `pwsh`, else `powershell.exe` without `PSModulePath` (see "Windows PowerShell Commands") | rerun the installer |
+
+## Windows PowerShell Commands
+
+Windows installs run in PowerShell. A `PSModulePath` that PowerShell 7
+(`pwsh`) set breaks Windows PowerShell 5.1 (`powershell.exe`): its core
+commands, such as `Get-FileHash`, fail to load. Use this order:
+
+1. Run the command with `pwsh` when `pwsh` exists.
+2. Else run it with `powershell.exe` and remove `PSModulePath` from its
+   environment first.
+
+```sh
+# Git Bash (pwsh exists)
+pwsh -NoProfile -Command 'irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 | iex'
+# Git Bash (no pwsh): drop PSModulePath for this one command
+env -u PSModulePath powershell.exe -NoProfile -Command 'irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 | iex'
+```
+
+```powershell
+# PowerShell 7 session
+pwsh -NoProfile -Command 'irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 | iex'
+# Windows PowerShell 5.1 session (no pwsh): drop PSModulePath for this session
+Remove-Item Env:PSModulePath; irm https://raw.githubusercontent.com/svtlv/agrouter/master/scripts/install-windows.ps1 | iex
+```
+
+For ralphex.windows, use the `install-windows.ps1` URL from its row.
 
 ## Linux Packages
 
@@ -86,8 +114,8 @@ sudo apt install "$dir/agrouter_1.0.2_linux_amd64.deb"
 
 Without `gh`, use `curl -fsSLO https://github.com/svtlv/<repo>/releases/download/<tag>/<file>`.
 The packages install `/usr/bin/<command>` (`via` = `package`). `sudo` asks
-for a password: run the install in the user's terminal when the host cannot
-answer it, then rerun `doctor`.
+for a password: when the host cannot answer it, follow "When Setup Cannot
+Install a Tool" in `tool-check.md`.
 
 ## Replacing a Go Copy
 
@@ -121,10 +149,20 @@ The router runs `claude` and/or `codex`. Check `doctor.tools`:
 | `claude` | Claude executor, or routing may pick Claude | `claude auth status --json`; log in with `claude auth login` |
 | `codex` | Codex executor, external Codex review, or routing may pick Codex | `codex login status` |
 
-When one CLI is not installed or not wanted, disable it for routing in the
-local router config (`[cli.codex] enabled = false`), so the router never
-picks it. Installing the CLIs themselves is outside this skill; give the
-official install link and continue.
+Setup installs an agent CLI as it installs each tool: show the command, ask,
+run it after a yes and check again ("Install" in `tool-check.md`). `AP tools`
+gives the command of the system:
+
+| System | `claude` | `codex` |
+|---|---|---|
+| macOS (Homebrew) | `brew install --cask claude-code` | `brew install --cask codex` |
+| Windows | `winget install Anthropic.ClaudeCode` | `winget install OpenAI.Codex` |
+| Linux | `curl -fsSL https://claude.ai/install.sh \| bash` | `npm install -g @openai/codex` |
+
+With no command (no Homebrew or no winget), give the official `link` of the
+row. One usable agent is sufficient, so the second CLI is optional. When one
+CLI is not installed or not wanted, disable it for routing in the local
+router config (`[cli.codex] enabled = false`), so the router never picks it.
 
 ## Verifying
 
@@ -132,9 +170,14 @@ official install link and continue.
 |---|---|---|
 | Runner | `ralphex.windows --version` | `ralphex vX.Y.Z-windows.N` |
 | Router | `agrouter --version` | `vX.Y.Z` |
-| Router key and routing (Unix) | `agrouter --cli claude -p "rename one local variable" < /dev/null` | one JSON line with `cli`, `model`, `effort` |
-| Router key and routing (PowerShell) | `'' \| agrouter --cli codex -p "rename one local variable"` (pick the usable CLI) | one JSON line with `cli`, `model`, `effort` |
+| Router key and routing (Unix) | `agrouter --cli <usable CLI> -p "rename one local variable" < /dev/null` | one JSON line with `cli`, `model`, `effort` and no `reason` |
+| Router key and routing (PowerShell) | `'' \| agrouter --cli <usable CLI> -p "rename one local variable"` | one JSON line with `cli`, `model`, `effort` and no `reason` |
 
-The routing check makes one paid classifier request; say so before running
-it. Exit `2` with a config message means a config error; an authentication
-error means a wrong key.
+`<usable CLI>` is `claude` or `codex`, the one that is installed and logged
+in.
+
+The routing check makes paid classifier requests; say so before running it.
+A `reason` field in the JSON means that the routing failed, also with exit
+code `0`: `--cli` leaves the CLI known, so agrouter does not stop. The code
+`classifier_unauthorized` means a wrong key. Exit `2` with a config message
+means a config error.

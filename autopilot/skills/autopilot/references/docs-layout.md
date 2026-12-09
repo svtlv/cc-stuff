@@ -7,6 +7,7 @@ and the backlog README skeleton.
 | Folder | Holds | Made by |
 |---|---|---|
 | `docs/designs/` | Epics: `<YYYYMMDD>-<slug>.md` design documents | the design worker |
+| `docs/designs/completed/` | Finished epics | `AP design publish` |
 | `docs/plans/` (the runner's `plans_dir`) | Stories: one ralphex plan per story or SIMPLE task | `AP plan` |
 | `docs/plans/completed/` | Plans that the runner finished and moved | the runner |
 | `docs/backlog/` | Backlog items and `README.md` (`backlog.md`) | `AP backlog add` |
@@ -19,6 +20,14 @@ them when it picks a plan, and it moves finished ones to `completed/`. An
 epic in that folder would show up as a plan. So `docs/designs/` is never
 inside `plans_dir`. `AP layout` reports a `plans_dir` that holds
 `docs/designs/` as a problem.
+
+## Finished Epics
+
+When every story is `done`, `AP design publish` moves the epic to
+`docs/designs/completed/` and corrects the links to it. The final pull
+request brings the move to the base branch. "The Completed Epic" in
+`driver.md` has the rules. `AP layout` shows the folder as
+`designs_completed`. It is optional: `--create` does not make it.
 
 ## Context Files
 
@@ -36,7 +45,7 @@ terms. The driver commands and JSON keep `design` and `step`.
 
 | Term | Artifact | Where |
 |---|---|---|
-| Epic | a design document | `docs/designs/<YYYYMMDD>-<slug>.md` |
+| Epic | a design document | `docs/designs/<YYYYMMDD>-<slug>.md`, finished: `docs/designs/completed/<YYYYMMDD>-<slug>.md` |
 | Story | one implementation step of the epic = one ralphex plan | `### Story <id> — <title>` in the epic, then `docs/plans/<YYYYMMDD>-<slug>.md` |
 | Task | one `### Task N:` section of a plan | inside the plan file |
 

@@ -4,10 +4,14 @@ import tempfile
 from pathlib import Path
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import backlog, common, design, flowwatch, limits, publish, questions  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    backlog, common, design, flowwatch, limits, questions, remotes)
 from test_autopilot_flowwatch import Clocked  # noqa: E402
 
 
@@ -106,12 +110,12 @@ class RemoteUrls(unittest.TestCase):
                           ('gitea.local:o/r.git', 'gitea.local'),
                           ('/local/path/r.git', None), ('', None)):
             with self.subTest(url=url):
-                self.assertEqual(publish.url_hostname(url), host)
+                self.assertEqual(remotes.url_hostname(url), host)
 
     def test_the_tool_of_a_remote(self):
-        self.assertEqual(publish.remote_host('git@github.com:o/r.git'), 'github')
-        self.assertEqual(publish.remote_host('https://gitlab.com/o/r.git'), 'gitlab')
-        self.assertIsNone(publish.remote_host('https://example.com/o/r.git'))
+        self.assertEqual(remotes.remote_host('git@github.com:o/r.git'), 'github')
+        self.assertEqual(remotes.remote_host('https://gitlab.com/o/r.git'), 'gitlab')
+        self.assertIsNone(remotes.remote_host('https://example.com/o/r.git'))
 
 
 if __name__ == '__main__':

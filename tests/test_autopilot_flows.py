@@ -10,12 +10,17 @@ import types
 import unittest
 import unittest.mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from autopilot_driver import common, flows, place, worktree  # noqa: E402
+import autopilot_ready  # noqa: E402
+from autopilot_driver import common, flows, layout, worktree  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
+from test_autopilot import prepare_worktree  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_v2 import Repo  # noqa: E402
 
@@ -42,13 +47,18 @@ class FlowRepo(Repo):
         for var in HOST_VARS:
             self.env.pop(var, None)
         self.env.update(GIT_ID)
+        ready = autopilot_ready.environment(os.environ['PATH'])
+        self.env.update(ready)
         patcher = unittest.mock.patch.dict(os.environ, {
-            'AUTOPILOT_STATE_DIR': str(self.state), **GIT_ID})
+            'AUTOPILOT_STATE_DIR': str(self.state), **GIT_ID, **ready,
+            'AGROUTER_CONFIG_DIR': self.env['AGROUTER_CONFIG_DIR'],
+            'AUTOPILOT_CONFIG': self.env['AUTOPILOT_CONFIG']})
         patcher.start()
         self.addCleanup(patcher.stop)
         for var in HOST_VARS:
             os.environ.pop(var, None)  # patch.dict puts them back after the test
         self.write('README.md', 'readme\n')
+        autopilot_ready.configs(self.repo)
         git(self.repo, 'add', '.')
         git(self.repo, 'commit', '-qm', 'init')
         self.branch = git(self.repo, 'branch', '--show-current')
@@ -77,7 +87,7 @@ class FlowRepo(Repo):
     def approve(self, flow, rel=DESIGN):
         """Record the epic file as approved (what a yes to the design-review question does)."""
         path = self.repo / rel
-        return flows.accept_design(flow, {'path': flows.design_rel(path, self.repo),
+        return flows.accept_design(flow, {'path': layout.rel(self.repo, path),
                                           'blob': flows.blob_hash(path.read_bytes())}, 'user')
 
     def design_flow(self, text=COMPLETE, kind='complex'):
@@ -519,7 +529,7 @@ class FlowBaseline(FlowRepo):
         out = self.ap('place', '--plan', str(plan), '--flow', flow)
         self.assertEqual(out['options'][0]['moves'],
                          ['README.md', 'docs/plans/20261201-add-cache.md', 'src/new.py'])
-        wt = place.prepare_worktree(str(self.repo), plan, [], baseline=worktree.flow_baseline(flow))
+        wt = prepare_worktree(str(self.repo), plan, [], baseline=worktree.flow_baseline(flow))
         self.assertEqual(wt['moved'], ['README.md', 'docs/plans/20261201-add-cache.md',
                                        'src/new.py'])
         self.assertEqual(wt['kept_here'], [])

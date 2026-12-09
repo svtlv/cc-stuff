@@ -41,6 +41,11 @@ def file_state(path):
             return None
     except OSError:
         return None
+    return bytes_state(data)
+
+
+def bytes_state(data):
+    """The file_state of a file with these bytes."""
     return hashlib.sha1(data).hexdigest()[:16]
 
 
@@ -72,7 +77,10 @@ def flow_baseline(flow):
     if not flow:
         return None
     if common.FLOW_ID_RE.fullmatch(flow):
-        info = read_json(state_root() / 'flows' / flow / 'flow.json', {}) or {}
+        folder = state_root() / 'flows' / flow
+        if not (folder / 'flow.json').exists():
+            common.on_missing(folder)
+        info = read_json(folder / 'flow.json', {}) or {}
         if isinstance(info.get('baseline'), dict):
             return info['baseline']
     root = state_root() / 'sessions'
@@ -85,17 +93,58 @@ def flow_baseline(flow):
     return None
 
 
+# the run logs and session files of the runner
+RUNNER_PROGRESS = '.ralphex/progress/'
+# the folders of the runner: no move or commit takes them, also with no .ralphex/.gitignore.
+# A resume of the runner finds its session there.
+RUNNER_DIRS = (RUNNER_PROGRESS, '.ralphex/worktrees/')
+
+
+def without_runner(paths):
+    """The paths outside RUNNER_DIRS (repository paths as Git prints them), in their order."""
+    return [p for p in paths if not p.startswith(RUNNER_DIRS)]
+
+
+def runner_dirs(paths):
+    """The folders of RUNNER_DIRS that hold one of the paths."""
+    return [d for d in RUNNER_DIRS if any(p.startswith(d) for p in paths)]
+
+
+def git_ignores(top, path):
+    """True when an ignore rule of Git covers path of the work tree top, also with a tracked
+    file there."""
+    return common.run_quiet(['git', 'check-ignore', '-q', '--no-index', '--', path],
+                            cwd=str(top))[0] == 0
+
+
+def staged_paths(folder, paths):
+    """(staged, None): the paths whose index entry in folder differs from HEAD, for a commit of
+    only these. (None, the output of git) when git fails.
+
+    No paths give no result: git would list the whole index for an empty list.
+    """
+    if not paths:
+        return [], None
+    code, out = common.run_quiet(
+        ['git', 'diff', '--cached', '--name-only', '--no-renames', '-z', '--', *paths],
+        cwd=str(folder), timeout=60, stderr='on-failure')
+    if code != 0:
+        return None, out
+    return [p for p in out.split('\0') if p], None
+
+
 def session_changes(repo, baseline):
     """What a move to a new worktree takes: {'move': [...], 'keep': [...]}.
 
     move: files changed or created since the flow started; they go to the worktree and this
     checkout gets them back as in HEAD. keep: files that had changes before the flow and changed
     again; they are copied, but stay here too, because the earlier changes are not the flow's.
-    Files that only had changes before the flow are not touched.
+    Files that only had changes before the flow are not touched, and RUNNER_DIRS never are.
     """
     now_ = dirty_snapshot(repo)
-    move = sorted(p for p in now_ if p not in baseline)
-    keep = sorted(p for p in now_ if p in baseline and baseline[p] != now_[p])
+    names = without_runner(now_)
+    move = sorted(p for p in names if p not in baseline)
+    keep = sorted(p for p in names if p in baseline and baseline[p] != now_[p])
     return {'move': move, 'keep': keep, 'state': now_}
 
 
@@ -133,7 +182,8 @@ def restore_paths(repo, paths):
         if code != 0:
             problems.append(out[-200:])
     if new:
-        common.run_quiet(['git', 'rm', '-q', '--cached', '--ignore-unmatch', '--', *new], cwd=repo)
+        # -f: also a file that changed after it was staged
+        common.run_quiet(['git', 'rm', '-qf', '--cached', '--ignore-unmatch', '--', *new], cwd=repo)
     for p in new:
         f = repo / p
         try:

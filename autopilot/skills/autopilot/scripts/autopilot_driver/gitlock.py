@@ -25,6 +25,14 @@ def idle_git_lock(flow):
         lock.__exit__(None, None, None)
 
 
+def git_guard(flow):
+    """The lock factory of a Git change of a single run or run --new-worktree: git_lock of a
+    flow that has a flow.json, else no lock."""
+    if flow and load_flow(flow) is not None:
+        return lambda: git_lock(flow)
+    return contextlib.nullcontext
+
+
 def publish_lock(flow, step):
     """One publish or merge of a story at a time, so the recorded commit is the last pushed one.
 

@@ -14,6 +14,7 @@ from .common import now, read_json, state_root, write_json
 from .ini import router_log_path
 
 PIDS_FILE = 'router-pids.json'
+KEPT_LOG = 'router-kept.log'  # the log of a worktree that the clean-up removed
 MAX_PIDS = 5000  # pids kept per session
 SELECTION_LINE_RE = re.compile(r'^(\S+) pid=(\d+) agrouter: selection: (\{.*\})\s*$')
 LINE_PID_RE = re.compile(r'\bpid=(\d+) agrouter: selection: ')
@@ -24,10 +25,10 @@ WINDOWS_PROCESSES = ('Get-CimInstance Win32_Process | ForEach-Object '
 def process_table():
     """{pid: parent pid} of every process, or {} when the table cannot be read."""
     if common.WINDOWS:
-        argv = ['powershell', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESSES]
+        argv, env = common.powershell_command(WINDOWS_PROCESSES)
     else:
-        argv = ['ps', '-A', '-o', 'pid=,ppid=']
-    code, out = common.run_quiet(argv, timeout=20)
+        argv, env = ['ps', '-A', '-o', 'pid=,ppid='], None
+    code, out = common.run_quiet(argv, timeout=20, env=env)
     if code != 0:
         return {}
     table = {}

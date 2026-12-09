@@ -2,50 +2,101 @@
 
 The linked records contain the requirements, status, and owner decisions. This order follows their recorded priorities. It does not change the feature step IDs or authorize implementation. Each item stays in `docs/backlog/<YYYYMMDD>-<slug>.md` until the fixing commit removes it.
 
-## First: supervisor survival (`worth: yes`)
-
-1. [Keep the supervisor alive when the host ends the chat](20261202-autopilot-supervisor-dies-with-chat.md) (P1).
-   Prove the host-lifetime cause. Keep ralphex running during a limit wait; preserve the separate account-switch restart rule.
-
 ## Next: remaining fixes and features (`worth: yes`)
 
-2. [Continue after a Claude account switch](20261203-autopilot-account-switch-stalls-flow.md) (P1).
-   Restart an old-account wait only after the account and quota check. This depends on persistent ralphex resume and phase skipping.
-3. [Continue at the limit reset](20261204-autopilot-flow-no-auto-continue-after-limit.md) (P1).
-   Arrange a wake-up outside the limited chat. Run the account and quota check before recovery.
-4. [Route autopilot subagents through agrouter](20261201-autopilot-agrouter-subagent-model-routing.md) (P2).
-   Feature step 1: select the model and effort for each subagent, with a host-default fallback.
-5. [Add background partner mode](20261201-partner-background-mode.md) (P2).
+1. [Add background partner mode](20261201-partner-background-mode.md) (P2).
    Feature step 3: select the mode in a design. Complete it before feature step 2 below.
-6. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
+2. [Use a partner as a flow expert](20261201-autopilot-partner-flow-expert.md) (P2).
    Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
-7. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
+3. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
-8. [Move design-stage changes to the epic branch](20261202-autopilot-design-source-file-cleanup.md) (P2).
-   Move all flow changes, not only the design. Keep changes that existed before the flow in the source checkout.
-9. [Give queued prompts a safety deadline](20261202-autopilot-flow-prompt-safety-deadline.md) (P2).
-   Cover a worker that never adds its question. Keep the normal queue-head timer after admission.
-10. [Stop after a task has its commit](20261202-autopilot-stop-after-task-before-commit.md) (P2).
-    Checked boxes alone do not prove committed work.
-11. [Forward Codex session resumes through the wrapper](20261203-autopilot-codex-wrapper-resume.md) (P2).
-    Verify all three wrappers and the real CLI path. Coordinate with persistent ralphex resume; do not pin a model.
-12. [Start the Windows runner without a console window](20261203-autopilot-windows-runner-console-window.md) (P2).
-    Preserve stop, review-break, and restart behavior.
-13. [Use the ralphex design step to write an epic](20261207-autopilot-use-ralphex-design-step.md) (P2).
-    Needs ralphex.windows v1.7.0-windows.7 or newer. Keep the design check, the epic branch, and the parallel stories in autopilot.
-14. [Close review test gaps and small duplicates](20261202-autopilot-review-test-gaps.md) (P3).
-15. [Avoid a task-start line after all tasks finish](20261202-autopilot-task-line-after-all-done.md) (P3).
-16. [Use a clean PowerShell module path](20261203-autopilot-windows-powershell-module-path.md) (P3).
-17. [Open a ready PR after completed tasks and reviews](20261203-autopilot-ready-pr-after-stopped-run.md) (P3).
-    Keep a draft when reviews did not finish. Checked boxes alone do not make a stopped run complete.
+4. [Use the ralphex design step to write an epic](20261207-autopilot-use-ralphex-design-step.md) (P2).
+   Needs ralphex.windows v1.7.0-windows.7 or newer. Keep the design check, the epic branch, and the parallel stories in autopilot.
+5. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+   `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
+6. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+   The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
+7. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+   A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
 
-- [Refuse a story branch left by another epic](20261202-autopilot-stale-story-branch-reuse.md) (P3).
-  Keep this separate from agreed fixes. A future guard must still permit recovery of this flow's interrupted worktree creation.
+- [Log a missing session after a second resume on the new account](20261208-autopilot-gone-session-after-second-resume.md) (P3).
+- [Carry the newer conversation after a switch back to an earlier account](20261208-autopilot-carry-older-copy-after-switch-back.md) (P3).
+  After A, B, A, the folder of A keeps its older file.
+- [Tell apart accounts that log in with a token or an API key](20261206-autopilot-account-record-token-logins.md) (P3).
+  The account record holds no token, so these logins all read as `default`. A non-secret hash label is a possible fix.
 
 ## Existing plans
 
 [Autopilot 2.0.0](../plans/20261201-autopilot-2-orchestrator.md) reached the default branch in [PR #2](https://github.com/svtlv/cc-stuff/pull/2). Its post-completion checks still require real SIMPLE and COMPLEX flows, Codex with and without subagents, host plugin validation, and cross-platform CI evidence. The checked implementation tasks do not prove those manual checks.
 
-The runner-lifetime, account-switch, and reset-wake items have different required results. Persistent ralphex resume is a cross-repository dependency, not a duplicate or completed work on this branch. Keep their individual acceptance criteria and the owner's feature step IDs.
+Persistent ralphex session resume is a cross-repository dependency, not completed work of this repository. Keep the owner's feature step IDs.
+
+## Actionable (`worth: yes`)
+
+- [Share limits, quota checks and a run cap per account across projects](20261206-autopilot-multi-project-account-limits.md) (P2).
+- [Keep the reason in the router availability update line](20261206-autopilot-router-warning-reason.md) (P3).
+- [Do not report agent text that starts with 'failed:' as a run failure](20261206-autopilot-false-failed-update.md) (P3).
+- [Do not skip a ticked task whose commit is missing after a runner crash](20261206-autopilot-restart-skips-uncommitted-task.md) (P2).
+- [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
+- [Merge the story commits that came after the publish](20261209-autopilot-design-merge-after-publish-commits.md) (P2).
+  `design merge` takes `published_sha`, so a fix commit after the publish stays out of the epic.
+  `publish` records `published_status` `stopped`, and `check_run` needs `done`.
+- [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
+  `AP quota-probe` then adds an agrouter step between the limit episode and the disk record.
+- [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
+  Closes the gap between the driver check and the agrouter config read.
+- [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
+  `install-windows.ps1` fails with `Get-FileHash is not recognized`. Call it by its module name or fall back to `certutil`.
+- [Check the CI result before a story merge](20261206-autopilot-design-merge-checks-ci.md) (P2).
+- [Keep a separate runner account on a manual `AP resume`](20261207-autopilot-resume-moves-separate-runner.md) (P2).
+  With no account switch, the session moves to the account of the command.
+- [Do not read `CLAUDE_CONFIG_DIR=~/.claude` as the default Claude folder](20261207-autopilot-claude-config-dir-default.md) (P3).
+  The Claude CLI reads another account file there, so the runner can use another login.
+- [Let `AP stop` stop a session whose supervisor has not registered yet](20261207-autopilot-stop-during-start.md) (P3).
+  It prints `stopped`, but the runner starts.
+- [Keep the owner chat when a process with no chat id resumes a session](20261207-autopilot-resume-loses-owner.md) (P3).
+- [Keep notification secrets of a run log out of the chat](20261207-autopilot-runner-log-notification-secrets.md) (P2).
+  A ralphex send error can hold a webhook URL, and autopilot shows log lines.
+- [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).
+  Only the check of the repository tools skips the current folder today.
+- [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
+  A config variable of the user can change their results.
+- [Take the URL of a new pull request only from its own line](20261209-autopilot-request-url-of-a-notice.md) (P3).
+  A notice with a link in the output of `gh` or `glab` gives a wrong URL.
+- [Show a notification when the iTerm session of the chat is gone](20261209-autopilot-iterm-missing-session.md) (P3).
+  The wake line is lost, and the driver counts it as sent.
+
+## Later (`worth: later`)
+
+- [Stop the runner gracefully when SIGINT is ignored by the parent shell](20261206-autopilot-stop-with-ignored-sigint.md) (P3).
+- [Keep the prompt timer and its queue question together](20261207-autopilot-held-prompt-timers.md) (P3).
+- [Detect a new Codex login in the same `CODEX_HOME`](20261207-autopilot-codex-login-same-home.md) (P3).
+  First decide if autopilot may read the account id from `auth.json`.
+- [Settle an account switch after a resume of its half-started session](20261207-autopilot-switch-failed-not-settled.md) (P3).
+- [Register the `session-start` hook, or remove it](20261207-autopilot-session-start-hook.md) (P3).
+- [Limit the restarts of a lost session by a worker](20261207-autopilot-worker-restart-has-no-budget.md) (P3).
+- [Simplify the agent rule and the setup lines of doctor](20261208-autopilot-simplify-setup-checks.md) (P3).
+  Four functions hold the agent rule, and doctor keys its setup lines by their text.
+- [Give a run with no flow the Orca chat target](20261208-autopilot-standalone-run-no-orca-chat.md) (P3).
+  In an Orca chat, its wake line is only a desktop notification.
+- [Wake the chat for a question that it never showed](20261209-autopilot-question-never-shown-no-wake-up.md) (P3).
+  With no live session, such a question holds the idle wake-up back.
+- [Wake the chat for a done flow with no final report](20261209-autopilot-done-flow-report-no-wake-up.md) (P3).
+  A limit or a closed chat after the publish leaves no report.
+- [Send the idle wake line when the network check is wrong](20261209-autopilot-idle-wake-wrong-network-check.md) (P3).
+  A firewall can block the public APIs while a gateway works.
+- [Arm a wake-up for a limit that gives its reset only as text](20261208-autopilot-text-reset-gets-no-wake-up.md) (P3).
+  With no disk record of the CLI, such a limit gets no wake-up.
+- [Cancel the login question when the watchdog gives up on a paused run](20261208-autopilot-login-question-after-watchdog-gives-up.md) (P3).
+- [Let the watchdog compare the selected Orca profile](20261208-autopilot-watchdog-ignores-orca-profile.md) (P3).
+  A profile switch with no new chat call moves no run.
+- [Wake a chat that hits a limit while no runner is limited](20261208-autopilot-chat-only-limit-no-wake-up.md) (P3).
+  Only a line of the idle wake-up, which does not know the reset time, can continue such a flow.
+- [Report a config change between two attempts of one supervisor](20261208-autopilot-restart-config-change-not-reported.md) (P3).
+  The restart cannot resume the session, and no decision line says it.
+- [Keep the wake-up of a limited runner on a separate account](20261208-autopilot-wake-up-separate-runner-account.md) (P3).
+- [Give an error line for a `--text-file` that cannot be read](20261209-autopilot-missing-text-file-traceback.md) (P3).
+- [Do not read a heading such as `## Tasks` as a task in the wrong format](20261209-autopilot-plan-check-plural-headings.md) (P3).
+  A correct plan gets a false warning.

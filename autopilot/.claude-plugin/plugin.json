@@ -1,6 +1,6 @@
 {
   "name": "autopilot",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Take a task from idea to a pull request autonomously: the chat orchestrates worker subagents, triages one story or an epic, plans with the user, runs supervised implementations with automatic restarts and live status, runs the stories of an epic in parallel worktrees, records backlog items, plus guided setup of the plan runner and model router.",
   "author": {
     "name": "svtlv",
@@ -27,7 +27,7 @@
     {
       "name": "code-explainer",
       "source": "https://github.com/svtlv/cc-stuff",
-      "reason": "The autopilot skill uses explain-summarize to present the finished plan before asking whether to implement it, and summarize to describe the finished work in the final report."
+      "reason": "The autopilot skills use explain-summarize as the style of each report to the user (such as the explanation of an epic or a plan, and the final report), and summarize for the pull request description."
     }
   ]
 }

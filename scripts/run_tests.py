@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Run the test files in parallel, each one in its own process with its own temporary folder.
+
+    python3 scripts/run_tests.py [--jobs N] [--by-class] [--tests DIR]
+
+It prints one line for each file, the full log of each file that fails, the totals and the skipped
+tests. The exit code is 0 only when each test passed. The tests and the skips are the same as those
+of `python3 -m unittest discover -s tests`.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import NamedTuple
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_JOBS = 4
+LIMIT_S = 75 * 60  # a file that hangs fails with its log, before the CI job ends with no log
+# the test classes (module.Class) that run after all other tests, one at a time
+ALONE = (
+    # a lease that a thread must renew within 1.5 s: a busy machine can stop the thread for longer
+    'test_autopilot_flowwatch.LongCommands',
+)
+
+
+class Job(NamedTuple):
+    """One child process: a test file, only these classes of it (default: all), without those."""
+    name: str
+    file: Path
+    only: tuple = ()
+    skip: tuple = ()
+
+
+class Outcome(NamedTuple):
+    """What a child did. summary is None when the child wrote none."""
+    job: Job
+    ok: bool
+    summary: dict
+    log: str
+    seconds: float
+
+
+def class_name(test):
+    return f'{type(test).__module__}.{type(test).__qualname__}'
+
+
+def flat(suite):
+    """Each test of a suite, in its order."""
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from flat(test)
+        else:
+            yield test
+
+
+def child(file, summary, only, skip, show):
+    """Run the tests of one file, or show only its classes, and write the summary; the exit code."""
+    sys.path[0] = os.getcwd()  # as `python -m unittest` has it
+    found = unittest.TestLoader().discover(str(file.parent), pattern=file.name)
+    tests = [t for t in flat(found)
+             if class_name(t) not in skip and (not only or class_name(t) in only)]
+    if show:
+        ok, data = True, {'classes': list(dict.fromkeys(map(class_name, tests)))}
+    else:
+        runner = unittest.TextTestRunner(verbosity=2,
+                                         warnings=None if sys.warnoptions else 'default')
+        result = runner.run(unittest.TestSuite(tests))
+        ok = result.wasSuccessful()
+        if only and not tests:
+            ok = False
+            print(f'no test of {file.name} is in: {", ".join(only)}')
+        data = {'tests': result.testsRun,
+                'skipped': [[test.id(), reason] for test, reason in result.skipped]}
+    summary.write_text(json.dumps({'ok': ok, **data}), encoding='utf-8')
+    return 0 if ok else 1
+
+
+def run(job, folder, show=False):
+    """Run one child to its end. folder: a new short path, for its temporary files."""
+    folder.mkdir()
+    log, summary = folder.with_suffix('.log'), folder.with_suffix('.json')
+    argv = [sys.executable, str(Path(__file__).resolve()), '--child', str(job.file),
+            '--summary', str(summary)]
+    argv += [f'--only={name}' for name in job.only] + [f'--skip={name}' for name in job.skip]
+    temp = str(folder)
+    start = time.monotonic()
+    with log.open('wb') as out:
+        try:
+            code = subprocess.run(argv + (['--show'] if show else []), stdin=subprocess.DEVNULL,
+                                  stdout=out, stderr=subprocess.STDOUT, timeout=LIMIT_S,
+                                  env=dict(os.environ, TMPDIR=temp, TEMP=temp, TMP=temp)).returncode
+        except subprocess.TimeoutExpired:
+            code = f'none, it ran longer than {LIMIT_S} s'
+    seconds = time.monotonic() - start
+    shutil.rmtree(folder, ignore_errors=True)
+    text = log.read_text(encoding='utf-8', errors='replace')
+    try:
+        data = json.loads(summary.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        data = None
+        text += f'\n{job.name}: the process wrote no summary (exit code {code})\n'
+    return Outcome(job, bool(data and data['ok'] and code == 0), data, text, seconds)
+
+
+class Run:
+    """The jobs of one test run and what it found."""
+
+    def __init__(self, tests, jobs, root):
+        self.files = sorted(tests.glob('test_*.py'))
+        self.jobs, self.root = jobs, root
+        self.count = 0  # the folders that this run made
+        self.done = []
+
+    def folder(self):
+        self.count += 1
+        return self.root / str(self.count)
+
+    def parallel(self, jobs, show=False):
+        """The outcome of each job, as soon as it ends."""
+        with ThreadPoolExecutor(self.jobs) as pool:
+            waiting = [pool.submit(run, job, self.folder(), show) for job in jobs]
+            try:
+                for future in as_completed(waiting):
+                    yield future.result()
+            except BaseException:  # Ctrl-C: the files that did not start yet do not start
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+
+    def report(self, outcome):
+        self.done.append(outcome)
+        data = outcome.summary or {}
+        skips = len(data.get('skipped', ()))
+        print(f"{'ok' if outcome.ok else 'FAILED':6}  {outcome.job.name:50} "
+              f"{data.get('tests', 0):5} tests  {skips:3} skipped  {outcome.seconds:7.1f} s")
+        if not outcome.ok:
+            print(f'----- log of {outcome.job.name} -----\n{outcome.log.rstrip()}\n'
+                  f'----- end of {outcome.job.name} -----')
+        sys.stdout.flush()
+
+    def alone(self, file):
+        """The classes of a file that run alone."""
+        return tuple(name for name in ALONE if name.split('.')[0] == file.stem)
+
+    def class_jobs(self, jobs):
+        """One job for each class of these file jobs."""
+        for outcome in self.parallel(jobs, show=True):
+            if not outcome.ok:
+                self.report(outcome)
+                continue
+            for name in outcome.summary['classes']:
+                short = name.rsplit('.', 1)[-1]
+                yield Job(f'{outcome.job.file.name} {short}', outcome.job.file, only=(name,))
+
+    def all(self, by_class):
+        # the largest files start first, so none of them runs on when all others are done
+        files = sorted(self.files, key=lambda f: f.stat().st_size, reverse=True)
+        jobs = [Job(f.name, f, skip=self.alone(f)) for f in files]
+        if by_class:
+            jobs = list(self.class_jobs(jobs))
+        for outcome in self.parallel(jobs):
+            self.report(outcome)
+        for file in self.files:
+            for name in self.alone(file):
+                self.report(run(Job(f'{name} (alone)', file, only=(name,)), self.folder()))
+
+    def totals(self, seconds):
+        """Print the totals, the skipped tests and the failed jobs; the exit code."""
+        data = [outcome.summary or {} for outcome in self.done]
+        skipped = sorted(pair for d in data for pair in d.get('skipped', ()))
+        failed = [outcome.job.name for outcome in self.done if not outcome.ok]
+        print(f"\nRan {sum(d.get('tests', 0) for d in data)} tests in {len(self.files)} files: "
+              f'{len(skipped)} skipped, {len(failed)} failed runs, {seconds:.1f} s')
+        for test, reason in skipped:
+            print(f'  skipped {test}: {reason}')
+        for name in failed:
+            print(f'  FAILED  {name}')
+        return 1 if failed else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Run the test files in parallel.')
+    parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, MAX_JOBS),
+                        help=f'files at a time (default: the CPU count, {MAX_JOBS} at most)')
+    parser.add_argument('--by-class', action='store_true',
+                        help='run each test class in its own process')
+    parser.add_argument('--tests', type=Path, default=ROOT / 'tests', metavar='DIR',
+                        help='the folder of the test files')
+    for name in ('--child', '--summary'):  # this script starts itself with these
+        parser.add_argument(name, type=Path, help=argparse.SUPPRESS)
+    for name in ('--only', '--skip'):
+        parser.add_argument(name, action='append', default=[], help=argparse.SUPPRESS)
+    parser.add_argument('--show', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.child:
+        return child(args.child, args.summary, args.only, args.skip, args.show)
+    start, root = time.monotonic(), Path(tempfile.mkdtemp(prefix='ap'))
+    try:
+        tests = Run(args.tests.resolve(), max(args.jobs, 1), root)
+        if not tests.files:
+            print(f'no test files in {args.tests}')
+            return 1
+        tests.all(args.by_class)
+        return tests.totals(time.monotonic() - start)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    sys.stdout.reconfigure(errors='backslashreplace')  # a log can hold what the console cannot show
+    sys.exit(main())

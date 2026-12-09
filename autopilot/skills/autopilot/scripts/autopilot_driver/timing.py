@@ -21,7 +21,7 @@ def go_duration(text):
 # How long to wait for the user before taking the recommended answer, and when to remind.
 # None = never auto-answer. Override in ~/.config/autopilot/config [timeouts] (or
 # AUTOPILOT_CONFIG) and with AUTOPILOT_TIMEOUTS="draft=45m,decide=2h,draft.remind=15m";
-# values: 90s, 10m, 1h, never.
+# values: 90s, 10m, 1h, never. `decide = 0` (0s, now) means: do not ask, implement.
 POLICY = {
     'question':  (600, None, 'planner clarifying question'),
     'choice':    (600, None, 'planner multiple choice'),
@@ -29,7 +29,7 @@ POLICY = {
     'draft':     (1800, 600, 'plan draft review'),
     'text':      (None, None, 'free-text prompt without a safe default'),
     'runtime':   (600, None, 'runner prompt during execution (the run is blocked)'),
-    'decide':    (3600, 900, 'implement or stop after the plan explanation'),
+    'decide':    (3600, 900, 'implement or stop after the plan explanation; 0: do not ask'),
     'run_start': (1800, 600, 'start a standalone run'),
     'limit':     (1800, None, 'long rate limit: switch executor or wait'),
     'recovery':  (900, None, 'recovery step that needs a choice'),
@@ -44,11 +44,17 @@ POLICY = {
 }
 
 
+# the reason of an implement decision that `[timeouts] decide = 0` made: nobody was asked
+NOT_ASKED = 'decide = 0'
+
+
 def parse_duration(text):
-    """Seconds for 90s / 10m / 1h / 1h30m / 600; None for never/off/none."""
+    """Seconds for 90s / 10m / 1h / 1h30m / 600; 0 for now; None for never/off/none."""
     text = str(text).strip().lower()
     if text in ('never', 'off', 'none', ''):
         return None
+    if text == 'now':
+        return 0
     if text.isdigit():
         return int(text)
     value = go_duration(text)
@@ -57,9 +63,14 @@ def parse_duration(text):
     return value
 
 
+def global_autopilot_config():
+    """The autopilot config of the user."""
+    return Path(os.environ.get('AUTOPILOT_CONFIG') or Path.home() / '.config/autopilot/config')
+
+
 def autopilot_config_paths(repo=None):
     """Global then repository autopilot config; the repository file wins."""
-    paths = [Path(os.environ.get('AUTOPILOT_CONFIG') or Path.home() / '.config/autopilot/config')]
+    paths = [global_autopilot_config()]
     repo = repo or common.git_root()
     if repo:
         paths.append(Path(repo) / '.autopilot/config')
@@ -77,8 +88,12 @@ def autopilot_config(section):
     return values
 
 
-def load_policy():
-    """{key: {'timeout': s|None, 'remind_before': s|None, 'about': str}} after overrides."""
+def load_policy(bad=None):
+    """{key: {'timeout': s|None, 'remind_before': s|None, 'about': str}} after overrides.
+
+    A value that cannot be read raises ValueError. With a list `bad`, its key goes into the list
+    and keeps the built-in time.
+    """
     policy = {k: {'timeout': t, 'remind_before': r, 'about': a} for k, (t, r, a) in POLICY.items()}
     overrides = dict(autopilot_config('timeouts'))
     for item in os.environ.get('AUTOPILOT_TIMEOUTS', '').split(','):
@@ -86,11 +101,17 @@ def load_policy():
             key, value = item.split('=', 1)
             overrides[key.strip()] = value.strip()
     for key, value in overrides.items():
-        if key.endswith('.remind') and key[:-7] in policy:
-            policy[key[:-7]]['remind_before'] = parse_duration(value)
+        name, field = (key[:-7], 'remind_before') if key.endswith('.remind') else (key, 'timeout')
+        if name not in policy:
             continue
-        if key in policy:
-            policy[key]['timeout'] = parse_duration(value)
+        try:
+            seconds = parse_duration(value)
+        except ValueError:
+            if bad is None:
+                raise
+            bad.append(key)
+            continue
+        policy[name][field] = seconds or 0 if field == 'remind_before' else seconds  # 0: off
     for rule in policy.values():
         if rule['remind_before'] and (rule['timeout'] is None
                                       or rule['remind_before'] >= rule['timeout']):
@@ -123,13 +144,15 @@ def clock(seconds_from_now):
 def timer_path(tid):
     if not re.fullmatch(r'[\w.-]+', tid):
         die('timer id: letters, digits, dot, dash, underscore')
-    path = state_root() / 'timers'
-    path.mkdir(parents=True, exist_ok=True)
-    return path / f'{tid}.json'
+    return common.make_dirs(state_root() / 'timers') / f'{tid}.json'
 
 
-def cmd_ask_timer(args):
-    """Timer for agent-level questions: start, wait (in chunks), cancel, extend."""
+def cmd_ask_timer(args, nudge=None):
+    """Timer for agent-level questions: start, wait (in chunks), cancel, extend.
+
+    `start --nudge` also starts the process that wakes a chat with no completion notice;
+    nudge(id) starts it (qnudge.launch_timer) and its status goes into the result.
+    """
     path = timer_path(args.id)
     t = read_json(path, {}) or {}
     if args.action == 'start':
@@ -139,7 +162,8 @@ def cmd_ask_timer(args):
         timeout = parse_duration(args.seconds) if args.seconds else rule['timeout']
         t = {'decision': args.decision, 'started': now(), 'state': 'pending',
              'deadline': now() + timeout if timeout is not None else None,
-             'remind_before': rule['remind_before'], 'reminded': False}
+             'remind_before': rule['remind_before'], 'reminded': False,
+             'text': args.text}  # the form the chat showed: a reminder gives it back
     elif not t:
         die(f'no timer {args.id}')
     elif args.action == 'cancel':
@@ -160,7 +184,7 @@ def cmd_ask_timer(args):
                 t['reminded'] = True
                 write_json(path, t)
                 emit({'state': 'reminder', 'left_s': int(deadline - now()),
-                      'decision': t['decision']})
+                      'decision': t['decision'], 'text': t.get('text')})
                 return
             if now() >= deadline:
                 t['state'] = 'expired'
@@ -174,9 +198,12 @@ def cmd_ask_timer(args):
             t = read_json(path, t) or t
     write_json(path, t)
     left = int(t['deadline'] - now()) if t.get('deadline') else None
-    emit({'state': t.pop('state_now', None) or t['state'], 'decision': t['decision'],
-          'left_s': max(0, left) if left is not None else None,
-          'waited_min': round((now() - t['started']) / 60, 1)})
+    out = {'state': t.pop('state_now', None) or t['state'], 'decision': t['decision'],
+           'left_s': max(0, left) if left is not None else None,
+           'waited_min': round((now() - t['started']) / 60, 1)}
+    if args.action == 'start' and getattr(args, 'nudge', False) and nudge:
+        out['nudge'] = nudge(args.id)
+    emit(out)
 
 
 def cmd_timer(args):

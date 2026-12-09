@@ -9,7 +9,7 @@ change, show the diff, check, ask again.
 | Moment | How it is offered |
 |---|---|
 | End of `autopilot-plan` (plan only) | "Plan ready. Any changes?" (`plan_review`, 30 min; no reply = no changes) |
-| `autopilot` decide step | The **Revise the plan** option of implement-or-stop (`decide`, 60 min) |
+| `autopilot` decide step | The **Revise the plan** option of implement-or-stop (`decide`, 60 min). With `decide = 0` there is no such step: the run starts at once |
 | `autopilot-run` before the start | "Change the plan first" option of the start question (`run_start`) |
 | Any time the user says so | Free text such as "drop task 3", "use Redis instead" |
 | During a run | Only after stopping it (below) |

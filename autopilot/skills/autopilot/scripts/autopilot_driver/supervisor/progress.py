@@ -4,9 +4,14 @@ import re
 import time
 from pathlib import Path
 
-from .. import common
+from .. import common, uncommitted
 from ..common import HEARTBEAT_S, now, STALL_S
 from ..events import model_how, model_label, steps_summary
+
+
+def stop_label(index, count, title):
+    """Where a queued stop fired: 'Task 2/5', or the plan's own title without a number."""
+    return f'Task {index}/{count}' if index else title
 
 
 class ProgressMixin:
@@ -17,41 +22,25 @@ class ProgressMixin:
             self.meta['target'] if self.meta['kind'] == 'run' else None)
         if not target:
             return None
-        repo = Path(self.meta['repo'])
-        rel = Path(target)
-        if rel.is_absolute():
-            try:
-                rel = rel.resolve().relative_to(repo.resolve())
-            except ValueError:
-                rel = None
-        # a worktree run ticks the copy inside its worktree, not the source checkout's plan
-        candidates = [repo / target]
-        if rel is not None and self.meta['kind'] == 'run':
-            candidates = [repo / '.ralphex' / 'worktrees' / self.run_branch() / rel] + candidates
-        path = next((c for c in candidates if c.exists()), None)
+        path = uncommitted.locate_plan(self.meta, target)
         if not path:
             return None
         self.plan_path = path
         done = total = 0
         current = None
-        task = None
         counts = {}  # title -> [done, total], in plan order
         items = {}   # title -> [(ticked, text)]
-        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
-            hm = re.match(r'^###\s+(.*)', line)
-            if hm:
-                task = hm.group(1).strip()
-            cm = re.match(r'^\s*- \[([ xX])\]\s*(.*)', line)
-            if cm:
-                total += 1
-                items.setdefault(task, []).append((cm.group(1) != ' ', cm.group(2).strip()))
+        text = path.read_text(encoding='utf-8', errors='replace')
+        for task, ticked, box in uncommitted.plan_boxes(text):
+            total += 1
+            done += ticked
+            if not ticked and current is None:
+                current = task
+            if task is not None:
+                items.setdefault(task, []).append((ticked, box))
                 c = counts.setdefault(task, [0, 0])
+                c[0] += ticked
                 c[1] += 1
-                if cm.group(1) != ' ':
-                    done += 1
-                    c[0] += 1
-                elif current is None:
-                    current = task
         self.plan_tasks = [(t, d, n) for t, (d, n) in counts.items()]
         self.plan_items = items
         return {'done': done, 'total': total, 'current_task': current}
@@ -83,6 +72,10 @@ class ProgressMixin:
         tasks = self.plan_progress() or {}
         self.state['tasks'] = tasks
         title = tasks.get('current_task')
+        if not title and tasks.get('total') and tasks.get('done') == tasks.get('total'):
+            # every box is ticked: the section only checks the plan, so it starts no task
+            self.event('all-tasks-done', steps_done=tasks.get('done'), steps_total=tasks.get('total'))
+            return
         index, count = self.task_position(title)
         log = self.state['task_log']
         entry = log.get(title) if title else None
@@ -173,20 +166,28 @@ class ProgressMixin:
         """Called every few seconds: record progress, report finished tasks and new commits."""
         self.state['tasks'] = self.plan_progress()
         finished = {t for t, d, n in self.plan_tasks if n and d == n}
-        if self.complete is None:
-            self.complete = finished  # done before this session: not news
-        for title in [t for t, _, _ in self.plan_tasks if t in finished - self.complete]:
-            self.done_pending.append({'title': title, 'at': now()})
-        self.complete |= finished
+        with self.state_lock:  # scan_line marks the same list from the reader thread
+            if self.complete is None:
+                self.complete = finished  # done before this session: not news
+            for title in [t for t, _, _ in self.plan_tasks if t in finished - self.complete]:
+                self.done_pending.append({'title': title, 'at': now(), 'waiting_posted': False,
+                                          'section_seen': False})
+            self.complete |= finished
+            # The runner commits before it prints its next section header. A header seen before
+            # the commits are read therefore ends the wait; one that arrives later waits a tick.
+            moved_on = [p for p in self.done_pending if p['section_seen']]
         commits = self.new_commits()
         # the runner ticks a task's boxes, then commits it: the newest commits belong to
         # the newest finished tasks, anything older is a commit of its own (review fixes, ...)
-        paired = min(len(commits), len(self.done_pending))
+        with self.state_lock:
+            paired = min(len(commits), len(self.done_pending))
+            pairs = list(zip(self.done_pending[:paired], commits[len(commits) - paired:]))
+            del self.done_pending[:paired]
         for h, subject in commits[:len(commits) - paired]:
             self.event('commit', commit=h, subject=subject)
-        for pending, commit in zip(self.done_pending[:paired], commits[len(commits) - paired:]):
+        for pending, commit in pairs:
             self.emit_done(pending, commit)
-        del self.done_pending[:paired]
+        self.end_waits(moved_on)
         self.flush_done()
         step = self.step
         if step and not step.get('announced') and now() - step['at'] > 20:
@@ -208,10 +209,34 @@ class ProgressMixin:
                 section=self.state.get('section'))
         self.save()
 
-    def flush_done(self, force=False):
-        """Report finished tasks whose commit did not show up within a minute."""
-        while self.done_pending and (force or now() - self.done_pending[0]['at'] > 60):
-            self.emit_done(self.done_pending.pop(0), None)
+    def flush_done(self):
+        """Say once that a finished task's commit did not show up within a minute.
+
+        The task stays pending: only its commit, or the runner moving on, ends the wait.
+        """
+        with self.state_lock:
+            late = [p for p in self.done_pending
+                    if not p['waiting_posted'] and now() - p['at'] > 60]
+        for pending in late:
+            self.emit_waiting(pending)
+
+    def end_waits(self, ended=None, fire_stop=True):
+        """Stop waiting for the commit of the pending tasks in `ended` (all when None).
+
+        Each one that never got its waiting line gets it now. The task leaves `done_pending`,
+        so a later commit (a review fix, say) is a plain commit line and never pairs with it.
+        The runner's next section may fire a queued stop; the end of an attempt does not.
+        """
+        with self.state_lock:
+            ids = None if ended is None else {id(p) for p in ended}
+            gone = [p for p in self.done_pending if ids is None or id(p) in ids]
+            taken = {id(p) for p in gone}
+            self.done_pending[:] = [p for p in self.done_pending if id(p) not in taken]
+        for pending in gone:
+            self.emit_waiting(pending)
+        if gone and fire_stop:
+            index, count = self.task_position(gone[-1]['title'])
+            self.safe_point(stop_label(index, count, gone[-1]['title']))
 
     def commit_changes(self, commit):
         """'3 files (+120 -8): a.go, b.go, c_test.go' for one commit, or None.
@@ -237,23 +262,46 @@ class ProgressMixin:
         return f"{len(files)} file{'s' if len(files) != 1 else ''} (+{added} -{removed}): {shown}"
 
     def emit_done(self, pending, commit):
+        """A finished task with its commit: the only place that marks a task done."""
         title = pending['title']
         index, count = self.task_position(title)
         entry = self.state['task_log'].setdefault(
             title, {'index': index, 'started': None, 'models': [], 'iterations': 0})
         entry['done'] = now()
-        if commit:
-            entry['commit'] = f'{commit[0]} {commit[1]}'
+        entry['commit'] = f'{commit[0]} {commit[1]}'
         minutes = round((entry['done'] - entry['started']) / 60) if entry.get('started') else None
         entry['minutes'] = minutes
         did = steps_summary([t for ticked, t in getattr(self, 'plan_items', {}).get(title, [])
                              if ticked])
-        changes = self.commit_changes(commit[0]) if commit else None
+        changes = self.commit_changes(commit[0])
         entry['did'], entry['changes'] = did, changes
         tasks = self.state.get('tasks') or {}
         self.event('task-done', task=index, tasks=count, title=title, minutes=minutes,
                    models=entry['models'], iterations=entry['iterations'],
-                   commit=commit[0] if commit else None, subject=commit[1] if commit else None,
-                   did=did, changes=changes,
+                   commit=commit[0], subject=commit[1], did=did, changes=changes,
                    steps_done=tasks.get('done'), steps_total=tasks.get('total'))
-        self.safe_point(f'Task {index}/{count}' if index else title)
+        self.safe_point(stop_label(index, count, title))
+
+    def emit_waiting(self, pending):
+        """Say once that a task's boxes are ticked and its commit is still missing.
+
+        This is not the end of the task: nothing goes into `task_log`, so the report counts a
+        task as done only with its commit, and no stop fires.
+        """
+        if pending['waiting_posted']:
+            return
+        pending['waiting_posted'] = True
+        title = pending['title']
+        index, count = self.task_position(title)
+        tasks = self.state.get('tasks') or {}
+        self.event('task-waiting', task=index, tasks=count, title=title,
+                   steps_done=tasks.get('done'), steps_total=tasks.get('total'))
+
+    def report_stop(self, after=None):
+        """The `stopped` event. It names ticked work that has no commit, so nobody skips it."""
+        extra = {}
+        if self.plan_progress() is not None and self.plan_path:
+            work = uncommitted.uncommitted_work(self.plan_path)
+            if work:
+                extra = {'uncommitted': True, 'files': work['files'], 'tasks': work['tasks']}
+        self.event('stopped', **({'after': after} if after else {}), **extra)

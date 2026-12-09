@@ -11,12 +11,15 @@ import types
 import unittest
 import unittest.mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, flowcmd, flows, questions, sessions, steps, supervisor)
+    common, designstart, flowcmd, flows, jobs, layout, questions, sessions, supervisor)
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
@@ -63,6 +66,15 @@ class Triage(FlowState):
         code, err = self.ap('flow', 'kind', '--flow', out['flow'], '--kind', 'complex', ok=False)
         self.assertIn('is simple already', err['error'])
 
+    def test_a_flow_records_the_plan_file_that_it_starts_with(self):
+        start = ('flow', 'start', '--kind', 'simple', '--task', 'add caching', '--plan')
+        code, err = self.ap(*start, 'no-plan.md', ok=False)
+        self.assertIn('no such file', err['error'])
+        (self.repo / 'plan.md').write_text('# Plan: x\n', encoding='utf-8')
+        out = self.ap(*start, 'plan.md')
+        recorded = flows.load_flow(out['flow'])['plan']
+        self.assertTrue(Path(recorded).samefile(self.repo / 'plan.md'), recorded)
+
 
 class DesignApproval(EpicRepo):
 
@@ -74,7 +86,7 @@ class DesignApproval(EpicRepo):
             questions.add(simple, 'design-1', 'Start the stories?', 'ready', 'design',
                           recommend=1, approve_design=str(self.repo / DESIGN))
         with self.assertRaisesRegex(flows.FlowError, 'the epic has no accepted revision'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         ask = ('design-1', 'Start the stories of this epic?', 'the design is ready', 'design')
         first = questions.add(flow, *ask, recommend=1, approve_design=str(self.repo / DESIGN))
         self.assertEqual((first['kind'], first['options']), ('yesno', ['yes', 'no']))
@@ -94,9 +106,9 @@ class DesignApproval(EpicRepo):
         # a change after the approval needs a new design-review question
         self.write(DESIGN, SMALL + '\nOne more line.\n')
         with self.assertRaisesRegex(flows.FlowError, 'changed after its approval'):
-            steps.start_epic(flow, self.repo / DESIGN)
+            designstart.start_epic(flow, self.repo / DESIGN)
         self.write(DESIGN, SMALL)  # the approved bytes again
-        self.assertEqual(steps.start_epic(flow, self.repo / DESIGN)['epic'], 'epic/digest')
+        self.assertEqual(designstart.start_epic(flow, self.repo / DESIGN)['epic'], 'epic/digest')
 
     def test_an_approval_question_must_be_yes_or_no(self):
         self.write(DESIGN, SMALL)
@@ -107,11 +119,121 @@ class DesignApproval(EpicRepo):
         with self.assertRaisesRegex(questions.QuestionError, 'epic file not found'):
             questions.add(flow, 'design-1', 'Start?', 'ready', 'design', recommend=1,
                           approve_design=str(self.repo / 'none.md'))
+        # `decide = 0` answers a decide question unasked: it must never approve an epic
+        with self.assertRaisesRegex(questions.QuestionError, 'takes --decision design'):
+            questions.add(flow, 'design-1', 'Start?', 'ready', 'decide', recommend=1,
+                          approve_design=str(self.repo / DESIGN))
+        self.assertEqual(questions.list_questions(flow)['open'], 0)
 
 
 def git(cwd, *args):
     return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True,
                           text=True).stdout.strip()
+
+
+class DesignReviewDetails(EpicRepo):
+    """The design-review question warns when the epic has no usable explanation file."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(DESIGN, SMALL)
+        self.flow = flows.start_flow('complex', 'build the digest platform',
+                                     str(self.repo))['flow']
+
+    def ask(self, **kw):
+        return questions.add(self.flow, 'design-1', 'Start the stories of this epic?',
+                             'the design is ready', 'design', recommend=1,
+                             approve_design=str(self.repo / DESIGN), **kw)
+
+    def test_a_missing_not_found_or_empty_details_file_warns_and_the_question_is_added(self):
+        cases = [('missing', {}, 'it has no --details-file'),
+                 ('not found', {'details_file': str(self.repo / 'none.md')}, 'was not found'),
+                 ('a folder', {'details_file': str(self.repo)}, 'was not found'),
+                 ('empty', {'details_file': str(self.write('empty.md', ''))}, 'is empty'),
+                 ('blank', {'details_file': str(self.write('blank.md', ' \n\n'))}, 'is empty')]
+        for name, kw, why in cases:
+            with self.subTest(name):
+                out = self.ask(**kw)
+                self.assertIn('no explanation of the epic', out['warning'])
+                self.assertIn(why, out['warning'])
+                self.assertIn('explain-summarize', out['warning'])
+                self.assertIsNone(out['details_file'])  # no unusable file is attached
+                self.assertEqual((out['state'], out['kind']), ('open', 'yesno'))
+        self.assertEqual(questions.list_questions(self.flow)['open'], len(cases))
+
+    def test_a_file_with_text_does_not_warn(self):
+        details = self.write('epic-explain.md', '# The epic\n\nIt adds the digest.\n')
+        out = self.ask(details_file=str(details))
+        self.assertNotIn('warning', out)
+        self.assertEqual(out['details_file'], str(details.resolve()))
+
+    def test_a_question_that_is_no_design_review_keeps_its_old_rules(self):
+        out = questions.add(self.flow, 'design-1', 'Which store?', 'x', 'choice',
+                            options=['SQLite', 'Files'], recommend=1)
+        self.assertNotIn('warning', out)
+        with self.assertRaisesRegex(questions.QuestionError, 'details file not found'):
+            questions.add(self.flow, 'design-1', 'Which store?', 'x', 'choice',
+                          options=['SQLite', 'Files'], recommend=1,
+                          details_file=str(self.repo / 'none.md'))
+
+    def test_the_command_prints_the_warning(self):
+        args = ('question', 'add', '--flow', self.flow, '--from', 'design-1', '--question',
+                'Start the stories of this epic?', '--approve-design', DESIGN,
+                '--recommend', '1', '--reason', 'revised', '--decision', 'design')
+        self.assertIn('no explanation of the epic', self.ap(*args)['warning'])
+        details = self.write('epic-explain.md', 'The epic adds the digest.\n')
+        out = self.ap(*args, '--details-file', str(details))
+        self.assertNotIn('warning', out)
+        self.assertEqual(out['details_file'], str(details.resolve()))
+
+
+class DesignReviewFlow(EpicRepo):
+    """A test flow end to end: the explanation of the epic reaches the user as the details file."""
+
+    ASK = ('question', 'add', '--from', 'design-1', '--question',
+           'Start the stories of this epic?', '--approve-design', DESIGN,
+           '--recommend', '1', '--reason', 'revised', '--decision', 'design')
+
+    def setUp(self):
+        super().setUp()
+        self.write(DESIGN, SMALL)
+        self.flow = self.ap('flow', 'start', '--kind', 'complex', '--task',
+                            'build the digest platform')['flow']
+        # the flow folder holds the file that the "Explain the epic" step of the design worker writes
+        self.flow_dir = self.state / 'flows' / self.flow
+
+    def flow_next_text(self):
+        res = subprocess.run([sys.executable, str(DRIVER), 'flow', 'next', '--flow', self.flow,
+                              '--timeout', '1'], cwd=self.repo, env=self.env,
+                             capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        return res.stdout
+
+    def check_details(self, explain):
+        self.assertTrue(explain.is_file() and explain.read_text(encoding='utf-8').strip())
+        q = self.ap(*self.ASK, '--flow', self.flow, '--details-file', str(explain))
+        self.assertNotIn('warning', q)
+        listed = self.ap('question', 'list', '--flow', self.flow)['questions']
+        self.assertEqual([item['details_file'] for item in listed if item['qid'] == q['qid']],
+                         [str(explain.resolve())])
+        self.assertIn(f'Details: {explain.resolve()}', self.flow_next_text().splitlines())
+
+    def test_the_explanation_file_is_the_details_file_of_the_review_question(self):
+        explain = self.flow_dir / 'epic-explain.md'
+        explain.write_text('# The epic\n\nSummary first, then the details.\n', encoding='utf-8')
+        self.check_details(explain)
+
+    def test_the_fallback_report_is_the_details_file_too(self):
+        explain = self.flow_dir / 'epic-explain.md'
+        explain.write_text('Compact report\n\nGoal: the digest platform.\nStories: 1 and 2.\n',
+                           encoding='utf-8')
+        self.check_details(explain)
+
+    def test_a_review_question_without_the_file_warns(self):
+        q = self.ap(*self.ASK, '--flow', self.flow)
+        self.assertIn('no explanation of the epic', q['warning'])
+        self.assertIsNone(q['details_file'])
+        self.assertNotIn('Details:', self.flow_next_text())
 
 
 class StoppedFlow(FlowState):
@@ -167,29 +289,103 @@ class StoppedFlow(FlowState):
         self.assertEqual(info['state'], 'stopped')
 
 
-class StopDuringALaunch(FlowState):
-    """flow stop while start_session prepares or registers its runner."""
+def session_dir_of(argv):
+    """The session folder of a `_supervise <sdir> --launch-method ...` command."""
+    return Path(argv[argv.index('_supervise') + 1])
+
+
+class RecoverCommand(FlowState):
+    """The flow recover command (test_autopilot_recover has the choice of the action)."""
+
+    def recover(self, *args, code=0):
+        res = subprocess.run([sys.executable, str(DRIVER), 'flow', 'recover', *args],
+                             cwd=self.repo, env=self.env, capture_output=True, text=True,
+                             encoding='utf-8', timeout=60)
+        self.assertEqual(res.returncode, code, res.stdout + res.stderr)
+        return res.stdout
+
+    def test_the_short_text_and_the_full_result(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        lost = self.make_session(flow, '20261201-100000-plan-aaaa', kind='plan', pid=dead_pid(),
+                                 created=common.now() - 600).name
+        self.assertEqual(self.recover('--flow', flow).splitlines(), [
+            f'flow {flow} · simple · stage plan · 1 to recover',
+            f'1. RESUME (plan): session {lost} is lost (its supervisor is gone, status running)',
+            '   start worker simple-1 with this brief:',
+            '     worker: simple-1 (role: simple); follow references/worker.md',
+            f'     flow: {flow}: add caching',
+            f'     env: AUTOPILOT_STATE_DIR={self.state}',
+            f"     safety: {' '.join(layout.SAFETY_RULES)}",
+            f'     at: stage plan · session {lost}',
+            f'     why: session {lost} is lost (its supervisor is gone, status running)',
+            f'     first: AP flow claim --flow {flow} --worker simple-1 --stage plan',
+            f'     run: AP resume {lost}'])
+        out = json.loads(self.recover('--flow', flow, '--json'))
+        self.assertEqual((out['flow'], out['kind'], out['stage'], out['state'], out['notes'],
+                          out['why']), (flow, 'simple', 'plan', 'active', [], None))
+        [item] = out['items']
+        self.assertEqual((item['action'], item['session'], item['command']),
+                         ('resume', lost, f'AP resume {lost}'))
+        self.assertEqual((item['brief']['stage'], item['brief']['session'],
+                          item['brief']['worker']), ('plan', lost, 'simple-1'))
+
+    def test_it_changes_nothing(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.make_session(flow, '20261201-100000-run-aaaa', pid=dead_pid())
+
+        def files():
+            return {p: p.read_bytes() for p in self.state.rglob('*') if p.is_file()}
+        before = files()
+        self.recover('--flow', flow)
+        self.recover('--flow', flow, '--json')
+        self.assertEqual(files(), before)
+
+    def test_a_stopped_flow_and_an_unknown_one(self):
+        flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.edit_flow_json(flow, state='stopped')
+        self.assertEqual(self.recover('--flow', flow).strip(),
+                         f'flow {flow} · simple · stage plan · nothing to recover: it is stopped')
+        self.assertEqual(json.loads(self.recover('--flow', flow, '--json'))['items'], [])
+        err = json.loads(self.recover('--flow', 'flow-none', code=1))
+        self.assertTrue(err['error'].startswith('unknown flow flow-none'), err)
+        self.assertFalse((self.state / 'flows' / 'flow-none').exists())
+
+
+class LaunchCase(FlowState):
+    """A simple flow (self.flow), and start_session with a fake supervisor process."""
 
     def setUp(self):
         super().setUp()
         self.flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.repo)
-        usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True}}
+        usable = {'execution': {'usable': True}, 'code_review': {'tool': None, 'usable': True},
+                  'codex_executor': {}}
         for name, value in (('require_tools', 'ralphex'), ('review_capability', usable),
                             ('runner_has_plan_review', True)):
             patcher = unittest.mock.patch.object(sessions, name, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # no test calls a real launchctl or systemd: the launch uses the plain start
+        patcher = unittest.mock.patch.dict(os.environ, {jobs.LAUNCH_METHOD_ENV: 'popen'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def fake_processes(self, popen):
-        return unittest.mock.patch.object(sessions, 'subprocess', types.SimpleNamespace(
+        return unittest.mock.patch.object(jobs, 'subprocess', types.SimpleNamespace(
             Popen=popen, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT))
+
+
+class StopDuringALaunch(LaunchCase):
+    """flow stop while start_session prepares or registers its runner."""
 
     def test_a_stop_before_the_launch_starts_no_runner(self):
         popen = unittest.mock.Mock()
-        with unittest.mock.patch.object(sessions, 'write_shims',
-                                        lambda sdir: flowcmd.stop_flow(self.flow)), \
+        def stop_in_the_launch(flow):  # a step of the launch before the flow lock
+            flowcmd.stop_flow(self.flow)
+            return None, None
+
+        with unittest.mock.patch.object(sessions, 'session_owner', stop_in_the_launch), \
                 self.fake_processes(popen), \
                 unittest.mock.patch.object(common, 'emit') as emit, \
                 unittest.mock.patch.object(sessions, 'die', side_effect=SystemExit) as die:
@@ -213,7 +409,7 @@ class StopDuringALaunch(FlowState):
         dirs = []
 
         def popen(argv, **kwargs):
-            dirs.append(Path(argv[-1]))
+            dirs.append(session_dir_of(argv))
             return types.SimpleNamespace(pid=dead_pid(), poll=lambda: 1)
 
         for flow in (self.flow, None):
@@ -257,7 +453,7 @@ class StopDuringALaunch(FlowState):
         def popen(argv, **kwargs):
             stopper.start()
             time.sleep(0.3)  # the stop now waits for the launch
-            common.write_json(Path(argv[-1]) / 'state.json',
+            common.write_json(session_dir_of(argv) / 'state.json',
                               {'status': 'running', 'pid': os.getpid()})
             return types.SimpleNamespace(pid=os.getpid(), poll=lambda: None)
 
@@ -287,7 +483,8 @@ class StoryNames(FlowState):
         self.assertIn('[Story 2: Digest setups] • Commit abc123: add the cache', lines)
         common.write_json(sdir / 'seen.json', {'seq': 0})
         res = subprocess.run([sys.executable, str(DRIVER), 'flow', 'next', '--flow', flow,
-                              '--timeout', '1'], cwd=self.repo, env=self.env,
+                              '--timeout', '1'], cwd=self.repo,
+                             env=dict(self.env, AUTOPILOT_HOLD_S='0'),  # no wait for a commit
                              capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertIn('[Story 2: Digest setups · run] • Commit abc123: add the cache',
                       res.stdout.splitlines())
@@ -309,6 +506,7 @@ class WithRunner(unittest.TestCase):
     wait = test_autopilot.AutopilotDriver.wait
     until = test_autopilot.AutopilotDriver.until
     milestone_env = test_autopilot.AutopilotDriver.milestone_env
+    until_plan_seen = test_autopilot.AutopilotDriver.until_plan_seen
 
     def test_inline_loop_relays_its_own_question_without_question_wait(self):
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
@@ -361,7 +559,10 @@ class WithRunner(unittest.TestCase):
                                        'runner')
 
     def test_flow_stop_after_the_task_keeps_the_queue_until_the_run_stops(self):
-        env = self.milestone_env()
+        gate = Path(self.tmp.name) / 'gate'  # task 1 ends only after the stop request
+        env = dict(self.milestone_env(), FAKE_GATE=str(gate),
+                   FAKE_GATE_2=str(gate.with_name('closed')),  # task 2 starts in no case
+                   AUTOPILOT_PROGRESS_S='3')  # the supervisor sees the commit late
         flow = self.drive('flow', 'start', '--kind', 'simple', '--task', 'add caching',
                           env=env)['flow']
         self.drive('flow', 'claim', '--flow', flow, '--worker', 'simple-1', '--stage', 'run',
@@ -384,6 +585,10 @@ class WithRunner(unittest.TestCase):
         # the worker can still answer what its runner needs before the task boundary
         self.assertEqual(self.drive('question', 'answer', q['qid'], '--choice', '1', '--by',
                                     'user', env=env)['state'], 'answered')
+        while not any(u.startswith('⏸') for u in rep['updates']):
+            rep = self.wait(sid, rep['seq'])
+        self.until_plan_seen(sid)
+        gate.write_text('go')
         deadline = time.time() + 30
         while rep['status'] not in ('stopped', 'done', 'failed') and time.time() < deadline:
             rep = self.wait(sid, rep['seq'])
