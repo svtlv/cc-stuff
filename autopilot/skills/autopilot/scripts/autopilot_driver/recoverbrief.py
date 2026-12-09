@@ -12,6 +12,15 @@ from .layout import SAFETY_RULES
 STORY_AGENT = 'autopilot:story-worker'
 
 
+DESIGN_LABELS = {'design': 'design session', 'design-review': 'design review session'}
+
+
+def session_label(meta):
+    """The name of a session in an item text: from its mode, so a lost design session says so.
+    The command of the item stays `AP resume <id>`: the resume carries the old argv."""
+    return DESIGN_LABELS.get((meta or {}).get('mode'), 'session')
+
+
 def is_draft(q):
     """A draft of the epic (the drafts of a plan are prompts of its session)."""
     return q.get('kind') == 'draft' and not q.get('session')

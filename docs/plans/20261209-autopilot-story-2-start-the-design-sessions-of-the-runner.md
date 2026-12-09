@@ -77,11 +77,11 @@ Decisions of this plan:
 - Modify: `autopilot/skills/autopilot/scripts/autopilot_driver/recover.py`, `recoverbrief.py` (only if the brief needs the label)
 - Modify: `tests/test_autopilot_recover.py`
 
-- [ ] add a small helper that gives the label of a session from its mode: `design session`, `design review session`, or `session`. `Part.resume` and the item text use it, so the text says "design session <id> is lost (its supervisor is gone ...)" and the command stays `AP resume <id>`
-- [ ] keep the rule that a resume uses the same argv: do not build a new `--design` command in `recover`; the resume of the old session carries `--design` with it
-- [ ] check that a design session (`flow` set, no `step`) belongs to the part of the flow itself (sid None), for a live, a lost, a stopped and a failed session; fix the filter only if a case fails
-- [ ] write tests (use a temporary state folder, a fake runner and the existing lost-session helpers): a lost `design create` session and a lost `design review` session each give one `resume` item with the label and with `AP resume <id>`; the brief text names the session; a `done` flow gives no item (`flows.QUIET_STATES`)
-- [ ] run `python3 -m unittest tests.test_autopilot_recover` (integration file, it tests the changed code) - must pass before task 4
+- [x] add a small helper that gives the label of a session from its mode: `design session`, `design review session`, or `session`. `Part.resume` and the item text use it, so the text says "design session <id> is lost (its supervisor is gone ...)" and the command stays `AP resume <id>`
+- [x] keep the rule that a resume uses the same argv: do not build a new `--design` command in `recover`; the resume of the old session carries `--design` with it
+- [x] check that a design session (`flow` set, no `step`) belongs to the part of the flow itself (sid None), for a live, a lost, a stopped and a failed session; fix the filter only if a case fails
+- [x] write tests (use a temporary state folder, a fake runner and the existing lost-session helpers): a lost `design create` session and a lost `design review` session each give one `resume` item with the label and with `AP resume <id>`; the brief text names the session; a `done` flow gives no item (`flows.QUIET_STATES`)
+- [x] run `python3 -m unittest tests.test_autopilot_recover` (integration file, it tests the changed code) - must pass before task 4
 
 ### Task 4: Fake-runner tests of the start, the list and the resume
 

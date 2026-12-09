@@ -36,7 +36,7 @@ from .flows import (
     require_flow, step_id, story_label)
 from .flowwatch import worker_quiet
 from .publish import RESULT_RE
-from .recoverbrief import brief, is_draft
+from .recoverbrief import brief, is_draft, session_label
 from .sessions import ENDED, REGISTER_WAIT_S, session_lost
 from .uncommitted import resume_lost, RESUME_LOST
 from .watch import lease_live
@@ -285,7 +285,7 @@ class Part:
                'failed': f"failed: {one_line(s['st'].get('last_error'))[:200] or 'no error text'}"
                }.get(status, f'is lost (its supervisor is gone, status {status})')
         switched = status not in ENDED and self.data.switch.why_stopped(s['session'])
-        why = switched or f"session {s['session']} {why}"
+        why = switched or f"{session_label(s['meta'])} {s['session']} {why}"
         # each handoff starts a new worker, so no worker can count the recovery rounds
         failed = sum(x['status'] == 'failed' for x in self.sessions)
         if self.handed and status == 'failed' and failed >= MAX_ROUNDS:
@@ -299,13 +299,14 @@ class Part:
         with no word of the user; only a handed question or CI wait tells what comes after it. A
         long limit of a handed session waits for the user or for its reset."""
         sid, handed = s['session'], self.handed or {}
+        label = session_label(s['meta'])
         if s['status'] == 'stopped' and not (handed.get('question') or handed.get('ci')):
-            return (f'session {sid} was stopped\nStart no worker. Run AP resume {sid} only when '
+            return (f'{label} {sid} was stopped\nStart no worker. Run AP resume {sid} only when '
                     'the user wants this work to go on.')
         reset = handed and wakeplan.long_limit(s['dir'], s['meta'], s['st'], common.now())
         if not reset:
             return None
-        return (f'session {sid} hit a usage limit that resets at {wakeplan.local_iso(reset)}\n'
+        return (f'{label} {sid} hit a usage limit that resets at {wakeplan.local_iso(reset)}\n'
                 'Start no worker. Ask the user first ("Long Limits" in references/limits.md). '
                 'After the reset, run AP flow recover again.')
 
