@@ -29,7 +29,7 @@
 | 16 | Route subagents through agrouter | none | done | `docs/plans/20261206-story-16-route-subagents-through-agrouter.md` | `feature/autopilot-limit-recovery-16-route-subagents-through-agrouter` | [#9](https://github.com/svtlv/cc-stuff/pull/9) |
 | 17 | Clean Windows process launches | 1 | done | `docs/plans/20261206-story-17-clean-windows-process-launches.md` | `feature/autopilot-limit-recovery-17-clean-windows-process-launches` | [#11](https://github.com/svtlv/cc-stuff/pull/11) |
 | 18 | Close the review test gaps and duplicates | 3, 7, 9, 11, 12, 13, 15, 16, 17, 20 | done | `docs/plans/20261208-autopilot-story-18-close-the-review-test-gaps-and-duplicates.md` | `feature/autopilot-limit-recovery-18-close-the-review-test-gaps-and-duplicate` | [#22](https://github.com/svtlv/cc-stuff/pull/22) |
-| 19 | Release autopilot 2.1.0 | 18 | queued | — | — | — |
+| 19 | Release autopilot 2.1.0 | 18 | done | `docs/plans/20261209-release-autopilot-2-1-0-story-19.md` | `feature/autopilot-limit-recovery-19-release-autopilot-2-1-0` | [#23](https://github.com/svtlv/cc-stuff/pull/23) |
 | 20 | Make the setup clear for new and existing users | none | done | `docs/plans/20261207-autopilot-story-20-make-the-setup-clear.md` | `feature/autopilot-limit-recovery-20-make-the-setup-clear-for-new-and-existin` | [#16](https://github.com/svtlv/cc-stuff/pull/16) |
 <!-- /autopilot:steps -->
 
