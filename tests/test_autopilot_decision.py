@@ -899,16 +899,15 @@ class Rights(DecisionCase):
 
     def test_find_program_never_takes_a_file_of_the_repository(self):
         outside = Path(self.tmp.name) / 'tools'
+        paths = []
         for folder in (self.repo / 'bin', outside):
             folder.mkdir()
-            program = folder / 'claude'
-            program.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
-            program.chmod(0o755)
+            paths.append(python_tool(folder / 'claude', 'pass\n'))  # claude.cmd on Windows
         with mock.patch.dict(os.environ, {'PATH': str(self.repo / 'bin')}):
             self.assertIsNone(FIND_PROGRAM('claude', str(self.repo)))
         with mock.patch.dict(os.environ, {
                 'PATH': os.pathsep.join([str(self.repo / 'bin'), str(outside)])}):
-            self.assertEqual(FIND_PROGRAM('claude', str(self.repo)), str(outside / 'claude'))
+            self.assertEqual(FIND_PROGRAM('claude', str(self.repo)), str(paths[1]))
 
 
 class Advance(DecisionCase):
@@ -1402,7 +1401,9 @@ class Checks(DecisionCase):
         subject = {'story': '2', 'file': PLAN_FILE}
         rec = self.outcome('plan-change', subject, 'fixed')
         self.assert_failed(rec, 'unchanged')
-        self.assertEqual(rec['file_sha'], hashlib.sha256(OPEN_PLAN.encode()).hexdigest())
+        # the bytes of the file: Windows writes CRLF in text mode
+        self.assertEqual(rec['file_sha'], hashlib.sha256(
+            (self.repo / PLAN_FILE).read_bytes()).hexdigest())
         rec = self.outcome('plan-change', subject, 'fixed',
                            then=lambda: self.write(PLAN_FILE, '# notes, no tasks\n'))
         self.assert_failed(rec, 'plan')
