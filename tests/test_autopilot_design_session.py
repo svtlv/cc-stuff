@@ -19,6 +19,14 @@ from autopilot_driver import (  # noqa: E402
     capabilities, cli, common, designsession, events, flows, ini, resumematch, sessions)
 
 
+class CodexFallbackArgs(unittest.TestCase):
+    def test_the_fallback_resets_design_model_with_the_other_phase_models(self):
+        args = capabilities.codex_fallback_args(
+            ['--design-model', 'opus', '--plan-model=x', '--keep', '--codex'])
+        self.assertEqual(args, ['--keep', '--codex', '--plan-model=:', '--design-model=:',
+                                '--task-model=:', '--review-model=:'])
+
+
 class ModelRepo(unittest.TestCase):
     """A temporary repository and a temporary global runner config."""
 
@@ -351,7 +359,8 @@ class DesignSessionTests(LaunchCase):
         self.assertIsNone(error)
         self.assertIsNone(self.meta(result)['plan_review'])
         log = (Path(result['state_dir']) / 'decisions.jsonl')
-        self.assertNotIn('plan review', log.read_text(encoding='utf-8') if log.exists() else '')
+        self.assertTrue(log.exists())
+        self.assertNotIn('plan review', log.read_text(encoding='utf-8'))
 
     def test_the_resume_carries_the_mode_and_the_same_argv(self):
         self.make_flow()

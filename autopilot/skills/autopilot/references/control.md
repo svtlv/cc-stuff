@@ -302,8 +302,9 @@ request about one story then goes through the same commands as in v1
 ```
 AP flow stop --flow <flow> [--after-task] [--reason T]
      │
-     ├─ flow state ─► stopping: plan, plan-review, run, resume, design start
-     │                and design worktree refuse new launches of the flow
+     ├─ flow state ─► stopping: plan, plan-review, design create, design review, run, resume,
+     │                design start and design worktree refuse new launches
+     │                of the flow
      ├─ at once ─────► cancel the open questions, stop every live session,
      │                 mark the active claims stopped ─► stopped
      └─ --after-task ► each runner finishes and commits its current task;

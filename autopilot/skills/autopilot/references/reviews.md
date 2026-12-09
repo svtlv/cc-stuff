@@ -103,7 +103,7 @@ Never suggest `danger-full-access` as a fix.
 | When | Effect of a failed check |
 |---|---|
 | New work, and another agent can do it | optional item; runs skip a Codex review |
-| New work, and no other agent can do it | required item; `plan`, `plan-review` and `run` start nothing |
+| New work, and no other agent can do it | required item; `plan`, `plan-review`, `design create`, `design review` and `run` start nothing |
 | A new session of an existing flow | the configured executor and the Codex fallback start as without the check. The session logs a note with the error and the fix |
 | A resume or a runner restart | no check |
 | Claude fails during a run | the supervisor reads `codex_executor`: a failed check stops the switch to Codex |

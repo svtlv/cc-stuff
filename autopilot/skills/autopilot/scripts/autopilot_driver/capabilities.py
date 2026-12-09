@@ -314,7 +314,7 @@ def executor_state(repo, cfg, name, checked, fallback=False, cli_args=(), env=No
 def codex_fallback_args(cli_args):
     """Clear Claude phase selections for this run, including explicit phase flags."""
     result, skip = [], False
-    flags = ('--plan-model', '--task-model', '--review-model')
+    flags = ('--plan-model', '--design-model', '--task-model', '--review-model')
     for arg in cli_args:
         if skip:
             skip = False
@@ -324,7 +324,7 @@ def codex_fallback_args(cli_args):
             continue
         else:
             result.append(arg)
-    return result + ['--codex', '--plan-model=:', '--task-model=:', '--review-model=:']
+    return result + ['--codex'] + [f + '=:' for f in flags]
 
 
 def plan_review_pick(executor, offered, external_tool='codex', revised=0):

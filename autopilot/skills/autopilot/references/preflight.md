@@ -22,7 +22,7 @@ without a reply. `AP` is the driver (`driver.md`).
 
 | Request | Gate |
 |---|---|
-| A new flow, or a new `plan`, `plan-review` or `run` with no existing flow | yes |
+| A new flow, or a new `plan`, `plan-review`, `design create`, `design review` or `run` with no existing flow | yes |
 | An existing flow or session: continue, resume, reattach, watch or pause it | no |
 | A runner restart, a watchdog action, a limit recovery | no |
 | A worker, also a story worker, and the inline mode with a flow id | no |

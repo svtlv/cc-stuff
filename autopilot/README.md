@@ -564,7 +564,7 @@ every flag.
 | `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
 | `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
 | `probe account-resume` | A manual check that a session resumes under another account folder. It makes two model calls |
-| `design create`, `design review`, `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Start the runner's design creation or review of an epic file, check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request and move the finished epic to `docs/designs/completed/` |
+| `design create`, `design review`, `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Start the runner's design creation of a task or its review of an epic file, check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request and move the finished epic to `docs/designs/completed/` |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `tools`, `classifier`, `notifications`, `setup-check`, `config-changes` | The file work and the checks of [Setup](#setup): check the tools, write the classifier lines, set up ralphex notifications, check the setup by use, and handle the changed settings of a new version. They print no secret |
 | `backlog add`, `backlog list` | Write a backlog item, list the items |
@@ -726,7 +726,7 @@ existing flow, resume, runner restart, story worker, recovery ─► no gate
 | `epic_runner`: a `ralphex.windows` older than v1.7.0-windows.7, which cannot write an epic | Refuses only an epic (`flow kind <flow> complex`, `flow start --kind complex`), with the upgrade fix, and waits with no time limit. A SIMPLE flow and `AP plan` never wait for it. `setup-check` lists it with `needed_for: "epic"`, and `doctor --json` lists it in `setup_gate.epic` |
 
 The driver also refuses to start new work (`flow start`, or `plan`,
-`plan-review` or `run` with no existing flow) while a quick local item is
+`plan-review`, `design create`, `design review` or `run` with no existing flow) while a quick local item is
 open, and names the fix. A repository with a missing repository config now
 waits for setup, also when its runs worked without it. A newer
 `ralphex.windows` or `agrouter` release gets an offer to upgrade (setup

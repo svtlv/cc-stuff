@@ -226,7 +226,7 @@ is new work. The gate checks the required items of the table above that need onl
 `PATH` lookups: `ralphex`, `agrouter`, `git`, `python`, `agent` (an agent CLI is there),
 `classifier_key`, `repo_config:<path>`, `notify:*` and `config:<id>` (from the record of the
 last detection and the user files; it writes no record). It starts no process, so it has no
-login or sandbox check: `plan`, `plan-review` and `run` check both when they build the runner
+login or sandbox check: `plan`, `plan-review`, `design create`, `design review` and `run` check both when they build the runner
 command. For a new session of an existing flow, a failed Codex sandbox changes nothing: the
 session starts and logs a note. The runner flags of the command count (see "The Effective Config"). The
 error is one JSON line, `{"error": "the setup is not complete, ..."}`, with one line for each
