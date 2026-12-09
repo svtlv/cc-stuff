@@ -1815,7 +1815,7 @@ autopilot.py
         flowtext · recoverbrief
         switchreport · flowcmd · handoff
         acctswitch
-        qnudge · control
+        qnudge · control · qextend
         loginwait
         questions
         waiting
@@ -1922,6 +1922,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `answers.py` | `answer`, `recommend`, `extend`, `skip-review`, `log`; the one answer rule of these commands and of the question queue (`answer_to`; each command gives its own error texts), what the runner reads for an answer (`to_runner`), `post_answer` (the inbox message of an answer), `prompt_key` (what makes two prompts the same one) |
 | `qshow.py` | the plain-text form of a question (`plain_form`), the waiting label, the "Open question" block, the reply reader (`parse_reply`), the notification text; imports only `common` and `timing` |
 | `waiting.py` | which workers and sessions wait for the user (`waiting_map`, from the open questions, the `question wait` leases and the handoffs), the `flow status` view; imports only `common` and `flows` |
+| `qextend.py` | `extend SESSION`: on a prompt that a queue question holds it moves the timer of that question (`question extend`), else the inbox message of `answers.cmd_extend`; imports `questions` |
 | `qnudge.py` | `question shown` with `--notify` and `--nudge`, and the detached nudge process that wakes an idle chat; imports `questions` |
 | `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions; `rebind` (the open questions of a resumed session move to the new one) |
 | `loginwait.py` | a login that stopped working: the error of the runner (`failed_tool`), the login status (`status`, `renewed`), the one question of a tool and account and its release (`ask`, `release`): see The Expired Login; imports `account`, `questions`, `sessions` and `tools`; `control` (the stop of a lost session) and `supervisor/` import it |

@@ -622,6 +622,69 @@ class MissingTextFile(AnswerCommands):
         self.assertEqual(self.inbox(sdir)[0]['send'], 'shorter\n')
 
 
+class HeldExtend(AnswerCommands):
+    """`extend SESSION` on a prompt that a queue question holds moves the timer of the question."""
+
+    def extend(self, sdir, *flags):
+        return self.command('extend', sdir.name, *flags)
+
+    def raw(self, qid):
+        return next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
+
+    def extends(self, sdir):
+        return [m for m in self.inbox(sdir) if 'extend' in m]
+
+    def test_the_timer_of_the_question_moves_and_the_log_has_a_note(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        code, out = self.extend(sdir, '--by', '1h')
+        self.assertEqual(code, 0)
+        self.assertEqual(out['qid'], qid)
+        self.assertEqual(self.raw(qid)['extended_s'], 3600)
+        self.assertEqual(self.extends(sdir), [])
+        self.assertIn('more time to answer: 1h', [e.get('text') for e in self.flow_log()])
+
+    def test_never_sets_never_on_the_question(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        code, _ = self.extend(sdir, '--never')
+        self.assertEqual(code, 0)
+        self.assertTrue(self.raw(qid)['never'])
+        self.assertEqual(self.extends(sdir), [])
+
+    def test_an_answered_question_refuses_with_the_question_extend_error(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        questions.answer(qid, choice=1, by='user')
+        before = self.inbox(sdir)
+        code, out = self.extend(sdir, '--by', '1h')
+        self.assertEqual(code, 1)
+        self.assertEqual(list(out), ['error'])
+        self.assertIn(f'question {qid} is answered', out['error'])
+        self.assertEqual(self.inbox(sdir), before)
+        self.assertEqual(self.extends(sdir), [])
+
+    def test_the_prompt_id_moves_the_timer_and_a_wrong_id_is_refused(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        code, _ = self.extend(sdir, '--by', '10m', '--prompt', '3')
+        self.assertEqual(code, 0)
+        self.assertEqual(self.raw(qid)['extended_s'], 600)
+        code, out = self.extend(sdir, '--by', '20m', '--prompt', '9')
+        self.assertEqual(code, 1)
+        self.assertIn('prompt 9 is closed', out['error'])
+        self.assertEqual(self.raw(qid)['extended_s'], 600)
+
+    def test_an_unheld_prompt_still_gets_the_inbox_message(self):
+        sdir = self.prompt('choice', ['SQLite', 'Files'])
+        code, out = self.extend(sdir, '--by', '1h')
+        self.assertEqual((code, out['auto_answer_in_s']), (0, 3600))
+        self.assertEqual([m['extend'] for m in self.extends(sdir)], [3600])
+
+    def test_a_session_without_a_flow_gets_the_inbox_message(self):
+        sdir = self.prompt('choice', ['SQLite', 'Files'])
+        common.write_json(sdir / 'session.json', {'kind': 'run', 'queue_prompts': True})
+        code, _ = self.extend(sdir, '--by', '5m')
+        self.assertEqual(code, 0)
+        self.assertEqual([m['extend'] for m in self.extends(sdir)], [300])
+
+
 class ClosedPrompts(AnswerCommands):
     """The errors of an answer that comes for no open prompt or question. Nothing changes then."""
 

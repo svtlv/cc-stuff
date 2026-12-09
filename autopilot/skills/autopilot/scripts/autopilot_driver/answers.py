@@ -28,10 +28,11 @@ class AnswerError(ValueError):
     """An answer that does not fit its prompt; the text says why, with the flags of the command."""
 
 
-def open_prompt(sdir, meant=None):
+def open_prompt(sdir, meant=None, pending_ok=False):
     """The open prompt of the session. meant (`--prompt`) is the id the caller writes for:
     another open prompt is refused. After a response time answered a prompt, the id is required,
-    so a late reply never answers the next prompt."""
+    so a late reply never answers the next prompt. pending_ok keeps a prompt whose answer is
+    still in the inbox (the extend of a held prompt: the queue says what it refuses)."""
     st = read_json(sdir / 'state.json', {}) or {}
     w = st.get('waiting')
     if not w or st.get('status') != 'waiting':
@@ -41,7 +42,7 @@ def open_prompt(sdir, meant=None):
     if meant is None and st.get('auto_closed') is not None:
         die(f"a response time answered prompt {st['auto_closed']}: nothing done. Add --prompt "
             f"with the id this is for (open now: {w.get('id')})")
-    if answer_pending(sdir, st):
+    if not pending_ok and answer_pending(sdir, st):
         die('this prompt is already answered; run wait for the next one')
     return w
 

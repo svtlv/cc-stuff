@@ -32,10 +32,11 @@ from .recovertext import cmd_flow_recover
 from .switchreport import cmd_watchdog_move, SessionSwitch
 from .watch import cmd_next, cmd_wait, cmd_watch_status
 from .hooks import cmd_hook
-from .answers import cmd_answer, cmd_extend, cmd_log, cmd_recommend, cmd_skip_review
+from .answers import cmd_answer, cmd_log, cmd_recommend, cmd_skip_review
 from .questions import (
     cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
     cmd_question_wait, KINDS as QUESTION_KINDS)
+from .qextend import cmd_extend
 from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
 from .wake import cmd_notify
 from .publish import cmd_publish

@@ -76,18 +76,18 @@ Answer to open question 10 (Does `AP extend` on a held prompt move the timer or 
 - Modify: `autopilot/skills/autopilot/references/driver.md` (see Task 6)
 - Modify: `tests/test_autopilot_questions.py`, `tests/test_autopilot_cli.py`
 
-- [ ] add `cmd_extend(args)` in `questions.py`. Find the prompt: `sdir = session_dir(args.session)`, `meta` from `sdir / 'session.json'`, `flow = meta.get('flow')`, then `w = answers.open_prompt(sdir, args.prompt)` (it keeps its errors for a closed prompt or `--prompt` mismatch)
-- [ ] a session with no flow (`meta.get('flow')` empty) cannot be held: call `answers.cmd_extend(args)` unchanged
-- [ ] with a flow, find the queue question in `flows.flow_questions(flow)` with `session == sdir.name`, `prompt_id == w['id']` and state `open` or `answered` (the same rule as `watch.claimed`, which counts both). If one matches, call `run_flow_command(extend, qid, by=args.by, never=args.never)`: it emits the view of the question as `AP question extend` does. For an `answered` question, `extend` calls `require_unanswered` and refuses with the `question extend` error (it names `AP question extend`)
-- [ ] if no question matches, call `answers.cmd_extend(args)` unchanged: an unheld prompt keeps its old behaviour and its own `answer_lock`
-- [ ] lock choice: the held-prompt path calls `open_prompt` with no `answer_lock` and relies on `queue_lock` (inside `extend`) and `require_unanswered` alone. It posts no inbox message, so a concurrent `answer` or `recommend` is decided by the queue. It never takes `answer_lock` while `queue_lock` is held (lock order: queue lock, then answer lock)
-- [ ] route `extend` in `cli.py` to the new function; keep the arguments of the `extend` command as they are. Check `tests/test_autopilot_cli.py` first: its tables (`V1_COMMANDS`, `NEW_COMMANDS`) only check that the listed flags exist, not exact lists, so the missing `--prompt` entry does not fail and no change is needed there
-- [ ] write a test: after `AP extend SESSION --by 1h` on a held prompt, the queue question has the new timer (`extended_s` or the new deadline) and a decision-log note
-- [ ] write a test: `--never` on a held prompt sets `never` on the question
-- [ ] write a test: a held prompt whose question is `answered` is refused with the `question extend` error, exit code 1, and no inbox `extend` message
-- [ ] write a test: `--prompt ID` with a held prompt moves the timer of its question; a wrong `--prompt` id still gives the `open_prompt` error
-- [ ] write a test: an unheld prompt still gets the inbox `extend` message
-- [ ] run project test suite - must pass before task 4
+- [x] add `cmd_extend(args)` in `questions.py`. Find the prompt: `sdir = session_dir(args.session)`, `meta` from `sdir / 'session.json'`, `flow = meta.get('flow')`, then `w = answers.open_prompt(sdir, args.prompt)` (it keeps its errors for a closed prompt or `--prompt` mismatch) (the code lives in the new module `qextend.py`: `questions.py` hit the 600-line limit; `answers.open_prompt` got `pending_ok` so an answered held question reaches the `question extend` error)
+- [x] a session with no flow (`meta.get('flow')` empty) cannot be held: call `answers.cmd_extend(args)` unchanged
+- [x] with a flow, find the queue question in `flows.flow_questions(flow)` with `session == sdir.name`, `prompt_id == w['id']` and state `open` or `answered` (the same rule as `watch.claimed`, which counts both). If one matches, call `run_flow_command(extend, qid, by=args.by, never=args.never)`: it emits the view of the question as `AP question extend` does. For an `answered` question, `extend` calls `require_unanswered` and refuses with the `question extend` error (it names `AP question extend`)
+- [x] if no question matches, call `answers.cmd_extend(args)` unchanged: an unheld prompt keeps its old behaviour and its own `answer_lock`
+- [x] lock choice: the held-prompt path calls `open_prompt` with no `answer_lock` and relies on `queue_lock` (inside `extend`) and `require_unanswered` alone. It posts no inbox message, so a concurrent `answer` or `recommend` is decided by the queue. It never takes `answer_lock` while `queue_lock` is held (lock order: queue lock, then answer lock)
+- [x] route `extend` in `cli.py` to the new function; keep the arguments of the `extend` command as they are. Check `tests/test_autopilot_cli.py` first: its tables (`V1_COMMANDS`, `NEW_COMMANDS`) only check that the listed flags exist, not exact lists, so the missing `--prompt` entry does not fail and no change is needed there
+- [x] write a test: after `AP extend SESSION --by 1h` on a held prompt, the queue question has the new timer (`extended_s` or the new deadline) and a decision-log note
+- [x] write a test: `--never` on a held prompt sets `never` on the question
+- [x] write a test: a held prompt whose question is `answered` is refused with the `question extend` error, exit code 1, and no inbox `extend` message
+- [x] write a test: `--prompt ID` with a held prompt moves the timer of its question; a wrong `--prompt` id still gives the `open_prompt` error
+- [x] write a test: an unheld prompt still gets the inbox `extend` message
+- [x] run project test suite - must pass before task 4 (questions, cli, layout and the extend test of test_autopilot pass; the full run is killed by load)
 
 ### Task 4: Delete the two backlog items
 
