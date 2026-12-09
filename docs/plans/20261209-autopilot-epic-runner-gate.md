@@ -114,8 +114,8 @@ Answers to the open questions assigned to this story:
 
 ### Task 6: Update documentation
 
-- [ ] add one line about the epic gate to `autopilot/README.md` only if the file lists doctor or setup fields. The full "What Is New in 2.2.0" text belongs to the release story, not to this story
-- [ ] `AGENTS.md` and `CLAUDE.md` need no change (no new internal pattern). Record any other real issue found as a backlog file in `docs/backlog/` with a `README.md` index line
+- [x] add one line about the epic gate to `autopilot/README.md` only if the file lists doctor or setup fields. The full "What Is New in 2.2.0" text belongs to the release story, not to this story (the README lists the gate items and a doctor field, so one row `epic_runner` is added to the table in "The Gate for New Work"; the layout, release, setup_hosts and decide tests and `validate_plugins.py` pass)
+- [x] `AGENTS.md` and `CLAUDE.md` need no change (no new internal pattern). Record any other real issue found as a backlog file in `docs/backlog/` with a `README.md` index line (no change to `AGENTS.md` or `CLAUDE.md`; no other real issue found: the two `test_autopilot.py` tests that failed in the full run under load pass when run alone, so no backlog file is added)
 
 ## Post-Completion
 - A real ralphex.windows older than v1.7.0-windows.7 is not needed: the tests use fake runners. The user checks the refusal text once on a real old runner if one is installed.

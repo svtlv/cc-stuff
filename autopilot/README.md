@@ -723,6 +723,7 @@ existing flow, resume, runner restart, story worker, recovery ─► no gate
 |---|---|
 | `ralphex.windows`, Git, Python, a usable agent with a login; `agrouter` and the classifier key (not with "No router"); the repository configs; the repository tools; a Git login with no prompt (with a remote); a removed or not valid setting; a notification setting that stops ralphex | Waits, with no time limit |
 | A newer version, a push right, `gh` or `glab`, the second review model, notifications that are off, a new setting | Offered; you can skip it |
+| `epic_runner`: a `ralphex.windows` older than v1.7.0-windows.7, which cannot write an epic | Refuses only an epic (`flow kind <flow> complex`, `flow start --kind complex`), with the upgrade fix, and waits with no time limit. A SIMPLE flow and `AP plan` never wait for it. `setup-check` lists it with `needed_for: "epic"`, and `doctor --json` lists it in `setup_gate.epic` |
 
 The driver also refuses to start new work (`flow start`, or `plan`,
 `plan-review` or `run` with no existing flow) while a quick local item is
