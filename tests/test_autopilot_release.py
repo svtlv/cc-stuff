@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import cli  # noqa: E402
+from autopilot_driver import cli, templates  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / 'autopilot'
@@ -143,6 +143,23 @@ class InstallSource(unittest.TestCase):
 
     def test_codex_manifest_declares_the_skills_folder(self):
         self.assertEqual(manifest('codex')['skills'], './skills/')
+
+
+class BacklogAndConfig(unittest.TestCase):
+    def test_every_backlog_item_has_a_line_in_the_readme(self):
+        folder = ROOT / 'docs/backlog'
+        readme = (folder / 'README.md').read_text(encoding='utf-8')
+        items = sorted(p.name for p in folder.glob('*.md') if p.name != 'README.md')
+        self.assertTrue(items)
+        for name in items:
+            with self.subTest(item=name):
+                self.assertIn(f']({name})', readme)
+
+    def test_the_autopilot_template_has_only_the_timeouts_section(self):
+        text = templates.autopilot_template()
+        self.assertEqual(re.findall(r'^\[([^\]]*)\]\s*$', text, re.M), ['timeouts'])
+        parsed = templates.parse_template(text)
+        self.assertEqual([name for name in parsed if name], ['timeouts'])
 
 
 if __name__ == '__main__':
