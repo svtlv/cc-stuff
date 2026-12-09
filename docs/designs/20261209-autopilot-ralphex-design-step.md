@@ -11,7 +11,7 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Check the runner version and gate an epic | none | running | `docs/plans/20261209-autopilot-epic-runner-gate.md` | `feature/autopilot-ralphex-design-step-1-check-the-runner-version-and-gate-an-epi` | — |
+| 1 | Check the runner version and gate an epic | none | done | `docs/plans/20261209-autopilot-epic-runner-gate.md` | `feature/autopilot-ralphex-design-step-1-check-the-runner-version-and-gate-an-epi` | [#28](https://github.com/svtlv/cc-stuff/pull/28) |
 | 2 | Start the design sessions of the runner | 1 | queued | — | — | — |
 | 3 | Read the prompts and the result of the design session | 2 | queued | — | — | — |
 | 4 | Let the driver run the design step | 3, 10 | queued | — | — | — |
