@@ -60,7 +60,7 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Changing a finished plan | `../autopilot/references/plan-revision.md` |
 | Self-recovery | `../autopilot/references/recovery.md` |
 | Mid-run control, chat wake cron, watchdog, reattach | `../autopilot/references/control.md` |
-| Final report | `../autopilot/references/report.md` |
+| Reports for the user, final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
 | Worker brief (worker mode) | `../autopilot/references/worker.md` |
@@ -224,9 +224,10 @@ and return the JSON summary: the orchestrator writes the report for the
 whole flow. Otherwise publish first, as "Publish" in
 `../autopilot/references/worker.md` describes (`AP publish <session> --body-file <file>`: push the branch,
 open a pull request against the branch the run started from), then
-follow `report.md` with `AP report --flow <id>`: first every decision
+follow "Reports for the User" in `report.md` and the parts below it, with
+`AP report --flow <id>`: first every decision
 made without the user (`without_user`), then the goal and what was done
-(summarize on the branch changes when available, plan tasks and their
+(`explain-summarize` on the branch changes, plan tasks and their
 status), then only the open items that need the user. Note where the plan went when the runner moved it to `completed/`.
 Then run `AP mark-reported --flow <flow>` (the supervisor stops waking) and
 delete the chat wake cron job if one was made. Stop the watcher of the run and

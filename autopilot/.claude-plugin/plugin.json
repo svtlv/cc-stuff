@@ -27,7 +27,7 @@
     {
       "name": "code-explainer",
       "source": "https://github.com/svtlv/cc-stuff",
-      "reason": "The autopilot skill uses explain-summarize to present the finished plan before asking whether to implement it, and summarize to describe the finished work in the final report."
+      "reason": "The autopilot skills use explain-summarize as the style of each report to the user (such as the explanation of an epic or a plan, and the final report), and summarize for the pull request description."
     }
   ]
 }

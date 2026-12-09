@@ -452,7 +452,9 @@ profiles that are logged in. No other command reads the result.
 
 ## Guardrails
 
-- At most **3 recovery rounds** per flow. After that, stop and report.
+- At most **3 recovery rounds** per flow. After that, stop and report. A
+  report of a failure or a recovery has the style of "Reports for the User" in
+  `report.md`.
 - Never: `git reset --hard`, `git clean`, `git push --force`, deleting
   branches with unmerged commits, discarding or stashing the user's
   uncommitted work, editing the user's global configs without saying so,

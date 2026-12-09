@@ -207,12 +207,43 @@ Write next-step commands in the form the current host uses:
 
 ## Finding explain-summarize
 
+Each report for the user has the style of this skill ("Reports for the User"
+in `report.md`). Find the skill in this order:
+
 1. The host lists a skill named `explain-summarize` (in Claude Code
    `code-explainer:explain-summarize`): invoke it the host's way.
 2. Otherwise read `code-explainer/skills/explain-summarize/SKILL.md` when it
    exists next to this plugin (`<autopilot-skill-dir>/../../../code-explainer/`)
    and follow it.
-3. Otherwise write the compact built-in report.
+3. Otherwise write the compact built-in report. Do this also when the skill
+   says that one of its sibling skills is missing. The report has the same
+   layout:
+
+   ````markdown
+   # <plain title>
+
+   <One or two sentences: what it is and why it matters.>
+
+   ## Summary
+
+   - **[<main point>](<file>:<line>)**, <short explanation>.
+
+   ## Explanation
+
+   ### <important part>
+
+   ```
+   <diagram>
+   ```
+
+   **Note:** <what the diagram shows>
+
+   <table, with links>
+   ````
+
+   Put a **Note:** under each diagram. A point with no file has no link.
+   The length follows the size of the subject: a small report has a few
+   bullets and one short explanation.
 
 ## The Work Itself
 
@@ -285,4 +316,4 @@ Copy or symlink the five directories `autopilot`, `autopilot-design`,
 `autopilot-plan`, `autopilot-run` and `autopilot-setup` (from `autopilot/skills/`) into a
 directory the host loads skills from. Keep them side by side: the skills
 reference each other with `../`. Add `code-explainer/skills/*` the same way
-for the plan report.
+for the reports.

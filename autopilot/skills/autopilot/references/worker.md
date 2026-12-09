@@ -254,8 +254,8 @@ question to the user.
    input: from the plan check) to step 4. Skip steps 2 and 3: no
    explanation and no question. Run `AP place --plan <plan> --flow
    <flow>` and log the decision ("No Implement Question" above).
-2. Explain the plan with `explain-summarize` ("Finding explain-summarize"
-   in `hosts.md`). Write the result to a details file in the flow folder.
+2. Explain the plan with `explain-summarize` ("Reports for the User" in
+   `report.md`). Write the result to a details file in the flow folder.
 3. Run `AP place --plan <plan> --flow <flow>`. Ask the implement-or-stop
    question through the queue with `--decision decide`, the details file,
    the place options and the recommendation ("The Decide Question" below):
@@ -425,9 +425,8 @@ ones through the queue, trivial ones answered at once and logged with
 file only after the user accepts the draft.
 
 Then it explains the epic, the same step as the SIMPLE worker (step 2
-above): it runs `explain-summarize` on the accepted epic ("Finding
-explain-summarize" in `hosts.md`, with the same fallback report) and writes
-the result to `<flow_dir>/epic-explain.md`. A large draft round gets the
+above): it runs `explain-summarize` on the accepted epic ("Reports for the
+User" in `report.md`, with the same fallback report) and writes the result to `<flow_dir>/epic-explain.md`. A large draft round gets the
 same explanation as a details file of its `draft` question.
 
 Then it asks the design-review question with `--approve-design <file>` and

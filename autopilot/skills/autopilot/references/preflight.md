@@ -201,3 +201,6 @@ the original request and its original arguments. The user does not type it
 again. Say so in one line ("Setup done. Back to planning: add caching.").
 When the user stops setup first, show what is still missing and start
 nothing.
+
+A report of a setup has the style of "Reports for the User" in `report.md`.
+The lines and the questions of the gate are not reports.

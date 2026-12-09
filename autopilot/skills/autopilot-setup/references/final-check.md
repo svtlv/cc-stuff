@@ -155,7 +155,9 @@ without it.
 Say "Setup is complete" only when each required item is ready. An item that
 is "not checked" is not a problem: name it. Then:
 
-1. Summarize what was configured in one table (item, value, file).
+1. Report the setup ("Reports for the User" in
+   `../../autopilot/references/report.md`): a few bullets with links to the
+   config files, then what was configured in one table (item, value, file).
 2. Add one short note about accounts. Advise a separate account for the chat
    and for the runner, so a limit of one does not stop the other ("Which
    Account Is Limited" in `../../autopilot/references/limits.md`). When the

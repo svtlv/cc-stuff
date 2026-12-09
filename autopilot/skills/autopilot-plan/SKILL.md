@@ -56,7 +56,7 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Plan check and redesign | `../autopilot/references/plan-check.md` |
 | Changing a finished plan | `../autopilot/references/plan-revision.md` |
 | Self-recovery | `../autopilot/references/recovery.md` |
-| Final report | `../autopilot/references/report.md` |
+| Reports for the user, final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
 | Worker brief (worker mode) | `../autopilot/references/worker.md` |
@@ -278,8 +278,9 @@ with a push notification. On a change request, run revision rounds per
 ## Step 6 — Hand Over
 
 When this skill was invoked by the `autopilot` skill, return control to it
-with the plan path and the flow id. Otherwise give a short report per
-`report.md`, limited to planning: the plan path and task table, the
+with the plan path and the flow id. Otherwise give a short report
+("Reports for the User" in `report.md`, with the layout of the final
+report), limited to planning: the plan path and task table, the
 decisions taken (by user or by default after the response time, with reasons, from
 `AP report --flow <id>`), the plan review (reviewer, findings applied),
 plan revisions, problems and recoveries. End with

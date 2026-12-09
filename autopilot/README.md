@@ -225,7 +225,7 @@ commits) come together: with the next important event, or after 30 minutes.
 | The host ends the chat | The supervisor does not belong to the chat. It starts as a user job with a clean environment: no `ORCA_*`, `CLAUDE_CODE_*` or other session variable, so the host has nothing to match when it ends the chat. The job is a LaunchAgent on macOS, `systemd-run --user` on Linux and a job breakaway on Windows (with no console window, so closing a window cannot stop the run), with a plain detached start as the last fallback. While a run is active, the supervisor also holds an idle-sleep assertion (`caffeinate` on macOS, `systemd-inhibit` on Linux, `SetThreadExecutionState` on Windows), so limit retries happen on time. A sleep that you start (lid close, sleep command) still stops the run until the machine wakes. `doctor --json` shows the launch method and the sleep guard of each active session, and `AP probe host-lifetime` checks what survives the end of a chat. |
 | A Codex session is resumed | ralphex resumes a Codex session through `codex_command` as `exec <options> resume <id> -`, so the wrapper must pass every argument on. The generated wrapper does. `doctor` lists an older generated wrapper (`AP upgrade-wrapper` writes it again and keeps its doc lists) and warns about a hand-written wrapper that may drop arguments. `AP probe codex-resume` checks with the real `codex` and `agrouter` that a resume keeps the session; it needs a classifier key and Codex quota. |
 | Run finished | Autopilot pushes the run branch and opens a pull request into the branch the run started from (for example `master` for a worktree run planned on `master`), or into the default branch when that branch is not on the remote. A `done` run opens a ready pull request. So does a stopped run with all tasks committed, no changed tracked file and finished (or skipped) reviews. Every other run opens a draft with the reasons. An open pull request is reused; a reused draft of a single plan stays a draft, so mark it ready on the host. It needs `gh` or `glab`; without them it pushes only. No config changes this: tell the chat "push only", "keep it local" or "open a draft" during the flow. |
-| Flow ends (any outcome) | A short report in two main parts: first every decision made without you (with why and how to change it), then the goal and what was done. An epic adds the "Epic" line (file, integration branch, final pull request) and the "Stories" table with each story's tasks; every flow lists the backlog items added and who answered each relayed question. A flow that ends at triage or at the epic gets a report too. Open items follow only when you must act. Saved next to the session state. |
+| Flow ends (any outcome) | A short report in two main parts: first every decision made without you (with why and how to change it), then the goal and what was done: a short summary with links to the code, then an explanation with diagrams. An epic adds the "Epic" line (file, integration branch, final pull request) and the "Stories" table with each story's tasks; every flow lists the backlog items added and who answered each relayed question. A flow that ends at triage or at the epic gets a report too. Open items follow only when you must act. Saved next to the session state. |
 
 In hosts that notify on background commands (Claude Code) the monitor runs
 in the background, so you can keep chatting during a run; elsewhere it runs
@@ -696,7 +696,7 @@ as it was.
 | `ralphex.windows` or `ralphex` (v1.7.0-windows.6+ recommended) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume, v1.7.0-windows.6 the session resume after a restart |
 | `agrouter` (v1.0.0+ recommended) + classifier key | model routing (optional: runs work with fixed models too); v1.0.0 names who set each model and effort |
 | `claude` and/or `codex` CLI, logged in | the models doing the work |
-| [code-explainer](../code-explainer/) (optional) | the plan report in the full run and the "what was done" bullets in the final report; a compact built-in summary is used without it |
+| [code-explainer](../code-explainer/) (optional) | the style of each report (`explain-summarize`): a short summary with links, then an explanation with diagrams. The reports are the explanation of an epic or a plan, the final report, a setup, failure, recovery, limit, plan check or review report, and "what did it build?". A compact built-in report with the same layout is used without it. The pull request description uses its `summarize` |
 
 ## Install
 
@@ -705,7 +705,7 @@ Claude Code:
 ```bash
 claude plugin marketplace add svtlv/cc-stuff
 claude plugin install autopilot@svtlv-cc-stuff
-claude plugin install code-explainer@svtlv-cc-stuff   # optional, for plan reports
+claude plugin install code-explainer@svtlv-cc-stuff   # optional, for the reports
 ```
 
 Codex:
@@ -713,7 +713,7 @@ Codex:
 ```bash
 codex plugin marketplace add svtlv/cc-stuff
 codex plugin add autopilot@svtlv-cc-stuff
-codex plugin add code-explainer@svtlv-cc-stuff        # optional
+codex plugin add code-explainer@svtlv-cc-stuff        # optional, for the reports
 ```
 
 Local development: `claude --plugin-dir ./autopilot`.
@@ -724,7 +724,7 @@ only adds one more way to wake an idle chat.
 Any other agent host that loads `SKILL.md` skills (Gemini CLI, OpenCode,
 Cursor, Copilot, ...): copy or symlink the five directories in
 `autopilot/skills/` side by side into the host's skills directory (they
-reference each other with `../`), plus `code-explainer/skills/*` for plan
+reference each other with `../`), plus `code-explainer/skills/*` for the
 reports. Invoke them by name ("use the autopilot skill to add caching").
 
 The skills adapt to what the host can do, not to its name:

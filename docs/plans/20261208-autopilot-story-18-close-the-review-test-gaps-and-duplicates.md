@@ -289,12 +289,12 @@ RUN_TMP=$(mktemp -d) && env -u AUTOPILOT_SESSION -u ORCA_AGENT_SESSION_ID -u ORC
 - Modify: the `SKILL.md` files of the autopilot skills that make a report
 - Modify: `autopilot/README.md`, `autopilot/.claude-plugin/plugin.json`, `tests/test_autopilot_layout.py`
 
-- [ ] Add "Reports for the User" to `report.md`, with the rule and the table of Story 18.
-- [ ] The final report uses the `explain-summarize` style: a short linked Summary, then the explanation with diagrams and Notes. Each part, table and field stays in the same order. "Decided without you" stays first.
-- [ ] Each skill and reference that makes a report links to that part. Do not change the status layout in `monitoring.md`. Add no new report.
-- [ ] The built-in fallback in "Finding explain-summarize" (`hosts.md`) has the same layout. The length follows the size of the subject.
-- [ ] Update the `code-explainer` lines in the README and the reason in `optionalDependencies`. Do not change the version.
-- [ ] Add layout tests: each autopilot skill has the ASD-STE100 rule; each report of the table links to the rule; the status layout is unchanged; the final report keeps each part and field. Run the test files of this task.
+- [x] Add "Reports for the User" to `report.md`, with the rule and the table of Story 18.
+- [x] The final report uses the `explain-summarize` style: a short linked Summary, then the explanation with diagrams and Notes. Each part, table and field stays in the same order. "Decided without you" stays first.
+- [x] Each skill and reference that makes a report links to that part. Do not change the status layout in `monitoring.md`. Add no new report.
+- [x] The built-in fallback in "Finding explain-summarize" (`hosts.md`) has the same layout. The length follows the size of the subject.
+- [x] Update the `code-explainer` lines in the README and the reason in `optionalDependencies`. Do not change the version.
+- [x] Add layout tests: each autopilot skill has the ASD-STE100 rule; each report of the table links to the rule; the status layout is unchanged; the final report keeps each part and field. Run the test files of this task.
 
 ### Task 12: Update documentation and backlog
 

@@ -2,6 +2,7 @@
 import argparse
 import ast
 import inspect
+import json
 from pathlib import Path
 import re
 import sys
@@ -923,6 +924,231 @@ class AnyTerminalAndHost(unittest.TestCase):
         self.assertIn('works with no change', body)
         self.assertIn('Change no other code', body)
         self.assertIn('`HOSTS` in `scripts/autopilot_driver/hostenv.py`', body)
+
+
+# each report for the user in the style of explain-summarize, with the places that make it: the path
+# from the folder of report.md, and the part that links to the rule (None: the part before the first)
+REPORTS = {
+    'Explanation of an epic (design) or a plan': (
+        ('orchestrator.md', '## The Design-Review Question'),
+        ('worker.md', '## SIMPLE Worker'),
+        ('worker.md', '## Design Worker'),
+        ('../../autopilot-design/SKILL.md', '## Step 4 — The Draft'),
+        ('../../autopilot-design/SKILL.md', '## Step 5 — Write and Check the Epic')),
+    'Final report': (
+        ('orchestrator.md', '## End the Flow'),
+        ('../SKILL.md', '## Step 6 — Report'),
+        ('../../autopilot-design/SKILL.md', '## Step 6 — Design Review and Hand-Over'),
+        ('../../autopilot-plan/SKILL.md', '## Step 6 — Hand Over'),
+        ('../../autopilot-run/SKILL.md', '## Step 5 — Final Report')),
+    'Report of a setup': (
+        ('preflight.md', '## Running Setup From Another Skill'),
+        ('../../autopilot-setup/SKILL.md', '## Stage 7 — Final Check'),
+        ('../../autopilot-setup/references/final-check.md', '## Setup Is Complete')),
+    'Report of a failure or a recovery': (('recovery.md', '## Guardrails'),),
+    'Report of a limit': (('limits.md', '## Long Limits: the Agent Decides'),),
+    'Report of a plan check': (('plan-check.md', '## Acting on the Verdict'),),
+    'Report of a review': (('reviews.md', None),),
+    '"What did it build?"': (('control.md', '## Mid-Run Requests'),)}
+# the rows of the table that keep their own format
+OTHER_TEXTS = {
+    'Status of all stories': 'Its own short layout',
+    'Update lines, questions, short answers and the pull request description':
+    'Their own formats: they are not reports'}
+REPORT_LINK_RE = re.compile(r'"Reports for the User" in `([^`]*report\.md)`')
+
+# the start of each heading, field and table of the final report, in this order
+FINAL_REPORT = (
+    '# Autopilot report: <task in a few words>',
+    '**Result:** done | partly done | failed | stopped · <branch> · <N> commits · <duration>',
+    '**Epic:** <title> · `<design path>` · `epic/<slug>`',
+    '**Pull request:** <link> into <base>',
+    '**Worktree:** <path>',
+    '**Account change:** <time> · <old> → <new>',
+    '**Limit wait:** <waited_min> min',
+    '**Decided without you:** <N> decisions',
+    '## 1. Decided without you',
+    '| When | Decision | Made by | Why | How to change it |',
+    '## 2. Goal and what was done',
+    '**Goal:** one or two sentences',
+    '**What was done:** the branch changes in the style of `explain-summarize`',
+    '### Summary',
+    '### Explanation',
+    '| Task | Status ✓/✗/– | What was done | Model and effort | Chosen by | Minutes | Commit |',
+    '| Step | Model and effort | Chosen by |',
+    '| Story | State | Plan | Pull request | Depends on |',
+    '## Subagents',
+    '| Role | Type | Model | Effort | Chosen by |',
+    '## Backlog items added',
+    '## 3. Open items')
+
+# the layout of the status in monitoring.md: no report, so it stays short and the same
+STATUS_EXAMPLE = '''
+````markdown
+2 of the 6 stories are done, and 2 are running. There are no open questions.
+
+| # | Story | State | Now |
+|---|---|---|---|
+| 1 | Add the user table | ✅ done | PR #5 |
+| 2 | Add the login page | ✅ done | PR #6 |
+| 3 | Send the welcome mail | ▶ running | Task 3/8 |
+| 4 | Show the profile | ▶ running | PR #8, waits for CI |
+| 5 | Export the data | 🟢 ready | starts when a place opens |
+| 6 | Release | ⏳ waiting | needs 3, 4, 5 |
+
+```
+3, 4, 5 ──▶ 6
+```
+
+**Note:** Each arrow points to a story that waits for the story before it.
+Story 3 is the main blocker.
+````
+'''
+STATUS_PARTS = ['First line', '`#`, `Story`', '`State`', '`Now`', 'Diagram', '**Note:**']
+
+
+class ReportStyle(unittest.TestCase):
+    """Each report for the user has one style, and its content stays."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def part(self, name, heading):
+        """The lines under a heading, to the next heading of its level or above."""
+        body = self.text(name).partition(f'\n{heading}\n')[2]
+        self.assertTrue(body, f'{name} has no {heading!r}')
+        return re.split(rf'(?m)^#{{1,{len(heading.split()[0])}}} ', body)[0]
+
+    def fence(self, name, heading):
+        """The first code block under a heading, as lines."""
+        return self.text(name).split(f'\n{heading}\n', 1)[1].split('\n```', 2)[1].splitlines()[1:]
+
+    def table(self):
+        """The rows of the table of the rule: report -> its style and the files that make it."""
+        rows = [[cell.strip() for cell in line.strip('|').split('|')]
+                for line in self.part('report.md', '## Reports for the User').splitlines()
+                if line.startswith('|')]
+        self.assertEqual(rows[0], ['Report', 'Style', 'Made in'])
+        return {name: (style, files) for name, style, files in rows[2:]}
+
+    def test_each_skill_has_the_simplified_english_rule(self):
+        skills = sorted(SKILLS.glob('*/SKILL.md'))
+        self.assertEqual([path.parent.name for path in skills], [
+            'autopilot', 'autopilot-design', 'autopilot-plan', 'autopilot-run', 'autopilot-setup'])
+        for path in skills:
+            with self.subTest(skill=path.parent.name):
+                self.assertTrue(self.section(path, '## Output Language').startswith(
+                    'Write all text for the user in ASD-STE100 Simplified Technical English:'))
+
+    def test_the_rule_has_the_style_and_every_report(self):
+        rule = self.section('report.md', '## Reports for the User')
+        for text in ('explains something to the user has one style, in Claude Code, Codex and '
+                     'every other host', '`explain-summarize` ("Finding explain-summarize" in '
+                     '`hosts.md`', 'ASD-STE100 Simplified Technical English',
+                     'The content of a report stays as its file says',
+                     'The length follows the size of the subject. A small report has a few bullets '
+                     'and one short explanation', 'The rule adds no new report. With `decide = 0`, '
+                     'there is still no plan explanation'):
+            with self.subTest(text=text):
+                self.assertIn(text, rule)
+        table = self.table()
+        self.assertEqual(list(table), [*REPORTS, *OTHER_TEXTS])
+        for name, places in REPORTS.items():
+            style, files = table[name]
+            with self.subTest(report=name):
+                self.assertTrue(style.startswith('`explain-summarize`'), style)
+                self.assertEqual(set(re.findall('`([^`]+)`', files)), {path for path, _ in places})
+        self.assertIn('"Decided without you" stays first', table['Final report'][0])
+        for name, style in OTHER_TEXTS.items():
+            with self.subTest(text=name):
+                self.assertEqual(table[name][0], style)
+
+    def test_each_report_links_to_the_rule(self):
+        target = (SKILLS / 'autopilot/references/report.md').resolve()
+        for report, places in REPORTS.items():
+            for name, heading in places:
+                with self.subTest(report=report, file=name, part=heading):
+                    body = (self.section(name, heading) if heading else
+                            ' '.join(self.text(name).split('\n## ', 1)[0].split()))
+                    self.assertRegex(body, REPORT_LINK_RE)
+                    folder = (target.parent / name).resolve().parent
+                    for path in REPORT_LINK_RE.findall(body):
+                        if '/' in path:  # a name with no folder is a file of the references
+                            self.assertEqual((folder / path).resolve(), target)
+
+    def test_the_final_report_keeps_each_part_and_field_in_its_order(self):
+        parts = self.section('report.md', '## The Final Report')
+        self.assertLess(parts.index('1. **Decided without you:**'),
+                        parts.index('2. **Goal and what was done:**'))
+        layout = self.fence('report.md', '## Layout')
+        found = [line for line in layout if re.match(r'#|\||\*\*[^*]+:\*\*', line)]
+        self.assertEqual(len(found), len(FINAL_REPORT), found)
+        for line, start in zip(found, FINAL_REPORT):
+            with self.subTest(part=start):
+                self.assertTrue(line.startswith(start), line)
+        text = ' '.join(' '.join(layout).split())
+        for field in ('Every entry of `without_user`, none skipped, oldest first',
+                      '"autopilot, not asked"', '"autopilot, no reply in <N> min"',
+                      '"agent, trivial"', '"model router"', '"plan runner"', '"⚠ review"',
+                      'the task as the user gave it, and the plan file path',
+                      'One row for each entry of `subagents`', 'One line per item of `backlog`',
+                      'Only items that need the user'):
+            with self.subTest(field=field):
+                self.assertIn(field, text)
+
+    def test_the_final_report_has_a_linked_summary_then_an_explanation(self):
+        text = ' '.join(' '.join(self.fence('report.md', '## Layout')).split())
+        self.assertIn('### Summary Short bullets, each with a link to the code. ### Explanation '
+                      'A diagram of the changes, with a **Note:** under it. Then the important '
+                      'parts, with links and tables.', text)
+        self.assertIn('For "what was done", use `explain-summarize` on the branch changes',
+                      self.section('report.md', '## Gather'))
+
+    def test_the_pull_request_description_keeps_its_format(self):
+        lines = self.fence('report.md', '## Pull Request Description')
+        self.assertEqual([line for line in lines if line.startswith('## ')], [
+            '## Goal', '## What changed', '## Tasks', '## Decided without the user'])
+        self.assertIn('<the summarize bullets for the branch>', lines)
+
+    def test_the_status_of_all_stories_keeps_its_short_layout(self):
+        body = self.part('monitoring.md', '### The Status of All Stories')
+        self.assertIn(STATUS_EXAMPLE, body)
+        rules = body.split('| Part | Rule |\n|---|---|\n')[1].strip().splitlines()
+        self.assertEqual([line.split(' | ')[0].lstrip('| ') for line in rules], STATUS_PARTS)
+        self.assertIn('✅ done, ▶ running (planning, running, merging), 🟢 ready, ⏳ waiting, '
+                      '⛔ blocked, ❌ failed', body)
+        self.assertNotIn('explain-summarize', body)
+        self.assertNotIn('Reports for the User', body)
+        self.assertIn('Answer a status request in the layout of "The Status of All Stories" in '
+                      '`references/monitoring.md`',
+                      self.section('../SKILL.md', '## Step 5 — Watch and Relay'))
+
+    def test_the_built_in_report_has_the_same_layout(self):
+        body = self.part('hosts.md', '## Finding explain-summarize')
+        self.assertIn('3. Otherwise write the compact built-in report.', body)
+        layout = [line.strip() for line in body.split('````')[1].splitlines() if line.strip()]
+        self.assertEqual(layout, [
+            'markdown', '# <plain title>', '<One or two sentences: what it is and why it matters.>',
+            '## Summary', '- **[<main point>](<file>:<line>)**, <short explanation>.',
+            '## Explanation', '### <important part>', '```', '<diagram>', '```',
+            '**Note:** <what the diagram shows>', '<table, with links>'])
+        flat = ' '.join(body.split())
+        self.assertIn('Put a **Note:** under each diagram', flat)
+        self.assertIn('The length follows the size of the subject: a small report has a few bullets '
+                      'and one short explanation', flat)
+
+    def test_the_readme_and_the_manifest_say_what_uses_code_explainer(self):
+        readme = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
+        row = next(x for x in readme.splitlines() if x.startswith('| [code-explainer]'))
+        manifest = json.loads((ROOT / 'autopilot/.claude-plugin/plugin.json').read_text(
+            encoding='utf-8'))
+        reason = next(item['reason'] for item in manifest['optionalDependencies']
+                      if item['name'] == 'code-explainer')
+        for text in (row, reason):
+            with self.subTest(text=text[:40]):
+                for part in ('style of each report', 'explain-summarize', 'final report'):
+                    self.assertIn(part, text)
+        self.assertIn('built-in report with the same layout', row)
+        self.assertNotIn('for plan reports', readme)
 
 
 class InstallDocWindowsRows(unittest.TestCase):

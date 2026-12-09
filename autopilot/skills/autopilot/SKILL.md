@@ -50,7 +50,7 @@ in full when its step begins:
 | Setup gate | `references/preflight.md` |
 | Self-recovery | `references/recovery.md` |
 | Stop, resume, wake and reattach | `references/control.md` |
-| Final report | `references/report.md` |
+| Reports for the user, final report | `references/report.md` |
 | Rate limits | `references/limits.md` |
 | Response times | `references/response-times.md` |
 
@@ -178,8 +178,9 @@ at a time, and never blocks in `question wait` ("Inline Mode" in
 ## Step 6 — Report
 
 Always report, whatever happened: done, failed after recovery, stopped,
-or ended at triage or at the epic. Follow `references/report.md` with `AP
-report --flow <flow>`. The report has two main parts: first every
+or ended at triage or at the epic. Follow "Reports for the User" in
+`references/report.md` and the parts below it, with `AP report --flow <flow>`.
+The report has two main parts: first every
 decision made without the user (`without_user`), then the goal and what
 was done. A COMPLEX flow adds the "Epic" line and the "Stories" table.
 Every flow adds the "Subagents" and "Backlog items added" sections.

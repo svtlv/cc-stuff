@@ -74,7 +74,7 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Backlog items | `../autopilot/references/backlog.md` |
 | Setup gate | `../autopilot/references/preflight.md` |
 | Host capabilities | `../autopilot/references/hosts.md` |
-| Final report | `../autopilot/references/report.md` |
+| Reports for the user, final report | `../autopilot/references/report.md` |
 
 Below, `AP` means `python3 <absolute driver path>` (`py -3` on Windows
 if `python3` is missing), with the `env` line of the flow
@@ -197,8 +197,8 @@ A `cancelled` answer means the flow stops: release the claim and end
    "<gap>"`). Relay or wait as in Step 3.
 
    A large draft round (more than 300 lines) gets an explanation first.
-   Run `explain-summarize` on the draft ("Finding explain-summarize" in
-   `hosts.md`, with the same fallback as Step 5). Write the result to
+   Run `explain-summarize` on the draft ("Reports for the User" in
+   `report.md`, with the same fallback as Step 5). Write the result to
    `<flow_dir>/epic-draft-<round>-explain.md`, name the draft path in it,
    and pass it as `--details-file` in place of the draft file.
 4. Act on the answer:
@@ -226,15 +226,17 @@ Ask again after every change. Repeat as often as the user wants.
 3. Do not commit the file: `design start` commits it on `epic/<slug>`,
    with the other files that the flow changed.
 4. Explain the epic. The explanation comes before the design-review
-   question. Run `explain-summarize` on the accepted epic file ("Finding
-   explain-summarize" in `hosts.md`). Write the result to
+   question. Run `explain-summarize` on the accepted epic file ("Reports
+   for the User" in `report.md`). Write the result to
    `<flow_dir>/epic-explain.md`: the design-review details file. When
    `explain-summarize` is not available, write the compact built-in
-   report to that file: the goal in two sentences, the story table (story,
-   title, depends on, done when), the waves of `design check` (which
-   stories run in parallel), the graph with its Note, the open questions
-   per story and the decisions made without the user. Never leave the
-   file empty: the driver warns when it is missing, not found or empty.
+   report to that file, in the layout of "Finding explain-summarize" in
+   `hosts.md`. Start it with the goal in two sentences. Its Explanation has
+   the story table (story, title, depends on, done when), the waves of
+   `design check` (which stories run in parallel), the graph with its
+   **Note:**, the open questions per story and the decisions made without
+   the user. Never leave the file empty: the driver warns when it is
+   missing, not found or empty.
 
 ## Step 6 — Design Review and Hand-Over
 
@@ -269,8 +271,8 @@ Then hand over:
   `../autopilot/SKILL.md`).
 - Standalone: after a `yes`, continue the flow with the `autopilot` skill
   (it finds the flow with `AP flow list --active`). After a `no`, report
-  with `AP report --flow <flow>` (`report.md`). Name the epic and how to
-  start its stories later.
+  with `AP report --flow <flow>` ("Reports for the User" in `report.md`).
+  Name the epic and how to start its stories later.
 
 ## Rules
 

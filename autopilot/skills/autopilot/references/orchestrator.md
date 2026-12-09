@@ -431,8 +431,8 @@ AP question add --flow <flow> --from design-1 --approve-design docs/designs/<fil
 ```
 
 The explanation comes before the question. The design worker runs
-`explain-summarize` on the accepted epic ("Finding explain-summarize" in
-`hosts.md`; the fallback is the compact built-in report) and writes the
+`explain-summarize` on the accepted epic ("Reports for the User" in
+`report.md`; the fallback is the compact built-in report) and writes the
 result to `<flow_dir>/epic-explain.md`. That file is the `--details-file`
 of the question: the design-review details file. The driver warns when the
 file is missing, not found or empty. The orchestrator reads the file and
@@ -490,7 +490,8 @@ The publish makes the flow `done`: `design publish` of an epic with every
 story `done`, or the publish of a SIMPLE run that is `done`. `flow next` then
 ends with `FLOW done`.
 
-1. Write the final report (`report.md`).
+1. Write the final report ("Reports for the User" in `report.md`, then the
+   parts below it).
 2. Run `AP mark-reported --flow <flow>`.
 3. Stop the flow watcher when one still runs in the background. Do not start a
    new one.
