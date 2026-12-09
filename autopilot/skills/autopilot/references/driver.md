@@ -687,7 +687,7 @@ options of the question.
 |---|---|
 | `status` | `running`, `waiting` (needs an answer), `restarting`, `done`, `failed`, `stopped`, `lost` (supervisor died), `switching` (only in `next`: an account switch moves the session now) |
 | `seq` | Event counter. Pass it back as `--since` on the next `wait`. |
-| `new_events` | Events after `--since`, each with its fixed `line` (null when the chat skips it): `task-start` (task, tasks, title, model, how, iteration, continued, steps), `task-done` (task, title, minutes, models, commit, subject, steps; only with the task's commit), `task-waiting` (task, title: all boxes ticked, the commit is not there yet; posted once, no wake), `all-tasks-done` (a task section on a plan with no open box; wakes the chat), `phase-start` (section, phase, model, how, `via: agrouter log` when read from the router's log), `commit` (outside a task), `router-fallback` (agrouter could not route: `code`, `stage`, `message`, `fields` left to the CLI and their `defaults` with value and source), `router-warning` (other `agrouter: warning:` lines, not errors; only the first one of each run), `state-restored` (`source`: `mirror` or `memory`; `flow_lost`), `stalled` (no runner output and no write to the agent's transcript, `~/.claude/projects/<cwd>/` or `~/.codex/sessions/`, for 20 min), `heartbeat` (a step without news for 30 min: minutes in the step, minutes since the last output, `active_min` since the last transcript write), `section`, `waiting`, `answered`, `auto-answered` (deadline passed; a `decide = 0` answer is `answered`, and `flow next` posts it from the question), `auto-answer` (plan's "continue?"), `plan-review` (an outcome or warning line of the runner's plan review: `text`, `warning`), `needs-input` (free-text prompt without a default), `error`, `restart`, `restored` (session, attempt, kept: a new supervisor took a lost session over), `supervisor-restarted` (old, new: the watchdog resumed the lost session `old` as `new`), `switch` (switch, parts, old, new: the session stops for a change of the chat account and does not end), `limit`, `limit-cleared` (minutes, and the step, `model`, `how` and `before` it resumed on), `login` (tool, command, qid: the run is paused, "The Expired Login"), `login-restored` (tool, how: `answer` or `status`, minutes), `network` (tool: the run waits, "The Lost Network"), `network-restored` (tool, minutes), `failed`, `done`, `stopped`, `stale-answer` |
+| `new_events` | Events after `--since`, each with its fixed `line` (null when the chat skips it): `task-start` (task, tasks, title, model, how, iteration, continued, steps), `task-done` (task, title, minutes, models, commit, subject, steps; only with the task's commit), `task-waiting` (task, title: all boxes ticked, the commit is not there yet; posted once, no wake), `all-tasks-done` (a task section on a plan with no open box; wakes the chat), `phase-start` (section, phase, model, how, `via: agrouter log` when read from the router's log), `commit` (outside a task), `router-fallback` (agrouter could not route: `code`, `stage`, `message`, `fields` left to the CLI and their `defaults` with value and source), `router-warning` (other `agrouter: warning:` lines, not errors; only the first one of each run; `text` holds the reason of an `availability unknown:` warning that the runner wrapped onto the next line, and the update line explains a known reason such as `not_reported`), `state-restored` (`source`: `mirror` or `memory`; `flow_lost`), `stalled` (no runner output and no write to the agent's transcript, `~/.claude/projects/<cwd>/` or `~/.codex/sessions/`, for 20 min), `heartbeat` (a step without news for 30 min: minutes in the step, minutes since the last output, `active_min` since the last transcript write), `section`, `waiting`, `answered`, `auto-answered` (deadline passed; a `decide = 0` answer is `answered`, and `flow next` posts it from the question), `auto-answer` (plan's "continue?"), `plan-review` (an outcome or warning line of the runner's plan review: `text`, `warning`), `needs-input` (free-text prompt without a default), `error`, `restart`, `restored` (session, attempt, kept: a new supervisor took a lost session over), `supervisor-restarted` (old, new: the watchdog resumed the lost session `old` as `new`), `switch` (switch, parts, old, new: the session stops for a change of the chat account and does not end), `limit`, `limit-cleared` (minutes, and the step, `model`, `how` and `before` it resumed on), `login` (tool, command, qid: the run is paused, "The Expired Login"), `login-restored` (tool, how: `answer` or `status`, minutes), `network` (tool: the run waits, "The Lost Network"), `network-restored` (tool, minutes), `failed`, `done`, `stopped`, `stale-answer` |
 | `updates` | The non-null `line`s of `new_events`, in order: what the chat posts |
 | `auto_answer_in_s`, `auto_answer` | Seconds until the open prompt is answered by default, and its policy key. Null: never, a queue question holds the prompt, or no safe answer was there at the deadline (`waiting.needs_input`) |
 | `flow` | Flow id shared by the sessions of one full run |
@@ -1063,7 +1063,7 @@ takes the state of the lost one over.
 | `limit` | With `handled_by: autopilot`, the supervisor waits until the old `next_retry_at`, then starts the runner; a time in the past starts it at once. With `handled_by: ralphex`, only the record stays. A limit of another account is not restored (the two `session.json` differ for its `tool`, or for each part when it names none). |
 | `review_rounds`, `review_revised`, `review_reviewer` | The plan review continues in its round. |
 | `task_log`, `steps` | The report has the work of both supervisors. |
-| `router_warned` | The router warning of the run does not come again ("Grouped Updates"). |
+| `router_warned` | The router warning of the run does not come again ("Grouped Updates"). The supervisor holds a warning that ends in `:` up to 2 s for its reason on the next line (a line that the runner wrapped), then posts one event. |
 | `login` | The supervisor goes on with the login pause and keeps its first status. A login pause of another account is not restored. |
 | `network` | The network wait goes on with its start time. When the network is on, the runner starts at once. |
 | `waiting` | It becomes `restored_prompt`. The first prompt of the new runner is the same one (event `prompt-restored`) or another one (`prompt-dropped`). |
@@ -1728,6 +1728,25 @@ its lines are printed, so the order stays and a kill loses none.
 | Wake line | The supervisor of a flow session wakes no chat for a routine event |
 | A run with no flow | `next` of its chat does not change |
 | Router warning | One for each run, also after a supervisor restart (`router_warned`) |
+
+### Runner Lines
+
+The runner wraps agent text at a width W and writes a timestamp on every
+wrapped line (ralphex tag v1.7.0-windows.8, `pkg/progress/progress.go`; the
+source is not in this repo). W is `COLUMNS - 22`
+(at least 40). W is 58 when `COLUMNS` is not set and stdout is a pipe, as it is
+for the supervisor. The wrapped part loses its indent. So a wrapped line of
+agent text can start with `failed:`, and the reason of a router warning can sit
+alone on the next line. The settled rule (question 9 of the epic
+`docs/designs/20261209-autopilot-ralphex-design-step.md`):
+
+| Rule | Detail |
+|---|---|
+| Failure line (`ERROR_RE`) | `Failed:` matches only the case-sensitive footer form `Failed: YYYY-MM-DD HH:MM:SS (elapsed) - <reason>`. The other alternatives (`ERROR:`, `panic:`, `fatal:`, `error:`, `hit your ... limit`, `API Error: \d{3}`) stay case-insensitive. A bare `failed: ...` line gives no update |
+| No wrap rule for failures | A wrap rule would drop a real `[ts] ERROR: ...` line that follows a line of 51 characters or more, and agent text often fills a line to about 58 characters. So only the footer form decides |
+| Continuation (`continues_wrapped`) | A line B continues the line A before it when A is at most W long and `len(A) + 1 + len(first word of B)` is more than W. Only the router warning uses this rule: the supervisor joins the reason of a held `availability unknown:` warning (`warn_pending`). It never decides whether a line is a failure |
+| `COLUMNS` | `wrap_width` reads `COLUMNS` from the environment that the supervisor gives to the runner, not from its own `os.environ` |
+| Known limit | An unwrapped agent line that starts like a runner line (`ERROR: test_x` of unittest output) cannot be told apart. It is a backlog item (`20261209-autopilot-agent-error-line-false-update.md`) |
 
 ## The Handoff
 

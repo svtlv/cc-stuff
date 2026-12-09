@@ -7,6 +7,19 @@ from .ini import cli_config_paths, runner_settings
 from .docsconfig import parse_wrapper
 
 
+# reasons of the router's "availability unknown" warning, with a plain explanation
+AVAILABILITY_REASONS = {
+    'not_reported': 'The usage check answered but gave no quota value. The run continues.',
+}
+
+
+def router_warning_line(text):
+    """The update line of a router warning: a known reason gets its plain explanation."""
+    head, _, reason = (text or '').rpartition(': ')
+    why = AVAILABILITY_REASONS.get(reason) if head.endswith('availability unknown') else None
+    return f"⚠ Router: {text}" + (f". {why}" if why else '')
+
+
 SPEC_FLAGS = {'plan_model': '--plan-model', 'task_model': '--task-model',
               'review_model': '--review-model'}
 
@@ -285,7 +298,7 @@ def event_line(e):
         return (f"⚠ Router fallback on {where}: {why}. Not chosen by agrouter; "
                 f"runs on {e.get('cli') or 'CLI'} defaults: {fallback_values(e)}.")
     if k == 'router-warning':
-        return f"⚠ Router: {e.get('text')}"
+        return router_warning_line(e.get('text'))
     if k == 'stalled':
         where = f"{task}: {title}" if e.get('title') else e.get('section') or 'the run'
         return f"⚠ No output for {e['minutes']} min on {where}. Checking the log."
