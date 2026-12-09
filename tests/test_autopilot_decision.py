@@ -1267,6 +1267,20 @@ class Checks(DecisionCase):
                                                      step='2', pid=dead_pid()))
         self.assert_failed(rec, 'no-run')
 
+    def test_a_failed_run_of_an_unknown_session_is_not_fixed_by_any_run(self):
+        # no session.json of the subject: each run of the story would look newer
+        rec = self.outcome('run-failed', {'story': '2', 'session': '20261209-100000-run-none'},
+                           'fixed', then=lambda: self.session('20261209-100500-run-e1e1',
+                                                              kind='run', step='2',
+                                                              status='done', pid=dead_pid()))
+        self.assert_failed(rec, 'session')
+
+    def test_the_story_id_of_a_subject_is_the_one_of_the_design(self):
+        for given in ('2', 'Story 2', ' story 2 '):
+            with self.subTest(given=given):
+                subject = decide.subject_of('run-failed', {'story': given, 'session': 's'})
+                self.assertEqual(subject['story'], '2')
+
     def fake_gh(self):
         """A fake `gh` on PATH that prints the text of the returned file ('error': it fails)."""
         fakebin = Path(self.tmp.name) / 'ci-bin'

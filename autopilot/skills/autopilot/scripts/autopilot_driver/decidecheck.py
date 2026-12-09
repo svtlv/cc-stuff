@@ -103,6 +103,8 @@ def newer_run(rec, _result):
     alive (its supervisor runs) or done."""
     subject = rec['subject']
     old_meta, _ = session_files(subject['session'])
+    if old_meta.get('flow') != rec['flow']:  # an unknown session: no age to compare with
+        return False, 'session'
     oldest = guard.age_key(subject['session'], old_meta)
     for sid, meta in guard.session_metas().items():
         if meta.get('flow') != rec['flow'] or meta.get('kind') != 'run' \

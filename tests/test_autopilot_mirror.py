@@ -23,7 +23,7 @@ from test_autopilot_flows import DESIGN, DRIVER, FlowRepo, git  # noqa: E402
 from test_autopilot_steps import EPIC, FLAT, PLAN, EpicRepo  # noqa: E402
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
-    common, epicmerge, events, flows, journal, mirror, rebuild, sessions, steps,
+    common, decide, epicmerge, events, flows, journal, mirror, rebuild, sessions, steps,
     supervisor, watch, worktree)
 
 
@@ -97,7 +97,11 @@ class WhatIsMirrored(MirrorRepo):
         result = folder / 'out' / 'result.json'
         common.atomic_write(folder / 'job.md', b'# Decision job\r\n')
         common.write_json(folder / 'decision.json', {'id': 'd1', 'state': 'running'})
-        common.write_json(result, {'outcome': 'gave-up', 'summary': 'no'})
+        result.parent.mkdir()
+        # the model writes the result with its own tools: no state hook, so no mirror copy yet
+        result.write_text('{"outcome": "gave-up", "summary": "no"}', encoding='utf-8')
+        self.assertFalse((self.mirror / 'flows' / flow / 'decisions/d1/out/result.json').exists())
+        self.assertEqual(decide.read_result({'flow': flow, 'id': 'd1'})[1], None)  # copies it
         common.write_json(folder / 'decision.lock', {'pid': 1})
         common.write_json(folder.parent / 'ids.lock', {'pid': 1})
         mflow = self.mirror / 'flows' / flow

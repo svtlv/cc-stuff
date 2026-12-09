@@ -29,8 +29,10 @@ Rules:
 - The rights are the ones of a ralphex agent, never wider (open question 17): for Claude only the
   permission flags of the effective `claude_args` (`claude_rights`), for Codex `--sandbox <work>`
   of `capabilities.sandbox_modes`. A read-only Codex sandbox cannot write the result: the start
-  fails with the reason class `sandbox`. Both hosts get `--add-dir <decision folder>/out`: only
-  that folder, so the model cannot write `decision.json` or `job.md` and skip the check. The read
+  fails with the reason class `sandbox`. Both hosts get `--add-dir <decision folder>/out`: with
+  narrow rights only that folder, so the model cannot write `decision.json` or `job.md`. Wide
+  rights (skipped permissions, a sandbox with full access) are the ones of a ralphex agent and
+  do not give this guard. The read
   of the result opens a regular file only (no link, no FIFO) and reads at most `RESULT_BYTES + 1`.
 - The model runs in the folder of the event (`folder_of`): the repository of the subject session,
   else the worktree of the story, else the flow repository; the first that is a Git root.
@@ -137,6 +139,7 @@ def subject_of(event, subject):
     if spec is None:
         raise DecisionError(f"unknown event {event!r}: use {', '.join(decidejob.EVENTS)}")
     out = {key: common.one_line((subject or {}).get(key)) for key in SUBJECT_KEYS}
+    out['story'] = flows.step_id(out['story']) if out['story'] else out['story']
     missing = [key for key in spec.subject if not out[key]]
     if missing:
         raise DecisionError(f"the event {event} needs {', '.join('--' + k for k in missing)}")
@@ -417,7 +420,9 @@ def read_result(rec):
     """(result, None) of result.json, or (None, reason class)."""
     path = result_file(rec['flow'], rec['id'])
     try:
-        return decidejob.parse_result(read_plain(path)), None
+        raw = read_plain(path)
+        common.on_written(path, raw)  # the model wrote it with no state hook: mirror it now
+        return decidejob.parse_result(raw), None
     except FileNotFoundError:
         return None, 'no-result'
     except OSError:

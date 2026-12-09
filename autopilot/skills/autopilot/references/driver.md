@@ -1833,7 +1833,8 @@ keeps an outcome only when the real state shows it.
 
 The id is `d<N>`, counted under a lock. The ref `<flow>.d<N>` names the
 decision outside its flow. The ref is also the target and the `decision` of each
-of its sessions. The state mirror keeps `job.md`, `out/result.json` and `decision.json`: a missing record or
+of its sessions. The state mirror keeps `job.md`, `out/result.json` and `decision.json`
+(the model writes `out/result.json` with no state hook, so the driver copies it when it reads it): a missing record or
 `session.json` asks the mirror first. Each launch and each resume makes the `out/` folder
 again, because a restore brings back files only. The `state` is `starting`, `running`,
 `lost`, `checking` (the model ended, and its check waits for a state that is not
@@ -1894,8 +1895,10 @@ question 17):
 | `codex` | `--sandbox <work>`: the second value of the sandbox modes, `danger-full-access` when `codex_sandbox` is unset. A `read-only` sandbox cannot write the result: the start fails with `sandbox`. The driver never forces a wider sandbox and never suggests one as the fix |
 
 Both hosts also get `--add-dir <decision folder>/out`, so a sandbox can write the
-result. It is the only folder of the decision that the model may write: it cannot
-change `decision.json` or `job.md` and skip the check of the driver. The driver
+result. With narrow rights it is the only folder of the decision that the model may
+write: it cannot change `decision.json` or `job.md` and skip the check of the driver.
+Wide rights (skipped permissions, a sandbox with full access) are the rights of a
+ralphex agent: they do not give this guard. The driver
 reads the result only as a regular file (no link, no FIFO, no folder), and at
 most 4097 bytes of it. These rights can be too narrow for the driver commands of the job:
 `question add`, `answer` and `resume` write to the state folder. A Codex

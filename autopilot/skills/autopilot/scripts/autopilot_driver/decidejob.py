@@ -1,7 +1,7 @@
 """The job file and the result file of a decision model (Story 10).
 
 A decision model is a headless `claude -p` or `codex exec` that the driver starts for one event of
-a flow. It reads `decisions/<id>/job.md` and writes `decisions/<id>/result.json`.
+a flow. It reads `decisions/<id>/job.md` and writes `decisions/<id>/out/result.json`.
 
 - `EVENTS`: the event kinds, the subject keys of each, the outcomes that settle it and the driver
   commands that its job names. `gave-up` is allowed for every event and never settles it.
