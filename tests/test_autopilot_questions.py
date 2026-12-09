@@ -671,6 +671,20 @@ class HeldExtend(AnswerCommands):
         self.assertIn('prompt 9 is closed', out['error'])
         self.assertEqual(self.raw(qid)['extended_s'], 600)
 
+    def test_a_shown_question_gets_a_new_deadline_from_now(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        questions.shown(qid)
+        code, _ = self.extend(sdir, '--by', '1h')
+        self.assertEqual(code, 0)
+        self.assertEqual(self.raw(qid)['deadline'], self.clock + 3600)
+
+    def test_a_bad_duration_is_refused_and_changes_nothing(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        code, out = self.extend(sdir, '--by', 'soon')
+        self.assertEqual((code, list(out)), (1, ['error']))
+        self.assertIsNone(self.raw(qid)['extended_s'])
+        self.assertEqual(self.extends(sdir), [])
+
     def test_an_unheld_prompt_still_gets_the_inbox_message(self):
         sdir = self.prompt('choice', ['SQLite', 'Files'])
         code, out = self.extend(sdir, '--by', '1h')

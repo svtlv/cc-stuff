@@ -222,7 +222,7 @@ tool), use it for every reminder and for the first ask of each question.
 
 | User says | Action |
 |---|---|
-| "wait", "more time", "give me more time", "I'm reading" | A queue question: `AP question answer <qid> --reply "wait"` (30 min more). A runner prompt: `AP extend <session> --prompt <id> --by 30m`. An agent timer: `AP ask-timer extend --id ... --by 30m`. Confirm the new time. |
+| "wait", "more time", "give me more time", "I'm reading" | A queue question: `AP question answer <qid> --reply "wait"` (30 min more). A runner prompt: `AP extend <session> --prompt <id> --by 30m` (on a prompt that a queue question holds, it moves the timer of that question, and it refuses when that question is already answered). An agent timer: `AP ask-timer extend --id ... --by 30m`. Confirm the new time. |
 | "never", "no auto-answer", "I'll answer later", "don't decide for me" | `--never`: no auto-answer for this question |
 | "don't wait for me", "decide yourself" | Answer now with the recommendation (`--by agent`), log it |
 | "for this run, wait an hour on everything" | Pass `AUTOPILOT_TIMEOUTS` on the next `plan`/`run`, and use `--seconds` on agent timers |

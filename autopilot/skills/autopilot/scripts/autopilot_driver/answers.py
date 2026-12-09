@@ -125,8 +125,7 @@ def to_runner(w, a):
 def read_text_file(args):
     """Put the content of --text-file into args.text: one JSON error and exit code 1 if it fails.
 
-    The commands call it before any lock or write, so a bad file sends nothing. It reads the
-    file once: a second call finds `text_file` cleared.
+    The commands call it before any lock or write, so a bad file sends nothing.
     """
     path = getattr(args, 'text_file', None)
     if not path:
@@ -135,13 +134,11 @@ def read_text_file(args):
         args.text = Path(path).read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError) as exc:
         die(f'cannot read --text-file {path}: {getattr(exc, "strerror", None) or exc}')
-    args.text_file = None
 
 
 def build_answer(w, args):
     """Turn answer flags into (stdin text, one-line summary) for prompt w."""
     kind, choice = w['kind'], None
-    read_text_file(args)
     if kind in ('question', 'choice'):
         choice = args.choice or None
     elif kind == 'yesno' and args.yes != args.no:
