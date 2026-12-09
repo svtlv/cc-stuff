@@ -1708,7 +1708,7 @@ the routine updates back, so the chat wakes less often.
 
 | Kind of event | `flow next` |
 |---|---|
-| Routine: `task-start`, `task-done`, `task-waiting`, `all-tasks-done`, `phase-start`, `commit`, `plan-review`, `review-skip-queued`, `review-skipped`, `router-warning`, `router-fallback`, `heartbeat` | Holds the line |
+| Routine: `task-start`, `task-done`, `task-waiting`, `all-tasks-done`, `phase-start`, `commit`, `plan-review`, `review-skip-queued`, `review-skipped`, `router-warning`, `router-fallback`, `heartbeat`, `decision-start`, `decision-end` | Holds the line. `review-skip-queued`, `decision-start` and `decision-end` have no line |
 | Important: every other event that is not quiet, also a `plan-review` with `warning` | Returns at once |
 
 ```
@@ -1728,6 +1728,7 @@ its lines are printed, so the order stays and a kill loses none.
 | Wake line | The supervisor of a flow session wakes no chat for a routine event |
 | A run with no flow | `next` of its chat does not change |
 | Router warning | One for each run, also after a supervisor restart (`router_warned`) |
+| Decision model | A session of kind `decide` writes only `decision-start` and `decision-end`, wakes no chat, does not linger, and is never `unwatched`. A lost one is in `lost` |
 
 ## The Handoff
 
@@ -1811,6 +1812,7 @@ autopilot.py
         wakecmd
         supervisor/ · report · recovertext
         hooks · recover
+        recoverchat
         flowwatch
         flowtext · recoverbrief
         switchreport · flowcmd · handoff
@@ -1842,12 +1844,12 @@ autopilot.py
         backlog · chataccount · gitlock · events · guard · flowdone · designmove
         flows
         design
-        uncommitted · decidejob
+        uncommitted · decidejob · decidelaunch
         timing · place · docsconfig · layout · routerlog · classifier · notify · resumematch
         plancheck · toolcheck · ciwait
         ini · configfile · journal · limits · mirror · remotes · updates · wake · worktree · findcli
         sleepguard · templaterecord · watchdogjob
-        jobs
+        jobs · launchlog
         account
         common
         procinfo
@@ -1913,7 +1915,8 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `quota.py` | `quota-probe`: the limit episode, the disk record of the CLI, one cheap `claude -p` call, and the 10-minute cache; imports `account`, `sessions`, `limits`, `patterns`, `hostenv`, `ini`, `common` and `quotadisk`; `cli` and `wakecmd` import it |
 | `quotadisk.py` | the `disk-record` step of `quota-probe` (`disk_step`, which skips the older records of a carried file) and the answer helpers of all steps; imports only `account`; `quota`, `wakeplan` and `report` import it |
 | `sessioncarry.py` | the carry of the conversation files of the run folders to another account folder: the Claude and Codex selection (`claude_files`, `codex_files`), the copy that never replaces a file (`copy_file`, which writes the carry mark first) and `carry` with its counts; the `resume` step `carry` (`carry_step`: the run folders, the start of the resume chain and the decision lines); the lost line for a runner line that says a session is gone (`log_not_found`); imports `account`, `capabilities`, `common`, `patterns`, `place` and `uncommitted`; `control`, `supervisor/` and `probeaccount` import it |
-| `sessions.py` | `list`, shims, tool checks, which commands pass the gate (`flow_exists`, `require_setup`), the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the environment of the supervisor and its runner (`launch_env`, `path_mark`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv and policy), the executor and command that an argv starts with the configs of now (`runner_of`), `plan` (with `--step`), `plan-review`; the owner of a flow session |
+| `launchlog.py` | the decision log lines of a session launch (`write`): the account, a plan with no review, the decisions of the command, the files that a new worktree moved or kept |
+| `sessions.py` | `list`, shims, tool checks, which commands pass the gate (`flow_exists`, `require_setup`), the session launch (`start_session`, `launch_reserved`, `finish_launch`, `register_lock`), the environment of the supervisor and its runner (`launch_env`, `path_mark`), the runner command of a new session (`new_command`) and of a resumed one (`resumed_command`: the same argv and policy), both through `ralphex_command` (a `decide` session takes `decidelaunch.command`), the executor and command that an argv starts with the configs of now (`runner_of`), `plan` (with `--step`), `plan-review`; the owner of a flow session |
 | `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `wake.py` | the wake targets of the owner chat (its terminal tab, its Orca chat: `own_tab`, `own_agent`, `targets_of`), the one delivery of a wake line (`deliver`: typed line, `orca agent send`, notification), the first target of this terminal (`fallback_target`, for `doctor`), desktop notices (`notify` returns `sent`, `no-tool` or `failed`) |
 | `events.py` | model setup and labels, step phrases, the text of each event, `current_run` (the events of the current supervisor run) |
@@ -1932,6 +1935,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `flowtext.py` | the text of a `flow next` report: `flow_text`, the head question with its commands and its form, the lines of a wake-up (`wake_lines`), the story and kind tag of a session (`tag`); `flowwatch` imports `flow_text` and `tag`, `wakecmd` the text of a long limit |
 | `recover.py` | `flow recover`: the one action that continues each lost part of a flow (`plan`); it only reads the state |
 | `ciwait.py` | the checks of the pull or merge request of a CI handoff: which URL it takes (`problem`), the lookup with `gh` or `glab` (`look_up`), when the next one is due (`poll_due`), the result after a lookup (`advance`, `why`; a failed one with no network is no error) and whether a story merge may follow (`allows_merge`); imports only `common` and `remotes`; `handoff` and `recover` import it |
+| `recoverchat.py` | the items of `flow recover` that the chat does itself: the account switch, the queue answers and a `flow wake` that a kill stopped, and each lost decision model (`AP resume <session>`); only `recover` imports it |
 | `recoverbrief.py` | the worker brief of one recover item, as a dict and as text (`brief`), and which question is an epic draft (`is_draft`); only `recover` imports it |
 | `recovertext.py` | the `flow recover` command and its text (`recover_text`), with the restart count after which the chat asks the user (`MAX_RESTARTS`); `cli` and `wakecmd` import it |
 | `wakeplan.py` | the wake record of a flow (`wake.json`: `read`, `write`, `pending`, `due`, `take`, `fire`, the margin `MARGIN_S`), the limit episode that a wake-up is for (`episodes`, `episode_for`), the journaled `arm`, the move of a wake-up to a new reset (`put_off`), the limit that `flow next` asks a wake-up for (`to_arm`), and the wake pass of the watchdog (`watch_pass`, `has_work`: arm from an open episode, send, send again, cancel); it never imports `watchdog` |
@@ -1943,6 +1947,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `worktree.py` | changed files, snapshots, flow baselines (`flow.json` first), restores |
 | `place.py` | branch names, the default branch, worktree paths and setup, `place` |
 | `uncommitted.py` | the plan a run ticks, the tasks with all boxes ticked but no commit, and the `resume` refusal text (`exact resume lost:`) |
+| `decidelaunch.py` | the launch rules of a session of kind `decide` (Story 10): its command at a start and at a resume (`command`: from `extra['command']`, else the argv of `restore_from`, never a ralphex runner), its extra (`prepare`: no `command`, no `step`, `wake` `off`), the resume checks that it skips (`resume_skips`), and the meta of the orphan check (`orphan_view`: the job file is the target) |
 | `decidejob.py` | the decision model (Story 10): the event kinds with their subject keys, outcomes and commands (`EVENTS`), the limits (`MAX_STARTS`, `MAX_FLOW_STARTS`, `START_TIMEOUT_S`), the text of `job.md` (`build_job`: the bounded event text, the rules of the user, the commands, the result contract), the secret check of a job (`secret_in`, `known_secrets`), the strict reader of `result.json` (`parse_result`, `ResultError` with a fixed reason class) and the fixed prompt of the command (`prompt_for`) |
 | `readiness.py` | the draft reasons of a pull request (`draft_reasons`): the open boxes, the work without a commit, the changed files and the review phase of a run; `branch_tip` |
 | `publish.py` | push the run branch, open its pull or merge request; a story publish into `epic/<slug>` with the recorded base; the publish journal (`PUBLISH_STEPS`); the pull request helpers (`open_pr_of`: found, none or `PrLookupError`) |
@@ -1969,6 +1974,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed (for a flow session no routine event), waking it (the flow's chat and one wake line per flow for a flow session), the line that waits for a pending wake-up (`left_to_wake_up`) or that the idle wake-up sends (`left_to_idle_wake`), the one line of a run that ended after the last wake line (`late_end`), lingering after the end, a later session of the same flow and step |
 | `supervisor/survive.py` | the loss checks of a live run: lost state records (restore, else write them from memory) and a lost worktree (report, stop, no restart); `leave_worktree` |
+| `supervisor/decision.py` | the one attempt of a decision model (`run_decide`): no restart loop and no prompt scan, the real state folder in its environment (`decide_env`), the inbox and the loss checks, the time limit `timeout_s`; `done` for exit code 0, else `failed` with fixed text (`exit code N`, `timeout`, `start failed`); the events `decision-start` and `decision-end` |
 | `supervisor/restore.py` | the state that a new supervisor takes over from a lost one (restart counters, queued stop, limit wait, login pause, network wait, open prompt, the mark of the router warning); a session that ended gives nothing; the event of a watchdog restart; the queue check at the first prompt of the new runner |
 
 `tests/test_autopilot_layout.py` keeps this layout: every package module has

@@ -1,7 +1,7 @@
 """Wake the owner chat when nobody watches and the run needs it."""
 import time
 
-from .. import grouped, idlewake, wakeplan
+from .. import decidelaunch, grouped, idlewake, wakeplan
 from ..common import (
     LINGER_S, now, read_json, WAKE_AFTER_S, WAKE_CHECK_S, WAKE_EVENTS, WAKE_EVERY_S, write_json)
 from ..wake import deliver, wake_mode
@@ -22,8 +22,11 @@ class AttentionMixin:
 
         For a session of a flow with flow.json, only the flow watcher lease (`flow next`) counts
         as a watching chat (watch_status); a worker lease does not. Its routine events wake no
-        chat: `flow next` holds them (grouped). A done flow needs no chat.
+        chat: `flow next` holds them (grouped). A done flow needs no chat, nor does a decision
+        model (decidelaunch): the driver reads its result.
         """
+        if decidelaunch.is_decide(self.meta):
+            return None
         if (load_flow(self.meta.get('flow')) or {}).get('state') == DONE:
             return None
         w = watch_status(self.sdir)

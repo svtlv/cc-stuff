@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 from . import (
-    account, capabilities, chataccount, common, guard, jobs, journal, loginwait, procinfo,
-    questions, sessioncarry, sessions, uncommitted)
+    account, capabilities, chataccount, common, decidelaunch, guard, jobs, journal, loginwait,
+    procinfo, questions, sessioncarry, sessions, uncommitted)
 from .common import (
     die, emit, log_decision, now, read_json, session_active, session_dir, state_root, write_json)
 from .flows import FlowError, load_flow, record_step, step_id
@@ -195,7 +195,8 @@ def resume_session(sdir, meta, account_record=None, by=None):
         if wanted and not made and j.data.get('account') != wanted:
             j.store(account=wanted)
         try:
-            j.step('stop-orphan', lambda: {'pid': stop_orphan_runner(sdir, meta)})
+            j.step('stop-orphan', lambda: {
+                'pid': stop_orphan_runner(sdir, decidelaunch.orphan_view(meta))})
             if not sessions.launched(new):  # again: the runner could tick a task until its stop
                 check_work(sdir, meta)
         except FlowError:
@@ -224,7 +225,8 @@ def resume_session(sdir, meta, account_record=None, by=None):
         moved = j.step('rebind', lambda: questions.rebind(flow, old, new))
         end_lost(sdir, f'resumed as {new}')  # after rebind: an ended session moves no question
         try:
-            step = j.step('record-step', lambda: record_session(flow, extra.get('step'), new))
+            step = j.step('record-step', lambda: {} if decidelaunch.resume_skips(meta)
+                          else record_session(flow, extra.get('step'), new))
             j.finish()
         except common.LockTimeout as exc:  # the journal stays: a rerun records the story
             step = {'step_error': f'{exc}; run AP resume {old} again to record the story'}
@@ -240,7 +242,10 @@ def check_resume(sdir, meta):
 
 def check_work(sdir, meta):
     """FlowError when the user must do a step first: autopilot changes and commits nothing for
-    it. The decision log of the session gets each reason once."""
+    it. The decision log of the session gets each reason once. A decision model has no work to
+    check (decidelaunch.resume_skips)."""
+    if decidelaunch.resume_skips(meta):
+        return
     blocked = uncommitted.resume_lost(meta, meta['kind'])
     if not blocked:
         return

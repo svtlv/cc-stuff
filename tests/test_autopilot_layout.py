@@ -70,6 +70,7 @@ SUPERVISOR_METHODS = {
     'restore': ['prior_state', 'drop_ended_state', 'restore_state', 'report_restart',
                 'release_dropped_login', 'other_account', 'report_restored', 'match_restored',
                 'settle_question'],
+    'decision': ['decide_env', 'start_decision', 'run_decide', 'end_decision'],
 }
 
 
