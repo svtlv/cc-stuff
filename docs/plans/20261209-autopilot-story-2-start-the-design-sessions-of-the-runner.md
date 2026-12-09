@@ -89,15 +89,15 @@ Decisions of this plan:
 - Modify: `tests/test_autopilot.py` (the fake runner gets the branches `--design` and `--design-review`), `tests/test_autopilot_resume.py`
 - Modify: `tests/test_autopilot_design_session.py` (only for a case that needs no real supervisor)
 
-- [ ] put all new tests of `tests/test_autopilot.py` in one new class `DesignSessionTests`
-- [ ] extend the fake runner of `tests/test_autopilot.py`: on `--design <task>` it prints `ARGS: ...`, a `plan iteration 1` header and the result line, then ends; on `--design-review <file>` it prints `ARGS: ...`, a `plan review round 1` header and `design review completed`, then ends. It prints no new contract text: Story 3 owns that
-- [ ] test `design create --desc "add caching" --flow <flow>`: the runner log shows `--no-color --design "add caching ..."`, with the context block and the `--wait` flag; `AP list` shows the session with `kind` `plan` and `mode` `design`
-- [ ] test `design review docs/designs/x.md --flow <flow>`: the runner log shows `--no-color --design-review docs/designs/x.md`; `AP list` shows `mode` `design-review`. Edit the file after a first review and start it again: the second start works (settled question 4)
-- [ ] test the refusals with a real supervisor: `AUTOPILOT_DESIGN=0` gives the upgrade error and no session; a second start of the same target while the first is alive is refused
-- [ ] test the model line: with `design_model = opus:high` pinned in the temporary repo config, the `phase-start` event of a design session has `how` = `set by design_model = opus:high in .ralphex/config`. The fake runner prints the headers the test author chose, so this test does not prove the headers of the real ralphex
-- [ ] add one file in `docs/backlog/` (and a line in its `README.md` index): check against a real ralphex log in Story 3 that design sessions print the headers `plan iteration N` and `plan review round N`
-- [ ] test in `tests/test_autopilot_resume.py`: kill the supervisor of a live design session, then `AP resume <session>` starts the same argv (same `--design` text and flags, same mode); the same for `design-review`
-- [ ] run `python3 -m unittest tests.test_autopilot.DesignSessionTests`, `tests.test_autopilot_resume` and `tests.test_autopilot_design_session` - must pass before task 5
+- [x] put all new tests of `tests/test_autopilot.py` in one new class `DesignSessionTests`
+- [x] extend the fake runner of `tests/test_autopilot.py`: on `--design <task>` it prints `ARGS: ...`, a `plan iteration 1` header and the result line, then ends; on `--design-review <file>` it prints `ARGS: ...`, a `plan review round 1` header and `design review completed`, then ends. It prints no new contract text: Story 3 owns that
+- [x] test `design create --desc "add caching" --flow <flow>`: the runner log shows `--no-color --design "add caching ..."`, with the context block and the `--wait` flag; `AP list` shows the session with `kind` `plan` and `mode` `design`
+- [x] test `design review docs/designs/x.md --flow <flow>`: the runner log shows `--no-color --design-review docs/designs/x.md`; `AP list` shows `mode` `design-review`. Edit the file after a first review and start it again: the second start works (settled question 4)
+- [x] test the refusals with a real supervisor: `AUTOPILOT_DESIGN=0` gives the upgrade error and no session; a second start of the same target while the first is alive is refused
+- [x] test the model line: with `design_model = opus:high` pinned in the temporary repo config, the `phase-start` event of a design session has `how` = `set by design_model = opus:high in .ralphex/config`. The fake runner prints the headers the test author chose, so this test does not prove the headers of the real ralphex
+- [x] add one file in `docs/backlog/` (and a line in its `README.md` index): check against a real ralphex log in Story 3 that design sessions print the headers `plan iteration N` and `plan review round N`
+- [x] test in `tests/test_autopilot_resume.py`: kill the supervisor of a live design session, then `AP resume <session>` starts the same argv (same `--design` text and flags, same mode); the same for `design-review`
+- [x] run `python3 -m unittest tests.test_autopilot.DesignSessionTests`, `tests.test_autopilot_resume` and `tests.test_autopilot_design_session` - must pass before task 5
 
 ### Task 5: Update the documentation and record the answers
 

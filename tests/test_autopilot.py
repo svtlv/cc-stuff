@@ -231,6 +231,19 @@ FAKE = textwrap.dedent('''\
         out('Continue with plan implementation? [y/N]: ', end='')
         out('ANSWER-CONTINUE: ' + line())
         sys.exit(0)
+    if args[0] == '--design':
+        # the design creation: the test author chose these lines; Story 3 owns the real contract
+        out('ARGS: ' + ' '.join(args))
+        out('--- plan iteration 1 ---')
+        gate()  # a test that sets FAKE_GATE keeps the session alive until the gate file is there
+        out('\\ndesign creation completed in 1s')
+        sys.exit(0)
+    if args[0] == '--design-review':
+        out('ARGS: ' + ' '.join(args))
+        out('--- plan review round 1 ---')
+        gate()
+        out('\\ndesign review completed')
+        sys.exit(0)
     if args[0] == '--plan-review':
         out('ARGS: ' + ' '.join(args))
         review(Path(args[1]))
@@ -3423,6 +3436,92 @@ class DocDrift(unittest.TestCase):
                                  {'missing': ['gone.md'], 'unlisted': ['docs/arch/new.md']})
             synced = 'exec claude --doc=AGENTS.md --doc=docs/arch/a.md --doc=docs/arch/new.md --'
             self.assertIsNone(docsconfig.doc_drift(str(root), synced, 'w.sh'))
+
+
+class DesignSessionTests(unittest.TestCase):
+    """`design create` and `design review` with the fake runner and a real supervisor."""
+
+    setUp = AutopilotDriver.setUp
+    commit_configs = AutopilotDriver.commit_configs
+    drive = AutopilotDriver.drive
+    wait = AutopilotDriver.wait
+    until = AutopilotDriver.until
+
+    def flow(self, env=None):
+        return self.drive('flow', 'start', '--kind', 'complex', '--task', 'add a cache',
+                          env=env)['flow']
+
+    def design(self, name='x.md'):
+        path = self.repo / 'docs/designs' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('# Epic\n', encoding='utf-8')
+        return f'docs/designs/{name}'
+
+    def test_design_create_starts_the_design_flag_with_the_context_and_the_wait(self):
+        flow = self.flow()
+        start = self.drive('design', 'create', '--desc', 'add caching', '--flow', flow)
+        self.assertIn('--no-color --design add caching Autopilot context:', start['command'])
+        self.assertEqual(start['mode'], 'design')
+        rep = self.until(start['session'], 'done')
+        log = Path(rep['log']).read_text(encoding='utf-8')
+        self.assertIn('ARGS: --design add caching ', log)  # the task, then the context block
+        self.assertIn('Autopilot context:', log)
+        self.assertRegex(log, r'--wait=\d+s')
+        listed = [x for x in self.drive('list')['sessions'] if x['session'] == start['session']]
+        self.assertEqual([(x['kind'], x['mode']) for x in listed], [('plan', 'design')])
+
+    def test_design_review_starts_the_design_review_flag_and_reviews_an_edited_file(self):
+        flow = self.flow()
+        epic = self.design()
+        first = self.drive('design', 'review', epic, '--flow', flow)
+        self.assertIn(f'--no-color --design-review {epic}', first['command'])
+        self.assertEqual(first['mode'], 'design-review')
+        rep = self.until(first['session'], 'done')
+        self.assertIn(f'ARGS: --design-review {epic}', Path(rep['log']).read_text(encoding='utf-8'))
+        listed = [x for x in self.drive('list')['sessions'] if x['session'] == first['session']]
+        self.assertEqual([(x['kind'], x['mode']) for x in listed], [('plan', 'design-review')])
+        # the user says no, edits the file and asks again: the second start works
+        (self.repo / epic).write_text('# Epic\n\nEdited after a no.\n', encoding='utf-8')
+        second = self.drive('design', 'review', epic, '--flow', flow)
+        self.assertNotIn('error', second)
+        self.assertNotEqual(second['session'], first['session'])
+        self.until(second['session'], 'done')
+
+    def test_an_old_runner_refuses_both_commands_and_starts_no_session(self):
+        flow, epic = self.flow(), self.design()
+        old = dict(self.env, AUTOPILOT_DESIGN='0')
+        for args in (('create', '--desc', 'add caching'), ('review', epic)):
+            err = self.drive('design', *args, '--flow', flow, env=old)['error']
+            self.assertIn('has no --design', err)
+            self.assertIn('autopilot-setup', err)
+        self.assertEqual(self.drive('list')['sessions'], [])
+
+    def test_a_second_start_of_the_same_target_is_refused_while_the_first_lives(self):
+        gates = self.repo.parent / 'gates'
+        gates.mkdir()
+        self.addCleanup((gates / 'open').write_text, '')  # the runners end, so the folder goes
+        flow, epic = self.flow(), self.design()
+        env = dict(self.env, FAKE_GATE=str(gates / 'open'))
+        for args in (('create', '--desc', 'add caching'), ('review', epic)):
+            first = self.drive('design', *args, '--flow', flow, env=env)
+            self.assertNotIn('error', first)
+            err = self.drive('design', *args, '--flow', flow, env=env)['error']
+            self.assertIn('session already active for this target', err)
+            self.assertIn(first['session'], err)
+
+    def test_the_model_line_of_a_design_session_names_design_model(self):
+        (self.repo / '.ralphex/config').write_text('design_model = opus:high\n', encoding='utf-8')
+        flow = self.flow()
+        # the fake runner prints the headers that the test author chose: this proves the
+        # driver's chain, not the headers of the real ralphex (see docs/backlog)
+        start = self.drive('design', 'create', '--desc', 'add caching', '--flow', flow)
+        self.until(start['session'], 'done')
+        state = json.loads((Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / start['session']
+                            / 'state.json').read_text(encoding='utf-8'))
+        phases = [e for e in state['events'] if e['kind'] == 'phase-start']
+        self.assertTrue(phases)
+        self.assertEqual({e['how'] for e in phases},
+                         {'set by design_model = opus:high in .ralphex/config'})
 
 
 class IniEditing(unittest.TestCase):
