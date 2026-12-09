@@ -51,6 +51,29 @@ The plan and run skills also work as workers of the orchestrator: then
 they send their critical questions to the flow's question queue and post
 nothing to you.
 
+## What Is New in 2.1.0
+
+Version 2.1.0 makes a long run safe against a usage limit, a kill, a
+sleep and a change of account. It adds no config key. The config stays
+`[timeouts]` only. `AP` is the driver; see [Driver Commands](#driver-commands).
+
+| Change | What it does | Details |
+|---|---|---|
+| Limit recovery | At a usage limit of Claude Code or Codex, the chat sleeps until the reset. Then `AP flow wake` wakes it. Every autopilot process resumes at its exact step. | [After a Kill](#after-a-kill), [The Session Resume](#the-session-resume) |
+| State mirror | The driver keeps a copy of its state in the Git folder. `AP flow rebuild` brings a lost flow back from it. | [Lost State](#lost-state) |
+| Recovery plan | `AP flow recover` names the one action that continues a flow after a kill. It changes nothing. `AP resume` starts a lost session again. | [After a Kill](#after-a-kill) |
+| Watchdog | A user job restarts a lost supervisor. `AP watchdog status` shows it and `AP watchdog stop` ends it. | [The Watchdog](#the-watchdog) |
+| Account check and switch | `AP account` shows the account of the environment. `AP quota-probe` asks if it is free. A flow follows a change of account at any stage. | [After an Account Change](#after-an-account-change) |
+| Ralphex session resume | A restarted runner continues its own session, also through the generated Codex wrapper. | [The Session Resume](#the-session-resume) |
+| Visible questions | Each timed question is plain text, with a push notice. `AP question shown` prints it. No dialog blocks the chat. | [How Questions Are Shown](#how-questions-are-shown) |
+| Clear setup | `AP setup-check` checks the setup by use. `AP notifications` sets up the ralphex notices. `AP config-changes` asks about each changed setting one time. | [Setup](#setup), [The Gate for New Work](#the-gate-for-new-work) |
+| Network wait | After a sleep, a run, a CI wait and the chat wait for the network and go on by themselves. | [Sleep and Network Loss](#sleep-and-network-loss) |
+| Safety deadline | A runner prompt that no worker puts into the queue gets a deadline of 3 times the `runtime` time. | [The Orchestrator and Its Workers](#the-orchestrator-and-its-workers) |
+
+**Note:** each row names one change and the part of this file that
+explains it. All commands are in [Driver Commands](#driver-commands).
+To update from version 2.0.0, see [Install](#install).
+
 ## The Orchestrator and Its Workers
 
 ```
@@ -765,6 +788,28 @@ codex plugin marketplace add svtlv/cc-stuff
 codex plugin add autopilot@svtlv-cc-stuff
 codex plugin add code-explainer@svtlv-cc-stuff        # optional, for the reports
 ```
+
+To update to a new version, update the marketplace first, then the plugin.
+
+Claude Code:
+
+```bash
+claude plugin marketplace update svtlv-cc-stuff
+claude plugin update autopilot@svtlv-cc-stuff
+```
+
+Codex:
+
+```bash
+codex plugin marketplace upgrade svtlv-cc-stuff
+codex plugin add autopilot@svtlv-cc-stuff
+```
+
+Codex has no `plugin update` command. The `add` command installs the new
+version from the upgraded marketplace.
+
+To start a flow after the install, use the commands of the [Skills](#skills)
+table.
 
 Local development: `claude --plugin-dir ./autopilot`.
 
