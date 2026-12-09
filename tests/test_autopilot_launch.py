@@ -2383,6 +2383,12 @@ class ProbeStop(ProbeBase):
         self.assertIn('no probe was started', out['error'])
 
 
+def end_the_beat():
+    """End a beat of this process as its SIGTERM does. A beat with a short lifetime can end before
+    its first pause on a busy machine (seen on Windows CI): such a test ends it itself."""
+    signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+
 class ProbeBeat(ProbeBase):
     def setUp(self):
         super().setUp()
@@ -2408,10 +2414,11 @@ class ProbeBeat(ProbeBase):
             if not seen:  # the first pause of the loop: the run is under way
                 seen.append(common.read_json(self.folder / 'state.json'))
                 seen.append(common.read_json(self.folder / 'beat.json'))
+                end_the_beat()
             real_sleep(0.005)
 
         with unittest.mock.patch.dict(os.environ, {'ORCA_X': '1', 'CLAUDECODE': '1'}), \
-                own_sleep(probe, spy):
+                unittest.mock.patch.object(probe, 'LIFETIME_S', 60), own_sleep(probe, spy):
             probe.cmd_probe_beat(self.args())
         state, beat = seen
         self.assertEqual(state['pid'], os.getpid())
@@ -2427,10 +2434,12 @@ class ProbeBeat(ProbeBase):
         real_sleep = time.sleep
 
         def spy(seconds):
-            seen.append(job.pid)
+            if not seen:
+                seen.append(job.pid)
+                end_the_beat()
             real_sleep(0.005)
 
-        with own_sleep(probe, spy):
+        with unittest.mock.patch.object(probe, 'LIFETIME_S', 60), own_sleep(probe, spy):
             probe.cmd_probe_beat(self.args(method='systemd-run', label='autopilot-job-x'))
         self.assertEqual(seen[0], os.getpid())
 
