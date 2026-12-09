@@ -370,8 +370,7 @@ def runner_has_plan_review(cli):
 
 
 def design_supported(version_text):
-    """True when the runner has the design step; None when its version is unknown. The override
-    AUTOPILOT_DESIGN=0 or 1 (tests) wins. It starts no process."""
+    """True if the runner has the design step, None if unknown; AUTOPILOT_DESIGN=0|1 wins."""
     if os.environ.get('AUTOPILOT_DESIGN') in ('0', '1'):
         return os.environ['AUTOPILOT_DESIGN'] == '1'
     version = runner_version(version_text)
@@ -379,8 +378,9 @@ def design_supported(version_text):
 
 
 def runner_has_design(cli):
-    """design_supported for the cached version record of the runner `cli`."""
-    return design_supported(tool_info(cli)['version'] if cli else None)
+    """design_supported for the version record of `cli`; an override needs no record."""
+    override = os.environ.get('AUTOPILOT_DESIGN') in ('0', '1')
+    return design_supported(None if override or not cli else tool_info(cli)['version'])
 
 
 def base_command(command):

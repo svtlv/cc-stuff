@@ -29,6 +29,12 @@ def set_kind(flow, kind, reason=None):
     """Record the triage result of a pending flow (once): simple (one story) or complex (an epic)."""
     if kind not in KINDS:
         raise FlowError(f"bad kind {kind!r}: use {' or '.join(KINDS)}")
+    if kind == 'complex' and (load_flow(flow) or {}).get('kind') == PENDING:
+        # only a pending flow gets the upgrade error: any other flow gets "already recorded"
+        # below. The check runs before the flow lock, as it can start the version process
+        refusal = gate.epic_refusal()
+        if refusal:
+            raise FlowError(refusal)
     with edit_flow(flow) as info:
         if info.get('kind') != PENDING:
             raise FlowError(f"flow {flow} is {info.get('kind')} already: triage records its "
@@ -145,6 +151,8 @@ def cmd_flow_start(args):
         die(f'--plan: no such file: {args.plan}')
     # a new flow is new work: before the first change, with the runner flags of the request
     gate.require_ready(repo, getattr(args, 'cli_args', ()))
+    if args.kind == 'complex':  # before the flow is made: a refusal leaves no flow folder
+        gate.require_epic()
 
     def start():
         info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan,
