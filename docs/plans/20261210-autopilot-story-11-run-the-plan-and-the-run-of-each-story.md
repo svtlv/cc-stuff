@@ -147,12 +147,12 @@ Settled open questions (recorded in the epic in the last task):
 **Files:**
 - Modify: `tests/test_autopilot_conductor_story.py`
 
-- [ ] the scenario of "Done when": an epic with three stories (B depends on A), a fake runner, a fake decision CLI and `driver_steps = on`: the conductor goes from the ready stories (A and C) to the end of each run with no worker and no chat; after A is set `done` (the merge of Story 12), B starts through the same path and runs
-- [ ] the three `plan-prompt` cases in one flow: `answered` gives the `⏩` line and the log entry, `asked` gives the queue question with a recommendation, `gave-up` gives the driver question
-- [ ] a kill of the conductor object after each step restarts it at the same step with no second plan or run
-- [ ] a `run-failed` case in the same flow: a failed run, a fixed resume that the conductor follows through `guard.newest`, and an answered question that starts the follow-up decision
-- [ ] `wake.deliver` is never called (a refuse-fake in the fixture); the layout tests pass
-- [ ] run `python3 -m unittest tests.test_autopilot_conductor_story tests.test_autopilot_layout` - must pass before Task 8
+- [x] the scenario of "Done when": an epic with three stories (B depends on A), a fake runner, a fake decision CLI and `driver_steps = on`: the conductor goes from the ready stories (A and C) to the end of each run with no worker and no chat; after A is set `done` (the merge of Story 12), B starts through the same path and runs (done: the class `Scenario`, 24 passes of `Conductor.step`; after each pass the flow has no claim but `driver`, `recover.plan` gives no item and `FlowWatch.check` finds no lapsed, unwatched or needed worker)
+- [x] the three `plan-prompt` cases in one flow: `answered` gives the `⏩` line and the log entry, `asked` gives the queue question with a recommendation, `gave-up` gives the driver question
+- [x] a kill of the conductor object after each step restarts it at the same step with no second plan or run (done: a new conductor object of the watchdog makes each next pass; at the end each story has one worktree, one plan session and one run that the conductor started, and the seven decisions have eight starts)
+- [x] a `run-failed` case in the same flow: a failed run, a fixed resume that the conductor follows through `guard.newest`, and an answered question that starts the follow-up decision (done: the note of `conductstory.follow` shows the `guard.newest` path, since `conductfail.newer_run` alone would also find the resumed run)
+- [x] `wake.deliver` is never called (a refuse-fake in the fixture); the layout tests pass (done: a raising mock that also counts its calls)
+- [x] run `python3 -m unittest tests.test_autopilot_conductor_story tests.test_autopilot_layout` - must pass before Task 8 (done: 115 tests pass; three mutations (no `⏩` log, no `guard.newest` follow, a `wake.deliver` call in a try block) each fail the scenario)
 
 ### Task 8: Verify acceptance criteria
 

@@ -5,10 +5,12 @@ test_autopilot_conductor: a complex flow, a conductor object and `design start` 
 queues the stories of the epic. The epic has three stories: A (1), B (2, needs A) and C (3).
 `steps.open_step`, `plancmd.start_plan` and `runcmd.start_run` are fakes that write the session
 folders by hand, as the real ones do through the supervisor. A plan session that shows a prompt is
-a `Supervisor` object with a fake runner. `wake.deliver` refuses each call.
+a `Supervisor` object with a fake runner. `wake.deliver` refuses each call. `Scenario` is the
+scenario of "Done when" of Story 11 from end to end.
 """
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -21,8 +23,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductprompt, conductrec, conductstory, flows, flowtext, flowwatch, handoff,
-    plancmd, questions, recover, runcmd, steps, supervisor, timing, waiting)
+    answers, common, conductfail, conductprompt, conductrec, conductstory, decide, flows,
+    flowtext, flowwatch, handoff, plancmd, questions, recover, runcmd, steps, supervisor, timing,
+    waiting, wake)
 import test_autopilot_conductor as conductor_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import FakeProc, Killed  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -661,6 +664,307 @@ class Readers(Conducted):
         self.assertIn('driver', [w for i in items for w in i['replaces']])
         conductrec.update(self.flow, state='done')
         self.assertEqual(recover.plan(self.flow)['items'], items)
+
+
+class Scenario(StoryCase):
+    """"Done when" of Story 11: with `driver_steps = on`, a fake runner and a fake decision model,
+    the three stories go from the ready stories to the end of each run through `Conductor.step`,
+    with no worker and no chat. A new conductor object makes each next pass (a kill and a restart
+    by the watchdog after each step).
+
+        passes  A (story 1)                C (story 3)                B (story 2, needs A)
+        1-2     worktree, plan session     worktree, plan session     queued
+        3-7     plan-prompt: answered,     plan-prompt: gave-up,      queued
+                then asked                 Try the decision again
+        8-9     plan check, run            plan check, run            queued
+        10-16   ran: waits for its merge   failed; run-failed: fixed, queued
+                                           asked, follow-up; ran
+        17-24   merged (Story 12): ended   merged at the end: ended   worktree ... ran, ended
+
+    Note: each row is a group of passes; a model step or an answer of the user comes between two
+    passes, and the record is `done` after pass 24. `wake.deliver` is a mock that raises: the test
+    also counts its calls, so a caller that catches the error still fails the test.
+    """
+
+    def setUp(self):
+        super().setUp()
+        conductrec.update(self.flow, stage='stories', step='stories', state='running')
+        self.deliver = mock.Mock(side_effect=AssertionError('wake.deliver must not run'))
+        for target, name, value in ((timing, 'driver_steps', mock.Mock(return_value=True)),
+                                    (wake, 'deliver', self.deliver)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    # the conductor ------------------------------------------------------------------------------
+
+    def turn(self):
+        """One pass of the conductor, then a kill: the watchdog starts a new conductor object,
+        which continues at the step and the stages of the record (the counts of the starts at
+        the end show that no restart starts a plan, a run or a decision twice). While the
+        stories run, no reader of the flow asks for a chat worker."""
+        out = self.conductor.step()
+        self.conductor.leases.stack.close()  # the lease thread ends with the process
+        self.conductor = conductor_tests.conductor.Conductor(self.flow, 'watchdog')
+        self.addCleanup(self.conductor.leases.close)
+        if out is None:
+            self.assert_no_worker()
+        return out
+
+    def assert_no_worker(self):
+        info = flows.load_flow(self.flow)
+        self.assertEqual(set(info.get('workers') or {}), {'driver'})
+        self.assertEqual(recover.plan(self.flow)['items'], [])
+        found = flowwatch.FlowWatch(self.flow).check(False)
+        for key in ('lapsed', 'unwatched', 'needed'):
+            self.assertNotIn(key, found)
+
+    def claim_stage(self):
+        [claim] = [c for c in waiting.status_view(self.flow)['claims'] if c['worker'] == 'driver']
+        self.assertEqual(claim['state'], 'active')
+        return claim['stage']
+
+    def stages(self):
+        return {sid: s['stage'] for sid, s in self.record()['stories'].items()}
+
+    # the plan sessions and the fake decision model ----------------------------------------------
+
+    def plan_sup(self, sid):
+        """The supervisor of the plan session of story sid, with a fake runner."""
+        name = self.story(sid)['plan_session']
+        if name not in self.sups:
+            sup = supervisor.Supervisor(self.state / 'sessions' / name)
+            self.addCleanup(sup.log.close)
+            sup.proc = FakeProc()
+            sup.save()
+            self.sups[name] = sup
+        return self.sups[name]
+
+    def prompt_of(self, sid):
+        name = self.story(sid)['plan_session']
+        return common.read_json(self.state / 'sessions' / name / 'state.json').get('waiting')
+
+    def prompt(self, sid, question, options):
+        """The runner of the plan session of story sid asks question; the open prompt."""
+        self.plan_sup(sid).handle_prompt({'kind': 'choice', 'question': question,
+                                          'options': list(options), 'free_text': False})
+        return self.prompt_of(sid)
+
+    def ref_of(self, sid, prompt):
+        key = conductprompt.handled_key(self.story(sid)['plan_session'], prompt)
+        return self.record()['handled'][key]
+
+    def model_ends(self, ref, result):
+        """The newest start of the decision ref ends with result (its result.json)."""
+        view = self.decision(ref)
+        sdir = self.folder(view['session'])
+        common.write_json(sdir / 'state.json',
+                          dict(common.read_json(sdir / 'state.json'), status='done'))
+        decide.result_file(self.flow, view['id']).write_text(json.dumps(result),
+                                                             encoding='utf-8')
+
+    def model_answers(self, sid, ref, choice, reason):
+        """The model runs `AP answer --by agent` on the open prompt of story sid, the supervisor
+        delivers it, and the model ends `answered`."""
+        sup, w = self.plan_sup(sid), self.prompt_of(sid)
+        send, summary = answers.to_runner(w, answers.answer_to(
+            w['kind'], w.get('options') or [], answers.PROMPT_WORDS, choice))
+        answers.post_answer(sup.sdir, w, send, summary, 'agent', reason)
+        sup.process_inbox()
+        self.model_ends(ref, {'outcome': 'answered', 'summary': 'the codebase settles it'})
+
+    def model_asks(self, ref, question, **where):
+        """The model adds a critical queue question with a recommendation and ends `asked`."""
+        q = questions.add(self.flow, f'decision-{ref}', question, 'a real trade-off',
+                          'recovery', recommend=1, **where)
+        self.model_ends(ref, {'outcome': 'asked', 'qid': q['qid'], 'summary': 'ask the user'})
+        return q['qid']
+
+    def model_gives_up(self, ref):
+        """Both starts of the decision end `gave-up`; its driver question."""
+        for _ in range(decide.decidejob.MAX_STARTS):
+            if self.decision(ref)['state'] == 'settled':
+                break
+            self.model_ends(ref, {'outcome': 'gave-up', 'summary': 'no answer found'})
+            decide.advance(ref)
+        view = self.decision(ref)
+        self.assertEqual((view['state'], view['outcome']), ('settled', 'gave-up'))
+        return view['driver_question']
+
+    def question(self, qid):
+        return next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
+
+    def choose(self, qid, option):
+        questions.answer(qid, choice=self.question(qid)['options'].index(option) + 1)
+
+    def skipped(self):
+        return [flowtext.skipped_line(d)
+                for d in flowwatch.not_asked(common.flow_dir(self.flow))]
+
+    def followed(self, session):
+        """The notes of `conductstory.follow`: the conductor read `guard.newest` of the chain
+        (not only the newer run of `conductfail.newer_run`)."""
+        return len([e for e in self.flow_entries(kind='note')
+                    if e['text'].startswith(f'the conductor follows the session {session} ')])
+
+    def failed_refs(self, sid, session):
+        return conductfail.entry_of(self.story(sid), session)['refs']
+
+    def events(self):
+        root = decide.decisions_dir(self.flow)
+        return [common.read_json(d / 'decision.json')['event'] for d in sorted(
+            root.iterdir(), key=lambda d: conductprompt.number(d.name))
+            if decide.ID_RE.fullmatch(d.name)]
+
+    # the scenario -------------------------------------------------------------------------------
+
+    def test_the_stories_run_to_their_end_with_no_worker_and_no_chat(self):
+        self.assertIsNone(self.turn())  # the worktrees of the ready stories A and C
+        self.assertEqual(self.opens, ['1', '3'])
+        self.assertEqual(self.states(), {'1': 'planning', '2': 'queued', '3': 'planning'})
+        self.assertIsNone(self.turn())  # the plan session of each one, in its worktree
+        self.assertEqual([(sid, wt) for sid, _, wt in self.plans],
+                         [('1', self.worktree('1').resolve()), ('3', self.worktree('3').resolve())])
+        self.assertEqual(self.claim_stage(), 'plan')
+        self.plan_prompts()
+        self.runs_of_a_and_c()
+        self.failed_run_of_c()
+        self.b_after_the_merge_of_a()
+        self.assertEqual(self.opens, ['1', '3', '2'])
+        self.assertEqual([sid for sid, _, _ in self.plans], ['1', '3', '2'])
+        self.assertEqual([sid for sid, _, _ in self.runs], ['1', '3', '2'])  # resumes: the model
+        self.assertEqual(self.events(), ['plan-prompt'] * 4 + ['run-failed'] * 3)
+        self.assertEqual(len(self.launch.calls), 8)  # the decision that gave up started twice
+        self.assertEqual(self.stories_ran_notes(), 1)
+        self.assertEqual(self.claim()['state'], 'released')
+        self.deliver.assert_not_called()
+
+    def plan_prompts(self):
+        """The three outcomes of `plan-prompt`: answered and asked in the plan session of A,
+        gave-up and `Try the decision again` in the plan session of C."""
+        store = self.prompt('1', 'Which store should the cache use?', ['SQLite', 'Files'])
+        login = self.prompt('3', 'Which login should the service use?', ['GitHub', 'Google'])
+        self.assertIsNone(self.turn())  # one decision for each prompt
+        first, hard = self.ref_of('1', store), self.ref_of('3', login)
+        self.assertEqual([self.decision(ref)['event'] for ref in (first, hard)],
+                         ['plan-prompt', 'plan-prompt'])
+        # answered: the ⏩ line and the log entry
+        self.model_answers('1', first, 1, 'the repository already uses SQLite')
+        driver_q = self.model_gives_up(hard)
+        self.assertIsNone(self.turn())
+        self.assertEqual(self.skipped(), ['⏩ Which store should the cache use? → SQLite '
+                                          '(trivial: the repository already uses SQLite)'])
+        [entry] = self.flow_entries(trivial=True)
+        self.assertEqual((entry['decision'], entry['session']),
+                         (first, self.story('1')['plan_session']))
+        # gave-up: the driver question
+        q = self.question(driver_q)
+        self.assertEqual((q['from'], q['options'], q['state']), ('driver', decide.OPTIONS, 'open'))
+        self.assertIn('event plan-prompt', q['question'])
+        # asked: the queue question with a recommendation
+        region = self.prompt('1', 'Which region should the data live in?', ['EU', 'US'])
+        self.assertIsNone(self.turn())
+        asked = self.model_asks(self.ref_of('1', region), 'Which region should the data live in?',
+                                session=self.story('1')['plan_session'], prompt=region['id'])
+        self.choose(driver_q, conductprompt.RETRY)
+        self.assertIsNone(self.turn())
+        q = self.question(asked)
+        self.assertEqual((q['state'], q['recommend']['summary'], q['session']),
+                         ('open', 'EU', self.story('1')['plan_session']))
+        retry = self.ref_of('3', login)
+        self.assertNotEqual(retry, hard)
+        self.assertEqual(self.decision(retry)['event'], 'plan-prompt')
+        # the user answers the queue question; the second decision answers the prompt of C
+        questions.answer(asked, choice=1)
+        self.plan_sup('1').process_inbox()
+        self.model_answers('3', retry, 2, 'the service already signs in with Google')
+        self.assertIsNone(self.turn())
+        self.assertEqual(self.skipped()[1:], ['⏩ Which login should the service use? → Google '
+                                              '(trivial: the service already signs in with '
+                                              'Google)'])
+        self.assertEqual(len(self.flow_entries(trivial=True)), 2)  # none for the asked prompt
+        self.assertEqual(self.stages(), {'1': 'plan', '3': 'plan'})
+
+    def runs_of_a_and_c(self):
+        """The plans pass `plan check`, the runs start in the worktrees, the run of A ends."""
+        self.end_plan('1')
+        self.end_plan('3')
+        self.assertIsNone(self.turn())
+        self.assertEqual(self.stages(), {'1': 'run', '3': 'run'})
+        self.assertIsNone(self.turn())
+        self.assertEqual(self.runs, [('1', PLAN_REL, self.worktree('1').resolve()),
+                                     ('3', PLAN_REL, self.worktree('3').resolve())])
+        self.assertEqual(self.claim_stage(), 'run')
+        self.assertEqual(self.states(), {'1': 'running', '2': 'queued', '3': 'running'})
+
+    def failed_run_of_c(self):
+        """The run of C fails: `run-failed` resumes it (fixed); the resumed run fails, the
+        decision asks, and the answer starts the follow-up decision, which resumes it again."""
+        run_a, run_c = self.story('1')['run_session'], self.story('3')['run_session']
+        self.end(run_a)
+        self.end(run_c, status='failed', last_error='the runner exited with code 1')
+        self.assertIsNone(self.turn())
+        self.assertEqual(self.stages(), {'1': 'ran', '3': 'run'})
+        [fixed] = self.failed_refs('3', run_c)
+        self.assertEqual(self.decision(fixed)['subject'], {'story': '3', 'session': run_c})
+        # fixed: the model resumes the run; the conductor follows it through guard.newest
+        resumed = self.resume(run_c, 'run')
+        self.model_ends(fixed, {'outcome': 'fixed', 'summary': 'resumed the run'})
+        self.assertIsNone(self.turn())
+        self.assertEqual((self.story('3')['run_session'], self.decision(fixed)['outcome']),
+                         (resumed, 'fixed'))
+        self.assertEqual(self.followed(resumed), 1)
+        # the resumed run fails again: its own decision asks the user
+        self.end(resumed, status='failed', last_error='the tests fail')
+        self.assertIsNone(self.turn())
+        [asks] = self.failed_refs('3', resumed)
+        qid = self.model_asks(asks, 'Resume the run of story 3 again?',
+                              options=['Resume the run', 'Stop the story'], kind='choice')
+        self.assertIsNone(self.turn())
+        self.assertEqual(self.failed_refs('3', resumed), [asks])  # the question waits
+        self.choose(qid, 'Resume the run')
+        self.assertIsNone(self.turn())
+        [_, follow] = self.failed_refs('3', resumed)
+        job = Path(self.decision(follow)['job']).read_text(encoding='utf-8')
+        self.assertIn('The last decision asked: Resume the run of story 3 again?', job)
+        self.assertIn('The answer: Resume the run', job)
+        self.assertIn('Apply this answer', job)
+        last = self.resume(resumed, 'run')  # the follow-up applies the answer
+        self.model_ends(follow, {'outcome': 'fixed', 'summary': 'resumed the run'})
+        self.assertIsNone(self.turn())
+        self.assertEqual((self.story('3')['run_session'], self.followed(last)), (last, 1))
+        self.end(last)
+        self.assertIsNone(self.turn())
+        self.assertEqual(self.stages(), {'1': 'ran', '3': 'ran'})
+
+    def b_after_the_merge_of_a(self):
+        """A waits for its merge and B for A: the record waits. The merge of A (Story 12) makes
+        B ready, and B goes through the same path; the record is done when each story ended."""
+        self.assertIsNone(self.turn())
+        rec = self.record()
+        self.assertEqual((rec['state'], rec['step'], self.states()['2']),
+                         ('waiting', 'stories', 'queued'))
+        self.assertEqual(self.stories_ran_notes(), 0)
+        self.set_done(self.flow, '1')  # `design merge` (Story 12)
+        self.assertIsNone(self.turn())
+        self.assertEqual(self.stages(), {'1': 'ended', '2': 'plan', '3': 'ran'})
+        self.assertIsNone(self.turn())  # the plan session of B
+        self.end_plan('2')
+        self.assertIsNone(self.turn())  # its plan check
+        self.assertIsNone(self.turn())  # its run
+        self.end(self.story('2')['run_session'])
+        self.assertIsNone(self.turn())
+        self.assertIsNone(self.turn())
+        self.assertEqual((self.stages()['2'], self.record()['state']), ('ran', 'waiting'))
+        self.set_done(self.flow, '2', '3')
+        self.assertEqual(self.turn(), {'flow': self.flow, 'conductor': 'done'})
+        rec = self.record()
+        self.assertEqual((rec['state'], rec['step']), ('done', 'done'))
+        self.assertEqual(self.stages(), {'1': 'ended', '2': 'ended', '3': 'ended'})
+        self.assertEqual(self.conductor.step(), {'flow': self.flow, 'conductor': 'done'})
+
+    def stories_ran_notes(self):
+        return len(self.flow_entries(kind='note', text=conductstory.STORIES_RAN))
 
 
 if __name__ == '__main__':
