@@ -211,7 +211,8 @@ that CLI. For Codex, efforts are `low`, `medium`, `high`, `xhigh`.
 | Fixed | `opus:high` | nothing (availability and quota still checked) |
 | No router | `opus:high`, with the direct recipe ("No Router" in `repo-config.md`) | nothing; no agrouter and no key |
 
-Note: an empty `review_model` falls back to `task_model`; `:` routes it.
+Note: an empty `review_model` falls back to `task_model`, and an empty
+`design_model` falls back to `plan_model`; `:` routes either one.
 Names come from `AP catalog`. For Codex, specs resolve against
 `codex_model`/`codex_reasoning_effort`.
 

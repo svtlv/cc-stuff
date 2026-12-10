@@ -730,6 +730,12 @@ class DesignModelText(SkillText):
             line for line in part('references/repo-config.md', 'No Router').splitlines()
             if 'design_model' in line))
 
+    def test_the_direct_setup_clears_a_routing_design_model(self):
+        self.has(part('references/repo-config.md', 'No Router'),
+                 'AP config-unset .ralphex/config design_model', 'phase_sources')
+        table = {row[0]: row for row in rows(part('references/reconfigure.md'))}
+        self.has(table['5'][2], 'unset a local `design_model`')
+
     def test_reconfigure_and_updates_name_it(self):
         table = {row[0]: row for row in rows(part('references/reconfigure.md'))}
         self.has(table['1'][2], 'all four phase keys', '`design_model`')

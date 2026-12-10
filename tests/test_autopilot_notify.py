@@ -197,6 +197,7 @@ class ConfigSet(NotifyCase):
         spot = lines.index('# design_model =')
         for value in (':', 'opus:high'):
             with self.subTest(value=value):
+                self.write(self.glob, TEMPLATE)         # each value starts from the template
                 code, out = self.ap('config-set', str(self.glob), 'design_model',
                                     '--value', value)
                 self.assertEqual((code, json.loads(out)['ok']), (0, True), out)

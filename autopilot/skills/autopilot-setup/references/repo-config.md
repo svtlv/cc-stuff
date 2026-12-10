@@ -47,7 +47,7 @@ of them.
      Router" below.
 3. For pinned or fixed modes, run `AP catalog` and offer only the
    executor's models (`claude` or `codex` entries) for each phase (plan,
-   task, review) and, for fixed mode, the effort from that model's catalog
+   design, task, review) and, for fixed mode, the effort from that model's catalog
    `efforts` (Codex models may list `max`/`ultra`; a phase spec may use
    `ultra`, but `max` only works as `codex_reasoning_effort`).
    Offer sensible pairs first: for Claude `opus:high` / `opus:medium` /
@@ -202,8 +202,12 @@ AP config-set .ralphex/config task_model --value opus:medium
 AP config-set .ralphex/config review_model --value sonnet:medium
 ```
 
-`design_model` needs no line here: without the router it falls back to
-`plan_model`.
+`design_model` needs no fixed model here: without the router it falls back to
+`plan_model`. That holds only while no `design_model` is set. A routing
+spec (`:`) from the routed recipe or from the global config stops the
+fallback. So run `AP config-unset .ralphex/config design_model`, then run
+`doctor`. When `phase_sources` still shows a global `design_model`, ask
+whether this repository inherits it or writes the `plan_model` value locally.
 
 Set also the rows of the executor's recipe that do not name the router:
 `wait_on_limit` and `codex_sandbox`; for Claude `external_review_tool`; for

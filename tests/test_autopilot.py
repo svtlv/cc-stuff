@@ -1762,11 +1762,28 @@ class DesignModelSource(unittest.TestCase):
     def test_both_commands_name_a_design_model_of_the_other_executor(self):
         for text, key in (('executor = codex\ndesign_model = opus:high\n', 'opus:high'),
                           ('design_model = gpt-5.2\n', 'gpt-5.2')):
-            (self.glob / 'config').write_text(text)
-            problems = self.doctor()['spec_problems']
-            issues = self.ap('config-summary')['issues']
-            for found in (problems, issues):
-                self.assertTrue(any(f'design_model = {key}' in p for p in found), found)
+            with self.subTest(key=key):
+                (self.glob / 'config').write_text(text)
+                problems = self.doctor()['spec_problems']
+                issues = self.ap('config-summary')['issues']
+                for found in (problems, issues):
+                    self.assertTrue(any(f'design_model = {key}' in p for p in found), found)
+
+    def test_config_summary_shows_a_global_source(self):
+        (self.glob / 'config').write_text('design_model = opus:high\n')
+        phase = self.ap('config-summary')['phases']['design_model']
+        self.assertEqual((phase['value'], phase['source']), ('opus:high', 'global'))
+
+    def test_phase_sources_of_the_given_paths(self):
+        glob, local = self.base / 'g.config', self.base / 'l.config'
+        missing = self.base / 'none.config'
+        glob.write_text('plan_model = opus:high\ndesign_model = sonnet:\n')
+        local.write_text('design_model = :\ntask_model =\n')   # an empty value sets nothing
+        self.assertEqual(doctor.phase_sources([glob], [local]),
+                         {'plan_model': 'global', 'design_model': 'local'})
+        self.assertEqual(doctor.phase_sources([glob], [missing]),
+                         {'plan_model': 'global', 'design_model': 'global'})
+        self.assertEqual(doctor.phase_sources([missing], [missing]), {})
 
 
 class Reconfigure(unittest.TestCase):
