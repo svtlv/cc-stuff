@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    capabilities, cli, common, designsession, events, flows, ini, patterns, resumematch, sessions,
-    timing)
+    capabilities, cli, common, designsession, events, flows, ini, patterns, plancmd, resumematch,
+    sessions, timing)
 
 
 class CodexFallbackArgs(unittest.TestCase):
@@ -354,8 +354,8 @@ class DesignSessionTests(LaunchCase):
         plan = unittest.mock.Mock(flow='f1', max_restarts=2, cli_args=[], desc='task',
                                   step=None, no_context=True)
         with unittest.mock.patch.object(sessions, 'emit'):
-            sessions.cmd_plan_review(review)
-            sessions.cmd_plan(plan)
+            plancmd.cmd_plan_review(review)
+            plancmd.cmd_plan(plan)
         self.assertIsNone(self.run_cmd(designsession.cmd_design_review, file='docs/designs/x.md')[1])
         self.assertIsNone(self.run_cmd(designsession.cmd_design_create, desc='task', no_context=True)[1])
         self.assertEqual(len(self.folders()), 4)

@@ -71,6 +71,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A correct answer of a decision model can settle `gave-up` before the supervisor reads its inbox.
 - [Restart a lost conductor in flow recover, not a chat design worker](20261210-autopilot-recover-lost-conductor.md) (P2).
   `flow recover` offers a new chat design worker for a dead conductor; it must restart the conductor.
+- [Give the recommend test time before its auto answer](20261210-autopilot-recommend-test-deadline-race.md) (P3).
+  Its 2 s question deadline passes before the `recommend` process starts, also when the test runs alone.
 
 ## Later (`worth: later`)
 

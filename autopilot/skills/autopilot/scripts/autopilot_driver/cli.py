@@ -14,7 +14,8 @@ from .capabilities import cmd_catalog
 from .routing import HOSTS as ROUTE_HOSTS, TYPES as ROUTE_TYPES, cmd_route_agent, role_name
 from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
-from .sessions import cmd_list, cmd_plan, cmd_plan_review
+from .sessions import cmd_list
+from .plancmd import cmd_plan, cmd_plan_review
 from .runcmd import cmd_run
 from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor

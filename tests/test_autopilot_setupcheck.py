@@ -24,7 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (capabilities, cli, common, control, flowcmd, flows,  # noqa: E402
                               gate, hostenv, ini, jobs, journal, remotes, routecheck, runcmd,
-                              sessions, setupcheck, templates, toolcheck, tools)
+                              plancmd, sessions, setupcheck, templates, toolcheck,
+                              tools)
 from test_autopilot_gate import EXE, GateCase, KEY, ROUTED, TOKEN, WRAPPER  # noqa: E402
 
 FLOW = 'flow-20261207-120000-abcd'
@@ -157,7 +158,7 @@ class PathMark(EnvironmentCase):
         return result, common.read_json(sdir / 'session.json'), self.job.call_args[0][4]['PATH']
 
     def plan(self, flow=None):
-        return self.call(sessions.cmd_plan, desc='add caching', step=None, no_context=True,
+        return self.call(plancmd.cmd_plan, desc='add caching', step=None, no_context=True,
                          flow=flow, cli_args=[], max_restarts=1)
 
     def run_plan(self, flow=None, new_worktree=False):
@@ -1480,7 +1481,7 @@ class LaunchWithAnUncheckedLogin(FakeTools):
         """{command: (error or None, session.json, notes)} of `plan` and `run`."""
         base = {'flow': None, 'cli_args': [], 'max_restarts': 1}
         commands = {
-            'plan': (sessions.cmd_plan,
+            'plan': (plancmd.cmd_plan,
                      {'desc': 'add caching', 'step': None, 'no_context': True, **base}),
             'run': (runcmd.cmd_run, {'plan': 'p.md', 'branch': None, 'worktree_path': None,
                                      'step': None, 'force': False, 'new_worktree': False,

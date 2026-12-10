@@ -24,8 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (capabilities, cli, common, control, doctor, flowcmd,  # noqa: E402
-                              flows, gate, journal, notify, runcmd, sessions, templaterecord,
-                              toolcheck, tools)
+                              flows, gate, journal, notify, plancmd, runcmd, sessions,
+                              templaterecord, toolcheck, tools)
 
 SKILLS = ROOT / 'autopilot/skills'
 PREFLIGHT = SKILLS / 'autopilot/references/preflight.md'
@@ -781,9 +781,9 @@ class NewWork(GateCase):
         run = {'plan': 'p.md', 'branch': None, 'worktree_path': None, 'step': None,
                'force': False, **base}
         found = {
-            'plan': (sessions.cmd_plan,
+            'plan': (plancmd.cmd_plan,
                      {'desc': 'add caching', 'step': None, 'no_context': True, **base}),
-            'plan-review': (sessions.cmd_plan_review, {'plan': 'p.md', **base}),
+            'plan-review': (plancmd.cmd_plan_review, {'plan': 'p.md', **base}),
             'run': (runcmd.cmd_run, {'new_worktree': False, **run}),
             'run --new-worktree': (runcmd.cmd_run, {'new_worktree': True, **run})}
         if flow is None:
@@ -845,6 +845,48 @@ class NewWork(GateCase):
                 self.assertIn('\n- ' + NO_CONFIG, error)
         self.assertEqual(list(self.state.glob('flows/*')), [])  # not even a flow folder
         self.move.assert_not_called()
+
+    def starts(self, flow):
+        """{name: command} of the starts of the conductor (no output when they start)."""
+        return {'start_plan': (lambda _: plancmd.start_plan(flow, None, desc='add caching',
+                                                            no_context=True), None),
+                'start_run': (lambda _: runcmd.start_run(flow, '1', 'p.md'), None)}
+
+    def test_the_starts_of_the_conductor_check_the_flow_before_the_setup(self):
+        self.break_setup()
+        for name, command in self.starts(FLOW).items():
+            with self.subTest(name):
+                self.assertIn(NO_CONFIG, self.refused(command))
+        stopped = f'flow {FLOW} is stopped (flow stop): it starts no new runner'
+        self.patch(sessions, 'launch_problem', return_value=stopped)
+        for name, command in self.starts(FLOW).items():
+            with self.subTest(name, stopped=True):
+                self.assertEqual(self.refused(command), stopped)  # not the setup error
+        self.assertEqual(list(self.state.glob('flows/*')), [])
+
+    def test_the_starts_of_the_conductor_keep_the_order_of_plan_and_run(self):
+        order = []
+
+        def check(name, refuse=False):
+            def step(*args):
+                order.append(name)
+                if refuse:
+                    common.die(f'{name} refused')
+                return ('brief', {'step': '1'}) if name == 'story' else None
+            return step
+
+        self.patch(sessions, 'refuse_launch', side_effect=check('refuse'))
+        self.patch(sessions, 'require_tools', side_effect=check('tools'))
+        self.patch(plancmd, 'step_description', side_effect=check('story'))
+        self.patch(runcmd, 'story_run', side_effect=check('story', refuse=True))
+        self.patch(sessions, 'require_setup', side_effect=check('setup', refuse=True))
+        self.assertEqual(self.refused((lambda _: plancmd.start_plan(FLOW, '1'), None)),
+                         'setup refused')
+        self.assertEqual(order, ['refuse', 'story', 'setup'])
+        order.clear()
+        self.patch(sessions, 'require_setup', side_effect=check('setup'))
+        self.assertEqual(self.refused(self.starts(FLOW)['start_run']), 'story refused')
+        self.assertEqual(order, ['refuse', 'setup', 'tools', 'story'])
 
     def test_the_runner_flags_of_the_command_count(self):
         self.remove('codex')

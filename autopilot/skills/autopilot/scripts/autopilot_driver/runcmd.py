@@ -2,8 +2,10 @@
 worktree (--new-worktree, journal new-worktree).
 
 The session launch comes from sessions, called through the module (sessions.start_session),
-so one test patch reaches every caller.
+so one test patch reaches every caller. The conductor starts a story run with start_run in
+this process.
 """
+import argparse
 import os
 from pathlib import Path
 
@@ -31,19 +33,40 @@ def cmd_run(args):
     if new_worktree:
         run_in_new_worktree(args, cli_args)
         return
+    plan, repo = run_checks(args, cli_args)
+    story = story_run(args, repo)
+    if story:
+        emit(run_story(args, repo, plan, story, cli_args))
+        return
+    plan_checks(args, repo, plan)
+    place_check(args, repo, plan, 'here')
+    sessions.start_session('run', plan.as_posix(), cli_args, args.max_restarts, args.flow)
+
+
+def start_run(flow, sid, plan, cli_args=(), max_restarts=5):
+    """Start the run of story sid of flow with plan (`run --step`): the start result.
+
+    Call it in the worktree of the story. It prints nothing; a refusal ends with `die`
+    (SystemExit), which the caller catches. The checks come in the order of `run`: the
+    refusal of the flow, the setup gate, the tools, the plan, the story. The run-step journal
+    makes a second call start no second runner. The defaults are the ones of `run`."""
+    args = argparse.Namespace(flow=flow, step=sid, plan=str(plan), force=False,
+                              max_restarts=max_restarts)
+    cli_args = list(cli_args)
+    sessions.refuse_launch(flow)
+    plan, repo = run_checks(args, cli_args)
+    return run_story(args, repo, plan, story_run(args, repo), cli_args)
+
+
+def run_checks(args, cli_args):
+    """(plan, repo) of a run here or a story run, after the setup gate, the tools and the
+    plan file."""
     sessions.require_setup(args.flow, cli_args)
     sessions.require_tools(cli_args)
     plan = Path(args.plan)
     if not plan.exists():
         die(f'plan file not found: {plan}')
-    repo = common.git_root() or '.'
-    story = story_run(args, repo)
-    if story:
-        run_story(args, repo, plan, story, cli_args)
-        return
-    plan_checks(args, repo, plan)
-    place_check(args, repo, plan, 'here')
-    sessions.start_session('run', plan.as_posix(), cli_args, args.max_restarts, args.flow)
+    return plan, common.git_root() or '.'
 
 
 def plan_checks(args, repo, plan):
@@ -72,7 +95,8 @@ RUN_STEP_STEPS = ('reserve', 'launch', 'mark-running')
 
 
 def run_story(args, repo, plan, story, cli_args):
-    """run --step as one journaled operation (journal kind run-step, key the story id).
+    """run --step as one journaled operation (journal kind run-step, key the story id); its
+    start result, with no output.
 
     The journal is run-step-<sid>.json in the flow's ops/ folder; its lock is held from the
     first lookup until mark-running is marked, and story_launch takes git_lock inside it for
@@ -102,8 +126,7 @@ def run_story(args, repo, plan, story, cli_args):
             if fresh:
                 started = op_session(journal.op_id('run-step', sid, params), active_only=True)
                 if started:
-                    emit(dict(started, step=sid, resumed=True))
-                    return
+                    return dict(started, step=sid, resumed=True)
             old = read_json(path)
             if fresh or isinstance(old, dict) and old.get('params') != params \
                     and not has_session(old):
@@ -136,7 +159,7 @@ def run_story(args, repo, plan, story, cli_args):
         die(str(exc))
     except common.LockTimeout as exc:
         die(str(exc))
-    emit(dict(result, step=sid, **({'resumed': True} if resumed else {})))
+    return dict(result, step=sid, **({'resumed': True} if resumed else {}))
 
 
 def has_session(record):

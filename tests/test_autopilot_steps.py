@@ -23,8 +23,8 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
-    questions, runcmd, sessions, steps, worktree)
+    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, plancmd,
+    publish, remotes, questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -971,6 +971,74 @@ class RunAndResume(EpicRepo):
             runcmd.cmd_run(self.run_args(flow))
         self.assertIn('run story 1 from its worktree', out.getvalue())
 
+    def test_start_run_prints_nothing_and_gives_the_result_of_run_step(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        (wt / 'docs/plans').mkdir(parents=True)
+        (wt / 'docs/plans/20261201-catalog.md').write_text(PLAN, encoding='utf-8')
+        self.in_folder(wt)
+        launched = {}
+
+        def start_session(*args, **kwargs):  # registers the session as launch_reserved does
+            sdir = self.state / 'sessions' / kwargs['sid']
+            common.write_json(sdir / 'session.json', {
+                'flow': flow, 'kind': 'run', 'argv': ['ralphex'], 'op_id': args[5]['op_id']})
+            common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+            launched[kwargs['sid']] = args
+            return {'session': kwargs['sid'], 'flow': flow, 'state_dir': str(sdir)}
+
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session', start_session), \
+                redirect_stdout(io.StringIO()) as out:
+            result = runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+            again = runcmd.start_run(flow, 'Story 1', 'docs/plans/20261201-catalog.md')
+        self.assertEqual(out.getvalue(), '')
+        self.assertEqual((result['step'], again['step']), ('1', '1'))
+        self.assertEqual(list(launched), [result['session']])  # the journal: no second runner
+        self.assertEqual(again['session'], result['session'])
+        self.assertTrue(again['resumed'])
+        args = launched[result['session']]
+        self.assertEqual((args[0], args[1], args[3]), ('run', 'docs/plans/20261201-catalog.md', 5))
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step['state'], step['session']), ('running', result['session']))
+
+    def test_start_run_refuses_with_the_error_of_run_step(self):
+        flow, _ = self.start()
+        self.in_folder(self.repo)  # not the worktree of the story
+        self.write('docs/plans/20261201-catalog.md', PLAN)
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session') as start, \
+                redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+        start.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue())['error'],
+                         f'story 1 has no worktree yet: run design worktree 1 --flow {flow}')
+
+    def test_start_plan_prints_nothing_and_starts_the_plan_of_the_story(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        self.in_folder(wt)
+        with unittest.mock.patch.object(sessions, 'start_session', return_value={
+                'session': 'S1', 'flow': flow}) as start, \
+                redirect_stdout(io.StringIO()) as out:
+            sid = plancmd.start_plan(flow, '1', ['--wait=1m'])
+        self.assertEqual((sid, out.getvalue()), ('S1', ''))
+        args, kwargs = start.call_args
+        self.assertEqual((args[0], args[2], args[3], args[4]), ('plan', ['--wait=1m'], 2, flow))
+        self.assertEqual((kwargs['extra']['step'], kwargs['extra']['design']), ('1', DESIGN))
+        self.assertTrue(args[1].startswith('Story 1 — Crawler catalog'), args[1])
+        self.assertTrue(kwargs['prompt'].startswith(args[1] + ' Autopilot context: '))
+        self.assertFalse(kwargs['report'])
+        # `plan --flow --step` gives the same start and prints its result
+        with unittest.mock.patch.object(sessions, 'start_session', return_value={
+                'session': 'S2', 'flow': flow}) as again:
+            plancmd.cmd_plan(argparse.Namespace(
+                desc=None, flow=flow, step='1', cli_args=['--wait=1m'], max_restarts=2,
+                no_context=False))
+        self.assertEqual(again.call_args[0], args)
+        self.assertEqual(dict(again.call_args[1], report=False), kwargs)
+        self.assertTrue(again.call_args[1]['report'])  # start_session prints the result
+
     def test_a_resumed_story_session_keeps_its_step(self):
         flow, _ = self.start()
         wt = Path(steps.open_step(flow, '1')['worktree'])
@@ -1040,8 +1108,9 @@ class RunStepGuards(FlowRepo):
     def accepted(self, *argv):
         """The story that the guards give to the launch."""
         args = self.run_args(*argv)
-        with unittest.mock.patch.object(runcmd, 'run_story') as launch, \
-                unittest.mock.patch.object(sessions, 'start_session') as start:
+        with unittest.mock.patch.object(runcmd, 'run_story', return_value={}) as launch, \
+                unittest.mock.patch.object(sessions, 'start_session') as start, \
+                redirect_stdout(io.StringIO()):
             args.fn(args)
         start.assert_not_called()  # the launch of a plain run
         launch.assert_called_once()

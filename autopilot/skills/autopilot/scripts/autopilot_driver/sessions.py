@@ -1,5 +1,5 @@
-"""Sessions: discovery (list), shims, tool checks, the session launch and the plan and
-plan-review commands. The run command is in runcmd."""
+"""Sessions: discovery (list), shims, tool checks and the session launch. The plan and
+plan-review commands are in plancmd, the run command is in runcmd."""
 import contextlib
 import hashlib
 import os
@@ -25,11 +25,9 @@ from .events import DESIGN_MODES
 from .ini import redact
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
-from .layout import (
-    context_block, detect_layout, ensure_safety_rules, lacks_safety_rules, repo_relative)
+from .layout import ensure_safety_rules, lacks_safety_rules, repo_relative
 from .flowdone import reopen
-from .flows import (
-    FlowError, launch_problem, load_flow, session_owner, step_description)
+from .flows import FlowError, launch_problem, load_flow, session_owner
 from .gitlock import story_launch
 
 
@@ -553,42 +551,3 @@ def refuse_launch(flow):
     if problem:
         die(problem)
 
-
-def plan_prompt(desc, repo, no_context=False):
-    """(runner description, session extra): desc plus the context block, unless switched off."""
-    if no_context or not repo:
-        return desc, {'context': None}
-    layout = detect_layout(repo)
-    return f'{desc.rstrip()} {context_block(layout)}', {
-        'context': {'files': layout['context_files'],
-                    'backlog': layout['folders']['backlog']['path']}}
-
-
-def cmd_plan(args):
-    desc, step_extra = args.desc, {}
-    refuse_launch(args.flow)
-    repo = common.git_root()
-    if getattr(args, 'step', None) is not None:
-        if not args.flow:
-            die('--step needs --flow: the step belongs to the design of a flow')
-        try:
-            brief, step_extra = step_description(args.flow, args.step, repo)
-        except FlowError as exc:
-            die(str(exc))
-        desc = desc or brief
-    if not desc:
-        die('plan needs --desc, or --flow and --step for a story of a design')
-    require_setup(args.flow, args.cli_args)
-    prompt, extra = plan_prompt(desc, repo, getattr(args, 'no_context', False))
-    start_session('plan', desc, args.cli_args, args.max_restarts, args.flow,
-                  extra={**step_extra, **extra}, prompt=prompt)
-
-
-def cmd_plan_review(args):
-    """The runner's own review of an existing plan file (--plan-review), relayed like planning."""
-    plan = Path(args.plan)
-    if not plan.is_file():
-        die(f'plan file not found: {plan}')
-    require_setup(args.flow, args.cli_args)
-    start_session('plan', args.plan, args.cli_args, args.max_restarts, args.flow,
-                  extra={'mode': 'review'})
