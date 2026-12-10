@@ -51,6 +51,11 @@ Each host row goes into the `HOSTS` table of `hostenv.py` with its live view and
 - The page cannot make network requests, so it cannot read new data by itself: the driver (or a small helper process of the flow) writes the whole page again from the snapshot every 2 s, under 512 KB, with Orca's theme variables and fallback colors.
 - The visual stays where its message is and scrolls up with the chat. The orchestrator puts the same `::orca-visual` line at the end of each message that it sends anyway (about 20 tokens), so the newest message always has the live board.
 - Detect the host by `ORCA_CHAT_SCRATCH_DIR`; with no such variable, use another row.
+- Orca has no way to pin a chat message (checked in the `orca-cli` guide, Orca 1.4.291). To keep the board at the bottom:
+  - each post of the board uses a new file name; the driver writes only the newest file in full and writes each older file again as a one-line stub ("the board moved down"), so the chat never shows two live boards;
+  - when no message comes, the last message is still at the bottom and its board stays live;
+  - the autopilot Stop hook checks that the last message of an orchestrator turn ends with the board line, the same way it checks the update lines today, so the model cannot forget it.
+- Also always visible with no scroll: the driver sets the worktree comment of the epic workspace (`orca worktree set --worktree <epic worktree> --comment "8/14 · ▶11 Task 3/9 · ❓ none"`) on each change of state. It shows on the workspace card in the Orca sidebar. On a question it also sets `--unread`, and it clears it with `--read` after the answer. No model, no tokens. The `orca` command comes from `ORCA_CLI_COMMAND` (never a bare `orca` on Linux: it can start the GNOME screen reader).
 
 ### Codex: a custom status line (Codex CLI 0.175, `tui_extensions_statusline`)
 
@@ -82,6 +87,7 @@ Each host row goes into the `HOSTS` table of `hostenv.py` with its live view and
 - [ ] AP flow view --json gives one snapshot with a schema version: stories, processes with model and effort, questions, change requests and the last update lines
 - [ ] Claude Code: a mod in the autopilot plugin draws a band above the prompt and a pane (/autopilot:board), refreshed from the snapshot every 2 s
 - [ ] Orca chat: the driver writes the board page into ORCA_CHAT_SCRATCH_DIR again every 2 s, and the orchestrator ends each message with its ::orca-visual line
+- [ ] Orca: the driver keeps the worktree comment of the epic workspace at the one-line state, sets --unread on a question and clears it after the answer; older board files become a stub; the Stop hook checks the board line
 - [ ] Codex: a status line provider draws the band text in the footer, with a setup step that tells the user to pick it in /statusline
 - [ ] Other hosts: flow next posts a short status card, only when the state changes
 - [ ] Each host's live view and fallback are rows of hostenv.HOSTS; only the optional Orca row uses Orca and nothing opens a second screen
