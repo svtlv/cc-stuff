@@ -1018,6 +1018,7 @@ REPORTS = {
         ('orchestrator.md', '## The Design-Review Question'),
         ('worker.md', '## SIMPLE Worker'),
         ('worker.md', '## Design Worker'),
+        ('driver.md', '### The Conductor'),
         ('../../autopilot-design/SKILL.md', '## Step 4 — The Draft'),
         ('../../autopilot-design/SKILL.md', '## Step 5 — Write and Check the Epic')),
     'Final report': (

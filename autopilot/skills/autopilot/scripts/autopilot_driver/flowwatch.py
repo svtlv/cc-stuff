@@ -34,8 +34,8 @@ import sys
 import time
 
 from . import (
-    acctswitch, chataccount, common, decidelaunch, grouped, handoff, qshow, switchreport, waiting,
-    wakeplan, watchdogjob)
+    acctswitch, chataccount, common, conductrec, decidelaunch, grouped, handoff, qshow,
+    switchreport, waiting, wakeplan, watchdogjob)
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import NOT_ASKED
 from .events import event_line
@@ -50,7 +50,7 @@ from .flows import (
     watcher_state)
 from .flowcmd import settle_stop
 from .flowdone import WORK_LEFT
-from .flowtext import flow_text, tag
+from .flowtext import flow_text, skipped_line, tag
 from .questions import poll as poll_queue, unmark_reminder
 
 POLL_S = float(os.environ.get('AUTOPILOT_FLOW_POLL_S', 1))
@@ -98,13 +98,23 @@ def worker_quiet(flow, d, st):
     return quiet if quiet is not None and quiet > common.WATCH_GAP_S else None
 
 
+def conducted(info, d):
+    """True when the conductor (Story 4) holds an active claim and watched the session d last (its
+    `worker.json`): a lost conductor gives one `QUIET WORKER driver` line, not a `NO WORKER` too."""
+    claim = ((info or {}).get('workers') or {}).get(conductrec.LABEL) or {}
+    return claim.get('state') == 'active' \
+        and (read_json(d / 'worker.json', {}) or {}).get('worker') == conductrec.LABEL
+
+
 def not_asked(folder):
-    """The implement decisions that workers logged in the flow log because of `decide = 0`.
+    """The flow decisions that nobody was asked, in the order of the flow log: the implement
+    decisions that workers logged because of `decide = 0`, and the trivial prompts of a design
+    session that a decision model answered for the conductor (`trivial: true`, Story 4).
 
     A queue answer has a qid and comes as a closed question, so it is not one of them.
     """
-    return [d for d in common.read_jsonl(folder / 'decisions.jsonl')
-            if d.get('by') == 'auto' and d.get('reason') == NOT_ASKED and not d.get('qid')]
+    return [d for d in common.read_jsonl(folder / 'decisions.jsonl') if not d.get('qid') and (
+        (d.get('by') == 'auto' and d.get('reason') == NOT_ASKED) or d.get('trivial') is True)]
 
 
 def restores(folder):
@@ -201,7 +211,7 @@ class FlowWatch:
                 continue
             # a decision model has no worker: the driver reads its result
             quiet = None if d.name in driven or decidelaunch.is_decide(meta) \
-                else worker_quiet(flow, d, st)
+                or conducted(info, d) else worker_quiet(flow, d, st)
             if quiet is not None:
                 quiet_sessions.add(d.name)
             if quiet is not None and d.name not in (cur.get('unwatched') or {}):
@@ -266,7 +276,7 @@ class FlowWatch:
         workers, waiting_sessions = waiting.waiting_map(
             self.flow, [q for q in last['questions'] if unanswered(q)])
         stories = waiting.waiting_stories(last['info'], workers)
-        updates = [f"⏩ {d.get('text')} ({NOT_ASKED})" for d in found.get('not_asked') or []]
+        updates = [skipped_line(d) for d in found.get('not_asked') or []]
         updates += [f"♻ {d.get('text')}" for d in found.get('restored') or []]
         for d, meta, st, fresh in last['sessions']:
             if not found and grouped.holds(fresh):

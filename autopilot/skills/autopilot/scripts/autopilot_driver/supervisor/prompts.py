@@ -29,7 +29,7 @@ from ..layout import DESIGNS_DIR
 from ..timing import load_policy, NOT_ASKED
 from ..capabilities import plan_review_pick
 from ..watch import answer_lock, answer_pending, claimed, queue_lock
-from ..answers import build_answer, describe_prompt, post_answer
+from ..answers import build_answer, describe_prompt, extend_pending, post_answer
 from ..qshow import prompt_form
 
 SAFETY_FACTOR = 3  # a queued prompt nobody claims is answered after 3 x the runtime wait
@@ -316,7 +316,7 @@ class PromptMixin:
                 waiting = self.state.get('waiting')
                 if waiting and msg.get('prompt_id') == waiting.get('id'):
                     self.set_deadline(waiting, msg['extend'])
-                    log_decision(self.sdir, kind='note', by='user',
+                    log_decision(self.sdir, kind='note', by=msg.get('by') or 'user',
                                  text='more time to answer: ' + (
                                      f"{msg['extend'] // 60} min" if msg['extend'] is not None
                                      else 'no auto-answer'), reason=describe_prompt(waiting))
@@ -475,8 +475,7 @@ class PromptMixin:
 
     def extend_pending(self, waiting):
         """True while more time for the prompt sits unprocessed in the inbox."""
-        return any('extend' in msg and msg.get('prompt_id') == waiting['id'] for msg in
-                   (read_json(path, {}) or {} for path in (self.sdir / 'inbox').glob('*.json')))
+        return extend_pending(self.sdir, waiting['id'])
 
     def answer_at_deadline(self, waiting, queued):
         """Put the recommended or the safe answer in the inbox, unless the user came first;

@@ -23,8 +23,8 @@ from test_autopilot_flows import DESIGN, DRIVER, FlowRepo, git  # noqa: E402
 from test_autopilot_steps import EPIC, FLAT, PLAN, EpicRepo  # noqa: E402
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
-    common, decide, epicmerge, events, flows, journal, mirror, rebuild, sessions, steps,
-    supervisor, watch, worktree)
+    common, conductrec, decide, epicmerge, events, flows, journal, mirror, rebuild, sessions,
+    steps, supervisor, watch, worktree)
 
 
 class MirrorRepo(FlowRepo):
@@ -220,6 +220,16 @@ class Restore(MirrorRepo):
         self.lose_state()
         self.ap('flow', 'status', '--flow', flow)
         self.assertEqual(common.read_json(self.state / 'flows' / flow / 'wake.json'), record)
+
+    def test_a_restore_brings_the_conductor_record_back(self):
+        flow = self.new_flow()
+        conductrec.update(flow, stage='design', design_session='s1', handled={'1:ab': 'd-1'})
+        record = conductrec.read(flow)
+        self.assertTrue((self.mirror / 'flows' / flow / conductrec.RECORD).is_file())
+        self.assertFalse((self.mirror / 'flows' / flow / conductrec.LOCK).exists())
+        self.lose_state()
+        self.assertEqual(conductrec.read(flow), record)  # the read restores the lost folder
+        self.assertEqual(self.flow_json(flow)['flow'], flow)
 
     def test_flow_rebuild_takes_the_mirror_when_it_can(self):
         flow, _, before = self.lost_flow()

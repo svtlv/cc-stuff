@@ -1,7 +1,9 @@
 """The flow commands: flow start, kind, status, claim, release, stop and cleanup; design check
 and step.
 
-`flow kind` records the triage result of a pending flow once. `flow stop` stops a whole
+`flow kind` records the triage result of a pending flow once. With `driver_steps = on` a flow
+that becomes complex (`flow kind`, `flow start --kind complex`) gets its conductor (Story 4),
+started detached through `conductlaunch`. `flow stop` stops a whole
 flow: the flow becomes `stopping`, so start_session refuses every new runner launch of it;
 the runner sessions stop (at once, or after their current task) and the flow becomes
 `stopped` when no claim, no runner session and no Git command of it is left (settle_stop).
@@ -12,7 +14,8 @@ from pathlib import Path
 
 from . import common
 from .common import die, log_decision, now, one_line
-from . import chataccount, design, gate, questions, waiting, watchdogjob
+from . import (
+    chataccount, conductlaunch, conductrec, design, gate, questions, timing, waiting, watchdogjob)
 from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
@@ -44,7 +47,33 @@ def set_kind(flow, kind, reason=None):
                             't_iso': time.strftime('%Y-%m-%dT%H:%M:%S')})
     flow_note(flow, 'triage: ' + ('one story (simple)' if kind == 'simple' else 'an epic (complex)'),
               reason)
-    return {'flow': flow, 'kind': kind, 'stage': FIRST_STAGE[kind]}
+    out = {'flow': flow, 'kind': kind, 'stage': FIRST_STAGE[kind]}
+    conductor = start_conductor(flow, kind, 'flow-kind')
+    return dict(out, conductor=conductor) if conductor else out
+
+
+def start_conductor(flow, kind, by):
+    """Start the conductor of a complex flow when `driver_steps` is on in the repository of the
+    flow (Story 4); its start result, or None (a simple flow or the key off: no start and no
+    change).
+
+    The record `conductor.json` and the watchdog come first: a launch that fails, or a process
+    that dies before its first record write, is a lost conductor that the watchdog starts again
+    (`conductwatch`). So a failed launch is a flow log line and the key `error`, not a failed
+    command: the kind of the flow is recorded already."""
+    if kind != 'complex' or not timing.driver_steps((load_flow(flow) or {}).get('repo')):
+        return None
+    conductrec.update(flow)
+    watchdogjob.session_start(common.flow_dir(flow))
+    try:
+        started = conductlaunch.start(flow, by)
+    except Exception as exc:  # the watchdog starts it on its next check
+        problem = f'{type(exc).__name__}: {one_line(exc)}'
+        flow_note(flow, 'the conductor did not start: the watchdog starts it again', problem)
+        return {'flow': flow, 'by': by, 'method': None, 'pid': None, 'error': problem}
+    flow_note(flow, f"started the conductor ({started['method']})",
+              'driver_steps = on: the driver runs the design stage')
+    return started
 
 
 def set_publish_choice(flow, mode, draft=False):
@@ -150,23 +179,27 @@ def cmd_flow_start(args):
     if plan and not plan.is_file():
         die(f'--plan: no such file: {args.plan}')
     # a new flow is new work: before the first change, with the runner flags of the request
-    gate.require_ready(repo, getattr(args, 'cli_args', ()))
+    cli_args = list(getattr(args, 'cli_args', ()))
+    gate.require_ready(repo, cli_args)
     if args.kind == 'complex':  # before the flow is made: a refusal leaves no flow folder
         gate.require_epic()
 
     def start():
+        # the runner flags of the request: the conductor starts the design session with them
         info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan,
-                          path_rule=True)
+                          record={'cli_args': cli_args}, path_rule=True)
         # a switch before the first `flow next` is then a switch too
         if info['owner']:
             chataccount.record_chat(info['flow'], info['owner'])
         watchdogjob.session_start(common.flow_dir(info['flow']))  # it wakes an idle flow
+        conductor = start_conductor(info['flow'], info['kind'], 'flow-start')
         return {'flow': info['flow'], 'kind': info['kind'], 'stage': info['stage'],
                 'repo': info['repo'], 'base_branch': info['base_branch'],
                 'state_root': info['state_root'],
                 'flow_dir': str(common.flow_dir(info['flow'])),
                 'baseline_files': len(info['baseline']),
-                'env': f"AUTOPILOT_STATE_DIR={info['state_root']}"}
+                'env': f"AUTOPILOT_STATE_DIR={info['state_root']}",
+                **({'conductor': conductor} if conductor else {})}
     run_flow_command(start)
 
 

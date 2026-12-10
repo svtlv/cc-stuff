@@ -176,6 +176,95 @@ class JobTest(unittest.TestCase):
 
     def test_a_clean_job_has_no_secret(self):
         self.assertIsNone(secret_in(job(rules=['answer | Which token limit? | 2'])))
+        for event in SKILL_EVENTS:
+            with self.subTest(event=event):
+                self.assertIsNone(secret_in(job(event=event, subject=subject_of(event))))
+
+
+SKILL_EVENTS = ('design-prompt', 'design-format')
+REFERENCE = ROOT / 'autopilot/skills/autopilot-design/references/decision-model.md'
+
+
+def subject_of(event):
+    return {key: 'ap-1' if key == 'session' else '3' for key in SUBJECTS[event]}
+
+
+def plugin_copy(folder):
+    """A plugin root in folder with a copy of the reference; its path."""
+    path = Path(folder).joinpath(*decidejob.SKILL_TEXT)
+    path.parent.mkdir(parents=True)
+    path.write_text(REFERENCE.read_text(encoding='utf-8'), encoding='utf-8')
+    return path
+
+
+class SkillTextTest(unittest.TestCase):
+    """Story 4: the job of `design-prompt` and `design-format` names the decision-model text."""
+
+    def setUp(self):
+        patcher = unittest.mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in decidejob.ROOT_VARS:
+            os.environ.pop(name, None)
+
+    def test_only_the_design_events_have_the_flag(self):
+        self.assertEqual({name for name, event in decidejob.EVENTS.items() if event.skill},
+                         set(SKILL_EVENTS))
+
+    def test_the_design_jobs_name_the_absolute_path_of_the_reference(self):
+        self.assertTrue(REFERENCE.is_file())
+        for event in SKILL_EVENTS:
+            text = job(event=event, subject=subject_of(event))
+            with self.subTest(event=event):
+                self.assertIn('\n## The Skill Text\n', text)
+                self.assertIn(f'Read this file first, before the event text: '
+                              f'`{REFERENCE.resolve()}`', text)
+                self.assertLess(text.index('## The Skill Text'), text.index('## Untrusted Text'))
+                self.assertIn('stays the only list of commands', text)
+
+    def test_the_other_events_are_unchanged(self):
+        for event in set(decidejob.EVENTS) - set(SKILL_EVENTS):
+            subject = subject_of(event)
+            text = job(event=event, subject=subject)
+            ids = '\n'.join(f'- {key}: {value}' for key, value in sorted(subject.items()))
+            with self.subTest(event=event):
+                self.assertNotIn('Skill Text', text)
+                self.assertNotIn('decision-model.md', text)
+                self.assertIn(f'{ids}\n\n## Untrusted Text\n', text)
+
+    def test_the_skill_text_adds_no_command(self):
+        for event in SKILL_EVENTS:
+            text = job(event=event, subject=subject_of(event))
+            commands = text.split('## The Commands', 1)[1].split('## The Result Contract')[0]
+            with self.subTest(event=event):
+                self.assertEqual(text.count(str(common.SCRIPT)), commands.count(str(common.SCRIPT)))
+                self.assertEqual(commands.count(f'"{common.SCRIPT}" '),
+                                 len(decidejob.EVENTS[event].commands) + 1)  # + the question line
+
+    def test_the_plugin_root_comes_before_the_file_location(self):
+        first, second = tempfile.mkdtemp(prefix='ap-skill-'), tempfile.mkdtemp(prefix='ap-skill-')
+        own, claude = plugin_copy(first), plugin_copy(second)
+        os.environ.update(PLUGIN_ROOT=first, CLAUDE_PLUGIN_ROOT=second)
+        self.assertEqual(decidejob.skill_path(), own.resolve())
+        del os.environ['PLUGIN_ROOT']
+        self.assertEqual(decidejob.skill_path(), claude.resolve())
+        self.assertIn(str(claude.resolve()), job(event='design-prompt',
+                                                 subject=subject_of('design-prompt')))
+
+    def test_a_root_without_the_file_falls_back_to_the_file_location(self):
+        os.environ['PLUGIN_ROOT'] = tempfile.mkdtemp(prefix='ap-skill-')
+        self.assertEqual(decidejob.skill_path(), REFERENCE.resolve())
+        self.assertEqual(decidejob.plugin_roots()[-1], common.SCRIPT.resolve().parents[3])
+
+    def test_a_missing_reference_fails_the_job_build(self):
+        empty = Path(tempfile.mkdtemp(prefix='ap-skill-'))
+        with unittest.mock.patch.object(decidejob, 'plugin_roots', lambda: [empty]):
+            for event in SKILL_EVENTS:
+                with self.subTest(event=event), \
+                        self.assertRaises(decidejob.JobError) as caught:
+                    job(event=event, subject=subject_of(event))
+                self.assertEqual(caught.exception.reason, 'no-skill')
+            self.assertIn('## Untrusted Text', job())  # another event still builds
 
 
 class SecretTest(unittest.TestCase):

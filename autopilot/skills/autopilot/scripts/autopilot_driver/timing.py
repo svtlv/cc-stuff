@@ -77,15 +77,30 @@ def autopilot_config_paths(repo=None):
     return paths
 
 
-def autopilot_config(section):
-    """Merged [section] of ~/.config/autopilot/config (AUTOPILOT_CONFIG) and <repo>/.autopilot/config."""
+def autopilot_config(section, repo=None):
+    """Merged [section] of ~/.config/autopilot/config (AUTOPILOT_CONFIG) and <repo>/.autopilot/config
+    (repo: the repository, else the one of the current folder)."""
     values = {}
-    for cfg in autopilot_config_paths():
+    for cfg in autopilot_config_paths(repo):
         if cfg.exists():
             for sec, key, value in ini_active(cfg.read_text(encoding='utf-8')):
                 if sec == section:
                     values[key] = value
     return values
+
+
+def driver_steps(repo=None):
+    """True when the driver runs the steps of a flow itself (the conductor of Story 4). repo: the
+    repository of the flow; else the one of the current folder (the watchdog runs outside it).
+
+    Open question 19 of the epic, settled: the top-level key `driver_steps` of the autopilot
+    config turns it on. The repository file (`<repo>/.autopilot/config`) wins over the global one
+    (`~/.config/autopilot/config` or AUTOPILOT_CONFIG). Only the value `on` turns it on; a
+    missing key or any other value is off. It is an internal switch, so the config template has
+    no line for it, until Story 14 turns it on by default.
+    """
+    values = autopilot_config(None, repo)
+    return (values.get('driver_steps') or '').strip().lower() == 'on'
 
 
 def load_policy(bad=None):

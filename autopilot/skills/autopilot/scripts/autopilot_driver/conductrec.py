@@ -1,0 +1,161 @@
+"""The conductor record of a flow (Story 4): `<flow folder>/conductor.json`.
+
+The conductor (`AP flow conduct`) runs the design stage of a complex flow with no worker and no
+chat. The record keeps each step that it did, so a conductor that starts again continues at the
+same step and asks no answered prompt again:
+
+    pid, token      the conductor process and its start token (a pid used again is not it)
+    state           running | waiting | done | stopped (done and stopped: nothing restarts it)
+    stage, step     where the conductor is (`design`, `design-review`) and its last step
+    design_session  the design session of the flow that the conductor reads
+    superseded      the design sessions that `Start the design again` replaced
+    handled         prompt key: the decision ref or the question id of that prompt
+    check, explain  the `design check` verdict and the path of `epic-explain.md`
+    review_qid      the design-review question
+    ask             the open driver question of the conductor: {qid, why, session}
+    stop_reason     why the stop path ran (state `stopped`)
+    restarts        the watchdog starts with no progress in the record (`count_restart`)
+    restart_mark    the step fields at the last watchdog start (`progress_mark`)
+    refused         why the watchdog starts the conductor no more (a start that is not by the
+                    watchdog clears it)
+    updated         the time of the last write
+
+The record is in the state mirror (`mirror.MIRRORED`). Each change reads it again under its own
+lock and writes it with `write_json`.
+
+The watchdog (`conductwatch`) starts a lost conductor again: `pending` (work is left) and
+`restart_due` (work is left and no conductor lives). It counts each start with `count_restart`:
+MAX_RESTARTS starts in a row that change no step field end the restarts (`refused`).
+
+Layer: it imports only `common` and `flows`. The caller gives the test of a finished flow
+(`flowdone.flow_finished`) to `pending` and `restart_due`, so this module stays below
+`flowdone`.
+"""
+import contextlib
+import json
+
+from . import common, flows
+from .common import now, read_json, write_json
+
+RECORD = 'conductor.json'
+LOCK = 'conductor-record.lock'  # the lock of a record change
+PROCESS_LOCK = 'conductor.lock'  # held while a conductor process runs
+LABEL = 'driver'  # the claim and lease label of the conductor
+MAX_RESTARTS = 3  # the watchdog starts in a row with no progress in the record
+STATES = ('running', 'waiting', 'done', 'stopped')
+FINAL = ('done', 'stopped')  # a record that no restart continues
+DEFAULTS = {'pid': None, 'token': None, 'state': 'running', 'stage': None, 'step': None,
+            'design_session': None, 'superseded': [], 'handled': {}, 'check': None,
+            'explain': None, 'review_qid': None, 'ask': None, 'stop_reason': None,
+            'restarts': 0, 'restart_mark': None, 'refused': None, 'updated': None}
+# the step fields: a start of the conductor that changes none of them made no progress
+PROGRESS = ('state', 'stage', 'step', 'design_session', 'superseded', 'handled', 'check',
+            'explain', 'review_qid', 'ask')
+
+
+def path(flow):
+    return common.flow_dir(flow) / RECORD
+
+
+def _filled(data):
+    """data with each missing field at its default (a new list or map for each record)."""
+    rec = {key: (list(value) if isinstance(value, list) else dict(value)
+                 if isinstance(value, dict) else value) for key, value in DEFAULTS.items()}
+    rec.update(data)
+    return rec
+
+
+def _folder(flow):
+    """The folder of a known flow; a lost state folder comes back from the mirror first."""
+    folder = common.flow_dir(flow)
+    if not (folder / 'flow.json').is_file():
+        common.on_missing(folder)
+    return folder
+
+
+def read(flow):
+    """The record of the flow with each field, or None when the flow has no conductor record."""
+    data = read_json(_folder(flow) / RECORD)
+    return _filled(data) if isinstance(data, dict) else None
+
+
+@contextlib.contextmanager
+def edit(flow):
+    """The record (a new one when it has none) for a change under its lock. It is written with
+    `write_json` when the block ends with no error. FlowError: the flow is unknown."""
+    folder = _folder(flow)
+    if not (folder / 'flow.json').is_file():  # no lock file in the folder of an unknown flow
+        raise flows.FlowError(f'unknown flow {flow}: it has no flow.json')
+    with common.file_lock(folder / LOCK):
+        data = read_json(folder / RECORD)
+        rec = _filled(data if isinstance(data, dict) else {})
+        yield rec
+        if rec.get('state') not in STATES:
+            raise ValueError(f"bad conductor state {rec.get('state')!r}: use {', '.join(STATES)}")
+        rec['updated'] = now()
+        write_json(folder / RECORD, rec)
+
+
+def update(flow, **fields):
+    """Set fields in the record of the flow; returns a copy of the record."""
+    with edit(flow) as rec:
+        rec.update(fields)
+    return dict(rec)
+
+
+def alive(rec):
+    """True while the conductor of the record lives: its pid lives and has the same start token."""
+    pid = (rec or {}).get('pid')
+    return bool(pid) and not common.owner_gone(pid, rec.get('token'))
+
+
+def locked(flow):
+    """True while a live process holds the process lock of the conductor of the flow (also one
+    that started a moment ago and did not write its pid into the record yet)."""
+    owner = common.lock_owner(common.flow_dir(flow) / PROCESS_LOCK)
+    return bool(owner and owner[1]) and not common.owner_gone(owner[1], owner[3])
+
+
+def pending(flow, finished, info=None):
+    """The record when the conductor of the flow has work left, live or not, else None: an
+    active complex flow that is not quiet and not finished, and a record that is not `done` or
+    `stopped` and that the watchdog did not give up (`refused`).
+
+    finished: `flowdone.flow_finished` of the flow; info: its flow.json, when the caller has it.
+    """
+    if finished:
+        return None
+    info = info if info is not None else flows.load_flow(flow)
+    if not isinstance(info, dict) or info.get('kind') != 'complex' \
+            or info.get('state') in flows.QUIET_STATES:
+        return None
+    rec = read(flow)
+    if rec is None or rec.get('state') in FINAL or rec.get('refused'):
+        return None
+    return rec
+
+
+def restart_due(flow, finished, info=None):
+    """True when the conductor of the flow must start again: `pending`, and no conductor lives
+    (no live pid with its start token, no live holder of the process lock)."""
+    rec = pending(flow, finished, info)
+    return rec is not None and not alive(rec) and not locked(flow)
+
+
+def progress_mark(rec):
+    """The step fields of the record as one text."""
+    return json.dumps({key: rec.get(key) for key in PROGRESS}, sort_keys=True, default=str)
+
+
+def count_restart(flow):
+    """Count a watchdog start of the conductor, before the start. False when MAX_RESTARTS starts
+    in a row changed no step field: the record gets `refused`, and nothing restarts it."""
+    with edit(flow) as rec:
+        mark = progress_mark(rec)
+        restarts = (rec.get('restarts') or 0) if rec.get('restart_mark') == mark else 0
+        if restarts >= MAX_RESTARTS:
+            rec['refused'] = (f'the watchdog started the conductor {MAX_RESTARTS} times with no '
+                              'progress')
+        else:
+            rec.update(restarts=restarts + 1, restart_mark=mark)
+    return not rec.get('refused')

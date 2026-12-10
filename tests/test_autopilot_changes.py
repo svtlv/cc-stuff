@@ -1040,6 +1040,21 @@ class DoctorChanges(UserCase):
         return {i['item'].split(':')[0]: i for i in out['items']
                 if i['item'].startswith('config')}
 
+    def test_the_internal_key_driver_steps_opens_no_change_and_no_problem(self):
+        # Story 4: no template line names the key until Story 14, and no check flags it
+        self.glob('driver_steps = on\n', 'autopilot.config')
+        self.local('# autopilot repository config\ndriver_steps = on\n', '.autopilot/config')
+        self.assertEqual(self.changes(), [])
+        self.autopilot_version('2.1.0')  # a new version compares the template keys again
+        self.assertEqual(self.changes(), [])
+        out, found = self.report()
+        self.assertEqual(found, {'required': [], 'optional': []})
+        self.assertEqual(out['setup_case'], 'ready', out['setup_gate'])
+        self.assertNotIn('driver_steps', json.dumps(out['warnings']))
+        self.assertTrue(all(row['ready'] for row in self.check().values()))
+        self.assertEqual(configvalid.response_times(
+            [self.tmp / 'autopilot.config', self.here / '.autopilot/config']), [])
+
     def test_setup_check_lists_the_recorded_changes_and_loads_no_config(self):
         self.assertTrue(self.check()['config_changes']['ready'])
         local = self.local('# ralphex configuration\niteration_delay_ms = x\n')

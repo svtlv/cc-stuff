@@ -1,0 +1,315 @@
+"""Story 4: the key `driver_steps` and the conductor record of a flow (`conductrec`).
+
+Each test has its own temporary state folder, home and config files. No test starts a conductor,
+a runner or a watchdog; the dead conductor is a short Python process that has exited.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
+from autopilot_driver import common, conductrec, flows, mirror, timing  # noqa: E402
+
+FLOW = 'flow-20261210-040000-abcd'
+
+
+def dead_pid():
+    """The pid of a process that has exited."""
+    proc = subprocess.Popen([sys.executable, '-c', 'pass'])
+    proc.wait()
+    return proc.pid
+
+
+class TempCase(unittest.TestCase):
+    """A temporary state folder, home, global config and repository folder."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='ap-conductrec-')).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.state, self.repo, self.home = (self.tmp / n for n in ('state', 'repo', 'home'))
+        for folder in (self.state, self.repo, self.home):
+            folder.mkdir()
+        self.global_config = self.tmp / 'autopilot.config'
+        env = mock.patch.dict(os.environ, {
+            'AUTOPILOT_STATE_DIR': str(self.state), 'HOME': str(self.home),
+            'USERPROFILE': str(self.home), 'AUTOPILOT_CONFIG': str(self.global_config),
+            'AUTOPILOT_LAUNCH_METHOD': 'popen'})
+        env.start()
+        self.addCleanup(env.stop)
+        root = mock.patch.object(common, 'git_root', side_effect=lambda *a: str(self.repo))
+        root.start()
+        self.addCleanup(root.stop)
+
+    def make_flow(self, flow=FLOW, kind='complex', state='active', **fields):
+        common.write_json(common.flow_dir(flow, create=True) / 'flow.json',
+                          {'flow': flow, 'kind': kind, 'state': state, 'stage': 'design',
+                           'repo': str(self.repo), **fields})
+        return flow
+
+
+class DriverSteps(TempCase):
+    """timing.driver_steps: open question 19."""
+
+    def config(self, global_text=None, repo_text=None):
+        for path, text in ((self.global_config, global_text),
+                           (self.repo / '.autopilot/config', repo_text)):
+            if text is None:
+                if path.exists():
+                    path.unlink()
+            else:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text, encoding='utf-8')
+
+    def test_the_key_on_turns_it_on(self):
+        self.config('driver_steps = on\n')
+        self.assertTrue(timing.driver_steps())
+        self.config(None, 'driver_steps = on\n')
+        self.assertTrue(timing.driver_steps())
+
+    def test_the_key_off_or_another_value_keeps_it_off(self):
+        for value in ('off', 'yes', 'true', '1', ''):
+            with self.subTest(value=value):
+                self.config(f'driver_steps = {value}\n')
+                self.assertFalse(timing.driver_steps())
+
+    def test_a_missing_key_or_file_keeps_it_off(self):
+        self.config()
+        self.assertFalse(timing.driver_steps())
+        self.config('[timeouts]\ndecide = 1h\n', '# driver_steps = on\n')
+        self.assertFalse(timing.driver_steps())
+
+    def test_only_the_top_level_key_counts(self):
+        self.config('[timeouts]\ndriver_steps = on\n')
+        self.assertFalse(timing.driver_steps())
+        self.config('driver_steps = on\n[timeouts]\ndecide = 1h\n')
+        self.assertTrue(timing.driver_steps())
+
+    def test_the_repository_value_wins_over_the_global_one(self):
+        self.config('driver_steps = on\n', 'driver_steps = off\n')
+        self.assertFalse(timing.driver_steps())
+        self.config('driver_steps = off\n', 'driver_steps = on\n')
+        self.assertTrue(timing.driver_steps())
+
+    def test_the_repository_of_the_flow_counts_outside_its_folder(self):
+        # the watchdog runs in its own folder: it gives the repository of the flow
+        other = self.tmp / 'other'
+        (other / '.autopilot').mkdir(parents=True)
+        (other / '.autopilot/config').write_text('driver_steps = on\n', encoding='utf-8')
+        self.config('driver_steps = off\n')
+        self.assertFalse(timing.driver_steps())
+        self.assertTrue(timing.driver_steps(str(other)))
+        self.assertFalse(timing.driver_steps(str(self.repo)))
+
+
+class Record(TempCase):
+    """read, edit, update and alive."""
+
+    def test_a_flow_with_no_record_reads_none(self):
+        self.make_flow()
+        self.assertIsNone(conductrec.read(FLOW))
+        self.assertFalse((common.flow_dir(FLOW) / conductrec.RECORD).exists())
+
+    def test_the_record_round_trip_keeps_each_field(self):
+        self.make_flow()
+        fields = {'pid': 123, 'token': 'tok', 'state': 'waiting', 'stage': 'design-review',
+                  'step': 'review-question', 'design_session': 's1', 'superseded': ['s0'],
+                  'handled': {'7:ab12': 'd-1', '9:cd34': 'q-2'}, 'check': 'ready',
+                  'explain': 'epic-explain.md', 'review_qid': 'q-3'}
+        out = conductrec.update(FLOW, **fields)
+        rec = conductrec.read(FLOW)
+        self.assertEqual(rec, out)
+        for key, value in fields.items():
+            self.assertEqual(rec[key], value, key)
+        self.assertTrue(rec['updated'])
+        raw = json.loads((common.flow_dir(FLOW) / conductrec.RECORD).read_text(encoding='utf-8'))
+        self.assertEqual(set(raw), set(conductrec.DEFAULTS))
+
+    def test_a_new_record_has_each_field_at_its_default(self):
+        self.make_flow()
+        rec = conductrec.update(FLOW, design_session='s1')
+        self.assertEqual((rec['state'], rec['handled'], rec['superseded'], rec['review_qid']),
+                         ('running', {}, [], None))
+        rec['handled']['x'] = 'y'  # a copy: the defaults stay empty
+        self.assertEqual(conductrec.DEFAULTS['handled'], {})
+        self.assertEqual(conductrec.read(FLOW)['handled'], {})
+
+    def test_an_edit_keeps_the_other_fields(self):
+        self.make_flow()
+        conductrec.update(FLOW, design_session='s1', handled={'1:a': 'd-1'})
+        with conductrec.edit(FLOW) as rec:
+            rec['superseded'].append(rec['design_session'])
+            rec.update(design_session=None, handled={})
+        rec = conductrec.read(FLOW)
+        self.assertEqual((rec['design_session'], rec['superseded'], rec['handled']),
+                         (None, ['s1'], {}))
+
+    def test_an_error_in_the_block_writes_nothing(self):
+        self.make_flow()
+        conductrec.update(FLOW, step='one')
+        with self.assertRaises(RuntimeError):
+            with conductrec.edit(FLOW) as rec:
+                rec['step'] = 'two'
+                raise RuntimeError('stop')
+        self.assertEqual(conductrec.read(FLOW)['step'], 'one')
+
+    def test_a_bad_state_is_refused(self):
+        self.make_flow()
+        with self.assertRaises(ValueError):
+            conductrec.update(FLOW, state='paused')
+        self.assertIsNone(conductrec.read(FLOW))
+
+    def test_an_unknown_flow_has_no_record_and_gets_no_lock_file(self):
+        with self.assertRaises(flows.FlowError):
+            conductrec.update(FLOW, step='one')
+        self.assertIsNone(conductrec.read(FLOW))
+        self.assertFalse(common.flow_dir(FLOW).exists())
+
+    def test_parallel_updates_lose_no_handled_prompt(self):
+        self.make_flow()
+
+        def add(n):
+            with conductrec.edit(FLOW) as rec:
+                rec['handled'][f'{n}:k'] = f'd-{n}'
+
+        threads = [threading.Thread(target=add, args=(n,)) for n in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(conductrec.read(FLOW)['handled']), 8)
+
+    def test_alive_needs_a_live_pid_with_the_same_start_token(self):
+        self.assertFalse(conductrec.alive(None))
+        self.assertFalse(conductrec.alive({'pid': None}))
+        self.assertFalse(conductrec.alive({'pid': dead_pid(), 'token': None}))
+        self.assertTrue(conductrec.alive({'pid': os.getpid(), 'token': common.own_token()}))
+        self.assertTrue(conductrec.alive({'pid': os.getpid(), 'token': None}))
+        if common.own_token():  # a pid used again by another process is not the conductor
+            self.assertFalse(conductrec.alive({'pid': os.getpid(), 'token': 'another start'}))
+
+
+class RestartDue(TempCase):
+    """restart_due: the test of the watchdog pass (Task 5)."""
+
+    def setUp(self):
+        super().setUp()
+        self.make_flow()
+        self.dead = dead_pid()
+
+    def record(self, state, pid=None):
+        conductrec.update(FLOW, state=state, pid=self.dead if pid is None else pid,
+                          token=None)
+
+    def test_a_dead_conductor_of_an_open_record_is_due(self):
+        for state in ('running', 'waiting'):
+            with self.subTest(state=state):
+                self.record(state)
+                self.assertTrue(conductrec.restart_due(FLOW, False))
+                self.assertTrue(conductrec.restart_due(FLOW, False, flows.load_flow(FLOW)))
+
+    def test_a_done_or_stopped_record_is_not_due(self):
+        for state in conductrec.FINAL:
+            with self.subTest(state=state):
+                self.record(state)
+                self.assertFalse(conductrec.restart_due(FLOW, False))
+
+    def test_a_live_conductor_is_not_due(self):
+        conductrec.update(FLOW, state='running', pid=os.getpid(), token=common.own_token())
+        self.assertFalse(conductrec.restart_due(FLOW, False))
+
+    def test_a_finished_flow_is_not_due(self):
+        self.record('running')
+        self.assertTrue(conductrec.restart_due(FLOW, False))
+        self.assertFalse(conductrec.restart_due(FLOW, True))
+
+    def test_a_quiet_flow_is_not_due(self):
+        self.record('waiting')
+        for state in flows.QUIET_STATES:
+            with self.subTest(state=state):
+                self.make_flow(state=state)
+                self.assertFalse(conductrec.restart_due(FLOW, False))
+
+    def test_a_simple_or_pending_flow_or_a_flow_with_no_record_is_not_due(self):
+        self.assertFalse(conductrec.restart_due(FLOW, False))  # no record
+        self.record('running')
+        for kind in ('simple', flows.PENDING):
+            with self.subTest(kind=kind):
+                self.make_flow(kind=kind)
+                self.assertFalse(conductrec.restart_due(FLOW, False))
+        self.assertFalse(conductrec.restart_due('flow-unknown', False))
+
+
+class Pending(TempCase):
+    """pending, locked and the restart budget of the watchdog (Task 5)."""
+
+    def setUp(self):
+        super().setUp()
+        self.make_flow()
+        self.dead = dead_pid()
+
+    record = RestartDue.record
+
+    def test_pending_holds_for_a_live_or_a_dead_conductor(self):
+        self.record('waiting')
+        self.assertEqual(conductrec.pending(FLOW, False)['state'], 'waiting')
+        conductrec.update(FLOW, pid=os.getpid(), token=common.own_token())
+        self.assertIsNotNone(conductrec.pending(FLOW, False))
+        self.assertFalse(conductrec.restart_due(FLOW, False))
+        self.assertIsNone(conductrec.pending(FLOW, True))
+
+    def test_a_refused_record_has_no_work(self):
+        self.record('running')
+        conductrec.update(FLOW, refused='no progress')
+        self.assertIsNone(conductrec.pending(FLOW, False))
+        self.assertFalse(conductrec.restart_due(FLOW, False))
+
+    def test_a_live_holder_of_the_process_lock_is_not_due(self):
+        self.record('running')  # a new process that did not write its pid yet
+        self.assertFalse(conductrec.locked(FLOW))
+        with common.file_lock(common.flow_dir(FLOW) / conductrec.PROCESS_LOCK):
+            self.assertTrue(conductrec.locked(FLOW))
+            self.assertFalse(conductrec.restart_due(FLOW, False))
+        self.assertTrue(conductrec.restart_due(FLOW, False))
+
+    def test_three_starts_with_no_progress_give_refused(self):
+        self.record('running')
+        for n in range(1, conductrec.MAX_RESTARTS + 1):
+            self.assertTrue(conductrec.count_restart(FLOW))
+            self.assertEqual(conductrec.read(FLOW)['restarts'], n)
+            conductrec.update(FLOW, pid=self.dead, token=None)  # no step field changes
+        self.assertFalse(conductrec.count_restart(FLOW))
+        rec = conductrec.read(FLOW)
+        self.assertIn('3 times with no progress', rec['refused'])
+        self.assertEqual(rec['restarts'], conductrec.MAX_RESTARTS)
+        self.assertFalse(conductrec.restart_due(FLOW, False))
+
+    def test_progress_starts_the_count_again(self):
+        self.record('running')
+        for _ in range(conductrec.MAX_RESTARTS):
+            self.assertTrue(conductrec.count_restart(FLOW))
+        conductrec.update(FLOW, step='check')  # the last start made progress
+        self.assertTrue(conductrec.count_restart(FLOW))
+        self.assertEqual(conductrec.read(FLOW)['restarts'], 1)
+        self.assertIsNone(conductrec.read(FLOW)['refused'])
+
+
+class Mirrored(unittest.TestCase):
+    def test_the_mirror_lists_the_record(self):
+        self.assertIn(conductrec.RECORD, mirror.MIRRORED['flows'][1])
+        self.assertFalse(conductrec.LOCK in mirror.MIRRORED['flows'][1])
+        self.assertTrue(conductrec.LOCK.endswith('.lock'))  # a lock is never mirrored
+
+
+if __name__ == '__main__':
+    unittest.main()

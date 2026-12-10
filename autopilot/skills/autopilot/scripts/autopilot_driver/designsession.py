@@ -29,13 +29,24 @@ def add_parsers(design):
     s.set_defaults(fn=cmd_design_review)
 
 
+def start_create(flow, desc, cli_args=(), max_restarts=2, no_context=False, report=False):
+    """Start the runner's design creation (--design) of desc: a session of kind plan, mode design.
+
+    Returns the session id. With report=False (the conductor) it prints nothing; a refusal still
+    ends with `die` (SystemExit), which the caller catches. The defaults are the ones of
+    `design create`."""
+    refuse_launch(flow)
+    require_setup(flow, list(cli_args))
+    prompt, extra = plan_prompt(desc, common.git_root(), no_context)
+    result = start_session('plan', desc, list(cli_args), max_restarts, flow,
+                           extra={**extra, 'mode': 'design'}, prompt=prompt, report=report)
+    return result['session']
+
+
 def cmd_design_create(args):
     """The runner's design creation (--design) of a task: a session of kind plan, mode design."""
-    refuse_launch(args.flow)
-    require_setup(args.flow, args.cli_args)
-    prompt, extra = plan_prompt(args.desc, common.git_root(), args.no_context)
-    start_session('plan', args.desc, args.cli_args, args.max_restarts, args.flow,
-                  extra={**extra, 'mode': 'design'}, prompt=prompt)
+    start_create(args.flow, args.desc, args.cli_args, args.max_restarts, args.no_context,
+                 report=True)
 
 
 def cmd_design_review(args):
