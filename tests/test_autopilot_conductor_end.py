@@ -218,6 +218,12 @@ class EndCase(fail_tests.FailCase):
         flows.set_step(self.flow, '3', 'failed', reason='by hand')
         flows.set_step(self.flow, '2', 'blocked', reason='by hand')
 
+    def others_merged(self):
+        """The other stories are merged and each live session ended: story 1 is the last one."""
+        self.set_done(self.flow, '2', '3')
+        for session in conductend.live_sessions(self.flow):  # the design and the plan of story 3
+            self.end(session)
+
     def restart(self):
         """A new conductor object, as after a kill."""
         self.conductor.leases.close()
@@ -863,6 +869,244 @@ class Merges(EndCase):
                          ('ended', ['running', 'done']))
 
 
+class Kills(EndCase):
+    """A kill in each end stage: the next conductor does no publish, merge, decision or epic
+    publish a second time. The kill is a `BaseException`, so no code of the driver catches it."""
+
+    def killed_after(self, target, name):
+        """One pass in which target.name does its whole effect, and the kill comes before its
+        caller writes the result into the record; then a new conductor."""
+        real = getattr(target, name)
+
+        def call(*args, **kwargs):
+            real(*args, **kwargs)
+            raise Killed(name)
+        with mock.patch.object(target, name, call), self.assertRaises(Killed):
+            self.step()
+        self.restart()
+
+    def killed_before(self, target, name):
+        """One pass that a kill ends before the first call of target.name."""
+        with mock.patch.object(target, name, side_effect=Killed(name)), \
+                self.assertRaises(Killed):
+            self.step()
+        self.restart()
+
+    def real_merges(self):
+        """The merge calls that merged a commit or found its conflict: a call for a story that was
+        done already runs its cleanup only."""
+        return [(sid, sha) for sid, sha, state, _ in self.merges if state != 'done']
+
+    def test_a_kill_in_the_publish_makes_one_publish(self):
+        self.ran()
+        folder = Path.cwd()
+        self.killed_after(publish, 'publish_run')
+        self.assertEqual((self.stage(), Path.cwd()), ('ran', folder))
+        self.step()
+        self.assertEqual((self.stage(), len(self.publishes)), ('ci', 1))
+        self.assertEqual(self.story()['ci']['url'], request('1'))
+
+    def test_a_kill_in_the_publish_with_no_gh_makes_one_publish(self):
+        self.has_gh = False
+        self.ran()
+        self.killed_after(publish, 'publish_run')
+        self.assertEqual(self.stage(), 'ran')
+        self.step()
+        self.assertEqual((self.stage(), len(self.publishes)), ('merge', 1))
+
+    def test_a_kill_in_the_ci_wait_goes_on_with_the_same_wait(self):
+        self.to_ci()
+        self.checks_run()
+        self.step()
+        ci = self.story()['ci']
+        self.assertEqual((ci['checks']['result'], self.lookups()), (None, 1))
+        self.killed_after(ciwait, 'look_up')  # before the write of its result
+        self.assertEqual((self.story()['ci'], self.lookups()), (ci, 2))
+        with mock.patch.object(ciwait, 'POLL_S', 3600):  # the time since the last lookup counts
+            self.step()
+        self.assertEqual((self.story()['ci'], self.lookups()), (ci, 2))
+        self.step()
+        after = self.story()['ci']
+        self.assertEqual((after['t'], after['url'], self.lookups()), (ci['t'], ci['url'], 3))
+        self.assertGreater(after['checks']['polled'], ci['checks']['polled'])
+        self.checks_pass()
+        self.step()
+        self.assertEqual((self.stage(), self.story()['ci']['t']), ('merge', ci['t']))
+        self.assertEqual(len(self.publishes), 1)
+        self.assertEqual(len(self.notes('the conductor waits for the checks of story 1')), 1)
+
+    def test_a_kill_in_the_ci_wait_starts_no_new_wait_for_late_checks(self):
+        self.to_ci()
+        self.checks()  # the host has no checks yet
+        with mock.patch.object(ciwait, 'NO_CHECKS_S', 300):
+            self.step()
+            ci = self.story()['ci']
+            self.assertIsNone(ci['checks']['result'])
+            conductrec.update_story(self.flow, '1', ci={**ci, 't': ci['t'] - 300})
+            self.restart()
+            self.step()
+        self.assertEqual((self.stage(), self.story()['ci']['checks']['result']),
+                         ('merge', 'none'))
+
+    def test_a_kill_in_a_ci_failed_decision_starts_one_decision(self):
+        self.to_ci()
+        self.checks_fail()
+        self.killed_before(conductfix, 'save')  # the decision started: its ref is not recorded
+        [ref] = self.decisions(CI)
+        self.assertEqual(self.cycle(CI)['refs'], [])
+        lookups = self.lookups()
+        for _ in range(2):  # the model runs, and a second kill comes
+            self.assertIsNone(self.step())
+            self.assertEqual((self.cycle(CI)['refs'], self.decisions(CI)), ([ref], [ref]))
+            self.restart()
+        self.assertEqual((self.lookups(), len(self.launch.calls)), (lookups, 1))
+        self.checks_pass()
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
+        self.killed_before(conductrec, 'update_story')  # the outcome is settled, the stage is old
+        self.assertEqual((self.decision(ref)['outcome'], self.stage()), ('fixed', 'ci'))
+        self.step()
+        self.assertEqual((self.stage(), self.decisions(CI), self.open_questions()),
+                         ('merge', [ref], []))
+
+    def test_a_kill_after_a_conflict_merges_no_second_time(self):
+        self.to_merge()
+        self.conflicts['1'] = FILES
+        self.killed_after(epicmerge, 'merge_step')  # flow.json has the conflict, and no decision
+        self.assertEqual((self.states()['1'], self.decisions(MERGE)), ('blocked', []))
+        self.step()
+        self.assertEqual((self.stage(), len(self.merges), len(self.decisions(MERGE))),
+                         ('merge', 1, 1))
+        self.assertIn('- src/app.py', self.job(self.newest(MERGE)))
+
+    def test_a_kill_in_a_merge_conflict_decision_starts_one_decision(self):
+        self.to_merge()
+        self.conflicts['1'] = FILES
+        self.killed_before(conductfix, 'save')
+        [ref] = self.decisions(MERGE)
+        self.assertEqual(self.cycle(MERGE)['refs'], [])
+        for _ in range(2):  # the model runs, and a second kill comes
+            self.assertIsNone(self.step())
+            self.assertEqual((self.cycle(MERGE)['refs'], self.decisions(MERGE)), ([ref], [ref]))
+            self.restart()
+        self.assertEqual((len(self.merges), len(self.launch.calls)), (1, 1))
+        self.assertEqual(self.open_questions(), [])
+
+    def test_a_kill_in_the_merge_makes_one_merge_commit(self):
+        self.to_merge()
+        self.killed_after(epicmerge, 'merge_step')
+        self.assertEqual((self.states()['1'], self.stage()), ('done', 'merge'))
+        self.step()
+        self.assertEqual(self.real_merges(), [('1', 'sha-1-1')])
+        self.assertEqual((self.stage(), self.stage('2')), ('ended', 'plan'))
+        self.step()
+        self.assertEqual((self.opens.count('2'), len(self.merges)), (1, 1))
+
+    def test_a_kill_between_the_merge_and_its_cleanup_runs_the_cleanup_only(self):
+        self.to_merge()
+        with mock.patch.object(self, 'clean', side_effect=Killed('cleanup')), \
+                self.assertRaises(Killed):
+            self.step()
+        self.restart()
+        self.assertNotIn('cleaned', self.step_info())
+        self.step()
+        self.assertEqual([state for _, _, state, _ in self.merges], ['running', 'done'])
+        self.assertTrue(self.step_info()['cleaned'])
+        self.assertEqual((self.stage(), len(self.real_merges())), ('ended', 1))
+
+    def test_a_kill_between_the_done_merge_and_the_stage_ended_ends_it_once(self):
+        self.to_merge()
+        self.assertIsNone(self.step())
+        self.killed_before(conductrec, 'update_story')
+        self.assertEqual((self.states()['1'], self.stage()), ('done', 'merge'))
+        self.step()
+        self.assertEqual((self.stage(), len(self.merges), self.opens.count('2')),
+                         ('ended', 1, 1))
+        self.step()
+        self.assertEqual(
+            len(self.notes('story 1 is done: the conductor ends its stages')), 1)
+
+    def test_a_kill_in_the_epic_publish_opens_one_request(self):
+        self.to_merge()
+        self.others_merged()
+        self.step()
+        self.killed_after(steps, 'publish_epic')
+        self.assertEqual((self.stage(), self.record()['epic']), ('ended', None))
+        self.assertEqual(flows.load_flow(self.flow)['state'], flows.DONE)
+        self.assertEqual(self.step()['conductor'], 'quiet')
+        info = flows.load_flow(self.flow)  # the watchdog starts no conductor for it
+        self.assertIsNone(conductrec.pending(self.flow, flowdone.flow_finished(info), info))
+        self.assertEqual((len(self.epics), self.open_questions()), (1, []))
+
+    def test_a_kill_in_the_epic_publish_with_a_live_session_opens_one_request(self):
+        self.to_merge()
+        self.others_merged()
+        live = self.session('20261210-230000-run-live', 'run', '3', self.repo)
+        self.step()
+        self.killed_after(steps, 'publish_epic')
+        self.assertEqual((self.stage(), self.record()['epic']), ('ended', None))
+        self.assertEqual(flows.load_flow(self.flow)['state'], 'active')
+        self.assertIsNone(self.step())  # the request is open: only the end of the flow is left
+        self.end(live)
+        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual((len(self.epics), self.record()['epic']),
+                         (1, {'pr': EPIC_PR, 'ask': None}))
+
+    def test_a_kill_before_each_record_write_does_nothing_twice(self):
+        """Story 1 passes each end stage with a failed check and a conflict, then the epic ends.
+        Each new state of the record gets a kill before its first write."""
+        self.ran()
+        self.others_merged()
+        self.checks_fail()
+        seen, kills, real = set(), [], conductrec.write_json
+
+        def write(path, rec):
+            story = conductrec.story(rec, '1')
+            ci = story['ci'] or {}
+            step = (rec['state'], story['stage'], (ci.get('checks') or {}).get('result'),
+                    json.dumps([story['fix'], story['ask'], rec['epic']], sort_keys=True))
+            if step not in seen:
+                seen.add(step)
+                kills.append(self.stage())  # the stage that the next conductor finds
+                raise Killed(step)
+            real(path, rec)
+
+        def until(test):
+            for _ in range(40):
+                try:
+                    out = self.step()
+                except Killed:
+                    self.restart()
+                    continue
+                if test(out):
+                    return out
+            self.fail(f'the end did not come: {self.story()}')
+
+        def model_publishes():
+            with decide.in_folder(self.worktree('1')):
+                publish.publish_run(mock.Mock(step='1', session=self.story()['run_session']))
+
+        with mock.patch.object(conductrec, 'write_json', write):
+            until(lambda out: self.cycle(CI)['refs'])
+            model_publishes()
+            self.checks_pass()
+            self.conflicts['1'] = FILES
+            self.model_ends(self.newest(CI), {'outcome': 'fixed', 'summary': 'fixed the test'})
+            until(lambda out: self.cycle(MERGE)['refs'])
+            model_publishes()
+            epicmerge.merge_step(self.flow, '1')
+            self.model_ends(self.newest(MERGE), {'outcome': 'fixed', 'summary': 'merged'})
+            out = until(lambda out: out is not None)
+        self.assertEqual(out['conductor'], 'quiet')  # the last kill: the flow is done already
+        self.assertEqual(flows.load_flow(self.flow)['state'], flows.DONE)
+        self.assertEqual(set(kills), {'ran', 'ci', 'merge', 'ended'})
+        # one publish of the conductor, and one of each model
+        self.assertEqual(len(self.publishes), 3)
+        self.assertEqual(self.real_merges(), [('1', 'sha-1-2'), ('1', 'sha-1-3')])
+        self.assertEqual(self.step_info()['merged_sha'], 'merged-sha-1-3')  # the first conflicted
+        self.assertEqual((len(self.decisions(CI)), len(self.decisions(MERGE))), (1, 1))
+        self.assertEqual((len(self.epics), self.open_questions()), (1, []))
+
+
 class NewerRun(EndCase):
     """A newer run of the story replaces the work of the end stages."""
 
@@ -903,11 +1147,6 @@ class Epic(EndCase):
         """Story 1 can merge, and the other stories are merged: each session ended."""
         self.to_merge()
         self.others_merged()
-
-    def others_merged(self):
-        self.set_done(self.flow, '2', '3')
-        for session in conductend.live_sessions(self.flow):  # the design and the plan of story 3
-            self.end(session)
 
     def live(self):
         """A session of the flow that still runs: `flowdone.close` refuses."""
