@@ -673,6 +673,55 @@ class Prompts(StoryCase):
                               if q['kind'] == 'draft']), 1)
 
 
+class RunPrompts(StoryCase):
+    """A prompt of a run session gets one queue question with the safe answer recommended."""
+
+    def prompt(self, prompt):
+        name = self.to_run()
+        sup = supervisor.Supervisor(self.state / 'sessions' / name)
+        self.addCleanup(sup.log.close)
+        sup.proc = FakeProc()
+        sup.save()
+        sup.handle_prompt(prompt)
+        self.advance()
+        return name, [q for q in flows.flow_questions(self.flow) if q.get('session') == name]
+
+    def test_a_choice_prompt_gets_one_runtime_question_with_the_first_option(self):
+        name, [q] = self.prompt({'kind': 'choice', 'question': 'Codex is limited. What now?',
+                                 'options': ['Wait', 'Skip review']})
+        self.assertEqual((q['decision'], q['from'], q['kind'], q['state']),
+                         ('runtime', 'driver', 'choice', 'open'))
+        self.assertEqual(q['recommend']['summary'], 'Wait')
+        self.assertIn('Codex is limited', q['question'])
+        self.assertEqual(self.record()['handled'][conductprompt.handled_key(
+            name, common.read_json(self.state / 'sessions' / name / 'state.json')['waiting'])],
+            q['qid'])
+        self.advance()  # a second pass asks no second question
+        self.assertEqual(len([x for x in flows.flow_questions(self.flow)
+                              if x.get('session') == name]), 1)
+        self.assertEqual(self.story('1')['stage'], 'run')
+
+    def test_a_yesno_prompt_recommends_no(self):
+        _, [q] = self.prompt({'kind': 'yesno', 'question': 'Push the branch?'})
+        self.assertEqual((q['kind'], q['recommend']['summary']), ('yesno', 'no'))
+
+    def test_a_text_prompt_gets_a_question_with_no_recommendation(self):
+        _, [q] = self.prompt({'kind': 'text', 'question': 'Type the token name'})
+        self.assertEqual((q['kind'], q['recommend']), ('text', None))
+
+    def test_a_quiet_flow_asks_nothing(self):
+        name = self.to_run()
+        sdir = self.state / 'sessions' / name
+        common.write_json(sdir / 'state.json', dict(
+            common.read_json(sdir / 'state.json'), status='waiting',
+            waiting={'id': 1, 'kind': 'yesno', 'question': 'Push?'}))
+        with mock.patch.object(decide, 'flow_quiet', return_value=True):
+            self.assertEqual(conductprompt.ask_run(
+                self.flow, name, {'id': 1, 'kind': 'yesno'}, None), {'did': 'quiet'})
+        self.assertEqual([q for q in flows.flow_questions(self.flow)
+                          if q.get('session') == name], [])
+
+
 class Conducted(StoryCase):
     """The step `stories` of `Conductor.step`: the end rule, the claim and the watch leases."""
 

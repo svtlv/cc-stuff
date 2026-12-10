@@ -30,7 +30,8 @@ Rules:
 - A resume (`AP resume`) makes a new session with `restore_from`: each pass reads
   `guard.newest` of the plan session and of the run session and stores the new id.
 - The conductor takes no decision on the scope of a story: the prompts of a plan session go to
-  `conductprompt` (the rules of the user, a decision model or a queue question).
+  `conductprompt` (the rules of the user, a decision model or a queue question). A prompt of a
+  run session gets one queue question with the safe answer as its recommendation (`ask_run`).
 - A plan session with a long usage limit (`limit.handled_by = agent`) is not lost: no question.
 - A failed start, a plan that `plan check` refuses or a lost plan session gets one driver
   question with fixed text and ids only (`ask`); only that story waits for its answer. A run
@@ -279,7 +280,7 @@ def visit(conductor, sid, step, story, rec, info, ready):
     if story['stage'] == 'plan':
         return plan(conductor, sid, step, story, rec, info)
     if story['stage'] == 'run':
-        return run(conductor, sid, step, story, info)
+        return run(conductor, sid, step, story, rec, info)
     return None  # `ran`: the story waits for its merge (Story 12)
 
 
@@ -417,8 +418,9 @@ def follow(flow, sid, field, session):
 
 # the run ------------------------------------------------------------------------------------------
 
-def run(conductor, sid, step, story, info):
-    """Start the run of the story with its plan (once) and watch it to its end."""
+def run(conductor, sid, step, story, rec, info):
+    """Start the run of the story with its plan (once) and watch it to its end. A prompt of the
+    run gets one queue question (`conductprompt.ask_run`)."""
     flow = conductor.flow
     first = story['run_session']
     if not first:
@@ -431,7 +433,10 @@ def run(conductor, sid, step, story, info):
         conductrec.update_story(flow, sid, run_session=first)
     newest = follow(flow, sid, 'run_session', first)
     st = state_of(newest)
-    if st.get('status') == 'done':
+    waiting = st.get('waiting') if st.get('status') == 'waiting' else None
+    if waiting and not answer_pending(conductprompt.session_folder(newest), st):
+        conductprompt.ask_run(flow, newest, waiting, rec)
+    elif st.get('status') == 'done':
         conductrec.update_story(flow, sid, stage='ran')
         note(flow, f'the run {newest} of story {sid} is done: the story waits for its merge',
              'the run session ended done')

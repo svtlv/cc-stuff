@@ -19,6 +19,9 @@ Note: only the review prompts, the draft question and the event names differ bet
 kinds. The rules of the user answer a plan review prompt with no model; with no rule a decision
 model picks.
 
+A prompt of a story run session goes to `ask_run`: one queue question (policy key `runtime`)
+with the safe answer as its recommendation, no model.
+
 A decision model answers a trivial prompt (`answered`: the conductor logs it with `trivial:
 true`, and `flow next` shows a `⏩` line), adds the queue question of a critical one (`asked`:
 nothing more to do) or gives up (`gave-up`: `decide` adds the driver question; `Try the decision
@@ -86,6 +89,8 @@ UNHOLD_S = 300                  # the safety deadline of a held prompt of a stop
 TEXT_CHARS = 300                # the characters of a question or an answer in a log line
 ERROR_CHARS = 300               # the characters of the error of a failed start in a note
 DRIVER_KEY = 'recovery'         # the decision key of a driver question of the conductor
+RUN_REASON = ('the run of the story waits on a prompt of the runner; the conductor takes no '
+              'decision on a run, and the recommendation is the safe answer')
 
 
 def handled_key(sid, waiting):
@@ -318,6 +323,33 @@ def ask_draft(flow, sid, waiting, rec, key, kind=DESIGN):
         return {'did': 'closed', 'key': key}
     remember(flow, rec, key, q['qid'])
     return {'did': 'draft', 'key': key, 'qid': q['qid']}
+
+
+def ask_run(flow, sid, waiting, rec):
+    """Add the queue question of the open prompt of a run session (policy key `runtime`): the
+    epic gives a run prompt no decision event, and the conductor takes no decision on it. The
+    recommendation is the safe answer of the supervisor (`fallback_answer`: the first option,
+    `no`, `accept`); a text prompt has none. A login prompt waits for the user. `handled` keeps
+    the qid, and `questions.add` gives one question for each session prompt, also after a
+    kill."""
+    if decide.flow_quiet(flow):  # right before: questions.add reopens a done flow
+        return {'did': 'quiet'}
+    key = handled_key(sid, waiting)
+    if waiting.get('login'):
+        return {'did': 'login', 'key': key}
+    value = ((rec or {}).get('handled') or {}).get(key)
+    if value:
+        return {'did': 'handled', 'key': key, 'value': value}
+    recommend = (common.YESNO.index('no') + 1 if waiting.get('kind') == 'yesno' else 1) \
+        if fallback_answer(waiting) else None
+    try:
+        q = questions.add(flow, SENDER, short(answers.describe_prompt(waiting))
+                          or f'The run session {sid} waits on a prompt', RUN_REASON, 'runtime',
+                          recommend=recommend, session=sid, prompt=waiting.get('id'))
+    except questions.QuestionError:  # the prompt closed before the add
+        return {'did': 'closed', 'key': key}
+    remember(flow, rec, key, q['qid'])
+    return {'did': 'asked', 'key': key, 'qid': q['qid']}
 
 
 def subject_of(sid, waiting):
