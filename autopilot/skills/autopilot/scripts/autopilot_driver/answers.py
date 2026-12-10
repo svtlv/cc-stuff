@@ -203,14 +203,28 @@ def cmd_skip_review(args):
           else 'when the external review starts'})
 
 
+def post_extend(sdir, w, seconds, by=None):
+    """Put more time for prompt w in the session inbox: seconds from now, or None (no
+    auto-answer). The supervisor sets the deadline and logs the note by `by` (default user).
+    Hold the answer lock and check the prompt first (`cmd_extend`, `conductprompt.hold`)."""
+    common.atomic_write(Path(sdir) / 'inbox' / f'{time.time_ns()}.json',
+                        json.dumps({'extend': seconds, 'prompt_id': w.get('id'),
+                                    **({'by': by} if by else {})}))
+
+
+def extend_pending(sdir, prompt_id):
+    """True while more time for the prompt sits unprocessed in the session inbox."""
+    return any(isinstance(msg, dict) and 'extend' in msg and msg.get('prompt_id') == prompt_id
+               for msg in (read_json(path, {}) for path in (Path(sdir) / 'inbox').glob('*.json')))
+
+
 def cmd_extend(args):
     """Give the user more time on the open prompt (or switch its auto-answer off)."""
     sdir = session_dir(args.session)
     seconds = None if args.never else parse_duration(args.by)
     with answer_lock(sdir):
         w = open_prompt(sdir, getattr(args, 'prompt', None))
-        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
-                            json.dumps({'extend': seconds, 'prompt_id': w.get('id')}))
+        post_extend(sdir, w, seconds)
     emit({'ok': True, 'auto_answer_in_s': seconds})
 
 
