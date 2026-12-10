@@ -235,6 +235,8 @@ class Conductor:
         conductprompt.catch_up(self.flow, rec, newest, waiting)
         if self.draft_rejected(rec):
             return self.stop(REJECTED)
+        if changeapply.to_design_session(self.flow, sid, newest, waiting, rec):
+            return None  # the draft got the change requests of the user, not a queue question
         if waiting and not answer_pending(sdir, st):
             out = conductprompt.handle(self.flow, newest, waiting, rec)
             if out.get('did') == 'stop':
@@ -456,6 +458,8 @@ class Conductor:
         answer = chosen(q)
         if answer not in (TRY_AGAIN, DESIGN_AGAIN):
             return self.stop(f"the driver question {ask.get('qid')}: {answer or 'no answer'}")
+        if answer == DESIGN_AGAIN:
+            changeapply.reopen_design(self.flow)  # the new session has to get them too
         with conductrec.edit(self.flow) as saved:
             if answer == DESIGN_AGAIN:
                 old = ask.get('session')

@@ -31,16 +31,25 @@ Rules:
 - TEXT writes the final line before the plan starts, and `plancmd.start_plan` reads the record at
   each start (`changes.story_block`). So a kill between them, a second try and a new plan of the
   story all give the same text.
-- The paths PLAN_SESSION, PLAN_READY and RUN are steps of the story plan: until then each one
-  leaves its changes open.
+- PLAN_SESSION answers an open draft `revise` with the changes (`revise_draft`). A question gets
+  nothing: the job of its decision names the changes, and they wait for the next draft.
+- The design session gets the changes of the flow in the same way before the stories exist
+  (`to_design_session`, called in the design step of the conductor). A change that comes after its
+  last draft waits for the step `stories`, where each story gets it.
+- `revise_draft` writes no final line. The receipt of the supervisor (the `answer` line in the log
+  of the session) proves that the runner got the changes, and `settle` then marks them `applied`.
+  So a kill after the post gives no second answer, and an answer that no runner got loses no change.
+- The paths PLAN_READY and RUN are steps of the story plan: until then each one leaves its changes
+  open.
 
-Layer: it imports `changes`, `conductheal`, `conductprompt`, `conductrec`, `flows`, `guard` and
-`watch`. `conductor` and `conductstory` import it.
+Layer: it imports `answers`, `changes`, `common`, `conductheal`, `conductprompt`, `conductrec`,
+`flows`, `guard` and `watch`. `conductor` and `conductstory` import it.
 """
 from typing import NamedTuple, Optional
 
-from . import changes, conductheal, conductprompt, conductrec, flows, guard
-from .watch import answer_pending
+from . import (
+    answers, changes, common, conductheal, conductprompt, conductrec, flows, guard)
+from .watch import answer_lock, answer_pending
 
 REFUSED, WAIT = 'refused', 'wait'
 TEXT, PLAN_SESSION, PLAN_READY, RUN = 'story-text', 'plan-session', 'plan-ready', 'run'
@@ -48,6 +57,8 @@ WHY = {  # reason class: the full reason in the flow log
     'flow-stopping': 'the flow is stopping, so nothing applies a change',
     'story-merged': 'the story is merged, and a merged story takes no change',
     'run-finished': 'the run of the story ended, so no run can take the change'}
+GIVEN = 'the user asked for the changes '  # the reason of a `revise` answer: then the change ids
+CHANGE = 'change'  # the handled value of a draft that got changes
 PROMPTS = {'draft': 'draft', 'review': 'question', 'decision': 'question'}  # kind_of: the prompt
 
 
@@ -93,15 +104,21 @@ def _plan_target(session):
     return {None: TEXT, 'done': PLAN_READY}.get(session.status, WAIT)
 
 
+def plan_session(flow, sid, story):
+    """The plan session of the story (the first one of its chain), also one that a kill left out
+    of the story record; None when no session started."""
+    found = [story['plan_session']] if story['plan_session'] \
+        else conductheal.plan_sessions(flow, sid, story['superseded'])
+    return found[-1] if found else None
+
+
 def session_of(flow, sid, step, story):
     """The `Session` of the story: the newest plan session in the stage `plan`, else the newest run
     session. A session that a kill left out of the story record counts too, so a plan or a run that
     started already is never taken for one that did not."""
     asked = bool(story['ask'])
     if story['stage'] == 'plan':
-        found = [story['plan_session']] if story['plan_session'] \
-            else conductheal.plan_sessions(flow, sid, story['superseded'])
-        first = found[-1] if found else None
+        first = plan_session(flow, sid, story)
     elif conductheal.open_run_journal(flow, sid):  # the start of a run goes on: no safe point
         return Session('starting', asked=asked)
     else:
@@ -150,6 +167,7 @@ def route(conductor, rec, info):
         known = sid in (rec.get('stories') or {})
         story = conductrec.story(rec, sid)
         stage, step_state = story['stage'] if known else None, step.get('state') or 'queued'
+        left = settle(flow, story['plan_session'], left, sid)
         batch = entry['phase'] is not None
         if batch and not holds(state, step_state, stage):
             conductrec.update_change(flow, sid, batch=[], phase=None, session=None, done=[])
@@ -195,7 +213,7 @@ def expand(flow, rec, info, found):
 
 # the paths -----------------------------------------------------------------------------------
 # Each one takes the open changes of the story (their views, oldest first) and returns True when it
-# wrote a step of one. Each one but to_story_text is a stub now: it leaves the changes open.
+# wrote a step of one. to_plan_ready and to_run are stubs now: they leave the changes open.
 
 def to_story_text(conductor, info, sid, left):
     """TEXT: the story did not start, so each change is applied with no task: the text that `plan`
@@ -214,8 +232,75 @@ def to_story_text(conductor, info, sid, left):
 
 
 def to_plan_session(conductor, info, sid, left):
-    """PLAN_SESSION: the open draft or question of the plan session gets the changes."""
-    return False
+    """PLAN_SESSION: the open draft of the plan session gets the changes as feedback. A question
+    leaves them open: the job of its decision names them (`conductprompt.start`)."""
+    flow = conductor.flow
+    rec = conductrec.read(flow)
+    newest = guard.newest(plan_session(flow, sid, conductrec.story(rec, sid)))
+    waiting = conductheal.state_of(newest).get('waiting')
+    return bool(waiting) and revise_draft(flow, newest, waiting, rec, conductprompt.PLAN)
+
+
+def to_design_session(flow, first, newest, waiting, rec):
+    """The design session (first and newest of its chain; waiting: its open prompt or None) gets
+    the open changes of the flow at its draft. True when an answer is posted now."""
+    kind = conductprompt.DESIGN
+    settle(flow, first, conductprompt.open_changes(flow, newest, kind))
+    return bool(waiting) and revise_draft(flow, newest, waiting, rec, kind)
+
+
+def revise_draft(flow, sid, waiting, rec, kind):
+    """Answer the open draft of the session sid `revise` with its open changes as the feedback, in
+    place of the question to the user. True when the answer is posted now. The summary and the
+    reason hold the ids only: they are outputs."""
+    left = changes.fitting(conductprompt.draft_changes(flow, sid, waiting, rec, kind))
+    if not left:
+        return False
+    sdir, ids = conductprompt.session_folder(sid), ', '.join(view['id'] for view in left)
+    send, _ = answers.to_runner(waiting, answers.answer_to(
+        'draft', waiting.get('actions') or [], answers.PROMPT_WORDS, action='revise',
+        text=changes.block(left)))
+    try:
+        with answer_lock(sdir, wait=conductprompt.LOCK_WAIT_S):
+            if conductprompt.prompt_state(sdir, waiting)[0] != 'open':
+                return False  # an answer is on its way, or the prompt closed
+            answers.post_answer(sdir, waiting, send, f'revise: {changes.BLOCK} ({ids})',
+                                'autopilot', GIVEN + ids)
+    except common.LockTimeout:
+        return False  # the next pass answers it: no question goes out before that
+    conductprompt.remember(flow, rec, conductprompt.handled_key(sid, waiting), CHANGE)
+    return True
+
+
+def given(first):
+    """The ids of the changes that the runner of the session first, or of one that resumes it, got
+    from `revise_draft`: the receipts in the logs of the sessions."""
+    out = set()
+    for sid in guard.chain(first, guard.session_metas()):
+        for line in common.read_jsonl(conductprompt.session_folder(sid) / 'decisions.jsonl'):
+            reason = str(line.get('reason'))
+            if (line.get('kind'), line.get('by')) == ('answer', 'autopilot') \
+                    and reason.startswith(GIVEN):
+                out.update(reason[len(GIVEN):].split(', '))
+    return out
+
+
+def settle(flow, first, left, story=None):
+    """Mark each change of left that the runner of the session got as applied, with no task, for
+    the story (None: for the flow); the other ones."""
+    got = given(first) if left and first else ()
+    for view in left:
+        if view['id'] in got:
+            changes.mark(flow, view['id'], 'applied', story)
+    return [view for view in left if view['id'] not in got]
+
+
+def reopen_design(flow):
+    """`Start the design again`: the new design session knows nothing of the changes that the old
+    one got, so each one is open again."""
+    for view in changes.views(flow):
+        if view['target'] == 'flow' and view['state'] == 'applied' and not view['stories']:
+            changes.mark(flow, view['id'], 'recorded')
 
 
 def to_plan_ready(conductor, info, sid, left):

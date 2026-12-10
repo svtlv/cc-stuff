@@ -413,6 +413,19 @@ class StoryBlock(ChangeCase):
         for cid, letter in (('c1', 'x'), ('c2', 'y'), ('c3', 'z')):
             self.assertIn(f'({cid}) {letter * 1000}', block)
 
+    def test_the_changes_that_fit_stay_whole_and_the_first_one_always_fits(self):
+        for length in (3000, 1000, 1000):
+            changes.add(FLOW, '2', 'x' * length)
+        found = changes.pending(FLOW, '2')
+        self.assertEqual([v['id'] for v in changes.fitting(found)], ['c1', 'c2'])
+        self.assertNotIn(changes.CUT, changes.block(changes.fitting(found)))
+        self.assertIn(changes.CUT, changes.block(found))
+        self.assertEqual(changes.fitting(found[2:]), found[2:])
+        self.assertEqual((changes.fitting([]), changes.block([])), ([], ''))
+        changes.add(FLOW, '2', 'x' * changes.TEXT_CHARS)
+        last = changes.pending(FLOW, '2')[-1:]
+        self.assertEqual(changes.fitting(last), last)
+
     def test_the_limit_holds_for_any_number_of_changes(self):
         for n in range(1, 701):  # written at once: add and mark read the whole record each time
             changes._append(FLOW, f'c{n}', '2', 'story', 'applied', text='a long text ' * 3)

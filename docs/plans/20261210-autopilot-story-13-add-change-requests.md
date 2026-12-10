@@ -167,12 +167,21 @@ Note from Task 4:
 - Run `wc -l` for `conductprompt.py` (542 lines at the start), `conductor.py` and `changeapply.py` before the edit; write the numbers in the task note
 - This task replaces the stub `to_plan_session` of Task 3
 
-- [ ] a draft prompt of a plan session (kind `PLAN`) or of the design session (kind `DESIGN`) that holds no user question and has a pending change for its story (or a flow-wide change) gets the answer `revise` with the feedback "Changes asked by the user" plus the change text, in place of `ask_draft`. Build the answer like the user answer does: `answers.answer_to('draft', options, words, action='revise', text=feedback)`, then `answers.to_runner(waiting, answer)`, which gives `<choice>\n<text>` (the draft prompt then asks "Enter revision feedback"). Post it with `answers.post_answer(sdir, waiting, send, summary, 'autopilot')`, with `send` from `to_runner` (`post_answer` takes the built `send` string, not the choice). The prompt key is remembered, so a restart posts it once. The change becomes `applied` (no task). The next draft goes to the user as before
-- [ ] a draft that the user was asked about is not changed: the change waits, and goes to the run path if the user accepts
-- [ ] a question prompt that starts a decision (`plan-prompt`, `design-prompt`, `review-choice`) gets the pending changes of its story in the event text as a bounded block; the change stays pending
-- [ ] a flow-wide change before the first design draft reaches the design session; one that comes after the design draft reaches every story at the step `stories` through the story text path
-- [ ] write tests: a draft gets `revise` with the text once; a draft with an open user question gets none; a question prompt job holds the block and the change stays open; a design session case; a kill after the post and before the record posts no second answer
-- [ ] run the tests of the changed modules - must pass before Task 6
+- [x] a draft prompt of a plan session (kind `PLAN`) or of the design session (kind `DESIGN`) that holds no user question and has a pending change for its story (or a flow-wide change) gets the answer `revise` with the feedback "Changes asked by the user" plus the change text, in place of `ask_draft`. Build the answer like the user answer does: `answers.answer_to('draft', options, words, action='revise', text=feedback)`, then `answers.to_runner(waiting, answer)`, which gives `<choice>\n<text>` (the draft prompt then asks "Enter revision feedback"). Post it with `answers.post_answer(sdir, waiting, send, summary, 'autopilot')`, with `send` from `to_runner` (`post_answer` takes the built `send` string, not the choice). The prompt key is remembered, so a restart posts it once. The change becomes `applied` (no task). The next draft goes to the user as before
+- [x] a draft that the user was asked about is not changed: the change waits, and goes to the run path if the user accepts
+- [x] a question prompt that starts a decision (`plan-prompt`, `design-prompt`, `review-choice`) gets the pending changes of its story in the event text as a bounded block; the change stays pending
+- [x] a flow-wide change before the first design draft reaches the design session; one that comes after the design draft reaches every story at the step `stories` through the story text path
+- [x] write tests: a draft gets `revise` with the text once; a draft with an open user question gets none; a question prompt job holds the block and the change stays open; a design session case; a kill after the post and before the record posts no second answer
+- [x] run the tests of the changed modules - must pass before Task 6
+
+Note from Task 5:
+- Lines before the edit: `conductprompt.py` 542, `conductor.py` 544, `changeapply.py` 228, `changes.py` 298. After it: `conductprompt.py` 575, `conductor.py` 548, `changeapply.py` 313, `changes.py` 321.
+- `changeapply.revise_draft` posts the answer. `to_plan_session` calls it for a plan session, and `to_design_session` (called in `Conductor.design`) for the design session. `conductprompt.handle` asks the user nothing while a draft has an open change (`did: change`), so a draft that opens in the middle of a pass waits for the next pass.
+- **The change becomes `applied` when the log of the session has the receipt of the answer, not at the post** (`changeapply.settle`, at the start of each route of a story). A kill after the post gives no second answer. An answer that no runner got (a lost session, a race with another answer) loses no change: the next draft gets it. `left` of each path has no change that the plan session got already, so Tasks 6 and 7 need nothing for this.
+- The summary and the reason of the answer hold the ids only, because they are outputs. Only the text for the runner holds the change text.
+- The changes of one answer are never cut (`changes.fitting`). A change that does not fit goes to the next draft.
+- A change for the flow that the design session got has one `applied` line for the flow. No story gets it again, because the epic has it. `Start the design again` opens it again (`reopen_design`), because the new design session knows nothing of it.
+- `changes.block(views)` is the one bounded line for each text (feedback, job, story text). **Task 6** can use it, or a fenced block, for the job text of `plan-change`.
 
 ### Task 6: A running run, part 1: stop, revise, check, commit
 

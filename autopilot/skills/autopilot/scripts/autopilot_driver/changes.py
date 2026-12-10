@@ -19,7 +19,8 @@ No line stores a state twice: `view` folds the lines of one change. The text is 
 bounded and checked for a secret before any write, and only `view` (`change show`) and the paths
 that apply the change read it: `brief` drops it for each other output. `flow next` shows each new
 line once (`update_lines`): fixed text, the ref, the story, the task number and the reason class.
-`story_block` is the part of the story text of `plan` that holds the applied changes of a story.
+`block` is the one bounded line that gives changes to a runner or a decision model; `story_block` is
+the one of the story text of `plan`, with the applied changes of a story.
 
 Layer: it imports nothing of the conductor but its record (`conductrec`), so `flow next`, `plan`
 and the conductor all read the changes from here.
@@ -270,29 +271,51 @@ def pending(flow, sid=None):
     return [v for v in left if sid in v['stories'] and v['stories'][sid]['state'] not in FINAL]
 
 
-# the story text ------------------------------------------------------------------------------
+# the block of the texts -----------------------------------------------------------------------
 
 def _cut(text, limit):
     return text if len(text) <= limit else text[:limit - len(CUT)].rstrip() + CUT
 
 
+def block(found):
+    """The line "Changes asked by the user: (c1) ... (c2) ..." of the views found, or '' for none.
+
+    One line: a story text (`design.step_brief`) and the feedback of a draft are one line each. A
+    block over BLOCK_CHARS gives each change the same share, so no change is lost as a whole.
+    """
+    parts = _parts(found)
+    if not parts:
+        return ''
+    if not _whole(parts):
+        share = (BLOCK_CHARS - len(BLOCK) - 1) // len(parts) - 1  # 1: the space before each part
+        parts = [_cut(part, max(share, len(CUT))) for part in parts]
+    return _cut(f"{BLOCK}: {' '.join(parts)}", BLOCK_CHARS)
+
+
+def _parts(found):
+    return [f"({view['id']}) {common.one_line(view['text'])}" for view in found if view['text']]
+
+
+def _whole(parts):
+    """True when the block of these parts needs no cut."""
+    return len(f"{BLOCK}: {' '.join(parts)}") <= BLOCK_CHARS
+
+
+def fitting(found):
+    """The first views of found whose texts stay whole in one block: at least one."""
+    count = len(found)
+    while count > 1 and not _whole(_parts(found[:count])):
+        count -= 1
+    return found[:count]
+
+
 def story_block(flow, sid):
-    """The line "Changes asked by the user: (c1) ... (c2) ..." for the text of a new plan of the
-    story sid, or '' with no change.
+    """The block for the text of a new plan of the story sid, or '' with no change.
 
     It holds each change that the story applied, in the order of the ids, also one that an older
     plan of the story applied: a story that is queued again starts with a new plan, which knows
     nothing of the old one. A change that is still open is not here: its own path applies it later,
-    so no plan gets it twice. One line, as each story text (`design.step_brief`). A block over
-    BLOCK_CHARS gives each change the same share, so no change is lost as a whole.
+    so no plan gets it twice.
     """
-    parts = [f"({view['id']}) {common.one_line(view['text'])}" for view in views(flow)
-             if (view['stories'].get(sid) or {}).get('state') == 'applied' and view['text']]
-    if not parts:
-        return ''
-    block = f"{BLOCK}: {' '.join(parts)}"
-    if len(block) > BLOCK_CHARS:
-        share = (BLOCK_CHARS - len(BLOCK) - 1) // len(parts) - 1  # 1: the space before each part
-        block = _cut(f"{BLOCK}: {' '.join(_cut(part, max(share, len(CUT))) for part in parts)}",
-                     BLOCK_CHARS)
-    return block
+    return block([view for view in views(flow)
+                  if (view['stories'].get(sid) or {}).get('state') == 'applied'])

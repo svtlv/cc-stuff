@@ -4,8 +4,9 @@
 `changeapply.route`, `conductstory.advance` and `Conductor.step` in this process over the fixture of
 test_autopilot_conductor_story: a complex flow after `design start` with the stories 1, 2 (it needs
 1) and 3, and fake starts of their stages. `StoryText` tests the path of a story that did not start
-with the real `plancmd.start_plan`. The other paths of a change are stubs or mocks here: only the
-choice of the path and the refusals are tested.
+with the real `plancmd.start_plan`. `PlanSession` and `DesignSession` test the draft of a session
+(a `Supervisor` object with a fake runner) with whole passes of the conductor. The other paths of a
+change are stubs or mocks here: only the choice of the path and the refusals are tested.
 """
 import contextlib
 import io
@@ -20,12 +21,12 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    changeapply, changes, common, conductheal, conductrec, conductstory, flows, plancmd, sessions,
-    steps, timing)
+    answers, changeapply, changes, common, conductheal, conductprompt, conductrec, conductstory,
+    decide, flows, plancmd, questions, sessions, steps, supervisor, timing)
 from autopilot_driver.changeapply import (  # noqa: E402
     PLAN_READY, PLAN_SESSION, REFUSED, RUN, TEXT, WAIT, Session, target_of)
 import test_autopilot_conductor_story as story_tests  # noqa: E402  (no test runs twice)
-from test_autopilot_conductor_prompt import Killed  # noqa: E402
+from test_autopilot_conductor_prompt import CHOICE, SID, FakeProc, Killed  # noqa: E402
 
 PATHS = {TEXT: 'to_story_text', PLAN_SESSION: 'to_plan_session', PLAN_READY: 'to_plan_ready',
          RUN: 'to_run'}
@@ -541,6 +542,330 @@ class StoryText(RouteCase):
         self.assertEqual(changes.view(self.flow, cid)['state'], 'recorded')
 
 
+class DraftTests:
+    """The draft of a session gets the open changes as `revise` feedback, in place of the question
+    to the user. The tests of both kinds of session; a class sets `sup`, `name` and `STORY`."""
+
+    STORY = None     # the story of the changes and of their lines (None: the flow)
+    QUESTION = None  # the queue question of the draft
+
+    def ask(self, prompt):
+        self.sup.handle_prompt(dict(prompt))
+        return self.waiting()
+
+    def waiting(self):
+        return common.read_json(self.sup.sdir / 'state.json').get('waiting')
+
+    def draft(self, text='# Draft'):
+        """The runner shows a draft with this text."""
+        (self.sup.sdir / 'draft.md').write_text(text, encoding='utf-8')
+        return self.ask({'kind': 'draft', 'question': 'Accept this draft?',
+                         'actions': ['accept', 'revise', 'edited', 'reject'],
+                         'draft_file': str(self.sup.sdir / 'draft.md'), 'problems_file': None})
+
+    def sends(self):
+        found = [common.read_json(p) for p in sorted((self.sup.sdir / 'inbox').glob('*.json'))]
+        return [m for m in found if 'send' in m]
+
+    def got(self):
+        """Each text that the runner got."""
+        return [call[0][0].decode() for call in self.sup.proc.stdin.write.call_args_list]
+
+    def passes(self, count=1):
+        for _ in range(count):
+            self.assertIsNone(self.step())
+
+    def drafts(self):
+        return [q for q in flows.flow_questions(self.flow) if q['kind'] == 'draft']
+
+    def change_lines(self):
+        return [(line['id'], line['story'], line['state'], line['task'])
+                for line in changes.lines(self.flow) if 'text' not in line]
+
+    def new(self, text='Add a column to the list'):
+        return changes.add(self.flow, self.STORY, text)['id']
+
+    def applied(self, *ids):
+        return [(cid, self.STORY, 'applied', None) for cid in ids]
+
+    def feedback(self, *ids, text='Add a column to the list'):
+        return '2\nChanges asked by the user: ' + ' '.join(f'({c}) {text}' for c in ids) + '\n'
+
+    def test_the_draft_gets_the_changes_once_and_the_next_one_goes_to_the_user(self):
+        one, two = self.new('Add a column:\n- name\n- date'), self.new('Sort the list')
+        w = self.draft()
+        self.passes(3)  # the answer waits in the inbox: no second one
+        [message] = self.sends()
+        self.assertEqual((message['send'], message['by'], message['prompt_id']), (
+            f'2\nChanges asked by the user: ({one}) Add a column: - name - date ({two}) Sort the '
+            'list\n', 'autopilot', w['id']))
+        for field in ('summary', 'reason'):  # they are outputs: ids only
+            self.assertIn(f'{one}, {two}', message[field])
+            self.assertNotIn('column', message[field])
+        self.assertEqual(self.record()['handled'][conductprompt.handled_key(self.name, w)],
+                         changeapply.CHANGE)
+        self.assertEqual((self.drafts(), self.change_lines()), ([], []))  # not with the runner yet
+        self.sup.process_inbox()
+        self.assertEqual(self.got(), [message['send']])
+        self.passes(2)
+        self.assertEqual(self.change_lines(), self.applied(one, two))
+        self.assertEqual(changes.pending(self.flow, self.STORY), [])
+        w = self.draft('# Draft 2')
+        self.passes(2)
+        [q] = self.drafts()
+        self.assertEqual((q['question'], q['session'], q['prompt_id'], q['state']),
+                         (self.QUESTION, self.name, w['id'], 'open'))
+        self.assertEqual((self.sends(), len(self.change_lines())), ([], 2))
+
+    def test_a_draft_that_the_user_was_asked_about_is_not_changed(self):
+        self.draft()
+        self.passes()
+        [q] = self.drafts()
+        cid = self.new()
+        self.passes(2)
+        conductrec.update(self.flow, handled={})  # a kill before the record write: it is found
+        self.passes(2)
+        self.assertEqual((self.sends(), self.change_lines()), ([], []))
+        self.assertEqual([x['qid'] for x in self.drafts()], [q['qid']])
+        questions.answer(q['qid'], action='revise', text='Use less text')
+        self.passes()
+        self.sup.process_inbox()
+        self.passes()
+        self.assertEqual((self.got(), self.change_lines()), (['2\nUse less text\n'], []))
+        self.draft('# Draft 2')  # the next draft has no question yet
+        self.passes()
+        self.assertEqual([m['send'] for m in self.sends()], [self.feedback(cid)])
+        self.assertEqual(len(self.drafts()), 1)
+
+    def test_a_kill_after_the_post_gives_no_second_answer(self):
+        cid = self.new()
+        self.draft()
+        with mock.patch.object(conductprompt, 'remember', side_effect=Killed), \
+                self.assertRaises(Killed):
+            self.step()
+        self.passes(2)
+        self.assertEqual(len(self.sends()), 1)
+        self.sup.process_inbox()
+        with mock.patch.object(changes, 'mark', side_effect=Killed), self.assertRaises(Killed):
+            self.step()
+        self.assertEqual(self.change_lines(), [])
+        self.draft('# Draft 2')  # it comes before the restart: the receipt proves the first answer
+        self.passes(2)
+        self.assertEqual((self.got(), self.sends()), ([self.feedback(cid)], []))
+        self.assertEqual(self.change_lines(), self.applied(cid))
+        self.assertEqual(len(self.drafts()), 1)
+
+    def test_an_answer_that_no_runner_got_loses_no_change(self):
+        cid = self.new()
+        w = self.draft()
+        self.passes()
+        answers.post_answer(self.sup.sdir, w, '1\n', 'accept', 'user')  # a race: this one wins
+        mine, other = sorted((self.sup.sdir / 'inbox').glob('*.json'))
+        mine.rename(other.with_name('9' * 20 + '.json'))
+        self.sup.process_inbox()
+        self.passes()
+        self.assertEqual((self.got(), self.change_lines()), (['1\n'], []))
+        self.draft('# Draft 2')
+        self.passes()
+        self.sup.process_inbox()
+        self.passes()
+        self.assertEqual((self.got()[1:], self.change_lines()),
+                         ([self.feedback(cid)], self.applied(cid)))
+
+    def test_a_busy_prompt_waits_for_the_next_pass_and_asks_nobody(self):
+        cid = self.new()
+        self.draft()
+        with mock.patch.object(changeapply, 'answer_lock', side_effect=common.LockTimeout('x')):
+            self.passes(2)
+        self.assertEqual((self.sends(), self.drafts(), self.change_lines()), ([], [], []))
+        self.passes()
+        self.assertEqual([m['send'] for m in self.sends()], [self.feedback(cid)])
+
+    def test_changes_that_do_not_fit_in_one_answer_go_to_the_next_draft(self):
+        text = 'x' * 3000
+        ids = [self.new(text) for _ in range(2)]
+        for n, cid in enumerate(ids):
+            self.draft(f'# Draft {n}')
+            self.passes()
+            self.sup.process_inbox()
+            self.passes()
+            self.assertEqual(self.got()[n:], [self.feedback(cid, text=text)])  # no cut
+        self.assertEqual(self.change_lines(), self.applied(*ids))
+
+    def test_a_question_prompt_leaves_the_change_open(self):
+        cid = self.new()
+        self.ask(CHOICE)
+        self.passes(2)
+        [folder] = [d for d in decide.decisions_dir(self.flow).iterdir()
+                    if decide.ID_RE.fullmatch(d.name)]
+        self.assertIn(f'Changes asked by the user: ({cid}) Add a column to the list',
+                      (folder / 'job.md').read_text(encoding='utf-8'))
+        self.assertEqual((self.sends(), self.change_lines()), ([], []))
+        self.assertEqual(changes.view(self.flow, cid)['state'], 'recorded')
+
+
+class PlanSession(DraftTests, RouteCase):
+    """The path PLAN_SESSION: the plan session of story 1."""
+
+    STORY, QUESTION = '1', 'Accept the plan draft?'
+
+    def setUp(self):
+        super().setUp()
+        conductrec.update(self.flow, step='stories')
+        self.passes(2)  # the worktrees and the plan sessions
+        self.name = self.story('1')['plan_session']
+        self.sup = self.supervisor(self.name)
+
+    def supervisor(self, name):
+        sup = supervisor.Supervisor(self.state / 'sessions' / name)
+        self.addCleanup(sup.log.close)
+        sup.proc = FakeProc()
+        sup.save()
+        return sup
+
+    def test_a_change_of_the_flow_is_applied_for_this_story_only(self):
+        cid = changes.add(self.flow, None, 'Add a column to the list')['id']
+        self.draft()
+        self.passes()
+        self.sup.process_inbox()
+        self.passes()
+        self.assertEqual(self.got(), [self.feedback(cid)])
+        self.assertEqual(sorted(self.change_lines()), [
+            (cid, '1', 'applied', None), (cid, '2', 'applied', None)])  # 2: its story text
+        self.assertEqual(changes.view(self.flow, cid)['state'], 'applying')  # story 3 plans
+
+    def test_a_change_of_another_story_does_not_touch_the_draft(self):
+        changes.add(self.flow, '3', 'Add a column to the list')
+        self.draft()
+        self.passes()
+        self.assertEqual((self.sends(), len(self.drafts())), ([], 1))
+
+    def test_an_accepted_draft_leaves_the_change_to_the_ready_plan(self):
+        self.draft()
+        self.passes()
+        cid = self.new()
+        questions.answer(self.drafts()[0]['qid'], action='accept')
+        self.sup.process_inbox()
+        self.end_plan('1')
+        self.assertEqual([t for t in self.taken() if t[1] == '1'], [(PLAN_READY, '1', [cid])])
+        self.assertEqual(self.change_lines(), [])
+
+    def test_a_kill_before_the_line_and_a_plan_that_ended_apply_it_once(self):
+        cid = self.new()
+        self.draft()
+        self.passes()
+        self.sup.process_inbox()  # no conductor lives now, and the plan goes on to its end
+        self.end_plan('1')
+        self.assertEqual([t for t in self.taken() if t[1] == '1'], [])  # no second path
+        self.assertEqual(self.change_lines(), self.applied(cid))
+
+    def test_a_resumed_session_gets_the_change_only_when_the_old_one_did_not(self):
+        for delivered in (True, False):
+            with self.subTest(delivered=delivered):
+                cid, old = self.new(), self.name
+                self.draft()
+                self.passes()
+                if delivered:
+                    self.sup.process_inbox()
+                self.end(old, status='stopped')
+                self.name = self.resume(old, 'plan')
+                self.sup = self.supervisor(self.name)
+                self.draft()
+                self.passes()
+                self.assertEqual(len(self.sends()), 0 if delivered else 1)
+                self.assertEqual(self.change_lines()[-1:] == self.applied(cid), delivered)
+                if delivered:  # the user answers the draft of the resumed session
+                    questions.answer(self.drafts()[-1]['qid'], action='revise', text='Shorter')
+                    self.sup.process_inbox()
+
+    def test_a_stopping_flow_posts_no_answer(self):
+        self.new()
+        w = self.draft()
+        self.edit_flow_json(self.flow, state='stopping')
+        self.assertFalse(changeapply.revise_draft(self.flow, self.name, w, self.record(),
+                                                  conductprompt.PLAN))
+        self.assertEqual(self.sends(), [])
+
+
+class DesignSession(DraftTests, story_tests.conductor_tests.ConductCase):
+    """The design session of the flow: the stories do not exist yet."""
+
+    QUESTION, name = 'Accept the epic draft?', SID
+
+    def setUp(self):
+        super().setUp()
+        key = mock.patch.object(timing, 'driver_steps', return_value=True)
+        key.start()
+        self.addCleanup(key.stop)
+
+    def new_design(self):
+        """The design session ends with no file, and the user starts the design again."""
+        self.finish(result=False)
+        self.passes()
+        [q] = self.driver_asks()
+        questions.answer(q['qid'], choice=q['options'].index('Start the design again') + 1)
+
+    def test_a_change_after_the_accepted_draft_goes_to_each_story(self):
+        self.draft()
+        self.passes()
+        questions.answer(self.drafts()[0]['qid'], action='accept')
+        self.sup.process_inbox()
+        cid = self.new()
+        q = self.to_review()
+        questions.answer(q['qid'], choice=1)
+        self.passes(2)  # design start
+        self.assertEqual((self.got(), self.change_lines()), (['1\n'], []))
+        with mock.patch.object(conductstory, 'conduct', return_value=None):
+            self.passes()
+        steps_now = flows.load_flow(self.flow)['steps']
+        self.assertEqual(self.change_lines(), [(cid, sid, 'applied', None) for sid in steps_now])
+        for sid in steps_now:
+            self.assertIn(f'({cid})', changes.story_block(self.flow, sid))
+
+    def test_a_change_that_the_design_session_got_is_in_no_story_text(self):
+        cid = self.new()
+        self.draft()
+        self.passes()
+        self.sup.process_inbox()
+        q = self.to_review()
+        self.assertEqual(self.change_lines(), self.applied(cid))
+        questions.answer(q['qid'], choice=1)
+        self.passes(2)
+        with mock.patch.object(conductstory, 'conduct', return_value=None):
+            self.passes()
+        self.assertEqual(self.change_lines(), self.applied(cid))
+        self.assertEqual(changes.story_block(self.flow, '1'), '')  # the epic has it
+
+    def test_a_new_design_session_gets_the_changes_of_the_old_one(self):
+        cid = self.new()
+        self.draft()
+        self.passes()
+        self.sup.process_inbox()
+        self.passes()
+        self.assertEqual(self.change_lines(), self.applied(cid))
+        self.new_design()
+        edit = conductrec.edit
+        with mock.patch.object(conductrec, 'edit', side_effect=Killed), \
+                self.assertRaises(Killed):
+            self.step()
+        self.assertIs(conductrec.edit, edit)
+        self.passes()  # a kill between the two writes opens it once
+        self.assertEqual(self.change_lines(), [*self.applied(cid), (cid, None, 'recorded', None)])
+        self.name = '20261210-110000-plan-e2e2'
+        self.creates.append(self.name)
+        self.passes(2)
+        self.assertEqual(self.change_lines()[2:], [])  # the receipt of the old one does not count
+        self.sup = supervisor.Supervisor(self.state / 'sessions' / self.name)
+        self.addCleanup(self.sup.log.close)
+        self.sup.proc = FakeProc()
+        self.draft()
+        self.passes()
+        self.sup.process_inbox()
+        self.passes()
+        self.assertEqual((self.got(), self.change_lines()[2:]),
+                         ([self.feedback(cid)], self.applied(cid)))
+
+
 class Owned(RouteCase):
     """A batch of changes owns its story: the stages of the story wait."""
 
@@ -628,7 +953,7 @@ class Wiring(RouteCase):
         self.assertEqual(sorted(sid for sid, _, _ in self.plans), ['1', '3'])
         self.assertEqual((self.lines(), changes.view(self.flow, cid)['state']), ([], 'recorded'))
         self.assertEqual(flows.flow_questions(self.flow), [])
-        for path in (PLAN_SESSION, PLAN_READY, RUN):
+        for path in (PLAN_READY, RUN):
             with self.subTest(path=path):
                 self.assertIs(getattr(changeapply, PATHS[path])(self.conductor, {}, '1', []),
                               False)

@@ -18,8 +18,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    answers, common, conductprompt, conductrec, decide, flows, flowtext, flowwatch, questions,
-    supervisor, timing)
+    answers, changes, common, conductprompt, conductrec, decide, flows, flowtext, flowwatch,
+    questions, supervisor, timing)
 from autopilot_driver.patterns import (  # noqa: E402
     DESIGN_REVIEW_PICK_Q, REVIEW_ALL, REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE,
     REVIEW_PICK_Q, REVIEW_SAME, REVIEW_SKIP, START_STORY_Q, STOP_HERE)
@@ -786,6 +786,78 @@ class PlanReviews(PlanCase):
         common.write_json(self.sdir / 'session.json', dict(
             meta, executor='codex', argv=['ralphex', '--external-review-tool=custom']))
         self.assertEqual(conductprompt.review_tools(SID), ('codex', 'custom'))
+
+
+class OpenChanges(PlanCase):
+    """The open change requests of the user at a prompt (Story 13). `changeapply` answers the
+    draft: test_autopilot_change_apply."""
+
+    META = {'executor': 'claude', 'step': '2'}
+    DRAFT = Drafts.DRAFT
+    draft_prompt = Drafts.draft_prompt
+    BLOCK = 'Changes asked by the user: '
+
+    def setUp(self):
+        super().setUp()
+        self.edit_flow_json(self.flow, steps={sid: {'state': 'planning'} for sid in ('1', '2')})
+        for n, (sid, target) in enumerate(((None, 'flow'), ('1', 'story'), ('2', 'story')), 1):
+            changes._append(self.flow, f'c{n}', sid, target, 'recorded', text=f'change {n}')
+        self.lines = len(changes.lines(self.flow))
+
+    def job(self, out):
+        return Path(self.decision(out['ref'])['job']).read_text(encoding='utf-8')
+
+    def test_the_job_of_a_question_names_the_changes_of_its_story_and_of_the_flow(self):
+        for prompt, event in ((CHOICE, 'plan-prompt'), (self.PICK, 'review-choice')):
+            with self.subTest(event=event):
+                self.ask(prompt)
+                out = self.handle()
+                self.assertEqual(self.decision(out['ref'])['event'], event)
+                self.assertIn(f'{self.BLOCK}(c1) change 1 (c3) change 3\n'
+                              f'{conductprompt.CHANGES_NOTE}\n', self.job(out))
+                self.model_answers(out['ref'], 1, 'it fits the changes')
+        self.assertEqual(len(changes.lines(self.flow)), self.lines)  # each one stays open
+
+    def test_the_job_of_the_design_session_names_the_changes_of_the_flow(self):
+        w = self.ask()
+        out = conductprompt.handle(self.flow, SID, w, self.record())  # kind DESIGN
+        self.assertEqual(self.decision(out['ref'])['event'], 'design-prompt')
+        self.assertIn(f'{self.BLOCK}(c1) change 1\n', self.job(out))
+
+    def test_the_block_of_a_job_is_bounded(self):
+        for n in range(4, 8):
+            changes._append(self.flow, f'c{n}', '2', 'story', 'recorded',
+                            text='x' * changes.TEXT_CHARS)
+        left = conductprompt.open_changes(self.flow, SID, self.KIND)
+        self.assertEqual([view['id'] for view in left], ['c1', 'c3', 'c4', 'c5', 'c6', 'c7'])
+        text = conductprompt.event_text(SID, dict(CHOICE, id=5), self.KIND, left)
+        [line] = [line for line in text.splitlines() if line.startswith(self.BLOCK)]
+        self.assertLessEqual(len(line), changes.BLOCK_CHARS)
+
+    def test_a_job_with_no_open_change_is_as_before(self):
+        for cid, sid in (('c1', '2'), ('c3', '2')):
+            changes.mark(self.flow, cid, 'applied', sid)
+        self.ask()
+        text = self.job(self.handle())
+        self.assertNotIn(self.BLOCK, text)
+        self.assertNotIn(conductprompt.CHANGES_NOTE, text)
+
+    def test_a_draft_with_an_open_change_gets_no_queue_question(self):
+        w = self.ask(self.draft_prompt(problems=False))
+        for kind in (conductprompt.PLAN, conductprompt.DESIGN):
+            with self.subTest(kind=kind.name):
+                self.assertEqual(conductprompt.handle(self.flow, SID, w, self.record(), kind),
+                                 {'did': 'change', 'key': self.key(w)})
+        self.assertEqual((flows.flow_questions(self.flow), self.inbox(), self.handled()),
+                         ([], [], {}))
+        for cid, sid in (('c1', '2'), ('c3', '2')):
+            changes.mark(self.flow, cid, 'applied', sid)
+        self.assertEqual(self.handle()['did'], 'draft')  # the story has no open change now
+
+    def test_a_session_with_no_story_gets_no_change(self):
+        meta = common.read_json(self.sdir / 'session.json')
+        common.write_json(self.sdir / 'session.json', dict(meta, step=None))
+        self.assertEqual(conductprompt.open_changes(self.flow, SID, self.KIND), [])
 
 
 class PlanCatchUp(PlanCase):
