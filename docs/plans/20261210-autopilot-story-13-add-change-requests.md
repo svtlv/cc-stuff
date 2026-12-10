@@ -143,11 +143,21 @@ Note from Task 3:
 - Run `wc -l` for `plancmd.py` and `changeapply.py` before the edit; write the numbers in the task note
 - This task replaces the stub `to_story_text` of Task 3
 
-- [ ] `changes.story_block(flow, sid)`: one line "Changes asked by the user: (c1) ... (c2) ..." for each change of the story or of the flow that this path applies or applied, each text on one line, the whole block cut at a fixed limit. It reads the record when the plan starts, so a restart gives the same brief
-- [ ] `plancmd.start_plan` adds the block to the story brief that `plan` gets (a few lines; the epic file is not changed). With no change the brief is byte for byte as before
-- [ ] the router marks the change `applied` for a story that did not start (queued, worktree stage, failed or blocked and queued again), with no task
-- [ ] write tests: the description that `plan` gets holds the block after a change for a queued story and after a flow-wide change; no change gives the old text; a long or multi-line text stays one bounded line; the epic file is unchanged
-- [ ] run the tests of the changed modules - must pass before Task 5
+- [x] `changes.story_block(flow, sid)`: one line "Changes asked by the user: (c1) ... (c2) ..." for each change of the story or of the flow that this path applies or applied, each text on one line, the whole block cut at a fixed limit. It reads the record when the plan starts, so a restart gives the same brief
+- [x] `plancmd.start_plan` adds the block to the story brief that `plan` gets (a few lines; the epic file is not changed). With no change the brief is byte for byte as before
+- [x] the router marks the change `applied` for a story that did not start (queued, worktree stage, failed or blocked and queued again), with no task
+- [x] write tests: the description that `plan` gets holds the block after a change for a queued story and after a flow-wide change; no change gives the old text; a long or multi-line text stays one bounded line; the epic file is unchanged
+- [x] run the tests of the changed modules - must pass before Task 5
+
+Note from Task 4:
+- Lines before the edit: `plancmd.py` 67, `changeapply.py` 214, `changes.py` 264. After it: `plancmd.py` 70, `changeapply.py` 228, `changes.py` 298.
+- `changes.story_block(flow, sid)` holds each change whose newest line for the story is `applied`, also one that another path applied. A story that is queued again (or `Plan again`) starts with a new plan, which knows nothing of the old one. A change that is `recorded` or `applying` is not in the block, because its own path applies it later. So Tasks 5 to 7 need nothing for a new plan: their `applied` line is enough.
+- The block is only in the text of the runner (`prompt`), not in the `target` of the session. The target is an output (a list, a hook line), and the launcher and the watchdog compare it to find a second session of the same story.
+- `BLOCK_CHARS` is 4500, so one change of the largest size (4000) stays whole. A longer block gives each change the same share, with ` ... (cut)` at each cut.
+- `to_story_text` leaves the change open when the conductor is going to adopt a plan session that started before it (stage `worktree` or no record, and a plan session that `superseded` does not name). That session got the old text. **Task 5** applies the change at its next draft.
+- A hand-written `--desc` of `plan --step` gets the block too, because the change is already `applied`.
+- Small fix of Task 1: `check_text` refuses a NUL character. No command line can hold it, so the start of the runner would fail.
+- The router tests use `taken()` (each path is a mock) where a change has to stay open.
 
 ### Task 5: A plan or design session gets the change as `revise` feedback
 

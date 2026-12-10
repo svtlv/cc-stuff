@@ -153,6 +153,9 @@ class RefusedText(ChangeCase):
     def test_a_text_that_is_no_utf_8(self):
         self.assertIn('UTF-8', self.refused_call(text=f'{MARKER} \udcff'))
 
+    def test_a_text_that_no_command_line_can_hold(self):
+        self.assertIn('NUL', self.refused_call(text=f'{MARKER} \0 column'))
+
     def test_a_text_with_a_secret_or_the_name_of_a_secret_key(self):
         for text in (f'use api_key {MARKER}', f'{MARKER}\nset password here',
                      f'access_token: {MARKER}1234', f'run it with --api-key={MARKER}1234'):
@@ -358,6 +361,62 @@ class Fold(ChangeCase):
         self.assertEqual(self.left(), ['c1'])
         self.assertEqual(self.add('--step', '2')['id'], 'c2')
         self.assertEqual(self.left(), ['c1', 'c2'])
+
+
+class StoryBlock(ChangeCase):
+    """The changes in the text of a new plan of a story."""
+
+    def applied(self, text, sid='2', story=None, **fields):
+        cid = changes.add(FLOW, story, text)['id']
+        changes.mark(FLOW, cid, 'applied', sid, **fields)
+        return cid
+
+    def test_it_has_each_change_that_the_story_applied_in_order(self):
+        self.applied('one', story='2')
+        self.applied('two')                       # a change for the flow
+        self.applied('three', story='2', task=4)  # an older plan of the story has it as a task
+        self.assertEqual(changes.story_block(FLOW, '2'),
+                         'Changes asked by the user: (c1) one (c2) two (c3) three')
+
+    def test_a_change_that_the_story_did_not_apply_is_not_in_it(self):
+        self.add('--step', '2')  # recorded: its own path applies it
+        self.add('--step', '2')
+        changes.mark(FLOW, 'c2', 'applying')
+        self.add('--step', '2')
+        changes.mark(FLOW, 'c3', 'refused', reason='no-decision')
+        self.applied('for story 3', sid='3', story='3')
+        self.applied('for the flow', sid='3')
+        self.add()
+        changes.mark(FLOW, 'c6', 'applied')  # the design session took it: the epic has it
+        self.assertEqual(changes.story_block(FLOW, '2'), '')
+
+    def test_a_flow_with_no_change_has_no_block(self):
+        self.assertEqual(changes.story_block(FLOW, '2'), '')
+
+    def test_a_text_of_many_lines_is_one_line(self):
+        self.applied('Add a column:\r\n\n- name\n\t- date\u2028- size', story='2')
+        self.assertEqual(changes.story_block(FLOW, '2'),
+                         'Changes asked by the user: (c1) Add a column: - name - date - size')
+
+    def test_one_change_of_the_largest_size_stays_whole(self):
+        self.applied('x' * changes.TEXT_CHARS, story='2')
+        self.assertEqual(changes.story_block(FLOW, '2'),
+                         f"{changes.BLOCK}: (c1) {'x' * changes.TEXT_CHARS}")
+
+    def test_a_long_block_is_cut_at_the_limit_and_names_each_change(self):
+        for letter in 'xyz':
+            self.applied(letter * changes.TEXT_CHARS, story='2')
+        block = changes.story_block(FLOW, '2')
+        self.assertLessEqual(len(block), changes.BLOCK_CHARS)
+        self.assertGreater(len(block), changes.BLOCK_CHARS - 10)  # no room is lost
+        self.assertEqual(block.count(changes.CUT), 3)
+        for cid, letter in (('c1', 'x'), ('c2', 'y'), ('c3', 'z')):
+            self.assertIn(f'({cid}) {letter * 1000}', block)
+
+    def test_the_limit_holds_for_any_number_of_changes(self):
+        for n in range(1, 701):  # written at once: add and mark read the whole record each time
+            changes._append(FLOW, f'c{n}', '2', 'story', 'applied', text='a long text ' * 3)
+        self.assertLessEqual(len(changes.story_block(FLOW, '2')), changes.BLOCK_CHARS)
 
 
 class UpdateLines(ChangeCase):

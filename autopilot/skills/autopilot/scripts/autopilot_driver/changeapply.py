@@ -28,7 +28,10 @@ Rules:
 - A batch (`phase` of the map is set) owns its story: `owns` keeps the stages of `conductstory` off
   it, so a run that the batch stopped gets no `run-stopped` question. The batch ends with no result
   when the flow or the story leaves its run (`holds`): its open changes are routed again.
-- The paths TEXT, PLAN_SESSION, PLAN_READY and RUN are steps of the story plan: until then each one
+- TEXT writes the final line before the plan starts, and `plancmd.start_plan` reads the record at
+  each start (`changes.story_block`). So a kill between them, a second try and a new plan of the
+  story all give the same text.
+- The paths PLAN_SESSION, PLAN_READY and RUN are steps of the story plan: until then each one
   leaves its changes open.
 
 Layer: it imports `changes`, `conductheal`, `conductprompt`, `conductrec`, `flows`, `guard` and
@@ -192,11 +195,22 @@ def expand(flow, rec, info, found):
 
 # the paths -----------------------------------------------------------------------------------
 # Each one takes the open changes of the story (their views, oldest first) and returns True when it
-# wrote a step of one. Now each one is a stub: it leaves the changes open.
+# wrote a step of one. Each one but to_story_text is a stub now: it leaves the changes open.
 
 def to_story_text(conductor, info, sid, left):
-    """TEXT: the story did not start, so the text that `plan` gets holds the changes."""
-    return False
+    """TEXT: the story did not start, so each change is applied with no task: the text that `plan`
+    gets holds it.
+
+    A first start adopts a plan session that somebody started before (`conductheal.old_plans`),
+    and that session got the old text. Its changes stay open for the path of the plan session.
+    """
+    flow = conductor.flow
+    story = conductrec.story(conductrec.read(flow), sid)
+    if story['stage'] == 'worktree' and conductheal.plan_sessions(flow, sid, story['superseded']):
+        return False
+    for view in left:
+        changes.mark(flow, view['id'], 'applied', sid)
+    return True
 
 
 def to_plan_session(conductor, info, sid, left):

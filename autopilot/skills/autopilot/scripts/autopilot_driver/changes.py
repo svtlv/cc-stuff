@@ -19,6 +19,7 @@ No line stores a state twice: `view` folds the lines of one change. The text is 
 bounded and checked for a secret before any write, and only `view` (`change show`) and the paths
 that apply the change read it: `brief` drops it for each other output. `flow next` shows each new
 line once (`update_lines`): fixed text, the ref, the story, the task number and the reason class.
+`story_block` is the part of the story text of `plan` that holds the applied changes of a story.
 
 Layer: it imports nothing of the conductor but its record (`conductrec`), so `flow next`, `plan`
 and the conductor all read the changes from here.
@@ -34,6 +35,9 @@ FINAL = ('applied', 'refused')  # nothing more happens for this story (or flow)
 REASONS = ('story-merged', 'flow-stopping', 'run-finished', 'unknown-story', 'no-decision',
            'no-edit', 'plan-check', 'lost-work', 'uncommitted', 'resume-failed')
 TEXT_CHARS = 4000  # the longest change text
+BLOCK = 'Changes asked by the user'
+BLOCK_CHARS = 4500  # the longest block in a story text: one change of any size stays whole
+CUT = ' ... (cut)'
 ID_RE = re.compile(r'c([0-9]+)')
 REF_RE = re.compile(r'(?P<flow>[A-Za-z0-9][A-Za-z0-9._-]*)\.(?P<id>c[0-9]+)')
 MANUAL = 'use the manual path: "Mid-Run Requests" in control.md'
@@ -134,13 +138,15 @@ def add(flow, story, text):
 # the checks before a write -------------------------------------------------------------------
 
 def check_text(text, repo):
-    """FlowError for a text that is empty, too long, no UTF-8 or has a secret. No error names a
-    part of the text."""
+    """FlowError for a text that is empty, too long, no UTF-8, or has a NUL character or a secret.
+    No error names a part of the text."""
     text = (text or '').strip()
     if not text:
         raise flows.FlowError('the change text is empty: give --text or --text-file')
     if len(text) > TEXT_CHARS:
         raise flows.FlowError(f'the change text has {len(text)} characters: at most {TEXT_CHARS}')
+    if '\0' in text:  # no command line can hold it, and the runner gets the text in one
+        raise flows.FlowError('the change text has a NUL character: give plain text')
     try:
         text.encode('utf-8')
     except UnicodeEncodeError:
@@ -262,3 +268,31 @@ def pending(flow, sid=None):
     if sid is None:
         return left
     return [v for v in left if sid in v['stories'] and v['stories'][sid]['state'] not in FINAL]
+
+
+# the story text ------------------------------------------------------------------------------
+
+def _cut(text, limit):
+    return text if len(text) <= limit else text[:limit - len(CUT)].rstrip() + CUT
+
+
+def story_block(flow, sid):
+    """The line "Changes asked by the user: (c1) ... (c2) ..." for the text of a new plan of the
+    story sid, or '' with no change.
+
+    It holds each change that the story applied, in the order of the ids, also one that an older
+    plan of the story applied: a story that is queued again starts with a new plan, which knows
+    nothing of the old one. A change that is still open is not here: its own path applies it later,
+    so no plan gets it twice. One line, as each story text (`design.step_brief`). A block over
+    BLOCK_CHARS gives each change the same share, so no change is lost as a whole.
+    """
+    parts = [f"({view['id']}) {common.one_line(view['text'])}" for view in views(flow)
+             if (view['stories'].get(sid) or {}).get('state') == 'applied' and view['text']]
+    if not parts:
+        return ''
+    block = f"{BLOCK}: {' '.join(parts)}"
+    if len(block) > BLOCK_CHARS:
+        share = (BLOCK_CHARS - len(BLOCK) - 1) // len(parts) - 1  # 1: the space before each part
+        block = _cut(f"{BLOCK}: {' '.join(_cut(part, max(share, len(CUT))) for part in parts)}",
+                     BLOCK_CHARS)
+    return block

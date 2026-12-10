@@ -3,9 +3,12 @@
 `Target` checks the pure function `target_of`. The other classes start no process: they call
 `changeapply.route`, `conductstory.advance` and `Conductor.step` in this process over the fixture of
 test_autopilot_conductor_story: a complex flow after `design start` with the stories 1, 2 (it needs
-1) and 3, and fake starts of their stages. The paths of a change are stubs or mocks here: only the
+1) and 3, and fake starts of their stages. `StoryText` tests the path of a story that did not start
+with the real `plancmd.start_plan`. The other paths of a change are stubs or mocks here: only the
 choice of the path and the refusals are tested.
 """
+import contextlib
+import io
 from pathlib import Path
 import sys
 import unittest
@@ -17,7 +20,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    changeapply, changes, common, conductheal, conductrec, conductstory, flows, timing)
+    changeapply, changes, common, conductheal, conductrec, conductstory, flows, plancmd, sessions,
+    steps, timing)
 from autopilot_driver.changeapply import (  # noqa: E402
     PLAN_READY, PLAN_SESSION, REFUSED, RUN, TEXT, WAIT, Session, target_of)
 import test_autopilot_conductor_story as story_tests  # noqa: E402  (no test runs twice)
@@ -25,6 +29,7 @@ from test_autopilot_conductor_prompt import Killed  # noqa: E402
 
 PATHS = {TEXT: 'to_story_text', PLAN_SESSION: 'to_plan_session', PLAN_READY: 'to_plan_ready',
          RUN: 'to_run'}
+START_PLAN = plancmd.start_plan  # the fixture replaces it with a fake
 
 
 class Target(unittest.TestCase):
@@ -223,12 +228,12 @@ class FlowChange(RouteCase):
         self.assertEqual(self.wanted(), {'1': [], '2': [cid], '3': [cid]})
         self.assertEqual(self.lines(), [])
         before = conductrec.path(self.flow).read_bytes()
-        self.route()  # the map has it: no second write
+        self.taken()  # the map has it: no second write
         self.assertEqual(conductrec.path(self.flow).read_bytes(), before)
 
     def test_a_story_that_merges_before_it_got_the_change_is_refused(self):
         cid = self.add()
-        self.route()
+        self.taken()  # the map has it, and no story applied it yet
         changes.mark(self.flow, cid, 'applied', '2')
         changes.mark(self.flow, cid, 'applied', '3')
         self.set_done(self.flow, '1')
@@ -268,7 +273,7 @@ class Kills(RouteCase):
 
     def test_a_kill_between_the_lines_of_two_stories(self):
         cid = self.add()
-        self.route()
+        self.taken()  # the map has it, and no story applied it yet
         for sid in ('1', '2', '3'):
             self.step_state(sid, 'done')
         refuse, calls = changes.refuse, []
@@ -384,6 +389,158 @@ class Sessions(RouteCase):
         self.assertEqual(self.path(), TEXT)
 
 
+class StoryText(RouteCase):
+    """The path TEXT: the text that `plan` gets holds the changes of a story that did not start."""
+
+    def setUp(self):
+        super().setUp()
+        self.prompts = []  # (story, the text of the runner) of each start of a plan session
+        for target, name, value in ((plancmd, 'start_plan', START_PLAN),
+                                    (sessions, 'require_setup', mock.Mock()),
+                                    (sessions, 'start_session', self.start_session)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.design = self.repo / story_tests.EPIC
+        self.before = self.design.read_bytes()
+        conductrec.update(self.flow, step='stories')
+
+    def start_session(self, kind, target, cli_args, max_restarts, flow, extra, prompt, report):
+        sid = extra['step']
+        self.prompts.append((sid, prompt))
+        self.assertNotIn(changes.BLOCK, target)
+        return {'session': self.session(self.new_id(kind, sid), kind, sid, Path.cwd())}
+
+    def brief(self, sid):
+        return flows.step_description(self.flow, sid)[0]
+
+    def block(self, *ids):
+        texts = ' '.join(f'({cid}) Add a column to the list' for cid in ids)
+        return f'Changes asked by the user: {texts}'
+
+    def passes(self, count=2):
+        """Passes of the conductor; each one reads its files again."""
+        for _ in range(count):
+            self.assertIsNone(self.step())
+
+    def test_a_change_of_a_queued_story(self):
+        cid = self.add('1')
+        self.passes(3)
+        self.assertEqual(sorted(self.prompts), [('1', f'{self.brief("1")} {self.block(cid)}'),
+                                                ('3', self.brief('3'))])  # no change: as before
+        self.assertEqual(self.lines(), [(cid, '1', 'applied', None)])
+        found = changes.view(self.flow, cid)
+        self.assertEqual((found['state'], found['task']), ('applied', None))
+        self.assertEqual(self.design.read_bytes(), self.before)
+
+    def test_a_change_of_the_flow_reaches_also_a_story_that_starts_later(self):
+        cid = self.add()
+        self.passes()
+        self.assertEqual(sorted(sid for sid, _ in self.prompts), ['1', '3'])
+        self.assertEqual(sorted(self.lines()), [(cid, sid, 'applied', None)
+                                                for sid in ('1', '2', '3')])
+        later = self.add('2')  # story 2 waits for story 1
+        self.set_done(self.flow, '1')
+        self.passes()
+        self.assertEqual(dict(self.prompts), {
+            '1': f'{self.brief("1")} {self.block(cid)}', '3': f'{self.brief("3")} {self.block(cid)}',
+            '2': f'{self.brief("2")} {self.block(cid, later)}'})
+        self.assertEqual(len(self.lines()), 4)
+        self.assertEqual(self.design.read_bytes(), self.before)
+
+    def test_a_change_in_the_worktree_stage(self):
+        self.passes(1)  # the worktrees are open, and no plan session started
+        cid = self.add('1')
+        self.passes(1)
+        self.assertEqual(dict(self.prompts)['1'], f'{self.brief("1")} {self.block(cid)}')
+
+    def test_a_change_after_the_start_of_the_plan_is_not_applied_here(self):
+        self.passes()
+        cid = self.add('1')
+        self.passes()
+        self.assertEqual((self.lines(), len(self.prompts)), ([], 2))
+        self.assertEqual(changes.view(self.flow, cid)['state'], 'recorded')
+
+    def test_a_kill_between_the_line_and_the_plan_loses_no_change(self):
+        one, two = self.add('1'), self.add('1')
+        mark, calls = changes.mark, []
+
+        def kill(*args, **kwargs):
+            if calls:
+                raise Killed
+            calls.append(args)
+            mark(*args, **kwargs)
+        with mock.patch.object(changes, 'mark', kill), self.assertRaises(Killed):
+            self.step()
+        self.assertEqual(self.lines(), [(one, '1', 'applied', None)])
+        self.passes(1)
+        with mock.patch.object(sessions, 'start_session', side_effect=Killed), \
+                self.assertRaises(Killed):
+            self.step()
+        self.passes()
+        self.assertEqual(self.lines(), [(one, '1', 'applied', None), (two, '1', 'applied', None)])
+        self.assertEqual([text for sid, text in self.prompts if sid == '1'],
+                         [f'{self.brief("1")} {self.block(one, two)}'])
+
+    def test_a_second_try_after_a_failed_start_gives_the_same_text(self):
+        cid = self.add('1')
+        self.passes(1)
+        with mock.patch.object(sessions, 'start_session', side_effect=OSError('no disk')), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.passes(1)
+        self.assertEqual(self.prompts, [])
+        for q in self.story_asks():
+            self.answer(q, 'Try again')
+        self.passes(3)
+        self.assertEqual(dict(self.prompts)['1'], f'{self.brief("1")} {self.block(cid)}')
+        self.assertEqual(self.lines(), [(cid, '1', 'applied', None)])
+
+    def queued_again(self, state):
+        """A change that waits while the story is `state`, and the new plan after the queue."""
+        first = self.add('3')
+        self.passes()
+        flows.set_step(self.flow, '3', state, reason='by hand')
+        self.passes(1)
+        cid = self.add('3')
+        self.passes()
+        self.assertEqual(self.lines(), [(first, '3', 'applied', None)])  # it waits for the queue
+        flows.set_step(self.flow, '3', 'queued', reason='a retry of the user')
+        self.passes(3)
+        self.assertEqual(self.lines()[1:], [(cid, '3', 'applied', None)])
+        # the new plan knows nothing of the old one: it gets the first change again
+        self.assertEqual([text for sid, text in self.prompts if sid == '3'],
+                         [f'{self.brief("3")} {self.block(first)}',
+                          f'{self.brief("3")} {self.block(first, cid)}'])
+
+    def test_a_failed_story_that_is_queued_again(self):
+        self.queued_again('failed')
+
+    def test_a_blocked_story_that_is_queued_again(self):
+        self.queued_again('blocked')
+
+    def test_a_change_that_the_old_plan_got_as_a_task_is_in_the_new_plan(self):
+        self.passes()
+        cid = self.add('1')
+        changes.mark(self.flow, cid, 'applied', '1', task=3)  # as the path of a running run does
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        self.passes(1)
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.passes(3)
+        self.assertEqual([text for sid, text in self.prompts if sid == '1'],
+                         [self.brief('1'), f'{self.brief("1")} {self.block(cid)}'])
+
+    def test_a_plan_session_that_the_conductor_adopts_got_the_old_text(self):
+        made = steps.open_step(self.flow, '1')  # a chat worker started it before the conductor
+        old = self.session(self.new_id('plan', '1'), 'plan', '1', made['worktree'])
+        self.step_state('1', 'queued')
+        cid = self.add('1')
+        self.passes(3)
+        self.assertEqual(self.story('1')['plan_session'], old)
+        self.assertEqual([sid for sid, _ in self.prompts], ['3'])
+        self.assertEqual(self.lines(), [])  # the path of the plan session applies it
+        self.assertEqual(changes.view(self.flow, cid)['state'], 'recorded')
+
+
 class Owned(RouteCase):
     """A batch of changes owns its story: the stages of the story wait."""
 
@@ -461,17 +618,20 @@ class Wiring(RouteCase):
             self.step()
         route.assert_not_called()
 
-    def test_each_open_path_leaves_the_change_recorded(self):
+    def test_each_stub_leaves_the_change_recorded(self):
         conductrec.update(self.flow, step='stories')
-        cid = self.add()
-        for _ in range(3):
+        for _ in range(2):
             self.assertIsNone(self.step())  # the stories go on to their plan sessions
+        cid = self.add('1')
+        for _ in range(2):
+            self.assertIsNone(self.step())
         self.assertEqual(sorted(sid for sid, _, _ in self.plans), ['1', '3'])
         self.assertEqual((self.lines(), changes.view(self.flow, cid)['state']), ([], 'recorded'))
         self.assertEqual(flows.flow_questions(self.flow), [])
-        for name in PATHS.values():
-            with self.subTest(path=name):
-                self.assertIs(getattr(changeapply, name)(self.conductor, {}, '1', []), False)
+        for path in (PLAN_SESSION, PLAN_READY, RUN):
+            with self.subTest(path=path):
+                self.assertIs(getattr(changeapply, PATHS[path])(self.conductor, {}, '1', []),
+                              False)
 
 
 if __name__ == '__main__':
