@@ -76,13 +76,13 @@ Settled open question (recorded in the epic in the last task):
 - Create: `autopilot_driver/conductci.py`, `tests/test_autopilot_conductor_ci.py`
 - Modify: `autopilot/skills/autopilot/references/driver.md` (Code Layout row), `autopilot/README.md` (the module in its Code Layout table)
 
-- [ ] add the `conductci.py` row to the Code Layout diagram and table of `driver.md` at its import level, and `conductci` to the README table, in this task
-- [ ] `no_wait(url, folder)`: the reason that the story goes on with no CI wait, or None. No pull request URL, no `gh` or `glab`, or an unsupported host gives a reason (`ciwait.problem`). The reason goes to the flow log as a note. It is no question
-- [ ] `begin(flow, sid, url)`: write the record `ci` of the story ({url, t, checks}) through `conductrec.update_story`, once; a record of the same URL is kept
-- [ ] `poll(flow, sid, story, folder)`: when `ciwait.poll_due` says so, call `ciwait.look_up`, ask `netwait.online` after a failed lookup, call `ciwait.advance`, save the new `checks` in the story record, and return the result (`passed`, `none`, `merged`, `failed`, `manual`, `closed`, `unknown`) or None while the checks run
-- [ ] `reset(flow, sid)`: a new record for a new head (after a fix or `Try again`)
-- [ ] tests with a fake `gh` on a temporary `PATH` (its output comes from a file that the test changes): passed, failed, pending then passed, `none` after `NO_CHECKS_S`, a failed lookup that counts as an error only with a network, `unknown` after `MAX_ERRORS`, no `gh` gives no CI wait, a poll before `POLL_S` makes no lookup; patch `ciwait.POLL_S` and `NO_CHECKS_S`, never `time.sleep`
-- [ ] run `python3 -m unittest tests.test_autopilot_conductor_ci tests.test_autopilot_layout` - must pass before Task 3
+- [x] add the `conductci.py` row to the Code Layout diagram and table of `driver.md` at its import level, and `conductci` to the README table, in this task
+- [x] `no_wait(url, folder)`: the reason that the story goes on with no CI wait, or None. No pull request URL, no `gh` or `glab`, or an unsupported host gives a reason (`ciwait.problem`). The reason goes to the flow log as a note. It is no question
+- [x] `begin(flow, sid, url)`: write the record `ci` of the story ({url, t, checks}) through `conductrec.update_story`, once; a record of the same URL is kept
+- [x] `poll(flow, sid, story, folder)`: when `ciwait.poll_due` says so, call `ciwait.look_up`, ask `netwait.online` after a failed lookup, call `ciwait.advance`, save the new `checks` in the story record, and return the result (`passed`, `none`, `merged`, `failed`, `manual`, `closed`, `unknown`) or None while the checks run
+- [x] `reset(flow, sid)`: a new record for a new head (after a fix or `Try again`)
+- [x] tests with a fake `gh` on a temporary `PATH` (its output comes from a file that the test changes): passed, failed, pending then passed, `none` after `NO_CHECKS_S`, a failed lookup that counts as an error only with a network, `unknown` after `MAX_ERRORS`, no `gh` gives no CI wait, a poll before `POLL_S` makes no lookup; patch `ciwait.POLL_S` and `NO_CHECKS_S`, never `time.sleep`
+- [x] run `python3 -m unittest tests.test_autopilot_conductor_ci tests.test_autopilot_layout` - must pass before Task 3
 
 ### Task 3: The events `ci-failed` and `merge-conflict` and their decision cycle (`conductfix.py`)
 
