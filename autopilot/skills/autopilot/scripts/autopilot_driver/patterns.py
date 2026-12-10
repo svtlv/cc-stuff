@@ -152,6 +152,9 @@ DESIGN_REVIEW_DONE_RE = re.compile(r'^design review completed in (\S+?)\.?\s*$')
 DRAFT_PROBLEMS_HEAD = 'design draft still has check problems:'
 DRAFT_PROBLEMS_BACK = 'design draft has check problems, sending them back'
 DRAFT_READY = 'design draft ready for review'
+# finishDesign (main.go): an accepted epic that fails the check ends the run with this line and one
+# "- <problem>" line for each problem, and with no start question
+EPIC_PROBLEMS_HEAD = 'the epic has problems, fix them first'
 
 
 WRAPPER_MARKER = 'autopilot-wrapper'

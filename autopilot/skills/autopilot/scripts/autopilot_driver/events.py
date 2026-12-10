@@ -383,6 +383,9 @@ def event_line(e):
         return f"{'⚠' if e.get('warning') else '•'} {noun} review: {text[:1].upper()}{text[1:]}."
     if k == 'design-written':
         return f"✓ Design written: {e.get('path') or 'path unknown'}."
+    if k == 'epic-problems':
+        return (f"⚠ The epic has problems, so no story of it can start: "
+                f"{e.get('path') or 'path unknown'}.")
     if k == 'design-review-done':
         return f"✓ Design review completed in {e.get('elapsed') or 'unknown time'}."
     if k == 'error':

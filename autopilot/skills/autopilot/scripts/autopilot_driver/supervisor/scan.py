@@ -9,8 +9,8 @@ import time
 from ..patterns import (
     BANNER_RE, DESIGN_EPIC_WRITTEN_RE, DESIGN_FINDINGS_END_RE, DESIGN_RESULT_RE,
     DESIGN_REVIEW_DONE_RE, DESIGN_REVIEW_LINE_RE, DRAFT_PROBLEMS_BACK, DRAFT_PROBLEMS_HEAD,
-    DRAFT_READY, ERROR_RE, FINDINGS_END_RE, PHASES, REVIEW_FINDING_RE, REVIEW_LINE_RE,
-    ROUTER_WARNING_RE, SECTION_RE, SELECTION_RE, TRANSIENT_RE, TS_RE, continues_wrapped,
+    DRAFT_READY, EPIC_PROBLEMS_HEAD, ERROR_RE, FINDINGS_END_RE, PHASES, REVIEW_FINDING_RE,
+    REVIEW_LINE_RE, ROUTER_WARNING_RE, SECTION_RE, SELECTION_RE, TRANSIENT_RE, TS_RE, continues_wrapped,
     wrap_width)
 from ..common import clean_line, log_decision, now, write_text_atomic
 from ..ini import router_log_path
@@ -24,6 +24,7 @@ class ScanMixin:
 
     def reader(self):
         fd = self.proc.stdout.fileno()
+        attempt = self.state['attempt']  # a late line of an old runner counts for no new attempt
         # a read can end inside a character; a bad byte becomes U+FFFD and holds nothing back
         decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
         partial = ''  # an unfinished line: a pipe read can end anywhere
@@ -44,20 +45,25 @@ class ScanMixin:
             lines = (partial + text).split('\n')
             partial = lines.pop()
             for line in lines:
-                self.read_line(line)
+                self.read_line(line, attempt)
         if partial:
-            self.read_line(partial)
+            self.read_line(partial, attempt)
         self.flush_warning()  # the output ended: a held warning has no reason coming
 
-    def read_line(self, line):
-        """One output line: scan it with the wrap flag, then keep it as the previous line."""
+    def read_line(self, line, attempt=None):
+        """One output line: scan it with the wrap flag, then keep it as the previous line.
+
+        `attempt` is the attempt of the reader: a line of an earlier attempt is not counted in
+        `scanned_lines`, which attempt() set to 0 for the new runner.
+        """
         raw = TS_RE.sub('', line)
         stamped = TS_RE.match(line) is not None
         continued = stamped and continues_wrapped(self.prev_raw, raw, wrap_width(self.columns))
         self.prev_raw = raw if stamped else None
         self.scan_line(clean_line(line), raw, continued)
         with self.state_lock:  # detect_prompt reads it: the lines up to here are scanned
-            self.scanned_lines += 1
+            if attempt is None or attempt == self.state['attempt']:
+                self.scanned_lines += 1
 
     def scan_line(self, line, raw=None, continued=False):
         """Scan one line. `continued` is true when the runner wrapped it from the line before."""
@@ -203,6 +209,8 @@ class ScanMixin:
         <path>` sets it again and wins. The epic is never `plan_file`: plan_progress and the
         guard read that one as a plan.
         """
+        if self.scan_epic_problems(line):
+            return True
         if self.scan_draft_problems(line):
             return True
         m = DESIGN_EPIC_WRITTEN_RE.match(line)
@@ -226,6 +234,32 @@ class ScanMixin:
             self.state['epic_file'] = path
             self.save()
         return path
+
+    def scan_epic_problems(self, line):
+        """The end of a design session whose epic fails the check; True for one of its lines.
+
+        The runner (main.go finishDesign) prints `the epic has problems, fix them first, ...`
+        and one `- <problem>` line for each, then ends with no start question: no story of
+        that epic can start. The header gives the warning `epic-problems`; the problems go to
+        `epic_problems` in the state.
+        """
+        if line.startswith(EPIC_PROBLEMS_HEAD):
+            self.epic_problems = []
+            with self.state_lock:
+                self.state['epic_problems'] = []
+                self.save()
+            self.event('epic-problems', path=self.state.get('epic_file'))
+            return True
+        if self.epic_problems is None:
+            return False
+        if line.startswith('- '):
+            self.epic_problems.append(line[2:].strip())
+            with self.state_lock:
+                self.state['epic_problems'] = list(self.epic_problems)
+                self.save()
+            return True
+        self.epic_problems = None
+        return False
 
     def scan_draft_problems(self, line):
         """The check problems of a design draft; True when the line was one of their lines.

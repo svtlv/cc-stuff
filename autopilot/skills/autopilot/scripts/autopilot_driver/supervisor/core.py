@@ -88,6 +88,7 @@ class SupervisorCore(RestoreMixin):
         self.stalled = False
         self.findings = None    # plan review findings being read, None outside that block
         self.problems, self.problems_back = None, False  # scan_draft_problems
+        self.epic_problems = None  # scan_epic_problems: None outside its list
         self.state.setdefault('task_log', {})
         self.router_mark = None  # (agrouter.log path, size) when a codex step started
         self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
@@ -330,9 +331,11 @@ class SupervisorCore(RestoreMixin):
         self.kill_child()
 
     def attempt(self):
-        self.state['attempt'] += 1
+        with self.state_lock:  # read_line counts only the lines of the current attempt
+            self.state['attempt'] += 1
+            self.scanned_lines = 0
         with self.lock:
-            self.buf, self.consumed, self.two_lines, self.scanned_lines = '', 0, False, 0
+            self.buf, self.consumed, self.two_lines = '', 0, False
         # a prompt of the previous process is gone with it: never answer it into the new one
         stale = self.state.get('waiting')
         self.state['waiting'] = None

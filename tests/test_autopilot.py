@@ -4399,6 +4399,41 @@ class SupervisorUnits(unittest.TestCase):
         self.assertEqual([(e['path'], e['elapsed']) for e in self.of_kind(sup, 'design-written')],
                          [('docs/designs/20261210-cache.md', '2m3s')])
 
+    def test_an_epic_with_problems_ends_the_design_session_with_a_warning(self):
+        sup = self.design_sup()
+        self.scan(sup, 'design creation completed in 2m3s, created docs/designs/20261210-cache.md',
+                  'the epic has problems, fix them first, because no story of it can start:',
+                  '- Story 2 has no Done when', '- a cycle: 3, 4')
+        self.assertEqual([e['path'] for e in self.of_kind(sup, 'epic-problems')],
+                         ['docs/designs/20261210-cache.md'])
+        self.assertEqual(sup.state['epic_problems'],
+                         ['Story 2 has no Done when', 'a cycle: 3, 4'])
+        self.assertEqual(common.read_json(sup.sdir / 'state.json')['epic_problems'],
+                         ['Story 2 has no Done when', 'a cycle: 3, 4'])
+        line = events.event_line(self.of_kind(sup, 'epic-problems')[0])
+        self.assertTrue(line.startswith('⚠ The epic has problems'), line)
+        self.assertFalse(grouped.routine(self.of_kind(sup, 'epic-problems')[0]))
+        # another line ends the list: a later "- " line is no problem of the epic
+        self.scan(sup, 'done', '- not a problem')
+        self.assertEqual(len(sup.state['epic_problems']), 2)
+        # a plan session has no such end
+        self.scan(self.sup, 'the epic has problems, fix them first, because no story of it '
+                            'can start:')
+        self.assertEqual(self.of_kind(self.sup, 'epic-problems'), [])
+
+    def test_the_shared_review_lines_give_the_noun_of_the_session(self):
+        shared = ['warning: repo state unavailable, read-only guard checks the epic file only: x',
+                  'warning: findings of this review round are discarded, design review ends',
+                  'warning: no valid findings selection after 3 attempts, applying none',
+                  'note: ralphex does not revert these changes; check them with git status']
+        for sup, noun in ((self.design_sup(), 'design'), (self.sup, None)):
+            with self.subTest(noun=noun):
+                self.scan(sup, *shared)
+                reviews = self.of_kind(sup, 'plan-review')
+                self.assertEqual(len(reviews), len(shared))
+                self.assertTrue(all(e['warning'] for e in reviews))
+                self.assertEqual({e.get('noun') for e in reviews}, {noun})
+
     def test_the_epic_path_goes_to_epic_file_and_never_to_plan_file(self):
         sup = self.design_sup()
         epic = Path(self.tmp.name) / 'docs' / 'designs' / '20261210-cache.md'
@@ -4495,8 +4530,15 @@ class SupervisorUnits(unittest.TestCase):
         self.assertEqual(len(self.of_kind(sup, 'waiting')), 1)
         # a restart starts the count again with the new output
         sup.spawn = lambda: setattr(sup, 'proc', FakeProc(rc=1))
+        old_attempt = sup.state['attempt']
         sup.attempt()
         self.assertEqual(sup.scanned_lines, 0)
+        # a late line of the old reader does not count for the new attempt
+        sup.read_line('a late line of the old runner', old_attempt)
+        self.assertEqual(sup.scanned_lines, 0)
+        sup.read_line('a line of the new runner', sup.state['attempt'])
+        self.assertEqual(sup.scanned_lines, 1)
+        sup.scanned_lines = 0
         # a clean design draft has no problems file; a plan draft has no such field
         sup.buf = 'design draft ready for review\n' + DESIGN_DRAFT_MENU
         for line in sup.buf.splitlines()[:-1]:
@@ -4637,6 +4679,13 @@ class SupervisorUnits(unittest.TestCase):
                 self.assertEqual([(e['question'], e['answer'])
                                   for e in self.of_kind(sup, 'auto-answer')],
                                  [(patterns.START_STORY_Q, 'Stop here')])
+        # a start question without the Stop here option goes to the user
+        sup = self.design_sup(name='other')
+        sup.proc = FakeProc(rc=None)
+        sup.handle_prompt({'kind': 'choice', 'question': patterns.START_STORY_Q,
+                           'options': ['Start now', 'Stop'], 'free_text': False})
+        sup.proc.stdin.write.assert_not_called()
+        self.assertEqual(sup.state['waiting']['question'], patterns.START_STORY_Q)
         # the numbered menu, read from the output
         sup = self.design_sup(name='menu')
         sup.proc = FakeProc(rc=None)
