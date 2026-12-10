@@ -23,6 +23,7 @@ from ..common import (
     clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, read_jsonl,
     write_text_atomic)
 from ..ini import cli_config_paths, runner_settings
+from ..events import DESIGN_MODES
 from ..timing import load_policy, NOT_ASKED
 from ..capabilities import plan_review_pick
 from ..watch import answer_lock, answer_pending, claimed, queue_lock
@@ -104,11 +105,20 @@ class PromptMixin:
                     question = clean_line(line)
                     break
             if opts == DRAFT_OPTIONS:
+                design = self.meta.get('mode') in DESIGN_MODES
+                with self.state_lock:
+                    # the reader adds the output to buf before it scans the lines: a design draft
+                    # waits for the scan of its problem lines, so its problems_file never changes
+                    if design and self.scanned_lines < buf.count('\n'):
+                        return None
+                    problems = design and bool(self.state.get('draft_problems'))
                 draft = self.extract_draft(buf)
                 return {'kind': 'draft', 'question': question,
                         'actions': ['accept', 'revise', 'edited', 'reject'],
                         'draft_file': str(draft) if draft else None,
-                        'edited_file': str(self.sdir / 'draft-edited.md')}
+                        'edited_file': str(self.sdir / 'draft-edited.md'),
+                        **({'problems_file': str(self.sdir / 'draft-problems.md') if problems
+                            else None} if design else {})}
             return {'kind': 'choice', 'question': question, 'options': opts,
                     'free_text': OTHER in opts}
         if tail.endswith('[y/N]: '):

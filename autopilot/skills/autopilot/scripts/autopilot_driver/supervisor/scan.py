@@ -1,4 +1,5 @@
-"""Read the runner's output: sections, plan review lines, model and router selections."""
+"""Read the runner's output: sections, plan and design review lines, the design session lines,
+model and router selections."""
 import codecs
 import json
 import os
@@ -6,12 +7,15 @@ import re
 import time
 
 from ..patterns import (
-    BANNER_RE, ERROR_RE, FINDINGS_END_RE, PHASES, REVIEW_FINDING_RE, REVIEW_LINE_RE,
+    BANNER_RE, DESIGN_EPIC_WRITTEN_RE, DESIGN_FINDINGS_END_RE, DESIGN_RESULT_RE,
+    DESIGN_REVIEW_DONE_RE, DESIGN_REVIEW_LINE_RE, DRAFT_PROBLEMS_BACK, DRAFT_PROBLEMS_HEAD,
+    DRAFT_READY, ERROR_RE, FINDINGS_END_RE, PHASES, REVIEW_FINDING_RE, REVIEW_LINE_RE,
     ROUTER_WARNING_RE, SECTION_RE, SELECTION_RE, TRANSIENT_RE, TS_RE, continues_wrapped,
     wrap_width)
-from ..common import clean_line, log_decision, now
+from ..common import clean_line, log_decision, now, write_text_atomic
 from ..ini import router_log_path
-from ..events import fallback_values, selection_model
+from ..events import DESIGN_MODES, fallback_values, selection_model
+from ..layout import repo_relative
 from .. import routerlog, sessioncarry
 
 
@@ -52,12 +56,17 @@ class ScanMixin:
         continued = stamped and continues_wrapped(self.prev_raw, raw, wrap_width(self.columns))
         self.prev_raw = raw if stamped else None
         self.scan_line(clean_line(line), raw, continued)
+        with self.state_lock:  # detect_prompt reads it: the lines up to here are scanned
+            self.scanned_lines += 1
 
     def scan_line(self, line, raw=None, continued=False):
         """Scan one line. `continued` is true when the runner wrapped it from the line before."""
         if self.switching:
             return  # the last lines of a runner that a switch stops: no news, and no limit ends
         if self.hold_or_join_warning(line, continued):
+            return
+        design = self.meta.get('mode') in DESIGN_MODES
+        if design and self.scan_design(line):
             return
         if self.meta['kind'] == 'plan' and self.scan_review(line, raw if raw is not None else line):
             return
@@ -82,7 +91,7 @@ class ScanMixin:
                 self.break_external_review()
             return
         m = re.search(r'created (\S+\.md)\s*$', line)
-        if m and self.meta['kind'] == 'plan':
+        if m and self.meta['kind'] == 'plan' and not design:  # an epic is no plan (scan_design)
             self.state['plan_file'] = m.group(1)
             self.save()
         if self.scan_model(line):
@@ -147,13 +156,20 @@ class ScanMixin:
         self.event('router-warning', text=text)
 
     def scan_review(self, line, raw):
-        """The runner's plan review: collect its numbered findings, report its outcome lines.
+        """The runner's plan or design review: collect its numbered findings, report its outcome
+        lines.
 
         The findings come between "plan review findings:" and the findings question, one
         "N. SEVERITY: text" line each. The runner wraps a long finding at the terminal width
         without an indent, and a finding can hold line breaks of its own: every other text line
         belongs to the finding above it, until a section, an outcome line or the question.
+        A session with a design mode reads the outcome lines of a design review only, and any
+        other session those of a plan review only: a plan session that prints "design revised"
+        counts no revision.
         """
+        design = self.meta.get('mode') in DESIGN_MODES
+        end_re, line_re = ((DESIGN_FINDINGS_END_RE, DESIGN_REVIEW_LINE_RE) if design
+                           else (FINDINGS_END_RE, REVIEW_LINE_RE))
         if line == 'plan review findings:':
             self.findings = []
             self.state['review_findings'] = self.findings
@@ -164,20 +180,91 @@ class ScanMixin:
                 self.findings.append({'n': int(m.group(1)), 'severity': m.group(2),
                                       'text': m.group(3).strip()})
                 return True
-            if self.findings and line and not FINDINGS_END_RE.search(line) \
-                    and not REVIEW_LINE_RE.match(line):
+            if self.findings and line and not end_re.search(line) and not line_re.match(line):
                 self.findings[-1]['text'] += ' ' + line
                 return True
             self.findings = None
-        if not REVIEW_LINE_RE.match(line):
+        if not line_re.match(line):
             return False
-        if line == 'plan revised':
+        if line == ('design revised' if design else 'plan revised'):
             self.state['review_revised'] = self.state.get('review_revised', 0) + 1
         what = re.sub(r'^(warning|note): ', '', line).rstrip('.')
         warn = line.startswith(('warning:', 'note:'))
-        self.event('plan-review', text=what, warning=warn)
-        log_decision(self.sdir, kind='note', by='ralphex', text=f'Plan review: {what}')
+        self.event('plan-review', text=what, warning=warn, **({'noun': 'design'} if design else {}))
+        log_decision(self.sdir, kind='note', by='ralphex',
+                     text=f"{'Design' if design else 'Plan'} review: {what}")
         return True
+
+    def scan_design(self, line):
+        """The lines of a design session (--design, --design-review); True when the line was one.
+
+        `design epic written: <path>` comes before the design review of a --design session, so
+        it sets `epic_file` first; the result line `design creation completed in <t>, created
+        <path>` sets it again and wins. The epic is never `plan_file`: plan_progress and the
+        guard read that one as a plan.
+        """
+        if self.scan_draft_problems(line):
+            return True
+        m = DESIGN_EPIC_WRITTEN_RE.match(line)
+        if m:
+            self.take_epic_file(m.group(1))
+            return True
+        m = DESIGN_RESULT_RE.match(line)
+        if m:
+            self.event('design-written', path=self.take_epic_file(m.group(2)), elapsed=m.group(1))
+            return True
+        m = DESIGN_REVIEW_DONE_RE.match(line)
+        if m:
+            self.event('design-review-done', elapsed=m.group(1))
+            return True
+        return False
+
+    def take_epic_file(self, path):
+        """Save the epic path of the runner in the state: relative when it is in the repository."""
+        path = repo_relative(self.meta['repo'], path.strip())
+        with self.state_lock:
+            self.state['epic_file'] = path
+            self.save()
+        return path
+
+    def scan_draft_problems(self, line):
+        """The check problems of a design draft; True when the line was one of their lines.
+
+        The runner (plan_creation.go askDraftReview) prints `design draft still has check
+        problems:` and one `- <problem>` line for each, then `design draft ready for review`
+        before every design draft. That line saves the problems (to `draft_problems` and
+        draft-problems.md), or clears them for a draft with no problems. Only `- ` lines come
+        between the two: any other line breaks the list, which is dropped, and is scanned as
+        usual. The problems that the runner sends back to its own session (`... sending them
+        back to the session`) never reach the user: their `- ` lines are skipped.
+        """
+        if line == DRAFT_PROBLEMS_HEAD:
+            self.problems, self.problems_back = [], False
+            return True
+        if line.startswith(DRAFT_PROBLEMS_BACK):
+            self.problems, self.problems_back = None, True
+            return True
+        if line == DRAFT_READY:
+            problems, self.problems, self.problems_back = self.problems or [], None, False
+            path = self.sdir / 'draft-problems.md'
+            if problems:
+                write_text_atomic(path, 'Format problems of the design draft (the runner '
+                                        'checks the epic format):\n\n'
+                                  + ''.join(f'- {p}\n' for p in problems))
+            else:
+                path.unlink(missing_ok=True)
+            with self.state_lock:
+                self.state['draft_problems'] = problems
+                self.save()
+            return True
+        if not line:
+            return False
+        if line.startswith('- ') and (self.problems is not None or self.problems_back):
+            if self.problems is not None:
+                self.problems.append(line[2:].strip())
+            return True
+        self.problems, self.problems_back = None, False
+        return False
 
     def scan_model(self, line):
         """Record which CLI/model/effort runs now; True when the line was a selection.

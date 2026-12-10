@@ -3,7 +3,7 @@
 The class is composed of mixins, one concern per module:
 
     core       state and events, launch, the runner process, the restart loop
-    scan       the output reader, sections, plan review lines, model selections
+    scan       the output reader, sections, plan and design review lines, model selections
     limits     rate-limit episodes
     login      the pause of a login that stopped working
     network    the wait of a run whose CLI lost its network

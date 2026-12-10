@@ -54,6 +54,7 @@ class SupervisorCore(RestoreMixin):
         self.lock = threading.Lock()
         self.state_lock = threading.RLock()
         self.buf = ''           # output of the current attempt
+        self.scanned_lines = 0  # lines of buf that the reader scanned (detect_prompt)
         self.consumed = 0       # buffer length when the last prompt was answered
         self.two_lines = False  # the last answer had a second line, for a prompt after that one
         self.last_output = now()
@@ -86,6 +87,7 @@ class SupervisorCore(RestoreMixin):
         self.head_where = None  # the checkout self.head belongs to
         self.stalled = False
         self.findings = None    # plan review findings being read, None outside that block
+        self.problems, self.problems_back = None, False  # scan_draft_problems
         self.state.setdefault('task_log', {})
         self.router_mark = None  # (agrouter.log path, size) when a codex step started
         self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
@@ -330,7 +332,7 @@ class SupervisorCore(RestoreMixin):
     def attempt(self):
         self.state['attempt'] += 1
         with self.lock:
-            self.buf, self.consumed, self.two_lines = '', 0, False
+            self.buf, self.consumed, self.two_lines, self.scanned_lines = '', 0, False, 0
         # a prompt of the previous process is gone with it: never answer it into the new one
         stale = self.state.get('waiting')
         self.state['waiting'] = None

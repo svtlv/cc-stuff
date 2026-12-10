@@ -118,12 +118,40 @@ REVIEW_FINDING_RE = re.compile(r'^(\d+)\.\s+(CRITICAL|MAJOR|MINOR):\s*(.*)$')
 FINDINGS_END_RE = re.compile(r'^--- .+ ---$|' + re.escape(REVIEW_APPLY_Q) + '|'
                              + re.escape(REVIEW_PICK_Q) + r'|^Enter your answer|^\d+\)\s|'
                              r'^(plan review|plan revis|applying selected|SELECTED:)')
+# the outcome lines that a plan review and a design review share (no "plan" and no "design")
+REVIEW_SHARED = (r'warning: .*(review round|read-only guard|valid findings selection)|'
+                 r'note: ralphex does not revert')
 # the review loop's outcome lines: posted to the chat as plan review updates
 REVIEW_LINE_RE = re.compile(
     r'^(plan review skipped|plan review found no issues|no findings selected, plan left unchanged|'
     r'applying selected findings to the plan|plan revised$|max plan review rounds|'
-    r'warning: .*(plan review|plan revision|review round|read-only guard|valid findings selection)|'
-    r'note: ralphex does not revert)')
+    r'warning: .*(plan review|plan revision)|' + REVIEW_SHARED + ')')
+# The design step (ralphex.windows v1.7.0-windows.8: pkg/processor/phase/plan_review_phase.go,
+# plan_creation.go, cmd/ralphex.windows/main.go). Its review keeps the round header "plan review
+# round N", "plan review findings:" and the findings question of a plan review; the outcome lines
+# name the design and the epic. Only a session with a design mode reads these (scan_review).
+DESIGN_REVIEW_PICK_Q = 'Review the design before planning?'
+START_STORY_Q = 'Start the first story now?'
+STOP_HERE = 'Stop here'
+DESIGN_FINDINGS_END_RE = re.compile(
+    r'^--- .+ ---$|' + re.escape(REVIEW_APPLY_Q) + '|' + re.escape(DESIGN_REVIEW_PICK_Q)
+    + r'|^Enter your answer|^\d+\)\s|^(plan review|design review|design revis|applying selected|'
+    r'SELECTED:)')
+DESIGN_REVIEW_LINE_RE = re.compile(
+    r'^(design review skipped|design review found no issues|'
+    r'no findings selected, epic left unchanged|applying selected findings to the epic|'
+    r'design revised$|max design review rounds|'
+    r'warning: .*(design review|design revision|epic file|epic format)|' + REVIEW_SHARED + ')')
+# writeEpic, before the review of a --design session: the first source of the epic path
+DESIGN_EPIC_WRITTEN_RE = re.compile(r'^design epic written: (.+?)\s*$')
+# the result lines of main.go: a --design session, and a --design-review session
+DESIGN_RESULT_RE = re.compile(r'^design creation completed in (\S+), created (.+\.md)\s*$')
+DESIGN_REVIEW_DONE_RE = re.compile(r'^design review completed in (\S+?)\.?\s*$')
+# the check problems of a design draft: shown before the draft (kept), or sent back to the
+# session of the runner (never shown to the user); each problem is one "- " line
+DRAFT_PROBLEMS_HEAD = 'design draft still has check problems:'
+DRAFT_PROBLEMS_BACK = 'design draft has check problems, sending them back'
+DRAFT_READY = 'design draft ready for review'
 
 
 WRAPPER_MARKER = 'autopilot-wrapper'

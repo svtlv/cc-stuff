@@ -133,7 +133,8 @@ class RestoredState(RestoreCase):
              'steps': [{'section': 'task iteration 1'}], 'limit': limit(), 'router_warned': True,
              'login': {'tool': 'claude', 'since': CLOCK - 60, 'first': None, 'qid': None},
              'network': {'tool': 'claude', 'since': CLOCK - 60, 'slept': 0, 'pauses': 1,
-                         'done': None, 'started': None}}
+                         'done': None, 'started': None},
+             'epic_file': 'docs/designs/20261210-cache.md'}
 
     @both_ways
     def test_every_key_of_a_lost_session_is_restored(self, start):

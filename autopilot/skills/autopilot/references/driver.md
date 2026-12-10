@@ -1080,6 +1080,7 @@ takes the state of the lost one over.
 | `stop_after`, `skip_external` | A queued stop and a review skip stay. |
 | `limit` | With `handled_by: autopilot`, the supervisor waits until the old `next_retry_at`, then starts the runner; a time in the past starts it at once. With `handled_by: ralphex`, only the record stays. A limit of another account is not restored (the two `session.json` differ for its `tool`, or for each part when it names none). |
 | `review_rounds`, `review_revised`, `review_reviewer` | The plan review continues in its round. |
+| `epic_file` | The epic path of a design session stays (from `design epic written: <path>` or the result line). |
 | `task_log`, `steps` | The report has the work of both supervisors. |
 | `router_warned` | The router warning of the run does not come again ("Grouped Updates"). The supervisor holds a warning that ends in `:` up to 2 s for its reason on the next line (a line that the runner wrapped), then posts one event. |
 | `login` | The supervisor goes on with the login pause and keeps its first status. A login pause of another account is not restored. |
