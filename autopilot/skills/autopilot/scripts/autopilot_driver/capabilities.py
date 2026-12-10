@@ -327,8 +327,8 @@ def codex_fallback_args(cli_args, design=True):
     return result + ['--codex'] + [f + '=:' for f in flags if design or f != flags[1]]
 
 
-def plan_review_pick(executor, offered, external_tool='codex', revised=0):
-    """The answer to the runner's "Review the plan before implementation?" when nobody replies.
+def plan_review_pick(executor, offered, external_tool='codex', revised=0, what='plans'):
+    """The answer to the runner's plan (or design, what='designs') review pick on no reply.
 
     The runner asks the question itself (External reviewer, Same agent, Skip review) and
     autopilot relays it; this recommendation only keeps an unattended flow moving, and the
@@ -346,7 +346,7 @@ def plan_review_pick(executor, offered, external_tool='codex', revised=0):
         return {'options': options, 'recommended': option, 'recommended_why': why}
 
     if revised:
-        return result(REVIEW_SKIP, 'one review round already revised the plan')
+        return result(REVIEW_SKIP, f'one review round already revised the {what[:-1]}')
     want = REVIEW_EXTERNAL
     names = {REVIEW_EXTERNAL: f'the external review tool ({external_tool})',
              REVIEW_SAME: f'the same agent ({executor}, read-only)'}
@@ -354,7 +354,7 @@ def plan_review_pick(executor, offered, external_tool='codex', revised=0):
         ok, why = offered.get(option, (False, 'not offered'))
         if ok:
             if option == want:
-                return result(option, f'{names[option]} reviews plans here')
+                return result(option, f'{names[option]} reviews {what} here')
             reason = offered.get(want, (False, 'not offered'))[1] or 'not offered'
             return result(option, f'{want} is not usable ({reason}); {names[option]} reviews instead')
     return result(REVIEW_SKIP, 'no reviewer is usable: ' + '; '.join(
