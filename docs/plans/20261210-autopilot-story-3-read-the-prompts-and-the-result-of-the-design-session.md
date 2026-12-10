@@ -108,9 +108,9 @@ Nothing starts these sessions on its own yet (Story 4 does). The story only chan
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] check each point of "Done when" of Story 3 against the tests: the draft file and its four actions, the review prompts with their defaults, the outcome lines, `Stop here`, the epic path in the state, and the `design` time
-- [ ] run the unit run once: `python3 scripts/run_tests.py`
-- [ ] run `python3 scripts/validate_plugins.py`
+- [x] check each point of "Done when" of Story 3 against the tests: the draft file and its four actions, the review prompts with their defaults, the outcome lines, `Stop here`, the epic path in the state, and the `design` time
+- [x] run the unit run once: `python3 scripts/run_tests.py`
+- [x] run `python3 scripts/validate_plugins.py`
 
 ### Task 6: Update documentation and records
 
