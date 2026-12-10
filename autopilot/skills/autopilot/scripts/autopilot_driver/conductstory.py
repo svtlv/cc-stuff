@@ -1,0 +1,384 @@
+"""The story stages of the conductor (Story 11): the plan and the run of each ready story.
+
+After `design start`, the conductor (`AP flow conduct`) goes on in the same process with the
+stories of the epic. `advance(conductor, rec, info)` makes one pass over them, with no worker,
+no chat and no model of its own:
+
+    ready story ──► worktree ──► plan ──────────────────────► run ──────────► ran
+    (ready_steps)   open_step    plan session, its prompts    run session     waits for the
+         │              │        (conductprompt, kind PLAN),  (start_run)     merge (Story 12)
+         │              │        plan check of its plan file      │
+         │              ▼                 ▼                       ▼
+         │      driver question: Stop the flow, and Try again or Plan again
+         ▼
+    a story that is done, failed or blocked in flow.json: stage `ended`
+
+Note: each box is one stage of the story record (`conductrec.story`). A pass does one step of
+each story, so a conductor that starts again continues each story at the stage of its record.
+
+Rules:
+- The start path: `flows.ready_steps` gives the stories to start (at most `MAX_ACTIVE` stories
+  are active). It is the one "next ready story" path, also after a merge (Story 12). A quiet or
+  finished flow starts nothing (`decide.flow_quiet`, `flowdone.flow_finished`).
+- Each step reads the story record and the story of `flow.json` first, and finds its earlier
+  work before a start: the worktree of a story in `planning`, the plan session of the story that
+  `superseded` does not name, and the run session that the run-step journal marked in
+  `flow.json`. A kill between a start and the record write starts no second plan or run.
+- A resume (`AP resume`) makes a new session with `restore_from`: each pass reads
+  `guard.newest` of the plan session and of the run session and stores the new id.
+- The conductor takes no decision on the scope of a story: the prompts of a plan session go to
+  `conductprompt` (the rules of the user, a decision model or a queue question).
+- A plan session with a long usage limit (`limit.handled_by = agent`) is not lost: no question.
+- A failed start, a plan that `plan check` refuses or a lost plan session gets one driver
+  question with fixed text and ids only (`ask`); only that story waits for its answer.
+- The conductor reads the sessions through their `state.json` only. It calls no `wake.deliver`.
+
+Layer: it imports `common`, `conductprompt`, `conductrec`, `decide`, `flowdone`, `flows`,
+`guard`, `plancheck`, `plancmd`, `questions`, `runcmd`, `steps` and `watch`. Only `conductor`
+imports it.
+"""
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+
+from . import (
+    common, conductprompt, conductrec, decide, flowdone, flows, guard, plancheck, plancmd,
+    questions, runcmd, steps)
+from .watch import answer_pending
+
+LABEL = conductrec.LABEL        # the sender of a driver question of the conductor: `driver`
+ASK_KEY = 'recovery'            # its decision key, as the driver questions of the design stage
+PLAN = conductprompt.PLAN
+STOP_FLOW, TRY_AGAIN, PLAN_AGAIN = 'Stop the flow', 'Try again', 'Plan again'
+ENDED = ('done', 'failed', 'blocked')  # a story of flow.json that needs no stage any more
+USABLE = ('ready', 'warnings')  # the verdicts of `plan check` that the runner can run
+ERROR_CHARS = 300
+ASKS = {  # why: (options, reason)
+    'worktree': ([STOP_FLOW, TRY_AGAIN],
+                 'the worktree of the story did not open; the flow decision log has the reason'),
+    'plan-start': ([STOP_FLOW, TRY_AGAIN],
+                   'the plan session of the story did not start; the flow decision log has the '
+                   'reason'),
+    'plan': ([STOP_FLOW, PLAN_AGAIN],
+             'the driver never runs a plan that the runner cannot use; a new plan session '
+             'starts again'),
+    'run-start': ([STOP_FLOW, TRY_AGAIN],
+                  'the run of the story did not start; the flow decision log has the reason'),
+}
+FAILED_STARTS = (SystemExit, flows.FlowError, common.LockTimeout, OSError)
+
+
+def ask_text(why, flow, sid, session=None):
+    """The fixed text of a driver question of a story: ids only, no repository text."""
+    if why == 'worktree':
+        return (f'The conductor of flow {flow} could not open the worktree of story {sid}. '
+                'Stop the flow, or try again?')
+    if why == 'plan-start':
+        return (f'The conductor of flow {flow} could not start the plan session of story {sid}. '
+                'Stop the flow, or try again?')
+    if why == 'run-start':
+        return (f'The conductor of flow {flow} could not start the run of story {sid}. '
+                'Stop the flow, or try again?')
+    return (f'The plan session {session} of story {sid} of flow {flow} ended with no plan that '
+            'the runner can use. Stop the flow, or plan again?')
+
+
+def note(flow, text, reason=None, **extra):
+    common.log_decision(common.flow_dir(flow), kind='note', by='autopilot', text=text,
+                        reason=reason, **extra)
+
+
+def error_of(output):
+    """The error text that `common.die` printed (its last JSON line), or the last line."""
+    for line in reversed(output.strip().splitlines()):
+        with contextlib.suppress(ValueError):
+            data = json.loads(line)
+            if isinstance(data, dict) and data.get('error'):
+                return common.one_line(data['error'])[:ERROR_CHARS]
+    lines = output.strip().splitlines()
+    return common.one_line(lines[-1])[:ERROR_CHARS] if lines else 'no error text'
+
+
+def problem_of(exc, output):
+    return error_of(output) if isinstance(exc, SystemExit) \
+        else common.one_line(exc)[:ERROR_CHARS] or type(exc).__name__
+
+
+def state_of(sid):
+    return common.read_json(conductprompt.session_folder(sid) / 'state.json', {}) or {}
+
+
+def plan_sessions(flow, sid, superseded=()):
+    """The ids of the plan sessions of story sid, oldest first: each first session of a chain
+    (a resume has `restore_from`) of kind `plan` with no mode, and none whose chain has a
+    session that `superseded` names."""
+    metas, gone = guard.session_metas(), set(superseded or ())
+    out = []
+    for s in flows.flow_sessions(flow):
+        meta = metas.get(s['session']) or {}
+        if meta.get('kind') == 'plan' and not meta.get('mode') \
+                and str(meta.get('step')) == sid and not meta.get('restore_from') \
+                and not guard.chain(s['session'], metas) & gone:
+            out.append(s['session'])
+    return out
+
+
+def advance(conductor, rec, info):
+    """One pass over the stories of the flow: None to go on, else the result of the process
+    (the stop path)."""
+    flow = conductor.flow
+    if decide.flow_quiet(flow) or flowdone.flow_finished(info):
+        return None
+    conductprompt.catch_up(flow, rec, kind=PLAN)
+    ready = flows.ready_steps(info)
+    known = (rec or {}).get('stories') or {}
+    for sid, step in (info.get('steps') or {}).items():
+        story = conductrec.story(rec, sid)
+        if sid in ready and (sid not in known or story['stage'] == 'ended'):
+            story = begin(flow, sid, story, sid in known)
+        elif sid not in known:
+            continue  # not started by the conductor, and not ready
+        out = visit(conductor, sid, step, story, rec, info, ready)
+        if out is not None:
+            return out
+    return None
+
+
+def begin(flow, sid, story, again):
+    """Write the story record of a ready story before its first step. A story that ended and
+    is queued again starts with a new plan session: the old one is superseded."""
+    old = story['plan_session']
+    superseded = story['superseded'] + ([old] if old and old not in story['superseded'] else [])
+    story = conductrec.update_story(flow, sid, stage='worktree', plan_session=None,
+                                    plan_file=None, run_session=None, ask=None, decision=None,
+                                    limit_rule=None, superseded=superseded)
+    note(flow, f'the conductor starts story {sid}' + (' again' if again else ''),
+         'the story is ready: its dependencies are done and a slot is free')
+    return story
+
+
+def visit(conductor, sid, step, story, rec, info, ready):
+    """One step of the story sid; None, or the result of the stop path."""
+    flow = conductor.flow
+    state = step.get('state') or 'queued'
+    if state in ENDED:
+        if story['stage'] != 'ended':
+            conductrec.update_story(flow, sid, stage='ended')
+            note(flow, f'story {sid} is {state}: the conductor ends its stages',
+                 'the state of the story in flow.json')
+        return None
+    if story['ask']:
+        return wait_ask(conductor, sid, story)
+    if story['stage'] == 'worktree':
+        return worktree(conductor, sid, step, ready)
+    if story['stage'] == 'plan':
+        return plan(conductor, sid, step, story, rec, info)
+    if story['stage'] == 'run':
+        return run(conductor, sid, step, story, info)
+    return None  # `ran`: the story waits for its merge (Story 12)
+
+
+# the worktree ----------------------------------------------------------------------------------
+
+def worktree(conductor, sid, step, ready):
+    """`design worktree` of the story (journaled: a second call reuses the open worktree)."""
+    flow = conductor.flow
+    state = step.get('state') or 'queued'
+    if state != 'queued' and step.get('worktree'):  # planning: the worktree is open
+        conductrec.update_story(flow, sid, stage='plan')
+        return None
+    if state == 'queued' and sid not in ready:
+        return None  # no free slot now: the next pass tries again
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            made = steps.open_step(flow, sid)
+    except FAILED_STARTS as exc:
+        sys.stdout.write(out.getvalue())
+        note(flow, f'the conductor could not open the worktree of story {sid}',
+             problem_of(exc, out.getvalue()))
+        return ask(conductor, sid, 'worktree')
+    sys.stdout.write(out.getvalue())
+    conductrec.update_story(flow, sid, stage='plan')
+    note(flow, f"the conductor opened the worktree of story {sid}: {made.get('worktree')}",
+         'design worktree' + (' (reused)' if made.get('reused') else ''))
+    return None
+
+
+# the plan ----------------------------------------------------------------------------------------
+
+def plan(conductor, sid, step, story, rec, info):
+    """Find or start the plan session of the story, hand its prompts to `conductprompt` and
+    check its plan file."""
+    flow, wt = conductor.flow, step.get('worktree')
+    if not wt:
+        conductrec.update_story(flow, sid, stage='worktree')
+        return None
+    first = story['plan_session']
+    if not first:
+        found = plan_sessions(flow, sid, story['superseded'])
+        first = found[-1] if found else start_plan(conductor, sid, wt, info)
+        if first is None:
+            return None  # the start failed: the driver question waits
+        conductrec.update_story(flow, sid, plan_session=first)
+        if found:
+            note(flow, f'the conductor follows the plan session {first} of story {sid}',
+                 'the session started before the conductor wrote its record')
+    newest = follow(flow, sid, 'plan_session', first)
+    sdir = conductprompt.session_folder(newest)
+    st = state_of(newest)
+    status = st.get('status')
+    waiting = st.get('waiting') if status == 'waiting' else None
+    if waiting and not answer_pending(sdir, st):
+        out = conductprompt.handle(flow, newest, waiting, rec, PLAN)
+        if out.get('did') == 'stop':
+            return conductor.stop(out.get('reason') or PLAN.stop_reason)
+        return None
+    if status == 'done':
+        return plan_done(conductor, sid, wt, newest, st)
+    if status == 'failed' and (st.get('limit') or {}).get('handled_by') == 'agent':
+        if not conductprompt.logged(flow, kind='note', session=newest, limit=True):
+            note(flow, f'the plan session {newest} of story {sid} waits for a long usage limit',
+                 'the session resumes after the reset ("Long Limits")', session=newest,
+                 limit=True)
+        return None
+    if status in ('failed', 'stopped'):
+        note(flow, f'the plan session {newest} of story {sid} is {status}',
+             'the conductor never guesses a plan')
+        return ask(conductor, sid, 'plan', newest)
+    return None
+
+
+def start_plan(conductor, sid, wt, info):
+    """Start the plan session of the story in its worktree; its id, or None when it did not
+    start (one driver question then, not a crash loop)."""
+    flow, out = conductor.flow, io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), decide.in_folder(wt):
+            first = plancmd.start_plan(flow, sid, list(info.get('cli_args') or ()))
+    except FAILED_STARTS as exc:
+        sys.stdout.write(out.getvalue())
+        note(flow, f'the conductor could not start the plan session of story {sid}',
+             problem_of(exc, out.getvalue()))
+        ask(conductor, sid, 'plan-start')
+        return None
+    sys.stdout.write(out.getvalue())
+    note(flow, f'the conductor started the plan session {first} of story {sid}',
+         'the plan stage of the story')
+    return first
+
+
+def plan_done(conductor, sid, wt, newest, st):
+    """The plan session is done: its plan file must pass `plan check`, else one driver
+    question (`Plan again` supersedes the session)."""
+    flow, rel = conductor.flow, st.get('plan_file')
+    verdict = 'no plan file'
+    path = Path(wt) / rel if rel else None
+    if path is not None and path.is_file():
+        with decide.in_folder(wt):  # plan check reads the folder of the plans from Git
+            verdict = plancheck.check_plan(path)['verdict']
+    if verdict in USABLE:
+        conductrec.update_story(flow, sid, stage='run', plan_file=rel)
+        note(flow, f'the plan session {newest} of story {sid} wrote the plan {rel}',
+             f'plan check: {verdict}')
+        return None
+    note(flow, f'the plan of story {sid} fails plan check', f'plan check: {verdict}')
+    return ask(conductor, sid, 'plan', newest)
+
+
+def follow(flow, sid, field, session):
+    """The newest session of the chain of session (a resume replaces it); the story record
+    keeps its id."""
+    newest = guard.newest(session)
+    if newest != session:
+        conductrec.update_story(flow, sid, **{field: newest})
+        note(flow, f'the conductor follows the session {newest} of story {sid}',
+             f'it resumes the session {session}')
+    return newest
+
+
+# the run ------------------------------------------------------------------------------------------
+
+def run(conductor, sid, step, story, info):
+    """Start the run of the story with its plan (once) and watch it to its end."""
+    flow = conductor.flow
+    first = story['run_session']
+    if not first:
+        if step.get('state') == 'running' and step.get('session'):
+            first = step['session']  # the run-step journal marked it before a kill
+        else:
+            first = start_run(conductor, sid, step, story, info)
+            if first is None:
+                return None
+        conductrec.update_story(flow, sid, run_session=first)
+    newest = follow(flow, sid, 'run_session', first)
+    if state_of(newest).get('status') == 'done':
+        conductrec.update_story(flow, sid, stage='ran')
+        note(flow, f'the run {newest} of story {sid} is done: the story waits for its merge',
+             'the run session ended done')
+    return None
+
+
+def start_run(conductor, sid, step, story, info):
+    """`run --step` of the story in its worktree (the run-step journal makes it idempotent);
+    the session id, or None when it did not start (one driver question then)."""
+    flow, out = conductor.flow, io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), decide.in_folder(step.get('worktree') or '.'):
+            started = runcmd.start_run(flow, sid, story['plan_file'],
+                                       list(info.get('cli_args') or ()))
+    except FAILED_STARTS as exc:
+        sys.stdout.write(out.getvalue())
+        note(flow, f'the conductor could not start the run of story {sid}',
+             problem_of(exc, out.getvalue()))
+        ask(conductor, sid, 'run-start')
+        return None
+    sys.stdout.write(out.getvalue())
+    note(flow, f"the conductor started the run {started['session']} of story {sid}",
+         f"the plan {story['plan_file']}" + (' (resumed)' if started.get('resumed') else ''))
+    return started['session']
+
+
+# the driver questions of a story ---------------------------------------------------------------
+
+def ask(conductor, sid, why, session=None):
+    """Ask the driver question `why` of the story once (an open one with the same text is
+    reused); only this story waits for its answer."""
+    flow = conductor.flow
+    text = ask_text(why, flow, sid, session)
+    found = [q for q in flows.flow_questions(flow)
+             if q.get('from') == LABEL and q.get('question') == text and flows.unanswered(q)]
+    qid = found[0]['qid'] if found else None
+    if qid is None:
+        if decide.flow_quiet(flow):  # right before: questions.add reopens a done flow
+            return conductor.result('quiet', reason='the flow is quiet')
+        options, reason = ASKS[why]
+        qid = questions.add(flow, LABEL, text, reason, ASK_KEY, options=options, kind='choice',
+                            recommend=1)['qid']
+        note(flow, f'asked the driver question {qid} of story {sid}', reason, question=qid)
+    conductrec.update_story(flow, sid, ask={'qid': qid, 'why': why, 'session': session})
+    return None
+
+
+def wait_ask(conductor, sid, story):
+    """Act on the answer to the driver question of the story: `Try again` clears it, `Plan
+    again` supersedes the plan session, each other answer runs the stop path."""
+    flow, asked = conductor.flow, story['ask']
+    q = conductprompt.find_question(flow, asked.get('qid'))
+    if q is not None and flows.unanswered(q):
+        return None
+    answer = conductprompt.chosen(q)
+    if answer not in (TRY_AGAIN, PLAN_AGAIN):
+        return conductor.stop(f"the driver question {asked.get('qid')}: {answer or 'no answer'}")
+    fields = {'ask': None}
+    if answer == PLAN_AGAIN:
+        old = [s for s in (story['plan_session'], asked.get('session'))
+               if s and s not in story['superseded']]
+        fields.update(stage='plan', plan_session=None, plan_file=None,
+                      superseded=story['superseded'] + sorted(set(old)))
+    conductrec.update_story(flow, sid, **fields)
+    note(flow, f"the answer to the driver question {asked.get('qid')} of story {sid}: {answer}",
+         'the conductor goes on', question=asked.get('qid'))
+    return None
