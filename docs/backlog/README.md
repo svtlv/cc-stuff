@@ -70,7 +70,15 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Count an answer in the session inbox as not final in the prompt check of a decision](20261210-autopilot-decision-check-inbox-answer.md) (P2).
   A correct answer of a decision model can settle `gave-up` before the supervisor reads its inbox.
 - [Restart a lost conductor in flow recover, not a chat design worker](20261210-autopilot-recover-lost-conductor.md) (P2).
-  `flow recover` offers a new chat design worker for a dead conductor; it must restart the conductor.
+  `flow recover` gives only a reason for a dead conductor; it must give the action that restarts it.
+- [Resume a run of the conductor at the reset of a long usage limit](20261210-autopilot-conductor-resume-limit-at-reset.md) (P2).
+  With no chat, a story run that fails on a long limit gets only a `run-failed` question, not a resume at the reset.
+- [Make the decision budget of a flow fit an epic with many stories](20261210-autopilot-decision-budget-per-story.md) (P2).
+  30 decision starts for the flow run out after 4 to 6 story plans; then the timer stops the whole flow.
+- [Give the recommend test time before its auto answer](20261210-autopilot-recommend-test-deadline-race.md) (P3).
+  Its 2 s question deadline passes before the `recommend` process starts, also when the test runs alone.
+- [Show the flow live in the orchestrator chat, for each host](20261210-autopilot-live-flow-view-in-chat.md) (P2).
+  One snapshot feeds a Claude Code mod, a live Orca board, a Codex status line and `AP flow top`, with no model tokens.
 
 ## Later (`worth: later`)
 

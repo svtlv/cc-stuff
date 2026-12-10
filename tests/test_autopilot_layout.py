@@ -60,7 +60,7 @@ SUPERVISOR_METHODS = {
     'network': ['wait_out_network', 'wait_restored_network', 'network_pause', 'give_up_network',
                 'note_progress', 'end_network'],
     'prompts': ['send', 'detect_prompt', 'extract_draft', 'own_answer', 'handle_prompt',
-                'review_prompt', 'review_plan_file', 'process_inbox', 'take_switch',
+                'review_prompt', 'review_plan_file', 'process_inbox', 'take_stop', 'take_switch',
                 'take_answer', 'queue_answer_line', 'deliver', 'set_deadline', 'check_deadline',
                 'extend_pending', 'answer_at_deadline'],
     'progress': ['plan_progress', 'task_position', 'announce_step', 'agent_activity_age',

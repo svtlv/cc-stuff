@@ -336,6 +336,22 @@ class SafetyRules(unittest.TestCase):
         self.assertLess(text.index('Task 9'), text.index(layout.SAFETY_HEADING))
         self.assertLess(text.index(layout.SAFETY_HEADING), text.index('### Task 1'))
 
+    def test_a_plan_that_a_link_moved_out_of_the_root_gets_no_write(self):
+        root, elsewhere = Path(self.plan.parent) / 'wt', Path(self.plan.parent) / 'elsewhere'
+        (root / 'docs').mkdir(parents=True)
+        elsewhere.mkdir()
+        (elsewhere / 'plan.md').write_text(PLAN)
+        try:
+            (root / 'docs/plans').symlink_to(elsewhere)  # made after the check of the path
+        except (OSError, NotImplementedError):
+            self.skipTest('no symbolic links here')
+        with self.assertRaises(ValueError):
+            layout.ensure_safety_rules(root / 'docs/plans/plan.md', root)
+        self.assertEqual((elsewhere / 'plan.md').read_text(), PLAN)
+        inside = root / 'own.md'
+        inside.write_text(PLAN)
+        self.assertTrue(layout.ensure_safety_rules(inside, root))
+
     def test_a_plan_with_no_task_gets_it_at_the_end_and_a_missing_plan_nothing(self):
         self.assertFalse(layout.ensure_safety_rules(self.plan))
         self.assertFalse(self.plan.exists())

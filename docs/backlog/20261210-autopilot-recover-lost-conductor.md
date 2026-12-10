@@ -17,6 +17,8 @@ The right action is a restart of the conductor (`conductlaunch.start(flow, 'user
 
 With `driver_steps` off (the default until Story 14), no conductor runs, so no user sees this now. Found in Task 5 of Story 4 (plan `20261210-autopilot-story-4-let-the-driver-run-the-design-step.md`).
 
+Story 11 removed the chat worker: `recover.conducted` (`conductrec.owns`) gives no item for a part of a flow that its conductor owns, only its `why`, and `handoff.needed` skips the label `driver`. A `refused` record names `conductor.log` and `AP flow conduct` in the `why`. What is left: `flow recover` gives no action that restarts a lost conductor, so only the watchdog restarts it.
+
 ## Acceptance criteria
 
 - [ ] flow recover for a flow whose conductor.json is running or waiting with a dead pid gives one action that restarts the conductor (AP flow conduct, by user), not a chat worker.

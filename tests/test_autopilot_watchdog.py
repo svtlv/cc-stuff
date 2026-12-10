@@ -205,6 +205,28 @@ class Restart(CheckCase):
         self.assertEqual(self.record()['restarts'], watchdog.MAX_RESTARTS)
         self.assert_check(watchdog.SKIP, 'it is stopped', work=False)
 
+    def test_a_resume_that_a_kill_stopped_before_its_supervisor_registered(self):
+        """AP resume of a failed session: the new session has its session.json and no pid, and
+        the old session keeps `failed`. The check restarts the old one to finish the resume."""
+        self.story()
+        sdir = self.session(step='1', st={'status': 'failed'})
+        new = '20270115-02-run-half'
+        self.new_session(new, {'status': 'starting'}, step='1', restore_from=OLD)
+        common.write_json(sdir / 'ops' / 'resume.json', {
+            'kind': 'resume', 'params': {'session': OLD}, 'steps': list(control.RESUME_STEPS),
+            'done': {}, 'data': {'session': new}})
+        self.assert_check(watchdog.RESTARTED)
+        self.assertEqual(self.child.call_args[0][0], OLD)
+
+    def test_a_failed_session_with_no_half_started_resume_stays_alone(self):
+        self.story()
+        sdir = self.session(step='1', st={'status': 'failed'})
+        common.write_json(sdir / 'ops' / 'resume.json', {  # reserved: no session.json yet
+            'kind': 'resume', 'params': {'session': OLD}, 'steps': list(control.RESUME_STEPS),
+            'done': {}, 'data': {'session': '20270115-02-run-none'}})
+        self.assert_check(watchdog.SKIP, 'it is failed', work=False)
+        self.child.assert_not_called()
+
 
 REAL_START = conductlaunch.start
 

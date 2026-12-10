@@ -10,6 +10,12 @@ question, and the real watchdog pass (`conductwatch.watch_pass`) starts it again
 `Processes` starts real `flow conduct` processes: a busy one, an idle one and the detached start
 of `flow kind`.
 
+Story 11: the classes `StoryKill` and `StoryEndRule` run the story stages in a real conductor
+process. Its entry file is `STORY_ENTRY`, the real `flow conduct` with fake starts of the
+worktree, the plan session and the run (the fake runner): each start writes the session folder
+as the supervisor does. A plan session that shows a prompt is a `Supervisor` object of this
+process with `FakeProc`. The watchdog pass starts the same entry again.
+
 It starts and kills real processes, so the file is in INTEGRATION of scripts/run_tests.py. CI runs
 it; the plan of Story 4 runs it in CI only.
 """
@@ -23,7 +29,8 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
+SCRIPTS = ROOT / 'autopilot/skills/autopilot/scripts'
+sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
@@ -31,6 +38,7 @@ from autopilot_driver import (  # noqa: E402
     questions, supervisor, timing)
 from test_autopilot import python_tool  # noqa: E402
 from test_autopilot_conductor_prompt import FakeProc, SID  # noqa: E402
+from test_autopilot_conductor_story import PLAN_REL, PLAN_TEXT, STORIES  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
@@ -48,8 +56,57 @@ FAKE_CLAUDE = textwrap.dedent('''\
     ''')
 
 
-class KillCase(FlowRepo):
-    """A complex flow with `driver_steps = on`, its design session and real conductors."""
+# The entry of a story conductor: the real `flow conduct` with fake starts (the fake runner). Each
+# start writes the session folder as the supervisor does; the test makes the prompts and the end.
+STORY_ENTRY = textwrap.dedent('''\
+    import os, sys
+    from pathlib import Path
+    sys.path.insert(0, {scripts!r})
+    from autopilot_driver import cli, common, flows, plancmd, runcmd, steps, timing
+
+
+    def session(kind, sid, **meta):
+        root = common.make_dirs(common.state_root() / 'sessions')
+        name = f'20261210-13{{len(list(root.iterdir())) + 1:02d}}00-{{kind}}-s{{sid}}'
+        sdir = common.make_dirs(root / name / 'inbox').parent
+        common.write_json(sdir / 'session.json', {{
+            'kind': kind, 'target': f'story {{sid}}', 'repo': os.getcwd(), 'argv': ['ralphex'],
+            'flow': meta.pop('flow'), 'step': sid, 'queue_prompts': True,
+            'policy': timing.load_policy(), 'created': common.now(), **meta}})
+        common.write_json(sdir / 'state.json', {{
+            'status': 'running', 'pid': int(os.environ['FAKE_SESSION_PID']), 'seq': 0,
+            'events': []}})
+        return name
+
+
+    def open_step(flow, sid):
+        wt = common.make_dirs(Path(os.environ['FAKE_WORKTREES']) / sid)
+        flows.set_step(flow, sid, 'planning', reason='design worktree: the story starts')
+        flows.record_step(flow, sid, worktree=str(wt), branch=f'story/{{sid}}')
+        return {{'flow': flow, 'step': sid, 'worktree': str(wt), 'reused': False}}
+
+
+    def start_plan(flow, sid, cli_args=(), max_restarts=2, report=False, desc=None,
+                   no_context=False):
+        return session('plan', sid, flow=flow)
+
+
+    def start_run(flow, sid, plan, cli_args=(), max_restarts=5):
+        name = session('run', sid, flow=flow, target=plan)
+        flows.set_step(flow, sid, 'running', plan=plan, session=name)
+        return {{'session': name, 'step': sid}}
+
+
+    steps.open_step, plancmd.start_plan, runcmd.start_run = open_step, start_plan, start_run
+    sys.exit(cli.main())
+    ''')
+
+
+class ProcCase(FlowRepo):
+    """A complex flow with `driver_steps = on` and real conductor processes. `entry`: the entry
+    file of each conductor start (None: the real `autopilot.py`)."""
+
+    entry = None
 
     def setUp(self):
         super().setUp()
@@ -66,21 +123,13 @@ class KillCase(FlowRepo):
         self.addCleanup(patcher.stop)
         Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = on\n', encoding='utf-8')
         self.flow = flows.start_flow('complex', 'add a design step', str(self.repo))['flow']
-        self.sdir = self.state / 'sessions' / SID
-        (self.sdir / 'inbox').mkdir(parents=True)
-        common.write_json(self.sdir / 'session.json', {
-            'kind': 'plan', 'mode': 'design', 'target': 'add a design step',
-            'repo': str(self.repo), 'argv': ['ralphex'], 'flow': self.flow,
-            'queue_prompts': True, 'policy': timing.load_policy(), 'created': common.now()})
-        self.sup = supervisor.Supervisor(self.sdir)
-        self.addCleanup(self.sup.log.close)
-        self.sup.proc = FakeProc()
-        self.sup.save()
         self.procs = []
         real = conductlaunch.jobs.launch_job
 
-        def launch_job(*args, **kwargs):  # keep the handle: the test kills and reaps the process
-            job = real(*args, **kwargs)
+        def launch_job(argv, *args, **kwargs):  # keep the handle: the test kills and reaps it
+            if self.entry is not None:
+                argv = [self.entry if a == str(common.SCRIPT) else a for a in argv]
+            job = real(argv, *args, **kwargs)
             self.procs.append(job.proc)
             return job
         patcher = mock.patch.object(conductlaunch.jobs, 'launch_job', launch_job)
@@ -131,10 +180,14 @@ class KillCase(FlowRepo):
 
     def restart(self):
         """The real watchdog pass starts the lost conductor again."""
+        before = len(self.procs)
         found = conductwatch.watch_pass()[conductwatch.key(self.flow)]
         self.assertEqual(found[0], conductwatch.RESTARTED, found)
-        self.assertEqual(len(self.procs), 2)
+        self.assertEqual(len(self.procs), before + 1)
         return self.started()
+
+    def last_line(self):
+        return json.loads(self.output().strip().splitlines()[-1])
 
     # the flow -----------------------------------------------------------------------------------
 
@@ -144,6 +197,23 @@ class KillCase(FlowRepo):
     def flow_questions(self, **match):
         return [q for q in flows.flow_questions(self.flow)
                 if all(q.get(k) == v for k, v in match.items())]
+
+
+class KillCase(ProcCase):
+    """A complex flow with `driver_steps = on`, its design session and real conductors."""
+
+    def setUp(self):
+        super().setUp()
+        self.sdir = self.state / 'sessions' / SID
+        (self.sdir / 'inbox').mkdir(parents=True)
+        common.write_json(self.sdir / 'session.json', {
+            'kind': 'plan', 'mode': 'design', 'target': 'add a design step',
+            'repo': str(self.repo), 'argv': ['ralphex'], 'flow': self.flow,
+            'queue_prompts': True, 'policy': timing.load_policy(), 'created': common.now()})
+        self.sup = supervisor.Supervisor(self.sdir)
+        self.addCleanup(self.sup.log.close)
+        self.sup.proc = FakeProc()
+        self.sup.save()
 
     def design_sessions(self):
         return sorted(d.name for d in (self.state / 'sessions').iterdir()
@@ -231,6 +301,200 @@ class KillAndRestart(KillCase):
         self.assertIn(flows.load_flow(self.flow)['state'], flows.STOP_STATES)
         self.assertEqual(conductwatch.watch_pass()[conductwatch.key(self.flow)][0],
                          conductwatch.SKIP)  # a stopped record starts nothing
+
+
+class StoryCase(ProcCase):
+    """The flow after `design start`: stories A (1), B (2, needs A) and C (3) are queued, and
+    the record is at the step `stories`. Each conductor runs STORY_ENTRY."""
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name)
+        self.worktrees = base / 'wt'
+        self.entry = str(base / 'story_conductor.py')
+        Path(self.entry).write_text(STORY_ENTRY.format(scripts=str(SCRIPTS)), encoding='utf-8')
+        extra = {'FAKE_WORKTREES': str(self.worktrees), 'FAKE_SESSION_PID': str(os.getpid())}
+        self.env.update(extra)
+        patcher = mock.patch.dict(os.environ, extra)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        epic = self.repo / EPIC
+        epic.parent.mkdir(parents=True, exist_ok=True)
+        epic.write_text(STORIES, encoding='utf-8')
+        flows.set_design(self.flow, epic, str(self.repo))  # `design start` queues the stories
+        conductrec.update(self.flow, state='running', stage='stories', step='stories')
+        self.sups = []
+
+    # the stories --------------------------------------------------------------------------------
+
+    def story(self, sid):
+        return conductrec.story(self.record(), sid)
+
+    def stories_at(self, stage, *sids):
+        """The session field of stage (`plan` or `run`) of each story in sids, when each has
+        one."""
+        found = [self.story(sid)[f'{stage}_session'] for sid in sids]
+        return found if all(found) else None
+
+    def sessions(self, kind, sid):
+        """The names of the sessions of kind of story sid."""
+        metas = {d.name: common.read_json(d / 'session.json', {}) or {}
+                 for d in (self.state / 'sessions').iterdir()}
+        return sorted(name for name, meta in metas.items()
+                      if meta.get('kind') == kind and meta.get('step') == sid)
+
+    def end(self, name, **fields):
+        """The session ends done (the fake runner wrote its result)."""
+        sdir = self.state / 'sessions' / name
+        st = common.read_json(sdir / 'state.json', {}) or {}
+        common.write_json(sdir / 'state.json', dict(st, status='done', waiting=None, **fields))
+
+    def end_plan(self, sid):
+        """The plan session of story sid writes its plan file and ends done."""
+        path = self.worktrees / sid / PLAN_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(PLAN_TEXT, encoding='utf-8')
+        self.end(self.story(sid)['plan_session'], plan_file=PLAN_REL)
+
+    def merged(self, *sids):
+        """`design merge` (Story 12) sets the stories done. The live conductor writes flow.json
+        too, so the change is made under the flow lock."""
+        with flows.edit_flow(self.flow) as info:
+            for sid in sids:
+                info['steps'][sid]['state'] = 'done'
+
+    def draft(self, name):
+        """The plan session shows its draft (a `Supervisor` object of this process)."""
+        sdir = self.state / 'sessions' / name
+        sup = supervisor.Supervisor(sdir)
+        self.addCleanup(sup.log.close)
+        sup.proc = FakeProc()
+        sup.save()
+        (sdir / 'draft.md').write_text('# Plan\n\nThe draft.\n', encoding='utf-8')
+        sup.handle_prompt({'kind': 'draft', 'question': 'Accept this plan?',
+                           'actions': ['accept', 'revise', 'edited', 'reject'],
+                           'draft_file': str(sdir / 'draft.md'),
+                           'edited_file': str(sdir / 'draft.md'), 'problems_file': None})
+        return sup
+
+    def lease(self, name):
+        return common.read_json(self.state / 'sessions' / name / 'worker.json', {}) or {}
+
+    def assert_one_start(self, *sids):
+        """One plan session for each story in sids, at most one run, no decision model."""
+        for sid in sids:
+            with self.subTest(story=sid):
+                self.assertEqual(len(self.sessions('plan', sid)), 1)
+                self.assertLessEqual(len(self.sessions('run', sid)), 1)
+        root = decide.decisions_dir(self.flow)
+        self.assertFalse(root.is_dir() and any(root.iterdir()), 'no decision model starts')
+        self.assertFalse(self.mark.exists(), 'no decision CLI starts')
+
+    def claim(self):
+        return (flows.load_flow(self.flow).get('workers') or {}).get(conductrec.LABEL) or {}
+
+
+class StoryKill(StoryCase):
+
+    def test_a_kill_in_the_plan_stage_and_in_the_run_stage(self):
+        conductlaunch.start(self.flow, 'flow-kind')
+        self.started()
+        plan_a, plan_c = self.wait_for(lambda: self.stories_at('plan', '1', '3'),
+                                       'plan sessions of A and C')
+        self.assertNotIn('2', self.record()['stories'])  # B waits for A
+        sup = self.draft(plan_a)
+        [draft] = self.wait_for(lambda: self.flow_questions(kind='draft'), 'plan draft question')
+        self.assertEqual((draft['question'], draft['session']), ('Accept the plan draft?', plan_a))
+        handled = self.wait_for(lambda: self.record().get('handled'), 'handled prompt')
+        # the kill in the plan stage: the restart starts no second plan session or question
+        self.kill()
+        self.restart()
+        self.passes()
+        self.assert_one_start('1', '3')
+        self.assertEqual(len(self.flow_questions(kind='draft')), 1)
+        rec = self.record()
+        self.assertEqual(rec['handled'], handled)
+        self.assertEqual([self.story(sid)['plan_session'] for sid in ('1', '3')], [plan_a, plan_c])
+        self.assertEqual({sid: s['stage'] for sid, s in rec['stories'].items()},
+                         {'1': 'plan', '3': 'plan'})
+        self.assertEqual((self.claim()['stage'], self.claim()['state']), ('plan', 'active'))
+        for name in (plan_a, plan_c):
+            self.wait_for(lambda: self.lease(name).get('pid') == self.procs[-1].pid,
+                          f'watch lease of {name}')
+            self.assertEqual(self.lease(name).get('worker'), 'driver')
+        # the user accepts the draft; the plan session writes the plan: the run starts
+        questions.answer(draft['qid'], action='accept')
+        sup.process_inbox()
+        self.end_plan('1')
+        [run_a] = self.wait_for(lambda: self.stories_at('run', '1'), 'run of A')
+        self.wait_for(lambda: flows.load_flow(self.flow)['steps']['1'].get('state') == 'running',
+                      'A running')
+        # the kill in the run stage: the restart starts no second run
+        self.kill()
+        self.restart()
+        self.passes()
+        self.assert_one_start('1', '3')
+        self.assertEqual(self.sessions('run', '1'), [run_a])
+        self.assertEqual(self.sessions('run', '3'), [])
+        a = self.story('1')
+        self.assertEqual((a['stage'], a['run_session'], a['plan_file']), ('run', run_a, PLAN_REL))
+        self.assertEqual(flows.load_flow(self.flow)['steps']['1']['session'], run_a)
+        self.wait_for(lambda: self.lease(run_a).get('pid') == self.procs[-1].pid,
+                      'watch lease of the run')
+        self.assertEqual((self.claim()['stage'], self.claim()['state']), ('run', 'active'))
+        # the run ends: A waits for its merge, and the record waits
+        self.end(run_a)
+        self.wait_for(lambda: self.story('1')['stage'] == 'ran', 'A ran')
+        self.passes()
+        self.assertEqual((self.record()['state'], self.record()['step']), ('waiting', 'stories'))
+        self.assertEqual(len(self.procs), 3)
+
+
+class StoryEndRule(StoryCase):
+
+    def test_the_live_conductor_waits_until_each_story_ended(self):
+        conductlaunch.start(self.flow, 'flow-kind')
+        pid = self.started()
+        self.wait_for(lambda: self.stories_at('plan', '1', '3'), 'plan sessions of A and C')
+        self.end_plan('1')
+        self.end_plan('3')
+        runs = self.wait_for(lambda: self.stories_at('run', '1', '3'), 'runs of A and C')
+        for name in runs:
+            self.end(name)
+        self.wait_for(lambda: [self.story(sid)['stage'] for sid in ('1', '3')] == ['ran', 'ran'],
+                      'A and C ran')
+        # A and C wait for their merge, B for A: the record waits, the process stays alive
+        self.passes()
+        rec = self.record()
+        self.assertEqual((rec['state'], rec['step']), ('waiting', 'stories'))
+        self.assertNotIn('2', rec['stories'])
+        self.assertEqual(flows.load_flow(self.flow)['steps']['2']['state'], 'queued')
+        self.merged('1', '3')
+        # the same process starts B: its plan, then its run
+        self.wait_for(lambda: self.stories_at('plan', '2'), 'plan session of B')
+        self.end_plan('2')
+        [run_b] = self.wait_for(lambda: self.stories_at('run', '2'), 'run of B')
+        self.end(run_b)
+        self.wait_for(lambda: self.story('2')['stage'] == 'ran', 'B ran')
+        self.passes()
+        self.assertEqual(self.record()['state'], 'waiting')  # B waits for its merge
+        self.assertEqual(self.record()['pid'], pid)
+        self.merged('2')
+        proc = self.procs[-1]
+        proc.wait(timeout=WAIT_S)
+        last = self.last_line()
+        self.assertEqual((last['flow'], last['conductor']), (self.flow, 'done'))
+        rec = self.record()
+        self.assertEqual((rec['state'], rec['step']), ('done', 'done'))
+        self.assertEqual({sid: s['stage'] for sid, s in rec['stories'].items()},
+                         {'1': 'ended', '2': 'ended', '3': 'ended'})
+        self.assertEqual(len(self.procs), 1)
+        self.assert_one_start('1', '2', '3')
+        for sid in ('1', '2', '3'):
+            self.assertEqual(len(self.sessions('run', sid)), 1)
+        self.assertEqual(self.claim()['state'], 'released')
+        self.assertEqual(conductwatch.watch_pass()[conductwatch.key(self.flow)][0],
+                         conductwatch.SKIP)  # a done record starts nothing
 
 
 class Processes(FlowRepo):

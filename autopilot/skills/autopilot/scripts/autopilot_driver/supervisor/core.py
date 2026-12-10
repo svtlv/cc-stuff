@@ -443,6 +443,10 @@ class SupervisorCore(RestoreMixin):
         while True:
             if self.check_loss(force=True):
                 return  # a loss that ended the run: it is reported, and nothing starts
+            if self.take_stop():  # no runner starts after a stop that waits in the inbox
+                self.state['status'] = 'stopped'
+                self.report_stop(self.state.get('stopped_after'))
+                return
             rc = self.attempt()
             if self.lost:
                 return

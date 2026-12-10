@@ -107,7 +107,7 @@ a flow that no chat watches. It is also automation, not a user instruction:
 |---|---|
 | `autopilot: reattach to flow <flow> (no chat watches it): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order ("Sleep and Network Loss" in `recovery.md`) |
 | `autopilot: reattach to flow <flow> (a lost run needs you): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order |
-| `autopilot: reattach to flow <flow> (its conductor stopped): run flow next --flow <flow>, then post the missed updates` | The watchdog started the conductor 3 times with no progress ("The Conductor" in `driver.md`). Run `flow next`, then show the user the `recovery` line of the flow log. Do not start a design worker for the label `driver` |
+| `autopilot: reattach to flow <flow> (its conductor stopped): run flow next --flow <flow>, then post the missed updates` | The watchdog started the conductor 3 times with no progress ("The Conductor" in `driver.md`). Run `flow next`, then show the user the `recovery` line of the flow log. Do not start a chat worker (design or story) for the label `driver`: the conductor runs the design stage and the story stages |
 | `autopilot: reattach to flow <flow> (a lost run needs you): run watch-status` | A run with no `flow.json`: run `AP watch-status` and follow "Reattach" |
 
 **Note:** the line holds fixed text and the flow id only. The reason is in the

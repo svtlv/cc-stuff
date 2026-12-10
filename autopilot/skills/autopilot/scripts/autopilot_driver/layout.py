@@ -147,13 +147,20 @@ def lacks_safety_rules(plan):
     return not any(line.rstrip() == SAFETY_HEADING for line in lines)
 
 
-def ensure_safety_rules(plan):
+def ensure_safety_rules(plan, root=None):
     """Put the safety section into the plan, before its first task, once. True when it did.
+
+    root: a folder that the plan must stay in (a story run: its worktree). The plan is resolved
+    first and written at its real path, so a link that leads out of root (a link made after the
+    plan was checked) never gets a write: ValueError.
 
     A `##` heading right above the first task (`## Implementation Steps`) stays with its
     tasks: the section goes above it. The line ends of the file stay as they are.
     """
     plan = Path(plan)
+    if root is not None:
+        plan = plan.resolve()
+        plan.relative_to(Path(root).resolve())  # ValueError: outside the folder
     if not lacks_safety_rules(plan):
         return False
     lines = plan.read_bytes().decode('utf-8', 'surrogateescape').splitlines(keepends=True)

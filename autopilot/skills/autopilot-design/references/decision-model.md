@@ -1,10 +1,11 @@
 # Decision-Model Mode
 
 The conductor of a complex flow (`AP flow conduct`, the key `driver_steps =
-on`) runs the design stage with no worker and no chat. It starts a decision
-model for two events of the design stage. A decision model is a headless
-`claude -p` or `codex exec` that reads one job file and writes one result
-file ("The Decision Model" in `../../autopilot/references/driver.md`).
+on`) runs the design stage and the story stages with no worker and no chat.
+It starts a decision model for two events of the design stage and for three
+events of the story stages. A decision model is a headless `claude -p` or
+`codex exec` that reads one job file and writes one result file ("The
+Decision Model" in `../../autopilot/references/driver.md`).
 
 ```
 design session of the runner ─► open prompt ─► conductor
@@ -21,6 +22,24 @@ result line ─► design check ─► not ready ─► decision model, event de
 **Note:** the model sees only the open prompt or the not-ready epic. The user
 sees only the critical questions, in the queue of the flow. Each trivial answer
 shows as one `⏩` line in the chat.
+
+```
+plan session of a story ─► open prompt ─► conductor
+                                            ├─ the draft ─► queue question `Accept the plan draft?`
+                                            ├─ a review prompt ─► a rule of the user ─► answer
+                                            │                  └─ no rule ─► event review-choice
+                                            └─ a clarifying question ─► event plan-prompt
+
+run session of a story ─► failed ─► conductor
+                                      ├─ a limit in the external review and `rule: skip-review`
+                                      │     ─► the run starts again with no external review
+                                      └─ else ─► event run-failed ─┬─ AP resume ─► fixed
+                                                                   └─ question ─► asked
+```
+**Note:** the conductor answers a prompt from a rule of the user with no
+model. A decision model gets only the prompts and the failed runs that no
+rule settles. The answer of a `run-failed` question starts one more
+`run-failed` job that applies it.
 
 The job file names this reference in its section "The Skill Text". Read this
 file first, then do the job.
@@ -39,7 +58,10 @@ file first, then do the job.
   job. The driver checks each outcome against the real state. A wrong claim
   counts as `gave-up`.
 - Make no commit, no push and no change to a branch. `design start` commits
-  the epic later on `epic/<slug>`.
+  the epic later on `epic/<slug>`. The planner and the runner commit the work
+  of a story.
+- A job of a story never changes the plan, the code or the scope of the story
+  on its own. Only an answer of the user can name such a change.
 
 ## Event `design-prompt`
 
@@ -111,6 +133,99 @@ event text gives the problems of `design check`.
 | A dependency cycle, a dependency on an unknown step, a duplicate step id | Design | Critical question |
 | No steps | Design | Critical question |
 
+## Event `plan-prompt`
+
+The plan session of a story waits on one prompt. The job gives the `session`
+and `prompt` ids. The event text gives the question and its options. The
+model runs in the worktree of the story.
+
+The conductor answers some prompts itself. The supervisor answers a login
+prompt and `Continue with plan implementation?`. The plan draft goes to the
+queue. A review pick and a findings question follow the rules of the user,
+else they get the event `review-choice`. So a `plan-prompt` job holds a
+clarifying question of the planner.
+
+1. Read the question and its options. Read the story in the epic of the flow
+   (`docs/designs/`): its text, its `**Done when:**` line and its
+   `**Depends on:**` line. When a fact is missing, read the context files and
+   the code that the question touches. Each recommendation rests on facts.
+2. Find the kind of the question with the table of "Step 3 — Clarifying
+   Questions" in `SKILL.md`, as for `design-prompt`. One more rule applies:
+   an answer that changes the scope of the story (its text, its `Done when`
+   or its dependencies) is always critical. When in doubt, the question is
+   critical.
+3. A trivial question: answer the prompt with `AP answer <session> --prompt
+   <prompt> ... --by agent --reason "<why, one line>"` and the answer flags
+   of `design-prompt`. The conductor logs the `⏩` line. Write the outcome
+   `answered`.
+4. A critical question: do not answer the prompt. Add one question with the
+   `question add` line of the job (`--session` and `--prompt`), the number of
+   the recommended option and the reason. Write the outcome `asked` with the
+   `qid` of the question.
+5. When no option fits and no question can help, write `gave-up`.
+
+## Event `review-choice`
+
+The plan session of a story waits on a prompt of its plan review: the
+reviewer pick (`Review the plan before implementation?`) or the findings
+question (`Which findings should be applied?`). The job gives the `session`
+and `prompt` ids. The event text gives the question, its options and the
+default answer of the runner.
+
+The conductor answers these prompts with no model when a rule of the user
+applies (`rule: skip-plan-review`, `rule: reviewer claude|codex`). So a
+`review-choice` job holds a review prompt that no rule answers.
+
+1. Read "The Rules of the User" of the job. An entry of the user that settles
+   the choice makes it trivial: answer with it.
+2. The reviewer pick: answer with the default answer of the event text. The
+   runner asks again after each review round that changed the plan: answer
+   `Skip review` then, unless an entry of the user asks for one more round.
+   Answer only with an option that the prompt offers: `--text "External
+   reviewer"`, `--text "Same agent"` or `--text "Skip review"`.
+3. The findings question: read the plan file of the session and each
+   finding. Apply a finding that fixes a real problem of the plan inside the
+   scope of the story. Drop a finding that is noise or that the plan settles
+   already. Answer with `--text "1,3"`, a range such as `--text "2-4"`,
+   `--text "All findings"` or `--text "None"`. The reason names the numbers
+   applied and the numbers dropped.
+4. A finding that changes the scope of the story, its architecture or an
+   earlier wish of the user is critical. Add one question bound to the
+   prompt (`--session`, `--prompt`) with a recommendation, and write `asked`.
+5. Answer with `--by agent` and write the outcome `answered`. When no option
+   fits, write `gave-up`.
+
+## Event `run-failed`
+
+The run session of a story ended `failed`: the supervisor gave up after its
+restarts, or a long usage limit stopped the run. The job gives the `story`
+and the `session` (the failed run). The event text gives the last error, the
+limit and, in a follow-up job, the answer of the user.
+
+1. Read the state and the log of the run: `AP watch-status <session>` and
+   `AP flow status`.
+2. A cause that a resume fixes (a lost process, a network error, a time
+   limit, a usage limit that is over): run `AP resume <session>`. Write the
+   outcome `fixed`. The driver checks that a newer run of the story exists,
+   and the conductor follows it.
+3. A cause that needs a change of the plan, of the code or of the setup:
+   never change them. Add one critical question with the `question add` line
+   of the job: two or more `--option` flags, a recommendation and the reason.
+   Write the outcome `asked` with its `qid`.
+4. A long usage limit (the reset is hours away): do not wait in the model,
+   and do not resume before the reset. Ask the user with the options `Resume
+   after the reset` and `Stop the story`, and recommend `Resume after the
+   reset`. In this mode no chat resumes the run at the reset. A limit in the
+   external review with `rule: skip-review` never comes here: the conductor
+   starts the run again with no external review.
+5. A follow-up job: the event text holds the lines `The last decision asked:`
+   and `The answer:`. Apply the answer: run `AP resume <session>`, or make the
+   fix that the answer names and then resume. Do not ask the same question
+   again. For `Resume after the reset` before the reset time, write
+   `gave-up`: the driver asks the user. A stop answer (`Stop the story`,
+   `Stop the flow`) starts no job: the conductor stops the flow.
+6. When no resume and no question can help, write `gave-up`.
+
 ## Convert an svtlv Design
 
 An svtlv design has `### Step` sections with no `**Depends on:**` line, and
@@ -130,9 +245,10 @@ question 4 of the epic). The user or the chat starts it for the file.
 
 ## The Outcomes
 
-| Outcome | `design-prompt` | `design-format` |
-|---|---|---|
-| `answered` | The prompt has the answer of `AP answer --by agent` | Not allowed |
-| `fixed` | Not allowed | `design check` gives `ready` |
-| `asked` | One question bound to the prompt, with a recommendation | One question with options and a recommendation |
-| `gave-up` | No option fits: the driver asks the user | No fix and no question helps: the driver asks the user |
+| Event | `answered` | `fixed` | `asked` | `gave-up` |
+|---|---|---|---|---|
+| `design-prompt` | The prompt has the answer of `AP answer --by agent` | Not allowed | One question bound to the prompt, with a recommendation | No option fits: the driver asks the user |
+| `design-format` | Not allowed | `design check` gives `ready` | One question with options and a recommendation | No fix and no question helps: the driver asks the user |
+| `plan-prompt` | The prompt has the answer of `AP answer --by agent` | Not allowed | One question bound to the prompt, with a recommendation | No option fits: the driver asks the user |
+| `review-choice` | The review prompt has the answer of `AP answer --by agent` | Not allowed | One question bound to the prompt, with a recommendation | No option fits: the driver asks the user |
+| `run-failed` | Not allowed | A newer run of the story exists (`AP resume`) | One question with options and a recommendation | No resume and no question helps: the driver asks the user |

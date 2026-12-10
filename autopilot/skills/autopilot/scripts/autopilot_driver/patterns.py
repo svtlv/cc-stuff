@@ -132,6 +132,7 @@ REVIEW_LINE_RE = re.compile(
 # name the design and the epic. Only a session with a design mode reads these (scan_review).
 DESIGN_REVIEW_PICK_Q = 'Review the design before planning?'
 START_STORY_Q = 'Start the first story now?'
+PLAN_CONTINUE_Q = 'Continue with plan implementation'  # the supervisor answers it `no`
 STOP_HERE = 'Stop here'
 DESIGN_FINDINGS_END_RE = re.compile(
     r'^--- .+ ---$|' + re.escape(REVIEW_APPLY_Q) + '|' + re.escape(DESIGN_REVIEW_PICK_Q)

@@ -181,7 +181,9 @@ class JobTest(unittest.TestCase):
                 self.assertIsNone(secret_in(job(event=event, subject=subject_of(event))))
 
 
-SKILL_EVENTS = ('design-prompt', 'design-format')
+DESIGN_EVENTS = ('design-prompt', 'design-format')
+STORY_EVENTS = ('plan-prompt', 'review-choice', 'run-failed')  # Story 11
+SKILL_EVENTS = DESIGN_EVENTS + STORY_EVENTS
 REFERENCE = ROOT / 'autopilot/skills/autopilot-design/references/decision-model.md'
 
 
@@ -198,7 +200,8 @@ def plugin_copy(folder):
 
 
 class SkillTextTest(unittest.TestCase):
-    """Story 4: the job of `design-prompt` and `design-format` names the decision-model text."""
+    """Story 4: the job of `design-prompt` and `design-format` names the decision-model text.
+    Story 11: so does the job of `plan-prompt`, `review-choice` and `run-failed`."""
 
     def setUp(self):
         patcher = unittest.mock.patch.dict(os.environ)
@@ -207,9 +210,27 @@ class SkillTextTest(unittest.TestCase):
         for name in decidejob.ROOT_VARS:
             os.environ.pop(name, None)
 
-    def test_only_the_design_events_have_the_flag(self):
+    def test_only_the_design_and_story_events_have_the_flag(self):
         self.assertEqual({name for name, event in decidejob.EVENTS.items() if event.skill},
                          set(SKILL_EVENTS))
+
+    def test_each_story_event_job_names_the_reference_and_keeps_its_commands(self):
+        commands = {'plan-prompt': decidejob.PROMPT_COMMANDS,
+                    'review-choice': decidejob.PROMPT_COMMANDS,
+                    'run-failed': ('watch-status', 'resume', 'flow status', 'question add',
+                                   'question list')}
+        for event in STORY_EVENTS:
+            text = job(event=event, subject=subject_of(event))
+            with self.subTest(event=event):
+                self.assertEqual(decidejob.EVENTS[event].commands, commands[event])
+                self.assertIn(f'`{REFERENCE.resolve()}`', text)
+                self.assertIn('## The Skill Text', text)
+
+    def test_the_reference_has_a_section_for_each_event_with_the_flag(self):
+        reference = REFERENCE.read_text(encoding='utf-8')
+        for event in SKILL_EVENTS:
+            with self.subTest(event=event):
+                self.assertIn(f'\n## Event `{event}`\n', reference)
 
     def test_the_design_jobs_name_the_absolute_path_of_the_reference(self):
         self.assertTrue(REFERENCE.is_file())
@@ -264,7 +285,9 @@ class SkillTextTest(unittest.TestCase):
                         self.assertRaises(decidejob.JobError) as caught:
                     job(event=event, subject=subject_of(event))
                 self.assertEqual(caught.exception.reason, 'no-skill')
-            self.assertIn('## Untrusted Text', job())  # another event still builds
+            # an event with no skill text still builds
+            self.assertIn('## Untrusted Text', job(event='ci-failed',
+                                                   subject=subject_of('ci-failed')))
 
 
 class SecretTest(unittest.TestCase):

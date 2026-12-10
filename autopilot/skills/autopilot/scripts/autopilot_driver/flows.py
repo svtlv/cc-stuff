@@ -331,7 +331,8 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None, ex
 
     A failed or blocked step blocks every step that needs it; a retry (failed or blocked
     back to queued) frees them again. `planning` needs every dependency done and a free
-    slot (at most MAX_ACTIVE active steps). extra holds more step fields to record.
+    slot (at most MAX_ACTIVE active steps). extra holds more step fields to record. A value
+    that is callable gets the step and returns the value, so it reads the step inside the lock.
     """
     if state == 'done':
         raise FlowError('only design merge sets a step done: it merges the step branch into '
@@ -366,6 +367,7 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None, ex
         step['state'] = state
         for name, value in (('reason', reason), ('plan', plan), ('session', session), ('pr', pr),
                             *(extra or {}).items()):
+            value = value(step) if callable(value) else value
             if value is not None:
                 step[name] = value
         if state == 'blocked':  # set by hand: a retry of a dependency does not free it

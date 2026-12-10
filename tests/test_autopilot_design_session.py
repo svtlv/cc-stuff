@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    capabilities, cli, common, designsession, events, flows, ini, patterns, resumematch, sessions,
-    timing)
+    capabilities, cli, common, designsession, events, flows, ini, patterns, plancmd, resumematch,
+    sessions, timing)
 
 
 class CodexFallbackArgs(unittest.TestCase):
@@ -354,8 +354,8 @@ class DesignSessionTests(LaunchCase):
         plan = unittest.mock.Mock(flow='f1', max_restarts=2, cli_args=[], desc='task',
                                   step=None, no_context=True)
         with unittest.mock.patch.object(sessions, 'emit'):
-            sessions.cmd_plan_review(review)
-            sessions.cmd_plan(plan)
+            plancmd.cmd_plan_review(review)
+            plancmd.cmd_plan(plan)
         self.assertIsNone(self.run_cmd(designsession.cmd_design_review, file='docs/designs/x.md')[1])
         self.assertIsNone(self.run_cmd(designsession.cmd_design_create, desc='task', no_context=True)[1])
         self.assertEqual(len(self.folders()), 4)
@@ -542,6 +542,35 @@ class DecisionModelText(unittest.TestCase):
                      'critical question', '`design-format.md`'):
             with self.subTest(part=part):
                 self.assertIn(part, fmt)
+
+    def test_the_reference_has_the_three_story_events(self):
+        """Story 11: the job text of `plan-prompt`, `review-choice` and `run-failed`."""
+        plan = self.section('Event `plan-prompt`')
+        for part in ('changes the scope of the story', '`Done when`', 'always critical',
+                     '"Step 3 — Clarifying', '--by agent', '`answered`', '`asked`',
+                     '`gave-up`', '`--session` and `--prompt`', '`⏩` line'):
+            with self.subTest(event='plan-prompt', part=part):
+                self.assertIn(part, plan)
+        review = self.section('Event `review-choice`')
+        for part in ('`rule: skip-plan-review`', '`rule: reviewer claude|codex`',
+                     'The Rules of the User', 'default answer', '`Skip review`',
+                     'Which findings should be applied?', 'critical', '`answered`'):
+            with self.subTest(event='review-choice', part=part):
+                self.assertIn(part, review)
+        failed = self.section('Event `run-failed`')
+        for part in ('AP watch-status <session>', 'AP resume <session>', '`fixed`',
+                     'never change them', '`asked`', 'do not wait in the model',
+                     'Resume\n   after the reset', 'The answer:', 'Apply the answer',
+                     '`Stop the story`', '`rule: skip-review`', '`gave-up`'):
+            with self.subTest(event='run-failed', part=part):
+                self.assertIn(part, failed)
+        rules = self.section('The Job Rules')
+        self.assertIn('never changes the plan, the code or the scope of the story', rules)
+        outcomes = self.section('The Outcomes')
+        for event in ('design-prompt', 'design-format', 'plan-prompt', 'review-choice',
+                      'run-failed'):
+            with self.subTest(outcomes=event):
+                self.assertIn(f'| `{event}` |', outcomes)
 
     def test_the_critical_and_trivial_rules_stay_in_the_skill_table(self):
         prompt = self.section('Event `design-prompt`')

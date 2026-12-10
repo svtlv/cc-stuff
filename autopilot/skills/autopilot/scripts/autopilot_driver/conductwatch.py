@@ -1,7 +1,7 @@
 """The watchdog pass of the conductors (Story 4): a lost conductor of a flow starts again.
 
-The conductor (`AP flow conduct`) runs the design stage of a complex flow with no worker and no
-chat (`driver_steps = on`). When its process dies, the record `conductor.json` keeps its step.
+The conductor (`AP flow conduct`) runs the design stage and the story stages of a complex flow
+with no worker and no chat (`driver_steps = on`). When its process dies, the record `conductor.json` keeps its step.
 Each watchdog check looks at each record:
 
     no work      the flow is not an active complex flow, it is finished, the record is `done`,
@@ -79,7 +79,7 @@ def give_up(flow, info):
                         reason=why)
     if wake_mode() != 'off' and common.FLOW_ID_RE.fullmatch(flow):
         # fixed text and the flow id only: the chat reads the line as a message of the user.
-        # Not `flow recover`: it would start a chat design worker next to the record
+        # Not `flow recover`: it gives no action for a flow that its conductor owns
         line = (f'autopilot: reattach to flow {flow} (its conductor stopped): run flow next '
                 f'--flow {flow}, then post the missed updates')
         deliver(info, line, line)

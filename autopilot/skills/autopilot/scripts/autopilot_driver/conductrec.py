@@ -13,6 +13,20 @@ same step and asks no answered prompt again:
     check, explain  the `design check` verdict and the path of `epic-explain.md`
     review_qid      the design-review question
     ask             the open driver question of the conductor: {qid, why, session}
+    stories         story id: the story record of the story stages (Story 11, `story`):
+                        stage         worktree | plan | run | ran | ended
+                        plan_session  the plan session of the story (`guard.newest` follows it)
+                        plan_file     the plan file of the done plan session
+                        run_session   the run session of the story (`guard.newest` follows it)
+                        superseded    the plan sessions that `Plan again` replaced
+                        ask           the open driver question of the story: {qid, why, session}
+                        limit_rule    the run that the rule `skip-review` started again
+                        decision      the ref of the open decision of the story
+                        failed        failed run session id: {refs: its `run-failed`
+                                      decisions, answered: the follow-up of the answer started,
+                                      answer: [question, answer] of that follow-up, retried: the
+                                      `Try the decision again` starts, grant: `Try again` of the
+                                      driver question allows one more start} (`conductfail`)
     stop_reason     why the stop path ran (state `stopped`)
     restarts        the watchdog starts with no progress in the record (`count_restart`)
     restart_mark    the step fields at the last watchdog start (`progress_mark`)
@@ -27,14 +41,17 @@ The watchdog (`conductwatch`) starts a lost conductor again: `pending` (work is 
 `restart_due` (work is left and no conductor lives). It counts each start with `count_restart`:
 MAX_RESTARTS starts in a row that change no step field end the restarts (`refused`).
 
-Layer: it imports only `common` and `flows`. The caller gives the test of a finished flow
-(`flowdone.flow_finished`) to `pending` and `restart_due`, so this module stays below
+`owns` tells the readers of the claims (`flow recover`, `handoff.needed`) that the claim `driver`
+is no chat worker: the conductor runs the parts of the flow, and the watchdog starts a lost one.
+
+Layer: it imports only `common`, `flows` and `timing`. The caller gives the test of a finished
+flow (`flowdone.flow_finished`) to `pending`, `restart_due` and `owns`, so this module stays below
 `flowdone`.
 """
 import contextlib
 import json
 
-from . import common, flows
+from . import common, flows, timing
 from .common import now, read_json, write_json
 
 RECORD = 'conductor.json'
@@ -46,21 +63,26 @@ STATES = ('running', 'waiting', 'done', 'stopped')
 FINAL = ('done', 'stopped')  # a record that no restart continues
 DEFAULTS = {'pid': None, 'token': None, 'state': 'running', 'stage': None, 'step': None,
             'design_session': None, 'superseded': [], 'handled': {}, 'check': None,
-            'explain': None, 'review_qid': None, 'ask': None, 'stop_reason': None,
-            'restarts': 0, 'restart_mark': None, 'refused': None, 'updated': None}
+            'explain': None, 'review_qid': None, 'ask': None, 'stories': {},
+            'stop_reason': None, 'restarts': 0, 'restart_mark': None, 'refused': None,
+            'updated': None}
 # the step fields: a start of the conductor that changes none of them made no progress
 PROGRESS = ('state', 'stage', 'step', 'design_session', 'superseded', 'handled', 'check',
-            'explain', 'review_qid', 'ask')
+            'explain', 'review_qid', 'ask', 'stories')
+STORY_STAGES = ('worktree', 'plan', 'run', 'ran', 'ended')
+STORY_DEFAULTS = {'stage': 'worktree', 'plan_session': None, 'plan_file': None,
+                  'run_session': None, 'superseded': [], 'ask': None, 'limit_rule': None,
+                  'decision': None, 'failed': {}}
 
 
 def path(flow):
     return common.flow_dir(flow) / RECORD
 
 
-def _filled(data):
+def _filled(data, defaults=DEFAULTS):
     """data with each missing field at its default (a new list or map for each record)."""
     rec = {key: (list(value) if isinstance(value, list) else dict(value)
-                 if isinstance(value, dict) else value) for key, value in DEFAULTS.items()}
+                 if isinstance(value, dict) else value) for key, value in defaults.items()}
     rec.update(data)
     return rec
 
@@ -103,6 +125,25 @@ def update(flow, **fields):
     return dict(rec)
 
 
+def story(rec, sid):
+    """The story record of the story sid in the record rec, with each field (a new copy)."""
+    data = ((rec or {}).get('stories') or {}).get(sid)
+    return _filled(data if isinstance(data, dict) else {}, STORY_DEFAULTS)
+
+
+def update_story(flow, sid, **fields):
+    """Set fields in the story record of the story sid; returns a copy of the story record."""
+    if fields.get('stage', STORY_STAGES[0]) not in STORY_STAGES:
+        raise ValueError(f"bad story stage {fields['stage']!r}: use {', '.join(STORY_STAGES)}")
+    with edit(flow) as rec:
+        if not isinstance(rec.get('stories'), dict):
+            rec['stories'] = {}
+        saved = story(rec, sid)
+        saved.update(fields)
+        rec['stories'][sid] = saved
+    return story(rec, sid)
+
+
 def alive(rec):
     """True while the conductor of the record lives: its pid lives and has the same start token."""
     pid = (rec or {}).get('pid')
@@ -133,6 +174,21 @@ def pending(flow, finished, info=None):
     if rec is None or rec.get('state') in FINAL or rec.get('refused'):
         return None
     return rec
+
+
+def owns(flow, finished, info=None):
+    """True when the conductor owns the work of the flow: `driver_steps` is on for its repository,
+    and its record is not `done` or `stopped` (a live or lost conductor, also one that the
+    watchdog gave up: `refused`). No chat worker starts for a part of such a flow."""
+    if finished:
+        return False
+    info = info if info is not None else flows.load_flow(flow)
+    if not isinstance(info, dict) or info.get('kind') != 'complex' \
+            or info.get('state') in flows.QUIET_STATES:
+        return False
+    rec = read(flow)
+    return rec is not None and rec.get('state') not in FINAL \
+        and timing.driver_steps(info.get('repo'))
 
 
 def restart_due(flow, finished, info=None):

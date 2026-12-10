@@ -18,8 +18,8 @@ from pathlib import Path
 
 from .. import account, common
 from ..patterns import (
-    DESIGN_REVIEW_PICK_Q, REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE, REVIEW_PICK_Q, REVIEW_SAME,
-    START_STORY_Q, STOP_HERE)
+    DESIGN_REVIEW_PICK_Q, PLAN_CONTINUE_Q, REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE,
+    REVIEW_PICK_Q, REVIEW_SAME, START_STORY_Q, STOP_HERE)
 from ..common import (
     clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, read_jsonl,
     write_text_atomic)
@@ -152,7 +152,7 @@ class PromptMixin:
         kind, question = prompt['kind'], prompt.get('question') or ''
         if self.meta['kind'] != 'plan':
             return None
-        if kind == 'yesno' and 'Continue with plan implementation' in question:
+        if kind == 'yesno' and PLAN_CONTINUE_Q in question:
             return 'n\n', 'no', 'planning never starts implementation by itself'
         options = prompt.get('options') or []
         if (self.meta.get('mode') in DESIGN_MODES and kind in ('question', 'choice')
@@ -270,6 +270,17 @@ class PromptMixin:
         found = sorted((f.stat().st_mtime, f) for f in plans.glob('*.md')
                        if f.stat().st_mtime >= since) if plans.is_dir() else []
         return found[-1][1].relative_to(repo).as_posix() if found else None
+
+    def take_stop(self):
+        """True when a stop waits in the inbox, before a runner starts: the message is read, and
+        no other one (an answer, a switch). A late supervisor must find the stop of a story that
+        is queued again before it starts a runner. The message stays: a second late supervisor of
+        the same session, which registers after the first one ended, finds the stop too."""
+        for path in sorted((self.sdir / 'inbox').glob('*.json')):
+            msg = read_json(path, {})
+            if isinstance(msg, dict) and msg.get('stop'):
+                self.stop_requested = True
+        return self.stop_requested
 
     def process_inbox(self):
         for path in sorted((self.sdir / 'inbox').glob('*.json')):

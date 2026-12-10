@@ -304,6 +304,76 @@ class Pending(TempCase):
         self.assertIsNone(conductrec.read(FLOW)['refused'])
 
 
+class StoryRecord(TempCase):
+    """The story map of the record (Story 11): story and update_story."""
+
+    def setUp(self):
+        super().setUp()
+        self.make_flow()
+
+    def test_a_story_with_no_record_has_each_field_at_its_default(self):
+        for rec in (None, {}, {'stories': None}, conductrec.update(FLOW, step='one')):
+            with self.subTest(rec=rec):
+                self.assertEqual(conductrec.story(rec, 'A'), conductrec.STORY_DEFAULTS)
+        story = conductrec.story(None, 'A')
+        story['failed']['s1'] = {'refs': ['d1'], 'answered': False}
+        story['superseded'].append('s0')  # a copy: the defaults stay empty
+        self.assertEqual((conductrec.STORY_DEFAULTS['failed'],
+                          conductrec.STORY_DEFAULTS['superseded']), ({}, []))
+
+    def test_update_story_keeps_each_field_and_the_other_stories(self):
+        conductrec.update(FLOW, step='stories', design_session='d1')
+        out = conductrec.update_story(FLOW, 'A', stage='plan', plan_session='p1')
+        self.assertEqual((out['stage'], out['plan_session'], out['run_session']),
+                         ('plan', 'p1', None))
+        conductrec.update_story(FLOW, 'C', stage='worktree')
+        conductrec.update_story(FLOW, 'A', stage='run', run_session='r1', plan_file='p.md',
+                                failed={'r0': {'refs': ['d-3'], 'answered': True}})
+        rec = conductrec.read(FLOW)
+        self.assertEqual((rec['step'], rec['design_session']), ('stories', 'd1'))
+        self.assertEqual(sorted(rec['stories']), ['A', 'C'])
+        a = conductrec.story(rec, 'A')
+        self.assertEqual((a['stage'], a['plan_session'], a['run_session'], a['plan_file']),
+                         ('run', 'p1', 'r1', 'p.md'))
+        self.assertEqual(a['failed'], {'r0': {'refs': ['d-3'], 'answered': True}})
+        self.assertEqual(set(rec['stories']['A']), set(conductrec.STORY_DEFAULTS))
+        self.assertEqual(conductrec.story(rec, 'C')['stage'], 'worktree')
+
+    def test_each_story_stage_is_taken_and_a_bad_one_is_refused(self):
+        for stage in conductrec.STORY_STAGES:
+            self.assertEqual(conductrec.update_story(FLOW, 'A', stage=stage)['stage'], stage)
+        with self.assertRaises(ValueError):
+            conductrec.update_story(FLOW, 'A', stage='merged')
+        self.assertEqual(conductrec.story(conductrec.read(FLOW), 'A')['stage'], 'ended')
+
+    def test_a_bad_stories_value_is_replaced(self):
+        conductrec.update(FLOW, stories=None)
+        conductrec.update_story(FLOW, 'A', stage='plan')
+        self.assertEqual(conductrec.story(conductrec.read(FLOW), 'A')['stage'], 'plan')
+
+    def test_parallel_story_updates_lose_no_story(self):
+        threads = [threading.Thread(target=conductrec.update_story, args=(FLOW, f'S{n}'),
+                                    kwargs={'stage': 'plan', 'plan_session': f'p{n}'})
+                   for n in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(conductrec.read(FLOW)['stories']), 8)
+
+    def test_a_story_change_is_progress_for_the_restart_budget(self):
+        self.assertIn('stories', conductrec.PROGRESS)
+        conductrec.update(FLOW, state='running', pid=dead_pid(), token=None)
+        for _ in range(conductrec.MAX_RESTARTS):
+            self.assertTrue(conductrec.count_restart(FLOW))
+        conductrec.update_story(FLOW, 'A', stage='run', run_session='r1')
+        self.assertTrue(conductrec.count_restart(FLOW))
+        self.assertEqual(conductrec.read(FLOW)['restarts'], 1)
+        before = conductrec.progress_mark(conductrec.read(FLOW))
+        conductrec.update_story(FLOW, 'A', stage='ran')
+        self.assertNotEqual(conductrec.progress_mark(conductrec.read(FLOW)), before)
+
+
 class Mirrored(unittest.TestCase):
     def test_the_mirror_lists_the_record(self):
         self.assertIn(conductrec.RECORD, mirror.MIRRORED['flows'][1])

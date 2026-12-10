@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import common
 from .common import die
-from .sessions import plan_prompt, refuse_launch, require_setup, start_session
+from .plancmd import plan_prompt
+from .sessions import refuse_launch, require_setup, start_session
 
 
 def add_parsers(design):

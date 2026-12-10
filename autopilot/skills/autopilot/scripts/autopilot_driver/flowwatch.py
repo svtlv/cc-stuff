@@ -100,7 +100,8 @@ def worker_quiet(flow, d, st):
 
 def conducted(info, d):
     """True when the conductor (Story 4) holds an active claim and watched the session d last (its
-    `worker.json`): a lost conductor gives one `QUIET WORKER driver` line, not a `NO WORKER` too."""
+    `worker.json`: the design session, or a plan or run session of a story, Story 11): a lost
+    conductor gives one `QUIET WORKER driver` line, not a `NO WORKER` too."""
     claim = ((info or {}).get('workers') or {}).get(conductrec.LABEL) or {}
     return claim.get('state') == 'active' \
         and (read_json(d / 'worker.json', {}) or {}).get('worker') == conductrec.LABEL
@@ -109,7 +110,8 @@ def conducted(info, d):
 def not_asked(folder):
     """The flow decisions that nobody was asked, in the order of the flow log: the implement
     decisions that workers logged because of `decide = 0`, and the trivial prompts of a design
-    session that a decision model answered for the conductor (`trivial: true`, Story 4).
+    session (Story 4) or of a story plan session (Story 11) that a decision model answered for
+    the conductor (`trivial: true`).
 
     A queue answer has a qid and comes as a closed question, so it is not one of them.
     """
