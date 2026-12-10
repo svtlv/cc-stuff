@@ -1,0 +1,85 @@
+---
+worth: yes
+added: 2026-12-10
+where: autopilot/skills/autopilot/scripts/autopilot_driver/, autopilot/ (a Claude Code mod), a Codex status line provider
+finding_key: autopilot-live-flow-view
+priority: P2
+---
+# Show the flow live in the orchestrator chat, for each host
+
+## Evidence
+
+After the epic `docs/designs/20261209-autopilot-ralphex-design-step.md` (Story 14 turns on `driver_steps`), an epic flow runs with no subagent: the conductor and headless decision models (`claude -p`, `codex exec`) do the work. The SIMPLE flow is planned to move to the driver too. Today the user sees a subagent in the Orca sidebar and can talk to it; a subprocess has no such place. The only view is the update lines of `flow next`, posted as chat messages: each costs a chat turn, they scroll away, and a status request is one more turn on a long context.
+
+User decisions (2026-12-10):
+
+- The view is live and inside the orchestrator chat: no second screen, no new window, no dependency on Orca.
+- It works for each provider (Claude Code, Codex, other hosts), not only Claude.
+- The update lines that are posted as chat messages today also become live: the view shows them, and the chat keeps only what needs the user.
+- Other views (Orca panes for each process, a local web page, `AP open <decision>` to resume a decision model session) are out of scope now, but may come later on the same snapshot.
+
+## The design
+
+```
+driver state files (flows, sessions, decisions, questions, changes, update lines)
+        │
+        ▼
+AP flow view --json        ◄── one snapshot with a schema version; the only reader of the state files
+        │
+        ├──► Claude Code: a mod in the autopilot plugin  (band above the prompt + pane)
+        ├──► Codex: a status line provider (MCP, /statusline)  (footer + /autopilot command text)
+        └──► other hosts: a status card in the chat, posted only on a change (fallback)
+```
+
+Each host row goes into the `HOSTS` table of `hostenv.py` with its live view and its fallback, as the layout rules require. No row needs Orca.
+
+### Claude Code: a mod (checked in the plugin-authoring API, build 2.1.340)
+
+- An `AbovePrompt` band: one or two lines right above the prompt, always visible, redrawn in place.
+- A pane (`$.ui.open`), opened with `/autopilot:board` or a band button: the stories, the processes with model and effort, the questions, the change requests and the last update lines.
+- `$.clock.every(2000)` runs `AP flow view --json` (`$.process.run`) and writes the result to a `$.state` atom; the write redraws the band and the pane.
+- Buttons call driver commands only: answer the head question, stop after the task, show the log of one process.
+- Surfaces: terminal, desktop app, VS Code, mobile. A host that runs Claude Code as a program (for example an Orca chat) draws a band or a pane only if it attaches a surface: check this first.
+- A reload of the mod stops its `every` timers; `session.start` starts them again.
+
+### Codex: a custom status line (Codex CLI 0.175, `tui_extensions_statusline`)
+
+- A stdio MCP server advertises one `statusline` entry point (`_meta["openai/ui"].entrypoints`); Codex reads its `ui://` resource and draws the JSON UI tree in the footer. The user picks it once in `/statusline`.
+- Each read has a 5 s limit and two retries; a failure stops the provider until it is picked again. Check how often Codex reads it, and whether a resource update notice redraws it at once.
+- The footer holds the band text. The full board is the text answer of a command or of the provider's tool.
+
+### Example band
+
+```
+ autopilot · 8/14 done · ▶11 Task 2/7 (opus xhigh) · ⏳12 13 9 14 8 · ❓ none   [b] board
+```
+
+## Live update lines
+
+- The driver keeps the update lines (`▶`, `✓`, `⚠`, `⏱`) in the snapshot; the band shows the latest one, the pane the last 20.
+- `flow next` wakes the orchestrator chat only for what needs a model or the user: a question, a failure, a lost worker, a limit, the end of the flow. Plain progress lines stay in the live view.
+- A host with no live view keeps today's behavior: the lines and a status card in the chat.
+
+## Token cost
+
+- The band, the pane and the footer use no model tokens: local processes read local files, and they make no agrouter call.
+- They save chat tokens: progress lines no longer start a chat turn, and the user does not need to ask for the status.
+- Their buttons write files through driver commands only. A change request leads later to one decision model start by the conductor, the same as when the chat records it.
+- The fallback status card costs about 300–500 output tokens, only on a change of state, which is a chat turn already.
+
+## Acceptance criteria
+
+- [ ] AP flow view --json gives one snapshot with a schema version: stories, processes with model and effort, questions, change requests and the last update lines
+- [ ] Claude Code: a mod in the autopilot plugin draws a band above the prompt and a pane (/autopilot:board), refreshed from the snapshot every 2 s
+- [ ] Codex: a status line provider draws the band text in the footer, with a setup step that tells the user to pick it in /statusline
+- [ ] Other hosts: flow next posts a short status card, only when the state changes
+- [ ] Each host's live view and fallback are rows of hostenv.HOSTS; nothing depends on Orca and nothing opens a second screen
+- [ ] With a live view, flow next wakes the chat only for questions, failures, lost workers, limits and the end of the flow
+- [ ] Buttons answer the head question, stop after the task and show a process log; each only calls an existing driver command
+- [ ] No view makes a model or agrouter call
+- [ ] Other views (Orca panes, a web page, AP open) are out of scope, but they can read the same snapshot with no change to it
+- [ ] Tests cover the snapshot of a fake flow in a temporary state folder, the mod (claude plugin test) and the provider's resource answer
+
+## Related work
+
+- None recorded.
