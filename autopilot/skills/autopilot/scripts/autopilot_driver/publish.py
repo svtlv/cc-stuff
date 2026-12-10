@@ -19,6 +19,8 @@ TOOLS = {'github': 'gh', 'gitlab': 'glab'}
 # the result line that record() of push_run logs
 RESULT_RE = re.compile(r'(Opened (draft )?|Updated )pull request|Pushed |Did not publish')
 PUBLISH_STEPS = ('backlog', 'prepare', 'push', 'record-push', 'pull-request', 'record')
+NO_PR = ('pr', 'pr_skipped')  # the story fields that a publish with no request removes
+NO_TOOL = 'no-tool'  # the story field `pr_skipped`: no request tool for the host (no gh or glab)
 
 
 class BaseMismatch(ValueError):
@@ -296,7 +298,7 @@ def push_run(args, sdir, meta, st, story, ops):
            'mode': mode, 'pushed': False, 'pr': None, 'skipped': None, 'backlog': None}
     if story:
         out['step'] = story[1]
-    j, local, reasons = None, None, []
+    j, local, reasons, no_tool = None, None, [], False
 
     def record(skipped):
         """The flow record (again: prepare dropped the request) and the decision line, which
@@ -304,8 +306,9 @@ def push_run(args, sdir, meta, st, story, ops):
         url = (out['pr'] or {}).get('url')
         if story and out['pushed']:
             try:  # no request now: an older one must not make the new commit mergeable
-                record_step(story[0], story[1], drop=() if url else ('pr',),
-                            published_sha=out.get('published_sha'), pr=url, session=sdir.name,
+                record_step(story[0], story[1], published_sha=out.get('published_sha'), pr=url,
+                            drop=('pr_skipped',) if url else ('pr',) if no_tool else NO_PR,
+                            pr_skipped=NO_TOOL if no_tool else None, session=sdir.name,
                             published_session=sdir.name,
                             published_status=st.get('status') or 'unknown',
                             published=common.now())
@@ -437,7 +440,7 @@ def push_run(args, sdir, meta, st, story, ops):
         # The push can reach the remote and then stop at any point: from here, an older commit
         # must not be mergeable. The record step records the request again.
         try:
-            record_step(story[0], story[1], drop=('pr',))
+            record_step(story[0], story[1], drop=NO_PR)
         except (FlowError, common.LockTimeout) as exc:
             die(f'cannot record the publish in flow.json: {exc}')
         return {}
@@ -497,6 +500,7 @@ def push_run(args, sdir, meta, st, story, ops):
     if draft:
         body = body.rstrip('\n') + '\n\nDraft because:\n' + ''.join(f'- {r}\n' for r in reasons)
     host, why = pr_tool(folder, url)
+    no_tool = bool(why)
 
     def find_pr():
         """The open request of the branch, reused; one that an earlier run of this operation

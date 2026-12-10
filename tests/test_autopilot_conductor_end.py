@@ -1,0 +1,899 @@
+"""conductend: the end stages of a story in the conductor (Story 12): publish, CI, fix, merge and
+cleanup.
+
+The classes start no conductor process. They make the passes of the conductor in this process over
+the fixture of test_autopilot_conductor_fail: a complex flow after `design start`, fake starts of
+the story stages, and the fake decision launch with a fake `claude` on the program lookup.
+`publish.publish_run` and `epicmerge.merge_step` are fakes that write `flow.json` as the real ones
+do. The checks come from a fake `gh` on a temporary PATH. The fixture removes the test-only variable
+AUTOPILOT_END_STAGES, so the end stages run. `wake.deliver` records each call: there must be none.
+"""
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
+from autopilot_driver import (  # noqa: E402
+    ciwait, common, conductci, conductend, conductfix, conductprompt, conductrec, decide, decidejob,
+    epicmerge, flows, journal, publish, questions, wake)
+from test_autopilot import python_tool  # noqa: E402
+import test_autopilot_conductor_fail as fail_tests  # noqa: E402  (no test runs twice)
+import test_autopilot_handoff as handoff_tests  # noqa: E402  (the fake gh)
+
+CI, MERGE = conductend.CI, conductend.MERGE
+RETRY, STOP = conductprompt.RETRY, conductprompt.STOP
+STOP_FLOW, TRY_AGAIN = conductend.STOP_FLOW, conductend.TRY_AGAIN
+Killed = fail_tests.story_tests.Killed
+run_check = handoff_tests.run_check
+EPIC = {'branch': 'epic/digest', 'worktree': '/wt/epic', 'remote': 'origin'}
+FILES = ['src/app.py', 'src/secret-name.py']
+NO_GH = 'pushed only: install and log in to gh to open the pull request'
+
+
+def request(sid, n=0):
+    return f'https://github.com/o/r/pull/{n or 10 + int(sid)}'
+
+
+class EndCase(fail_tests.FailCase):
+    """The end stages are on; story 1 can go from its run to its merge."""
+
+    def setUp(self):
+        super().setUp()
+        self.publishes, self.merges = [], []
+        self.publish_results, self.merge_results = [], []  # what the next calls do instead
+        self.conflicts = {}   # story id: the conflict files of the commit in `conflict_of`
+        self.has_gh = True
+        self.kept = []        # the reasons that keep a story worktree
+        fakebin = Path(self.tmp.name) / 'ci-bin'
+        fakebin.mkdir()
+        python_tool(fakebin / 'gh', handoff_tests.FAKE_CHECKS)
+        self.calls_file = Path(self.tmp.name) / 'ci-calls.jsonl'
+        self.answer_file = Path(self.tmp.name) / 'ci-answer'
+        self.deliver = mock.Mock()  # a mock that records: a caught error would hide a call
+        for patcher in (
+                mock.patch.dict(os.environ, {
+                    'PATH': f"{fakebin}{os.pathsep}{os.environ['PATH']}",
+                    'FAKE_CI_CALLS': str(self.calls_file),
+                    'FAKE_CI_ANSWER': str(self.answer_file)}),
+                mock.patch.object(ciwait, 'POLL_S', 0),       # each pass makes a lookup
+                mock.patch.object(ciwait, 'NO_CHECKS_S', 0),  # no checks is a result at once
+                mock.patch.object(publish, 'publish_run', self.fake_publish_run),
+                mock.patch.object(epicmerge, 'merge_step', self.fake_merge_step),
+                mock.patch.object(wake, 'deliver', self.deliver),
+                mock.patch.object(sys, 'stdout', io.StringIO())):  # the log of the conductor
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop(conductend.SWITCH)  # the patch of os.environ puts it back
+        self.edit_flow_json(self.flow, epic=EPIC)
+        conductrec.update(self.flow, stage='stories', step='stories', state='running')
+        self.checks_pass()
+
+    def tearDown(self):
+        self.deliver.assert_not_called()
+        super().tearDown()
+
+    # the fake gh --------------------------------------------------------------------------------
+
+    def checks(self, *rows, state='OPEN'):
+        self.answer_file.write_text(json.dumps({'state': state, 'statusCheckRollup': list(rows)}))
+
+    def checks_pass(self):
+        self.checks(run_check('SUCCESS'))
+
+    def checks_fail(self):
+        self.checks(run_check('FAILURE'), run_check('SUCCESS'))
+
+    def checks_run(self):
+        self.checks(run_check(status='IN_PROGRESS'))
+
+    def lookups(self):
+        return len(self.calls_file.read_text().splitlines()) if self.calls_file.exists() else 0
+
+    # the fakes of the two commands --------------------------------------------------------------
+
+    def tip(self, sid, wt):
+        """The commit that a publish of the story pushes: the tip of its branch, or a new name."""
+        if (Path(wt) / '.git').exists():
+            return self.git(wt, 'rev-parse', 'HEAD')
+        return f'sha-{sid}-{len(self.publishes)}'
+
+    def fake_publish_run(self, args):
+        """`AP publish`: the pushed commit, the request and the run session go to flow.json."""
+        sid, wt = args.step, Path.cwd()
+        self.publishes.append((sid, args.session, wt.resolve()))
+        if self.publish_results:
+            return self.publish_results.pop(0)()
+        pr = request(sid) if self.has_gh else None
+        flows.record_step(
+            self.flow, sid, published_sha=self.tip(sid, wt), pr=pr, published_status='done',
+            published_session=args.session, pr_skipped=None if pr else publish.NO_TOOL,
+            drop=('pr_skipped',) if pr else ('pr',))
+        common.emit({'step': sid, 'pushed': True, 'pr': pr and {'url': pr},
+                     'skipped': None if pr else NO_GH})
+
+    def clean(self, sid):
+        """The cleanup of a merged story: it is complete, or `self.kept` says why not."""
+        if not self.kept:
+            flows.record_step(self.flow, sid, cleaned=True, worktree_removed=True)
+        return {'removed': not self.kept, 'done': not self.kept, 'kept': list(self.kept)}
+
+    def fake_merge_step(self, flow, sid):
+        """`AP design merge`: the merge of the published commit, its conflict or its cleanup."""
+        step = flows.load_flow(flow)['steps'][sid]
+        self.merges.append((sid, step.get('published_sha'), step['state'], Path.cwd().resolve()))
+        if self.merge_results:
+            return self.merge_results.pop(0)()
+        if step['state'] == 'done':
+            return {'merged': True, 'state': 'done', 'already': True, 'cleanup': self.clean(sid)}
+        files, sha = self.conflicts.get(sid), step['published_sha']
+        if files:
+            del self.conflicts[sid]  # a new commit resolves it
+            flows.set_step(flow, sid, 'blocked', reason='merge conflict',
+                           extra={'conflicts': files, 'conflict_sha': sha})
+            return {'merged': False, 'state': 'blocked', 'conflicts': files}
+        with flows.edit_flow(flow) as info:
+            info['steps'][sid].update(state='done', merged_sha=f'merged-{sha}')
+            for key in ('conflicts', 'conflict_sha', 'manual_block'):
+                info['steps'][sid].pop(key, None)
+            flows.free_dependents(info['steps'], sid)
+        return {'merged': True, 'state': 'done', 'cleanup': self.clean(sid),
+                'ready': flows.ready_steps(flows.load_flow(flow))}
+
+    # helpers ------------------------------------------------------------------------------------
+
+    @staticmethod
+    def git(cwd, *args):
+        return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def commit(self, sid, name='a.txt'):
+        """A commit on the branch of story sid in its worktree (a real repository now)."""
+        wt = self.worktree(sid)
+        if not (wt / '.git').exists():
+            self.git(wt, 'init', '-q')
+            self.git(wt, 'checkout', '-q', '-b', self.step_info(sid)['branch'])
+        (wt / name).write_text(name, encoding='utf-8')
+        self.git(wt, 'add', name)
+        self.git(wt, 'commit', '-qm', name)
+        return self.git(wt, 'rev-parse', 'HEAD')
+
+    def story(self, sid='1'):
+        return super().story(sid)
+
+    def step_info(self, sid='1'):
+        return flows.load_flow(self.flow)['steps'][sid]
+
+    def stage(self, sid='1'):
+        return self.story(sid)['stage']
+
+    def ran(self, sid='1'):
+        """Story sid with a done run: the stage `ran`; its run session."""
+        run = self.to_run(sid)
+        self.end(run)
+        self.advance()
+        self.assertEqual(self.stage(sid), 'ran')
+        return run
+
+    def to_ci(self, sid='1'):
+        run = self.ran(sid)
+        self.advance()
+        self.assertEqual(self.stage(sid), 'ci')
+        return run
+
+    def to_merge(self, sid='1'):
+        """Story sid in the stage `merge`, with checks that passed."""
+        run = self.to_ci(sid)
+        self.advance()
+        self.assertEqual(self.stage(sid), 'merge')
+        return run
+
+    def only_story_1(self):
+        """The other stories ended: the end of story 1 is the end of the flow."""
+        flows.set_step(self.flow, '3', 'failed', reason='by hand')
+        flows.set_step(self.flow, '2', 'blocked', reason='by hand')
+
+    def restart(self):
+        """A new conductor object, as after a kill."""
+        self.conductor.leases.close()
+        self.conductor = fail_tests.story_tests.conductor_tests.conductor.Conductor(
+            self.flow, 'watchdog')
+        self.addCleanup(self.conductor.leases.close)
+
+    def notes(self, text):
+        return self.flow_entries(kind='note', text=text)
+
+    def cycle(self, event, sid='1'):
+        return conductfix.entry_of(self.story(sid), event)
+
+    def newest(self, event, sid='1'):
+        """The ref of the newest decision in the cycle of the event."""
+        return self.cycle(event, sid)['refs'][-1]
+
+    def asked(self, why, sid='1'):
+        """The open question `why` of story sid: it is the question of the story record."""
+        ask = self.story(sid)['ask']
+        self.assertEqual(ask and ask['why'], why)
+        [q] = [q for q in flows.flow_questions(self.flow) if q['qid'] == ask['qid']]
+        self.assertTrue(flows.unanswered(q))
+        self.assertEqual(
+            (q['from'], q['decision'], q['options'], q['recommend']['summary']),
+            ('driver', 'recovery', [STOP_FLOW, TRY_AGAIN], STOP_FLOW))
+        return q
+
+    def open_questions(self):
+        return [q for q in flows.flow_questions(self.flow) if flows.unanswered(q)]
+
+    def model_asks_user(self, event, options=('Ours', 'Stop the story')):
+        """The model of the newest decision of the event adds a critical question; its qid."""
+        ref = self.newest(event)
+        q = questions.add(self.flow, f'decision-{ref}', 'Which side is right?', 'both changed it',
+                          'recovery', options=list(options), kind='choice', recommend=1)
+        self.model_ends(ref, {'outcome': 'asked', 'qid': q['qid'], 'summary': 'ask the user'})
+        self.assertIsNone(self.advance())
+        self.assertEqual(self.decision(ref)['outcome'], 'asked')
+        return q['qid']
+
+    def two_attempts(self, event):
+        """Both attempts of the cycle give up, and the user wants one more try each time."""
+        for _ in range(conductfix.ATTEMPTS):
+            self.choose(self.model_gives_up(self.newest(event)), RETRY)
+            self.assertIsNone(self.advance())
+
+    def decisions(self, event):
+        root = decide.decisions_dir(self.flow)
+        found = [common.read_json(d / 'decision.json') for d in root.iterdir()
+                 if decide.ID_RE.fullmatch(d.name)] if root.is_dir() else []
+        return [rec['ref'] for rec in found if rec['event'] == event]
+
+
+class Passes(EndCase):
+    """A story with a done run goes to its merge with no worker and no chat."""
+
+    def test_publish_ci_and_merge_then_the_dependent_story_starts(self):
+        self.checks_run()
+        run = self.ran()
+        wt = self.worktree('1').resolve()
+        self.assertEqual((self.publishes, self.merges), ([], []))
+        self.assertIsNone(self.advance())  # one step in a pass
+        self.assertEqual((self.stage(), self.publishes), ('ci', [('1', run, wt)]))
+        ci = self.story()['ci']
+        self.assertEqual((ci['url'], ci['checks'], self.lookups()), (request('1'), None, 0))
+        for _ in range(2):  # the checks run
+            self.assertIsNone(self.advance())
+            self.assertEqual(self.stage(), 'ci')
+        self.assertEqual(self.story()['ci']['t'], ci['t'])
+        self.checks_pass()
+        self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), self.merges), ('merge', []))
+        self.assertNotIn('2', self.record()['stories'])
+        self.assertIsNone(self.advance())
+        [(sid, sha, state, where)] = self.merges
+        self.assertEqual((sid, sha, state), ('1', 'sha-1-1', 'running'))
+        self.assertNotEqual(where, wt)  # the cleanup removes the story worktree
+        self.assertEqual((self.states()['1'], self.states()['2']), ('done', 'queued'))
+        self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), self.stage('2')), ('ended', 'plan'))
+        self.assertEqual((len(self.publishes), len(self.merges)), (1, 1))
+        self.assertEqual(set(flows.load_flow(self.flow).get('workers') or {}) - {'driver'}, set())
+        self.assertEqual((self.open_questions(), self.launch.calls), ([], []))
+        [entry] = self.notes('the conductor merged story 1')
+        self.assertIn('2', entry['reason'])
+        self.assertEqual(len(self.notes(
+            'story 1 is done: the conductor ends its stages')), 1)
+
+    def test_a_merged_request_and_a_request_with_no_checks_can_merge(self):
+        self.to_ci()
+        for rows, state in (([], 'OPEN'), ([], 'MERGED')):
+            with self.subTest(state=state):
+                conductrec.update_story(self.flow, '1', stage='ci', ci=conductci.new(request('1')))
+                self.checks(*rows, state=state)
+                self.advance()
+                self.assertEqual(self.stage(), 'merge')
+
+    def test_no_gh_merges_with_no_ci_wait(self):
+        self.has_gh = False
+        self.ran()
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['ci']), ('merge', None))
+        [entry] = self.notes('story 1 goes on with no CI wait')
+        self.assertEqual(entry['reason'], conductci.NO_REQUEST)
+        self.assertEqual(self.open_questions(), [])
+        self.advance()
+        self.assertEqual((self.states()['1'], self.lookups()), ('done', 0))
+
+    def test_a_request_that_the_driver_cannot_read_merges_with_no_ci_wait(self):
+        self.ran()
+        with mock.patch.object(conductci, 'no_wait', return_value='install gh') as no_wait:
+            self.advance()
+        no_wait.assert_called_once_with(request('1'), str(self.worktree('1')))
+        self.assertEqual((self.stage(), self.lookups()), ('merge', 0))
+        self.assertEqual(self.notes('story 1 goes on with no CI wait')[0]['reason'], 'install gh')
+
+    def test_the_end_of_the_last_story_is_the_end_of_the_record(self):
+        self.ran()
+        self.only_story_1()
+        for stage in ('ci', 'merge', 'merge'):
+            self.assertIsNone(self.conductor.step())
+            self.assertEqual(self.stage(), stage)
+        self.assertEqual(self.states()['1'], 'done')  # merged: the next pass closes it
+        self.assertNotIn(self.record()['state'], conductrec.FINAL)
+        self.assertEqual(self.conductor.step(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual((self.stage(), self.record()['state']), ('ended', 'done'))
+
+    def test_a_finished_flow_waits_for_no_close(self):  # no pass visits its stories
+        self.to_merge()
+        self.only_story_1()
+        self.edit_flow_json(self.flow, epic={**EPIC, 'pr': request('9')})  # a draft by hand
+        self.set_done(self.flow, '1')
+        self.assertEqual(self.conductor.step(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual((self.stage(), self.merges), ('ended', []))
+
+    def test_a_quiet_flow_does_nothing_in_each_stage(self):
+        self.ran()
+        for stage in conductend.STAGES:
+            story = conductrec.update_story(self.flow, '1', stage=stage,
+                                            ci=conductci.new(request('1')))
+            for state in flows.QUIET_STATES:
+                with self.subTest(stage=stage, state=state):
+                    self.edit_flow_json(self.flow, state=state)
+                    info = dict(flows.load_flow(self.flow), state='active')  # an older read
+                    self.assertIsNone(conductend.visit(self.conductor, '1', info['steps']['1'],
+                                                       story, self.record(), info))
+                    self.assertEqual(self.story(), story)
+        self.assertEqual((self.publishes, self.merges, self.lookups(), self.open_questions()),
+                         ([], [], 0, []))
+
+    def test_a_story_that_failed_after_the_read_of_the_pass_does_nothing(self):
+        self.ran()
+        info = flows.load_flow(self.flow)
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        self.assertIsNone(conductend.visit(self.conductor, '1', info['steps']['1'], self.story(),
+                                           self.record(), info))
+        self.assertEqual((self.publishes, self.stage()), ([], 'ran'))
+
+
+class Publishes(EndCase):
+    """The stage `ran`: one publish of the run, and the question of a refused one."""
+
+    def killed(self, name='update_story'):
+        with mock.patch.object(conductrec, name, side_effect=Killed(name)):
+            with self.assertRaises(Killed):
+                self.advance()
+        self.assertEqual(self.stage(), 'ran')
+        self.restart()
+
+    def test_a_kill_after_the_publish_skips_it(self):
+        for has_gh, stage in ((True, 'ci'), (False, 'merge')):
+            with self.subTest(has_gh=has_gh):
+                self.has_gh = has_gh
+                if not self.publishes:
+                    self.ran()
+                conductrec.update_story(self.flow, '1', stage='ran')
+                flows.record_step(self.flow, '1', drop=('published_session',))
+                count = len(self.publishes)
+                self.killed()
+                self.assertIsNone(self.advance())
+                self.assertEqual((self.stage(), len(self.publishes)), (stage, count + 1))
+
+    def test_a_kill_after_the_push_and_before_the_request_publishes_again(self):
+        self.ran()
+        # the step `record-push` of `publish`: no request and no session of the publish yet
+        flows.record_step(self.flow, '1', published_sha='sha-of-the-push')
+        self.advance()
+        self.assertEqual((self.stage(), len(self.publishes)), ('ci', 1))
+        self.assertEqual(self.step_info()['pr'], request('1'))
+
+    def test_an_open_publish_journal_publishes_again(self):
+        run = self.ran()
+        flows.record_step(self.flow, '1', published_sha='s', pr=request('1'),
+                          published_session=run, published_status='done')
+        self.assertTrue(conductend.published(self.flow, '1', self.step_info(), run))
+        ops = journal.ops_dir(flow=self.flow)
+        for key, open_op in (('3', False), ('1', True)):
+            common.write_json(ops / f'publish-{key}.json', {'kind': 'publish', 'key': key})
+            self.assertEqual(conductend.open_op(self.flow, 'publish', '1'), open_op)
+        self.advance()
+        self.assertEqual(len(self.publishes), 1)
+
+    def test_only_the_final_fields_of_this_done_run_skip_the_publish(self):
+        good = {'published_session': 'r1', 'published_status': 'done', 'published_sha': 's',
+                'pr': request('1')}
+        for change, skips in (({}, True), ({'pr': None}, False), ({'published_sha': None}, False),
+                              ({'published_session': 'r0'}, False),
+                              ({'published_status': 'stopped'}, False),
+                              ({'pr': None, 'pr_skipped': publish.NO_TOOL}, True)):
+            with self.subTest(change=change):
+                self.assertEqual(conductend.published(self.flow, '1', {**good, **change}, 'r1'),
+                                 skips)
+
+    def test_a_refused_publish_asks_and_try_again_publishes_again(self):
+        self.ran()
+        self.publish_results = [lambda: common.die('git push failed: secret-branch')]
+        self.assertIsNone(self.advance())
+        q = self.asked('publish')
+        self.assertEqual(q['question'], f'The conductor of flow {self.flow} could not publish '
+                                        'story 1. Stop the flow, or try again?')
+        self.assertNotIn('secret-branch', json.dumps(q))
+        [entry] = self.notes('the conductor could not publish story 1')
+        self.assertEqual(entry['reason'], 'git push failed: secret-branch')
+        self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), len(self.publishes), len(self.open_questions())),
+                         ('ran', 1, 1))  # it waits
+        self.answer(q, TRY_AGAIN)
+        self.advance()
+        self.assertIsNone(self.story()['ask'])
+        self.advance()
+        self.assertEqual((self.stage(), len(self.publishes)), ('ci', 2))
+
+    def test_a_publish_with_no_request_asks(self):
+        def no_request():  # gh refused to create it: the push is recorded
+            flows.record_step(self.flow, '1', published_sha='s', drop=publish.NO_PR,
+                              published_session=self.story()['run_session'],
+                              published_status='done')
+            common.emit({'pushed': True, 'pr': None, 'skipped': 'pull request not created: no'})
+        self.ran()
+        self.publish_results = [no_request]
+        self.advance()
+        self.asked('publish')
+        [entry] = self.notes('the conductor could not publish story 1')
+        self.assertEqual(entry['reason'], 'pull request not created: no')
+
+    def test_a_held_lock_and_a_lost_worktree_ask_too(self):
+        def locked():
+            raise common.LockTimeout('publish-1.lock is held')
+        self.ran()
+        self.publish_results = [locked]
+        self.advance()
+        self.answer(self.asked('publish'), TRY_AGAIN)
+        self.advance()
+        flows.record_step(self.flow, '1', worktree=str(Path(self.tmp.name) / 'gone'))
+        self.advance()
+        self.asked('publish')
+        self.assertEqual([e['reason'][:22] for e in
+                          self.notes('the conductor could not publish story 1')][0],
+                         'publish-1.lock is held')
+
+    def test_a_stop_answer_stops_the_flow(self):
+        self.ran()
+        self.publish_results = [lambda: common.die('no')]
+        self.advance()
+        self.answer(self.asked('publish'), STOP_FLOW)
+        out = self.advance()
+        self.assertEqual((out['conductor'], self.record()['state']), ('stopped', 'stopped'))
+        self.assertEqual(len(self.publishes), 1)
+
+    def test_a_commit_that_no_publish_recorded_is_published_before_the_merge(self):
+        self.ran()
+        first = self.commit('1')
+        self.advance()
+        self.assertEqual((self.stage(), self.step_info()['published_sha']), ('ci', first))
+        second = self.commit('1', 'b.txt')  # pushed by hand: its checks pass
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['ci'], self.merges), ('ran', None, []))
+        self.advance()
+        self.assertEqual((self.stage(), self.step_info()['published_sha']), ('ci', second))
+        self.advance()
+        self.advance()
+        self.assertEqual([m[1] for m in self.merges], [second])
+
+
+class Checks(EndCase):
+    """The stage `ci`: failed checks, and the results that need the user."""
+
+    def fail_checks(self):
+        """Story 1 waits for the first `ci-failed` decision; its ref."""
+        self.to_ci()
+        self.checks_fail()
+        self.assertIsNone(self.advance())
+        self.assertEqual(self.stage(), 'ci')
+        return self.newest(CI)
+
+    def fixed(self, ref):
+        """The model commits a fix, publishes it again, and the new checks pass."""
+        with decide.in_folder(self.worktree('1')):
+            publish.publish_run(mock.Mock(step='1', session=self.story()['run_session']))
+        self.checks_pass()
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
+
+    def test_failed_checks_get_a_fix_a_second_publish_and_the_merge(self):
+        ref = self.fail_checks()
+        rec = self.decision(ref)
+        self.assertEqual((rec['event'], rec['subject']), (CI, {'story': '1', 'pr': request('1')}))
+        job = self.job(ref)
+        for part in ('(1 of 2 checks)', f"AP publish {self.story()['run_session']} --step 1."):
+            self.assertIn(part, job)
+        self.assertNotIn('secret', job)  # the name of the check
+        old, lookups = self.story()['ci'], self.lookups()
+        self.assertIsNone(self.advance())  # the model runs: no new lookup and no merge
+        self.assertEqual((self.lookups(), self.merges), (lookups, []))
+        self.fixed(ref)
+        self.assertIsNone(self.advance())
+        story = self.story()
+        self.assertEqual((story['stage'], story['ci']['url'], story['ci']['checks']),
+                         ('merge', request('1'), None))
+        self.assertGreater(story['ci']['t'], old['t'])  # the failed result does not count
+        self.advance()
+        self.assertEqual([m[:2] for m in self.merges], [('1', 'sha-1-2')])  # the new commit only
+        self.advance()
+        self.assertEqual((self.stage(), len(self.publishes), self.decisions(CI)),
+                         ('ended', 2, [ref]))
+        self.assertEqual(self.open_questions(), [])
+
+    def test_the_stage_and_the_new_ci_record_are_one_write(self):
+        ref = self.fail_checks()
+        self.fixed(ref)
+        with mock.patch.object(conductrec, 'update_story', side_effect=Killed('write')) as write:
+            with self.assertRaises(Killed):
+                self.advance()
+        [call] = [c for c in write.call_args_list if c.args[1] == '1']
+        self.assertEqual((call.kwargs['stage'], call.kwargs['ci']['checks']), ('merge', None))
+        self.assertEqual((self.stage(), self.story()['ci']['checks']['result']), ('ci', 'failed'))
+        self.restart()
+        self.advance()
+        self.assertEqual((self.stage(), self.decisions(CI)), ('merge', [ref]))
+
+    def test_a_fix_that_was_pushed_by_hand_is_published_and_checked_again(self):
+        self.ran()
+        self.commit('1')
+        self.advance()
+        self.checks_fail()
+        self.advance()
+        ref = self.newest(CI)
+        fix = self.commit('1', 'fix.txt')  # `git push`, not `AP publish`
+        self.checks_pass()
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'pushed a fix'})
+        self.advance()
+        self.assertEqual((self.stage(), len(self.publishes)), ('ran', 1))
+        self.advance()
+        self.assertEqual((self.stage(), self.step_info()['published_sha']), ('ci', fix))
+        self.checks_fail()  # the old `fixed` does not count for these checks
+        self.advance()
+        self.assertEqual((self.stage(), len(self.decisions(CI)), self.merges), ('ci', 2, []))
+
+    def test_failed_checks_can_ask_the_user(self):
+        self.fail_checks()
+        qid = self.model_asks_user(CI)
+        self.assertIsNone(self.advance())
+        self.assertEqual((len(self.decisions(CI)), self.story()['ask']), (1, None))
+        self.choose(qid, 'Ours')
+        self.advance()
+        self.assertEqual(len(self.decisions(CI)), 2)
+        self.assertIn('The answer: Ours', self.job(self.newest(CI)))
+
+    def test_a_stop_answer_to_the_model_stops_the_flow(self):
+        self.fail_checks()
+        self.choose(self.model_asks_user(CI), 'Stop the story')
+        self.assertEqual(self.advance()['conductor'], 'stopped')
+        self.assertEqual(self.merges, [])
+
+    def test_two_failed_fixes_give_the_critical_question_and_try_again_a_new_cycle(self):
+        self.fail_checks()
+        self.two_attempts(CI)
+        q = self.asked(CI)
+        self.assertIn(f'story 1 of flow {self.flow} failed, and no fix attempt is left',
+                      q['question'])
+        self.assertIsNone(self.advance())
+        self.assertEqual((len(self.decisions(CI)), self.cycle(CI)['exhausted']), (2, True))
+        self.answer(q, TRY_AGAIN)
+        self.advance()
+        story = self.story()
+        self.assertEqual((story['ask'], story['ci']['checks']), (None, None))  # a new read too
+        self.assertEqual((self.cycle(CI)['base'], self.cycle(CI)['exhausted']), (2, False))
+        self.advance()
+        self.assertEqual(len(self.decisions(CI)), 3)
+
+    def test_try_again_sees_a_fix_of_the_user_with_a_spent_budget(self):
+        self.to_ci()
+        self.checks_fail()
+        with mock.patch.object(decidejob, 'MAX_FLOW_STARTS', 0):
+            self.advance()
+            q = self.asked(CI)
+            self.checks_pass()  # the user fixed the cause
+            self.answer(q, TRY_AGAIN)
+            self.advance()
+            self.advance()
+        self.assertEqual((self.stage(), self.decisions(CI)), ('merge', []))
+
+    def test_a_result_that_needs_the_user_asks_and_try_again_reads_the_checks_again(self):
+        broken = {'state': 'OPEN', 'statusCheckRollup': 'broken'}  # no list: a failed lookup
+        self.to_ci()
+        for result in ('closed', 'unknown', 'manual'):
+            with self.subTest(result=result):
+                if result == 'closed':
+                    self.checks(state='CLOSED')
+                elif result == 'unknown':
+                    self.answer_file.write_text(json.dumps(broken))
+                seen = mock.patch.object(ciwait, 'look_up', return_value={'result': 'manual'}) \
+                    if result == 'manual' else mock.patch.object(ciwait, 'MAX_ERRORS', 1)
+                with seen:
+                    self.assertIsNone(self.advance())
+                q = self.asked('ci-other')
+                self.assertEqual(q['question'], 'The checks of the pull request of story 1 of '
+                                 f'flow {self.flow} ended with the result `{result}`. Stop the '
+                                 'flow, or try again?')
+                lookups = self.lookups()
+                self.assertIsNone(self.advance())
+                self.assertEqual((self.stage(), self.lookups()), ('ci', lookups))  # it waits
+                self.checks_run()
+                self.answer(q, TRY_AGAIN)
+                self.advance()
+                self.assertIsNone(self.story()['ci']['checks'])
+                self.advance()
+                self.assertEqual((self.lookups(), self.open_questions()), (lookups + 1, []))
+        self.assertEqual((self.decisions(CI), self.merges), ([], []))
+
+    def test_a_kill_between_the_reset_and_the_clear_repeats_the_reset(self):
+        self.to_ci()
+        self.checks(state='CLOSED')
+        self.advance()
+        self.answer(self.asked('ci-other'), TRY_AGAIN)
+        real = conductrec.update_story
+
+        def kill(flow, sid, **fields):
+            if 'ask' in fields:
+                raise Killed('clear')
+            return real(flow, sid, **fields)
+
+        with mock.patch.object(conductrec, 'update_story', kill):
+            with self.assertRaises(Killed):
+                self.advance()
+        self.assertEqual((self.story()['ci']['checks'], self.story()['ask']['why']),
+                         (None, 'ci-other'))
+        self.restart()
+        self.checks_pass()
+        self.advance()
+        self.assertEqual((self.story()['ci']['checks'], self.story()['ask']), (None, None))
+        self.advance()
+        self.assertEqual(self.stage(), 'merge')
+
+    def test_another_request_of_a_later_publish_gets_its_own_wait(self):
+        self.to_ci()
+        self.checks(state='CLOSED')
+        self.advance()
+        flows.record_step(self.flow, '1', pr=request('1', 99))  # the user published again
+        self.checks_pass()
+        self.answer(self.asked('ci-other'), TRY_AGAIN)
+        self.advance()
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['ci']['url']), ('merge', request('1', 99)))
+
+
+class Merges(EndCase):
+    """The stage `merge`: the merge, its conflict and the cleanup of a merged story."""
+
+    def conflict(self):
+        """The merge of story 1 stopped on a conflict: its first decision runs; its ref."""
+        self.to_merge()
+        self.conflicts['1'] = FILES
+        self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), self.states()['1'], len(self.merges)),
+                         ('merge', 'blocked', 1))
+        return self.newest(MERGE)
+
+    def model_merges(self):
+        """The model resolves the conflict, publishes and runs `design merge`; it still runs, so its
+        live session keeps the story worktree."""
+        self.kept = ['a live session works in it']
+        with decide.in_folder(self.worktree('1')):
+            publish.publish_run(mock.Mock(step='1', session=self.story()['run_session']))
+        epicmerge.merge_step(self.flow, '1')
+        self.assertEqual(self.states()['1'], 'done')
+
+    def test_a_refused_merge_asks_and_try_again_merges_again(self):
+        def refused():
+            raise flows.FlowError('the checkout is on secret-branch')
+        self.to_merge()
+        self.merge_results = [refused]
+        self.advance()
+        q = self.asked('merge')
+        self.assertEqual(q['question'], f'The conductor of flow {self.flow} could not merge '
+                                        'story 1. Stop the flow, or try again?')
+        self.assertNotIn('secret-branch', json.dumps(q))
+        self.assertEqual(self.notes('the conductor could not merge story 1')[0]['reason'],
+                         'the checkout is on secret-branch')
+        self.advance()
+        self.assertEqual(len(self.merges), 1)
+        self.answer(q, TRY_AGAIN)
+        self.advance()
+        self.advance()
+        self.assertEqual((self.states()['1'], len(self.merges)), ('done', 2))
+
+    def test_an_orphan_of_a_killed_merge_asks_and_does_not_end_the_conductor(self):
+        def orphan():
+            raise journal.OrphanRunning('git push (pid 7) of a stopped merge still runs')
+        self.to_merge()
+        self.merge_results = [orphan]
+        self.advance()
+        self.asked('merge')
+
+    def test_a_conflict_starts_one_decision_with_its_facts(self):
+        ref = self.conflict()
+        self.assertEqual(self.decision(ref)['subject'], {'story': '1'})
+        job = self.job(ref)
+        for part in ('merge of the story into epic/digest stopped on a conflict', '- src/app.py',
+                     f"AP publish {self.story()['run_session']} --step 1.", 'go to /wt/epic'):
+            with self.subTest(part=part):
+                self.assertIn(part, job)
+        for _ in range(2):  # it runs
+            self.assertIsNone(self.advance())
+        self.assertEqual((self.decisions(MERGE), len(self.merges)), ([ref], 1))
+        self.assertEqual(self.open_questions(), [])
+
+    def test_fixed_waits_for_the_end_of_the_model_then_cleans_up_and_ends(self):
+        ref = self.conflict()
+        self.only_story_1()
+        self.model_merges()
+        count = len(self.merges)
+        for _ in range(2):  # the story is done, but its decision still runs
+            self.assertIsNone(self.conductor.step())
+            self.assertEqual((self.stage(), self.record()['state'] in conductrec.FINAL),
+                             ('merge', False))
+        self.assertEqual(len(self.merges), count)
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'resolved and merged'})
+        self.kept = []
+        self.assertEqual(self.conductor.step(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual((self.decision(ref)['outcome'], self.stage()), ('fixed', 'ended'))
+        self.assertEqual((self.merges[-1][2], len(self.merges)), ('done', count + 1))  # cleanup
+        self.assertTrue(self.step_info()['cleaned'])
+        self.assertEqual(len(self.decisions(MERGE)), 1)
+
+    def test_a_merged_story_frees_the_stories_that_its_conflict_blocked(self):
+        ref = self.conflict()
+        self.assertEqual(self.states()['2'], 'blocked')
+        self.model_merges()
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'resolved and merged'})
+        self.advance()
+        self.assertEqual((self.stage(), self.stage('2')), ('ended', 'plan'))
+
+    def test_a_model_that_merged_and_gave_no_result_leaves_no_question(self):
+        ref = self.conflict()
+        self.model_merges()
+        for _ in range(decidejob.MAX_STARTS):
+            self.model_ends(ref, {'outcome': 'gave-up', 'summary': 'no idea'})
+            self.advance()
+        self.assertEqual((self.decision(ref)['outcome'], self.stage()), ('gave-up', 'ended'))
+        self.assertEqual(self.open_questions(), [])
+
+    def test_a_decision_that_a_kill_left_out_of_the_record_still_counts(self):
+        ref = self.conflict()
+        conductrec.update_story(self.flow, '1', fix={})
+        self.model_merges()
+        self.advance()
+        self.assertEqual(self.stage(), 'merge')
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'resolved and merged'})
+        self.advance()
+        self.assertEqual(self.stage(), 'ended')
+
+    def test_asked_waits_and_the_answer_starts_a_follow_up(self):
+        self.conflict()
+        qid = self.model_asks_user(MERGE)
+        self.advance()
+        self.assertEqual(len(self.decisions(MERGE)), 1)
+        self.choose(qid, 'Ours')
+        self.advance()
+        self.assertEqual(len(self.decisions(MERGE)), 2)
+        self.assertIn('The answer: Ours', self.job(self.newest(MERGE)))
+
+    def test_gave_up_can_try_again_or_stop(self):
+        ref = self.conflict()
+        self.choose(self.model_gives_up(ref), RETRY)
+        self.advance()
+        second = self.newest(MERGE)
+        self.assertNotEqual(second, ref)
+        self.choose(self.model_gives_up(second), STOP)
+        out = self.advance()
+        self.assertEqual((out['conductor'], out['reason']),
+                         ('stopped', 'merge-conflict decision stopped'))
+
+    def test_the_limit_question_and_try_again_start_a_new_cycle(self):
+        self.conflict()
+        self.two_attempts(MERGE)
+        q = self.asked(MERGE)
+        self.assertIn('has a conflict, and no fix attempt is left', q['question'])
+        self.assertNotIn('src/', json.dumps(q))
+        self.answer(q, TRY_AGAIN)
+        self.advance()
+        self.advance()
+        self.assertEqual((len(self.decisions(MERGE)), len(self.merges)), (3, 1))
+
+    def test_a_conflict_that_the_user_resolved_merges_with_no_decision(self):
+        self.conflict()
+        self.two_attempts(MERGE)
+        flows.record_step(self.flow, '1', published_sha='resolved')
+        self.answer(self.asked(MERGE), TRY_AGAIN)
+        self.advance()
+        self.advance()
+        self.assertEqual((self.states()['1'], self.merges[-1][1]), ('done', 'resolved'))
+        self.assertEqual(len(self.decisions(MERGE)), 2)
+
+    def test_an_open_question_goes_when_the_user_merges_the_story(self):
+        self.conflict()
+        self.two_attempts(MERGE)
+        self.asked(MERGE)
+        self.set_done(self.flow, '1')
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['ask'], self.open_questions()),
+                         ('ended', None, []))
+
+    def test_a_cleanup_that_is_kept_gets_one_more_try_and_a_note(self):
+        self.to_merge()
+        self.kept = ['it has changes or untracked files: a.txt']
+        self.advance()
+        self.assertEqual((self.states()['1'], self.stage()), ('done', 'merge'))
+        self.assertEqual(self.notes('the cleanup of story 1 is not complete'), [])
+        self.advance()
+        [entry] = self.notes('the cleanup of story 1 is not complete')
+        self.assertEqual(entry['reason'], self.kept[0])
+        self.advance()
+        self.assertEqual((self.stage(), len(self.merges)), ('ended', 2))
+
+    def test_an_open_merge_journal_of_a_done_story_is_finished(self):
+        self.to_merge()
+        self.advance()
+        common.write_json(journal.ops_dir(flow=self.flow) / 'merge-1.json',
+                          {'kind': 'merge', 'key': '1'})
+        self.advance()
+        self.assertEqual((self.stage(), [m[2] for m in self.merges]),
+                         ('ended', ['running', 'done']))
+
+
+class NewerRun(EndCase):
+    """A newer run of the story replaces the work of the end stages."""
+
+    def test_the_story_goes_back_to_its_run_and_publishes_again(self):
+        self.to_ci()
+        self.checks_fail()
+        self.advance()
+        ref = self.newest(CI)
+        new = self.resume(self.story()['run_session'], 'run')
+        self.advance()
+        story = self.story()
+        self.assertEqual((story['stage'], story['run_session'], story['ci']), ('run', new, None))
+        self.assertEqual(self.cycle(CI)['base'], 1)
+        self.advance()
+        self.end(new)
+        self.advance()
+        self.advance()
+        self.assertEqual((self.stage(), self.publishes[-1][1]), ('ci', new))
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'an old fix'})
+        self.advance()  # the old `fixed` does not count for the new run
+        self.assertEqual((self.stage(), len(self.decisions(CI))), ('ci', 2))
+
+    def test_its_open_question_is_cancelled(self):
+        self.to_ci()
+        self.checks(state='CLOSED')
+        self.advance()
+        self.asked('ci-other')
+        new = self.resume(self.story()['run_session'], 'run')
+        self.advance()
+        self.assertEqual((self.story()['run_session'], self.story()['ask'],
+                          self.open_questions()), (new, None, []))
+
+
+class Texts(unittest.TestCase):
+    """The driver questions of the end stages: fixed text with ids and the result class only."""
+
+    def test_each_question_has_its_text_and_its_reason(self):
+        self.assertEqual(set(conductend.WHYS), set(conductend.ASKS))
+        for why in conductend.WHYS:
+            with self.subTest(why=why):
+                text = conductend.ask_text(why, 'f1', '2', 'closed')
+                for part in ('flow f1', 'story 2', 'Stop the flow, or try again?'):
+                    self.assertIn(part, text)
+                self.assertEqual('closed' in text, why == 'ci-other')
+
+    def test_a_branch_that_git_cannot_read_counts_as_published(self):
+        for step in ({}, {'worktree': '/no/such/folder', 'branch': 'b', 'published_sha': 's'}):
+            self.assertFalse(conductend.unpublished(step))
+
+
+if __name__ == '__main__':
+    unittest.main()

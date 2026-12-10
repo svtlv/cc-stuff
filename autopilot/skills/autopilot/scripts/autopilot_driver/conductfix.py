@@ -28,13 +28,15 @@ Rules:
 - The flow budget (`decidejob.MAX_FLOW_STARTS`) also ends the cycle: the same limit question.
 - A question with no answer (it was cancelled) gives the limit question: no answer can be applied.
 - A quiet flow starts nothing, and no decision moves on in it.
+- A story that needs no fix any more (it is merged, or a newer run replaced its work) goes to
+  `settled`: the open decision ends first, and nobody answers its question.
 - The event text holds the ids, the counts and the conflict files, for the model only. A driver
   question gets none of it. Nothing goes through `wake.deliver`.
 
-Layer: it imports `conductprompt`, `conductrec`, `decide`, `decidejob` and `flows`. Its caller is
-`conductend`, which gives its own question function (`ask`).
+Layer: it imports `conductprompt`, `conductrec`, `decide`, `decidejob`, `flows` and `questions`.
+Its caller is `conductend`, which gives its own question function (`ask`).
 """
-from . import conductprompt, conductrec, decide, decidejob, flows
+from . import conductprompt, conductrec, decide, decidejob, flows, questions
 
 CI, MERGE = 'ci-failed', 'merge-conflict'  # the events; also the `why` of their limit question
 ATTEMPTS = 2                   # the decisions of one cycle
@@ -74,6 +76,29 @@ def renew(flow, sid, event):
     new cycle takes no old decision; the answer of the user stays for its first text."""
     entry = entry_of(conductrec.story(conductrec.read(flow), sid), event)
     return save(flow, sid, event, base=len(entry['refs']), exhausted=False)
+
+
+def settled(flow, sid, story, why):
+    """Follow the newest decision of each event to its end and cancel its open question (why): no
+    fix is needed any more. False while a decision model runs. A decision that a kill left with no
+    ref in the record counts too."""
+    done = True
+    url = (story['ci'] or {}).get('url')
+    for event, subject in ((CI, {'story': sid, 'pr': url}), (MERGE, {'story': sid})):
+        last = (entry_of(story, event)['refs'] or [None])[-1]
+        ref = conductprompt.newest_decision(
+            flow, event, subject, after=last and decide.parse_ref(last)[1]) or last
+        if ref is None:
+            continue
+        view = decide.advance(ref)
+        if view.get('state') != 'settled':
+            done = False
+            continue
+        qid = view.get('qid' if view.get('outcome') == 'asked' else 'driver_question')
+        q = conductprompt.find_question(flow, qid)
+        if q is not None and flows.unanswered(q):
+            questions.cancel(flow, why, qid=q['qid'])
+    return done
 
 
 def event_text(event, flow, sid, facts, attempt, answer=None):

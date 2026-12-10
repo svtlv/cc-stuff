@@ -8,7 +8,7 @@ shared Git and file helpers come from steps; steps does not import this module.
 import subprocess
 from pathlib import Path
 
-from . import common, journal
+from . import common, journal, timing
 from .common import now, read_json
 from .backlog import items_merged, mark_merged, readme_template, readme_text, story_items
 from .cleanup import clean_story
@@ -17,6 +17,7 @@ from .flows import (
     FlowError, add_history, edit_flow, free_dependents, ready_steps, require_flow,
     run_flow_command, set_step, step_id, with_lease)
 from .gitlock import git_lock, publish_lock
+from .publish import NO_TOOL
 from .remotes import remote_sha
 from .steps import (
     NAV, begin_op, commit_paths, git, git_ok, is_ancestor, push_branch, read_text,
@@ -42,10 +43,18 @@ def last_run(flow, sid):
     return name, (read_json(d / 'state.json', {}) or {}).get('status')
 
 
+def no_request(flow, step):
+    """True when the story can merge with no pull request: its publish found no request tool for
+    the host (`publish.NO_TOOL`), and the driver runs the steps of the flow (`driver_steps`). A
+    request that was refused or closed is no such case: it can still be opened."""
+    return step.get('pr_skipped') == NO_TOOL and timing.driver_steps(require_flow(flow)['repo'])
+
+
 def check_run(flow, sid, step, state, wt, branch, retry=False):
     """FlowError unless the story has a finished, published run that is new to the epic.
 
-    A retry of an interrupted merge takes a commit that the epic already has.
+    A retry of an interrupted merge takes a commit that the epic already has. `no_request` says
+    which story needs no pull request.
     """
     if state not in ('running', 'merging') and not (state == 'blocked' and step.get('conflicts')):
         raise FlowError(f'story {sid} is {state}: design merge takes a story whose run ended '
@@ -58,7 +67,7 @@ def check_run(flow, sid, step, state, wt, branch, retry=False):
         raise FlowError(f"the last run of story {sid} ({session}) is {status or 'unknown'}, "
                         'not done: finish or resume it, then publish and merge')
     sha = step.get('published_sha')
-    if not step.get('pr') or not sha:
+    if not sha or not (step.get('pr') or no_request(flow, step)):
         raise FlowError(f'story {sid} has no pull request yet: run publish {session} --step '
                         f'{sid} first')
     # A run after the merge commit that adds nothing has nothing to publish: publish records

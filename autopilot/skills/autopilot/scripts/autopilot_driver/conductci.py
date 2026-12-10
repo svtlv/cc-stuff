@@ -47,9 +47,14 @@ def no_wait(url, folder=None):
     return ciwait.problem(url, folder)
 
 
+def new(url):
+    """A new record `ci` for the request at url: the first lookup comes POLL_S from now."""
+    return {'url': url, 't': common.now(), 'checks': None}
+
+
 def start(flow, sid, url):
-    """Write a new record `ci`: the first lookup comes POLL_S from now. The story record."""
-    return conductrec.update_story(flow, sid, ci={'url': url, 't': common.now(), 'checks': None})
+    """Write a new record `ci`. The story record."""
+    return conductrec.update_story(flow, sid, ci=new(url))
 
 
 def begin(flow, sid, url):

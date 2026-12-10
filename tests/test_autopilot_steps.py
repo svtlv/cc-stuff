@@ -1733,6 +1733,50 @@ class PublishStory(EpicRepo):
                 with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):
                     epicmerge.merge_step(flow, '1')
 
+    def no_gh(self):
+        """The environment of a driver that finds no gh."""
+        return dict(self.env, PATH=autopilot_fence.path_without('gh', self.env['PATH']))
+
+    def driver_steps_on(self):
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = on\n', encoding='utf-8')
+
+    def test_a_publish_with_no_gh_merges_only_when_the_driver_runs_the_steps(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        out = self.publish(name, wt, env=self.no_gh())
+        self.assertEqual((out['pushed'], out['pr']), (True, None))
+        self.assertIn('install and log in to gh', out['skipped'])
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step.get('pr'), step['pr_skipped'], step['published_session'],
+                          step['published_status'], step['published_sha']),
+                         (None, publish.NO_TOOL, name, 'done', git(wt, 'rev-parse', 'HEAD')))
+        with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):  # the key is off
+            epicmerge.merge_step(flow, '1')
+        self.driver_steps_on()
+        self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
+        self.assertEqual(self.merges(flow), ['Merge story 1: Crawler catalog'])
+
+    def test_a_later_publish_ends_the_merge_with_no_request(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        self.driver_steps_on()
+        for n, extra in enumerate(({'FAKE_PR_BASE': self.branch},  # it stops after the push
+                                   {'FAKE_GH_CREATE_FAILS': '1'})):  # gh refuses the request
+            with self.subTest(extra=extra):
+                self.publish(name, wt, env=self.no_gh())
+                self.assertIn('pr_skipped', self.flow_json(flow)['steps']['1'])
+                sha = self.work(wt, {f'more{n}.txt': 'm\n'})
+                self.publish(name, wt, ok=False, env=dict(self.env, **extra))
+                step = self.flow_json(flow)['steps']['1']
+                self.assertEqual((step.get('pr'), step.get('pr_skipped'), step['published_sha']),
+                                 (None, None, sha))
+                with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):
+                    epicmerge.merge_step(flow, '1')
+        self.publish(name, wt, env=self.no_gh())
+        self.publish(name, wt)  # gh is there now
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((bool(step.get('pr')), step.get('pr_skipped')), (True, None))
+
 
 class Merge(EpicRepo):
 

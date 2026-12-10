@@ -1335,7 +1335,6 @@ class EndRule(StoryCase):
                                     ask={'qid': 'q-1', 'why': 'merge', 'session': None})
             self.assertEqual(self.advance(), stop)
             wait_ask.assert_not_called()
-        self.assertIsNone(self.advance())  # no end stage has work yet
         self.assertEqual(self.story('1')['stage'], 'merge')
 
     def test_the_epic_step_holds_the_end_of_the_record(self):

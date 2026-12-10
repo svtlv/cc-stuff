@@ -141,7 +141,7 @@ def conduct(conductor, rec, info):
         return out
     fresh = conductrec.read(flow) or {}
     now = flows.load_flow(flow) or info  # a merge can come after the read of the pass
-    if conductend.all_ended(now):
+    if conductend.all_ended(now, fresh):
         held = conductend.epic(conductor, now)
         return conductend.finish(conductor, now) if held is True else held
     stories = fresh.get('stories') or {}
