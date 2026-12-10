@@ -99,10 +99,10 @@ All edits of `config-recipes.md` (and their text tests) belong to Task 2.
 
 ### Task 4: Verify acceptance criteria
 
-- [ ] check each "Done when" item: the three setup references list `design_model`; `AP config-set .ralphex/config design_model --value :` works (run in a `mktemp -d` repo with the env variables of the rule above); `doctor` shows the value and the source; tests cover the recipes and the check
-- [ ] run the unit run: `python3 scripts/run_tests.py`
-- [ ] run `python3 scripts/validate_plugins.py`
-- [ ] confirm that no test touched the autopilot state folder, a flow file or another worktree (`git status` of the worktree shows only the files of this plan)
+- [x] check each "Done when" item: the three setup references list `design_model`; `AP config-set .ralphex/config design_model --value :` works (run in a `mktemp -d` repo with the env variables of the rule above); `doctor` shows the value and the source; tests cover the recipes and the check
+- [x] run the unit run: `python3 scripts/run_tests.py`
+- [x] run `python3 scripts/validate_plugins.py`
+- [x] confirm that no test touched the autopilot state folder, a flow file or another worktree (`git status` of the worktree shows only the files of this plan)
 
 ### Task 5: Update documentation
 
