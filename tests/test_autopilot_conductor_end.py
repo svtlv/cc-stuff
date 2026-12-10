@@ -1,12 +1,13 @@
 """conductend: the end stages of a story in the conductor (Story 12): publish, CI, fix, merge and
-cleanup.
+cleanup, then the epic pull request and the end of the flow.
 
 The classes start no conductor process. They make the passes of the conductor in this process over
 the fixture of test_autopilot_conductor_fail: a complex flow after `design start`, fake starts of
 the story stages, and the fake decision launch with a fake `claude` on the program lookup.
-`publish.publish_run` and `epicmerge.merge_step` are fakes that write `flow.json` as the real ones
-do. The checks come from a fake `gh` on a temporary PATH. The fixture removes the test-only variable
-AUTOPILOT_END_STAGES, so the end stages run. `wake.deliver` records each call: there must be none.
+`publish.publish_run`, `epicmerge.merge_step` and `steps.publish_epic` are fakes that write
+`flow.json` as the real ones do. The checks come from a fake `gh` on a temporary PATH. The fixture
+removes the test-only variable AUTOPILOT_END_STAGES, so the end stages run. `wake.deliver` records
+each call: there must be none.
 """
 import io
 import json
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
     ciwait, common, conductci, conductend, conductfix, conductprompt, conductrec, decide, decidejob,
-    epicmerge, flows, journal, publish, questions, wake)
+    epicmerge, flowdone, flows, flowtext, flowwatch, journal, publish, questions, steps, wake)
 from test_autopilot import python_tool  # noqa: E402
 import test_autopilot_conductor_fail as fail_tests  # noqa: E402  (no test runs twice)
 import test_autopilot_handoff as handoff_tests  # noqa: E402  (the fake gh)
@@ -36,6 +37,7 @@ run_check = handoff_tests.run_check
 EPIC = {'branch': 'epic/digest', 'worktree': '/wt/epic', 'remote': 'origin'}
 FILES = ['src/app.py', 'src/secret-name.py']
 NO_GH = 'pushed only: install and log in to gh to open the pull request'
+EPIC_PR = 'https://github.com/o/r/pull/99'
 
 
 def request(sid, n=0):
@@ -47,7 +49,8 @@ class EndCase(fail_tests.FailCase):
 
     def setUp(self):
         super().setUp()
-        self.publishes, self.merges = [], []
+        self.publishes, self.merges, self.epics = [], [], []
+        self.epic_results = []  # what the next calls of `design publish` do instead
         self.publish_results, self.merge_results = [], []  # what the next calls do instead
         self.conflicts = {}   # story id: the conflict files of the commit in `conflict_of`
         self.has_gh = True
@@ -67,6 +70,7 @@ class EndCase(fail_tests.FailCase):
                 mock.patch.object(ciwait, 'NO_CHECKS_S', 0),  # no checks is a result at once
                 mock.patch.object(publish, 'publish_run', self.fake_publish_run),
                 mock.patch.object(epicmerge, 'merge_step', self.fake_merge_step),
+                mock.patch.object(steps, 'publish_epic', self.fake_publish_epic),
                 mock.patch.object(wake, 'deliver', self.deliver),
                 mock.patch.object(sys, 'stdout', io.StringIO())):  # the log of the conductor
             patcher.start()
@@ -140,12 +144,26 @@ class EndCase(fail_tests.FailCase):
                            extra={'conflicts': files, 'conflict_sha': sha})
             return {'merged': False, 'state': 'blocked', 'conflicts': files}
         with flows.edit_flow(flow) as info:
-            info['steps'][sid].update(state='done', merged_sha=f'merged-{sha}')
+            info['steps'][sid].update(state='done', merged_sha=f'merged-{sha}',
+                                      merged_at=common.now())
             for key in ('conflicts', 'conflict_sha', 'manual_block'):
                 info['steps'][sid].pop(key, None)
             flows.free_dependents(info['steps'], sid)
         return {'merged': True, 'state': 'done', 'cleanup': self.clean(sid),
                 'ready': flows.ready_steps(flows.load_flow(flow))}
+
+    def fake_publish_epic(self, flow, body=None, title=None):
+        """`AP design publish`: the request goes to flow.json, and a flow with no live session and
+        every story done is done."""
+        self.epics.append(body)
+        if self.epic_results:
+            return self.epic_results.pop(0)()
+        if not self.has_gh:
+            return {'pr': None, 'skipped': NO_GH, 'flow_done': False}
+        with flows.edit_flow(flow) as info:
+            info['epic'].update(pr=EPIC_PR, published_at=common.now())
+            done = flowdone.close_epic(info)
+        return {'pr': {'url': EPIC_PR, 'created': True}, 'skipped': None, 'flow_done': done}
 
     # helpers ------------------------------------------------------------------------------------
 
@@ -878,6 +896,267 @@ class NewerRun(EndCase):
                           self.open_questions()), (new, None, []))
 
 
+class Epic(EndCase):
+    """The epic pull request after the last merge, and the end of the flow."""
+
+    def last_story(self):
+        """Story 1 can merge, and the other stories are merged: each session ended."""
+        self.to_merge()
+        self.others_merged()
+
+    def others_merged(self):
+        self.set_done(self.flow, '2', '3')
+        for session in conductend.live_sessions(self.flow):  # the design and the plan of story 3
+            self.end(session)
+
+    def live(self):
+        """A session of the flow that still runs: `flowdone.close` refuses."""
+        return self.session('20261210-230000-run-live', 'run', '3', self.repo)
+
+    def step(self):
+        return self.conductor.step()
+
+    def merge_last(self):
+        """The merge of the last story, then the pass that ends it and publishes the epic."""
+        self.assertIsNone(self.step())
+        self.assertEqual((self.states()['1'], self.epics), ('done', []))
+        return self.step()
+
+    def flow_state(self):
+        return flows.load_flow(self.flow)['state']
+
+    def is_done(self, out):
+        self.assertEqual(out, {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual((self.record()['state'], self.flow_state()), ('done', 'done'))
+        self.assertEqual(self.open_questions(), [])
+
+    def goes_on(self):
+        """The record and the flow are open, and the watchdog starts a lost conductor again."""
+        info = flows.load_flow(self.flow)
+        self.assertEqual((self.record()['state'], info['state']), ('running', 'active'))
+        self.assertIsNotNone(conductrec.pending(self.flow, flowdone.flow_finished(info), info))
+
+    def epic_asked(self, why):
+        """The open question of the epic step: it is in the field `epic`, not in `ask`."""
+        rec = self.record()
+        self.assertEqual((rec['epic']['ask']['why'], rec['ask']), (why, None))
+        [q] = self.open_questions()
+        self.assertEqual((q['qid'], q['from'], q['decision'], q['question']),
+                         (rec['epic']['ask']['qid'], 'driver', 'recovery',
+                          conductend.epic_text(why, self.flow)))
+        self.assertEqual(q['options'], conductend.EPIC_ASKS[why][0])
+        self.assertEqual(q['recommend']['summary'], q['options'][0])
+        self.goes_on()
+        return q
+
+    def refused(self):
+        raise flows.FlowError('the base branch secret-base is not on origin')
+
+    def test_the_last_merge_opens_the_request_and_ends_the_flow(self):
+        self.last_story()
+        self.is_done(self.merge_last())
+        [body] = self.epics
+        for part in (request('1'), 'merged-sha-1', conductend.conductpr.END):
+            self.assertIn(part, body)
+        self.assertEqual(self.record()['epic'], {'pr': EPIC_PR, 'ask': None})
+        self.assertEqual(self.stage(), 'ended')
+        self.assertEqual(self.notes('the conductor published the epic pull request')[0]['reason'],
+                         EPIC_PR)
+        text = flowtext.flow_text(flowwatch.flow_next(self.flow, 0))
+        self.assertEqual(text.splitlines()[-1], flowtext.FLOW_DONE)
+        self.assertEqual(self.launch.calls, [])  # no model
+
+    def test_a_restart_after_the_publish_publishes_no_second_time(self):
+        self.last_story()
+        self.merge_last()
+        conductrec.update(self.flow, state='running', step='stories')  # a kill before its write
+        self.restart()
+        self.assertEqual(self.step()['conductor'], 'quiet')
+        self.assertIs(conductend.epic(self.conductor, flows.load_flow(self.flow)), True)
+        self.assertEqual(len(self.epics), 1)
+
+    def test_a_failed_or_blocked_story_gives_no_request(self):
+        self.to_merge()
+        flows.set_step(self.flow, '3', 'failed', reason='by hand')
+        self.set_done(self.flow, '2')
+        self.assertIsNone(self.step())
+        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual((self.epics, self.record()['epic'], self.flow_state()),
+                         ([], None, 'active'))
+        [entry] = self.notes(conductend.NO_EPIC_PR)
+        self.assertEqual(entry['reason'], 'these stories are not done: 3')
+        self.assertIs(conductend.epic(self.conductor, flows.load_flow(self.flow)), True)
+        self.assertEqual(len(self.notes(conductend.NO_EPIC_PR)), 1)
+
+    def test_a_stopped_flow_publishes_nothing(self):
+        self.last_story()
+        self.step()
+        for state in flows.STOP_STATES:
+            self.edit_flow_json(self.flow, state=state)
+            older = dict(flows.load_flow(self.flow), state='active')  # the read of the pass
+            self.assertIsNone(conductend.epic(self.conductor, older))
+        self.assertEqual((self.epics, self.record()['epic']), ([], None))
+
+    def test_the_switch_stops_the_epic_step_too(self):
+        self.last_story()
+        self.step()
+        with mock.patch.dict(os.environ, {conductend.SWITCH: 'off'}):
+            self.assertIs(conductend.epic(self.conductor, flows.load_flow(self.flow)), True)
+        self.assertEqual(self.epics, [])
+
+    def test_the_request_of_an_earlier_publish_gets_the_last_stories(self):
+        self.last_story()
+        # a draft that the user opened before the last merge
+        self.edit_flow_json(self.flow, epic={**EPIC, 'pr': EPIC_PR, 'published_at': common.now()})
+        self.is_done(self.step())  # the flow counts as finished, but its request is not the last
+        self.assertEqual((self.states()['1'], len(self.epics)), ('done', 1))
+
+    def test_a_request_that_stays_a_draft_has_its_reason_in_the_log(self):
+        real = self.fake_publish_epic
+        self.epic_results = [lambda: dict(real(self.flow), skipped='it stays a draft: no')]
+        self.last_story()
+        self.is_done(self.merge_last())
+        self.assertEqual(self.notes('the conductor published the epic pull request')[0]['reason'],
+                         f'{EPIC_PR}: it stays a draft: no')
+
+    def test_a_live_session_asks_and_its_end_closes_the_flow(self):
+        self.last_story()
+        live = self.live()
+        self.assertIsNone(self.merge_last())
+        q = self.epic_asked('epic-publish')
+        self.assertEqual(self.record()['epic']['pr'], EPIC_PR)
+        self.assertNotIn(live, json.dumps(q))
+        [entry] = self.notes('the epic is published, but its flow is not done')
+        self.assertIn(live, entry['reason'])
+        self.restart()
+        self.assertIsNone(self.step())
+        before = flows.load_flow(self.flow)
+        for _ in range(2):
+            self.assertIsNone(self.step())
+            self.assertEqual(self.epic_asked('epic-publish')['qid'], q['qid'])
+        self.assertEqual(flows.load_flow(self.flow), before)  # a pass that waits writes nothing
+        self.end(live)
+        self.is_done(self.step())
+        self.assertEqual(self.record()['epic'], {'pr': EPIC_PR, 'ask': None})
+        self.assertEqual(len(self.epics), 1)
+
+    def test_try_again_with_a_live_session_asks_again_and_publishes_no_second_time(self):
+        self.last_story()
+        self.live()
+        self.merge_last()
+        first = self.epic_asked('epic-publish')
+        self.answer(first, TRY_AGAIN)
+        self.assertIsNone(self.step())
+        self.assertIsNone(self.record()['epic']['ask'])
+        self.assertIsNone(self.step())
+        second = self.epic_asked('epic-publish')
+        self.assertNotEqual(second['qid'], first['qid'])
+        self.answer(second, STOP_FLOW)
+        self.assertEqual(self.step()['conductor'], 'stopped')
+        self.assertEqual((self.record()['state'], len(self.epics)), ('stopped', 1))
+
+    def test_a_kill_before_the_record_of_the_question_asks_it_once(self):
+        self.last_story()
+        self.live()
+        with mock.patch.object(conductend, 'save_epic', side_effect=[None, Killed('ask')]):
+            with self.assertRaises(Killed):
+                self.merge_last()
+        self.assertIsNone(self.record()['epic'])
+        self.goes_on()
+        self.restart()
+        self.assertIsNone(self.step())
+        self.epic_asked('epic-publish')
+        self.assertEqual(len(self.epics), 1)
+
+    def test_a_refused_publish_asks_and_try_again_publishes_again(self):
+        self.last_story()
+        self.epic_results = [self.refused, lambda: common.die('a lock is held')]
+        self.assertIsNone(self.merge_last())
+        q = self.epic_asked('epic-publish')
+        self.assertNotIn('secret-base', json.dumps(q))
+        self.assertIsNone(self.record()['epic']['pr'])
+        self.assertIsNone(self.step())
+        self.assertEqual(len(self.epics), 1)  # it waits
+        self.answer(q, TRY_AGAIN)
+        self.assertIsNone(self.step())
+        self.assertIsNone(self.record()['epic']['ask'])
+        self.assertIsNone(self.step())
+        self.answer(self.epic_asked('epic-publish'), TRY_AGAIN)
+        self.step()
+        self.is_done(self.step())
+        self.assertEqual(len(self.epics), 3)
+        self.assertIn('secret-base',
+                      self.notes('the conductor could not publish the epic')[0]['reason'])
+
+    def test_a_stop_answer_to_a_refused_publish_stops_the_flow(self):
+        self.last_story()
+        self.epic_results = [self.refused]
+        self.merge_last()
+        self.answer(self.epic_asked('epic-publish'), STOP_FLOW)
+        out = self.step()
+        self.assertEqual((out['conductor'], self.record()['state']), ('stopped', 'stopped'))
+        self.assertIn(self.flow_state(), flows.STOP_STATES)
+        self.assertEqual(len(self.epics), 1)
+
+    def no_request(self):
+        """The host has no gh: the epic is pushed and has no request; its question."""
+        self.last_story()
+        self.has_gh = False
+        self.assertIsNone(self.merge_last())
+        self.assertEqual(self.notes('the publish of the epic opened no pull request')[0]['reason'],
+                         NO_GH)
+        return self.epic_asked('epic-no-pr')
+
+    def test_no_request_can_finish_the_flow(self):
+        self.answer(self.no_request(), conductend.FINISH)
+        self.is_done(self.step())
+        self.assertNotIn('pr', flows.load_flow(self.flow)['epic'])
+        self.assertEqual((len(self.epics), self.record()['stop_reason']), (1, None))
+
+    def test_no_request_can_try_again(self):
+        q = self.no_request()
+        self.has_gh = True  # the user installed it
+        self.answer(q, TRY_AGAIN)
+        self.assertIsNone(self.step())
+        self.assertEqual(self.record()['epic'], {'pr': None, 'ask': None})
+        self.is_done(self.step())
+        self.assertEqual(len(self.epics), 2)
+
+    def test_no_request_and_no_answer_stops_the_flow(self):
+        questions.cancel(self.flow, 'by hand', qid=self.no_request()['qid'])
+        out = self.step()
+        self.assertEqual(out['conductor'], 'stopped')
+        self.assertIn('no answer', out['reason'])
+
+    def test_a_request_of_the_user_ends_the_flow_and_the_question(self):
+        self.no_request()
+        live = self.live()
+        self.has_gh = True
+        steps.publish_epic(self.flow)  # `AP design publish` by hand
+        self.assertIsNone(self.step())
+        self.end(live)
+        self.is_done(self.step())
+        self.assertEqual(self.record()['epic'], {'pr': EPIC_PR, 'ask': None})
+
+    def test_finish_waits_for_the_end_of_a_live_session(self):
+        self.answer(self.no_request(), conductend.FINISH)
+        live = self.live()
+        for _ in range(2):
+            self.assertIsNone(self.step())
+            self.goes_on()
+        [entry] = self.notes(conductend.NOT_DONE_YET)
+        self.assertIn(live, entry['reason'])
+        self.end(live)
+        self.is_done(self.step())
+
+    def test_a_flow_that_gets_quiet_before_the_question_asks_nothing(self):
+        self.last_story()
+        self.step()
+        with mock.patch.object(conductprompt, 'driver_question', return_value=None):
+            out = conductend.ask_epic(self.conductor, 'epic-publish')
+        self.assertEqual((out['conductor'], self.record()['epic']), ('quiet', None))
+
+
 class Texts(unittest.TestCase):
     """The driver questions of the end stages: fixed text with ids and the result class only."""
 
@@ -889,6 +1168,15 @@ class Texts(unittest.TestCase):
                 for part in ('flow f1', 'story 2', 'Stop the flow, or try again?'):
                     self.assertIn(part, text)
                 self.assertEqual('closed' in text, why == 'ci-other')
+
+    def test_each_question_of_the_epic_step_names_its_options(self):
+        self.assertFalse(set(conductend.EPIC_ASKS) & set(conductend.WHYS))
+        for why, (options, _reason) in conductend.EPIC_ASKS.items():
+            with self.subTest(why=why):
+                text = conductend.epic_text(why, 'f1')
+                self.assertIn('flow f1', text)
+                for option in options:
+                    self.assertIn(option.lower(), text.lower().replace(' the flow with', ' with'))
 
     def test_a_branch_that_git_cannot_read_counts_as_published(self):
         for step in ({}, {'worktree': '/no/such/folder', 'branch': 'b', 'published_sha': 's'}):

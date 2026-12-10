@@ -73,6 +73,21 @@ class Finished(unittest.TestCase):
             self.assertFalse(flowdone.flow_finished(info), info)
 
 
+class EpicPublished(unittest.TestCase):
+    """epic_published: the pull request of the epic has the last merge."""
+
+    def test_only_a_publish_after_the_last_merge_counts(self):
+        steps_at = {'1': {'merged_at': 10.0}, '2': {'merged_at': 20.0}}
+        for epic, found, result in (
+                ({'pr': PR, 'published_at': 20.0}, steps_at, True),
+                ({'pr': PR, 'published_at': 15.0}, steps_at, False),  # a draft before story 2
+                ({'pr': PR}, steps_at, False), ({'published_at': 30.0}, steps_at, False),
+                ({'pr': PR}, {'1': {}}, True),  # an older flow with no time of a merge
+                ({'pr': PR}, None, True), (None, steps_at, False)):
+            with self.subTest(epic=epic, steps=found):
+                self.assertIs(flowdone.epic_published({'epic': epic, 'steps': found}), result)
+
+
 class DesignPublish(EpicRepo):
 
     def test_it_sets_done_only_with_every_story_done_and_the_pull_request(self):

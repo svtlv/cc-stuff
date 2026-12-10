@@ -51,6 +51,14 @@ def close(info, why, by='autopilot'):
     return None
 
 
+def epic_published(info):
+    """True when the pull request of the epic has every merge: its last publish came after the last
+    merge. The request of an earlier publish can be a draft that misses the later stories."""
+    epic = info.get('epic') or {}
+    merged = max((s.get('merged_at') or 0 for s in (info.get('steps') or {}).values()), default=0)
+    return bool(epic.get('pr')) and (epic.get('published_at') or 0) >= merged
+
+
 def close_epic(info):
     """After a design publish, inside an edit_flow block: True when the epic is done now."""
     stories = (info.get('steps') or {}).values()
