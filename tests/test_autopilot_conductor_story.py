@@ -516,6 +516,27 @@ class Conducted(StoryCase):
         self.assertEqual(len(self.stories_ran()), 1)
         self.assertEqual((len(self.plans), len(self.runs)), (3, 2))
 
+    def test_a_merge_after_the_read_of_the_pass_still_ends_each_stage(self):
+        run = self.to_run_by_steps('1')
+        flows.set_step(self.flow, '3', 'failed', reason='by hand')
+        flows.set_step(self.flow, '2', 'blocked', reason='by hand')
+        self.end(run)
+        self.step()
+        self.step()
+        self.assertEqual((self.story('1')['stage'], self.story('3')['stage']), ('ran', 'ended'))
+        read = flows.load_flow(self.flow)  # the pass reads flow.json, then A merges
+        self.set_done(self.flow, '1')
+        out = conductstory.conduct(self.conductor, self.record(), read)
+        self.assertEqual(out, {'flow': self.flow, 'conductor': 'done'})
+        rec = self.record()
+        self.assertEqual((rec['state'], {sid: s['stage'] for sid, s in rec['stories'].items()}),
+                         ('done', {'1': 'ended', '3': 'ended'}))
+        self.assertEqual(len(self.flow_entries(
+            kind='note', text='story 1 is done: the conductor ends its stages')), 1)
+        self.assertEqual(len(self.stories_ran()), 1)
+        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual(len(self.flow_entries(kind='note', text=conductstory.STORIES_RAN)), 1)
+
     def test_the_claim_has_the_stage_plan_then_run(self):
         self.step()
         claim = self.claim()

@@ -40,6 +40,8 @@ Rules:
 - The end rule: the record is `done` only when each story is `done`, `failed` or `blocked` in
   `flow.json`. Else it is `waiting` (`running` when a story record changed in the pass), and
   the process polls: a story in `ran` waits for its merge, a queued story for its dependency.
+  The rule reads `flow.json` again after the pass, so a story that a merge ended during the
+  pass gets the stage `ended` before the record is `done`.
 - The conductor reads the sessions through their `state.json` only. It calls no `wake.deliver`.
 
 Layer: it imports `common`, `conductfail`, `conductprompt`, `conductrec`, `decide`,
@@ -152,8 +154,9 @@ def conduct(conductor, rec, info):
     if out is not None:
         return out
     fresh = conductrec.read(flow) or {}
-    if all_ended(flows.load_flow(flow) or info):
-        return finish(conductor)
+    now = flows.load_flow(flow) or info  # a merge can come after the read of the pass
+    if all_ended(now):
+        return finish(conductor, now)
     stories = fresh.get('stories') or {}
     leases.claim(claim_stage(stories))
     leases.watch_set(watched(stories))
@@ -189,10 +192,15 @@ def all_ended(info):
     return bool(found) and all((s.get('state') or 'queued') in ENDED for s in found.values())
 
 
-def finish(conductor):
-    """The end rule: every story ended, so the record is `done` and the process ends. The note
-    comes first: a kill before the record write writes it no second time."""
+def finish(conductor, info):
+    """The end rule: every story ended, so the record is `done` and the process ends. The stage
+    of each story that ended after the read of the pass becomes `ended` first. The note comes
+    next: a kill before the record write writes it no second time."""
     flow = conductor.flow
+    stories = (conductrec.read(flow) or {}).get('stories') or {}
+    for sid, step in sorted(((info or {}).get('steps') or {}).items()):
+        if sid in stories:
+            end_stage(flow, sid, conductrec.story({'stories': stories}, sid), step)
     if not conductprompt.logged(flow, kind='note', text=STORIES_RAN):
         note(flow, STORIES_RAN, 'every story is done, failed or blocked in flow.json')
     conductrec.update(flow, state='done', step='done')
@@ -248,12 +256,7 @@ def begin(flow, sid, story, again):
 def visit(conductor, sid, step, story, rec, info, ready):
     """One step of the story sid; None, or the result of the stop path."""
     flow = conductor.flow
-    state = step.get('state') or 'queued'
-    if state in ENDED:
-        if story['stage'] != 'ended':
-            conductrec.update_story(flow, sid, stage='ended')
-            note(flow, f'story {sid} is {state}: the conductor ends its stages',
-                 'the state of the story in flow.json')
+    if end_stage(flow, sid, story, step):
         return None
     if story['ask']:
         return wait_ask(conductor, sid, story)
@@ -264,6 +267,19 @@ def visit(conductor, sid, step, story, rec, info, ready):
     if story['stage'] == 'run':
         return run(conductor, sid, step, story, info)
     return None  # `ran`: the story waits for its merge (Story 12)
+
+
+def end_stage(flow, sid, story, step):
+    """True when the story is done, failed or blocked in flow.json; its stage becomes `ended`
+    (once, with a note)."""
+    state = step.get('state') or 'queued'
+    if state not in ENDED:
+        return False
+    if story['stage'] != 'ended':
+        conductrec.update_story(flow, sid, stage='ended')
+        note(flow, f'story {sid} is {state}: the conductor ends its stages',
+             'the state of the story in flow.json')
+    return True
 
 
 # the worktree ----------------------------------------------------------------------------------

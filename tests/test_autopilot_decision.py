@@ -692,6 +692,32 @@ class Start(DecisionCase):
         self.assert_gave_up(rec, 'no-skill')
         self.assertEqual(self.advance(rec)['starts'], rec['starts'])  # no retry
 
+    def test_a_story_job_names_the_skill_text_and_starts(self):
+        for event, subject in (('plan-prompt', None), ('review-choice', None),
+                               ('run-failed', {'story': '1', 'session': 'no-such-run'})):
+            with self.subTest(event=event):
+                calls = len(self.launch.calls)
+                rec = self.begin(event, subject)
+                self.assertIn(f'`{decidejob.skill_path()}`',
+                              Path(rec['job']).read_text(encoding='utf-8'))
+                self.assertEqual((rec['state'], len(self.launch.calls)), ('running', calls + 1))
+
+    def test_a_missing_skill_text_starts_no_model_for_a_story_event(self):
+        empty = Path(self.tmp.name) / 'no-plugin'
+        empty.mkdir()
+        for event, subject in (('plan-prompt', None), ('review-choice', None),
+                               ('run-failed', {'story': '1', 'session': 'no-such-run'})):
+            with self.subTest(event=event), \
+                    mock.patch.object(decidejob, 'plugin_roots', lambda: [empty]):
+                rec = self.begin(event, subject)
+                self.assertEqual(self.launch.calls, [])
+                self.assertFalse(Path(rec['job']).exists())
+                self.assertEqual([(s['session'], s['problem']) for s in rec['starts']],
+                                 [(None, 'no-skill')])
+                self.assertEqual((rec['state'], rec['outcome'], rec['problem']),
+                                 ('settled', 'gave-up', 'no-skill'))
+                self.assertEqual(self.advance(rec)['starts'], rec['starts'])  # no retry
+
     def test_a_webhook_path_part_in_the_fixed_job_text_starts_the_model(self):
         self.config('notify_webhook_urls = https://ntfy.sh/autopilot\n')
         rec = self.begin()
