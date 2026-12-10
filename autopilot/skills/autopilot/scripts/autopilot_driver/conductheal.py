@@ -59,7 +59,12 @@ def inside(wt, rel):
         return None
     try:
         base = Path(wt).resolve()
-        return (Path(wt) / rel).resolve().relative_to(base).as_posix()
+        target = Path(wt) / rel
+        try:
+            full = target.resolve(strict=True)  # a link loop raises here on every Python version
+        except FileNotFoundError:
+            full = target.resolve()  # a file that does not exist yet: the plain resolve
+        return full.relative_to(base).as_posix()
     except (ValueError, OSError, RuntimeError):  # RuntimeError: a link loop (Python 3.9 to 3.12)
         return None
 
