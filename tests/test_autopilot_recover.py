@@ -387,6 +387,71 @@ class DesignStage(Recover):
                    command=f'AP question wait {qid} --worker design-1')
 
 
+class DesignSessions(Recover):
+    """A lost session of the runner design step (mode design or design-review) is named so."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow = flows.start_flow('complex', 'build the digest platform',
+                                     str(self.repo))['flow']
+
+    def lost(self, mode, status='running', **meta):
+        self.claim(self.flow, 'design-1', 'design')
+        return self.add_session(self.flow, 'plan', status, mode=mode, **meta)
+
+    def test_a_lost_design_create_session(self):
+        s = self.lost('design')
+        item = self.one(self.flow)
+        self.check(item, action='resume', session=s, command=f'AP resume {s}', step=None)
+        self.assertIn(f'design session {s} is lost (its supervisor is gone, status running)',
+                      item['why'])
+        self.assertIn(f'design session {s} is lost', item['brief']['text'])
+        self.assertIn(f'AP resume {s}', recovertext.recover_text(recover.plan(self.flow)))
+
+    def test_a_lost_design_review_session(self):
+        s = self.lost('design-review', target='docs/designs/x.md')
+        item = self.one(self.flow)
+        self.check(item, action='resume', session=s, command=f'AP resume {s}')
+        self.assertIn(f'design review session {s} is lost', item['why'])
+        self.assertNotIn(f'design session {s}', item['why'])
+
+    def test_a_plan_review_and_a_plan_session_keep_the_old_text(self):
+        s = self.lost('review')
+        self.assertIn(f'session {s} is lost', self.one(self.flow)['why'])
+        self.assertNotIn('design', self.one(self.flow)['why'])
+
+    def test_a_failed_design_session_is_named_and_resumes_the_same_way(self):
+        s = self.lost('design', status='failed')
+        self.change(s, 'state.json', last_error='boom')
+        item = self.one(self.flow)
+        self.check(item, action='resume', command=f'AP resume {s}')
+        self.assertIn(f'design session {s} failed: boom', item['why'])
+
+    def test_a_stopped_design_session_waits_for_the_user(self):
+        s = self.lost('design-review', status='stopped')
+        item = self.one(self.flow)
+        self.check(item, action='blocked', command=None,
+                   why=f'design review session {s} was stopped')
+        self.assertIn(f'Run AP resume {s} only when the user wants', item['user_step'])
+
+    def test_a_live_design_session_is_watched_by_the_flow_part(self):
+        self.claim(self.flow, 'design-1', 'design', lost=False)
+        s = self.add_session(self.flow, 'plan', live=True, mode='design')
+        common.write_json(self.sdir(s) / 'worker.json', {'pid': os.getpid(), 'worker': 'design-1'})
+        self.assertEqual(self.none(self.flow), 'no worker, session or operation is lost')
+
+    def test_the_resume_makes_no_new_command(self):
+        s = self.lost('design')
+        before = common.read_json(self.sdir(s) / 'session.json')
+        self.one(self.flow)
+        self.assertEqual(common.read_json(self.sdir(s) / 'session.json'), before)
+
+    def test_a_done_flow_gives_no_item(self):
+        self.lost('design')
+        self.edit_flow_json(self.flow, state='done')
+        self.assertEqual(self.recover(self.flow)['items'], [])
+
+
 class Triage(Recover):
 
     def test_the_chat_does_the_triage_itself(self):

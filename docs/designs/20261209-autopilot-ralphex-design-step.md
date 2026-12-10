@@ -349,8 +349,8 @@ The plan of each story settles the questions of its rows and records the answer.
 |---|---|---|---|
 | 1 | 1 | Which command shows the epic gate item before triage? | `flow kind` refuses it; `setup-check` lists it as "needed for an epic" |
 | 2 | 1 | How does a test fake the runner version? | A test-only variable, as `AUTOPILOT_PLAN_REVIEW` does |
-| 3 | 2 | Is the session kind `plan` with a `mode`, or a new kind? | `plan` with `mode` `design` and `design-review` |
-| 4 | 2 | Does `design review` also run for a file that the user edited after a no? | Yes, only for an explicit file; the driver never runs it on its own |
+| 3 | 2 | Is the session kind `plan` with a `mode`, or a new kind? | `plan` with `mode` `design` and `design-review`. **Settled (plan `20261209-autopilot-story-2-start-the-design-sessions-of-the-runner.md`):** the kind stays `plan`; the new field `mode` is `design` or `design-review`, as `plan-review` has `mode: review`, so the supervisor, the resume, the recovery and the watchdog read the session at once |
+| 4 | 2 | Does `design review` also run for a file that the user edited after a no? | Yes, only for an explicit file; the driver never runs it on its own. **Settled (plan `20261209-autopilot-story-2-start-the-design-sessions-of-the-runner.md`):** `design review FILE` runs for any existing file that the user names, also one edited after a no; it reads no approval record and the driver never starts it on its own |
 | 5 | 3 | Which exact log lines of a design review reach the chat? | Read them from the ralphex source of tag v1.7.0-windows.8, and reuse the plan review lines |
 | 6 | 3 | Does the draft question show the format problems that ralphex prints with a draft? | Yes, in the details file of the question |
 | 7 | 4 | How does the conductor find the epic when the result line is missing? | Add a critical question of the driver; never guess a file |

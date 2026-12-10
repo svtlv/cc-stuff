@@ -12,7 +12,7 @@ from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, DESIGN_MIN, PLAN_REVIEW_MIN,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
 from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config,
-                  redact, router_config_paths, runner_settings, unquote)
+                  redact, router_config_paths, runner_settings, unquote, PHASE_MODEL_KEYS)
 from .docsconfig import parse_wrapper
 from .updates import runner_version, tool_info
 from .resumematch import session_resume
@@ -311,10 +311,10 @@ def executor_state(repo, cfg, name, checked, fallback=False, cli_args=(), env=No
     return (False, problem) if problem else command_state(repo, cfg, name, checked, env)
 
 
-def codex_fallback_args(cli_args):
-    """Clear Claude phase selections for this run, including explicit phase flags."""
+def codex_fallback_args(cli_args, design=True):
+    """Clear Claude phase selections; design is false for a runner without --design-model."""
     result, skip = [], False
-    flags = ('--plan-model', '--task-model', '--review-model')
+    flags = ('--plan-model', '--design-model', '--task-model', '--review-model')
     for arg in cli_args:
         if skip:
             skip = False
@@ -324,7 +324,7 @@ def codex_fallback_args(cli_args):
             continue
         else:
             result.append(arg)
-    return result + ['--codex', '--plan-model=:', '--task-model=:', '--review-model=:']
+    return result + ['--codex'] + [f + '=:' for f in flags if design or f != flags[1]]
 
 
 def plan_review_pick(executor, offered, external_tool='codex', revised=0):
@@ -514,7 +514,7 @@ def spec_problems(executor, cfg, catalog=None):
     and Codex efforts the runner drops or the model does not support."""
     problems = []
     wrong = CLAUDE_FAMILY if executor == 'codex' else CODEX_FAMILY
-    for key in ('plan_model', 'task_model', 'review_model'):
+    for key in PHASE_MODEL_KEYS:
         model = cfg.get(key, '').split(':')[0].strip()
         if model and wrong.search(model):
             problems.append(f'{key} = {cfg[key]} names a model the {executor} executor cannot '
@@ -524,7 +524,7 @@ def spec_problems(executor, cfg, catalog=None):
         return problems
     base_model = cfg.get('codex_model', '').strip()
     base_effort = cfg.get('codex_reasoning_effort', '').strip()
-    for key in ('plan_model', 'task_model', 'review_model'):
+    for key in PHASE_MODEL_KEYS:
         spec = cfg.get(key, '')
         model, _, effort = spec.partition(':')
         model, effort = model.strip() or base_model, effort.strip()
