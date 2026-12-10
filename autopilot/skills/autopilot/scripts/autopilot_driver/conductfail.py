@@ -14,8 +14,9 @@ newer run of the story replaced (`newer_run`). Each failed session gets this, on
         │                 └─► gave-up: its driver question: `Try the decision again` starts one
         │                              more, `Stop the story` runs the stop path
         ▼
-    no start left: the flow budget is spent, or the retry or the follow-up is used. One driver
-    question of the story (`Stop the flow`, `Try again`); `Try again` allows one more start
+    no start left: the retry or the follow-up is used: one driver question of the story (`Stop
+    the flow`, `Try again`); `Try again` allows one more start. The flow budget is spent: one
+    driver question (`Stop the flow`, `I resumed the run`), since no model can start now
 
 Note: the conductor takes no decision on a failed run itself. Only the rule of the user restarts
 a run with no model; each other case goes to a decision model or to the user.
@@ -23,7 +24,7 @@ a run with no model; each other case goes to a decision model or to the user.
 Rules:
 - The story record keeps each failed session in `failed` (`conductrec`): its decision refs, the
   follow-up of an answer (`answered`, `answer`), the retries (`retried`) and the `Try again` of
-  the driver question (`grant`). Each start looks for its decision first (a decision of the same
+  the driver question (`grant`, written with `save`). Each start looks for its decision first (a decision of the same
   subject after the last ref), so a kill between a start and the record write starts nothing
   twice.
 - An ended session keeps no `skip_external` (`supervisor/restore.py`: the state of a lost
@@ -44,6 +45,7 @@ from . import (
 
 EVENT = 'run-failed'
 WHY = 'run-failed'             # the driver question of a story with no decision start left
+BUDGET = 'run-budget'          # the driver question of a story when the flow budget is spent
 NO_REVIEW = '--external-review-tool=none'
 REVIEW_PHASE = 'external review'
 STOPS = ('stop the story', 'stop the flow')  # the answers that run the stop path
@@ -52,9 +54,7 @@ ENTRY = {'refs': [], 'answered': False, 'answer': None, 'retried': 0, 'grant': F
 TEXT_CHARS = 300
 
 
-def note(flow, text, reason=None, **extra):
-    common.log_decision(common.flow_dir(flow), kind='note', by='autopilot', text=text,
-                        reason=reason, **extra)
+note = conductprompt.note
 
 
 def entry_of(story, session):
@@ -77,22 +77,15 @@ def save(flow, sid, session, **fields):
     return entry_of(story, session)
 
 
-def grant(story, session):
-    """The `failed` map of the story after `Try again` of its driver question: one more start."""
-    failed = dict(story.get('failed') or {})
-    failed[session] = dict(entry_of(story, session), grant=True)
-    return failed
-
-
 def long_limit(st):
     """True for a run that handed a long usage limit to the agent (`limit.handled_by = agent`)."""
     return st.get('status') == 'failed' and (st.get('limit') or {}).get('handled_by') == 'agent'
 
 
-def newer_run(flow, sid, session, metas=None):
+def newer_run(flow, sid, session):
     """The newest run session of story sid that started after session (a resume, or a new run of
     the story), or None: `decidecheck.newer_run` checks the same for `fixed`."""
-    metas = guard.session_metas() if metas is None else metas
+    metas = guard.session_metas()
     oldest = guard.age_key(session, metas.get(session))
     found = [name for name, meta in metas.items()
              if meta.get('flow') == flow and meta.get('kind') == 'run'
@@ -191,7 +184,7 @@ def begin(flow, sid, session, st, entry, ask, after=None, **fields):
         if decide.flow_starts(flow) >= decidejob.MAX_FLOW_STARTS:
             note(flow, f'no decision start is left for the failed run {session} of story {sid}',
                  f'the flow budget of {decidejob.MAX_FLOW_STARTS} decision starts is spent')
-            return ask(WHY, session)
+            return ask(BUDGET, session)  # `Try again` cannot start one: decide refuses it too
         view = decide.start(flow, EVENT, event_text(sid, session, st, fields.get('answer')
                                                     or entry['answer']), subject)
         if view is None:

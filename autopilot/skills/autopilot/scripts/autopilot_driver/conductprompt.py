@@ -38,9 +38,14 @@ A flow in `flows.QUIET_STATES` gets no model, no question and no answer. As the 
 on such a flow, `unhold` gives a held prompt its safety deadline again: `flow stop --after-task`
 keeps the session alive, and no process follows its decision now.
 
+The conductor modules (`conductor`, `conductstory`, `conductfail`) share the helpers of this
+module: `note`, `error_of`, `problem_of` and `driver_question` (the driver question of the
+conductor, asked once: an open one with the same text is reused).
+
 Layer: it imports `answers`, `capabilities`, `common`, `conductrec`, `conductrules`, `decide`,
 `flows`, `gate`, `patterns`, `questions`, `supervisor/` and `watch`.
 """
+import contextlib
 import hashlib
 import json
 from typing import NamedTuple, Optional
@@ -70,17 +75,17 @@ DESIGN = Kind('design', 'design-prompt', None, 'Accept the epic draft?', 'design
 PLAN = Kind('plan', 'plan-prompt', 'review-choice', 'Accept the plan draft?', 'draft',
             'the plan session of the story drafted its plan; the plan check runs on the '
             'written file', 'plan decision stopped')
-EVENT = DESIGN.event
 SENDER = decide.DRIVER          # the sender of the draft question: the conductor is the driver
 STOP, RETRY = decide.OPTIONS    # the answers of the driver question of a decision that gave up
 DEFAULT = 'default'             # the handled value of a prompt that took the Story 3 default
 RULE = 'rule'                   # the handled value of a prompt that a rule of the user answered
-DRAFT_QUESTION = DESIGN.draft_question
 STOP_REASON = DESIGN.stop_reason
 LOCK_WAIT_S = 5                 # a busy answer lock: the next pass tries again
 UNHOLD_LOCK_S = 30              # `unhold` runs once, as the conductor exits: it waits longer
 UNHOLD_S = 300                  # the safety deadline of a held prompt of a stopping flow
 TEXT_CHARS = 300                # the characters of a question or an answer in a log line
+ERROR_CHARS = 300               # the characters of the error of a failed start in a note
+DRIVER_KEY = 'recovery'         # the decision key of a driver question of the conductor
 
 
 def handled_key(sid, waiting):
@@ -133,6 +138,47 @@ def logged(flow, **match):
     """True when the flow log has an entry with each key of match."""
     return any(all(entry.get(k) == v for k, v in match.items())
                for entry in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl'))
+
+
+def note(flow, text, reason=None, **extra):
+    """A note of the conductor in the flow decision log."""
+    common.log_decision(common.flow_dir(flow), kind='note', by='autopilot', text=text,
+                        reason=reason, **extra)
+
+
+def error_of(output):
+    """The error text that `common.die` printed (its last JSON line), or the last line."""
+    for line in reversed(output.strip().splitlines()):
+        with contextlib.suppress(ValueError):
+            data = json.loads(line)
+            if isinstance(data, dict) and data.get('error'):
+                return common.one_line(data['error'])[:ERROR_CHARS]
+    lines = output.strip().splitlines()
+    return common.one_line(lines[-1])[:ERROR_CHARS] if lines else 'no error text'
+
+
+def problem_of(exc, output):
+    """The problem of a failed start: the error that `common.die` printed (output), else the
+    text of the exception."""
+    return error_of(output) if isinstance(exc, SystemExit) \
+        else common.one_line(exc)[:ERROR_CHARS] or type(exc).__name__
+
+
+def driver_question(flow, text, options, reason, about=''):
+    """The qid of the open driver question of the conductor with this text, else of a new one
+    (with a note; about ends its text). None in a quiet flow: questions.add reopens a done
+    flow."""
+    found = [q for q in flows.flow_questions(flow)
+             if q.get('from') == conductrec.LABEL and q.get('question') == text
+             and flows.unanswered(q)]
+    if found:
+        return found[0]['qid']
+    if decide.flow_quiet(flow):
+        return None
+    qid = questions.add(flow, conductrec.LABEL, text, reason, DRIVER_KEY, options=options,
+                        kind='choice', recommend=1)['qid']
+    note(flow, f'asked the driver question {qid}{about}', reason, question=qid)
+    return qid
 
 
 def prompt_state(sdir, waiting):

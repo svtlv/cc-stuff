@@ -10,12 +10,12 @@ Note: the claim and its lease say that the conductor works on the flow; a watch 
 it follows one session. The story stages watch more than one session at a time (a set).
 
 Rules:
-- `watch(sid)` writes `worker.json` of the session with the own pid. `alone=True` first ends each
-  other watch: the design session of a resume replaces the old one.
+- `watch(sid)` writes `worker.json` of the session with the own pid.
 - `unwatch(sid)` and `end_all()` change a lease only when its `pid` is the own pid: a worker that
   took the session over keeps its lease.
-- `watch_set(sids)` watches exactly these sessions: the story stages watch the newest plan or
-  run session of each story.
+- `watch_set(sids)` watches exactly these sessions: the design stage watches the newest design
+  session (a resume replaces the old one), the story stages the newest plan or run session of
+  each story.
 - `hold(command)` holds the claim lease once; after `release()` it holds it again (the story
   stages claim again after `design start`).
 - `release()` ends the claim and the claim lease; a second call changes nothing. `close()` ends
@@ -63,12 +63,9 @@ class Leases:
         self.stack.close()
         self.held = False
 
-    def watch(self, sid, alone=False):
-        """Hold `worker.json` of the session sid: a live watch lease of the label. alone: end
-        each other watch first. False when the session has no folder."""
-        if alone:
-            for old in sorted(self.watched - {sid}):
-                self.unwatch(old)
+    def watch(self, sid):
+        """Hold `worker.json` of the session sid: a live watch lease of the label. False when the
+        session has no folder."""
         if sid in self.watched:
             return True
         sdir = session_folder(sid)

@@ -780,13 +780,13 @@ class Leases(prompt_tests.PromptCase):
             self.assertEqual((self.lease(sdir)['pid'], self.lease(sdir)['worker']),
                              (None, 'driver'))
 
-    def test_unwatch_ends_one_and_alone_ends_the_others(self):
+    def test_unwatch_ends_one_and_watch_set_ends_the_others(self):
         self.leases.watch(SID)
         self.leases.watch(SID2)
         self.leases.unwatch(SID2)
         self.assertEqual(self.leases.watched, {SID})
         self.assertIsNone(self.lease(self.other)['pid'])
-        self.leases.watch(SID2, alone=True)
+        self.leases.watch_set([SID2])
         self.assertEqual(self.leases.watched, {SID2})
         self.assertIsNone(self.lease(self.sdir)['pid'])
         self.assertEqual(self.lease(self.other)['pid'], os.getpid())

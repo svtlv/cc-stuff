@@ -86,6 +86,9 @@ class FailCase(story_tests.StoryCase):
     def fail_asks(self):
         return [q for q in self.story_asks() if 'no decision start is left' in q['question']]
 
+    def budget_asks(self):
+        return [q for q in self.story_asks() if 'the flow has no decision start' in q['question']]
+
 
 class Decisions(FailCase):
     """A failed run gets one `run-failed` decision; its outcome decides what comes next."""
@@ -261,10 +264,10 @@ class GaveUp(FailCase):
         self.assertEqual(self.record()['stop_reason'], conductfail.STOP_REASON)
 
     def test_stop_the_flow_of_the_story_question_runs_the_stop_path(self):
-        run = self.fail_run()
+        self.fail_run()
         with mock.patch.object(decidejob, 'MAX_FLOW_STARTS', 0):
             self.advance()
-        [ask] = self.fail_asks()
+        [ask] = self.budget_asks()
         self.choose(ask['qid'], 'Stop the flow')
         self.assertEqual(self.advance()['conductor'], 'stopped')
 
@@ -273,18 +276,34 @@ class GaveUp(FailCase):
         with mock.patch.object(decidejob, 'MAX_FLOW_STARTS', 0):
             self.advance()
             self.advance()
-            [ask] = self.fail_asks()
+            [ask] = self.budget_asks()
+            self.assertEqual(ask['options'], [conductstory.STOP_FLOW, conductstory.RESUMED])
+            self.assertIn(f'AP resume {run}', ask['question'])
             self.assertEqual((self.run_failed(), self.launch.calls), ([], []))
             entry = self.flow_entries(
                 kind='note', text=f'no decision start is left for the failed run {run} of '
                                   'story 1')
             self.assertEqual(len(entry), 1)
-            self.choose(ask['qid'], 'Try again')
+            self.choose(ask['qid'], conductstory.RESUMED)  # but the run was not resumed
             self.advance()
             self.advance()  # still no budget: one new question, no loop
             self.advance()
-            asks = self.fail_asks()
+            asks = self.budget_asks()
             self.assertEqual([q['state'] for q in asks], ['answered', 'open'])
+        self.assertEqual(self.run_failed(), [])
+
+    def test_a_spent_flow_budget_follows_the_run_that_the_user_resumed(self):
+        run = self.fail_run()
+        with mock.patch.object(decidejob, 'MAX_FLOW_STARTS', 0):
+            self.advance()
+            [ask] = self.budget_asks()
+            new = self.resume(run, 'run')  # AP resume of the user
+            self.choose(ask['qid'], conductstory.RESUMED)
+            self.advance()
+            self.advance()
+        self.assertEqual(self.story('1')['run_session'], new)
+        self.assertIsNone(self.story('1')['ask'])
+        self.assertEqual(len(self.budget_asks()), 1)
         self.assertEqual(self.run_failed(), [])
 
     def test_a_replaced_failed_run_cancels_the_open_driver_question(self):

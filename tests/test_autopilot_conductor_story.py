@@ -163,6 +163,9 @@ class StoryCase(conductor_tests.ConductCase):
         return [q for q in flows.flow_questions(self.flow) if q.get('from') == 'driver'
                 and q.get('decision') == conductstory.ASK_KEY and ' story ' in q['question']]
 
+    def answer(self, q, option):
+        questions.answer(q['qid'], choice=q['options'].index(option) + 1)
+
 
 class Stages(StoryCase):
     """From the ready stories to the end of their runs, one stage for each pass."""
@@ -233,10 +236,39 @@ class Stages(StoryCase):
         self.assertEqual((self.opens, self.record()['stories']), ([], {}))
 
     def test_wake_deliver_is_never_called(self):
-        run = self.to_run('1')  # the fixture makes wake.deliver raise
+        deliver = mock.Mock()  # a mock that records: a caught error would hide a call
+        with mock.patch.object(wake, 'deliver', deliver):
+            run = self.to_run('1')
+            self.end(run, status='stopped')
+            self.advance()  # a driver question of the story
+            self.assertEqual(len(self.story_asks()), 1)
+            self.end(run)
+            self.answer(self.story_asks()[0], conductstory.RESUMED)
+            self.advance()
+            self.advance()
+        self.assertEqual(self.story('1')['stage'], 'ran')
+        deliver.assert_not_called()
+
+    def test_a_story_queued_again_starts_with_a_new_plan_session(self):
+        run = self.to_run('1')
+        old = self.story('1')['plan_session']
         self.end(run)
         self.advance()
-        self.assertEqual(self.story('1')['stage'], 'ran')
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        self.advance()
+        self.assertEqual(self.story('1')['stage'], 'ended')
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()  # the worktree
+        story = self.story('1')
+        self.assertEqual((story['stage'], story['superseded'], story['run_session'],
+                          story['plan_file']), ('plan', [old], None, None))
+        self.assertEqual(self.opens.count('1'), 2)
+        self.assertEqual(len(self.flow_entries(kind='note',
+                                               text='the conductor starts story 1 again')), 1)
+        self.advance()  # the old done plan session is superseded: a new one starts
+        self.assertEqual([sid for sid, _, _ in self.plans].count('1'), 2)
+        self.assertNotEqual(self.story('1')['plan_session'], old)
+        self.assertEqual(self.story('1')['stage'], 'plan')
 
 
 class Restarts(StoryCase):
@@ -346,8 +378,73 @@ class Resumes(StoryCase):
 class Questions(StoryCase):
     """A refused start or a plan that the runner cannot use: one driver question of the story."""
 
-    def answer(self, q, option):
-        questions.answer(q['qid'], choice=q['options'].index(option) + 1)
+    def test_a_stopped_run_asks_and_follows_the_resume_of_the_user(self):
+        run = self.to_run('1')
+        self.end(run, status='stopped')
+        self.advance()
+        self.advance()
+        [q] = self.story_asks()
+        self.assertEqual(q['question'],
+                         f'The run {run} of story 1 of flow {self.flow} was stopped. Resume it '
+                         f'with AP resume {run}, or stop the flow?')
+        self.assertEqual(q['options'], ['Stop the flow', 'I resumed the run'])
+        new = self.resume(run, 'run')
+        self.answer(q, 'I resumed the run')
+        self.advance()
+        self.advance()
+        story = self.story('1')
+        self.assertEqual((story['stage'], story['run_session'], story['ask']),
+                         ('run', new, None))
+        self.assertEqual(len(self.runs), 1)  # the conductor started no run of its own
+
+    def test_a_cancelled_story_question_runs_the_stop_path(self):
+        self.open_error = flows.FlowError('the epic branch epic/digest is gone')
+        self.advance()
+        [q, _] = self.story_asks()
+        questions.cancel(self.flow, 'by hand', qid=q['qid'])
+        self.assertEqual(self.advance()['conductor'], 'stopped')
+        self.assertIn(f"the driver question {q['qid']}: no answer", self.record()['stop_reason'])
+
+    def test_a_refused_run_start_asks_and_try_again_starts_it(self):
+        self.advance()
+        self.advance()
+        self.end_plan('1')
+        self.advance()
+
+        def refuse(*args, **kwargs):
+            common.die('the setup gate is open')
+        with mock.patch.object(runcmd, 'start_run', refuse), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.advance()
+            self.advance()
+        [q] = self.story_asks()
+        self.assertEqual(q['question'],
+                         f'The conductor of flow {self.flow} could not start the run of story 1. '
+                         'Stop the flow, or try again?')
+        self.answer(q, 'Try again')
+        self.advance()
+        self.advance()
+        self.assertEqual([sid for sid, _, _ in self.runs], ['1'])
+        self.assertTrue(self.story('1')['run_session'])
+
+    def test_a_done_plan_session_with_no_plan_file_asks(self):
+        self.advance()
+        self.advance()
+        plan = self.story('1')['plan_session']
+        self.end(plan)  # no plan_file in its state
+        self.advance()
+        [q] = self.story_asks()
+        self.assertIn(f'The plan session {plan} of story 1', q['question'])
+        [entry] = self.flow_entries(kind='note', text='the plan of story 1 fails plan check')
+        self.assertEqual(entry['reason'], 'plan check: no plan file')
+
+    def test_a_lost_worktree_goes_back_to_the_worktree_stage(self):
+        self.advance()
+        flows.record_step(self.flow, '1', drop=('worktree',))
+        self.advance()
+        self.assertEqual(self.story('1')['stage'], 'worktree')
+        self.advance()
+        self.assertEqual((self.opens.count('1'), self.story('1')['stage']), (2, 'plan'))
 
     def test_a_refused_worktree_gives_one_question_and_try_again(self):
         self.open_error = flows.FlowError('the epic branch epic/digest is gone')
@@ -437,6 +534,21 @@ class Questions(StoryCase):
 
 class Prompts(StoryCase):
     """The prompts of a plan session go to conductprompt with the kind PLAN."""
+
+    def test_the_stop_action_of_a_plan_prompt_runs_the_stop_path(self):
+        self.advance()
+        self.advance()
+        plan = self.story('1')['plan_session']
+        sdir = self.state / 'sessions' / plan
+        common.write_json(sdir / 'state.json', dict(
+            common.read_json(sdir / 'state.json'), status='waiting',
+            waiting={'id': 1, 'question': 'Which store?'}))
+        handle = mock.Mock(return_value={'did': 'stop'})
+        with mock.patch.object(conductprompt, 'handle', handle):
+            out = self.advance()
+        self.assertEqual(out['conductor'], 'stopped')
+        self.assertEqual(self.record()['stop_reason'], conductprompt.PLAN.stop_reason)
+        self.assertEqual(handle.call_args[0][1], plan)
 
     def test_a_draft_prompt_gets_the_plan_draft_question(self):
         self.advance()

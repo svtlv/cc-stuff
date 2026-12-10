@@ -53,7 +53,6 @@ imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
 """
 import contextlib
 import io
-import json
 import os
 from pathlib import Path
 import sys
@@ -76,8 +75,8 @@ STOP_FLOW, TRY_AGAIN, DESIGN_AGAIN = 'Stop the flow', 'Try again', 'Start the de
 REJECTED = 'epic rejected'
 DESIGN_DRAFT = ('draft', conductprompt.DESIGN.draft_key, 'answered')  # kind, decision, state
 DECISION_STOPPED = conductprompt.STOP_REASON
-ASK_KEY = 'recovery'            # the decision key of a driver question of the conductor
-ERROR_CHARS = 300
+ASK_KEY = conductprompt.DRIVER_KEY  # the decision key of a driver question of the conductor
+ERROR_CHARS = conductprompt.ERROR_CHARS
 
 
 def ask_text(why, flow, sid=None):
@@ -102,22 +101,7 @@ ASKS = {  # why: (options, reason)
 }
 
 
-def note(flow, text, reason=None, **extra):
-    common.log_decision(common.flow_dir(flow), kind='note', by='autopilot', text=text,
-                        reason=reason, **extra)
-
-
-def error_of(output):
-    """The error text that `common.die` printed (its last JSON line), or the last line."""
-    for line in reversed(output.strip().splitlines()):
-        with contextlib.suppress(ValueError):
-            data = json.loads(line)
-            if isinstance(data, dict) and data.get('error'):
-                return common.one_line(data['error'])[:ERROR_CHARS]
-    lines = output.strip().splitlines()
-    return common.one_line(lines[-1])[:ERROR_CHARS] if lines else 'no error text'
-
-
+note = conductprompt.note
 session_folder = conductprompt.session_folder
 find_question = conductprompt.find_question
 chosen = conductprompt.chosen
@@ -243,7 +227,7 @@ class Conductor:
         newest = guard.newest(sid)
         sdir = session_folder(newest)
         st = common.read_json(sdir / 'state.json', {}) or {}
-        self.leases.watch(newest, alone=True)  # a resume replaces the old session
+        self.leases.watch_set([newest])  # a resume replaces the old session
         status = st.get('status')
         waiting = st.get('waiting') if status == 'waiting' else None
         conductprompt.catch_up(self.flow, rec, newest, waiting)
@@ -284,8 +268,7 @@ class Conductor:
                                                  list(info.get('cli_args') or ()),
                                                  MAX_RESTARTS, False, report=False)
         except (SystemExit, flows.FlowError, common.LockTimeout) as exc:
-            problem = error_of(out.getvalue()) if isinstance(exc, SystemExit) \
-                else common.one_line(exc)[:ERROR_CHARS]
+            problem = conductprompt.problem_of(exc, out.getvalue())
             sys.stdout.write(out.getvalue())
             note(self.flow, 'the conductor could not start the design session', problem)
             self.ask(rec, 'start')
@@ -421,8 +404,7 @@ class Conductor:
                 if not designstart.finished(self.flow, rel):
                     designstart.start_epic(self.flow, rel, cwd=info.get('repo'))
         except (SystemExit, flows.FlowError, common.LockTimeout) as exc:
-            problem = error_of(out.getvalue()) if isinstance(exc, SystemExit) \
-                else common.one_line(exc)[:ERROR_CHARS]
+            problem = conductprompt.problem_of(exc, out.getvalue())
             note(self.flow, 'design start failed', problem)
             if self.changed_since_review(rel, info):
                 return self.review_again(rel)
@@ -456,17 +438,9 @@ class Conductor:
 
     def ask(self, rec, why, sid=None):
         """Ask the driver question `why` once (an open one with the same text is reused)."""
-        text = ask_text(why, self.flow, sid)
-        found = [q for q in flows.flow_questions(self.flow)
-                 if q.get('from') == LABEL and q.get('question') == text and flows.unanswered(q)]
-        qid = found[0]['qid'] if found else None
+        qid = conductprompt.driver_question(self.flow, ask_text(why, self.flow, sid), *ASKS[why])
         if qid is None:
-            if decide.flow_quiet(self.flow):
-                return self.result('quiet', reason='the flow is quiet')
-            options, reason = ASKS[why]
-            qid = questions.add(self.flow, LABEL, text, reason, ASK_KEY, options=options,
-                                kind='choice', recommend=1)['qid']
-            note(self.flow, f'asked the driver question {qid}', reason, question=qid)
+            return self.result('quiet', reason='the flow is quiet')
         conductrec.update(self.flow, ask={'qid': qid, 'why': why, 'session': sid},
                           state='waiting')
         return None
