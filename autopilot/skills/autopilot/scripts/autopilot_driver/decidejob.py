@@ -51,9 +51,10 @@ EVENTS = {
                         ('watch-status', 'resume', 'flow status', 'question add',
                          'question list'), skill=True),
     'ci-failed': Event(('story', 'pr'), ('fixed', 'asked'),
-                       ('flow status', 'publish', 'question add', 'question list')),
+                       ('flow status', 'publish', 'question add', 'question list'), skill=True),
     'merge-conflict': Event(('story',), ('fixed', 'asked'),
-                            ('flow status', 'design merge', 'question add', 'question list')),
+                            ('flow status', 'publish', 'design merge', 'question add',
+                             'question list'), skill=True),
     'plan-change': Event(('story', 'file'), ('fixed', 'asked'),
                          ('check-plan', 'flow status', 'question add', 'question list')),
 }

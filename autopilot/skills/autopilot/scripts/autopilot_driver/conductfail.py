@@ -48,7 +48,6 @@ WHY = 'run-failed'             # the driver question of a story with no decision
 BUDGET = 'run-budget'          # the driver question of a story when the flow budget is spent
 NO_REVIEW = '--external-review-tool=none'
 REVIEW_PHASE = 'external review'
-STOPS = ('stop the story', 'stop the flow')  # the answers that run the stop path
 STOP_REASON = 'run-failed decision stopped'
 ENTRY = {'refs': [], 'answered': False, 'answer': None, 'retried': 0, 'grant': False}
 TEXT_CHARS = 300
@@ -204,7 +203,7 @@ def asked(conductor, sid, session, st, entry, view, ask):
     if q is not None and flows.unanswered(q):
         return None
     answer = conductprompt.chosen(q)
-    if answer and answer.strip().lower() in STOPS:
+    if answer and answer.strip().lower() in conductprompt.STOPS:
         return conductor.stop(f"the answer to the question {q['qid']} of decision "
                               f"{view['ref']}: {answer}")
     if not entry['grant'] and (not answer or entry['answered']):

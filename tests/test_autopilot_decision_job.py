@@ -182,7 +182,8 @@ class JobTest(unittest.TestCase):
 
 
 DESIGN_EVENTS = ('design-prompt', 'design-format')
-STORY_EVENTS = ('plan-prompt', 'review-choice', 'run-failed')  # Story 11
+STORY_EVENTS = ('plan-prompt', 'review-choice', 'run-failed',  # Story 11
+                'ci-failed', 'merge-conflict')  # Story 12
 SKILL_EVENTS = DESIGN_EVENTS + STORY_EVENTS
 REFERENCE = ROOT / 'autopilot/skills/autopilot-design/references/decision-model.md'
 
@@ -201,7 +202,8 @@ def plugin_copy(folder):
 
 class SkillTextTest(unittest.TestCase):
     """Story 4: the job of `design-prompt` and `design-format` names the decision-model text.
-    Story 11: so does the job of `plan-prompt`, `review-choice` and `run-failed`."""
+    Story 11: so does the job of `plan-prompt`, `review-choice` and `run-failed`.
+    Story 12: so does the job of `ci-failed` and `merge-conflict`."""
 
     def setUp(self):
         patcher = unittest.mock.patch.dict(os.environ)
@@ -218,7 +220,10 @@ class SkillTextTest(unittest.TestCase):
         commands = {'plan-prompt': decidejob.PROMPT_COMMANDS,
                     'review-choice': decidejob.PROMPT_COMMANDS,
                     'run-failed': ('watch-status', 'resume', 'flow status', 'question add',
-                                   'question list')}
+                                   'question list'),
+                    'ci-failed': ('flow status', 'publish', 'question add', 'question list'),
+                    'merge-conflict': ('flow status', 'publish', 'design merge', 'question add',
+                                       'question list')}
         for event in STORY_EVENTS:
             text = job(event=event, subject=subject_of(event))
             with self.subTest(event=event):
@@ -231,6 +236,33 @@ class SkillTextTest(unittest.TestCase):
         for event in SKILL_EVENTS:
             with self.subTest(event=event):
                 self.assertIn(f'\n## Event `{event}`\n', reference)
+
+    def test_the_sections_of_the_end_stages_name_the_commands_of_their_jobs(self):
+        reference = REFERENCE.read_text(encoding='utf-8')
+        for event, commands in (('ci-failed', ('AP publish',)),
+                                ('merge-conflict', ('AP publish', 'AP design merge'))):
+            section = reference.split(f'\n## Event `{event}`\n', 1)[1].split('\n## ', 1)[0]
+            section = ' '.join(section.split())
+            with self.subTest(event=event):
+                for command in commands:
+                    self.assertIn(f'`{command} ', section)
+                    self.assertIn(command[3:], decidejob.EVENTS[event].commands)
+
+    def test_the_outcomes_table_has_the_outcomes_of_each_event(self):
+        """A cell is `Not allowed` for each outcome that the event table does not allow."""
+        table = REFERENCE.read_text(encoding='utf-8').split('\n## The Outcomes\n', 1)[1]
+        rows = [[cell.strip() for cell in line.strip('|').split('|')]
+                for line in table.splitlines() if line.startswith('|')]
+        outcomes = [cell.strip('`') for cell in rows[0][1:]]
+        self.assertEqual(set(outcomes), set(decidejob.OUTCOMES))
+        found = {row[0].strip('`'): dict(zip(outcomes, row[1:])) for row in rows[2:]}
+        self.assertEqual(set(found), set(SKILL_EVENTS))
+        for event, cells in found.items():
+            allowed = decidejob.EVENTS[event].outcomes + ('gave-up',)
+            for outcome, cell in cells.items():
+                with self.subTest(event=event, outcome=outcome):
+                    self.assertEqual(cell != 'Not allowed', outcome in allowed)
+                    self.assertTrue(cell)
 
     def test_the_design_jobs_name_the_absolute_path_of_the_reference(self):
         self.assertTrue(REFERENCE.is_file())
@@ -286,8 +318,8 @@ class SkillTextTest(unittest.TestCase):
                     job(event=event, subject=subject_of(event))
                 self.assertEqual(caught.exception.reason, 'no-skill')
             # an event with no skill text still builds
-            self.assertIn('## Untrusted Text', job(event='ci-failed',
-                                                   subject=subject_of('ci-failed')))
+            self.assertIn('## Untrusted Text', job(event='plan-change',
+                                                   subject=subject_of('plan-change')))
 
 
 class SecretTest(unittest.TestCase):

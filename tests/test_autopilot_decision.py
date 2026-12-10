@@ -1264,6 +1264,12 @@ class Checks(DecisionCase):
         allowed = {(event, outcome) for event, spec in decidejob.EVENTS.items()
                    for outcome in spec.outcomes}
         self.assertEqual(set(decidecheck.CHECKS), allowed)
+        for event in ('ci-failed', 'merge-conflict'):  # Story 12: a fix or a question, no answer
+            with self.subTest(event=event):
+                self.assertEqual({outcome for name, outcome in allowed if name == event},
+                                 {'fixed', 'asked'})
+                self.assertEqual(decidecheck.check({'event': event, 'flow': self.flow},
+                                                   {'outcome': 'answered'}), (False, 'outcome'))
         rec = {'event': 'design-format', 'flow': self.flow, 'subject': {'file': EPIC_FILE}}
         for outcome in ('answered', 'gave-up'):
             with self.subTest(outcome=outcome):
