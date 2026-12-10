@@ -888,6 +888,27 @@ class NewWork(GateCase):
         self.assertEqual(self.refused(self.starts(FLOW)['start_run']), 'story refused')
         self.assertEqual(order, ['refuse', 'setup', 'tools', 'story'])
 
+    def test_a_plan_with_no_story_text_or_plan_file_starts_nothing(self):
+        """The refusals of start_plan and plan-review: one error line each, before the setup gate,
+        and no flow or session."""
+        setup = self.patch(sessions, 'require_setup')
+        self.patch(plancmd, 'step_description',
+                   side_effect=flows.FlowError(f'story 9 is not in the design of flow {FLOW}'))
+        review = argparse.Namespace(plan='missing.md', flow=None, cli_args=[], max_restarts=1)
+        cases = {
+            '--step needs --flow: the step belongs to the design of a flow':
+                (lambda _: plancmd.start_plan(None, '1'), None),
+            f'story 9 is not in the design of flow {FLOW}':
+                (lambda _: plancmd.start_plan(FLOW, '9'), None),
+            'plan needs --desc, or --flow and --step for a story of a design':
+                (lambda _: plancmd.start_plan(FLOW, None, desc=''), None),
+            'plan file not found: missing.md': (plancmd.cmd_plan_review, review)}
+        for error, command in cases.items():
+            with self.subTest(error):
+                self.assertEqual(self.refused(command), error)
+        setup.assert_not_called()
+        self.assertEqual(list(self.state.glob('flows/*')), [])
+
     def test_the_runner_flags_of_the_command_count(self):
         self.remove('codex')
         for name, command in self.commands().items():

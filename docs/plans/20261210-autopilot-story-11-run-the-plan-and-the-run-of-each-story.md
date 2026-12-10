@@ -156,10 +156,10 @@ Settled open questions (recorded in the epic in the last task):
 
 ### Task 8: Verify acceptance criteria
 
-- [ ] run `python3 scripts/run_tests.py` (the unit run), and `python3 scripts/validate_plugins.py`
-- [ ] check each point of "Done when" of Story 11 against a test by name; fix any gap
-- [ ] check that no test touches the real state folder, `~/.claude.json` or the real mirror
-- [ ] verify test coverage of the new modules is 80% or more (use `coverage` if installed; else review by hand)
+- [x] run `python3 scripts/run_tests.py` (the unit run), and `python3 scripts/validate_plugins.py` (done: 2807 tests in 59 files, 0 failed runs, 1 skip that only Windows runs; the validator passes for 4 plugins and 12 shared skills)
+- [x] check each point of "Done when" of Story 11 against a test by name; fix any gap (done, no gap: three stories to the end of each run with no worker and no chat: `Scenario.test_the_stories_run_to_their_end_with_no_worker_and_no_chat`; the `plan-prompt` answered, asked and `gave-up` cases: the same test (`plan_prompts`) and `tests/test_autopilot_conductor_prompt.py`; a kill restarts at the same step with no second plan or run: the class `Restarts`, the new conductor object of each `Scenario` pass and `StoryKill.test_a_kill_in_the_plan_stage_and_in_the_run_stage` (a real process); `flow status` shows the `driver` claim: `Conducted.test_the_claim_has_the_stage_plan_then_run` (`waiting.status_view` is the output of `flow status`); the key off changes nothing: `test_the_key_off_starts_no_conductor_and_the_status_is_as_before`, `Readers.test_the_key_off_or_a_done_record_gives_the_worker_path_as_before` and `Processes.test_the_key_off_conductor_exits_with_no_work`; the layout tests: `tests/test_autopilot_layout.py` in the unit run)
+- [x] check that no test touches the real state folder, `~/.claude.json` or the real mirror (done: each of the 17 test files that Story 11 changed imports `autopilot_fence` before the driver, so the home is temporary and the mirror is off; the fixtures set `AUTOPILOT_STATE_DIR` to a temporary folder; the kill tests set the fence to their own temporary folder and `AUTOPILOT_LAUNCH_METHOD=popen`)
+- [x] verify test coverage of the new modules is 80% or more (use `coverage` if installed; else review by hand) (done: `coverage` is not installed, so the lines were counted with the standard `trace` module: `conductstory` 97%, `conductrules` 100%, `conductlease` 93%, `conductfail` 96%, `plancmd` 100%; the missed lines are guard branches; `plancmd` was at 88%, so `NewWork.test_a_plan_with_no_story_text_or_plan_file_starts_nothing` in `tests/test_autopilot_gate.py` now covers its four refusals)
 
 ### Task 9: Documentation
 
