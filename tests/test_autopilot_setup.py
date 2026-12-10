@@ -696,6 +696,56 @@ class ConfigTable(SkillText):
         self.has(part('SKILL.md', 'Stage 4 '), '"The Config Table"')
 
 
+class DesignModelText(SkillText):
+    """The setup text offers design_model next to plan_model (DIRECT_KEYS stays as it is)."""
+
+    def test_the_recipes_and_the_layering_name_it(self):
+        recipes = 'references/config-recipes.md'
+        claude = {row[0]: row[1:] for row in rows(part(recipes, 'Recipe: Claude Executor'))}
+        self.has(claude['`design_model`'][0], '`:` or inherit global')
+        codex = [row for row in rows(part(recipes, 'Recipe: Codex Executor'))
+                 if '`design_model`' in row[0]]
+        self.assertEqual([row[0] for row in codex],
+                         ['`plan_model`, `design_model`, `task_model`, `review_model`'])
+        self.has(part(recipes, 'Recipe: Codex Executor'), 'design_model = opus:high',
+                 'Always write all four locally', 'cli_config.spec_problems')
+        layout = part(recipes, 'Reference Layout')
+        self.has(layout, 'often `plan_model` and `design_model`',
+                 'A global `design_model` (for example `opus:high`)',
+                 'overrides it with `:`', '(`design_model`, which falls back to `plan_model`)')
+
+    def test_the_repository_questions_and_steps_name_it(self):
+        self.has(part('references/repo-config.md', 'Questions'),
+                 '(often `plan_model` or `design_model`)',
+                 'A design session uses `design_model`, then `plan_model`')
+        write = part('references/repo-config.md', 'Write the Files')
+        self.has(write, 'Always write all four phase keys',
+                 '(`plan_model`, `design_model`, `task_model`, `review_model`)')
+        self.assertNotIn('all three phase keys', write)
+
+    def test_the_direct_setup_leaves_it_to_plan_model(self):
+        self.has(part('references/repo-config.md', 'No Router'),
+                 'it falls back to `plan_model`')
+        self.assertNotIn('--value', ' '.join(
+            line for line in part('references/repo-config.md', 'No Router').splitlines()
+            if 'design_model' in line))
+
+    def test_the_direct_setup_clears_a_routing_design_model(self):
+        self.has(part('references/repo-config.md', 'No Router'),
+                 'AP config-unset .ralphex/config design_model', 'phase_sources')
+        table = {row[0]: row for row in rows(part('references/reconfigure.md'))}
+        self.has(table['5'][2], 'unset a local `design_model`')
+
+    def test_reconfigure_and_updates_name_it(self):
+        table = {row[0]: row for row in rows(part('references/reconfigure.md'))}
+        self.has(table['1'][2], 'all four phase keys', '`design_model`')
+        self.assertNotIn('three phase keys', table['1'][2])
+        self.has(table['2'][2], '`plan_model`, `design_model`, `task_model`, `review_model`')
+        self.has(table['5'][2], '`design_model` falls back to `plan_model` without the router')
+        topics = {row[0]: row[1] for row in rows(part('references/config-updates.md'))}
+        self.assertIn('`design_model`', topics['Fixed or routed models'])
+
+
 class NoRouterText(SkillText):
     def test_it_comes_before_the_tools_and_needs_neither_agrouter_nor_the_key(self):
         self.in_order(part('SKILL.md'), '## Stage 2', '"No router" needs neither agrouter nor the key',

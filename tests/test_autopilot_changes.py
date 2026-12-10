@@ -608,6 +608,26 @@ class UserFiles(UserCase):
         mine.write_text('# new_name = y\n[other]\niteration_delay_ms = 1\n', encoding='utf-8')
         self.assertEqual(self.slots(self.changes()), [CHOICE, NEW_NAME])
 
+    def test_design_model_is_an_optional_new_change_for_a_file_that_lacks_it(self):
+        block = ('\n# design_model: model to use for design creation and design review\n'
+                 '# same model[:effort] syntax as plan_model.\n'
+                 '# falls back to plan_model when empty, then to task_model.\n'
+                 '# design_model =\n')
+        design = ('ralphex', '', 'design_model', 'new')
+        self.changes()
+        self.upgrade_runner(fixture('ralphex-template-new') + block)
+        # the user file has plan_model but no design_model: one optional `new` change
+        mine = self.glob('plan_model = opus\n')
+        found = self.changes()
+        self.assertEqual(self.slots(found), [design, CHOICE, DEFAULT, NEW_NAME])
+        self.assertEqual(self.required(), [])  # optional: it does not block the setup
+        # a user file that sets the key gets no change, here and in a repository file
+        mine.write_text('plan_model = opus\ndesign_model = :\n', encoding='utf-8')
+        self.assertNotIn(design, self.slots(self.changes()))
+        mine.write_text('plan_model = opus\n', encoding='utf-8')
+        self.local('design_model = opus:high\n')
+        self.assertNotIn(design, self.slots(self.changes()))
+
     def test_a_removed_setting_is_required_one_time_for_each_file(self):
         self.changes()
         local = self.local(f'old_name = {SECRETS[2]}\n')
