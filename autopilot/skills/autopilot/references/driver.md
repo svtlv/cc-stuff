@@ -12,8 +12,8 @@ autopilot setting. Names, the update check, waking, limit waits
 and the stall and heartbeat times are fixed. Other `AUTOPILOT_*` timing
 variables in the code are test hooks, not settings. The top-level key
 `driver_steps` is an internal switch until Story 14 turns it on by default:
-only the value `on` lets the driver run the design stage itself ("The
-Conductor"). The repository file (`<repo>/.autopilot/config`) wins over the
+only the value `on` lets the driver run the design stage and the story stages
+itself ("The Conductor", "The Story Stages"). The repository file (`<repo>/.autopilot/config`) wins over the
 global one (`~/.config/autopilot/config` or `AUTOPILOT_CONFIG`). The config
 template has no line for it.
 
@@ -49,13 +49,13 @@ wrapper pair, Python selection and review-skip recovery.
 | `config-changes --set ID --scope user\|repo (--value V\|--value-stdin\|--comment-out\|--rename KEY) [--write]` | One change into the global file of the tool (`user`) or into the repository file (`repo`): see "The Write of a Change". Without `--write` it writes nothing. Prints `ok`, `id`, `scope`, `file`, `new_file` (the file did not exist or was empty), `written`, `diff` (`- <old line>` and `+ <new line>`, with no secret) and, with `--write`, `open` (the change is still open). A refusal: exit code 1 with `ok` false, `error` and, for most errors, the `key` or the `file`. It holds no value of the user. |
 | `flow start [--kind simple\|complex] --task TEXT [--base B] [--plan FILE] [-- CLI ARGS]` | A new flow passes the gate first (see "The Gate for New Work"), with the runner flags of the request; `--kind complex` also needs the design step of the runner (the item `epic_runner`) and makes no flow without it. `--plan` names the plan file that is the input of the flow; `flow.json` keeps it as `plan`, and `flow recover` uses it while no session has a plan. Start a flow: the folder `<state>/flows/<flow>/` with `flow.json` (`kind`, `task`, `owner` chat, `tab`, `agent`, `repo`, `base_branch` (default: the current branch), `created`, `state_root`, `stage` (`plan` or `design`; without `--kind`: kind `pending` and stage `triage`, so the triage question has a flow ID for the queue), `state` (`active`, `stopping`, `stopped` or `done`; a flow starts `active`), `design`, `steps`, `workers` (the claims), `restarts`, `baseline`, `cli_args` (the runner flags of the request: the conductor starts the design session with them); later also `reported` (the time of the final report) and `reopened` ("The Done State")). It also starts the watchdog when none runs ("The Idle Wake-up"). `baseline` holds the files that had changes when the flow started; `run --new-worktree --flow` and `place --flow` read it first (then, for a flow without `flow.json`, the first session as in v1). Prints `flow`, `kind`, `stage`, `repo`, `base_branch`, `state_root` (absolute), `flow_dir`, `baseline_files` and `env` (`AUTOPILOT_STATE_DIR=<absolute state root>`); for `--kind complex` with `driver_steps = on` also `conductor` (see `flow kind`): pass that line to every worker brief and runner launch of the flow. Every change of `flow.json` holds the flow lock (`flow.lock`, see `file_lock`), because parallel workers write it. |
 | `flow kind --flow ID --kind simple\|complex [--reason T]` | Record the triage result of a `pending` flow, once: the kind and its first stage (`plan` or `design`), logged as a flow note. Prints `flow`, `kind` and `stage`. For `complex` with `driver_steps = on` in the repository of the flow, it writes the record `conductor.json` first and then starts the conductor ("The Conductor"); it also prints `conductor` (`flow`, `by`, `method`, `pid`, `log`). A launch that fails is no `error`: `conductor` has `error`, the flow log has a note and the watchdog starts the conductor. A second call is an `error`. `complex` is an `error` with the item `epic_runner` when the runner has no design step; the flow stays `pending` ("The Gate for New Work"). `plan`, `plan-review`, `design create`, `design review`, `run`, `resume`, `design start` and `design worktree` refuse a `pending` flow. |
-| `flow conduct --flow ID [--by flow-kind\|flow-start\|watchdog\|user]` | The conductor of a complex flow (Story 4, the key `driver_steps = on`; internal until Story 14). `flow kind` and `flow start --kind complex` start it detached through `conductlaunch` (output in `<flow folder>/conductor/conductor.log`); the key off starts nothing. It runs the design stage with no worker and no chat: the design session, its prompts, `design check`, a `design-format` decision for a not-ready epic, `epic-explain.md`, the design-review question and `design start` on a yes. Its record is `conductor.json` in the flow folder. A second conductor of the flow prints `conductor: busy` and exits; a simple, pending or quiet flow, a record that is `done` or `stopped`, or the key off prints `conductor: idle`. It prints one JSON line at its end (`done`, `stopped` or `quiet`). |
+| `flow conduct --flow ID [--by flow-kind\|flow-start\|watchdog\|user]` | The conductor of a complex flow (Story 4, the key `driver_steps = on`; internal until Story 14). `flow kind` and `flow start --kind complex` start it detached through `conductlaunch` (output in `<flow folder>/conductor/conductor.log`); the key off starts nothing. It runs the design stage with no worker and no chat: the design session, its prompts, `design check`, a `design-format` decision for a not-ready epic, `epic-explain.md`, the design-review question and `design start` on a yes. Then it runs the story stages in the same process (Story 11): the worktree, the plan session and the run of each ready story, until each story is `done`, `failed` or `blocked` ("The Story Stages"). Its record is `conductor.json` in the flow folder. A second conductor of the flow prints `conductor: busy` and exits; a simple, pending or quiet flow, a record that is `done` or `stopped`, or the key off prints `conductor: idle`. It prints one JSON line at its end (`done`, `stopped` or `quiet`). |
 | `flow stop --flow ID [--after-task] [--by user\|agent] [--reason T]` | Stop a whole flow. The flow becomes `stopping` at once, and every runner launch of it is refused (the check sits in the one place that starts a runner, `start_session`, and in `design start` and `design worktree`). `design start` and `design worktree` check again while they hold `git.lock`, and `design start` checks once more before its push; the flow does not become `stopped` while a command holds that lock. A launch checks again and registers its supervisor under the flow lock, so a stop either sees the session or the launch starts nothing. The supervisor records its pid and then checks the flow again before it starts the runner, so this also holds when the launcher was interrupted. Without `--after-task`: cancel every open question (a worker in `question wait` gets `cancelled`), stop every live session with the v1 `stop`, mark the active claims `stopped`. With `--after-task`: send the v1 `stop --after-task` to every live session and keep the questions and claims, so a worker can still answer what its runner needs to reach the task boundary. A claim ends (`stopped`, its open questions `cancelled`) when no live session of its story is left; the flow becomes `stopped` when no active claim, no live session and no holder of `git.lock` is left (`flow next` and `flow status` check it). Returns `sessions` (each stop result with its `step`), `cancelled`, `stopped_claims` and `state`. A `stopped` flow is an `error`. |
 | `flow done --flow ID` | Make a flow `done` by hand ("The Done State"), for example one that ended with no publish. Refused: a flow with a live session or an unanswered question, and a `stopping` or `stopped` flow. A `done` flow stays `done`. Returns `flow`, `state` and `next`. |
 | `flow cleanup --flow ID` | The clean-up of a SIMPLE flow, after the user merged its pull request outside autopilot. It asks `gh` or `glab` for the state of the request that `publish` recorded. An open or closed request changes nothing (`removed: false`, `state`, `kept`). A merged one: the run worktree, the remote branch and the local branch go, as in "Clean-up of Merged Work". A squash or rebase merge leaves no ancestor, so the remote branch also counts as merged when its tip is the head commit of the merged request (`headRefOid` of `gh`, `sha` of `glab`). A tip that moved after the merge stays. A COMPLEX flow, a flow with no run worktree or with no recorded request is an `error`. |
 | `flow rebuild --flow ID [--epic epic/<slug>] [--base B]` | Bring a lost flow back. A `flow.json` that is there changes nothing (`source: state`). Else the state mirror restores it first (`source: mirror`). Else a COMPLEX flow is written again from its branches (`source: branches`), see "A Lost State Folder and Mirror" in `recovery.md`. It returns `epic`, `base`, `worktree`, `design`, `steps` (story → state), `ready` and `notes`. It is an `error`: no epic branch with the owner mark of the flow (and no `--epic`), a branch of another flow that is not stopped, a base that is no local branch or an `epic/` branch, not one design with the slug of the branch, no remote or no `gh`/`glab` login. After a stop, run the same command again. |
 | `flow status --flow ID` | What a new chat needs to carry on: `kind`, `stage` (`steps` while design steps run), `state` (`active`, `stopping`, `stopped`, `done`), `accepted_design` (`path`, `blob`, `by`, `qid`), `task`, `repo`, `base_branch`, `owner`, `state_root`, `design` (`path`, `file`, `title`), `epic` (after `design start`: `branch`, `worktree`, `base`, `remote`, `pr`), `claims` (`worker`, `stage`, `step`, `state` = `active`, `released` or `lost`, `restarts`, `claimed_iso`), `active_claims`, `restarts` (`<stage>:<step or ->` → count), `steps` (state, `blocked_by`, `reason`, `plan`, `session`, `pr`, `branch`, `worktree`, `published_sha`, `merged_sha`, `conflicts`, `worktree_removed`), `run` (the run worktree of `run --new-worktree`) and `publish` (the pull request of a SIMPLE flow), `ready` and the flow's `sessions` (with their `step`). Each active claim has `activity`: `waiting for you: <qid>`, `handed off` or `working`. A claim with a handoff also has its record (`handoff`, "The Handoff"). A worker counts as waiting only when it has an open question and either its claim has a handoff, or its lease file shows `holding: true`, `command: "question wait"` and a `t` newer than the watch gap (3 min): an open question alone does not prove that its worker waits, so any other worker shows `working` and `question_open: <qid>`. `waiting_for_you` lists the waiting workers and sessions; a session whose prompt is bound to an open question has `waiting_for_you: <qid>`. An unknown flow is an `error`. |
-| `flow next --flow ID [--timeout S] [--json]` | The orchestrator chat's watch call for the whole flow. It holds the flow watcher lease (`flows/<flow>/watcher.json`; a newer `flow next` takes it over, the older prints `a newer watch took over`, reports nothing and moves no cursor; the lock `watcher.lock` covers the takeover, the owner record and the report), makes the watching chat the flow's owner, records its wake targets ("The Wake Targets") and records its account (`chat_account`, see "The Account Record"; during the wait only a new login in the same folders), starts the watchdog when none runs ("The Idle Wake-up"), runs the stored account switch at each poll, looks up the checks of each CI handoff about once a minute ("The Handoff"), and blocks until: a new head question (the oldest open one); the head again with `replay: true` and its existing deadline for a new chat (another chat id; without chat ids, a watch more than 3 min after the last one); the reminder time of a shown head (`reminder: true`, once); a question that the queue answered by `auto` or made `stale`; an important event of any flow session, or routine events that waited 30 minutes ("Grouped Updates"); a story state change (`Story 3: UserService: queued → planning`; a story that appears `queued` does not count); a flow state change (`FLOW stopping → stopped`; `FLOW opened again: ...` for a `done` flow in which a new runner started); the state `done` (it returns at once, with the last news, one `FLOW done` line and no `next:` line: "The Done State"); a new flow decision line `by auto` with the reason `decide = 0` (a worker did not ask the implement question: the update line `⏩ <text> (decide = 0)`, once for each line, counted in the flow cursor) or with `trivial: true` (the conductor logged a trivial prompt of a design session that a decision model answered: `⏩ <question> → <answer> (trivial: <why>)`, counted in the same cursor); a switch of the chat account (`switches`: the `ACCOUNT CHANGED` block; its first report gives the open head again with `REPLAY`); a new flow decision line of a restore from the state mirror or of `flow rebuild` (the update line `♻ <text>`, once for each line, counted in the flow cursor); a `lost` session (its supervisor exited; not one that an account switch moves, or that it stopped and could not start again); a live session that no worker watched for the watch gap (3 min; the lease of the worker named in its `worker.json` counts, so a worker in `question wait` keeps its session); an active claim whose worker renewed no lease for the watch gap (`lapsed`); a handoff that needs a new worker (`needed`, "The Handoff"; news once for each need); a limit with a known reset for which the chat armed no wake-up (`wake_to_arm`, "The Wake Record"; news once for each reset); the wake time of the flow (`wake_due`); or `S` seconds (default 6900). A call that started after the wake time also takes the wake-up. Each problem is reported once per chat; a new chat hears about the open ones again. Every session's update lines continue after the chat's cursor of that session (`seen.json`), carry a tag (`[Story 3: UserService · run]`, or `[plan]` without a story) and go to `flows/<flow>/to-post.json` for the Stop hook; the flow cursor is `flows/<flow>/seen.json`. The cursors move after the report is printed. A return for the timeout keeps the routine lines back. Prints short text: the flow line (kind, stage, the epic title, the flow state when it is not `active`, stories done and active, open questions), the `FLOW` line, the `ACCOUNT CHANGED` block (the two accounts, the stage and the stories; for each session its outcome, the step of the user and the `resume` command), the update lines, the story change lines, `⏱` (a question that `decide = 0` answered shows as `⏩ <question> → <answer> (decide = 0)` instead), `LOST`, `NO WORKER`, `QUIET WORKER`, `WORKER NEEDED <label> (<stage>): <why>` lines (each of the four names `flow recover --flow ID`), `WAKE` (the wake time came: it names `flow wake --flow ID --fire`), `LIMIT` (the exact `flow wake --flow ID --at TIME` command; it stays in each report until the chat runs it) or, for a reset more than 6 h away, `LONG LIMIT` (ask the user first, then the same command), then the question (`QUESTION <qid> (from <worker>, <story>, <kind>)` with the marks `REPLAY`, `REPOST` and `NOT SHOWN`, its timer, the `show:` and `notify:` lines, the `reply:` command (`question answer --reply`), the `answer:` and `more time:` commands, details) and `NO NEWS` on a timeout. The text ends with the `next:` line and then the plain-text form of the question between two marker lines, so the form is the last block. `REPOST` is the reminder of a shown head with no reply: once, at its reminder time, or, for a policy key with no reminder, when a third of its wait is left (a built-in default; a question with no timer has none). `NOT SHOWN` marks a head that an earlier `flow next` gave to the chat, but that has no `shown` time: show it, then run `question shown`. The flow line names `waiting for you: <qid> (worker <label>)` for each waiting worker ("`flow status`"), also on `NO NEWS`. An update line of a waiting story or session adds ` · waiting for you: <qid>` to its tag. `--json` prints `state`, `flow_state`, `epic`, `steps` (the `title` of each story), `updates`, `question`, `closed`, `steps_changed`, `switches`, `lost`, `unwatched`, `lapsed`, `needed` (`worker`, `stage`, `step`, `story`, `why`, `mark`), `wake_due` (`at_iso`, `reset_iso`), `wake_to_arm` (`at`, `at_iso`, `reset`, `reset_iso`, `tool`, `long`), `stories`, `open_questions`, `waiting_for_you` and `heartbeat`. |
+| `flow next --flow ID [--timeout S] [--json]` | The orchestrator chat's watch call for the whole flow. It holds the flow watcher lease (`flows/<flow>/watcher.json`; a newer `flow next` takes it over, the older prints `a newer watch took over`, reports nothing and moves no cursor; the lock `watcher.lock` covers the takeover, the owner record and the report), makes the watching chat the flow's owner, records its wake targets ("The Wake Targets") and records its account (`chat_account`, see "The Account Record"; during the wait only a new login in the same folders), starts the watchdog when none runs ("The Idle Wake-up"), runs the stored account switch at each poll, looks up the checks of each CI handoff about once a minute ("The Handoff"), and blocks until: a new head question (the oldest open one); the head again with `replay: true` and its existing deadline for a new chat (another chat id; without chat ids, a watch more than 3 min after the last one); the reminder time of a shown head (`reminder: true`, once); a question that the queue answered by `auto` or made `stale`; an important event of any flow session, or routine events that waited 30 minutes ("Grouped Updates"); a story state change (`Story 3: UserService: queued → planning`; a story that appears `queued` does not count); a flow state change (`FLOW stopping → stopped`; `FLOW opened again: ...` for a `done` flow in which a new runner started); the state `done` (it returns at once, with the last news, one `FLOW done` line and no `next:` line: "The Done State"); a new flow decision line `by auto` with the reason `decide = 0` (a worker did not ask the implement question: the update line `⏩ <text> (decide = 0)`, once for each line, counted in the flow cursor) or with `trivial: true` (the conductor logged a trivial prompt of a design session or of a story plan session that a decision model answered: `⏩ <question> → <answer> (trivial: <why>)`, counted in the same cursor); a switch of the chat account (`switches`: the `ACCOUNT CHANGED` block; its first report gives the open head again with `REPLAY`); a new flow decision line of a restore from the state mirror or of `flow rebuild` (the update line `♻ <text>`, once for each line, counted in the flow cursor); a `lost` session (its supervisor exited; not one that an account switch moves, or that it stopped and could not start again); a live session that no worker watched for the watch gap (3 min; the lease of the worker named in its `worker.json` counts, so a worker in `question wait` keeps its session); an active claim whose worker renewed no lease for the watch gap (`lapsed`); a handoff that needs a new worker (`needed`, "The Handoff"; news once for each need); a limit with a known reset for which the chat armed no wake-up (`wake_to_arm`, "The Wake Record"; news once for each reset); the wake time of the flow (`wake_due`); or `S` seconds (default 6900). A call that started after the wake time also takes the wake-up. Each problem is reported once per chat; a new chat hears about the open ones again. Every session's update lines continue after the chat's cursor of that session (`seen.json`), carry a tag (`[Story 3: UserService · run]`, or `[plan]` without a story) and go to `flows/<flow>/to-post.json` for the Stop hook; the flow cursor is `flows/<flow>/seen.json`. The cursors move after the report is printed. A return for the timeout keeps the routine lines back. Prints short text: the flow line (kind, stage, the epic title, the flow state when it is not `active`, stories done and active, open questions), the `FLOW` line, the `ACCOUNT CHANGED` block (the two accounts, the stage and the stories; for each session its outcome, the step of the user and the `resume` command), the update lines, the story change lines, `⏱` (a question that `decide = 0` answered shows as `⏩ <question> → <answer> (decide = 0)` instead), `LOST`, `NO WORKER`, `QUIET WORKER`, `WORKER NEEDED <label> (<stage>): <why>` lines (each of the four names `flow recover --flow ID`), `WAKE` (the wake time came: it names `flow wake --flow ID --fire`), `LIMIT` (the exact `flow wake --flow ID --at TIME` command; it stays in each report until the chat runs it) or, for a reset more than 6 h away, `LONG LIMIT` (ask the user first, then the same command), then the question (`QUESTION <qid> (from <worker>, <story>, <kind>)` with the marks `REPLAY`, `REPOST` and `NOT SHOWN`, its timer, the `show:` and `notify:` lines, the `reply:` command (`question answer --reply`), the `answer:` and `more time:` commands, details) and `NO NEWS` on a timeout. The text ends with the `next:` line and then the plain-text form of the question between two marker lines, so the form is the last block. `REPOST` is the reminder of a shown head with no reply: once, at its reminder time, or, for a policy key with no reminder, when a third of its wait is left (a built-in default; a question with no timer has none). `NOT SHOWN` marks a head that an earlier `flow next` gave to the chat, but that has no `shown` time: show it, then run `question shown`. The flow line names `waiting for you: <qid> (worker <label>)` for each waiting worker ("`flow status`"), also on `NO NEWS`. An update line of a waiting story or session adds ` · waiting for you: <qid>` to its tag. `--json` prints `state`, `flow_state`, `epic`, `steps` (the `title` of each story), `updates`, `question`, `closed`, `steps_changed`, `switches`, `lost`, `unwatched`, `lapsed`, `needed` (`worker`, `stage`, `step`, `story`, `why`, `mark`), `wake_due` (`at_iso`, `reset_iso`), `wake_to_arm` (`at`, `at_iso`, `reset`, `reset_iso`, `tool`, `long`), `stories`, `open_questions`, `waiting_for_you` and `heartbeat`. |
 | `flow recover --flow ID [--json]` | What continues the flow after a kill; it reads the state and changes nothing. Each story, and the flow itself, gets one item with one `action`, or none: `finish-op` (a kill stopped an operation: the same command again), `watch` (a live session that no worker watches), `resume` (a lost or failed session), `blocked` (the user must do a step first: `why` is the `exact resume lost: <reason>` text, or names a journal that cannot be read or a session that the user stopped, `user_step` the step), `continue` (the worker lives: send it the command of the next stage) or `new-worker` (start a worker with a new label and the brief). After an account switch the chat gets one more `finish-op` (`flow next --flow ID --timeout 0`) while a session must still move or the `account-switch` journal is open; the part of such a session gets no item of its own. A session that cannot move gives `blocked`, and one that did not start again gives `resume` with the reason. A `flow wake` that a kill stopped gives the chat one `finish-op` (`flow wake --flow ID --at TIME`); the work of the flow goes on beside it. Each lost decision model (kind `decide`) gives the chat one `resume` item (`AP resume <session>`); one that ended gives none. A decision model is no session of a story part. A worker that renewed no lease since the switch and runs no command (`worker_silent`) gets `continue` under its own label, in place of `watch` and `new-worker`. A part whose claim has a handoff gets no `watch`, no `question wait` and, for a CI wait, no `merge` while the driver waits; when the handoff is due, its item goes to a new worker under the same label, counts no restart and has `handoff` (the record and `due`), and its brief has the lines `handoff` and `next` ("The Handoff"). The first that fits counts, in this order: an open journal, a live session, a lost or stopped session, the next stage. A merged story, a published pull request and an accepted draft or epic give the stage after it. A `failed` or `stopped` run of a simple flow that is published already ends the flow: it gets no `resume`. Prints short text; `--json` prints `items` (`action`, `step`, `story`, `stage`, `why`, `command`, `folder`, `session`, `worker`, `worker_lives`, `worker_silent`, `replaces`, `restarts`, `brief`), `notes` (lost workers with no work left) and `why` (why there is no item: the flow is stopped, done or finished, or nothing is lost). The `brief` has `stage`, `story`, `session`, `draft` (the last draft round of an epic), `open_questions`, `done` (`plan`, `pr`, `accepted_design`, `merged`) and the same as one `text`. The brief of a story worker also has `agent_type` (`autopilot:story-worker`) and the line `agent type`: the chat starts the worker as that agent ("The Story Worker Agent" in `orchestrator.md`). A `stopping` flow gives only `watch` items. |
 | `flow list [--repo PATH] [--active]` | The flows of a repository, from the main checkout or any linked worktree (the common Git folder, `git_dir` in `flow.json`), newest first; outside a repository every flow. Each: `flow`, `kind`, `stage`, `state`, `task`, `repo`, `owner`, `created_iso`, `active` and `why_active` (active claims, open questions, live sessions, stories left in `queued`, `planning`, `running` or `merging`; a `done` flow is never active), `watched`, `between_watches`, `open_questions`, `head`, `stories`, `sessions` and `next` (`flow next --flow ID`). `--active` lists only the active ones. |
 | `flow publish-choice --flow ID [--mode pr\|push\|off] [--draft]` | Record what the user chose in the chat for the publish of a single run (`flow.json` key `publish_choice`, default mode `pr`). `publish` of a run of this flow without a story uses it when it has no `--mode`, and adds `--draft` from it. A story publish ignores it. A new choice replaces the old one. |
@@ -1470,9 +1470,10 @@ An error of a start never fails the session start: `doctor` shows it.
 ### The Conductor
 
 The conductor (`AP flow conduct`, `conductor.py`) runs the design stage of a
-complex flow with no worker and no chat, when `driver_steps = on`. A kill can
-stop it at any step. The watchdog then starts it again, and it continues at the
-step of its record.
+complex flow with no worker and no chat, when `driver_steps = on`. After
+`design start`, the same process runs the story stages ("The Story Stages"). A
+kill can stop it at any step. The watchdog then starts it again, and it
+continues at the step of its record.
 
 ```
 flow kind / flow start --kind complex ─► conductlaunch.start ─► detached `flow conduct`
@@ -1493,9 +1494,9 @@ restart starts no second design session, decision or design-review question.
 | `flows/<flow>/conductor/conductor.log` | The output of the detached process |
 | `conductlaunch.start(flow, by)` | The detached start with the rules of `jobs.launch_job`. It returns at once. `flowcmd` and the watchdog call it, so neither imports `conductor` |
 | The first record | `flow kind` and `flow start --kind complex` write the record (`running`, no `pid`) and start the watchdog before the launch. So a launch that fails, or a process that dies before its first step, is a lost conductor that the watchdog starts |
-| Claim and lease | The label `driver` (stage `design`, then `design-review`) and the `worker.json` watch lease of the design session. `flow next` shows no `NO WORKER` line for that session. A dead conductor shows one `flow recover` line through the lapsed claim |
+| Claim and lease | The label `driver` (stage `design`, then `design-review`; in the step `stories` `plan` or `run`) and the `worker.json` watch lease of the design session or of each story session. `flow next` shows no `NO WORKER` line for that session. A dead conductor shows one `QUIET WORKER driver` line through the lapsed claim. `flow recover` gives no chat worker for it ("The Story Stages") |
 | The watchdog pass | `conductwatch.py`: a record that is not `done`, `stopped` or `refused`, an active complex flow that is not finished, a dead pid and no live holder of `conductor.lock`. The repository of the flow must have `driver_steps = on`. The start is detached, not a timed child (`watchdog.child` cuts a child at 20 min, and a conductor runs for hours). It makes no commit and no fetch, pull, rebase or merge of the base |
-| The restart budget | `count_restart` counts each watchdog start. 3 starts in a row that change no step field give `refused`: one `recovery` line in the flow log (it names `conductor.log` and `AP flow conduct --flow <flow>`) and the wake line `autopilot: reattach to flow <flow> (its conductor stopped): run flow next --flow <flow>, then post the missed updates`. Each start that is not by the watchdog clears `refused` and `restarts`. To continue, read `conductor.log`, fix the cause, then run `AP flow conduct --flow <flow>` in the background (it runs until the design stage ends) |
+| The restart budget | `count_restart` counts each watchdog start. 3 starts in a row that change no step field give `refused`: one `recovery` line in the flow log (it names `conductor.log` and `AP flow conduct --flow <flow>`) and the wake line `autopilot: reattach to flow <flow> (its conductor stopped): run flow next --flow <flow>, then post the missed updates`. Each start that is not by the watchdog clears `refused` and `restarts`. To continue, read `conductor.log`, fix the cause, then run `AP flow conduct --flow <flow>` in the background (it runs until each story is `done`, `failed` or `blocked`) |
 | `has_work` | A conductor with work left, live or lost, keeps the watchdog alive |
 
 A step finds its earlier work before it does it: the design session of the flow
@@ -1509,10 +1510,11 @@ is not lost. The conductor asks no driver question for it. It logs one note and
 waits: the chat wakes at the reset ("The Wake Record") and resumes the session,
 and the conductor follows the resumed session.
 
-The conductor exits when the flow becomes `stopping`, `stopped` or `done`.
-`flow stop --after-task` keeps the design session alive. So, before it exits,
-the conductor gives the prompt that it held for a decision a safety deadline
-again (`conductprompt.unhold`, 5 min). The supervisor answers that prompt with
+The conductor exits when the flow becomes `stopping`, `stopped` or `done`, and
+when its record becomes `done` (the end rule of "The Story Stages").
+`flow stop --after-task` keeps the design session and the story plan sessions
+alive. So, before it exits, the conductor gives each prompt that it held for a
+decision a safety deadline again (`conductprompt.unhold`, 5 min). The supervisor answers that prompt with
 its fallback, the session can end, and the flow becomes `stopped`.
 
 The explanation of the epic (`epicexplain.py`, `<flow folder>/epic-explain.md`)
@@ -1540,6 +1542,139 @@ conductor again. `flow recover` or a second `flow stop` finishes the stop.
 With the key off, nothing starts a conductor and the watchdog starts none
 again. A done or stopped flow (`flows.QUIET_STATES`, `flowdone.flow_finished`)
 gets no start.
+
+### The Story Stages
+
+After `design start`, the conductor goes on in the same process with the step
+`stories` (Story 11, `conductstory.py`). For each ready story it opens the
+worktree, starts the plan session, handles its prompts, starts the run and
+watches the run to its end. It needs no worker and no chat. Publish, CI and
+merge are Story 12.
+
+```
+design start ─► step `stories`: one pass of conductstory.conduct, then POLL_S (2 s)
+                     │
+ready story ─► worktree ─► plan ───────────────────────► run ───────────► ran ─► merge (Story 12)
+(ready_steps)  open_step   plan session, its prompts,    start_run         │
+                           plan check of the plan file      │ failed       │
+                                                            ▼              │
+                                conductfail: the limit rule or `run-failed`│
+                                                                           ▼
+story `done`, `failed` or `blocked` in flow.json ─────────────────────► ended
+```
+**Note:** each box is a stage of the story record (`stories` in
+`conductor.json`). One pass does one step of each story. A new conductor
+continues each story at the stage of its record.
+
+| Stage | The conductor | Next stage |
+|---|---|---|
+| `worktree` | `steps.open_step` (journaled). A story in `planning` with a worktree keeps it | `plan` |
+| `plan` | Finds the plan session of the story (kind `plan`, no mode, `step` of the story, the first of its chain, no session in `superseded`), else starts it (`plancmd.start_plan` in the worktree, with the `cli_args` of `flow.json`). Each prompt goes to `conductprompt` (kind `PLAN`). A `done` session gives the plan file, and `plan check` must give `ready` or `warnings` | `run` |
+| `run` | Finds the run session that the run-step journal marked in `flow.json`, else starts it (`runcmd.start_run` in the worktree). A `done` run ends the stage | `ran` |
+| `ran` | Nothing: the story stays `running` until its merge (Story 12) | `ended` |
+| `ended` | Nothing: the story is `done`, `failed` or `blocked` in `flow.json`. A story that is queued again starts at `worktree` with a new plan session (the old one goes into `superseded`) | `worktree` |
+
+**The start.** `flows.ready_steps` gives the stories to start: their
+dependencies are done, and at most `MAX_ACTIVE` (3) stories are active. This is
+the one "next ready story" path; Story 12 uses it after a merge. A quiet or
+finished flow starts nothing (`decide.flow_quiet`, `flowdone.flow_finished`).
+
+**The prompts of a plan session.**
+
+| Prompt | The conductor |
+|---|---|
+| A login prompt, `Continue with plan implementation?` | Nothing: the supervisor answers |
+| The draft | The queue question `Accept the plan draft?` (policy key `draft`, recommendation yes), with no model |
+| The reviewer pick, the findings question | The answer of a rule of the user (`conductrules.review_answer`), logged `by autopilot` with the rule as the reason. No rule, or no offered option: a decision model (event `review-choice`) |
+| Each other prompt | A decision model (event `plan-prompt`). `answered` gives the `⏩` line, `asked` the queue question, `gave-up` the driver question (`Try the decision again`, `Stop the story`) |
+
+While a decision runs, the prompt holds its safety deadline (`hold`). The
+conductor takes no decision on the scope of a story: a plan that changes the
+story text, its `Done when` or its dependencies is critical in the job text of
+`plan-prompt` (`decision-model.md`).
+
+**The rules of the user** (`conductrules.py`, open question 21). A rule is an
+entry of the flow decision log with `by user` and a text `rule: <name>
+[argument]`. The orchestrator writes it with `AP log --flow F --kind decision
+--by user --text "rule: ..."`. The newest entry of a name wins, so `rule:
+skip-review off` ends an earlier `rule: skip-review`. An unknown name, an
+unknown argument and an entry of another sender are no rule. Each decision job
+also lists all entries of the user.
+
+| Rule | Effect, with no model |
+|---|---|
+| `rule: skip-review [on\|off]` | The limit rule below: a run that failed on a long usage limit in the external review starts again with `--external-review-tool=none` |
+| `rule: skip-plan-review [on\|off]` | The reviewer pick of a story plan gets `Skip review`; the findings question gets `None` |
+| `rule: reviewer claude\|codex` | The reviewer pick gets `Same agent` when the CLI is the executor of the plan session, and `External reviewer` when it is the external review tool. A pick whose default is `Skip review` keeps it |
+
+**A resume.** `AP resume` (by the user, the supervisor or a decision model)
+makes a new session with `restore_from`. Each pass reads `guard.newest` of the
+plan session and of the run session and stores the new id. A newer run of the
+story that is not a resume (`conductfail.newer_run`) is also followed. So the
+conductor never reads the old `failed` session again.
+
+**A failed run** (`conductfail.py`): a run session that ended `failed` and that
+no newer run replaced.
+
+| Case | The conductor |
+|---|---|
+| A long usage limit in the external review (`limit.handled_by = agent`, phase `external review`) and `rule: skip-review` | The limit rule: the run of the same plan starts again with `--external-review-tool=none`, once (`limit_rule` names the new run). The flow log gets one decision `by autopilot` with the rule as the reason. An ended session keeps no `skip_external`, so a resume would run the review again |
+| Each other failed run, also a long limit of another kind or with no rule | A decision of the event `run-failed` (subject: the story and the session). `fixed`: the model ran `AP resume`, and the conductor follows the newer run. `asked`: the queue question waits. `gave-up`: its driver question |
+| The answer of a `run-failed` question | One follow-up `run-failed` decision for the same session. Its event text holds the question and the answer, and the model applies it. The story record marks `answered` and keeps `answer`, so a restart starts no second follow-up. A stop answer (`Stop the story`, `Stop the flow`) runs the stop path and starts no decision |
+| No start left: the flow budget (`MAX_FLOW_STARTS`, 30) is spent, or the retry of `gave-up` or the follow-up is used | One driver question of the story (`Stop the flow`, `Try again`). `Try again` sets `grant`: one more start. A run that fails again is a new failed session with its own decision |
+
+A long limit of another kind needs the user: the conductor resumes no run at
+the reset, and in this mode no chat may run to do it ("Long Limits" in
+`limits.md`). The job text of `run-failed` asks the user with the
+recommendation `Resume after the reset` and never waits in the model. The
+backlog item `20261210-autopilot-conductor-resume-limit-at-reset.md` records
+the gap. A plan session with a long usage limit gets no question: it waits for
+its resume after the reset.
+
+**The driver questions of a story.** A refused worktree, a start that fails,
+a plan that `plan check` refuses or a lost plan session gets one driver question
+of the story (`Stop the flow`, and `Try again` or `Plan again`). Its text is
+fixed and holds ids only. Only that story waits for its answer. `Plan again`
+puts the plan session into `superseded`, so a new one starts. Each other answer
+runs the stop path.
+
+**The claim.** The conductor holds one claim of the label `driver` with no
+step: the stage is `plan` while a story plans and no story runs, else `run`.
+`flow status` shows it. The `worker.json` watch lease of the newest plan or run
+session of each story goes through `conductlease` (`watch_set`, `end_all`), so
+`flow next` shows no `NO WORKER` line for these sessions.
+
+**The end rule.** A record in a `conductrec.FINAL` state (`done`, `stopped`) is
+never started again. So the record is `done` only when each story is `done`,
+`failed` or `blocked` in `flow.json`; the note `the stories ran` is written once.
+While a story is not terminal, the step stays `stories` and the state is
+`waiting` (`running` when a story record changed in the pass), and the process
+polls. A story in `ran` waits for its merge, and a queued story waits for its
+dependency. A killed conductor in the state `waiting` is still `pending` for the
+watchdog. The rule reads `flow.json` again after the pass: a story that a merge
+ended during the pass gets the stage `ended` before the record is `done`.
+
+**The claim readers.** A reader that treats a lapsed claim or an unwatched
+session as a lost chat worker checks `conductrec.owns` first: `driver_steps` is
+on and the record is not `done` or `stopped` (a live or lost conductor, also a
+`refused` one). For such a flow:
+
+| Reader | Result |
+|---|---|
+| `flow recover` (`recover.py`) | No item for a part of the flow, only its `why`. A `refused` record names `conductor.log` and `AP flow conduct`. The items of the chat stay |
+| `handoff.needed` | Skips the label `driver`. `flow handoff --worker driver` is refused |
+| `flow next` (`flowwatch.conducted`) | One `QUIET WORKER driver` line for a lost conductor, and no `NO WORKER` line for its sessions |
+
+The watchdog starts a dead conductor again (`conductwatch`); no chat worker
+does.
+
+**Kill safety.** Each step reads the story record and `flow.json` first and
+finds its earlier work: the worktree of a story in `planning`, the plan session
+that `superseded` does not name, the run session of the run-step journal and
+each decision of the same subject. So a kill and a restart start no second
+plan session, run or decision. The conductor reads the sessions through their
+`state.json` only and waits with `time.sleep(POLL_S)`. It starts no model of
+its own and calls no `wake.deliver`.
 
 ### The State Mirror
 
@@ -1994,8 +2129,9 @@ Story 10). It is a headless `claude -p` or `codex exec` with the default model
 of the host, not a subagent. The `executor` of the effective config of the folder
 (default `claude`) selects the `HOSTS` row and its `headless` command. It runs as
 a supervised session of kind `decide`. The conductor ("The Conductor") starts it
-for the events `design-prompt` and `design-format`. No other code calls it yet,
-except the debug commands and the tests.
+for the events `design-prompt` and `design-format`, and in the story stages for
+`plan-prompt`, `review-choice` and `run-failed` ("The Story Stages"). No other
+code calls it yet, except the debug commands and the tests.
 
 ```
 decide.start ─► decisions/<id>/job.md ─► session (kind decide) ─► out/result.json

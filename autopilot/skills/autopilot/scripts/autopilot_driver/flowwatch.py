@@ -110,7 +110,8 @@ def conducted(info, d):
 def not_asked(folder):
     """The flow decisions that nobody was asked, in the order of the flow log: the implement
     decisions that workers logged because of `decide = 0`, and the trivial prompts of a design
-    session that a decision model answered for the conductor (`trivial: true`, Story 4).
+    session (Story 4) or of a story plan session (Story 11) that a decision model answered for
+    the conductor (`trivial: true`).
 
     A queue answer has a qid and comes as a closed question, so it is not one of them.
     """

@@ -70,7 +70,9 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
 - [Count an answer in the session inbox as not final in the prompt check of a decision](20261210-autopilot-decision-check-inbox-answer.md) (P2).
   A correct answer of a decision model can settle `gave-up` before the supervisor reads its inbox.
 - [Restart a lost conductor in flow recover, not a chat design worker](20261210-autopilot-recover-lost-conductor.md) (P2).
-  `flow recover` offers a new chat design worker for a dead conductor; it must restart the conductor.
+  `flow recover` gives only a reason for a dead conductor; it must give the action that restarts it.
+- [Resume a run of the conductor at the reset of a long usage limit](20261210-autopilot-conductor-resume-limit-at-reset.md) (P2).
+  With no chat, a story run that fails on a long limit gets only a `run-failed` question, not a resume at the reset.
 - [Give the recommend test time before its auto answer](20261210-autopilot-recommend-test-deadline-race.md) (P3).
   Its 2 s question deadline passes before the `recommend` process starts, also when the test runs alone.
 
