@@ -558,6 +558,27 @@ class RecipeConfigs(RunnerVersion):
         self.assertEqual(self.report()['cli_config']['executor'], 'codex')
         self.check()
 
+    def test_both_recipes_route_design_model(self):
+        # the recipe row `:` adds no pin: check() expects no note, and doctor shows no problem
+        for executor in ('Claude', 'Codex'):
+            with self.subTest(executor=executor):
+                values = recipe(executor, claude=self.routed_claude())
+                self.assertEqual(values['design_model'], ':')
+        self.done('config-init', '--tool', 'ralphex')
+        self.write_recipe(recipe('Codex', claude=self.routed_claude()))
+        cli_config = self.report()['cli_config']
+        self.assertEqual(cli_config['effective']['design_model'], ':')
+        self.assertEqual(cli_config['spec_problems'], [])
+        self.check()
+
+    def test_the_claude_recipe_writes_design_model(self):
+        self.done('config-init', '--tool', 'ralphex')
+        self.write_recipe(self.routed_claude())
+        cli_config = self.report()['cli_config']
+        self.assertEqual(cli_config['effective']['design_model'], ':')
+        self.assertEqual(cli_config['spec_problems'], [])
+        self.check()
+
     def direct_recipe(self, executor):
         block = part('references/repo-config.md', 'No Router').split('```')[1]
         for line in block.splitlines():
@@ -565,7 +586,8 @@ class RecipeConfigs(RunnerVersion):
                 self.done(*shlex.split(line)[1:])
         values = recipe(executor, claude=self.routed_claude())
         self.write_recipe({key: values[key] for key in DIRECT_ALSO[executor]})
-        # fixed models: a note for each key that the recipe pins (it pins no design_model), no warning
+        # fixed models: a note for each key that the direct recipe pins (it writes no design_model:
+        # without a pin the key falls back to plan_model), no warning
         self.check(pinned=[k for k in resumematch.PHASE_KEYS if k != 'design_model'])
 
     def test_no_router_with_claude(self):

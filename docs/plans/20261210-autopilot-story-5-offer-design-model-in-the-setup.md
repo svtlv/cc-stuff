@@ -70,19 +70,19 @@ Decision for open question 8 (settled here): Yes, `design_model` is an optional 
 - Modify: `autopilot/skills/autopilot-setup/references/config-updates.md`
 - Modify: `tests/test_autopilot_resume_match.py`, `tests/test_autopilot_setup.py`
 
-- [ ] `config-recipes.md`:
+- [x] `config-recipes.md`:
   - add `design_model` (design creation and design review, falls back to `plan_model`) to the sentence of "Reference Layout" that lists the phase keys
   - add a `design_model` row (`:` or inherit global, ask, see Layering) to the Claude recipe table
   - add `design_model` to the `plan_model`, `task_model`, `review_model` row of the Codex recipe, and to the "Always write all three locally" trap text (now four keys), with the same `spec_problems` warning
   - file table row of `~/.config/ralphex/config`: write "often `plan_model` and `design_model`"
   - Layering paragraph: add that a global `design_model` (for example `opus:high`) is also shown, and ask whether this repository inherits it or overrides it with `:`
-- [ ] `repo-config.md`: name `design_model` with `plan_model` in the "Inherited globals" step and in the model question (a design session uses it, then `plan_model`). Change line 117 ("Always write all three phase keys locally, in both setups") to four keys, so setup writes a local `design_model` and a global `opus:high` cannot leak under the Codex executor. Keep the "No Router" commands unchanged and say that `design_model` falls back to `plan_model` there.
-- [ ] `reconfigure.md`: add `design_model` to row 1 (executor change) and fix its count "all three phase keys" to four. Add `design_model` to row 2 (phase models: routed, pinned, fixed or inherit global). Keep the key list of row 5 (router off) and add one line that `design_model` falls back to `plan_model` without the router.
-- [ ] `config-updates.md`: add `design_model` to the "Fixed or routed models" topic row
-- [ ] test (recipe parse, the `recipe()` helper): both recipes give `design_model == ':'`. `RecipeConfigs` writes it with `config-set` and `doctor` shows no problem for either executor.
-- [ ] test (`test_autopilot_resume_match.py:568-569`): the assertion `[k for k in PHASE_KEYS if k != 'design_model']` stays true, because a `design_model = :` recipe row pins nothing. Update its comment ("it pins no design_model") to say that the recipe row `:` adds no pin. Assert that `:` adds no note.
-- [ ] test (text checks in `test_autopilot_setup.py`): `design_model` is named in the Claude recipe table, the Codex recipe table, the file table row and the Layering paragraph of `config-recipes.md`, row 1 (count of four keys) and row 2 of `reconfigure.md`, the topic row of `config-updates.md`, the "Inherited globals" step and the line-117 text of `repo-config.md` (four keys). `DIRECT_KEYS` stays as it is.
-- [ ] run `python3 -m unittest tests.test_autopilot_resume_match tests.test_autopilot_setup` - must pass before task 3
+- [x] `repo-config.md`: name `design_model` with `plan_model` in the "Inherited globals" step and in the model question (a design session uses it, then `plan_model`). Change line 117 ("Always write all three phase keys locally, in both setups") to four keys, so setup writes a local `design_model` and a global `opus:high` cannot leak under the Codex executor. Keep the "No Router" commands unchanged and say that `design_model` falls back to `plan_model` there.
+- [x] `reconfigure.md`: add `design_model` to row 1 (executor change) and fix its count "all three phase keys" to four. Add `design_model` to row 2 (phase models: routed, pinned, fixed or inherit global). Keep the key list of row 5 (router off) and add one line that `design_model` falls back to `plan_model` without the router.
+- [x] `config-updates.md`: add `design_model` to the "Fixed or routed models" topic row
+- [x] test (recipe parse, the `recipe()` helper): both recipes give `design_model == ':'`. `RecipeConfigs` writes it with `config-set` and `doctor` shows no problem for either executor.
+- [x] test (`test_autopilot_resume_match.py:568-569`): the assertion `[k for k in PHASE_KEYS if k != 'design_model']` stays true, because a `design_model = :` recipe row pins nothing. Update its comment ("it pins no design_model") to say that the recipe row `:` adds no pin. Assert that `:` adds no note.
+- [x] test (text checks in `test_autopilot_setup.py`): `design_model` is named in the Claude recipe table, the Codex recipe table, the file table row and the Layering paragraph of `config-recipes.md`, row 1 (count of four keys) and row 2 of `reconfigure.md`, the topic row of `config-updates.md`, the "Inherited globals" step and the line-117 text of `repo-config.md` (four keys). `DIRECT_KEYS` stays as it is.
+- [x] run `python3 -m unittest tests.test_autopilot_resume_match tests.test_autopilot_setup` - must pass before task 3
 
 ### Task 3: Handle design_model in the user ralphex config
 

@@ -54,8 +54,9 @@ of them.
    `sonnet:medium`; for Codex the strongest catalog model at `high` for
    planning and the everyday one at `medium` for tasks and reviews.
 4. **Inherited globals**: when `doctor` shows a model key pinned by the
-   global runner config (often `plan_model`), ask whether this repository
-   inherits it or follows the chosen mode.
+   global runner config (often `plan_model` or `design_model`), ask whether this
+   repository inherits it or follows the chosen mode. A design session uses
+   `design_model`, then `plan_model`.
 5. **Project docs for routing** ("Choosing Docs"): list the agent
    instructions, `README.md` and architecture/design folders that exist;
    ask which to pass (multi-select). Folders stay folders: the wrapper
@@ -114,8 +115,9 @@ section replaces steps 1 to 4.
 2. Set the keys of the matching recipe in `config-recipes.md` with
    `AP config-set .ralphex/config <key> --value <v> --comment "<why>"`.
    List folder docs file by file in `claude_args`. Use `:` for routed specs,
-   empty values for routed Codex keys. Always write all three phase keys
-   locally, in both setups.
+   empty values for routed Codex keys. Always write all four phase keys
+   (`plan_model`, `design_model`, `task_model`, `review_model`) locally, in
+   both setups, so a global `opus:high` cannot leak under the Codex executor.
 3. When Codex runs through the router (the Codex setup, or the Claude
    setup's external review):
    `AP install-wrapper --docs <files> --doc-dirs <folders>` (adds the
@@ -199,6 +201,9 @@ AP config-set .ralphex/config plan_model --value opus:high
 AP config-set .ralphex/config task_model --value opus:medium
 AP config-set .ralphex/config review_model --value sonnet:medium
 ```
+
+`design_model` needs no line here: without the router it falls back to
+`plan_model`.
 
 Set also the rows of the executor's recipe that do not name the router:
 `wait_on_limit` and `codex_sandbox`; for Claude `external_review_tool`; for

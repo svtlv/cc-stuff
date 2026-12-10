@@ -10,8 +10,9 @@ Two setups, chosen by the executor (question 1 in `repo-config.md`):
 | Codex | Codex via the wrapper and agrouter | none (skipped by the runner) | "Recipe: Codex Executor" |
 
 In both setups every runner call goes through agrouter: plan creation
-(`plan_model`), tasks (`task_model`), reviews and finalize (`review_model`)
-and, in the Claude setup, the external Codex review. So the routing docs
+(`plan_model`), design creation and design review (`design_model`, which
+falls back to `plan_model`), tasks (`task_model`), reviews and finalize
+(`review_model`) and, in the Claude setup, the external Codex review. So the routing docs
 and the phase specs shape planning as much as the run.
 
 Both share the same files:
@@ -42,7 +43,7 @@ lives only in the user's global router config or the environment.
 | `.agrouter/config` | repository | classifier provider, Codex quota prefix, disabled CLIs, limits for this project's docs. **Never a key.** |
 | `~/.config/autopilot/config` (`AUTOPILOT_CONFIG`) | user | personal response times |
 | `.autopilot/config` | repository | response times for this project (the only autopilot setting) |
-| `~/.config/ralphex/config` (`RALPHEX_CONFIG_DIR`) | user | personal defaults (often `plan_model`), notifications |
+| `~/.config/ralphex/config` (`RALPHEX_CONFIG_DIR`) | user | personal defaults (often `plan_model` and `design_model`), notifications |
 | `.ralphex/config` | repository | command, executor, models, review tool, limit waiting |
 | `.ralphex/scripts/codex-agrouter.sh` (`.cmd` + `.py` on Windows) | repository | Codex wrapper |
 
@@ -51,7 +52,9 @@ embedded < global < local < flags; autopilot = built in < global < local <
 `AUTOPILOT_TIMEOUTS`. A key missing from the local file keeps
 its global value: `doctor` shows the effective values. When the global
 config pins a key the recipe routes (for example `plan_model = opus:high`),
-show it and ask whether this repository inherits it or overrides it.
+show it and ask whether this repository inherits it or overrides it. A
+global `design_model` (for example `opus:high`) is shown the same way: ask
+whether this repository inherits it or overrides it with `:`.
 
 ## The Config Table
 
@@ -114,6 +117,7 @@ external Codex review go through the router.
 | `task_model` | `:` | |
 | `review_model` | `:` | |
 | `plan_model` | `:` or inherit global | ask (see Layering) |
+| `design_model` | `:` or inherit global | ask (see Layering); a design session uses it, then `plan_model` |
 | `codex_command` | `.ralphex/scripts/codex-agrouter.sh` | ralphex runs this as a single executable (no word splitting), so agrouter is wrapped in a script that adds the same --doc set and forwards codex's options after "--". |
 | `codex_model` | *(empty)* | |
 | `codex_reasoning_effort` | *(empty)* | |
@@ -158,7 +162,7 @@ the repository can switch back by changing one line.
 | `codex_command` | `.ralphex/scripts/codex-agrouter.sh` | ralphex expects one executable, so the wrapper adds agrouter's --doc options, drops ralphex's leading exec, and forwards the remaining codex options after --. |
 | `codex_model` | *(empty)* | keep empty so ralphex emits no -c model override; agrouter selects the model. |
 | `codex_reasoning_effort` | *(empty)* | keep empty so ralphex emits no -c effort override; agrouter selects the effort. |
-| `plan_model`, `task_model`, `review_model` | `:` each | ":" clears inherited phase selections; agrouter chooses model and effort per call. |
+| `plan_model`, `design_model`, `task_model`, `review_model` | `:` each | ":" clears inherited phase selections; agrouter chooses model and effort per call. |
 | `codex_sandbox` | `danger-full-access` | implementation tasks need write access (read-only is only for an external review). |
 | `codex_timeout_ms` | `3600000` | |
 | `claude_command`, `claude_args` | as in the Claude recipe | kept so switching `executor` back needs no other change |
@@ -167,8 +171,8 @@ the repository can switch back by changing one line.
 
 The phase keys are the trap: under the Codex executor they become `-c
 model=`/`-c model_reasoning_effort=` overrides. A global
-`plan_model = opus:high` would ask Codex for a model named "opus". Always
-write all three locally; `doctor` reports `cli_config.spec_problems` when
+`plan_model = opus:high` or `design_model = opus:high` would ask Codex for a
+model named "opus". Always write all four locally; `doctor` reports `cli_config.spec_problems` when
 one names the other executor's model, uses a phase-level `max` (the runner
 drops `:max` in a phase spec for Codex and keeps `codex_reasoning_effort`),
 or names an effort the router catalog does not list for that model. Codex
