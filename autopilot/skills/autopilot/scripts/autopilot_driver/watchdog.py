@@ -10,8 +10,9 @@ It is a plain process. It calls no model and spends no tokens: a check reads fil
     needs the user   a lost session that the watchdog must not touch: its folder or its branch
                      is gone, or the folder is on another branch
 
-`check` does it for all sessions, then the two wake passes of the flows: the wake-up of a chat
-after a usage limit (`wakeplan`), and of a flow that no chat watches (`idlewake`). A restart is the
+`check` does it for all sessions, then the start of each lost conductor of a flow (`conductwatch`),
+then the two wake passes of the flows: the wake-up of a chat after a usage limit (`wakeplan`), and
+of a flow that no chat watches (`idlewake`). A restart is the
 child `AP resume <session> --by watchdog`. It ends as one of these:
 
     restarted        another session goes on
@@ -34,7 +35,8 @@ import time
 import traceback
 
 from . import (
-    account, chataccount, common, decidelaunch, guard, hostenv, idlewake, wakeplan, watchdogjob)
+    account, chataccount, common, conductwatch, decidelaunch, guard, hostenv, idlewake, wakeplan,
+    watchdogjob)
 from .events import current_run
 from .flowdone import flow_finished
 from .flows import load_flow, QUIET_STATES, step_id, STOP_STATES
@@ -238,6 +240,8 @@ def check(t=None):
             found[s.id] = check_session(s, everyone, t)
         except (Exception, SystemExit) as exc:  # a damaged session never stops the others
             found[s.id] = Decision(ERROR, f'{type(exc).__name__}: {exc}', False)
+    for name, outcome in conductwatch.watch_pass().items():
+        found[name] = Decision(*outcome)
     for flow, outcome in wakeplan.watch_pass(t, everyone.values(), flow_finished).items():
         found[flow] = Decision(*outcome)
     for flow, outcome in idlewake.watch_pass(t, everyone.values()).items():
@@ -513,7 +517,8 @@ def new_work(t, failed):
             if s.id not in failed and (common.session_active(s.st)
                                        or decide(s, everyone, t).work):
                 return True
-    return wakeplan.has_work(t, everyone.values(), flow_finished, failed) \
+    return conductwatch.has_work(failed) \
+        or wakeplan.has_work(t, everyone.values(), flow_finished, failed) \
         or idlewake.has_work(t, everyone.values(), failed)
 
 

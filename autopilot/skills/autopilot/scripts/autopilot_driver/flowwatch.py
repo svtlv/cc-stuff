@@ -34,8 +34,8 @@ import sys
 import time
 
 from . import (
-    acctswitch, chataccount, common, decidelaunch, grouped, handoff, qshow, switchreport, waiting,
-    wakeplan, watchdogjob)
+    acctswitch, chataccount, common, conductrec, decidelaunch, grouped, handoff, qshow,
+    switchreport, waiting, wakeplan, watchdogjob)
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import NOT_ASKED
 from .events import event_line
@@ -96,6 +96,14 @@ def worker_quiet(flow, d, st):
     last = last or st.get('started') or 0
     quiet = now() - last if last else None
     return quiet if quiet is not None and quiet > common.WATCH_GAP_S else None
+
+
+def conducted(info, d):
+    """True when the conductor (Story 4) holds an active claim and watched the session d last (its
+    `worker.json`): a lost conductor gives one `QUIET WORKER driver` line, not a `NO WORKER` too."""
+    claim = ((info or {}).get('workers') or {}).get(conductrec.LABEL) or {}
+    return claim.get('state') == 'active' \
+        and (read_json(d / 'worker.json', {}) or {}).get('worker') == conductrec.LABEL
 
 
 def not_asked(folder):
@@ -203,7 +211,7 @@ class FlowWatch:
                 continue
             # a decision model has no worker: the driver reads its result
             quiet = None if d.name in driven or decidelaunch.is_decide(meta) \
-                else worker_quiet(flow, d, st)
+                or conducted(info, d) else worker_quiet(flow, d, st)
             if quiet is not None:
                 quiet_sessions.add(d.name)
             if quiet is not None and d.name not in (cur.get('unwatched') or {}):

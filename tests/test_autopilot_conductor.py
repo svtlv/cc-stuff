@@ -27,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
     common, conductlaunch, conductor, conductprompt, conductrec, decide, designsession,
-    designstart, flowcmd, flows, flowtext, flowwatch, gate, questions, timing, wake)
+    designstart, flowcmd, flows, flowtext, flowwatch, gate, journal, questions, timing, waiting,
+    wake)
 import test_autopilot_conductor_prompt as prompt_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import CHOICE, SID  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -435,6 +436,151 @@ class StopOrder(ConductCase):
     def test_a_quiet_flow_ends_the_conductor(self):
         flowcmd.stop_flow(self.flow, by='user')
         self.assertEqual(self.step()['conductor'], 'quiet')
+
+
+class Restart(ConductCase):
+    """A conductor that starts again (a new object over the same record, by the watchdog)
+    continues at the step of its record and repeats nothing (Task 5)."""
+
+    def restart(self):
+        self.conductor.end_watch()
+        self.conductor.lease.close()
+        self.conductor = conductor.Conductor(self.flow, 'watchdog')
+        self.addCleanup(self.conductor.end_watch)
+        self.addCleanup(self.conductor.lease.close)
+
+    def test_the_same_session_and_the_same_decision_of_a_handled_prompt(self):
+        self.assertIsNone(self.step())
+        self.ask()
+        self.assertIsNone(self.step())
+        handled, refs = self.record()['handled'], self.decision_refs()
+        self.restart()
+        for _ in range(2):
+            self.assertIsNone(self.step())
+        self.assertEqual((self.record()['handled'], self.decision_refs()), (handled, refs))
+        self.assertEqual(len(self.launch.calls), 1)
+        self.assertEqual(self.record()['design_session'], SID)
+        self.assertEqual(self.creates, [])  # no design session started
+
+    def test_a_resumed_design_session_stays_the_design_session(self):
+        self.assertIsNone(self.step())
+        resumed = self.state / 'sessions' / SID2
+        (resumed / 'inbox').mkdir(parents=True)
+        meta = common.read_json(self.sdir / 'session.json')
+        common.write_json(resumed / 'session.json', dict(meta, restore_from=SID,
+                                                         created=common.now() + 1))
+        common.write_json(resumed / 'state.json', {'status': 'running', 'pid': os.getpid(),
+                                                   'seq': 0, 'events': []})
+        self.restart()
+        self.assertIsNone(self.step())
+        self.assertEqual(self.record()['design_session'], SID)
+        self.assertEqual(conductor.design_sessions(self.flow), [SID])
+        lease = common.read_json(resumed / 'worker.json')
+        self.assertEqual((lease['pid'], lease['worker']), (os.getpid(), 'driver'))
+
+    def test_the_review_question_is_not_asked_again(self):
+        q = self.to_review()
+        self.restart()
+        for _ in range(2):
+            self.assertIsNone(self.step())
+        self.assertEqual([r['qid'] for r in self.reviews()], [q['qid']])
+        rec = self.record()
+        self.assertEqual((rec['review_qid'], rec['state']), (q['qid'], 'waiting'))
+        self.assertEqual(self.started, [])
+
+    def accepted(self):
+        """The yes to the design-review question: the record is at the step `start`."""
+        q = self.to_review()
+        questions.answer(q['qid'], choice=1)
+        self.assertIsNone(self.step())
+        self.assertEqual(self.record()['step'], 'start')
+
+    def started_epic(self):
+        """What a design start that ran to its end left: the epic in flow.json, no journal."""
+        self.fake_start(self.flow, EPIC, str(self.repo))
+        with flows.edit_flow(self.flow) as info:
+            info['epic'] = {'branch': 'epic/digest', 'path': EPIC}
+        self.started.clear()
+
+    def test_a_restart_after_the_end_of_design_start_runs_it_no_more(self):
+        self.accepted()
+        self.started_epic()  # a kill came before the record `done`
+        self.restart()
+        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done', 'epic': EPIC})
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.record()['state'], 'done')
+
+    def test_an_open_design_start_journal_runs_design_start_again(self):
+        self.accepted()
+        self.started_epic()
+        common.write_json(journal.ops_dir(flow=self.flow) / 'design-start.json',
+                          {'kind': 'design-start', 'started': common.now()})
+        self.restart()
+        self.assertEqual(self.step()['conductor'], 'done')
+        self.assertEqual(self.started, [EPIC])
+
+    def test_a_restart_keeps_the_state_and_a_user_start_ends_a_refusal(self):
+        conductrec.update(self.flow, state='waiting', refused='no progress', restarts=3)
+        with mock.patch.object(conductor.Conductor, 'step', return_value={'ended': True}):
+            self.assertEqual(conductor.Conductor(self.flow, 'watchdog').run(), {'ended': True})
+            rec = self.record()
+            self.assertEqual((rec['state'], rec['refused'], rec['pid']),
+                             ('waiting', 'no progress', os.getpid()))
+            conductor.Conductor(self.flow, 'user').run()
+        rec = self.record()
+        self.assertEqual((rec['state'], rec['refused'], rec['restarts']), ('waiting', None, 0))
+
+
+class StatusLines(ConductCase):
+    """`flow status` and `flow next` show the claim of the label `driver` like any claim."""
+
+    def test_flow_status_shows_the_driver_claim_and_its_stage(self):
+        self.assertIsNone(self.step())
+        out = waiting.status_view(self.flow)
+        [claim] = [c for c in out['claims'] if c['worker'] == 'driver']
+        self.assertEqual((claim['stage'], claim['state'], claim['activity']),
+                         ('design', 'active', 'working'))
+        self.assertIn('driver', out['active_claims'])
+        self.to_review()
+        [claim] = [c for c in waiting.status_view(self.flow)['claims']
+                   if c['worker'] == 'driver']
+        self.assertEqual(claim['stage'], 'design-review')
+
+    def test_a_live_conductor_gives_no_quiet_worker_line(self):
+        self.assertIsNone(self.step())
+        found = flowwatch.FlowWatch(self.flow).check(False)
+        self.assertNotIn('lapsed', found)
+        self.assertNotIn('unwatched', found)
+
+    def lost(self):
+        """The conductor died long ago: its lease, claim and watch lease are old."""
+        self.assertIsNone(self.step())
+        self.conductor.watched = None  # a dead process ends no watch lease
+        old = common.now() - 10 * common.WATCH_GAP_S
+        common.write_json(flows.lease_file(self.flow, 'driver'),
+                          {'worker': 'driver', 'pid': 99_999_999, 't': old, 'holding': True})
+        with flows.edit_flow(self.flow) as info:
+            info['workers']['driver'].update(claimed=old, renewed=old)
+        common.write_json(self.sdir / 'worker.json', {
+            'pid': 99_999_999, 'owner': None, 'since': 0, 'started': old, 'worker': 'driver'})
+
+    def test_a_dead_conductor_gives_one_flow_recover_line(self):
+        self.lost()
+        found = flowwatch.FlowWatch(self.flow).check(False)
+        self.assertEqual([(w['worker'], w['stage']) for w in found['lapsed']],
+                         [('driver', 'design')])
+        self.assertNotIn('unwatched', found)
+        lines = flowtext.flow_text(dict(found, flow=self.flow)).splitlines()
+        recover = [line for line in lines if 'flow recover' in line]
+        self.assertEqual(len(recover), 1)
+        self.assertTrue(recover[0].startswith('QUIET WORKER driver (design)'), recover)
+
+    def test_a_released_conductor_claim_gives_the_no_worker_line_as_before(self):
+        self.lost()
+        flows.release(self.flow, 'driver')
+        found = flowwatch.FlowWatch(self.flow).check(False)
+        self.assertNotIn('lapsed', found)
+        self.assertEqual([s['session'] for s in found['unwatched']], [SID])
 
 
 class Gate(FlowRepo):

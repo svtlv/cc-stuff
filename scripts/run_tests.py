@@ -34,6 +34,7 @@ INTEGRATION = (
     'test_autopilot_account',  # real driver processes with the fake runner
     'test_autopilot_backlog',  # real driver processes, a bare remote and real publish commits
     'test_autopilot_conductor',  # real conductor processes beside a fake runner and decision CLI
+    'test_autopilot_conductor_kill',  # kills real conductors, then the watchdog pass restarts them
     'test_autopilot_decision_kill',  # starts real supervisors and kills them
     'test_autopilot_designmove',  # a real Git repository for each test
     'test_autopilot_e2e',  # an epic end to end: fake runner, bare remote, fake gh

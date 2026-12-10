@@ -29,14 +29,17 @@ Rules:
   not name, the decision of the epic file and the session, the design-review question of the
   same revision and an open driver question with the same text. A kill between a start and the
   record write starts nothing twice. `design start` is journaled.
+- A start by the watchdog (`conductwatch`) continues at the step of the record: the same design
+  session (also after its resume), prompts, decisions and review question. It runs `design start`
+  only when its journal has not finished (`designstart.finished`).
 - It never guesses a file (open question 7): a session that ends with no result line or with no
   file gets one driver question with fixed text and ids only.
 - The stop path writes the record `stopped`, releases the claim and the lease, and only then
   calls `flowcmd.stop_flow`, which waits for no active claim.
 
 Layer: it imports `common`, `conductprompt`, `conductrec`, `decide`, `design`, `designsession`,
-`designstart`, `epicexplain`, `flowcmd`, `flows`, `guard`, `jobs`, `questions`, `timing` and
-`watch`. Only `cli` imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
+`designstart`, `epicexplain`, `flowcmd`, `flows`, `guard`, `jobs`, `questions`, `timing`,
+`watch` and `watchdogjob`. Only `cli` imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
 """
 import contextlib
 import io
@@ -48,11 +51,11 @@ import time
 
 from . import (
     common, conductprompt, conductrec, decide, design, designsession, designstart, epicexplain,
-    flowcmd, flows, guard, jobs, questions, timing)
+    flowcmd, flows, guard, jobs, questions, timing, watchdogjob)
 from .watch import answer_pending
 
-LABEL = 'driver'                # the claim and lease label of the conductor
-LOCK = 'conductor.lock'         # held while the process runs
+LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
+LOCK = conductrec.PROCESS_LOCK  # held while the process runs
 POLL_S = float(os.environ.get('AUTOPILOT_CONDUCT_POLL_S', 2))
 MAX_RESTARTS = 2                # the default of `design create`
 FORMAT_EVENT = 'design-format'
@@ -179,7 +182,10 @@ class Conductor:
     # the process ----------------------------------------------------------------------------
 
     def run(self):
-        conductrec.update(self.flow, pid=os.getpid(), token=common.own_token(), state='running')
+        # the state stays (a restart can wait on a question); a start of the user ends a refusal
+        fresh = {} if self.by == guard.WATCHDOG else {'refused': None, 'restarts': 0}
+        conductrec.update(self.flow, pid=os.getpid(), token=common.own_token(), **fresh)
+        watchdogjob.session_start(common.flow_dir(self.flow))  # it restarts a lost conductor
         note(self.flow, f'the conductor started (by {self.by})',
              'driver_steps = on: the driver runs the design stage of the flow')
         self.lease.enter_context(flows.worker_lease(self.flow, LABEL, 'flow conduct'))
@@ -439,8 +445,9 @@ class Conductor:
         rel = rec['check']['file']
         out = io.StringIO()
         try:
-            with contextlib.redirect_stdout(out):
-                designstart.start_epic(self.flow, rel, cwd=info.get('repo'))
+            with contextlib.redirect_stdout(out):  # a restart after its end runs it no more
+                if not designstart.finished(self.flow, rel):
+                    designstart.start_epic(self.flow, rel, cwd=info.get('repo'))
         except (SystemExit, flows.FlowError, common.LockTimeout) as exc:
             problem = error_of(out.getvalue()) if isinstance(exc, SystemExit) \
                 else common.one_line(exc)[:ERROR_CHARS]

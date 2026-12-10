@@ -20,11 +20,11 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, acctswitch, chataccount, cli, common, control, events, flows, guard, hostenv, journal, sessions, wake,
-    watchdog, watchdogjob)
+    account, acctswitch, chataccount, cli, common, conductlaunch, conductrec, conductwatch, control,
+    events, flows, guard, hostenv, journal, sessions, wake, watchdog, watchdogjob)
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_restore as restores  # noqa: E402
-from test_autopilot_guard import FLOW, LOST, NEW, OLD, T  # noqa: E402
+from test_autopilot_guard import FLOW, GONE, LOST, NEW, OLD, T  # noqa: E402
 
 LIVE = {'status': 'running', 'pid': os.getpid(), 'pid_token': common.own_token()}
 DONE = (0, json.dumps({'session': NEW}))
@@ -204,6 +204,161 @@ class Restart(CheckCase):
         self.assertFalse((self.folder(OLD) / 'ops' / 'resume.json').exists())
         self.assertEqual(self.record()['restarts'], watchdog.MAX_RESTARTS)
         self.assert_check(watchdog.SKIP, 'it is stopped', work=False)
+
+
+REAL_START = conductlaunch.start
+
+
+class ConductorPass(CheckCase):
+    """The conductor pass (Story 4): a lost conductor of a flow starts again through
+    conductlaunch.start, detached and at once (a fake here), never as a timed child."""
+
+    KEY = f'conductor {FLOW}'
+
+    def setUp(self):
+        super().setUp()
+        self.global_config = self.dir / 'autopilot.config'
+        self.key(True)
+        for target, name, value in (
+                (os.environ, None, {'AUTOPILOT_CONFIG': str(self.global_config)}),
+                (conductlaunch, 'start', self.fake_start),
+                (watchdog, 'child', refuse_child)):  # a conductor runs for hours: no timed child
+            patcher = mock.patch.dict(target, value) if name is None \
+                else mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.starts, self.start_error = [], None
+        self.flow(repo=str(self.repo), stage='design')
+        self.conductor()
+
+    def key(self, on, path=None):
+        (path or self.global_config).write_text(f"driver_steps = {'on' if on else 'off'}\n",
+                                                encoding='utf-8')
+
+    def fake_start(self, flow, by):
+        if self.start_error:
+            raise self.start_error
+        self.starts.append((flow, by))
+        return {'flow': flow, 'by': by, 'method': 'popen', 'pid': GONE, 'log': 'x'}
+
+    def conductor(self, **fields):
+        """The record of a conductor that died in the design stage."""
+        return conductrec.update(FLOW, **{'state': 'running', 'stage': 'design', 'step': 'session',
+                                          'pid': GONE, 'token': None, **fields})
+
+    def found(self):
+        return self.check()[self.KEY]
+
+    def assert_found(self, action, reason, work):
+        self.assertEqual(tuple(self.found()), (action, reason, work))
+
+    def test_a_lost_conductor_starts_again_at_once(self):
+        self.assert_found(watchdog.RESTARTED, 'its conductor started again (popen)', True)
+        self.assertEqual(self.starts, [(FLOW, 'watchdog')])
+        self.assertEqual(conductrec.read(FLOW)['restarts'], 1)
+
+    def test_the_real_launch_is_detached_and_no_timed_child(self):
+        launched = []
+
+        def launch_job(argv, cwd, log, sdir, env, force=None):
+            launched.append(argv)
+            return mock.Mock(method='popen', proc=mock.Mock(pid=GONE), attempts=[])
+        with mock.patch.object(conductlaunch, 'start', REAL_START), \
+                mock.patch.object(conductlaunch.jobs, 'launch_job', launch_job), \
+                mock.patch.object(common, 'run_quiet', side_effect=refuse_child):
+            self.assert_found(watchdog.RESTARTED, 'its conductor started again (popen)', True)
+        [argv] = launched
+        self.assertEqual(argv[2:], ['flow', 'conduct', '--flow', FLOW, '--by', 'watchdog'])
+
+    def test_a_done_stopping_or_finished_flow_starts_nothing(self):
+        for info in ({'state': 'done'}, {'state': 'stopping'}, {'state': 'stopped'},
+                     {'epic': {'pr': 'https://example.invalid/pr/1'},
+                      'steps': {'1': {'state': 'done', 'depends_on': []}}}):
+            with self.subTest(info=info):
+                self.flow(repo=str(self.repo), **info)
+                self.assert_found(watchdog.SKIP, 'its conductor has no work', False)
+        self.assertEqual(self.starts, [])
+
+    def test_a_done_or_stopped_record_starts_nothing(self):
+        for state in conductrec.FINAL:
+            with self.subTest(state=state):
+                self.conductor(state=state)
+                self.assert_found(watchdog.SKIP, 'its conductor has no work', False)
+        self.assertEqual(self.starts, [])
+
+    def test_a_live_conductor_is_work_and_gets_no_start(self):
+        self.conductor(pid=os.getpid(), token=common.own_token())
+        self.assert_found(watchdog.SKIP, 'its conductor is live', True)
+        self.conductor()  # a new process holds the lock, but wrote no pid yet
+        with common.file_lock(common.flow_dir(FLOW) / conductrec.PROCESS_LOCK):
+            self.assert_found(watchdog.SKIP, 'its conductor is live', True)
+        self.assertEqual(self.starts, [])
+
+    def test_the_key_off_starts_nothing(self):
+        self.key(False)
+        self.assert_found(watchdog.SKIP, 'its conductor has no work', False)
+        self.assertEqual(self.starts, [])
+
+    def test_the_key_of_the_flow_repository_counts(self):
+        self.key(False)
+        repo = common.make_dirs(self.dir / 'flow-repo' / '.autopilot').parent
+        self.key(True, repo / '.autopilot' / 'config')
+        self.flow(repo=str(repo))
+        self.assert_found(watchdog.RESTARTED, 'its conductor started again (popen)', True)
+
+    def test_three_starts_with_no_progress_end_the_restarts(self):
+        for _ in range(conductrec.MAX_RESTARTS):
+            self.assertEqual(self.found().action, watchdog.RESTARTED)
+        found = self.found()
+        self.assertEqual((found.action, found.work), (watchdog.REFUSED, False))
+        self.assertIn('3 times with no progress', found.reason)
+        self.assertIn(f'flow conduct --flow {FLOW}', found.reason)
+        [line] = [e for e in common.read_jsonl(common.flow_dir(FLOW) / 'decisions.jsonl')
+                  if e.get('kind') == 'recovery']
+        self.assertEqual(line['text'], conductwatch.GIVE_UP)
+        self.assert_found(watchdog.SKIP, 'its conductor has no work', False)
+        self.assertEqual(len(self.starts), conductrec.MAX_RESTARTS)
+
+    def test_a_failed_start_is_tried_again(self):
+        self.start_error = OSError('no systemd-run')
+        found = self.found()
+        self.assertEqual((found.action, found.work), (watchdog.RETRY, True))
+        self.assertIn('OSError: no systemd-run', found.reason)
+
+    def test_the_watchdog_stays_alive_while_a_conductor_has_work(self):
+        self.assertTrue(watchdog.new_work(T, set()))
+        self.conductor(pid=os.getpid(), token=common.own_token())  # live: still work
+        self.assertTrue(watchdog.new_work(T, set()))
+        self.assertFalse(watchdog.new_work(T, {self.KEY}))  # its last check failed: no news
+        self.conductor(state='done')
+        self.assertFalse(watchdog.new_work(T, set()))
+        self.assertEqual(self.starts, [])  # new_work changes nothing
+
+    def test_each_restart_is_logged_once(self):
+        logged = {}
+        for _ in range(2):
+            watchdog.log_changes({self.KEY: self.found()}, logged)
+            self.conductor(step=f'step-{len(self.starts)}')  # progress: no refusal
+        self.conductor(pid=os.getpid(), token=common.own_token())
+        watchdog.log_changes({self.KEY: self.found()}, logged)  # live: a skip is not logged
+        lines = [e for e in common.read_jsonl(self.state / 'watchdog' / 'watchdog.log')
+                 if e.get('session') == self.KEY]
+        self.assertEqual([e['action'] for e in lines], [watchdog.RESTARTED])
+
+    def test_the_pass_makes_no_commit_and_no_fetch(self):
+        started = []
+        real = subprocess.Popen.__init__
+
+        def start(proc, *args, **kw):
+            started.append(kw.get('args') or args[0])
+            return real(proc, *args, **kw)
+        with mock.patch.object(subprocess.Popen, '__init__', start):
+            self.assert_found(watchdog.RESTARTED, 'its conductor started again (popen)', True)
+        self.assertEqual([a for a in started if Path(str(a[0])).stem == 'git'], [])
+
+
+def refuse_child(*args, **kwargs):
+    raise AssertionError('the conductor pass starts no timed child')
 
 
 class ChildEnvironment(CheckCase):
