@@ -8,9 +8,12 @@ fake launch of test_autopilot_decision: the test edits the plan and writes `resu
 worktree of each story is a real `git worktree` of the temporary repository. `control.stop_session`
 is real for a stop after the task: it writes one message into the inbox. `control.resume_session` is
 real too, with its journal. Only its launch is a fake (`RunCase.runner`): it writes the session
-folder and notes the first open task of the plan, where a runner goes on.
+folder and notes the first open task of the plan, where a runner goes on. `Scenario` is the scenario
+of "Done when" of Story 13 from the commands of the user to the update lines. A test with a real
+conductor process is in test_autopilot_conductor_kill.
 """
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -25,11 +28,12 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    changeapply, changeresume, changerun, changes, common, conductprompt, conductrec, conductstory,
-    control, decide, decidejob, designmove, flows, journal, plancheck, questions, sessions, timing,
-    uncommitted)
+    changeapply, changeresume, changerun, changes, cli, common, conductor, conductprompt,
+    conductrec, conductstory, control, decide, decidejob, designmove, flows, flowtext, flowwatch,
+    journal, plancheck, plancmd, questions, recover, sessions, supervisor, timing, uncommitted,
+    wake)
 import test_autopilot_change_apply as apply_tests  # noqa: E402  (no test runs twice)
-from test_autopilot_conductor_prompt import CHOICE, Killed  # noqa: E402
+from test_autopilot_conductor_prompt import CHOICE, FakeProc, Killed  # noqa: E402
 from test_autopilot_conductor_story import PLAN_REL  # noqa: E402
 from test_autopilot_decision import died  # noqa: E402
 from test_autopilot_flows import git  # noqa: E402
@@ -1259,6 +1263,209 @@ class PlanReady(RunCase):
         self.assertEqual((self.entry()['phase'], len(self.runs)), (None, 1))
         self.assertEqual([line[2] for line in self.lines()], ['applying', 'applied'])
         self.assertEqual(self.change_commits(), [self.message(cid)])
+
+
+class Scenario(RunCase):
+    """"Done when" of Story 13 in one flow: the user asks for a change of each kind of target with
+    `AP change add`, and reads the update lines of `flow next`.
+
+        change  target                            its path
+        c1      story 1: its run is at work       stop, decision, commit, resume: Task 2
+        c2      story 3: a plan at its draft      `revise` feedback
+        c3      story 2: queued, it needs 1       the text that `plan` gets
+        c4      story 4: merged                   refused: story-merged
+        c5      the flow                          1: Task 3, 2: the text, 3: the same feedback
+
+    Note: c1 and c5 share one batch of story 1, so its run stops and resumes once. A new conductor
+    object makes each pass, as after a kill and a restart by the watchdog. `wake.deliver` is a mock
+    that raises, and the test also counts its calls.
+    """
+
+    MARKER = 'zebra'  # a word of each change text: no output but `change show` may hold it
+    STORY_4 = ('### Story 4 — Landing page\n**Depends on:** none\n\n'
+               '- **Done when:** the page shows one digest.\n\n')
+    ACCEPT = ['accept', 'revise', 'edited', 'reject']
+
+    def setUp(self):
+        super().setUp()
+        self.prompts = {}  # story: the text of each start of a plan session
+        self.deliver = mock.Mock(side_effect=AssertionError('wake.deliver must not run'))
+        for target, name, value in ((plancmd, 'start_plan', apply_tests.START_PLAN),
+                                    (sessions, 'require_setup', mock.Mock()),
+                                    (sessions, 'start_session', self.start_session),
+                                    (wake, 'deliver', self.deliver)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.design = self.repo / apply_tests.story_tests.EPIC
+        self.before = self.design.read_bytes()
+        self.set_done(self.flow, '4')
+
+    def epic(self, text, **kwargs):
+        return super().epic(text.replace('## 5.', self.STORY_4 + '## 5.', 1), **kwargs)
+
+    def start_session(self, kind, target, cli_args, max_restarts, flow, extra, prompt, report):
+        """The runner of a real `plancmd.start_plan`: a plan session of the story."""
+        sid = extra['step']
+        self.prompts.setdefault(sid, []).append(prompt)
+        return {'session': self.session(self.new_id(kind, sid), kind, sid, os.getcwd())}
+
+    def step(self):
+        """One pass, then a kill. No reader of the flow asks for a chat worker."""
+        out = super().step()
+        self.conductor.leases.stack.close()  # the lease thread ends with the process
+        self.conductor = conductor.Conductor(self.flow, 'watchdog')
+        self.addCleanup(self.conductor.leases.close)
+        self.assertEqual(recover.plan(self.flow)['items'], [])
+        return out
+
+    # the user -----------------------------------------------------------------------------------
+
+    def ap(self, *args):
+        """The JSON line of one `AP change` command."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(['change', *args])
+        [line] = out.getvalue().splitlines()
+        return line
+
+    def ask(self, what, *step):
+        """`change add` with a text that has the marker: the id and the state of the change."""
+        line = self.ap('add', '--flow', self.flow, *step, '--text', f'Add the {self.MARKER} {what}')
+        self.assertNotIn(self.MARKER, line)
+        found = json.loads(line)
+        return found['id'], found['state']
+
+    def news(self):
+        """The update lines of the changes in one `flow next`. No output holds a change text."""
+        out = flowwatch.flow_next(self.flow, 0)
+        for text in (json.dumps(out), flowtext.flow_text(out)):
+            self.assertNotIn(self.MARKER, text)
+        for key in ('lost', 'unwatched', 'lapsed', 'needed'):
+            self.assertEqual(out[key], [])
+        return [line for line in out['updates'] if 'Change ' in line]
+
+    def recorded(self, cid, name):
+        return (f'• Change {self.flow}.{cid} · {name} · recorded: the driver applies it at the '
+                'next safe point')
+
+    def applied(self, cid, sid, task=''):
+        return f'✓ Change {self.flow}.{cid} · Story {sid} · applied{task}'
+
+    # the plan session of story 3 ----------------------------------------------------------------
+
+    def draft(self, number):
+        """The runner of story 3 shows its draft: the prompt."""
+        path = self.sup.sdir / 'draft.md'
+        path.write_text(f'# Draft {number}\n', encoding='utf-8')
+        self.sup.handle_prompt({'kind': 'draft', 'question': 'Accept this plan?',
+                                'actions': self.ACCEPT, 'draft_file': str(path),
+                                'problems_file': None})
+        return common.read_json(self.sup.sdir / 'state.json')['waiting']
+
+    def got(self):
+        """Each text that the runner of story 3 got."""
+        return [call[0][0].decode() for call in self.sup.proc.stdin.write.call_args_list]
+
+    # the scenario -------------------------------------------------------------------------------
+
+    def test_each_target_gets_its_change_with_no_worker_and_no_chat(self):
+        run = self.running()
+        self.sup = supervisor.Supervisor(self.folder(self.story('3')['plan_session']))
+        self.addCleanup(self.sup.log.close)
+        self.sup.proc = FakeProc()
+        self.sup.save()
+        self.draft(1)
+        self.assertEqual(self.states(), {'1': 'running', '2': 'queued', '3': 'planning',
+                                         '4': 'done'})
+        self.assertEqual(self.news(), [])
+        self.assertEqual(
+            [self.ask('column', '--step', '1'), self.ask('filter', '--step', '3'),
+             self.ask('source', '--step', '2'), self.ask('page', '--step', '4'),
+             self.ask('colour')],
+            [('c1', 'recorded'), ('c2', 'recorded'), ('c3', 'recorded'), ('c4', 'refused'),
+             ('c5', 'recorded')])
+        self.assertEqual(self.news(), [
+            self.recorded('c1', 'Story 1'), self.recorded('c2', 'Story 3'),
+            self.recorded('c3', 'Story 2'),
+            f'✗ Change {self.flow}.c4 · Story 4 · refused: story-merged',
+            self.recorded('c5', 'flow')])
+        self.safe_points(run)
+        self.plan_of_the_run(run)
+        self.next_stories()
+        self.assertEqual(self.news(), [])
+        self.assertEqual([self.states_of(cid) for cid in ('c1', 'c2', 'c3', 'c4', 'c5')], [
+            ('applied', {'1': 'applied'}), ('applied', {'3': 'applied'}),
+            ('applied', {'2': 'applied'}), ('refused', {'4': 'refused'}),
+            ('applied', {'1': 'applied', '2': 'applied', '3': 'applied'})])  # 4 is merged
+        self.assertNotIn(self.MARKER, self.ap('list', '--flow', self.flow))
+        self.assertEqual(json.loads(self.ap('show', f'{self.flow}.c5'))['text'],
+                         'Add the zebra colour')
+        self.assertEqual(len([line for line in self.lines() if line[2] in changes.FINAL]), 6)
+        self.assertEqual(self.design.read_bytes(), self.before)
+        self.deliver.assert_not_called()
+
+    def states_of(self, cid):
+        found = changes.view(self.flow, cid)
+        return found['state'], {sid: story['state'] for sid, story in found['stories'].items()}
+
+    def safe_points(self, run):
+        """Story 2 has its changes in its text, story 3 gets them at its draft, and the run of
+        story 1 gets one stop after its task."""
+        self.passes(2)
+        self.assertEqual(self.news(), [self.applied('c3', 2), self.applied('c5', 2)])
+        [message] = self.inbox_of(run)
+        self.assertEqual((message['stop_after_task'], message['reason']),
+                         (True, 'the run stops for the change requests c1, c5'))
+        self.sup.process_inbox()
+        self.assertEqual(self.got(), ['2\nChanges asked by the user: (c2) Add the zebra filter '
+                                      '(c5) Add the zebra colour\n'])
+        self.passes()
+        self.assertEqual(self.news(), [self.applied('c2', 3), self.applied('c5', 3)])
+        self.assertEqual(self.open_questions(), [])  # nobody asks the user about the first draft
+
+    def plan_of_the_run(self, run):
+        """The run of story 1 stops after its task, its plan gets both changes, each in its own
+        commit, and the run goes on at the first open task."""
+        self.stops_after_task(run)
+        self.passes(2)
+        for text in (REVISED, FILTER):
+            self.model_ends('fixed', text)
+            self.passes()
+        self.assertEqual((self.resumed, self.news()), ([], []))  # the run has them only now
+        self.passes()
+        [new] = self.resumed
+        self.assertEqual((new['from'], new['task']), (run, 'Task 2: a column'))
+        self.assertEqual(self.news(), [self.applied('c1', 1, ' · Task 2'),
+                                       self.applied('c5', 1, ' · Task 3')])
+        self.assertEqual(self.text(), FILTER)
+        self.assertEqual(uncommitted.finished_tasks(self.text()), ['Task 1: one'])
+        self.assertEqual(self.change_commits(), [self.message('c5'), self.message('c1')])
+        self.assertEqual([rec['subject'] for rec in self.plan_decisions()],
+                         [{'story': '1', 'file': PLAN_REL}] * 2)
+        self.assertEqual((self.story('1')['run_session'], self.story('1')['stage']),
+                         (new['sid'], 'run'))
+
+    def next_stories(self):
+        """The next draft of story 3 goes to the user. Story 1 merges, and the plan of story 2
+        starts with its changes."""
+        self.draft(2)
+        self.passes()
+        [q] = self.open_questions()
+        self.assertEqual((q['question'], q['kind']), ('Accept the plan draft?', 'draft'))
+        self.assertEqual(len(self.got()), 1)
+        self.end(self.story('1')['run_session'])
+        self.passes()
+        self.assertEqual((self.story('1')['stage'], '2' in self.prompts), ('ran', False))
+        self.set_done(self.flow, '1')  # `design merge` (Story 12)
+        self.passes(2)
+        for sid, block in (
+                ('1', ''), ('3', ''),  # their plans started before the changes
+                ('2', ' Changes asked by the user: (c3) Add the zebra source (c5) Add the zebra '
+                      'colour')):
+            text = flows.step_description(self.flow, sid)[0] + block
+            self.assertEqual(self.prompts[sid], [
+                plancmd.plan_prompt(text, str(self.worktree(sid)))[0]])
 
 
 class Parts(RunCase):

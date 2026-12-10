@@ -242,9 +242,17 @@ Note from Task 7:
 **Files:**
 - Modify: `tests/test_autopilot_change_run.py`, `tests/test_autopilot_conductor_kill.py` (INTEGRATION)
 
-- [ ] a scenario in one flow with `driver_steps = on`, a fake runner and a fake decision CLI: a running run, a plan session at its draft, a queued story, a merged story and a flow-wide change; each case ends as "Done when" says; the three update lines show with fixed text; `wake.deliver` is never called
-- [ ] a kill test with a real conductor process (`AUTOPILOT_LAUNCH_METHOD=popen`, own state folder and mirror fence, keep the `Popen` handle and wait for it): kill in the middle of an apply, let the watchdog pass restart it, and check that the change is applied once (one decision, one commit, one resumed run, one applied line)
-- [ ] run `tests.test_autopilot_change_run` and the kill file - must pass before Task 9
+- [x] a scenario in one flow with `driver_steps = on`, a fake runner and a fake decision CLI: a running run, a plan session at its draft, a queued story, a merged story and a flow-wide change; each case ends as "Done when" says; the three update lines show with fixed text; `wake.deliver` is never called
+- [x] a kill test with a real conductor process (`AUTOPILOT_LAUNCH_METHOD=popen`, own state folder and mirror fence, keep the `Popen` handle and wait for it): kill in the middle of an apply, let the watchdog pass restart it, and check that the change is applied once (one decision, one commit, one resumed run, one applied line)
+- [x] run `tests.test_autopilot_change_run` and the kill file - must pass before Task 9
+
+Note from Task 8:
+- No driver module changed. The scenario and the kill test found no fault, so there is no new backlog item.
+- `Scenario` in `tests/test_autopilot_change_run.py` is in-process (the decision of Task 7), so `INTEGRATION` stays as it is. One flow has four stories and five changes: `c1` (the running run), `c2` (the plan session at its draft), `c3` (the queued story), `c4` (the merged story) and `c5` (the flow). The changes come from the real `AP change add`, and the update lines from the real `flow next`. A new conductor object makes each pass. `c1` and `c5` share one batch, so the run stops and resumes once.
+- `ChangeKill` in `tests/test_autopilot_conductor_kill.py` (in `INTEGRATION` already) kills one real conductor after the other at five points of one apply: two SIGKILLs (the run goes to its stop; the decision model works) and the crash points `change.revised`, `change.committed` and `change.resumed`. The decision model there is a real session: a supervisor with a fake `claude`. The resumed run is a session folder that the entry of the test writes.
+- The watchdog starts a conductor at most 3 times in a row with no progress in `conductor.json` (`MAX_RESTARTS`). The restarts 2, 3 and 4 of the test find the same record, so the test uses this limit in full. One more kill in the phase `revising` would end the restarts.
+- `wait_for` of that file reads the end of the conductor before the test value: a conductor that ends at a crash point can make the value and end between the two.
+- Each of these two tests fails when the matching guards are broken (checked by hand with 12 changes of the driver in a copy). `newest_decision`, `made_before` and `guard.newest` each have a second guard behind them, so the kill test fails only when both are broken. The class tests of Tasks 6 and 7 test each guard alone.
 
 ### Task 9: Verify acceptance criteria and documentation
 
