@@ -13,7 +13,7 @@
 |---|---|---|---|---|---|---|
 | 1 | Check the runner version and gate an epic | none | done | `docs/plans/20261209-autopilot-epic-runner-gate.md` | `feature/autopilot-ralphex-design-step-1-check-the-runner-version-and-gate-an-epi` | [#28](https://github.com/svtlv/cc-stuff/pull/28) |
 | 2 | Start the design sessions of the runner | 1 | done | `docs/plans/20261209-autopilot-story-2-start-the-design-sessions-of-the-runner.md` | `feature/autopilot-ralphex-design-step-2-start-the-design-sessions-of-the-runner` | [#30](https://github.com/svtlv/cc-stuff/pull/30) |
-| 3 | Read the prompts and the result of the design session | 2 | running | `docs/plans/20261210-autopilot-story-3-read-the-prompts-and-the-result-of-the-design-session.md` | `feature/autopilot-ralphex-design-step-3-read-the-prompts-and-the-result-of-the-d` | — |
+| 3 | Read the prompts and the result of the design session | 2 | done | `docs/plans/20261210-autopilot-story-3-read-the-prompts-and-the-result-of-the-design-session.md` | `feature/autopilot-ralphex-design-step-3-read-the-prompts-and-the-result-of-the-d` | [#32](https://github.com/svtlv/cc-stuff/pull/32) |
 | 4 | Let the driver run the design step | 3, 10 | queued | — | — | — |
 | 5 | Offer design_model in the setup | 2 | done | `docs/plans/20261210-autopilot-story-5-offer-design-model-in-the-setup.md` | `feature/autopilot-ralphex-design-step-5-offer-design-model-in-the-setup` | [#31](https://github.com/svtlv/cc-stuff/pull/31) |
 | 6 | Fix the two update lines of the runner output | none | done | `docs/plans/20261209-fix-the-two-update-lines-of-the-runner-output.md` | `bugfix/autopilot-ralphex-design-step-6-fix-the-two-update-lines-of-the-runner-o` | [#27](https://github.com/svtlv/cc-stuff/pull/27) |
