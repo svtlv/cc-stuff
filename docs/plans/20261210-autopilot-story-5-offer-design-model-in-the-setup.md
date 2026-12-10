@@ -92,10 +92,10 @@ Decision for open question 8 (settled here): Yes, `design_model` is an optional 
 
 All edits of `config-recipes.md` (and their text tests) belong to Task 2.
 
-- [ ] add the commented `design_model` block (4 comment lines and `# design_model =`) after `plan_model` in `tests/fixtures/ralphex-template.config`, copied from the real v1.7.0-windows.8 template
-- [ ] test (notify, own temp global folder): the full template written for a new user config keeps `# design_model =` commented. `AP config-set <user config> design_model --value :` makes that line active and keeps every other line. A second `config-set` of another value changes the same line.
-- [ ] test (`config-changes`, open question 8): `test_autopilot_changes.py` uses the fixtures `ralphex-template-old` and `ralphex-template-new`, not `ralphex-template.config`. The test appends a commented `design_model` block to the string of the `-new` fixture. It does not rely on the `ralphex-template.config` edit. The result is one `new` change `('ralphex', '', 'design_model', 'new')`, which is optional and timed (not in the required kinds). A user file that sets `design_model` gets no change.
-- [ ] run `python3 -m unittest tests.test_autopilot_notify tests.test_autopilot_changes` - must pass before task 4
+- [x] add the commented `design_model` block (4 comment lines and `# design_model =`) after `plan_model` in `tests/fixtures/ralphex-template.config`, copied from the real v1.7.0-windows.8 template
+- [x] test (notify, own temp global folder): the full template written for a new user config keeps `# design_model =` commented. `AP config-set <user config> design_model --value :` makes that line active and keeps every other line. A second `config-set` of another value changes the same line.
+- [x] test (`config-changes`, open question 8): `test_autopilot_changes.py` uses the fixtures `ralphex-template-old` and `ralphex-template-new`, not `ralphex-template.config`. The test appends a commented `design_model` block to the string of the `-new` fixture. It does not rely on the `ralphex-template.config` edit. The result is one `new` change `('ralphex', '', 'design_model', 'new')`, which is optional and timed (not in the required kinds). A user file that sets `design_model` gets no change.
+- [x] run `python3 -m unittest tests.test_autopilot_notify tests.test_autopilot_changes` - must pass before task 4
 
 ### Task 4: Verify acceptance criteria
 

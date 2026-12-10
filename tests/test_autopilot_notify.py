@@ -189,6 +189,24 @@ class ConfigSet(NotifyCase):
         self.assertEqual({k: v for _, k, v in ini.ini_active(self.glob.read_text())},
                          SECRET_LINES)
 
+    def test_design_model_in_the_user_config_follows_plan_model(self):
+        self.write(self.glob, TEMPLATE)
+        lines = TEMPLATE.splitlines()
+        self.assertIn('# design_model =', lines)
+        self.assertNotIn('design_model', [k for _, k, _ in ini.ini_active(TEMPLATE)])
+        spot = lines.index('# design_model =')
+        for value in (':', 'opus:high'):
+            with self.subTest(value=value):
+                code, out = self.ap('config-set', str(self.glob), 'design_model',
+                                    '--value', value)
+                self.assertEqual((code, json.loads(out)['ok']), (0, True), out)
+                text = self.glob.read_text(encoding='utf-8').splitlines()
+                self.assertEqual(len(text), len(lines))      # the same line, in place
+                self.assertEqual(text[spot], f'design_model = {value}')
+                self.assertEqual(text[:spot] + text[spot + 1:], lines[:spot] + lines[spot + 1:])
+                self.assertEqual([v for _, k, v in ini.ini_active(
+                    self.glob.read_text(encoding='utf-8')) if k == 'design_model'], [value])
+
     def test_a_line_break_is_refused_in_the_key_section_and_value(self):
         before = 'plan_model = opus\n'
         self.write(self.glob, before)
