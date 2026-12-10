@@ -34,6 +34,8 @@ Rules:
   only when its journal has not finished (`designstart.finished`).
 - It never guesses a file (open question 7): a session that ends with no result line or with no
   file gets one driver question with fixed text and ids only.
+- A design session that handed a long usage limit to the agent (`limit.handled_by = agent`) is
+  not lost: the conductor asks no question and waits for its resume after the reset.
 - The stop path writes the record `stopped`, releases the claim and the lease, and only then
   calls `flowcmd.stop_flow`, which waits for no active claim.
 
@@ -165,6 +167,7 @@ class Conductor:
         self.flow, self.by = flow, by
         self.claimed = None       # the stage of the claim that this process made
         self.watched = None       # the session whose worker.json this process holds
+        self.limited = None       # the design session whose long usage limit has a note
         self.lease = contextlib.ExitStack()
 
     # the process ----------------------------------------------------------------------------
@@ -286,6 +289,12 @@ class Conductor:
                               check={'file': rel, 'verdict': None, 'decision': None})
             note(self.flow, f'the design session {newest} wrote the epic {rel}',
                  'the result line of the design session')
+            return None
+        if status == 'failed' and (st.get('limit') or {}).get('handled_by') == 'agent':
+            if self.limited != newest:  # a long limit: no lost design, so no question
+                self.limited = newest
+                note(self.flow, f'the design session {newest} waits for a long usage limit',
+                     'the chat wakes at the reset and resumes it ("Long Limits")')
             return None
         if status in ('failed', 'stopped'):
             return self.ask(rec, 'recovery', sid)

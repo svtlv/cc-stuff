@@ -270,6 +270,23 @@ class NoEpic(ConductCase):
         self.assertIsNone(self.step())
         self.assertEqual(len(self.driver_asks()), 1)
 
+    def test_a_long_usage_limit_asks_no_question_and_waits_for_the_resume(self):
+        self.finish(result=False, status='failed')
+        st = common.read_json(self.sdir / 'state.json')
+        common.write_json(self.sdir / 'state.json',
+                          dict(st, limit={'handled_by': 'agent', 'resets_at': common.now() + 9e4}))
+        for _ in range(2):
+            self.assertIsNone(self.step())
+        self.assertEqual((self.driver_asks(), self.record()['ask']), ([], None))
+        notes = [e for e in common.read_jsonl(common.flow_dir(self.flow) / 'decisions.jsonl')
+                 if 'waits for a long usage limit' in (e.get('text') or '')]
+        self.assertEqual(len(notes), 1)
+        self.finish(result=False, status='failed')  # a failure that is no limit: lost design
+        st = common.read_json(self.sdir / 'state.json')
+        common.write_json(self.sdir / 'state.json', dict(st, limit=None))
+        self.assertIsNone(self.step())
+        self.assertEqual(len(self.driver_asks()), 1)
+
     def test_a_kill_after_the_question_add_reuses_the_open_question(self):
         self.finish(result=False)
         self.step()

@@ -1504,6 +1504,11 @@ the design-review question of the same revision and an open driver question
 with the same text. `design start` is journaled: a restart runs it only when its
 journal has not finished (`designstart.finished`).
 
+A design session that fails on a long usage limit (`limit.handled_by = agent`)
+is not lost. The conductor asks no driver question for it. It logs one note and
+waits: the chat wakes at the reset ("The Wake Record") and resumes the session,
+and the conductor follows the resumed session.
+
 The explanation of the epic (`epicexplain.py`, `<flow folder>/epic-explain.md`)
 is a report for the user ("Reports for the User" in `report.md`). The conductor
 starts no model for it: it always writes the compact built-in report of step 3
