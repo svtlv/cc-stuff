@@ -65,12 +65,12 @@ Open questions of this story, settled here:
 - Modify: `autopilot/skills/autopilot/references/driver.md`, `autopilot/README.md` (the rows of `epicexplain`)
 - Create: `tests/test_autopilot_epic_explain.py`
 
-- [ ] create `epicexplain.py` (imports `design`, `common`, `flows`): `write_explain(flow, epic_path)` writes `<flow_dir>/epic-explain.md` with `common.atomic_write` in the compact built-in layout of "Finding explain-summarize" in `hosts.md`: the goal in two sentences (from the epic `Goal` section), the story table (story, title, depends on, done when), the waves of `design check`, an ASCII graph with its **Note:**, the open questions per story and the decisions made without the user. The file is never empty. Settle open question 18 in the docstring (no model)
-- [ ] write the text in ASD-STE100 style, sentences of 25 words or fewer
-- [ ] add `design_question(flow, epic_rel, details)` that gives the arguments of the design-review question (`--approve-design`, `--details-file`, `--decision design`, recommend yes)
-- [ ] add the `epicexplain` rows (imports `design`, `common`, `flows`) to the Code Layout diagram and table of `driver.md` and to the Code Layout table of `autopilot/README.md`
-- [ ] write tests with a fixture epic of three stories (one dependency): the file exists, holds every story row, the waves, the graph and its **Note:**; an epic with a missing section still gives a non-empty file; a write kill leaves no partial file
-- [ ] run `python3 -m unittest tests.test_autopilot_epic_explain tests.test_autopilot_layout tests.test_helper_script_layout` - must pass before task 3
+- [x] create `epicexplain.py` (imports `design`, `common`, `flows`): `write_explain(flow, epic_path)` writes `<flow_dir>/epic-explain.md` with `common.atomic_write` in the compact built-in layout of "Finding explain-summarize" in `hosts.md`: the goal in two sentences (from the epic `Goal` section), the story table (story, title, depends on, done when), the waves of `design check`, an ASCII graph with its **Note:**, the open questions per story and the decisions made without the user. The file is never empty. Settle open question 18 in the docstring (no model)
+- [x] write the text in ASD-STE100 style, sentences of 25 words or fewer
+- [x] add `design_question(flow, epic_rel, details)` that gives the arguments of the design-review question (`--approve-design`, `--details-file`, `--decision design`, recommend yes)
+- [x] add the `epicexplain` rows (imports `design`, `common`, `flows`) to the Code Layout diagram and table of `driver.md` and to the Code Layout table of `autopilot/README.md`
+- [x] write tests with a fixture epic of three stories (one dependency): the file exists, holds every story row, the waves, the graph and its **Note:**; an epic with a missing section still gives a non-empty file; a write kill leaves no partial file
+- [x] run `python3 -m unittest tests.test_autopilot_epic_explain tests.test_autopilot_layout tests.test_helper_script_layout` - must pass before task 3
 
 ### Task 3: Prompt handling of the design session
 
