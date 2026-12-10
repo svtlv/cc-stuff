@@ -1,16 +1,20 @@
-"""Story 13: the change requests of a running run and of a plan that is ready (`changerun`).
+"""Story 13: the change requests of a running run and of a plan that is ready (`changerun`), and
+the resume of the run (`changeresume`).
 
 Each class works over the fixture of test_autopilot_change_apply: a complex flow after `design
 start` and a conductor object of this process. No supervisor, no runner and no model starts. The
 run session is a folder that the test edits as the supervisor does, and the decision model is the
 fake launch of test_autopilot_decision: the test edits the plan and writes `result.json`. The
 worktree of each story is a real `git worktree` of the temporary repository. `control.stop_session`
-is real for a stop after the task: it writes one message into the inbox.
+is real for a stop after the task: it writes one message into the inbox. `control.resume_session` is
+real too, with its journal. Only its launch is a fake (`RunCase.runner`): it writes the session
+folder and notes the first open task of the plan, where a runner goes on.
 """
 import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import unittest
 from unittest import mock
@@ -21,11 +25,13 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    changeapply, changerun, changes, common, conductprompt, conductrec, conductstory, control,
-    decide, decidejob, designmove, flows, plancheck, questions, timing)
+    changeapply, changeresume, changerun, changes, common, conductprompt, conductrec, conductstory,
+    control, decide, decidejob, designmove, flows, journal, plancheck, questions, sessions, timing,
+    uncommitted)
 import test_autopilot_change_apply as apply_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import CHOICE, Killed  # noqa: E402
 from test_autopilot_conductor_story import PLAN_REL  # noqa: E402
+from test_autopilot_decision import died  # noqa: E402
 from test_autopilot_flows import git  # noqa: E402
 
 STOP_SESSION = control.stop_session  # the fixture replaces it with a fake
@@ -50,6 +56,7 @@ The catalog.
 DONE = OPEN.replace('- [ ] a\n- [ ] run the tests', '- [x] a\n- [x] run the tests')
 NEW_TASK = '### Task 2: a column\n\n- [ ] add the column\n- [ ] run the tests\n\n'
 REVISED = DONE.replace('### Task 2: two\n', NEW_TASK + '### Task 3: two\n')
+FILTER = REVISED.replace('- [ ] b\n', '- [ ] b with a filter\n')  # a second change, in Task 3
 NOTE = DONE.replace('- [ ] b\n', '- [ ] b\n\nNote: covers change request c1\n')
 BROKEN = DONE.replace('### Task 2: two\n\n- [ ] b\n- [ ] run the tests\n', '### Task 2: two\n\n')
 CHANGE = 'Add a column to the list'  # the text of RouteCase.add
@@ -69,6 +76,33 @@ class RunCase(apply_tests.RouteCase):
     def setUp(self):
         super().setUp()
         conductrec.update(self.flow, step='stories')
+        self.resumed, self.failures = [], []  # the resumed runs; the next launches that fail
+        patcher = mock.patch.object(sessions, 'launch_reserved', self.launch_reserved)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def launch_reserved(self, sid, kind, *args, **kwargs):
+        """The launch of a resumed run, or of a decision model (the fake of the fixture)."""
+        return (self.runner if kind == 'run' else self.launch)(sid, kind, *args, **kwargs)
+
+    def runner(self, sid, kind, target, cli_args, max_restarts, flow=None, extra=None,
+               prompt=None):
+        """A resumed run starts with the same command: it goes on at the first open task."""
+        if self.failures:
+            raise self.failures.pop(0)()
+        source = self.meta(extra['restore_from'])
+        todo = [task for task, ticked, _ in plancheck.plan_boxes(
+            (Path.cwd() / target).read_text(encoding='utf-8')) if task and not ticked]
+        self.resumed.append({'sid': sid, 'target': target, 'cwd': os.getcwd(), 'flow': flow,
+                             'step': extra['step'], 'from': extra['restore_from'],
+                             'task': todo[0]})
+        shutil.rmtree(self.folder(sid), ignore_errors=True)  # as launch_session does
+        self.session(sid, kind, extra['step'], os.getcwd(), target=target, argv=source['argv'],
+                     restore_from=extra['restore_from'])
+        return {'session': sid}
+
+    def edit_meta(self, name, **fields):
+        common.write_json(self.folder(name) / 'session.json', dict(self.meta(name), **fields))
 
     def fake_open(self, flow, sid):
         made = super().fake_open(flow, sid)
@@ -155,6 +189,17 @@ class RunCase(apply_tests.RouteCase):
 
     # the decision model -------------------------------------------------------------------------
 
+    def committed(self, *texts):
+        """A batch whose changes (default: one) are all in the plan of the stopped run: the ids.
+        The next pass resumes the run."""
+        ids = self.revising(*texts)
+        self.passes()
+        for text in (REVISED, FILTER)[:len(ids)]:
+            self.model_ends('fixed', text)
+            self.passes()
+        self.assertEqual((self.entry()['phase'], self.entry()['done']), ('committed', ids))
+        return ids
+
     def plan_decisions(self):
         """The record of each `plan-change` decision, oldest first."""
         root = decide.decisions_dir(self.flow)
@@ -225,7 +270,10 @@ class RunCase(apply_tests.RouteCase):
         self.assertEqual(self.text(), plan)
         self.assertEqual(git(self.wt, 'diff', '--cached', '--name-only'), '')
         self.assertNotIn(self.message(cid), self.subjects())
-        self.assertEqual([q for q in flows.flow_questions(self.flow) if flows.unanswered(q)], [])
+        self.assertEqual(self.open_questions(), [])
+
+    def open_questions(self):
+        return [q for q in flows.flow_questions(self.flow) if flows.unanswered(q)]
 
     def why(self, cid):
         [entry] = self.flow_entries(kind='change', change=f'{self.flow}.{cid}')
@@ -380,7 +428,7 @@ class Revision(RunCase):
         self.passes(2)  # the model works
         self.assertEqual((len(self.launch.calls), self.line(cid)), (1, ('applying', None, None)))
         self.model_ends('fixed', REVISED)
-        self.passes(3)
+        self.passes()
         self.assertEqual(self.subjects()[:2], [self.message(cid), 'feat: one'])
         self.assertEqual(git(self.wt, 'show', '--format=', '--name-only', 'HEAD'), PLAN_REL)
         self.assertEqual(git(self.wt, 'status', '--porcelain').splitlines(),
@@ -388,7 +436,8 @@ class Revision(RunCase):
         self.assertEqual((self.text(), self.line(cid)), (REVISED, ('applying', 2, None)))
         entry = self.entry()
         self.assertEqual((entry['phase'], entry['done']), ('committed', [cid]))
-        self.assertEqual((self.runs[1:], self.stops, self.story_asks()), ([], [], []))
+        self.assertEqual((self.runs[1:], self.resumed, self.stops, self.story_asks()),
+                         ([], [], [], []))
         self.assertEqual(changes.update_lines(self.flow, changes.lines(self.flow))[1:], [])
         self.assertEqual(len(self.plan_decisions()), 1)
 
@@ -713,12 +762,18 @@ class Kills(RunCase):
     """A conductor that a kill stops finds its work again: one decision, one commit."""
 
     def finish(self, cid, decisions=1):
+        """The rest of the batch: each effect is there once, and the story follows the new run."""
         self.passes(3)
         self.assertEqual(len(self.plan_decisions()), decisions)
         self.assertEqual(self.change_commits(), [self.message(cid)])
         self.assertEqual((self.line(cid), self.entry()['phase'], self.entry()['done']),
-                         (('applying', 2, None), 'committed', [cid]))
+                         (('applied', 2, None), None, []))
+        self.assertEqual([line[2] for line in self.lines()].count('applied'), 1)
         self.assertEqual(self.text(), REVISED)
+        [new] = {call['sid'] for call in self.resumed}
+        self.assertEqual(self.story('1')['run_session'], new)
+        self.assertEqual(flows.load_flow(self.flow)['steps']['1']['session'], new)
+        self.assertEqual((self.open_questions(), len(self.runs)), ([], 1))
 
     def test_a_kill_after_the_start_of_the_decision(self):
         [cid] = self.revising()
@@ -783,7 +838,346 @@ class Kills(RunCase):
         self.assertEqual([rec['problem'] for rec in self.plan_decisions()], ['interrupted', None])
         self.model_ends('fixed', REVISED)
         self.finish(cid, decisions=2)
-        self.assertEqual([q for q in flows.flow_questions(self.flow) if flows.unanswered(q)], [])
+
+
+class Resume(RunCase):
+    """The last phases: the stopped run resumes once, and each change of its plan is applied."""
+
+    def assert_stays_stopped(self, old, *lines):
+        """No run resumed, the batch ended and the user gets the `run-stopped` question."""
+        self.assertEqual(self.resumed, [])
+        self.assertEqual((self.entry()['phase'], self.entry()['batch']), (None, []))
+        self.assertEqual([line for line in self.lines() if line[2] in changes.FINAL], list(lines))
+        [q] = self.open_questions()
+        self.assertIn(f'The run {old} of story 1 of flow {self.flow} was stopped.', q['question'])
+        self.assertEqual(self.story('1')['ask']['why'], 'run-stopped')
+
+    def test_the_whole_path_from_the_change_to_the_resumed_run(self):
+        old, here = self.running(), os.getcwd()
+        cid = self.add('1')
+        self.passes()  # the stop
+        self.stops_after_task()
+        self.passes(2)  # the decision
+        self.model_ends('fixed', REVISED)
+        self.passes()  # the commit
+        head = git(self.wt, 'rev-parse', 'HEAD')
+        self.assertEqual((self.resumed, self.line(cid)), ([], ('applying', 2, None)))
+        self.passes()
+        [run] = self.resumed
+        self.assertEqual({key: run[key] for key in ('target', 'flow', 'step', 'from', 'task')},
+                         {'target': PLAN_REL, 'flow': self.flow, 'step': '1', 'from': old,
+                          'task': 'Task 2: a column'})  # the first open task
+        self.assertTrue(os.path.samefile(run['cwd'], self.wt))
+        self.assertEqual(os.getcwd(), here)  # the conductor process does not move
+        self.assertEqual(uncommitted.finished_tasks(self.text()), ['Task 1: one'])
+        self.assertEqual(git(self.wt, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(self.lines(), [(cid, '1', 'applying', None)] * 2
+                         + [(cid, '1', 'applied', None)])
+        self.assertEqual(self.line(cid), ('applied', 2, None))
+        self.assertEqual(changes.view(self.flow, cid)['state'], 'applied')
+        self.assertEqual(changes.update_lines(self.flow, changes.lines(self.flow))[1:],
+                         [f'✓ Change {self.flow}.{cid} · Story 1 · applied · Task 2'])
+        entry = self.entry()
+        self.assertEqual((entry['phase'], entry['session'], entry['batch'], entry['done']),
+                         (None, None, [], []))
+        # the same pass follows the new run
+        self.assertEqual(self.story('1')['run_session'], run['sid'])
+        self.assertEqual(flows.load_flow(self.flow)['steps']['1']['session'], run['sid'])
+        self.passes(3)
+        self.assertEqual((len(self.resumed), self.open_questions(), self.inbox_of(run['sid'])),
+                         (1, [], []))
+        self.end(run['sid'])
+        self.passes()
+        self.assertEqual(self.story('1')['stage'], 'ran')
+
+    def test_two_changes_get_one_resume(self):
+        one, two = self.committed('Add a column', 'Add a filter')
+        self.passes(2)
+        self.assertEqual(len(self.resumed), 1)
+        self.assertEqual((self.line(one), self.line(two)),
+                         (('applied', 2, None), ('applied', 3, None)))
+
+    def test_a_batch_with_only_refused_changes_resumes_its_run_too(self):
+        [cid] = self.revising()
+        self.passes()
+        self.model_gives_up(BROKEN)
+        self.passes(2)
+        [run] = self.resumed
+        self.assertEqual((run['task'], self.entry()['phase']), ('Task 2: two', None))
+        self.assert_refused(cid, 'no-decision')
+
+    def test_a_change_that_comes_after_the_commits_goes_to_the_next_batch(self):
+        [one] = self.committed()
+        two = self.add('1')
+        self.passes()
+        [run] = self.resumed
+        self.assertEqual((self.line(one)[0], self.entry()['phase']), ('applied', None))
+        self.passes()
+        entry = self.entry()
+        self.assertEqual((entry['phase'], entry['session'], entry['batch']),
+                         ('stopping', run['sid'], [two]))
+
+    def test_a_run_that_the_user_resumed_is_not_resumed_again(self):
+        [cid] = self.committed()
+        new = self.resume(self.entry()['session'], 'run')
+        self.passes(2)
+        self.assertEqual((self.resumed, self.line(cid)), ([], ('applied', 2, None)))
+        self.assertEqual((self.story('1')['run_session'], self.entry()['phase']), (new, None))
+
+    # the same inputs ----------------------------------------------------------------------------
+
+    def inputs(self, session, work=None, **story):
+        step = flows.load_flow(self.flow)['steps']['1']
+        record = dict(self.story('1'), **story)
+        work = work or changerun.work_of(self.flow, '1', step, record, True)
+        return changeresume.changed_inputs(session, step, record, work)
+
+    def test_each_input_of_the_stopped_run_is_compared(self):
+        run = self.running()
+        argv = ['ralphex', '--no-color', PLAN_REL, '--wait=900s']
+        same = {'argv': argv, 'target': PLAN_REL, 'repo': str(self.wt), 'executor': 'claude',
+                'runner_command': 'claude'}
+        self.edit_meta(run, **same)
+        self.assertIsNone(self.inputs(run))
+        self.edit_meta(run, target=PLAN_REL.replace('20261210', '2026-12-10'))  # the other date
+        self.assertIsNone(self.inputs(run))
+        self.edit_meta(run, target=PLAN_REL, executor=None, runner_command=None)  # an old session
+        self.assertIsNone(self.inputs(run))
+        for text, fields in (
+                ('the plan of the run is docs/plans/other.md, not ' + PLAN_REL,
+                 {'target': 'docs/plans/other.md'}),
+                ('the folder of the run is', {'repo': str(self.repo)}),
+                ('the folder of the run is', {'repo': str(self.wt / 'gone')}),
+                ('the executor changed', {'executor': 'codex'}),
+                ('the executor changed', {'runner_command': 'agrouter'}),
+                ('the record of the session is gone', {'argv': None})):
+            with self.subTest(fields=fields):
+                self.edit_meta(run, **dict(same, **fields))
+                self.assertIn(text, self.inputs(run))
+        self.edit_meta(run, **same)
+        newer = self.resume(run, 'run')
+        self.edit_meta(newer, **same)
+        self.assertIsNone(self.inputs(newer))
+        self.edit_meta(newer, argv=[*argv, '--api-key=abc123def'])
+        problem = self.inputs(newer)
+        self.assertIn('other flags', problem)
+        self.assertNotIn('abc123def', problem)
+
+    def test_a_story_with_no_plan_resumes_nothing(self):
+        [cid] = self.committed()
+        old = self.entry()['session']
+        with mock.patch.object(changerun, 'work_of', return_value=None):
+            self.passes()
+        self.assert_stays_stopped(old, (cid, '1', 'refused', 'resume-failed'))
+
+    def test_an_executor_that_the_config_changed_leaves_the_run_to_the_user(self):
+        [cid] = self.committed()
+        old, here = self.entry()['session'], os.getcwd()
+        self.edit_meta(old, executor='claude', runner_command='claude')
+        (self.wt / '.ralphex').mkdir(exist_ok=True)
+        (self.wt / '.ralphex/config').write_text('executor = codex\n', encoding='utf-8')
+        self.passes(2)
+        self.assert_stays_stopped(old, (cid, '1', 'refused', 'resume-failed'))
+        self.assertIn('the executor changed: before: executor claude, command claude; '
+                      'now: executor codex', self.why(cid))
+        # the plan keeps the change for the run that the user resumes
+        self.assertEqual((self.text(), self.change_commits()), (REVISED, [self.message(cid)]))
+        new = self.resume(old, 'run')
+        self.passes(2)
+        self.assertEqual((self.story('1')['run_session'], self.open_questions()), (new, []))
+        self.assertEqual((self.line(cid), os.getcwd()), (('refused', None, 'resume-failed'), here))
+
+    def test_a_config_that_nobody_can_read_stops_no_conductor(self):
+        [cid] = self.committed()
+        (self.wt / '.ralphex').mkdir(exist_ok=True)
+        (self.wt / '.ralphex/config').write_bytes(b'\xff\xfe')
+        self.passes()
+        self.assert_stays_stopped(self.story('1')['run_session'],
+                                  (cid, '1', 'refused', 'resume-failed'))
+
+    # a resume that fails ------------------------------------------------------------------------
+
+    def test_ticked_work_with_no_commit_refuses_the_resume(self):
+        one, two = self.committed('Add a column', 'Add a filter')
+        old = self.entry()['session']
+        ticked = FILTER.replace('- [ ] add the column\n- [ ] run the tests',
+                                '- [x] add the column\n- [x] run the tests')
+        self.write_plan(ticked)
+        (self.wt / 'column.py').write_text('column = 1\n', encoding='utf-8')
+        self.passes(2)
+        self.assert_stays_stopped(old, (one, '1', 'refused', 'uncommitted'),
+                                  (two, '1', 'refused', 'uncommitted'))
+        self.assertIn('Task 2: a column has all its boxes ticked but no commit', self.why(one))
+        self.assertEqual((self.text(), (self.wt / 'column.py').exists()), (ticked, True))
+
+    def test_a_launch_that_fails_refuses_the_change_once(self):
+        [cid] = self.committed()
+        old, here = self.entry()['session'], os.getcwd()
+        self.failures.append(died('not installed: ralphex.windows'))
+        self.passes(3)
+        self.assert_stays_stopped(old, (cid, '1', 'refused', 'resume-failed'))
+        self.assertIn(f'the plan has the change, but the run {old} did not resume: not installed: '
+                      'ralphex.windows', self.why(cid))
+        self.assertEqual(os.getcwd(), here)
+        self.assertFalse(changeresume.half_resumed(old))
+
+    def test_an_error_of_the_resume_with_a_secret_is_not_kept(self):
+        [cid] = self.committed()
+        old = self.entry()['session']
+        self.failures.append(died('resume refused: its command: ralphex --api-key=abc123def'))
+        self.passes()
+        self.assertEqual(self.line(cid), ('refused', None, 'resume-failed'))
+        self.assertIn(f'AP resume {old} shows the error', self.why(cid))
+        self.assertNotIn('abc123def', json.dumps(self.flow_entries()))
+
+    def test_a_half_resume_whose_session_record_is_gone(self):
+        [cid] = self.committed()
+        old = self.entry()['session']
+        common.write_json(self.folder(old) / 'ops/resume.json', {'kind': 'resume', 'done': {}})
+        (self.folder(old) / 'session.json').unlink()
+        self.passes()
+        self.assertEqual((self.line(cid), self.resumed), (('refused', None, 'resume-failed'), []))
+
+    def test_a_failed_resume_with_no_change_left_is_in_the_flow_log(self):
+        self.revising()
+        self.passes()
+        self.model_gives_up(BROKEN)
+        old = self.entry()['session']
+        self.failures.append(died('no supervisor'))
+        self.passes()
+        [note] = self.flow_entries(
+            text=f'the run {old} of story 1 did not resume after its change requests')
+        self.assertEqual(note['reason'], 'no supervisor')
+        self.assertEqual(self.story('1')['ask']['why'], 'run-stopped')
+
+    def test_a_command_that_works_on_the_session_refuses_nothing(self):
+        [cid] = self.committed()
+        for busy in (common.LockTimeout('resume.lock'), journal.OrphanRunning('git runs')):
+            with self.subTest(busy=busy), \
+                    mock.patch.object(control, 'resume_session', side_effect=busy):
+                self.passes()
+                self.assertEqual((self.entry()['phase'], self.line(cid)[0]),
+                                 ('resuming', 'applying'))
+        self.assertEqual((self.resumed, self.open_questions()), ([], []))
+        self.passes()
+        self.assertEqual((len(self.resumed), self.line(cid)), (1, ('applied', 2, None)))
+
+    def test_a_flow_that_stops_in_the_resume(self):
+        [cid] = self.committed()
+
+        def stops(*args):
+            self.edit_flow_json(self.flow, state='stopping')
+            raise died(f'flow {self.flow} is stopping')()
+        with mock.patch.object(control, 'resume_session', stops):
+            self.passes()
+        self.assertEqual((self.line(cid)[0], self.entry()['phase']), ('applying', 'resuming'))
+        self.step()
+        self.assertEqual((self.line(cid), self.entry()['phase']),
+                         (('refused', None, 'flow-stopping'), None))
+        self.assertEqual(self.resumed, [])
+
+    def test_a_done_flow_resumes_nothing(self):
+        self.committed()
+        before = self.lines()
+        self.edit_flow_json(self.flow, state='done')
+        self.step()
+        step = flows.load_flow(self.flow)['steps']['1']
+        self.assertFalse(changeresume.resume_run(  # the flow ended after the read of the pass
+            self.flow, '1', step, self.story('1'), self.entry(), [], None))
+        self.assertEqual((self.resumed, self.lines(), self.entry()['phase']),
+                         ([], before, 'committed'))
+
+
+class ResumeKills(RunCase):
+    """A conductor that a kill stops in the resume: one run, one line for each change."""
+
+    def killed_at(self, point):
+        ids = self.committed()
+        with stop_at(point), self.assertRaises(Killed):
+            self.step()
+        self.assertEqual(self.entry()['phase'], 'resuming')
+        return ids[0]
+
+    def finish(self, cid):
+        """The next passes: one session resumed the run, and the change is applied once."""
+        Kills.finish(self, cid)
+        made = [name for name in sorted(p.name for p in (self.state / 'sessions').iterdir())
+                if self.meta(name).get('kind') == 'run' and self.meta(name).get('restore_from')]
+        self.assertEqual(len(made), 1)
+
+    def test_a_kill_before_the_launch(self):
+        cid = self.killed_at('resume.launch.before')
+        self.assertEqual(self.resumed, [])
+        self.finish(cid)
+
+    def test_a_kill_before_the_supervisor_of_the_new_session_registered(self):
+        [cid] = self.committed()
+        old, real = self.entry()['session'], self.runner
+
+        def half(sid, *args, **kwargs):
+            real(sid, *args, **kwargs)
+            common.write_json(self.folder(sid) / 'state.json', {'status': 'starting'})
+            raise Killed
+        with mock.patch.object(self, 'runner', half), self.assertRaises(Killed):
+            self.step()
+        self.assertTrue(changeresume.half_resumed(old))  # a newer session, and no run
+        self.passes()
+        self.assertEqual(len(self.resumed), 2)  # the second launch ends the first one
+        self.finish(cid)
+
+    def test_a_kill_after_the_launch(self):
+        cid = self.killed_at('resume.launch.done')
+        self.assertEqual(len(self.resumed), 1)
+        self.finish(cid)
+        self.assertEqual(len(self.resumed), 1)
+
+    def test_a_kill_after_the_resume(self):
+        cid = self.killed_at('change.resumed')
+        self.assertEqual(self.line(cid)[0], 'applying')
+        self.finish(cid)
+        self.assertEqual(len(self.resumed), 1)
+
+    def test_a_kill_between_the_lines_of_two_changes(self):
+        one, two = self.committed('Add a column', 'Add a filter')
+        real = changes.mark
+
+        def mark(flow, cid, *args, **kwargs):
+            if cid == two:
+                raise Killed
+            real(flow, cid, *args, **kwargs)
+        with mock.patch.object(changes, 'mark', mark), self.assertRaises(Killed):
+            self.step()
+        self.assertEqual((self.line(one)[0], self.line(two)[0]), ('applied', 'applying'))
+        self.passes(2)
+        self.assertEqual([line for line in self.lines() if line[2] == 'applied'],
+                         [(one, '1', 'applied', None), (two, '1', 'applied', None)])
+        self.assertEqual((len(self.resumed), self.entry()['phase']), (1, None))
+
+    def test_a_kill_after_the_last_line(self):
+        [cid] = self.committed()
+        with mock.patch.object(changeresume, 'release', side_effect=Killed), \
+                self.assertRaises(Killed):
+            self.step()
+        self.assertEqual((self.line(cid)[0], self.entry()['phase']), ('applied', 'resuming'))
+        self.finish(cid)
+        self.assertEqual(len(self.resumed), 1)
+
+    def test_a_resumed_run_that_failed_while_no_conductor_lived(self):
+        cid = self.killed_at('change.resumed')
+        [run] = self.resumed
+        self.end(run['sid'], status='failed', last_error='the runner exited with code 1')
+        self.passes(2)
+        self.assertEqual((len(self.resumed), self.line(cid)), (1, ('applied', 2, None)))
+        self.assertIn(run['sid'], self.story('1')['failed'])  # its own `run-failed` decision
+
+    def test_a_merge_after_the_resume_does_not_refuse_the_change(self):
+        cid = self.killed_at('change.resumed')
+        late = self.add('1')
+        self.step_state('1', 'done')  # the user merged the story by hand
+        self.passes(2)
+        self.assertEqual((self.line(cid), self.line(late)),
+                         (('applied', 2, None), ('refused', None, 'story-merged')))
+        self.assertEqual((self.entry()['phase'], len(self.resumed)), (None, 1))
 
 
 class PlanReady(RunCase):
@@ -927,7 +1321,7 @@ class Parts(RunCase):
         cid = self.add('1')
         self.edit_flow_json(self.flow, state='done')
         self.step()
-        self.assertEqual((self.lines(), self.plan_decisions()), ([], []))
+        self.assertEqual((self.lines(), self.plan_decisions(), self.resumed), ([], [], []))
         self.edit_flow_json(self.flow, state='active')
         with mock.patch.object(timing, 'driver_steps', return_value=False), \
                 self.assertRaises(flows.FlowError):

@@ -12,7 +12,8 @@ changes of the story, so the run stops once. Each change gets its own decision a
                                 ▼                      ▼
                           the plan comes back from the copy, and the change is REFUSED
 
-    all changes settled: a stopped run goes on to the phase committed; a ready plan ends the batch
+    all changes settled: a ready plan ends the batch, and a stopped run goes on to the phase
+    committed: `changeresume` resumes it once and writes the last line of each change
 
 Note: a pass does what it can and waits with no model. `conductor.json` keeps how far the batch is
 (`conductrec.change`: `phase`, `session`, `done`, `refs`, `answered`), so a conductor that starts
@@ -45,9 +46,10 @@ Rules:
 - The task number of a change comes from the diff of the plan (`changed_task`), never from a text.
 - No step makes a fetch, a pull, a rebase or a merge.
 
-Layer: it imports `changes`, `common`, `conductheal`, `conductprompt`, `conductrec`, `control`,
-`decide`, `decidecheck`, `decidejob`, `designmove`, `flows`, `guard`, `plancheck`, `questions`,
-`uncommitted`, `watch`, `watchdog` and `worktree`. Only `changeapply` imports it.
+Layer: it imports `changeresume`, `changes`, `common`, `conductheal`, `conductprompt`,
+`conductrec`, `control`, `decide`, `decidecheck`, `decidejob`, `designmove`, `flows`, `guard`,
+`plancheck`, `questions`, `uncommitted`, `watch`, `watchdog` and `worktree`. Only `changeapply`
+imports it.
 """
 from collections import Counter
 from pathlib import Path
@@ -55,8 +57,10 @@ import re
 from typing import NamedTuple
 
 from . import (
-    changes, common, conductheal, conductprompt, conductrec, control, decide, decidecheck,
-    decidejob, designmove, flows, guard, plancheck, questions, uncommitted, watchdog, worktree)
+    changeresume, changes, common, conductheal, conductprompt, conductrec, control, decide,
+    decidecheck, decidejob, designmove, flows, guard, plancheck, questions, uncommitted, watchdog,
+    worktree)
+from .changeresume import release
 from .watch import answer_pending
 
 EVENT = 'plan-change'
@@ -117,9 +121,10 @@ def to_run(conductor, info, sid, left):
         return stop_run(flow, sid, guard.newest(story['run_session'] or step['session']), left)
     if entry['phase'] == 'stopping':
         return wait_stop(flow, sid, left, entry, rec)
-    if entry['phase'] != 'revising':
-        return False  # `committed`: the resume of the run is the next step of the story plan
-    work, newest = work_of(flow, sid, step, story, True), guard.newest(entry['session'])
+    work = work_of(flow, sid, step, story, True)
+    if entry['phase'] in changeresume.PHASES:
+        return changeresume.resume_run(flow, sid, step, story, entry, left, work)
+    newest = guard.newest(entry['session'])
     if newest != entry['session']:
         return start_over(work, flow, sid, entry, left, newest)
     if not revise(work, flow, sid, left):
@@ -148,15 +153,18 @@ def to_plan_ready(conductor, info, sid, left):
 
 
 def abandon(flow, sid, step, story, entry, left):
-    """The batch ends with no result (the flow or the story leaves its run): a change that is not
-    in the plan yet leaves no half edit in it."""
-    work, session = work_of(flow, sid, step, story, bool(entry['session'])), entry['session']
-    if work is None or session and guard.newest(session) != session:
-        return  # a resumed run works on the plan: the copy would remove its ticks
-    for view in left:
+    """The batch ends before its last step (the flow or the story leaves its run): a change that is
+    not in the plan yet leaves no half edit in it. Returns the changes that are still open."""
+    session = entry['session']
+    if session and guard.newest(session) != session:
+        # a resumed run works on the plan: the copy would remove its ticks
+        return changeresume.applied(flow, sid, entry, left)
+    work = work_of(flow, sid, step, story, bool(session))
+    for view in left if work else ():
         if view['id'] in entry['refs'] and view['id'] not in entry['done'] \
                 and not made_before(work, view['id']):
             restore(work, view['id'])
+    return left
 
 
 # the batch ---------------------------------------------------------------------------------------
@@ -166,12 +174,6 @@ def begin(flow, sid, left, phase, session):
                              session=session, done=[])
     for view in left:
         mark_applying(flow, sid, view)
-
-
-def release(flow, sid):
-    """End the batch: the stages of the story go on (`changeapply.owns`). `refs` stays, so the next
-    decision of the same plan is not taken for one of these."""
-    conductrec.update_change(flow, sid, batch=[], phase=None, session=None, done=[])
 
 
 def start_over(work, flow, sid, entry, left, session):

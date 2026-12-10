@@ -40,7 +40,7 @@ Rules:
   of the session) proves that the runner got the changes, and `settle` then marks them `applied`.
   So a kill after the post gives no second answer, and an answer that no runner got loses no change.
 - PLAN_READY and RUN are in `changerun`: the batch, the stop of the run, the decision that revises
-  the plan, the check and the commit.
+  the plan, the check and the commit. `changeresume` has the last step of RUN: the resume.
 
 Layer: it imports `answers`, `changerun`, `changes`, `common`, `conductheal`, `conductprompt`,
 `conductrec`, `flows`, `guard` and `watch`. `conductor` and `conductstory` import it.
@@ -171,7 +171,7 @@ def route(conductor, rec, info):
         left = settle(flow, story['plan_session'], left, sid)
         batch = entry['phase'] is not None
         if batch and not holds(state, step_state, stage):
-            changerun.abandon(flow, sid, step, story, entry, left)
+            left = changerun.abandon(flow, sid, step, story, entry, left)
             changerun.release(flow, sid)
             batch = False
         if batch:  # its own run is stopped: the batch goes on, not a new route
