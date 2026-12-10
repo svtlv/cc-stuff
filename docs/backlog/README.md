@@ -77,6 +77,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   30 decision starts for the flow run out after 4 to 6 story plans; then the timer stops the whole flow.
 - [Give the recommend test time before its auto answer](20261210-autopilot-recommend-test-deadline-race.md) (P3).
   Its 2 s question deadline passes before the `recommend` process starts, also when the test runs alone.
+- [Show the flow live in the orchestrator chat, for each host](20261210-autopilot-live-flow-view-in-chat.md) (P2).
+  One snapshot feeds a Claude Code mod, a live Orca board, a Codex status line and `AP flow top`, with no model tokens.
 
 ## Later (`worth: later`)
 
