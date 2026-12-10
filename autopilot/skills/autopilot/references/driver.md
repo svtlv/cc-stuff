@@ -690,10 +690,26 @@ answer: AP answer <id> --prompt 21 --text "1,3" | --text "2-4" | --text "All fin
 **Note:** `#N` is the finding number for the answer. `1.` and `2.` are the
 options of the question.
 
+A design session (mode `design` or `design-review`, "The Design Session"
+below) shows the same blocks with the names of the design:
+
+```
+PROMPT draft (id 9) · safety answer at 18:30, question add replaces it
+draft: ~/.local/state/autopilot/sessions/<id>/draft.md
+edit copy: ~/.local/state/autopilot/sessions/<id>/draft-edited.md
+format problems: ~/.local/state/autopilot/sessions/<id>/draft-problems.md
+answer: AP answer <id> --prompt 9 --action accept | --action revise --text "..." | --action edited | --action reject
+relay: AP question add --flow <flow> --from <worker> --session <id> --prompt 9 --question "..." --recommend N --reason "..." --decision design --details-file "~/.local/state/autopilot/sessions/<id>/draft-problems.md"
+```
+**Note:** the `format problems:` line and `--details-file` come only when
+the runner printed check problems with the draft. A review prompt says
+`design review: which reviewer` or `design review: which findings`, and
+`epic: <path>` in place of `plan: <path>`.
+
 | Last part | Meaning |
 |---|---|
 | `PROMPT <kind> (id N)` | The runner waits for an answer. `recommended:` shows the registered answer, or asks to register one. |
-| `DONE · plan file: <path>` | The session ended well. |
+| `DONE · plan file: <path>` | The session ended well. A design session shows `DONE · epic file: <path>`. |
 | `FAILED`, `LOST`, `STOPPED` | The last error, the recent error lines and the log path. `LOST` adds `last write:` (when the supervisor wrote last) and what to do: `resume: run AP resume <id> now, then AP next <the session that it returns>`, or `no resume yet, the user must look first: <reason>` (a folder or branch problem), or `no resume needed: <reason>` (a stop, an end or a newer session). A session that goes on as another one gives `RESUMED as <new id>: run AP next <new id>`. |
 | `ACCOUNT CHANGED ...`, then `next: run AP next <new id> --catch-up` | An account switch moved the session. Run the command: it watches the new session. A worker command keeps `--worker`. |
 | `LIMIT ...` | A rate-limit episode with the reset time. |
@@ -705,7 +721,7 @@ options of the question.
 |---|---|
 | `status` | `running`, `waiting` (needs an answer), `restarting`, `done`, `failed`, `stopped`, `lost` (supervisor died), `switching` (only in `next`: an account switch moves the session now) |
 | `seq` | Event counter. Pass it back as `--since` on the next `wait`. |
-| `new_events` | Events after `--since`, each with its fixed `line` (null when the chat skips it): `task-start` (task, tasks, title, model, how, iteration, continued, steps), `task-done` (task, title, minutes, models, commit, subject, steps; only with the task's commit), `task-waiting` (task, title: all boxes ticked, the commit is not there yet; posted once, no wake), `all-tasks-done` (a task section on a plan with no open box; wakes the chat), `phase-start` (section, phase, model, how, `via: agrouter log` when read from the router's log), `commit` (outside a task), `router-fallback` (agrouter could not route: `code`, `stage`, `message`, `fields` left to the CLI and their `defaults` with value and source), `router-warning` (other `agrouter: warning:` lines, not errors; only the first one of each run; `text` holds the reason of an `availability unknown:` warning that the runner wrapped onto the next line, and the update line explains a known reason such as `not_reported`), `state-restored` (`source`: `mirror` or `memory`; `flow_lost`), `stalled` (no runner output and no write to the agent's transcript, `~/.claude/projects/<cwd>/` or `~/.codex/sessions/`, for 20 min), `heartbeat` (a step without news for 30 min: minutes in the step, minutes since the last output, `active_min` since the last transcript write), `section`, `waiting`, `answered`, `auto-answered` (deadline passed; a `decide = 0` answer is `answered`, and `flow next` posts it from the question), `auto-answer` (plan's "continue?"), `plan-review` (an outcome or warning line of the runner's plan review: `text`, `warning`), `needs-input` (free-text prompt without a default), `error`, `restart`, `restored` (session, attempt, kept: a new supervisor took a lost session over), `supervisor-restarted` (old, new: the watchdog resumed the lost session `old` as `new`), `switch` (switch, parts, old, new: the session stops for a change of the chat account and does not end), `limit`, `limit-cleared` (minutes, and the step, `model`, `how` and `before` it resumed on), `login` (tool, command, qid: the run is paused, "The Expired Login"), `login-restored` (tool, how: `answer` or `status`, minutes), `network` (tool: the run waits, "The Lost Network"), `network-restored` (tool, minutes), `failed`, `done`, `stopped`, `stale-answer` |
+| `new_events` | Events after `--since`, each with its fixed `line` (null when the chat skips it): `task-start` (task, tasks, title, model, how, iteration, continued, steps), `task-done` (task, title, minutes, models, commit, subject, steps; only with the task's commit), `task-waiting` (task, title: all boxes ticked, the commit is not there yet; posted once, no wake), `all-tasks-done` (a task section on a plan with no open box; wakes the chat), `phase-start` (section, phase, model, how, `via: agrouter log` when read from the router's log; `noun: design` in a design session, so the line says `▶ Designing:` or `▶ Design review:`), `commit` (outside a task), `router-fallback` (agrouter could not route: `code`, `stage`, `message`, `fields` left to the CLI and their `defaults` with value and source), `router-warning` (other `agrouter: warning:` lines, not errors; only the first one of each run; `text` holds the reason of an `availability unknown:` warning that the runner wrapped onto the next line, and the update line explains a known reason such as `not_reported`), `state-restored` (`source`: `mirror` or `memory`; `flow_lost`), `stalled` (no runner output and no write to the agent's transcript, `~/.claude/projects/<cwd>/` or `~/.codex/sessions/`, for 20 min), `heartbeat` (a step without news for 30 min: minutes in the step, minutes since the last output, `active_min` since the last transcript write), `section`, `waiting`, `answered`, `auto-answered` (deadline passed; a `decide = 0` answer is `answered`, and `flow next` posts it from the question), `auto-answer` (plan's "continue?"), `plan-review` (an outcome or warning line of the runner's plan review: `text`, `warning`; `noun: design` for a design review, so the line says `Design review:`), `design-written` (`path`, `elapsed`: the result line of a `--design` session), `design-review-done` (`elapsed`: the end line of a `--design-review` session), `needs-input` (free-text prompt without a default), `error`, `restart`, `restored` (session, attempt, kept: a new supervisor took a lost session over), `supervisor-restarted` (old, new: the watchdog resumed the lost session `old` as `new`), `switch` (switch, parts, old, new: the session stops for a change of the chat account and does not end), `limit`, `limit-cleared` (minutes, and the step, `model`, `how` and `before` it resumed on), `login` (tool, command, qid: the run is paused, "The Expired Login"), `login-restored` (tool, how: `answer` or `status`, minutes), `network` (tool: the run waits, "The Lost Network"), `network-restored` (tool, minutes), `failed`, `done` (`plan_file`, `epic_file`), `stopped`, `stale-answer` |
 | `updates` | The non-null `line`s of `new_events`, in order: what the chat posts |
 | `auto_answer_in_s`, `auto_answer` | Seconds until the open prompt is answered by default, and its policy key. Null: never, a queue question holds the prompt, or no safe answer was there at the deadline (`waiting.needs_input`) |
 | `flow` | Flow id shared by the sessions of one full run |
@@ -713,6 +729,7 @@ options of the question.
 | `tasks` | `{done, total, current_task}` from the plan's checkboxes, or null |
 | `waiting` | The open prompt (see below) |
 | `plan_file` | Plan created by a `plan` session |
+| `epic_file` | The epic of a design session (`design` or `design-review`), relative to the repository when it is inside it; a design session never sets `plan_file` |
 | `attempt`, `restarts`, `last_error`, `recent_errors` | Restart bookkeeping and the CLI's own error lines |
 | `activity` | Last ten output lines without timestamps: the source for "what it is doing now" |
 | `limit` | Active rate-limit episode (tool, message, `resets`, `resets_in_s`, `retries`, `next_retry_in_s`, `handled_by`, `account`: the profile label, `unknown` for an old session), or null. See `limits.md`. |
@@ -737,7 +754,7 @@ the text in `error`.
 |---|---|---|
 | `question` | `question`, `options`, `free_text: true` | `--choice N` (1-based over `options`) or `--text "own answer"` |
 | `choice` | `question`, `options`, `free_text` | `--choice N`, or `--text` matching an option; other text only when `free_text` |
-| `draft` | `draft_file`, `edited_file` | `--action accept`, `--action revise --text "feedback"`, `--action edited` (after changing `edited_file`), `--action reject` |
+| `draft` | `draft_file`, `edited_file`; `problems_file` in a design session | `--action accept`, `--action revise --text "feedback"`, `--action edited` (after changing `edited_file`), `--action reject` |
 | `yesno` | `question` | `--yes` or `--no` |
 | `text` | `prompt` | `--text "..."` |
 
@@ -757,7 +774,45 @@ feedback that needs structure goes into `edited_file` instead, and
 
 The plan session (also `plan-review`) answers "Continue with plan
 implementation?" with **no** on its own, so planning never starts
-execution by itself.
+execution by itself. A design session answers "Start the first story now?"
+with **Stop here** on its own ("The Design Session").
+
+### The Design Session
+
+A session with the mode `design` (`design create`) or `design-review`
+(`design review`) prints the headers, the menus and the review questions of
+a plan session. So its prompts have the plan shapes. The supervisor reads
+them with the changes below. Only the mode of the session selects them: a
+plan session never reads a design line. The lines come from the runner
+source of tag v1.7.0-windows.8 (questions 5 and 6 of the epic
+`docs/designs/20261209-autopilot-ralphex-design-step.md`).
+
+```
+--design:         draft ─► design epic written: <path> ─► design review ─► created <path> ─► Start the first story now?
+--design-review:  design review ─► design review completed in <t> ─► Start the first story now?
+```
+**Note:** the order of the runner. A `--design` session knows its epic
+before its review question, from `design epic written: <path>`. The result
+line comes after the review and confirms the path.
+
+| Part | What the supervisor does |
+|---|---|
+| Draft | The runner prints `━━━ Design Draft ━━━` with the menu of a plan draft. The prompt is a `draft` with the same `draft_file`, `edited_file` and four actions. Its policy key is `design` (60 min, reminder 15 min before) in a standalone session. A flow worker relays it with `--decision design`. The safety deadline of the queue prompt does not change |
+| Format problems | The runner prints `design draft still has check problems:`, one `- <problem>` line for each problem, then `design draft ready for review`. The supervisor writes them to `draft-problems.md` in the session folder and to `draft_problems` in the state. The draft prompt gets `problems_file` (null for a draft with no problems; a later clean draft deletes the file). `question add --session --prompt` with no `--details-file` uses it as the details file. The problems that the runner sends back to its own session (`design draft has check problems, sending them back ...`) never reach the user |
+| Scan before the draft | The reader adds the output to the buffer before it scans the lines. So the draft prompt of a design session waits until the reader scanned each line of the buffer (`scanned_lines`). Then `problems_file` never changes after the prompt exists |
+| Review pick | `Review the design before planning?` (a plan session reads only "Review the plan before implementation?"). `review` has `noun: design` and `epic_file` in place of `plan_file`. The key is `review_pick`, and the default is that of a plan review |
+| Review apply | `Which findings should be applied?`, after `plan review round N` and `plan review findings:` as in a plan review. The key is `review_apply`, and the default is the CRITICAL and MAJOR findings |
+| Epic under review | `epic_file`, else the newest `*.md` of `docs/designs` written since the session start. Never a file of the plans folder |
+| Review lines | `design review skipped`, `design review found no issues`, `no findings selected, epic left unchanged`, `applying selected findings to the epic`, `design revised` (it counts in `review_revised`), `max design review rounds (N) reached`, and the warnings that name `design review`, `design revision`, `epic file` or `epic format` (`DESIGN_REVIEW_LINE_RE`). Each gives a `plan-review` event with `noun: design`: `• Design review: ...`, or `⚠` for a warning |
+| Epic path | `design epic written: <path>` sets `epic_file`. The result line `design creation completed in <t>, created <path>` sets it again (it wins on a difference) and gives `design-written`: `✓ Design written: <path>.` A path inside the repository becomes relative to it; a path outside stays as it is. A `design-review` session starts with `epic_file` from its file. No design session sets `plan_file`, because the plan progress and the guard read it as a plan |
+| Review end | `design review completed in <t>` (only `--design-review`) gives `design-review-done`: `✓ Design review completed in <t>.` |
+| Start question | `Start the first story now?` gets `Stop here`: the text for a `question`, its number for a `choice`. The decision log has `answer`, `by: autopilot` and the reason `the driver starts the stories itself`; the event is `auto-answer` |
+| Phase lines | The runner headers stay the phases `planning` and `plan review`, because the model chain (`design_model`) reads them. The chat line says `▶ Designing:` and `▶ Design review:` |
+
+`design-written`, `design-review-done` and a review warning are important
+updates ("Grouped Updates"). A new supervisor keeps `epic_file` ("Resume
+and Recovery"). The `done` event, the `wait` report and the `DONE` line of
+`next` show it.
 
 ## How Prompts Reach the Driver
 
@@ -1732,7 +1787,7 @@ the routine updates back, so the chat wakes less often.
 | Kind of event | `flow next` |
 |---|---|
 | Routine: `task-start`, `task-done`, `task-waiting`, `all-tasks-done`, `phase-start`, `commit`, `plan-review`, `review-skip-queued`, `review-skipped`, `router-warning`, `router-fallback`, `heartbeat`, `decision-start`, `decision-end` | Holds the line. `review-skip-queued`, `decision-start` and `decision-end` have no line |
-| Important: every other event that is not quiet, also a `plan-review` with `warning` | Returns at once |
+| Important: every other event that is not quiet (such as `design-written` and `design-review-done`), also a `plan-review` with `warning` | Returns at once |
 
 ```
 routine line ─► held ─┬─► an important finding ─► all held lines and the finding
@@ -2039,7 +2094,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `probe.py` | `probe host-lifetime` and its hidden heartbeat process `_probe_beat`; the command line of a pid comes from `procinfo.process_command`; it sends `probe codex-resume` to `proberesume.py` and `probe account-resume` to `probeaccount.py` |
 | `proberesume.py` | `probe codex-resume`: the same-session check of a Codex resume through the wrapper; the run of a CLI with a time limit (`run_wrapper`) |
 | `probeaccount.py` | `probe account-resume`: the same-session check of a Claude or Codex resume under another account folder, with the carry between the two calls |
-| `patterns.py` | regular expressions and fixed texts that read the runner output |
+| `patterns.py` | regular expressions and fixed texts that read the runner output; the lines of a design session (`DESIGN_REVIEW_LINE_RE`, `DESIGN_FINDINGS_END_RE`, `DESIGN_EPIC_WRITTEN_RE`, `DESIGN_RESULT_RE`, `DESIGN_REVIEW_DONE_RE`, the draft problem lines, `START_STORY_Q`, `STOP_HERE`) |
 | `timing.py` | durations, the response-time policy, `policy`, `timer`, `ask-timer` |
 | `limits.py` | usage-limit reset times, the limit view of a session |
 | `resumematch.py` | the ralphex session resume: the runner versions that have it (`session_resume`), the warnings about settings that break it (`setting_warnings`), the notes about model pins (`model_notes`) and the decision lines of a start that cannot resume (`start_decisions`, `executor_change`, `note_rules`); imports only `common`, `ini` and `patterns` |
@@ -2067,7 +2122,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the host default of a repository with no router, the flow cache (`routes.json`) and the `route` decision line |
 | `doctor.py` | repository config problems, `doctor` (also `setup_gate` and `setup_case`, and the launch method and sleep guard of active sessions, the watchdog and the `wake` key), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |
-| `layout.py` | the docs folders, context files and the plan context line, the safety section of a run plan (`lacks_safety_rules`, `ensure_safety_rules`), `layout` |
+| `layout.py` | the docs folders, context files and the plan context line, the safety section of a run plan (`lacks_safety_rules`, `ensure_safety_rules`), a runner path relative to the repository (`repo_relative`), `layout` |
 | `backlog.py` | backlog item files, the README navigation, the flow record, the publish commit, `backlog add`, `backlog list` |
 | `design.py` | design (epic) files: steps, `design check`, dependency waves, ready steps, the story table, the open questions of a step, the step description |
 | `flows.py` | flow state (`flow.json` under the flow lock), worker claims and restart counts, worker leases (`worker_lease`, `--worker`), the flow watcher lease state, step states, the plan description of a step, `launch_problem` (a `pending` or stopped flow starts no runner), the accepted epic revision (`blob_hash`, `accept_design`, `design_problem`), `story_label`; the queue records (`flow_questions`) |
@@ -2082,15 +2137,15 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `runcmd.py` | `run`: a run here, a story run (`--step`, the `run-step` journal) and a run in a new worktree (`--new-worktree`, the `new-worktree` journal) |
 | `designsession.py` | `design create` and `design review`: the runner design sessions (`--design`, `--design-review`) as sessions of kind `plan` with the mode `design` or `design-review`; their parsers (`add_parsers`) |
 | `wake.py` | the wake targets of the owner chat (its terminal tab, its Orca chat: `own_tab`, `own_agent`, `targets_of`), the one delivery of a wake line (`deliver`: typed line, `orca agent send`, notification), the first target of this terminal (`fallback_target`, for `doctor`), desktop notices (`notify` returns `sent`, `no-tool` or `failed`) |
-| `events.py` | model setup and labels, step phrases, the text of each event, `current_run` (the events of the current supervisor run) |
+| `events.py` | model setup and labels, step phrases, the text of each event (a design session: the noun `design`, `design-written`, `design-review-done`), `current_run` (the events of the current supervisor run) |
 | `grouped.py` | which events are routine (`routine`, `holds`) and how long `flow next` holds their lines (`HOLD_S`); imports only `events`; `flowwatch`, `watch` and `supervisor/attention` import it |
-| `watch.py` | reports, events, watch status (the flow lease for a flow session), how the work of a lost session goes on (`after_loss`), `wait`, `next` (with `--worker`; a newer watch takes over under `watcher.lock` or `worker.lock`, which also covers the owner and tab of the session, and the older one reports nothing and moves no cursor), `watch-status`; `claimed` (a queue question holds a session prompt), `answer_lock` and `queue_lock` |
+| `watch.py` | reports, events, watch status (the flow lease for a flow session), how the work of a lost session goes on (`after_loss`), `wait`, `next` (with `--worker`; a newer watch takes over under `watcher.lock` or `worker.lock`, which also covers the owner and tab of the session, and the older one reports nothing and moves no cursor), `watch-status`; `claimed` (a queue question holds a session prompt), `answer_lock` and `queue_lock`; the design names in `next` (`design review`, `epic:`, `format problems:`, `DONE · epic file:`) |
 | `answers.py` | `answer`, `recommend`, `extend`, `skip-review`, `log`; the one answer rule of these commands and of the question queue (`answer_to`; each command gives its own error texts), what the runner reads for an answer (`to_runner`), `post_answer` (the inbox message of an answer), `prompt_key` (what makes two prompts the same one) |
 | `qshow.py` | the plain-text form of a question (`plain_form`), the waiting label, the "Open question" block, the reply reader (`parse_reply`), the notification text; imports only `common` and `timing` |
 | `waiting.py` | which workers and sessions wait for the user (`waiting_map`, from the open questions, the `question wait` leases and the handoffs), the `flow status` view; imports only `common` and `flows` |
 | `qextend.py` | `extend SESSION`: on a prompt that a queue question holds it moves the timer of that question (`question extend`), else the inbox message of `answers.cmd_extend`; imports `questions` |
 | `qnudge.py` | `question shown` with `--notify` and `--nudge`, and the detached nudge process that wakes an idle chat; imports `questions` |
-| `questions.py` | the question queue of a flow: `question add`, `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions; `rebind` (the open questions of a resumed session move to the new one) |
+| `questions.py` | the question queue of a flow: `question add` (a bound design draft gives its `problems_file` as the details file), `shown`, `answer`, `wait`, `extend`, `list`; the head timer, expiry, prompt binding and stale questions; `rebind` (the open questions of a resumed session move to the new one) |
 | `loginwait.py` | a login that stopped working: the error of the runner (`failed_tool`), the login status (`status`, `renewed`), the one question of a tool and account and its release (`ask`, `release`): see The Expired Login; imports `account`, `questions`, `sessions` and `tools`; `control` (the stop of a lost session) and `supervisor/` import it |
 | `netwait.py` | a lost network: the error of a CLI that names it (`failed_tool`) and the network check (`online`: one TCP connection to the proxy or the host of a URL; `api_url`: the URL of a tool): see The Lost Network; imports nothing from the package; `supervisor/`, `handoff` and `idlewake` import it |
 | `delivery.py` | the delivery of a queue answer through its journal `answer-<qid>.json` (steps `post`, `log`, `accept`, `save`): the stored answer, the checks of each step, `resume_answers` for the sweep; how a session prompt stands (`open_prompt_of`: open, pending or stale), the kept answer and the move of a question to a resumed session |
@@ -2132,11 +2187,11 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `cli.py` | the argparse parser and `main` |
 | `supervisor/__init__.py` | `Supervisor` (composed of the mixins below), `cmd_supervise` (`_supervise`) |
 | `supervisor/core.py` | the registration (one supervisor per session: `register`), state and events, the launch of each attempt, the runner environment and its temp folder, the runner process, the restart loop, `ResumeBlocked` |
-| `supervisor/scan.py` | the output reader, sections, plan review lines, model and router selections, the runner line of a session that is gone (`sessioncarry.log_not_found`) |
+| `supervisor/scan.py` | the output reader (with `scanned_lines`), sections, plan and design review lines (`scan_review` selects them by the mode), the lines of a design session (`scan_design`: the epic path with `take_epic_file`, the result and end lines; `scan_draft_problems`: `draft-problems.md`), model and router selections, the runner line of a session that is gone (`sessioncarry.log_not_found`) |
 | `supervisor/limits.py` | rate-limit episodes and the wait after a limit exit |
 | `supervisor/login.py` | the pause of a login that stopped working: the question or the own prompt, the status checks, the end of the pause (`login-restored`) |
 | `supervisor/network.py` | the wait of a run whose CLI lost its network: the pauses, the tries, the 24-hour limit, the progress that ends the wait (`network-restored`) |
-| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (for a `queue_prompts` session, `queue: true`: a safety deadline of 3 x `runtime` that a queue question holds, and the supervisor decides an answer at it under the queue lock `questions.lock`, where `question add` checks that the prompt is open; it decides every answer at a deadline under the session lock `answer.lock`, where `answer`, `recommend`, `extend` and the queue delivery check the prompt and write, so a reply that one of them accepted is never replaced; under those locks it only puts the answer in the inbox, and it writes to the runner after it releases them), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`) |
+| `supervisor/prompts.py` | prompts, the inbox, answers, deadlines (for a `queue_prompts` session, `queue: true`: a safety deadline of 3 x `runtime` that a queue question holds, and the supervisor decides an answer at it under the queue lock `questions.lock`, where `question add` checks that the prompt is open; it decides every answer at a deadline under the session lock `answer.lock`, where `answer`, `recommend`, `extend` and the queue delivery check the prompt and write, so a reply that one of them accepted is never replaced; under those locks it only puts the answer in the inbox, and it writes to the runner after it releases them), `describe_prompt`, `fallback_answer`; the runner receipt of a queue answer (`take_answer`, `deliver`); the plan and design drafts (`extract_draft`, `problems_file`), the review context of a plan or design review (`review_prompt`, `review_plan_file`), the answers that the driver always gives itself (`own_answer`: no to "Continue with plan implementation?", `Stop here` to "Start the first story now?") |
 | `supervisor/progress.py` | plan progress, task starts and ends (`task-done` only with its commit), `task-waiting`, `all-tasks-done`, heartbeats, stalls, commits |
 | `supervisor/attention.py` | why the owner chat is needed (for a flow session no routine event), waking it (the flow's chat and one wake line per flow for a flow session), the line that waits for a pending wake-up (`left_to_wake_up`) or that the idle wake-up sends (`left_to_idle_wake`), the one line of a run that ended after the last wake line (`late_end`), lingering after the end, a later session of the same flow and step |
 | `supervisor/survive.py` | the loss checks of a live run: lost state records (restore, else write them from memory) and a lost worktree (report, stop, no restart); `leave_worktree` |

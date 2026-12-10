@@ -1,7 +1,9 @@
-"""Story 2 of the design step: the design sessions of the runner and the model key design_model."""
+"""Story 2 of the design step: the design sessions of the runner and the model key design_model.
+Story 3: the reference text of the design session."""
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    capabilities, cli, common, designsession, events, flows, ini, resumematch, sessions)
+    capabilities, cli, common, designsession, events, flows, ini, patterns, resumematch, sessions,
+    timing)
 
 
 class CodexFallbackArgs(unittest.TestCase):
@@ -451,6 +454,69 @@ class DriverReferenceText(unittest.TestCase):
                 row = self.row(start)
                 self.assertIn('`design create`', row)
                 self.assertIn('`design review`', row)
+
+
+class DesignSessionReferenceText(unittest.TestCase):
+    """Story 3: driver.md and response-times.md name the texts, keys and fields of the code."""
+
+    @classmethod
+    def setUpClass(cls):
+        refs = ROOT / 'autopilot/skills/autopilot/references'
+        cls.driver = (refs / 'driver.md').read_text(encoding='utf-8')
+        cls.times = (refs / 'response-times.md').read_text(encoding='utf-8')
+        cls.section = cls.driver.split('\n### The Design Session\n', 1)[1].split('\n## ', 1)[0]
+
+    def row(self, text, start):
+        rows = [line for line in text.splitlines() if line.startswith(start)]
+        self.assertEqual(len(rows), 1, start)
+        return rows[0]
+
+    def test_the_design_section_names_the_runner_texts_and_the_fields(self):
+        for part in (patterns.DESIGN_REVIEW_PICK_Q, patterns.START_STORY_Q, patterns.STOP_HERE,
+                     patterns.DRAFT_PROBLEMS_HEAD, patterns.DRAFT_READY, '━━━ Design Draft ━━━',
+                     'design epic written: <path>', 'draft-problems.md', '`problems_file`',
+                     '`epic_file`', '`draft_problems`', '`design-written`',
+                     '`design-review-done`', '`scanned_lines`', '`noun: design`',
+                     'the driver starts the stories itself', 'by: autopilot'):
+            with self.subTest(part=part):
+                self.assertIn(part, self.section)
+
+    def test_each_review_line_of_the_doc_is_a_design_line_and_never_a_plan_line(self):
+        review = self.row(self.section, '| Review lines |')
+        head = review.split(', and the warnings', 1)[0]  # the outcome lines come first
+        lines = [s for s in re.findall(r'`([^`]+)`', head) if s != 'review_revised']
+        self.assertEqual(len(lines), 6, lines)
+        for line in lines:
+            text = line.replace('(N)', '(3)')
+            with self.subTest(line=text):
+                self.assertTrue(patterns.DESIGN_REVIEW_LINE_RE.match(text))
+                self.assertFalse(patterns.REVIEW_LINE_RE.match(text))
+        for name in ('design review', 'design revision', 'epic file', 'epic format'):
+            with self.subTest(warning=name):
+                self.assertIn(f'`{name}`', review)
+                self.assertTrue(patterns.DESIGN_REVIEW_LINE_RE.match(f'warning: {name} x'))
+
+    def test_the_policy_rows_match_the_defaults_of_the_code(self):
+        wait, remind, _ = timing.POLICY['design']
+        design = self.row(self.times, '| `design` |')
+        self.assertIn(f'| {wait // 60} min | {remind // 60} min before |', design)
+        self.assertIn('━━━ Design Draft ━━━', design)
+        self.assertIn(patterns.DESIGN_REVIEW_PICK_Q, self.row(self.times, '| `review_pick` |'))
+        self.assertIn('design review', self.row(self.times, '| `review_apply` |'))
+        self.assertIn('`design` (60 min, reminder 15 min before)',
+                      self.row(self.section, '| Draft |'))
+
+    def test_the_reports_name_the_epic_file(self):
+        self.assertIn('`epic_file`', self.row(self.driver, '| `epic_file` | The epic of a design'))
+        self.assertIn('DONE · epic file: <path>', self.row(self.driver, '| `DONE · plan file'))
+        self.assertIn('`problems_file`', self.row(self.driver, '| `draft` | `draft_file`'))
+        for part in ('format problems: ', '--decision design --details-file ',
+                     '`design review: which reviewer`', '`epic: <path>`'):
+            with self.subTest(part=part):
+                self.assertIn(part, self.driver.split('## The `next` Report', 1)[1]
+                              .split('\n## ', 1)[0])
+        self.assertIn('| `epic_file` | The epic path of a design session stays',
+                      self.driver.split('### Resume and Recovery', 1)[1])
 
 
 if __name__ == '__main__':

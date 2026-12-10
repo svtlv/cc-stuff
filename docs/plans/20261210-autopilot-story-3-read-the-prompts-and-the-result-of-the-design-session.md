@@ -120,10 +120,10 @@ Nothing starts these sessions on its own yet (Story 4 does). The story only chan
 - Modify: `docs/designs/20261209-autopilot-ralphex-design-step.md` (rows 5 and 6; the Story 3 state is set by the flow, not here)
 - Modify: `docs/backlog/20261209-autopilot-design-session-headers.md`
 
-- [ ] `driver.md` has a Code Layout diagram and table checked by `tests/test_autopilot_layout.py` against the imports. Story 3 adds methods to `scan.py` (`scan_design`) and prompt fields, and no new module. Check that each module and method row of `driver.md` still matches the imports and `SUPERVISOR_METHODS`; add a row for any new method that the layout test requires, and update the row of `scan.py`
-- [ ] `driver.md`: describe the design draft (title, the `design` key, `draft-problems.md`, `problems_file`), the design review prompts and lines, the `Stop here` answer, and the state key `epic_file` (also in the state and `next` field lists)
-- [ ] `response-times.md`: the `design` row names the draft of a design session, and `review_pick` and `review_apply` name the design review. Keep the `design` key row (60 min, reminder 15 min) and the `AP next` field lists of `driver.md` (`epic_file`, `problems_file`) in sync with the tests: each key and field named in the docs appears in a test, and the tests of Tasks 2 and 3 name the same values
-- [ ] the epic table: write the settled answers of questions 5 and 6 with the name of this plan, as Stories 2 and 6 did
-- [ ] do not change `orchestrator.md`, `worker.md`, `hosts.md`, `report.md` or `SKILL.md` (Story 14)
-- [ ] run `python3 -m unittest tests.test_autopilot_layout tests.test_autopilot_design_session` (the layout test reads `driver.md`)
-- [ ] move this plan to `docs/plans/completed/` when all tasks are done
+- [x] `driver.md` has a Code Layout diagram and table checked by `tests/test_autopilot_layout.py` against the imports. Story 3 adds methods to `scan.py` (`scan_design`) and prompt fields, and no new module. Check that each module and method row of `driver.md` still matches the imports and `SUPERVISOR_METHODS`; add a row for any new method that the layout test requires, and update the row of `scan.py`
+- [x] `driver.md`: describe the design draft (title, the `design` key, `draft-problems.md`, `problems_file`), the design review prompts and lines, the `Stop here` answer, and the state key `epic_file` (also in the state and `next` field lists)
+- [x] `response-times.md`: the `design` row names the draft of a design session, and `review_pick` and `review_apply` name the design review. Keep the `design` key row (60 min, reminder 15 min) and the `AP next` field lists of `driver.md` (`epic_file`, `problems_file`) in sync with the tests: each key and field named in the docs appears in a test, and the tests of Tasks 2 and 3 name the same values
+- [x] the epic table: write the settled answers of questions 5 and 6 with the name of this plan, as Stories 2 and 6 did
+- [x] do not change `orchestrator.md`, `worker.md`, `hosts.md`, `report.md` or `SKILL.md` (Story 14)
+- [x] run `python3 -m unittest tests.test_autopilot_layout tests.test_autopilot_design_session` (the layout test reads `driver.md`)
+- [x] move this plan to `docs/plans/completed/` when all tasks are done (the runner moves it after its review phases, as for Story 2: a move now would break the plan path of the review)
