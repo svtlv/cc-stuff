@@ -106,6 +106,6 @@ All edits of `config-recipes.md` (and their text tests) belong to Task 2.
 
 ### Task 5: Update documentation
 
-- [ ] `autopilot/README.md`: no change (it already says `design_model` pins the design sessions; the "What Is New in 2.2.0" text belongs to Story 8)
-- [ ] `AGENTS.md` and `CLAUDE.md`: no change (no internal pattern changed)
-- [ ] if the work shows a real issue outside this scope, add one file to `docs/backlog/` and a line to its `README.md`
+- [x] `autopilot/README.md`: no change (it already says `design_model` pins the design sessions; the "What Is New in 2.2.0" text belongs to Story 8)
+- [x] `AGENTS.md` and `CLAUDE.md`: no change (no internal pattern changed)
+- [x] if the work shows a real issue outside this scope, add one file to `docs/backlog/` and a line to its `README.md` (none found, so no backlog item)
