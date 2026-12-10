@@ -39,16 +39,17 @@ Rules:
 - `revise_draft` writes no final line. The receipt of the supervisor (the `answer` line in the log
   of the session) proves that the runner got the changes, and `settle` then marks them `applied`.
   So a kill after the post gives no second answer, and an answer that no runner got loses no change.
-- The paths PLAN_READY and RUN are steps of the story plan: until then each one leaves its changes
-  open.
+- PLAN_READY and RUN are in `changerun`: the batch, the stop of the run, the decision that revises
+  the plan, the check and the commit.
 
-Layer: it imports `answers`, `changes`, `common`, `conductheal`, `conductprompt`, `conductrec`,
-`flows`, `guard` and `watch`. `conductor` and `conductstory` import it.
+Layer: it imports `answers`, `changerun`, `changes`, `common`, `conductheal`, `conductprompt`,
+`conductrec`, `flows`, `guard` and `watch`. `conductor` and `conductstory` import it.
 """
 from typing import NamedTuple, Optional
 
 from . import (
-    answers, changes, common, conductheal, conductprompt, conductrec, flows, guard)
+    answers, changerun, changes, common, conductheal, conductprompt, conductrec, flows, guard)
+from .changerun import to_plan_ready, to_run
 from .watch import answer_lock, answer_pending
 
 REFUSED, WAIT = 'refused', 'wait'
@@ -170,7 +171,8 @@ def route(conductor, rec, info):
         left = settle(flow, story['plan_session'], left, sid)
         batch = entry['phase'] is not None
         if batch and not holds(state, step_state, stage):
-            conductrec.update_change(flow, sid, batch=[], phase=None, session=None, done=[])
+            changerun.abandon(flow, sid, step, story, entry, left)
+            changerun.release(flow, sid)
             batch = False
         if batch:  # its own run is stopped: the batch goes on, not a new route
             path, reason = RUN if entry['session'] else PLAN_READY, None
@@ -213,7 +215,7 @@ def expand(flow, rec, info, found):
 
 # the paths -----------------------------------------------------------------------------------
 # Each one takes the open changes of the story (their views, oldest first) and returns True when it
-# wrote a step of one. to_plan_ready and to_run are stubs now: they leave the changes open.
+# wrote a step of one. to_plan_ready and to_run come from `changerun`.
 
 def to_story_text(conductor, info, sid, left):
     """TEXT: the story did not start, so each change is applied with no task: the text that `plan`
@@ -301,13 +303,3 @@ def reopen_design(flow):
     for view in changes.views(flow):
         if view['target'] == 'flow' and view['state'] == 'applied' and not view['stories']:
             changes.mark(flow, view['id'], 'recorded')
-
-
-def to_plan_ready(conductor, info, sid, left):
-    """PLAN_READY: the plan is ready and no run started, so only the plan file changes."""
-    return False
-
-
-def to_run(conductor, info, sid, left):
-    """RUN: stop the run after its task, revise the plan and resume the run."""
-    return False

@@ -10,7 +10,8 @@ applies it at the next safe point of its target. The record is append-only:
     story    the story id of the line, or null for the flow
     target   `story` or `flow`: what the user asked for. A change for the flow gets its own lines
              for each story that is not merged
-    task     the number of the plan task that holds an applied change
+    task     the number of the plan task that holds the change: in an `applied` line, or in an
+             `applying` line of a stopped run whose plan has the change already
     reason   the fixed class of a refusal (REASONS), never free text. The full reason is one entry
              of the flow log (kind `change`)
     t        the time of the line

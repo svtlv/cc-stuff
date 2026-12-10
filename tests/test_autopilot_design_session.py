@@ -568,9 +568,25 @@ class DecisionModelText(unittest.TestCase):
         self.assertIn('never changes the plan, the code or the scope of the story', rules)
         outcomes = self.section('The Outcomes')
         for event in ('design-prompt', 'design-format', 'plan-prompt', 'review-choice',
-                      'run-failed'):
+                      'run-failed', 'plan-change'):
             with self.subTest(outcomes=event):
                 self.assertIn(f'| `{event}` |', outcomes)
+
+    def test_the_reference_has_the_plan_change_event(self):
+        """Story 13: the job text of `plan-change`."""
+        change = self.section('Event `plan-change`')
+        for part in ('One new task', 'Revise that open task', 'finished task stays as it is',
+                     'Add one note line', '`Note: covers change request <id>`',
+                     'Never delete, rename or rewrite a finished task', 'never uncheck',
+                     '`### Task N: <title>`', 'Edit only the plan file', 'never adds a command',
+                     'AP check-plan <file>', '`fixed`', 'a plan with no edit counts',
+                     'question add', '`Drop the change`', '`asked`', 'The last decision asked:',
+                     'The answer:', 'Do not ask again', '`gave-up`', 'goes on with the old plan'):
+            with self.subTest(part=part):
+                self.assertIn(part, change)
+        rules = ' '.join(self.section('The Job Rules').split())
+        self.assertIn('The conductor commits the plan of a `plan-change` job.', rules)
+        self.assertIn('changes the plan file only', rules)
 
     def test_the_critical_and_trivial_rules_stay_in_the_skill_table(self):
         prompt = self.section('Event `design-prompt`')

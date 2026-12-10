@@ -123,6 +123,18 @@ class WhatIsMirrored(MirrorRepo):
         self.assertEqual(common.read_json(folder / 'decision.json'),
                          {'id': 'd1', 'state': 'running'})
 
+    def test_the_plan_copies_of_a_change_are_mirrored_and_restored(self):
+        flow = self.new_flow()
+        folder = self.state / 'flows' / flow / 'changes' / 'c1'
+        for sid in ('1', '2'):
+            common.atomic_write(folder / f'{sid}.md', b'# Plan\r\n')
+        mfolder = self.mirror / 'flows' / flow / 'changes' / 'c1'
+        self.assertEqual(self.files(mfolder), ['1.md', '2.md'])
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual(self.files(folder), ['1.md', '2.md'])
+        self.assertEqual((folder / '1.md').read_bytes(), b'# Plan\r\n')
+
     def test_a_new_short_log_never_replaces_the_long_mirror_log(self):
         flow = self.new_flow()
         folder = self.state / 'flows' / flow

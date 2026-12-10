@@ -5,8 +5,9 @@
 test_autopilot_conductor_story: a complex flow after `design start` with the stories 1, 2 (it needs
 1) and 3, and fake starts of their stages. `StoryText` tests the path of a story that did not start
 with the real `plancmd.start_plan`. `PlanSession` and `DesignSession` test the draft of a session
-(a `Supervisor` object with a fake runner) with whole passes of the conductor. The other paths of a
-change are stubs or mocks here: only the choice of the path and the refusals are tested.
+(a `Supervisor` object with a fake runner) with whole passes of the conductor. The paths of a ready
+plan and of a running run are mocks here: only the choice of the path and the refusals are tested
+(test_autopilot_change_run tests the batch of `changerun`).
 """
 import contextlib
 import io
@@ -925,7 +926,7 @@ class Owned(RouteCase):
 
 
 class Wiring(RouteCase):
-    """The place of the router in the pass of the conductor, and the stubs."""
+    """The place of the router in the pass of the conductor."""
 
     def test_the_router_runs_before_the_stages_of_the_stories(self):
         conductrec.update(self.flow, step='stories')
@@ -943,7 +944,7 @@ class Wiring(RouteCase):
             self.step()
         route.assert_not_called()
 
-    def test_each_stub_leaves_the_change_recorded(self):
+    def test_a_plan_session_with_no_draft_leaves_the_change_recorded(self):
         conductrec.update(self.flow, step='stories')
         for _ in range(2):
             self.assertIsNone(self.step())  # the stories go on to their plan sessions
@@ -953,10 +954,6 @@ class Wiring(RouteCase):
         self.assertEqual(sorted(sid for sid, _, _ in self.plans), ['1', '3'])
         self.assertEqual((self.lines(), changes.view(self.flow, cid)['state']), ([], 'recorded'))
         self.assertEqual(flows.flow_questions(self.flow), [])
-        for path in (PLAN_READY, RUN):
-            with self.subTest(path=path):
-                self.assertIs(getattr(changeapply, PATHS[path])(self.conductor, {}, '1', []),
-                              False)
 
 
 if __name__ == '__main__':
