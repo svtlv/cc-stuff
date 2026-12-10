@@ -27,11 +27,12 @@ driver state files (flows, sessions, decisions, questions, changes, update lines
 AP flow view --json        ◄── one snapshot with a schema version; the only reader of the state files
         │
         ├──► Claude Code: a mod in the autopilot plugin  (band above the prompt + pane)
+        ├──► Orca chat: a live HTML board in the chat (::orca-visual), written again by the driver
         ├──► Codex: a status line provider (MCP, /statusline)  (footer + /autopilot command text)
         └──► other hosts: a status card in the chat, posted only on a change (fallback)
 ```
 
-Each host row goes into the `HOSTS` table of `hostenv.py` with its live view and its fallback, as the layout rules require. No row needs Orca.
+Each host row goes into the `HOSTS` table of `hostenv.py` with its live view and its fallback, as the layout rules require. The Orca row is one optional adapter: no other host needs Orca.
 
 ### Claude Code: a mod (checked in the plugin-authoring API, build 2.1.340)
 
@@ -39,8 +40,17 @@ Each host row goes into the `HOSTS` table of `hostenv.py` with its live view and
 - A pane (`$.ui.open`), opened with `/autopilot:board` or a band button: the stories, the processes with model and effort, the questions, the change requests and the last update lines.
 - `$.clock.every(2000)` runs `AP flow view --json` (`$.process.run`) and writes the result to a `$.state` atom; the write redraws the band and the pane.
 - Buttons call driver commands only: answer the head question, stop after the task, show the log of one process.
-- Surfaces: terminal, desktop app, VS Code, mobile. A host that runs Claude Code as a program (for example an Orca chat) draws a band or a pane only if it attaches a surface: check this first.
+- Surfaces: terminal, desktop app, VS Code, mobile.
+- Tested 2026-12-10: the Orca chat (Claude Code started as `--output-format stream-json`, `CLAUDE_CODE_ENTRYPOINT=orca`) shows no mod UI: no band, no status line, no toast, no `$.ui.log` line. So the mod serves Claude Code hosts only.
 - A reload of the mod stops its `every` timers; `session.start` starts them again.
+
+### Orca chat: a live HTML board (tested 2026-12-10)
+
+- Orca shows an HTML file of `ORCA_CHAT_SCRATCH_DIR` inline when a reply holds `::orca-visual{file="<name>.html"}`.
+- Test: a background process wrote the same file again every 3 s (write to a temporary file, then `os.replace`). Orca showed each new write in the same place, and a timer in the page ran. So the board is live with no chat turn.
+- The page cannot make network requests, so it cannot read new data by itself: the driver (or a small helper process of the flow) writes the whole page again from the snapshot every 2 s, under 512 KB, with Orca's theme variables and fallback colors.
+- The visual stays where its message is and scrolls up with the chat. The orchestrator puts the same `::orca-visual` line at the end of each message that it sends anyway (about 20 tokens), so the newest message always has the live board.
+- Detect the host by `ORCA_CHAT_SCRATCH_DIR`; with no such variable, use another row.
 
 ### Codex: a custom status line (Codex CLI 0.175, `tui_extensions_statusline`)
 
@@ -71,9 +81,10 @@ Each host row goes into the `HOSTS` table of `hostenv.py` with its live view and
 
 - [ ] AP flow view --json gives one snapshot with a schema version: stories, processes with model and effort, questions, change requests and the last update lines
 - [ ] Claude Code: a mod in the autopilot plugin draws a band above the prompt and a pane (/autopilot:board), refreshed from the snapshot every 2 s
+- [ ] Orca chat: the driver writes the board page into ORCA_CHAT_SCRATCH_DIR again every 2 s, and the orchestrator ends each message with its ::orca-visual line
 - [ ] Codex: a status line provider draws the band text in the footer, with a setup step that tells the user to pick it in /statusline
 - [ ] Other hosts: flow next posts a short status card, only when the state changes
-- [ ] Each host's live view and fallback are rows of hostenv.HOSTS; nothing depends on Orca and nothing opens a second screen
+- [ ] Each host's live view and fallback are rows of hostenv.HOSTS; only the optional Orca row uses Orca and nothing opens a second screen
 - [ ] With a live view, flow next wakes the chat only for questions, failures, lost workers, limits and the end of the flow
 - [ ] Buttons answer the head question, stop after the task and show a process log; each only calls an existing driver command
 - [ ] No view makes a model or agrouter call
