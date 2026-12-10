@@ -46,9 +46,9 @@ Rules:
 - The stop path writes the record `stopped`, releases the claim and the lease, and only then
   calls `flowcmd.stop_flow`, which waits for no active claim.
 
-Layer: it imports `common`, `conductlaunch`, `conductlease`, `conductprompt`, `conductrec`,
-`conductstory`, `decide`, `design`, `designsession`, `designstart`, `epicexplain`, `flowcmd`,
-`flows`, `guard`, `jobs`, `questions`, `timing`, `watch` and `watchdogjob`. Only `cli`
+Layer: it imports `changeapply`, `common`, `conductlaunch`, `conductlease`, `conductprompt`,
+`conductrec`, `conductstory`, `decide`, `design`, `designsession`, `designstart`, `epicexplain`,
+`flowcmd`, `flows`, `guard`, `jobs`, `questions`, `timing`, `watch` and `watchdogjob`. Only `cli`
 imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
 """
 import contextlib
@@ -59,9 +59,9 @@ import sys
 import time
 
 from . import (
-    common, conductlaunch, conductlease, conductprompt, conductrec, conductstory, decide, design,
-    designsession, designstart, epicexplain, flowcmd, flows, guard, jobs, questions, timing,
-    watchdogjob)
+    changeapply, common, conductlaunch, conductlease, conductprompt, conductrec, conductstory,
+    decide, design, designsession, designstart, epicexplain, flowcmd, flows, guard, jobs, questions,
+    timing, watchdogjob)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
@@ -193,6 +193,7 @@ class Conductor:
             if rec.get('design_session'):  # stop --after-task: the session can still wait
                 conductprompt.unhold(self.flow, guard.newest(rec['design_session']), rec)
             conductstory.unhold(self.flow, rec)
+            changeapply.route(self, rec, info)  # a stopping flow refuses its open changes
             return self.result('quiet', reason=f"the flow is {(info or {}).get('state')}")
         rec = conductrec.read(self.flow) or conductrec.update(self.flow)
         if rec['state'] in conductrec.FINAL:
@@ -200,6 +201,7 @@ class Conductor:
         if rec.get('ask'):
             return self.wait_ask(rec)
         if rec.get('step') == 'stories':  # before the review: its question and verdict stay
+            changeapply.route(self, rec, info)  # before a story starts: its text gets the changes
             return conductstory.conduct(self, rec, info)
         if rec.get('step') == 'start':
             return self.start_epic(rec, info)

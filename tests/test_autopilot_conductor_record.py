@@ -374,6 +374,50 @@ class StoryRecord(TempCase):
         self.assertNotEqual(conductrec.progress_mark(conductrec.read(FLOW)), before)
 
 
+class ChangeProgress(TempCase):
+    """The change map of the record (Story 13): change and update_change."""
+
+    def setUp(self):
+        super().setUp()
+        self.make_flow()
+
+    def test_a_story_with_no_change_has_each_field_at_its_default(self):
+        for rec in (None, {}, {'changes': None}, conductrec.update(FLOW, step='stories')):
+            with self.subTest(rec=rec):
+                self.assertEqual(conductrec.change(rec, '1'), conductrec.CHANGE_DEFAULTS)
+        entry = conductrec.change(None, '1')
+        entry['wanted'].append('c1')  # a copy: the defaults stay empty
+        entry['refs']['c1'] = 'ref'
+        self.assertEqual((conductrec.CHANGE_DEFAULTS['wanted'],
+                          conductrec.CHANGE_DEFAULTS['refs']), ([], {}))
+
+    def test_update_change_keeps_each_other_field_and_story(self):
+        conductrec.update_story(FLOW, '1', stage='run', run_session='r1')
+        conductrec.update_change(FLOW, '1', wanted=['c1', 'c2'], refs={'c1': 'flow.d1'})
+        conductrec.update_change(FLOW, '2', wanted=['c2'])
+        out = conductrec.update_change(FLOW, '1', batch=['c1'], phase='stopping', session='r1')
+        self.assertEqual(out, {'wanted': ['c1', 'c2'], 'batch': ['c1'], 'phase': 'stopping',
+                               'session': 'r1', 'done': [], 'refs': {'c1': 'flow.d1'}})
+        rec = conductrec.read(FLOW)
+        self.assertEqual(rec['changes']['1'], out)
+        self.assertEqual(conductrec.change(rec, '2')['wanted'], ['c2'])
+        self.assertEqual(conductrec.story(rec, '1')['run_session'], 'r1')
+
+    def test_a_bad_phase_is_refused_and_a_bad_map_is_replaced(self):
+        conductrec.update(FLOW, changes=None)
+        for phase in (*conductrec.CHANGE_PHASES, None):
+            self.assertEqual(conductrec.update_change(FLOW, '1', phase=phase)['phase'], phase)
+        with self.assertRaises(ValueError):
+            conductrec.update_change(FLOW, '1', phase='merged')
+        self.assertIsNone(conductrec.change(conductrec.read(FLOW), '1')['phase'])
+
+    def test_a_change_is_progress_for_the_restart_budget(self):
+        self.assertIn('changes', conductrec.PROGRESS)
+        before = conductrec.progress_mark(conductrec.update(FLOW, step='stories'))
+        conductrec.update_change(FLOW, '1', wanted=['c1'])
+        self.assertNotEqual(conductrec.progress_mark(conductrec.read(FLOW)), before)
+
+
 class Mirrored(unittest.TestCase):
     def test_the_mirror_lists_the_record(self):
         self.assertIn(conductrec.RECORD, mirror.MIRRORED['flows'][1])

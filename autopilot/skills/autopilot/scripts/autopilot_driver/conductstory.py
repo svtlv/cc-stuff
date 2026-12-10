@@ -52,10 +52,9 @@ Rules:
   pass gets the stage `ended` before the record is `done`.
 - The conductor reads the sessions through their `state.json` only. It calls no `wake.deliver`.
 
-Layer: it imports `common`, `conductfail`, `conductprompt`, `conductrec`, `decide`,
-`flowdone`, `flows`, `guard`, `plancheck`, `plancmd`, `questions`, `runcmd`, `steps` and
-`watch`. Only
-`conductor` imports it.
+Layer: it imports `changeapply` (a story that a change request owns waits), `common`,
+`conductfail`, `conductheal`, `conductprompt`, `conductrec`, `decide`, `flowdone`, `flows`, `guard`,
+`plancheck`, `plancmd`, `questions`, `runcmd`, `steps` and `watch`. Only `conductor` imports it.
 """
 import contextlib
 import functools
@@ -64,8 +63,8 @@ from pathlib import Path
 import sys
 
 from . import (
-    common, conductfail, conductheal, conductprompt, conductrec, decide, flowdone, flows, guard,
-    plancheck, plancmd, questions, runcmd, steps)
+    changeapply, common, conductfail, conductheal, conductprompt, conductrec, decide, flowdone,
+    flows, guard, plancheck, plancmd, questions, runcmd, steps)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the sender of a driver question of the conductor: `driver`
@@ -268,7 +267,7 @@ def begin(flow, sid, story, again, ready=True):
 def visit(conductor, sid, step, story, rec, info, ready):
     """One step of the story sid; None, or the result of the stop path."""
     flow = conductor.flow
-    if end_stage(flow, sid, story, step):
+    if end_stage(flow, sid, story, step) or changeapply.owns(flow, sid):
         return None
     if story['ask']:
         return wait_ask(conductor, sid, story)

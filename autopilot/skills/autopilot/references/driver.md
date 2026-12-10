@@ -2266,6 +2266,7 @@ autopilot.py
   └─► cli
         conductor
         conductstory
+        changeapply
         conductfail · conductheal
         setupcli · waitcli · decidecli · conductprompt
         wakecmd
@@ -2407,6 +2408,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `waitcli.py` | the parsers of `flow wake` and `flow handoff`; only `cli` imports it |
 | `decidecli.py` | the debug commands of the decision model and their parsers (Story 10): `decide start`, `decide wait` and `decide show`; only `cli` imports it |
 | `changecli.py` | the commands of the change requests and their parsers (Story 13): `change add`, `change list` and `change show`; only `show` prints the text; only `cli` imports it |
+| `changeapply.py` | the router of the change requests in the conductor (Story 13): `route` is one pass over the open changes, called in the step `stories` before the stages of the stories, and once for a stopping flow; `expand` writes the change ids that each story has to get into `changes` of `conductor.json` (a change for the flow: each story that is not merged); the pure function `target_of` gives the path of one story from the state of the flow, the state and the stage of the story and its newest session (`session_of`): a refusal with a fixed reason class (`flow-stopping`, `story-merged`, `run-finished`), the story text, the plan session, the ready plan, the running run, or a wait that writes no line; `owns` keeps the stages of `conductstory` off a story while a batch of changes is in progress; it imports `changes`, `conductheal`, `conductprompt`, `conductrec`, `flows`, `guard` and `watch`; `conductor` and `conductstory` import it |
 | `changes.py` | the change requests of a flow (Story 13): the append-only record `changes.jsonl` (in the state mirror), the ids `c<N>` under `changes.lock`, the checks before a write (`check_text`: empty, too long or a secret; `known_story`; `refusal`: `story-merged` or `flow-stopping`), the new line of a change (`mark`), a refusal with its full reason in the flow log (`refuse`, one entry of the kind `change`), the update lines of `flow next` (`update_lines`: fixed text, ids, the task number and the reason class; the cursor is the count `changes` of the flow's `seen.json`), the views folded from the lines (`views`, `view`, `brief` with no text, `pending`) and the fixed reason classes (`REASONS`); it imports `common`, `conductrec`, `decidejob`, `flowdone`, `flows`, `ini` and `timing` |
 | `handoff.py` | `flow handoff`: the record on the claim of a worker (`record`), when it needs a worker again (`due`, `needed`), the lookups of its CI waits (`poll_checks`), the sessions that the driver waits for (`driver_waits`) and the stories with no work left (`step_ended`); `flowwatch`, `recover` and `waitcli` import it |
 | `hooks.py` | the Stop hook, `hook` (runs and flows that need a chat, the account of the chat and its change) |
