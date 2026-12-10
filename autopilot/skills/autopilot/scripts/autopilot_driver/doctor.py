@@ -138,6 +138,19 @@ def tracked_state(repo, path):
     return 'untracked' if out.startswith('??') else 'modified'
 
 
+def source_of(key, glob, local):
+    """Where the value of a runner key comes from: `local`, `global` or `default`."""
+    return 'local' if key in local else 'global' if key in glob else 'default'
+
+
+def phase_sources(global_paths, local_paths):
+    """{key: source} of each phase model key that a config file sets. The caller gives the paths,
+    because `doctor` honors `--config-dir` and `config-summary` does not."""
+    glob, local = runner_settings(global_paths), runner_settings(local_paths)
+    return {key: source_of(key, glob, local) for key in PHASE_MODEL_KEYS
+            if key in glob or key in local}
+
+
 def cmd_config_summary(args):
     """Current repository setup, property by property, with where each value comes from."""
     repo = common.git_root()
@@ -148,8 +161,7 @@ def cmd_config_summary(args):
     eff = runner_settings(cpaths)
 
     def prop(key, default=None):
-        source = 'local' if key in local else 'global' if key in glob else 'default'
-        return {'value': eff.get(key, default), 'source': source}
+        return {'value': eff.get(key, default), 'source': source_of(key, glob, local)}
 
     executor = capabilities.executor_of(eff)
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
@@ -418,6 +430,7 @@ def cmd_doctor(args):
             'design_model', 'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
             'external_review_tool', 'wait_on_limit', 'idle_timeout', 'plans_dir') if k in cfg},
         'uses_router': ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', ''),
+        'phase_sources': phase_sources(cpaths[:1], cpaths[1:]),
     }
     executor = cfg.get('executor') or 'claude'
     info['cli_config']['executor'] = executor

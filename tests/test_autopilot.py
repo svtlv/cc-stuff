@@ -1688,6 +1688,87 @@ class ResponsePolicy(unittest.TestCase):
             self.assertGreater(chunk['left_s'], 3500)
 
 
+class DesignModelSource(unittest.TestCase):
+    """`doctor` and `config-summary` show the value and the source of `design_model`.
+
+    Every test uses its own temporary folders for the repository, the configs and the state.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = (self.base / 'repo').resolve()
+        (self.repo / '.ralphex').mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        self.glob = self.base / 'global'
+        self.glob.mkdir()
+        self.env = dict(os.environ, RALPHEX_CONFIG_DIR=str(self.glob),
+                        AGROUTER_CONFIG_DIR=str(self.base / 'router'),
+                        AUTOPILOT_STATE_DIR=str(self.base / 'state'),
+                        AUTOPILOT_CONFIG=str(self.base / 'no-autopilot-config'),
+                        AUTOPILOT_NO_ROUTER='1', PYTHONUTF8='1',
+                        **autopilot_ready.NO_SANDBOX_CHECK)
+
+    def ap(self, *args, cwd=None):
+        res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=cwd or self.repo,
+                             env=self.env, capture_output=True, text=True, encoding='utf-8',
+                             timeout=60)
+        self.assertTrue(res.stdout.strip(), res.stderr)
+        return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def doctor(self, *flags, cwd=None):
+        return self.ap('doctor', '--json', *flags, cwd=cwd)['cli_config']
+
+    def test_doctor_shows_the_value_and_the_source_of_each_phase_key(self):
+        (self.glob / 'config').write_text('plan_model = opus:high\n')
+        (self.repo / '.ralphex/config').write_text('design_model = :\n')
+        cli = self.doctor()
+        self.assertEqual(cli['effective']['design_model'], ':')
+        self.assertEqual(cli['phase_sources'], {'plan_model': 'global', 'design_model': 'local'})
+
+    def test_a_local_value_wins_over_a_global_one_in_the_source(self):
+        (self.glob / 'config').write_text('design_model = opus:high\n')
+        (self.repo / '.ralphex/config').write_text('design_model = :\n')
+        self.assertEqual(self.doctor()['phase_sources'], {'design_model': 'local'})
+
+    def test_doctor_outside_a_repository_has_no_local_source(self):
+        (self.glob / 'config').write_text('design_model = opus:high\n')
+        elsewhere = self.base / 'elsewhere'
+        elsewhere.mkdir()
+        cli = self.doctor(cwd=elsewhere)
+        self.assertEqual(cli['effective']['design_model'], 'opus:high')
+        self.assertEqual(cli['phase_sources'], {'design_model': 'global'})
+
+    def test_doctor_reads_the_config_dir_of_the_runner_flags(self):
+        other = self.base / 'other'
+        other.mkdir()
+        (other / 'config').write_text('design_model = sonnet:\n')
+        cli = self.doctor('--', '--config-dir', str(other))
+        self.assertEqual(cli['effective']['design_model'], 'sonnet:')
+        self.assertEqual(cli['phase_sources'], {'design_model': 'global'})
+
+    def test_config_set_and_unset_move_the_source_of_design_model(self):
+        out = self.ap('config-set', '.ralphex/config', 'design_model', '--value', ':')
+        self.assertNotIn('error', out)
+        self.assertIn('design_model = :', (self.repo / '.ralphex/config').read_text())
+        phase = self.ap('config-summary')['phases']['design_model']
+        self.assertEqual((phase['value'], phase['source'], phase['mode']),
+                         (':', 'local', 'routed'))
+        self.ap('config-unset', '.ralphex/config', 'design_model')
+        phase = self.ap('config-summary')['phases']['design_model']
+        self.assertEqual((phase['value'], phase['source']), (None, 'default'))
+
+    def test_both_commands_name_a_design_model_of_the_other_executor(self):
+        for text, key in (('executor = codex\ndesign_model = opus:high\n', 'opus:high'),
+                          ('design_model = gpt-5.2\n', 'gpt-5.2')):
+            (self.glob / 'config').write_text(text)
+            problems = self.doctor()['spec_problems']
+            issues = self.ap('config-summary')['issues']
+            for found in (problems, issues):
+                self.assertTrue(any(f'design_model = {key}' in p for p in found), found)
+
+
 class Reconfigure(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
