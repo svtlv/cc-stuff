@@ -28,7 +28,8 @@ FENCE = 'AUTOPILOT_MIRROR_FENCE'
 # whose files are all mirrored
 MIRRORED = {
     'flows': ('flow.json', ('flow.json', 'decisions.jsonl', 'backlog.json', 'seen.json',
-                            'accepted-design.md', 'wake.json'), ('questions', 'ops', 'backlog')),
+                            'accepted-design.md', 'wake.json', 'conductor.json'),
+              ('questions', 'ops', 'backlog')),
     'sessions': ('session.json', ('session.json', 'state.json', 'decisions.jsonl', 'guard.json',
                                   'switch.json', 'chat-account.json'), ('ops',)),
 }

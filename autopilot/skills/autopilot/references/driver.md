@@ -1466,7 +1466,7 @@ The driver copies the records of each flow and session into
 
 | Folder | Mirrored |
 |---|---|
-| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`, `wake.json`, and each `decisions/<id>/` folder of a decision model (`job.md`, `out/result.json`, `decision.json`) |
+| `flows/<flow>/` | `flow.json`, `questions/`, `decisions.jsonl`, `backlog.json`, `ops/`, `seen.json`, `accepted-design.md`, `backlog/`, `wake.json`, `conductor.json`, and each `decisions/<id>/` folder of a decision model (`job.md`, `out/result.json`, `decision.json`) |
 | `sessions/<id>/` | `session.json`, `state.json`, `decisions.jsonl`, `guard.json`, `switch.json`, `chat-account.json`, `ops/` |
 
 Leases, locks and the `watchdog/` folder are not mirrored. `cli` imports `mirror`, which puts its
@@ -2065,7 +2065,7 @@ autopilot.py
         configchanges · userconfig
         capabilities · publish · templates · configvalid
         readiness
-        backlog · chataccount · gitlock · events · guard · flowdone · designmove
+        backlog · chataccount · gitlock · events · guard · flowdone · designmove · conductrec
         flows
         design
         uncommitted · decidejob · decidelaunch
@@ -2187,6 +2187,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `rebuild.py` | `flow rebuild`: the restore from the mirror, else a COMPLEX flow written again from its epic and story branches |
 | `flowdone.py` | the end of a flow: the state `done` (`close`, `close_epic`, `close_run`), the launch or question that opens it again (`reopen`), the test of a finished flow (`flow_finished`), `flow done` and `mark-reported` with their parsers |
 | `designmove.py` | the move of a finished epic to `docs/designs/completed/` in `design publish` (`complete`): its links, its commit and its path in `flow.json`; the undo of a move that a kill stopped (`take_back`) |
+| `conductrec.py` | the conductor record of a flow (Story 4, `conductor.json`: `pid`, `token`, `state`, `stage`, `step`, `design_session`, `superseded`, `handled`, `check`, `explain`, `review_qid`): `read`, the change under its lock (`edit`, `update`), the live test of the conductor (`alive`: the pid and its start token) and the restart test of the watchdog (`restart_due`: an active complex flow that is not finished, a record that is not `done` or `stopped`, a dead conductor); it imports only `common` and `flows` |
 | `flowcmd.py` | `flow start`, `flow kind`, `flow publish-choice`, `flow status`, `flow claim`, `flow release`, `flow stop` (`stop_flow`, `settle_stop`), `flow cleanup`, `design check` (with the lease), `design step` |
 | `routerlog.py` | the agrouter pids of a session's runner process tree, and the lines of a shared agrouter log that belong to one session |
 | `report.py` | the final report: sessions, steps, router selections, account switches, limit waits, Git |
