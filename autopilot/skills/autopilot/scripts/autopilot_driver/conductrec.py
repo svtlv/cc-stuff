@@ -12,6 +12,8 @@ same step and asks no answered prompt again:
     handled         prompt key: the decision ref or the question id of that prompt
     check, explain  the `design check` verdict and the path of `epic-explain.md`
     review_qid      the design-review question
+    ask             the open driver question of the conductor: {qid, why, session}
+    stop_reason     why the stop path ran (state `stopped`)
     updated         the time of the last write
 
 The record is in the state mirror (`mirror.MIRRORED`). Each change reads it again under its own
@@ -31,7 +33,8 @@ STATES = ('running', 'waiting', 'done', 'stopped')
 FINAL = ('done', 'stopped')  # a record that no restart continues
 DEFAULTS = {'pid': None, 'token': None, 'state': 'running', 'stage': None, 'step': None,
             'design_session': None, 'superseded': [], 'handled': {}, 'check': None,
-            'explain': None, 'review_qid': None, 'updated': None}
+            'explain': None, 'review_qid': None, 'ask': None, 'stop_reason': None,
+            'updated': None}
 
 
 def path(flow):
