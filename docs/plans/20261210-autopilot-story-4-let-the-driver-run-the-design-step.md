@@ -148,12 +148,12 @@ Open questions of this story, settled here:
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] with `driver_steps = on` and a fake runner, one flow goes from a task to the ready stories with no worker and no chat: a trivial prompt is answered with the `⏩` line, a critical prompt is a queue question with a recommendation, the draft question uses the `design` time, the design-review question has `epic-explain.md`, and a yes runs `design start`
-- [ ] the kill test and `tests/test_autopilot_conductor.py` exist in `INTEGRATION` and cover a kill in the middle of the session (CI runs them)
-- [ ] with the key off nothing changes (the 2.1.0 worker path is the same)
-- [ ] run the unit run: `python3 scripts/run_tests.py`
-- [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] check that no test touched the real state folder, a real flow or another worktree (the fences are on in each new test file)
+- [x] with `driver_steps = on` and a fake runner, one flow goes from a task to the ready stories with no worker and no chat: a trivial prompt is answered with the `⏩` line, a critical prompt is a queue question with a recommendation, the draft question uses the `design` time, the design-review question has `epic-explain.md`, and a yes runs `design start` (`FullPath.test_a_task_reaches_the_ready_stories` and the other non-process classes of `tests.test_autopilot_conductor`: 38 tests pass)
+- [x] the kill test and `tests/test_autopilot_conductor.py` exist in `INTEGRATION` and cover a kill in the middle of the session (CI runs them) (both are in `INTEGRATION` with their reasons; `KillAndRestart` kills after a handled prompt and after the review question; not run locally: CI runs them)
+- [x] with the key off nothing changes (the 2.1.0 worker path is the same) (`flowcmd` starts the conductor only when `timing.driver_steps()` is on, the watchdog pass reads only flows with a `conductor.json`; `Gate.test_the_key_off_starts_no_conductor_and_the_status_is_as_before` passes)
+- [x] run the unit run: `python3 scripts/run_tests.py` (2634 tests in 55 files, 0 failed runs, 1 Windows-only skip)
+- [x] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot` (both pass; the only warning is the old missing icon)
+- [x] check that no test touched the real state folder, a real flow or another worktree (the fences are on in each new test file) (each new test file imports `autopilot_fence` and uses its own temporary state; the unit run with sentinel `AUTOPILOT_STATE_DIR` and `AUTOPILOT_MIRROR_FENCE` folders left both empty and the worktree clean)
 
 ### Task 8: Update documentation
 
