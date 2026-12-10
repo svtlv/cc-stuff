@@ -162,6 +162,15 @@ class Starts(FixCase):
         self.assertEqual(self.handle(), WAIT)
         self.assertEqual((self.decision(ref)['state'], len(self.launch.calls)), ('running', 1))
 
+    def test_a_flow_that_stops_before_the_start_gets_no_decision(self):
+        def stops(flow):  # after the first look of `handle` at the flow
+            self.edit_flow_json(flow, state='stopping')
+            return 0
+        with mock.patch.object(decide, 'flow_starts', stops):
+            self.assertEqual(self.handle(), WAIT)
+        self.assertEqual((self.decisions(), self.cycle()['refs'], self.asks), ([], [], []))
+        self.assertEqual(self.launch.calls, [])
+
 
 class Fixed(FixCase):
     """`fixed`: the driver checked the real state."""

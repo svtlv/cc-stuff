@@ -192,13 +192,31 @@ Settled open question (recorded in the epic in the last task):
 
 ### Task 8: Verify acceptance criteria
 
-- [ ] run `python3 scripts/run_tests.py` (the unit run) and `python3 scripts/validate_plugins.py`
-- [ ] check each point of "Done when" of Story 12 against a test by name, and fix a gap: story passes publish, CI and merge with no worker; failed CI gets a fix and a second publish, or a queue question; a conflict starts its event; no `gh` merges with no CI wait; the last merge opens the epic pull request and the flow is `done`; a kill in each stage restarts with no second publish or merge
-- [ ] check that `scripts/run_tests.py` lists `tests/test_autopilot_conductor_end_git.py` in `INTEGRATION` with a reason (`grep -n conductor_end_git scripts/run_tests.py`), and that the unit run does not run it
-- [ ] check that the change of `AGENTS.md` is one added line (`git diff --stat AGENTS.md`): it is a shared-edit file with Story 13
-- [ ] check that only the tests of the end stages remove `AUTOPILOT_END_STAGES`, and that the `StoryCase` tests and the kill file still use the value `off` from `autopilot_fence`
-- [ ] check that `wc -l` of `conductstory.py` is 600 or fewer, that `conductor.py`, `sessions.py` and `cli.py` are unchanged, and that no test touches the real state folder, `~/.claude.json` or the real mirror (each new test file imports `autopilot_fence` before the driver)
-- [ ] check the coverage of the new modules (`conductend`, `conductci`, `conductfix`, `conductpr`) with the standard `trace` module (80% or more) and add a test for a gap
+- [x] run `python3 scripts/run_tests.py` (the unit run) and `python3 scripts/validate_plugins.py`
+- [x] check each point of "Done when" of Story 12 against a test by name, and fix a gap: story passes publish, CI and merge with no worker; failed CI gets a fix and a second publish, or a queue question; a conflict starts its event; no `gh` merges with no CI wait; the last merge opens the epic pull request and the flow is `done`; a kill in each stage restarts with no second publish or merge
+- [x] check that `scripts/run_tests.py` lists `tests/test_autopilot_conductor_end_git.py` in `INTEGRATION` with a reason (`grep -n conductor_end_git scripts/run_tests.py`), and that the unit run does not run it
+- [x] check that the change of `AGENTS.md` is one added line (`git diff --stat AGENTS.md`): it is a shared-edit file with Story 13
+- [x] check that only the tests of the end stages remove `AUTOPILOT_END_STAGES`, and that the `StoryCase` tests and the kill file still use the value `off` from `autopilot_fence`
+- [x] check that `wc -l` of `conductstory.py` is 600 or fewer, that `conductor.py`, `sessions.py` and `cli.py` are unchanged, and that no test touches the real state folder, `~/.claude.json` or the real mirror (each new test file imports `autopilot_fence` before the driver)
+- [x] check the coverage of the new modules (`conductend`, `conductci`, `conductfix`, `conductpr`) with the standard `trace` module (80% or more) and add a test for a gap
+
+➕ Results of this task:
+- The unit run passes: 3003 tests in 63 files, 1 skipped (Windows only), 0 failed. `validate_plugins.py` passes. No code of the driver changed.
+- The tests of each "Done when" point (`end` = `test_autopilot_conductor_end`, `git` = `test_autopilot_conductor_end_git`, `kill` = `test_autopilot_conductor_kill`):
+
+| Point | Tests |
+|---|---|
+| publish, CI and merge with no worker | `end` `Passes.test_publish_ci_and_merge_then_the_dependent_story_starts`; `git` `Scenario.test_two_stories_with_a_ci_fix_reach_the_epic_pull_request` |
+| failed CI: a fix and a second publish | `end` `Checks.test_failed_checks_get_a_fix_a_second_publish_and_the_merge`; `git` the same scenario |
+| failed CI: a queue question | `end` `Checks.test_failed_checks_can_ask_the_user`, `Checks.test_two_failed_fixes_give_the_critical_question_and_try_again_a_new_cycle` |
+| a conflict starts its event | `end` `Merges.test_a_conflict_starts_one_decision_with_its_facts`; `git` `Scenario.test_a_conflict_of_two_stories_gets_its_decision_and_merges` |
+| no `gh`: a merge with no CI wait | `end` `Passes.test_no_gh_merges_with_no_ci_wait`; `git` `Scenario.test_no_gh_merges_with_no_ci_wait` |
+| the last merge opens the epic pull request, the flow is `done` | `end` `Epic.test_the_last_merge_opens_the_request_and_ends_the_flow`; `git` the first scenario |
+| a kill in each stage | `end` `Kills` (13 tests); `git` `KilledWithRealGit`; `kill` `EndKill` (CI runs it, not run here) |
+
+- `AUTOPILOT_END_STAGES` is removed only in `EndCase`, `EndGitCase`, `EndKill` and in the tests of the switch itself (`EndRule.end_stages_on` in `test_autopilot_conductor_story`). `StoryCase` and the other classes of the kill file keep `off`.
+- `conductstory.py` has 564 lines. `conductor.py`, `sessions.py` and `cli.py` have no change. `AGENTS.md` has one added line. The list of the real flows and sessions was the same before and after the runs.
+- Coverage (`trace`): `conductend` 99%, `conductfix` 98%, `conductci` 97%, `conductpr` 97%. Three uncovered guards got a test: a flow that stops during a refused publish, a flow that stops before a decision start, and a session that starts after the look at the live sessions.
 
 ### Task 9: Documentation
 

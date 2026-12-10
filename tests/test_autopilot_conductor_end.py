@@ -457,6 +457,17 @@ class Publishes(EndCase):
         self.advance()
         self.assertEqual((self.stage(), len(self.publishes)), ('ci', 2))
 
+    def test_a_flow_that_stops_during_a_refused_publish_gets_no_question(self):
+        self.ran()
+
+        def stops():
+            self.edit_flow_json(self.flow, state='stopping')
+            common.die('git push failed')
+        self.publish_results = [stops]
+        self.assertEqual(self.advance()['conductor'], 'quiet')
+        self.assertEqual((self.stage(), self.story()['ask'], self.open_questions()),
+                         ('ran', None, []))
+
     def test_a_publish_with_no_request_asks(self):
         def no_request():  # gh refused to create it: the push is recorded
             flows.record_step(self.flow, '1', published_sha='s', drop=publish.NO_PR,
@@ -1277,6 +1288,16 @@ class Epic(EndCase):
         self.end(live)
         self.is_done(self.step())
         self.assertEqual(self.record()['epic'], {'pr': EPIC_PR, 'ask': None})
+        self.assertEqual(len(self.epics), 1)
+
+    def test_a_session_that_starts_after_the_look_keeps_the_flow_open(self):
+        self.last_story()
+        live = self.live()
+        with mock.patch.object(conductend, 'live_sessions', return_value=[]):  # an older look
+            self.assertIsNone(self.merge_last())
+        self.epic_asked('epic-publish')
+        self.end(live)
+        self.is_done(self.step())
         self.assertEqual(len(self.epics), 1)
 
     def test_try_again_with_a_live_session_asks_again_and_publishes_no_second_time(self):
