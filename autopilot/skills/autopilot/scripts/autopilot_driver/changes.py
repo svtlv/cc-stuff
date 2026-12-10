@@ -11,12 +11,14 @@ applies it at the next safe point of its target. The record is append-only:
     target   `story` or `flow`: what the user asked for. A change for the flow gets its own lines
              for each story that is not merged
     task     the number of the plan task that holds an applied change
-    reason   the fixed class of a refusal (REASONS), never free text
+    reason   the fixed class of a refusal (REASONS), never free text. The full reason is one entry
+             of the flow log (kind `change`)
     t        the time of the line
 
 No line stores a state twice: `view` folds the lines of one change. The text is user text. It is
 bounded and checked for a secret before any write, and only `view` (`change show`) and the paths
-that apply the change read it: `brief` drops it for each other output.
+that apply the change read it: `brief` drops it for each other output. `flow next` shows each new
+line once (`update_lines`): fixed text, the ref, the story, the task number and the reason class.
 
 Layer: it imports nothing of the conductor but its record (`conductrec`), so `flow next`, `plan`
 and the conductor all read the changes from here.
@@ -76,6 +78,31 @@ def mark(flow, cid, state, story=None, task=None, reason=None):
             reason)
 
 
+def refuse(flow, cid, reason, why, story=None):
+    """Refuse a known change for the story (None: for what the user named): its `refused` line with
+    the fixed class, and the full reason `why` in the flow log.
+
+    The log comes first. A kill between the two leaves the change open, and the next call finds
+    the entry of the log, so it writes no second one.
+    """
+    if reason not in REASONS:  # before the log entry: `mark` writes nothing then
+        raise ValueError(f'bad reason class {reason!r}')
+    sid = view(flow, cid)['story'] if story is None else story
+    _log_refusal(flow, cid, sid, reason, why)
+    mark(flow, cid, 'refused', sid, reason=reason)
+
+
+def _log_refusal(flow, cid, sid, reason, why):
+    """One entry of the flow log for each refused change and story."""
+    folder, ref = common.flow_dir(flow), ref_of(flow, cid)
+    if any(d.get('kind') == 'change' and (d.get('change'), d.get('story')) == (ref, sid)
+           for d in common.read_jsonl(folder / 'decisions.jsonl')):
+        return
+    common.log_decision(folder, kind='change', by='autopilot', change=ref, story=sid,
+                        text=f'{_name(flow, cid, sid)} · refused: {reason}',
+                        reason=common.one_line(why))
+
+
 def add(flow, story, text):
     """Record a change of the story (None: of the flow); its view. FlowError: nothing is written.
 
@@ -90,7 +117,7 @@ def add(flow, story, text):
                               f'only in a complex flow; {MANUAL}')
     check_text(text, repo)
     sid = known_story(flow, info, story)
-    reason = refusal(info, sid)
+    reason, why = refusal(info, sid)
     if reason is None and conductrec.pending(flow, flowdone.flow_finished(info), info) is None:
         raise flows.FlowError(f'flow {flow} has no conductor at work, so nothing applies a '
                               f'change; {MANUAL}')
@@ -99,6 +126,8 @@ def add(flow, story, text):
         cid = f'c{max(numbers, default=0) + 1}'
         _append(flow, cid, sid, 'flow' if sid is None else 'story',
                 'refused' if reason else 'recorded', reason=reason, text=text.strip())
+    if reason:
+        _log_refusal(flow, cid, sid, reason, why)
     return view(flow, cid)
 
 
@@ -137,12 +166,15 @@ def merged(info, sid):
 
 
 def refusal(info, sid):
-    """The reason class that refuses a new change at once, or None. The merged story comes first:
-    it is the more exact reason in a flow that ended."""
+    """(reason class, full reason) that refuse a new change at once, or (None, None). The merged
+    story comes first: it is the more exact reason in a flow that ended."""
     targets = [sid] if sid is not None else list(info.get('steps') or {})
     if targets and all(merged(info, target) for target in targets):
-        return 'story-merged'
-    return 'flow-stopping' if info.get('state') in flows.QUIET_STATES else None
+        what = 'each story of the flow' if sid is None else f'Story {sid}'
+        return 'story-merged', f'{what} is merged, and a merged story takes no change'
+    if info.get('state') in flows.QUIET_STATES:
+        return 'flow-stopping', f"the flow is {info['state']}, so nothing applies a change"
+    return None, None
 
 
 # the views -----------------------------------------------------------------------------------
@@ -200,6 +232,27 @@ def view(flow, cid):
 def brief(found):
     """A view with no change text: each output but `change show` uses it."""
     return {key: value for key, value in found.items() if key != 'text'}
+
+
+def _name(flow, cid, sid):
+    """How a line names a change: its ref and the story id, with no title (repository text)."""
+    return f"Change {ref_of(flow, cid)} · {flows.story_label(None, sid) or 'flow'}"
+
+
+def update_lines(flow, entries):
+    """The update lines of `flow next` for lines of the record: one for each `recorded`, `applied`
+    and `refused` line. They hold fixed text, ids, the task number and the reason class only."""
+    out = []
+    for line in entries:
+        name, state = _name(flow, line['id'], line.get('story')), line['state']
+        if state == 'recorded':
+            out.append(f'• {name} · recorded: the driver applies it at the next safe point')
+        elif state == 'applied':
+            task = f" · Task {line['task']}" if line.get('task') is not None else ''
+            out.append(f'✓ {name} · applied{task}')
+        elif state == 'refused':
+            out.append(f"✗ {name} · refused: {line.get('reason')}")
+    return out
 
 
 def pending(flow, sid=None):

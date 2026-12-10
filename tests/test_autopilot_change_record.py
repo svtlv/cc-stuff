@@ -62,6 +62,11 @@ class ChangeCase(records.TempCase):
     def path(self):
         return common.flow_dir(FLOW) / changes.RECORD
 
+    def log(self):
+        """The entries of the flow log that belong to a change."""
+        return [entry for entry in common.read_jsonl(common.flow_dir(FLOW) / 'decisions.jsonl')
+                if entry.get('kind') == 'change']
+
     def refused_call(self, *args, text=TEXT):
         """The error of a call that writes nothing and prints no part of the text."""
         before = self.path().read_bytes() if self.path().exists() else None
@@ -218,6 +223,13 @@ class RefusedRecord(ChangeCase):
         out = self.add(*args)
         self.assertEqual((out['state'], out['reason']), ('refused', reason))
         self.assertNotIn(MARKER, self.printed)
+        entry = self.log()[-1]  # the full reason
+        self.assertEqual((entry['kind'], entry['by'], entry['change'], entry['story']),
+                         ('change', 'autopilot', out['change'], out['story']))
+        self.assertTrue(entry['text'].endswith(f'refused: {reason}'), entry['text'])
+        self.assertIn('is merged' if reason == 'story-merged' else 'the flow is ',
+                      entry['reason'])
+        self.assertNotIn(MARKER, str(entry))
         self.assertEqual(len(changes.lines(FLOW)), before + 1)
         self.assertEqual(changes.pending(FLOW), [])
 
@@ -346,6 +358,76 @@ class Fold(ChangeCase):
         self.assertEqual(self.left(), ['c1'])
         self.assertEqual(self.add('--step', '2')['id'], 'c2')
         self.assertEqual(self.left(), ['c1', 'c2'])
+
+
+class UpdateLines(ChangeCase):
+    """The lines of `flow next`: fixed text, ids, a task number and a reason class."""
+
+    def shown(self):
+        return changes.update_lines(FLOW, changes.lines(FLOW))
+
+    def test_one_line_for_each_recorded_applied_or_refused_line(self):
+        self.add('--step', '2')
+        changes.mark(FLOW, 'c1', 'applying')
+        changes.mark(FLOW, 'c1', 'applied', task=4)
+        self.add()
+        changes.mark(FLOW, 'c2', 'applied', '2')
+        changes.refuse(FLOW, 'c2', 'no-decision', 'the decision model gave up', '3')
+        after = 'recorded: the driver applies it at the next safe point'
+        self.assertEqual(self.shown(), [
+            f'• Change {FLOW}.c1 · Story 2 · {after}',
+            f'✓ Change {FLOW}.c1 · Story 2 · applied · Task 4',
+            f'• Change {FLOW}.c2 · flow · {after}',
+            f'✓ Change {FLOW}.c2 · Story 2 · applied',
+            f'✗ Change {FLOW}.c2 · Story 3 · refused: no-decision'])
+        self.assertEqual(changes.update_lines(FLOW, []), [])
+
+    def test_no_line_holds_the_text_of_the_change_the_title_or_the_full_reason(self):
+        self.make_flow(steps={'2': {'state': 'running', 'title': f'The {MARKER} story'}})
+        self.add('--step', '2')
+        changes.refuse(FLOW, 'c1', 'plan-check', f'task 3 has no {MARKER} test')
+        self.assertEqual(len(self.shown()), 2)
+        self.assertNotIn(MARKER, '\n'.join(self.shown()))
+
+
+class Refuse(ChangeCase):
+    """A later refusal: the class in the record and the full reason once in the flow log."""
+
+    def test_the_full_reason_is_one_entry_of_the_flow_log(self):
+        self.add('--step', '2')
+        self.assertEqual(self.log(), [])
+        changes.refuse(FLOW, 'c1', 'plan-check', 'task 3\n  has no test')
+        found = changes.view(FLOW, 'c1')
+        self.assertEqual((found['state'], found['reason']), ('refused', 'plan-check'))
+        entry, = self.log()
+        self.assertTrue(entry.pop('t'))
+        self.assertEqual(entry, {
+            'kind': 'change', 'by': 'autopilot', 'change': f'{FLOW}.c1', 'story': '2',
+            'text': f'Change {FLOW}.c1 · Story 2 · refused: plan-check',
+            'reason': 'task 3 has no test'})
+
+    def test_each_story_of_a_flow_change_has_its_own_entry(self):
+        self.add()
+        for sid in ('2', '3'):
+            changes.refuse(FLOW, 'c1', 'run-finished', 'the run ended', sid)
+        self.assertEqual([entry['story'] for entry in self.log()], ['2', '3'])
+
+    def test_a_kill_between_the_log_and_the_record_adds_no_second_entry(self):
+        self.add('--step', '2')
+        with mock.patch.object(changes, 'mark', side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            changes.refuse(FLOW, 'c1', 'lost-work', 'task 1 is gone')
+        self.assertEqual(changes.view(FLOW, 'c1')['state'], 'recorded')  # still open
+        changes.refuse(FLOW, 'c1', 'lost-work', 'task 1 is gone')
+        self.assertEqual((len(self.log()), changes.view(FLOW, 'c1')['state']), (1, 'refused'))
+
+    def test_a_bad_class_or_change_writes_nothing(self):
+        self.add('--step', '2')
+        for error, args in ((ValueError, ('c1', 'some text')),
+                            (flows.FlowError, ('c9', 'lost-work'))):
+            with self.subTest(args=args), self.assertRaises(error):
+                changes.refuse(FLOW, *args, 'why')
+        self.assertEqual((self.log(), len(changes.lines(FLOW))), ([], 1))
 
 
 class Safety(ChangeCase):

@@ -85,11 +85,19 @@ Note from Task 1:
 - Modify: `tests/test_autopilot_change_record.py` and `tests/test_autopilot_flowwatch.py` (the test file of `flow next`)
 - Run `wc -l` for `flowwatch.py` (551 lines at the start) and `flowtext.py` before the edit; write the numbers in the task note
 
-- [ ] `changes.update_lines(entries)` gives one line for each new `recorded`, `applied` or `refused` line of `changes.jsonl`: fixed text, the reference, the story (or `flow`), the task number for `applied` and the fixed reason class for `refused`. No change text and no model text is in a line
-- [ ] `FlowWatch.check` reads the new lines after the cursor key `changes` (a count) into `found['changes']`; `report` adds them to `updates`; `commit` moves the cursor; add the key to `DONE_NEWS`
-- [ ] the full reason of a refusal is one flow log entry (`common.log_decision`, kind `change`), not a line
-- [ ] write tests: the three lines show once with fixed text; a second `flow next` shows none; a marker word of a change text never appears in the output; `wake.deliver` is never called (a raising mock)
-- [ ] run the tests of the changed modules - must pass before Task 3
+- [x] `changes.update_lines(entries)` gives one line for each new `recorded`, `applied` or `refused` line of `changes.jsonl`: fixed text, the reference, the story (or `flow`), the task number for `applied` and the fixed reason class for `refused`. No change text and no model text is in a line
+- [x] `FlowWatch.check` reads the new lines after the cursor key `changes` (a count) into `found['changes']`; `report` adds them to `updates`; `commit` moves the cursor; add the key to `DONE_NEWS`
+- [x] the full reason of a refusal is one flow log entry (`common.log_decision`, kind `change`), not a line
+- [x] write tests: the three lines show once with fixed text; a second `flow next` shows none; a marker word of a change text never appears in the output; `wake.deliver` is never called (a raising mock)
+- [x] run the tests of the changed modules - must pass before Task 3
+
+Note from Task 2:
+- Lines before the edit: `flowwatch.py` 551, `flowtext.py` 170, `changes.py` 211. After it: `flowwatch.py` 558, `flowtext.py` 170 (no edit: `flow_text` prints each entry of `updates` as it is), `changes.py` 264.
+- `changes.update_lines(flow, entries)` takes the flow too: a line of the record has no flow, and the reference needs it. An `applying` line gives no update line. The story has no title, because a title is repository text.
+- **Later tasks refuse with `changes.refuse(flow, cid, reason, why, story=None)`, not with `mark`.** It writes the full reason `why` to the flow log first (once for each change and story), then the `refused` line. Do not put the change text or a secret in `why`.
+- `changes.refuse` does not look for a `refused` line that exists already. The router (Task 3) reads the state first.
+- The final report shows a refusal under the choices without the user, because the log entry is `by autopilot`.
+- The state mirror table of `driver.md` does not name `changes.jsonl` yet. Task 9 names it in the new section.
 
 ### Task 3: The conductor record map and the router
 
