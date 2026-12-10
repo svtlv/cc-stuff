@@ -21,8 +21,8 @@ from autopilot_driver import (  # noqa: E402
     answers, common, conductprompt, conductrec, decide, flows, flowtext, flowwatch, questions,
     supervisor, timing)
 from autopilot_driver.patterns import (  # noqa: E402
-    DESIGN_REVIEW_PICK_Q, REVIEW_ALL, REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE, REVIEW_SAME,
-    REVIEW_SKIP, START_STORY_Q, STOP_HERE)
+    DESIGN_REVIEW_PICK_Q, REVIEW_ALL, REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE,
+    REVIEW_PICK_Q, REVIEW_SAME, REVIEW_SKIP, START_STORY_Q, STOP_HERE)
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot_decision as decisions  # noqa: E402  (a module import: no test runs twice)
 from test_autopilot_questions import default_policy  # noqa: E402
@@ -50,6 +50,9 @@ class FakeProc:
 class PromptCase(decisions.DecisionCase):
     """A complex flow with a design session (a Supervisor object) and a fake decision model."""
 
+    META = {'mode': 'design'}     # the session.json keys of the kind of the session
+    KIND = conductprompt.DESIGN   # the kind that handle and catch_up pass
+
     def setUp(self):
         super().setUp()
         default_policy(self)  # the asserted times are the built-in ones
@@ -57,7 +60,7 @@ class PromptCase(decisions.DecisionCase):
         self.sdir = self.state / 'sessions' / SID
         (self.sdir / 'inbox').mkdir(parents=True)
         common.write_json(self.sdir / 'session.json', {
-            'kind': 'plan', 'mode': 'design', 'target': 'add a design step',
+            'kind': 'plan', **self.META, 'target': 'add a design step',
             'repo': str(self.repo), 'argv': ['ralphex'], 'flow': self.flow,
             'queue_prompts': True, 'policy': timing.load_policy(), 'created': common.now()})
         self.sup = supervisor.Supervisor(self.sdir)
@@ -77,10 +80,11 @@ class PromptCase(decisions.DecisionCase):
         return conductrec.read(self.flow) or {}
 
     def handle(self, waiting=None):
-        return conductprompt.handle(self.flow, SID, waiting or self.waiting(), self.record())
+        return conductprompt.handle(self.flow, SID, waiting or self.waiting(), self.record(),
+                                    self.KIND)
 
     def catch_up(self, waiting=None):
-        return conductprompt.catch_up(self.flow, self.record(), SID, waiting)
+        return conductprompt.catch_up(self.flow, self.record(), SID, waiting, self.KIND)
 
     def handled(self):
         return self.record().get('handled', {})  # no record yet: nothing handled
@@ -180,6 +184,27 @@ class Keys(unittest.TestCase):
         for prompt, kind in cases:
             with self.subTest(kind=kind, prompt=prompt.get('question') or prompt.get('prompt')):
                 self.assertEqual(conductprompt.kind_of(prompt), kind)
+
+    def test_the_kind_of_each_plan_prompt(self):
+        pick = {'kind': 'choice', 'question': REVIEW_PICK_Q,
+                'options': [REVIEW_EXTERNAL, REVIEW_SAME],
+                'review': {'step': 'pick', 'default': {'answer': REVIEW_SAME, 'reason': 'x'}}}
+        cases = (
+            ({'kind': 'text', 'prompt': 'log in', 'login': 'claude'}, 'login'),
+            ({'kind': 'yesno', 'question': 'Continue with plan implementation?'}, 'supervisor'),
+            (pick, 'review'),
+            ({'kind': 'question', 'question': REVIEW_APPLY_Q, 'options': [REVIEW_ALL],
+              'review': {'step': 'apply'}}, 'review'),  # no default: still the rules first
+            ({'kind': 'draft', 'question': 'q', 'actions': ['accept']}, 'draft'),
+            (CHOICE, 'decision'),
+        )
+        for prompt, kind in cases:
+            with self.subTest(kind=kind, prompt=prompt.get('question') or prompt.get('prompt')):
+                self.assertEqual(conductprompt.kind_of(prompt, conductprompt.PLAN), kind)
+        self.assertEqual(conductprompt.kind_of(pick), 'default')  # the design kind
+        self.assertEqual(conductprompt.event_of(pick, conductprompt.PLAN), 'review-choice')
+        self.assertEqual(conductprompt.event_of(CHOICE, conductprompt.PLAN), 'plan-prompt')
+        self.assertEqual(conductprompt.event_of(pick), 'design-prompt')
 
 
 class QuestionPrompts(PromptCase):
@@ -523,6 +548,270 @@ class NothingToDo(PromptCase):
                     self.assertEqual(self.handle(dict(prompt, id=3))['did'], 'quiet')
                 self.assertEqual(self.catch_up(), [])
         self.assert_nothing()
+
+
+class PlanCase(PromptCase):
+    """The plan session of a story (kind `PLAN`, Story 11): no design mode, a plan file."""
+
+    META = {'executor': 'claude'}
+    KIND = conductprompt.PLAN
+    PICK = {'kind': 'choice', 'question': REVIEW_PICK_Q,
+            'options': [REVIEW_EXTERNAL, REVIEW_SAME, REVIEW_SKIP], 'free_text': False}
+    FINDINGS = {'kind': 'question', 'question': REVIEW_APPLY_Q,
+                'options': [REVIEW_ALL, REVIEW_NONE], 'free_text': True}
+
+    def setUp(self):
+        super().setUp()
+        self.sup.state['plan_file'] = 'docs/plans/20261210-story-a.md'
+
+    def rule(self, text, by='user'):
+        """The orchestrator writes a rule: `AP log --kind decision --by user --text ...`."""
+        common.log_decision(common.flow_dir(self.flow), kind='decision', by=by, text=text)
+
+    def key(self, waiting=None):
+        return conductprompt.handled_key(SID, waiting or self.waiting())
+
+    def sends(self):
+        return [m for m in self.inbox() if 'send' in m]
+
+    def question(self, qid):
+        return next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
+
+
+class PlanPrompts(PlanCase):
+    """A question prompt of a story plan session goes to a decision model (`plan-prompt`)."""
+
+    def test_a_trivial_prompt_gives_the_line_and_the_log_entry(self):
+        w = self.ask()
+        out = self.handle()
+        self.assertEqual(out['did'], 'decision')
+        rec = self.decision(out['ref'])
+        self.assertEqual((rec['event'], rec['subject']),
+                         ('plan-prompt', {'session': SID, 'prompt': str(w['id'])}))
+        self.assertIn(f"The plan session {SID} waits on its prompt {w['id']}",
+                      Path(rec['job']).read_text())
+        self.model_answers(out['ref'], 1, 'the repository already uses SQLite')
+        self.assertEqual([d['did'] for d in self.catch_up()], ['answered'])
+        [entry] = self.flow_entries(trivial=True)
+        self.assertEqual((entry['kind'], entry['by'], entry['text'], entry['reason']),
+                         ('decision', 'agent', 'Which store should the cache use? → SQLite',
+                          'trivial: the repository already uses SQLite'))
+        found = flowwatch.not_asked(common.flow_dir(self.flow))
+        self.assertEqual([flowtext.skipped_line(d) for d in found],
+                         ['⏩ Which store should the cache use? → SQLite '
+                          '(trivial: the repository already uses SQLite)'])
+        self.assertEqual(self.catch_up(), [])  # logged once
+
+    def test_a_critical_prompt_gives_the_queue_question_with_a_recommendation(self):
+        w = self.ask()
+        ref = self.handle()['ref']
+        qid = self.model_asks(ref)
+        self.assertEqual(self.handle(), {'did': 'asked', 'key': self.key(w), 'ref': ref,
+                                         'qid': qid})
+        q = self.question(qid)
+        self.assertEqual((q['state'], q['session'], q['recommend']['summary']),
+                         ('open', SID, 'SQLite'))
+        self.assertEqual(self.flow_entries(trivial=True), [])
+
+    def gave_up(self):
+        w = self.ask()
+        ref = self.handle()['ref']
+        qid = self.model_gives_up(ref)
+        self.assertEqual(self.handle(), {'did': 'gave-up', 'key': self.key(w), 'ref': ref,
+                                         'qid': qid})
+        q = self.question(qid)
+        self.assertEqual((q['from'], q['options']), ('driver', decide.OPTIONS))
+        self.assertIn('event plan-prompt', q['question'])
+        return w, ref, qid
+
+    def test_try_the_decision_again_starts_one_new_plan_decision(self):
+        _, ref, qid = self.gave_up()
+        questions.answer(qid, choice=2)
+        out = self.handle()
+        self.assertEqual((out['did'], out['old']), ('retry', ref))
+        self.assertEqual(self.decision(out['ref'])['event'], 'plan-prompt')
+        for _ in range(2):
+            self.assertEqual(self.handle()['did'], 'decision')
+        self.assertEqual(self.decision_refs(), ['d1', 'd2'])
+
+    def test_stop_the_story_gives_the_stop_action(self):
+        w, ref, qid = self.gave_up()
+        questions.answer(qid, choice=1)
+        self.assertEqual(self.handle(), {'did': 'stop', 'key': self.key(w), 'ref': ref,
+                                         'qid': qid, 'reason': 'plan decision stopped'})
+
+    def test_the_draft_gets_the_plan_draft_question_and_no_model(self):
+        self.DRAFT = Drafts.DRAFT
+        w = self.ask(Drafts.draft_prompt(self, problems=False))
+        out = self.handle()
+        [q] = flows.flow_questions(self.flow)
+        self.assertEqual((out['did'], out['qid']), ('draft', q['qid']))
+        self.assertEqual((q['question'], q['kind'], q['decision'], q['from']),
+                         ('Accept the plan draft?', 'draft', 'draft', 'driver'))
+        self.assertEqual(q['timeout'], timing.load_policy()['draft']['timeout'])
+        self.assertEqual((q['session'], q['prompt_id'], q['recommend']['action']),
+                         (SID, w['id'], 'accept'))
+        self.assertIn('the plan session of the story drafted its plan', q['reason'])
+        self.assertEqual(self.handled(), {self.key(w): q['qid']})
+        self.assertEqual(self.handle(), {'did': 'handled', 'key': self.key(w),
+                                         'value': q['qid']})
+        self.assertEqual(self.launch.calls, [])
+
+    def test_the_supervisor_prompts_and_a_login_prompt_get_nothing(self):
+        for prompt, did in (
+                ({'kind': 'yesno', 'question': 'Continue with plan implementation?'},
+                 'supervisor'),
+                ({'kind': 'text', 'prompt': 'log in', 'login': 'claude'}, 'login')):
+            with self.subTest(did=did):
+                self.assertEqual(self.handle(dict(prompt, id=7))['did'], did)
+        self.assertEqual((self.launch.calls, flows.flow_questions(self.flow), self.inbox()),
+                         ([], [], []))
+
+    def test_a_quiet_flow_gets_nothing(self):
+        self.ask(self.PICK)
+        self.rule('rule: skip-plan-review')
+        self.edit_flow_json(self.flow, state='stopping')
+        self.assertEqual(self.handle()['did'], 'quiet')
+        self.assertEqual((self.launch.calls, self.inbox()), ([], []))
+
+    def test_unhold_gives_a_held_plan_prompt_a_deadline_again(self):
+        w = self.ask()
+        ref = self.handle()['ref']  # the decision starts and holds the prompt
+        self.sup.process_inbox()
+        self.assertIsNone(self.waiting()['deadline'])
+        self.assertTrue(conductprompt.unhold(self.flow, SID, self.record(), self.KIND))
+        self.assertEqual([m for m in self.inbox() if 'extend' in m],
+                         [{'extend': conductprompt.UNHOLD_S, 'prompt_id': w['id'],
+                           'by': 'autopilot'}])
+        [entry] = self.flow_entries(kind='note', session=SID, decision=ref)
+        self.assertIn(f"the prompt {w['id']} of the plan session {SID} has a safety deadline",
+                      entry['text'])
+
+
+class PlanReviews(PlanCase):
+    """A plan review prompt: a rule of the user answers it with no model, else `review-choice`
+    does."""
+
+    def answered_by_rule(self, prompt, rule, answer):
+        self.rule(rule)
+        w = self.ask(prompt)
+        out = self.handle()
+        self.assertEqual((out['did'], out['answer']), ('rule', answer))
+        reason = f'the rule of the user: {rule}'
+        [message] = self.inbox()
+        self.assertEqual((message['summary'], message['by'], message['reason'],
+                          message['prompt_id']), (answer, 'autopilot', reason, w['id']))
+        [entry] = self.flow_entries(session=SID, prompt=w['id'])
+        self.assertEqual((entry['kind'], entry['by'], entry['reason']),
+                         ('decision', 'autopilot', reason))
+        self.assertTrue(entry['text'].endswith(f'→ {answer}'), entry['text'])
+        self.assertEqual(self.handled(), {self.key(w): conductprompt.RULE})
+        self.assertEqual(self.handle()['did'], 'handled')
+        self.assertEqual(len(self.inbox()), 1)
+        self.assertEqual((self.launch.calls, self.decision_refs()), ([], []))  # no model
+        self.sup.process_inbox()
+        self.sup.proc.stdin.write.assert_called()
+        self.assertIsNone(self.waiting())
+
+    def test_skip_plan_review_skips_the_review(self):
+        self.answered_by_rule(self.PICK, 'rule: skip-plan-review', REVIEW_SKIP)
+
+    def test_the_reviewer_rule_picks_the_same_agent_or_the_external_reviewer(self):
+        self.answered_by_rule(self.PICK, 'rule: reviewer claude', REVIEW_SAME)
+
+    def test_the_reviewer_codex_is_the_external_reviewer(self):
+        self.answered_by_rule(self.PICK, 'rule: reviewer codex', REVIEW_EXTERNAL)
+
+    def test_skip_plan_review_applies_no_finding(self):
+        self.sup.state['review_findings'] = [
+            {'n': 1, 'severity': 'MAJOR', 'text': 'a task has no test'}]
+        self.answered_by_rule(self.FINDINGS, 'rule: skip-plan-review', REVIEW_NONE)
+
+    def test_with_no_rule_a_review_choice_decision_picks(self):
+        self.rule('rule: reviewer gemini')  # an unknown argument: no rule
+        self.rule('rule: skip-plan-review', by='agent')  # not by the user: no rule
+        w = self.ask(self.PICK)
+        out = self.handle()
+        self.assertEqual(out['did'], 'decision')
+        rec = self.decision(out['ref'])
+        self.assertEqual((rec['event'], rec['subject']),
+                         ('review-choice', {'session': SID, 'prompt': str(w['id'])}))
+        default = w['review']['default']
+        self.assertIn(f"The default answer: {default['answer']} ({default['reason']})",
+                      Path(rec['job']).read_text())
+        self.assertEqual(self.handled(), {self.key(w): out['ref']})
+        self.assertEqual(self.sends(), [])
+        self.rule('rule: skip-plan-review')  # a rule after the start: the decision goes on
+        again = self.handle()
+        self.assertEqual((again['did'], again['ref']), ('decision', out['ref']))
+        self.assertEqual((self.sends(), len(self.launch.calls)), ([], 1))
+
+    def test_a_rule_with_an_answer_that_the_pick_does_not_offer_starts_a_decision(self):
+        self.rule('rule: reviewer codex')
+        self.ask(dict(self.PICK, options=[REVIEW_SAME, REVIEW_SKIP]))
+        out = self.handle()
+        self.assertEqual(self.decision(out['ref'])['event'], 'review-choice')
+        self.assertEqual(self.sends(), [])
+
+    def test_a_kill_after_the_start_follows_the_decision_and_takes_no_rule(self):
+        self.ask(self.PICK)
+        with mock.patch.object(conductprompt, 'remember', side_effect=Killed):
+            with self.assertRaises(Killed):
+                self.handle()
+        self.rule('rule: skip-plan-review')
+        out = self.handle()
+        self.assertEqual((out['did'], out['ref']), ('decision', f'{self.flow}.d1'))
+        self.assertEqual((self.sends(), self.decision_refs()), ([], ['d1']))
+
+    def test_a_kill_after_the_rule_answer_posts_and_logs_it_once(self):
+        self.rule('rule: skip-plan-review')
+        w = self.ask(self.PICK)
+        with mock.patch.object(conductprompt, 'remember', side_effect=Killed):
+            with self.assertRaises(Killed):
+                self.handle()
+        self.assertEqual(self.handle()['did'], 'rule')
+        self.assertEqual(len(self.sends()), 1)
+        self.assertEqual(len(self.flow_entries(session=SID, prompt=w['id'])), 1)
+
+    def test_the_design_kind_takes_the_story_3_default_as_before(self):
+        self.rule('rule: skip-plan-review')
+        w = self.ask(self.PICK)
+        out = conductprompt.handle(self.flow, SID, w, self.record())  # kind DESIGN
+        self.assertEqual((out['did'], out['answer']),
+                         ('default', w['review']['default']['answer']))
+
+    def test_review_tools_read_the_session_and_its_runner_flags(self):
+        self.assertEqual(conductprompt.review_tools(SID), ('claude', 'codex'))
+        meta = common.read_json(self.sdir / 'session.json')
+        common.write_json(self.sdir / 'session.json', dict(
+            meta, executor='codex', argv=['ralphex', '--external-review-tool=custom']))
+        self.assertEqual(conductprompt.review_tools(SID), ('codex', 'custom'))
+
+
+class PlanCatchUp(PlanCase):
+    """catch_up of the plan kind: the closed prompts of its events only."""
+
+    OTHER = '20261210-110000-plan-e2e2'  # the plan session of another story
+
+    def test_an_open_prompt_is_not_caught_up_from_another_session(self):
+        w = self.ask()
+        ref = self.handle()['ref']
+        qid = self.model_gives_up(ref)
+        found = conductprompt.catch_up(self.flow, self.record(), self.OTHER, None, self.KIND)
+        self.assertEqual(found, [])  # the prompt of this session still waits
+        self.assertEqual(self.question(qid)['state'], 'open')
+        answers.post_answer(self.sdir, w, '2\n', 'Files', 'user')
+        self.sup.process_inbox()
+        found = conductprompt.catch_up(self.flow, self.record(), self.OTHER, None, self.KIND)
+        self.assertEqual([(d['did'], d['qid']) for d in found], [('cancelled', qid)])
+
+    def test_each_kind_catches_up_only_its_own_events(self):
+        self.ask()
+        ref = self.handle()['ref']
+        self.model_answers(ref, 1, 'the repository already uses SQLite')
+        design = conductprompt.catch_up(self.flow, self.record(), SID, None)
+        self.assertEqual((design, self.flow_entries(trivial=True)), ([], []))
+        self.assertEqual([d['did'] for d in self.catch_up()], ['answered'])
 
 
 class SkippedLines(unittest.TestCase):

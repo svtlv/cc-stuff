@@ -23,9 +23,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductlaunch, conductor, conductprompt, conductrec, decide, designsession,
-    designstart, flowcmd, flows, flowtext, flowwatch, gate, journal, questions, timing, waiting,
-    wake)
+    common, conductlaunch, conductlease, conductor, conductprompt, conductrec, decide,
+    designsession, designstart, flowcmd, flows, flowtext, flowwatch, gate, journal, questions,
+    timing, waiting, wake)
 import test_autopilot_conductor_prompt as prompt_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import CHOICE, SID  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -63,8 +63,7 @@ class ConductCase(prompt_tests.PromptCase):
             self.addCleanup(patcher.stop)
         conductrec.update(self.flow, pid=os.getpid(), token=common.own_token(), state='running')
         self.conductor = conductor.Conductor(self.flow, 'test')
-        self.addCleanup(self.conductor.end_watch)
-        self.addCleanup(self.conductor.lease.close)
+        self.addCleanup(self.conductor.leases.close)
 
     def fake_start(self, flow, design_file, cwd=None):
         """`design start`: it queues the stories of the epic, as the record step does."""
@@ -148,7 +147,7 @@ class FullPath(ConductCase):
         self.assertEqual((lease['pid'], lease['worker']), (os.getpid(), 'driver'))
         self.assertIsNone(flowwatch.worker_quiet(self.flow, self.sdir,
                                                  common.read_json(self.sdir / 'state.json')))
-        self.conductor.end_watch()
+        self.conductor.leases.end_all()
         self.assertIsNone(common.read_json(self.sdir / 'worker.json')['pid'])
 
     def test_a_task_reaches_the_ready_stories(self):
@@ -588,11 +587,9 @@ class Restart(ConductCase):
     continues at the step of its record and repeats nothing (Task 5)."""
 
     def restart(self):
-        self.conductor.end_watch()
-        self.conductor.lease.close()
+        self.conductor.leases.close()
         self.conductor = conductor.Conductor(self.flow, 'watchdog')
-        self.addCleanup(self.conductor.end_watch)
-        self.addCleanup(self.conductor.lease.close)
+        self.addCleanup(self.conductor.leases.close)
 
     def test_the_same_session_and_the_same_decision_of_a_handled_prompt(self):
         self.assertIsNone(self.step())
@@ -622,6 +619,20 @@ class Restart(ConductCase):
         self.assertEqual(conductor.design_sessions(self.flow), [SID])
         lease = common.read_json(resumed / 'worker.json')
         self.assertEqual((lease['pid'], lease['worker']), (os.getpid(), 'driver'))
+
+    def test_the_same_process_moves_the_watch_lease_to_a_resumed_session(self):
+        self.assertIsNone(self.step())
+        resumed = self.state / 'sessions' / SID2
+        (resumed / 'inbox').mkdir(parents=True)
+        meta = common.read_json(self.sdir / 'session.json')
+        common.write_json(resumed / 'session.json', dict(meta, restore_from=SID,
+                                                         created=common.now() + 1))
+        common.write_json(resumed / 'state.json', {'status': 'running', 'pid': os.getpid(),
+                                                   'seq': 0, 'events': []})
+        self.assertIsNone(self.step())
+        self.assertEqual(self.conductor.leases.watched, {SID2})
+        self.assertIsNone(common.read_json(self.sdir / 'worker.json')['pid'])
+        self.assertEqual(common.read_json(resumed / 'worker.json')['pid'], os.getpid())
 
     def test_the_review_question_is_not_asked_again(self):
         q = self.to_review()
@@ -708,7 +719,7 @@ class StatusLines(ConductCase):
     def lost(self):
         """The conductor died long ago: its lease, claim and watch lease are old."""
         self.assertIsNone(self.step())
-        self.conductor.watched = None  # a dead process ends no watch lease
+        self.conductor.leases.watched.clear()  # a dead process ends no watch lease
         old = common.now() - 10 * common.WATCH_GAP_S
         common.write_json(flows.lease_file(self.flow, 'driver'),
                           {'worker': 'driver', 'pid': 99_999_999, 't': old, 'holding': True})
@@ -734,6 +745,72 @@ class StatusLines(ConductCase):
         found = flowwatch.FlowWatch(self.flow).check(False)
         self.assertNotIn('lapsed', found)
         self.assertEqual([s['session'] for s in found['unwatched']], [SID])
+
+
+class Leases(prompt_tests.PromptCase):
+    """conductlease: the claim, its lease and the watch leases, moved out of conductor.py."""
+
+    def setUp(self):
+        super().setUp()
+        self.leases = conductlease.Leases(self.flow, conductor.LABEL)
+        self.addCleanup(self.leases.close)
+        self.other = self.state / 'sessions' / SID2
+        (self.other / 'inbox').mkdir(parents=True)
+
+    def lease(self, sdir):
+        return common.read_json(sdir / 'worker.json', {}) or {}
+
+    def test_it_watches_a_set_and_end_all_ends_each_one(self):
+        for sid in (SID, SID2):
+            self.assertTrue(self.leases.watch(sid))
+        self.assertEqual(self.leases.watched, {SID, SID2})
+        for sdir in (self.sdir, self.other):
+            self.assertEqual((self.lease(sdir)['pid'], self.lease(sdir)['worker']),
+                             (os.getpid(), 'driver'))
+        self.leases.end_all()
+        self.assertEqual(self.leases.watched, set())
+        for sdir in (self.sdir, self.other):
+            self.assertEqual((self.lease(sdir)['pid'], self.lease(sdir)['worker']),
+                             (None, 'driver'))
+
+    def test_unwatch_ends_one_and_alone_ends_the_others(self):
+        self.leases.watch(SID)
+        self.leases.watch(SID2)
+        self.leases.unwatch(SID2)
+        self.assertEqual(self.leases.watched, {SID})
+        self.assertIsNone(self.lease(self.other)['pid'])
+        self.leases.watch(SID2, alone=True)
+        self.assertEqual(self.leases.watched, {SID2})
+        self.assertIsNone(self.lease(self.sdir)['pid'])
+        self.assertEqual(self.lease(self.other)['pid'], os.getpid())
+
+    def test_a_lease_of_another_pid_is_not_cleared(self):
+        self.leases.watch(SID)
+        taken = {'pid': 99_999_999, 'owner': 'chat', 'since': 0, 'started': 1,
+                 'worker': 'story-1'}
+        common.write_json(self.sdir / 'worker.json', taken)  # a worker took the session over
+        self.leases.end_all()
+        self.assertEqual(self.lease(self.sdir), taken)
+        self.assertEqual(self.leases.watched, set())
+
+    def test_a_session_with_no_folder_gets_no_lease_and_no_folder(self):
+        gone = '20261210-120000-plan-f3f3'
+        self.assertFalse(self.leases.watch(gone))
+        self.leases.unwatch(gone)
+        self.assertFalse((self.state / 'sessions' / gone).exists())
+        self.assertEqual(self.leases.watched, set())
+
+    def test_the_claim_and_its_release(self):
+        self.leases.hold('flow conduct')
+        self.leases.claim('design')
+        self.leases.claim('design')  # the same stage: no second claim
+        claim = flows.load_flow(self.flow)['workers']['driver']
+        self.assertEqual((claim['stage'], claim['state']), ('design', 'active'))
+        self.assertEqual(self.leases.claimed, 'design')
+        self.leases.release()
+        self.leases.release()  # a second call changes nothing
+        self.assertEqual(flows.load_flow(self.flow)['workers']['driver']['state'], 'released')
+        self.assertIsNone(self.leases.claimed)
 
 
 class Gate(FlowRepo):

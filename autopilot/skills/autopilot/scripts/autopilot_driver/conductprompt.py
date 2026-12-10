@@ -1,15 +1,23 @@
-"""The prompts of the design session that the conductor runs (Story 4).
+"""The prompts of the design session and of a story plan session that the conductor runs.
 
-`handle(flow, sid, waiting, rec)` takes the open prompt of the design session `sid` and does the
-one thing that its kind needs. The conductor record keeps what it did in `handled`, under the
+`handle(flow, sid, waiting, rec, kind)` takes the open prompt of the session `sid` and does the
+one thing that its kind needs. kind is `DESIGN` (Story 4: the design session) or `PLAN` (Story
+11: the plan session of a story). The conductor record keeps what it did in `handled`, under the
 key of the prompt (`handled_key`), so no prompt is asked twice, also after a kill:
 
-    prompt                               the conductor                         handled value
-    a review pick, a findings question   posts the Story 3 default at once     default
-    the design draft                     adds a queue question (`design`)      the qid
-    `Start the first story now?`         does nothing: the supervisor answers  -
-    a login prompt                       does nothing: the user logs in        -
-    each other prompt                    starts a decision (`design-prompt`)   the decision ref
+    prompt                       DESIGN                     PLAN                     handled
+    a review pick, a findings    posts the Story 3 default  a rule of the user       default,
+    question                     at once                    (conductrules), else a   rule or
+                                                            `review-choice` decision the ref
+    the draft                    queue question `design`    queue question `draft`   the qid
+    `Start the first story now?` nothing: the supervisor answers                     -
+    `Continue with plan ...?`
+    a login prompt               nothing: the user logs in                           -
+    each other prompt            decision `design-prompt`   decision `plan-prompt`   the ref
+
+Note: only the review prompts, the draft question and the event names differ between the two
+kinds. The rules of the user answer a plan review prompt with no model; with no rule a decision
+model picks.
 
 A decision model answers a trivial prompt (`answered`: the conductor logs it with `trivial:
 true`, and `flow next` shows a `⏩` line), adds the queue question of a critical one (`asked`:
@@ -22,26 +30,53 @@ runtime wait, while the decision can run 1200 s per start with one retry.
 
 Each step finds its earlier work first (the record, then the decisions of the prompt and the
 answer in the inbox), so a kill between a start and the record write starts nothing twice.
-`catch_up` advances the decisions of closed prompts: their outcome comes after the prompt closed.
+`catch_up` advances the decisions of closed prompts of one kind: their outcome comes after the
+prompt closed. The prompt that still waits in its session is not closed: the story stages run
+more than one plan session at a time.
 
 A flow in `flows.QUIET_STATES` gets no model, no question and no answer. As the conductor exits
 on such a flow, `unhold` gives a held prompt its safety deadline again: `flow stop --after-task`
-keeps the design session alive, and no process follows its decision now.
+keeps the session alive, and no process follows its decision now.
+
+Layer: it imports `answers`, `capabilities`, `common`, `conductrec`, `conductrules`, `decide`,
+`flows`, `gate`, `patterns`, `questions`, `supervisor/` and `watch`.
 """
 import hashlib
 import json
+from typing import NamedTuple, Optional
 
-from . import answers, common, conductrec, decide, flows, questions
-from .patterns import START_STORY_Q
+from . import (
+    answers, capabilities, common, conductrec, conductrules, decide, flows, gate, questions)
+from .patterns import PLAN_CONTINUE_Q, START_STORY_Q
 from .supervisor.prompts import fallback_answer
 from .watch import answer_lock, answer_pending
 
-EVENT = 'design-prompt'
+
+class Kind(NamedTuple):
+    """What the prompt handler needs to know of the kind of a session."""
+    name: str                    # the noun of the session in a log line: `design` or `plan`
+    event: str                   # the decision event of a question prompt
+    review_event: Optional[str]  # None: a review prompt takes the Story 3 default; else the
+    #                              rules of the user, then a decision of this event
+    draft_question: str          # the queue question of the draft
+    draft_key: str               # the policy key of the draft question
+    draft_reason: str            # its reason
+    stop_reason: str             # the reason of the action `stop`
+
+
+DESIGN = Kind('design', 'design-prompt', None, 'Accept the epic draft?', 'design',
+              'the design session drafted the epic; the design check runs on the written file',
+              'design decision stopped')
+PLAN = Kind('plan', 'plan-prompt', 'review-choice', 'Accept the plan draft?', 'draft',
+            'the plan session of the story drafted its plan; the plan check runs on the '
+            'written file', 'plan decision stopped')
+EVENT = DESIGN.event
 SENDER = decide.DRIVER          # the sender of the draft question: the conductor is the driver
 STOP, RETRY = decide.OPTIONS    # the answers of the driver question of a decision that gave up
 DEFAULT = 'default'             # the handled value of a prompt that took the Story 3 default
-DRAFT_QUESTION = 'Accept the epic draft?'
-STOP_REASON = 'design decision stopped'
+RULE = 'rule'                   # the handled value of a prompt that a rule of the user answered
+DRAFT_QUESTION = DESIGN.draft_question
+STOP_REASON = DESIGN.stop_reason
 LOCK_WAIT_S = 5                 # a busy answer lock: the next pass tries again
 UNHOLD_LOCK_S = 30              # `unhold` runs once, as the conductor exits: it waits longer
 UNHOLD_S = 300                  # the safety deadline of a held prompt of a stopping flow
@@ -60,13 +95,17 @@ def handled_key(sid, waiting):
     return f"{sid}:{waiting.get('id')}:{hashlib.sha1(key.encode('utf-8')).hexdigest()}"
 
 
-def kind_of(waiting):
-    """What the prompt needs: `login`, `supervisor`, `default`, `draft` or `decision`. A review
-    prompt with no default answer (none is known) goes to a decision model."""
+def kind_of(waiting, kind=DESIGN):
+    """What the prompt needs: `login`, `supervisor`, `default`, `review`, `draft` or `decision`.
+    A review prompt of the design kind with no default answer (none is known) goes to a decision
+    model; each review prompt of the plan kind is a `review` (the rules, else a decision)."""
     if waiting.get('login'):
         return 'login'
-    if START_STORY_Q in (waiting.get('question') or ''):
+    question = waiting.get('question') or ''
+    if START_STORY_Q in question or PLAN_CONTINUE_Q in question:
         return 'supervisor'
+    if waiting.get('review') and kind.review_event:
+        return 'review'
     if waiting.get('review') and fallback_answer(waiting):
         return 'default'
     if waiting.get('kind') == 'draft':
@@ -122,8 +161,8 @@ def hold(sid, waiting):
         return False  # the next pass holds it
 
 
-def unhold(flow, sid, rec):
-    """Give the open prompt of the design session sid a safety deadline again when the conductor
+def unhold(flow, sid, rec, kind=DESIGN):
+    """Give the open prompt of the session sid a safety deadline again when the conductor
     held it for a decision (`hold`): the message of `AP extend` with UNHOLD_S. The conductor of a
     quiet flow follows no decision, and `flow stop --after-task` keeps the session alive: else
     the prompt waits for ever and the flow stays `stopping`. The supervisor answers it with the
@@ -145,35 +184,60 @@ def unhold(flow, sid, rec):
         return False  # the conductor exits now: the prompt keeps no deadline
     common.log_decision(common.flow_dir(flow), kind='note', by='autopilot', session=sid,
                         prompt=waiting.get('id'), decision=ref,
-                        text=f"the prompt {waiting.get('id')} of the design session {sid} has a "
-                             f'safety deadline again ({UNHOLD_S // 60} min)',
+                        text=f"the prompt {waiting.get('id')} of the {kind.name} session {sid} "
+                             f'has a safety deadline again ({UNHOLD_S // 60} min)',
                         reason='the flow is stopping: the conductor follows no decision now')
     return True
 
 
-def handle(flow, sid, waiting, rec):
-    """Handle the open prompt `waiting` of the design session sid; a dict says what it did
-    (`did`: quiet, login, supervisor, default, draft, closed, busy, handled, decision, answered,
-    asked, gave-up, retry or stop). `stop` asks the caller to run the conductor stop path."""
+def handle(flow, sid, waiting, rec, kind=DESIGN):
+    """Handle the open prompt `waiting` of the session sid of this kind; a dict says what it did
+    (`did`: quiet, login, supervisor, default, rule, draft, closed, busy, handled, decision,
+    answered, asked, gave-up, retry or stop). `stop` asks the caller to run its stop path."""
     if decide.flow_quiet(flow):
         return {'did': 'quiet'}
     key = handled_key(sid, waiting)
     value = ((rec or {}).get('handled') or {}).get(key)
-    kind = kind_of(waiting)
-    if kind in ('login', 'supervisor'):
-        return {'did': kind, 'key': key}
-    if kind == 'decision':
-        return decision(flow, sid, waiting, rec, key, value)
+    what = kind_of(waiting, kind)
+    if what in ('login', 'supervisor'):
+        return {'did': what, 'key': key}
+    if what == 'decision':
+        return decision(flow, sid, waiting, rec, key, value, kind)
+    if what == 'review' and value != RULE:
+        return review(flow, sid, waiting, rec, key, value, kind)
     if value:
         return {'did': 'handled', 'key': key, 'value': value}
-    if kind == 'default':
-        return take_default(flow, sid, waiting, rec, key)
-    return ask_draft(flow, sid, waiting, rec, key)
+    if what == 'default':
+        return take_answer(flow, sid, waiting, rec, key, fallback_answer(waiting), DEFAULT)
+    return ask_draft(flow, sid, waiting, rec, key, kind)
 
 
-def take_default(flow, sid, waiting, rec, key):
-    """Answer a review pick or a findings question with its Story 3 default at once."""
-    send, summary, reason = fallback_answer(waiting)
+def review_tools(sid):
+    """(executor, external review tool) of the plan session sid: the CLIs behind `Same agent`
+    and `External reviewer` of its review pick."""
+    meta = common.read_json(session_folder(sid) / 'session.json', {}) or {}
+    cli_args = list(meta.get('argv') or [])[1:]
+    tool = gate.flag_value(cli_args, '--external-review-tool') \
+        or capabilities.review_tool(gate.effective_config(meta.get('repo'), cli_args))
+    return meta.get('executor') or 'claude', tool
+
+
+def review(flow, sid, waiting, rec, key, ref, kind):
+    """A review pick or a findings question of a plan session: a rule of the user answers it
+    with no model (logged `by autopilot` with the rule as the reason), else a decision of the
+    event `review-choice` does. A decision that a kill left with no record goes on."""
+    if ref is None and find_decision(flow, sid, waiting, kind=kind) is None:
+        answer = conductrules.review_answer(flow, waiting, *review_tools(sid))
+        if answer:
+            return take_answer(flow, sid, waiting, rec, key, answer, RULE)
+    return decision(flow, sid, waiting, rec, key, ref, kind)
+
+
+def take_answer(flow, sid, waiting, rec, key, answer, value):
+    """Post answer, (send, summary, reason), to the open prompt at once: the Story 3 default of
+    a review pick or a findings question (value `default`), or the answer of a rule of the user
+    (value `rule`). The log has it once, `by autopilot`; did is the value."""
+    send, summary, reason = answer
     sdir = session_folder(sid)
     try:
         with answer_lock(sdir, wait=LOCK_WAIT_S):
@@ -188,21 +252,22 @@ def take_default(flow, sid, waiting, rec, key):
     if not logged(flow, **entry):
         common.log_decision(common.flow_dir(flow), text=short(
             f'{answers.describe_prompt(waiting)} → {summary}'), reason=reason, **entry)
-    remember(flow, rec, key, DEFAULT)
-    return {'did': 'default', 'key': key, 'answer': summary}
+    remember(flow, rec, key, value)
+    return {'did': value, 'key': key, 'answer': summary}
 
 
-def ask_draft(flow, sid, waiting, rec, key):
-    """Add the queue question of the design draft: the `design` time, the format problems as
-    details (questions.add takes the problems file of the prompt), no model."""
+def ask_draft(flow, sid, waiting, rec, key, kind=DESIGN):
+    """Add the queue question of the draft: the time of its policy key (`design` for an epic,
+    `draft` for a story plan), the format problems as details (questions.add takes the problems
+    file of the prompt), no model."""
     problems = waiting.get('problems_file')
-    reason = ('the design session drafted the epic; the design check runs on the written file'
-              + ('; the details list the format problems of the draft' if problems else ''))
+    reason = kind.draft_reason + ('; the details list the format problems of the draft'
+                                  if problems else '')
     if decide.flow_quiet(flow):  # right before: questions.add reopens a done flow
         return {'did': 'quiet', 'key': key}
     try:
-        q = questions.add(flow, SENDER, DRAFT_QUESTION, reason, 'design', kind='draft',
-                          recommend=1, session=sid, prompt=waiting.get('id'))
+        q = questions.add(flow, SENDER, kind.draft_question, reason, kind.draft_key,
+                          kind='draft', recommend=1, session=sid, prompt=waiting.get('id'))
     except questions.QuestionError:  # the prompt closed before the add
         return {'did': 'closed', 'key': key}
     remember(flow, rec, key, q['qid'])
@@ -234,39 +299,50 @@ def newest_decision(flow, event, subject, after=None):
     return best[1] if best else None
 
 
-def find_decision(flow, sid, waiting, after=None):
-    """The ref of the newest `design-prompt` decision of this prompt with an id above after."""
-    return newest_decision(flow, EVENT, subject_of(sid, waiting), after)
+def event_of(waiting, kind=DESIGN):
+    """The decision event of the prompt: `review-choice` for a review prompt of a plan session,
+    else the event of the kind."""
+    return kind.review_event if kind.review_event and waiting.get('review') else kind.event
 
 
-def event_text(sid, waiting):
-    """The event text of the job: the ids, the question and its options."""
-    lines = [f"The design session {sid} waits on its prompt {waiting.get('id')} "
+def find_decision(flow, sid, waiting, after=None, kind=DESIGN):
+    """The ref of the newest decision of this prompt (its event) with an id above after."""
+    return newest_decision(flow, event_of(waiting, kind), subject_of(sid, waiting), after)
+
+
+def event_text(sid, waiting, kind=DESIGN):
+    """The event text of the job: the ids, the question, its options and the default of a
+    review prompt."""
+    lines = [f"The {kind.name} session {sid} waits on its prompt {waiting.get('id')} "
              f"({waiting.get('kind')}).",
              f'Question: {answers.describe_prompt(waiting)}']
     options = waiting.get('options') or waiting.get('actions') or []
     lines += [f'{n}) {option}' for n, option in enumerate(options, start=1)]
+    default = (waiting.get('review') or {}).get('default')
+    if default:
+        lines.append(f"The default answer: {default.get('answer')} ({default.get('reason')})")
     return '\n'.join(lines)
 
 
-def start(flow, sid, waiting):
+def start(flow, sid, waiting, kind=DESIGN):
     """Hold the prompt, then start a decision for it; its ref, or None for a quiet flow."""
     hold(sid, waiting)
-    view = decide.start(flow, EVENT, event_text(sid, waiting), subject_of(sid, waiting))
+    view = decide.start(flow, event_of(waiting, kind), event_text(sid, waiting, kind),
+                        subject_of(sid, waiting))
     return view['ref'] if view else None
 
 
-def decision(flow, sid, waiting, rec, key, ref):
+def decision(flow, sid, waiting, rec, key, ref, kind=DESIGN):
     """The decision of a question prompt: find or start it, then follow it."""
     if ref is None:
-        ref = find_decision(flow, sid, waiting) or start(flow, sid, waiting)
+        ref = find_decision(flow, sid, waiting, kind=kind) or start(flow, sid, waiting, kind)
         if ref is None:
             return {'did': 'quiet', 'key': key}
         remember(flow, rec, key, ref)
-    return follow(flow, sid, waiting, rec, key, ref)
+    return follow(flow, sid, waiting, rec, key, ref, kind)
 
 
-def follow(flow, sid, waiting, rec, key, ref):
+def follow(flow, sid, waiting, rec, key, ref, kind=DESIGN):
     """Advance the decision of the open prompt one step and act on its outcome."""
     view = decide.advance(ref)
     if view.get('state') != 'settled':
@@ -278,7 +354,7 @@ def follow(flow, sid, waiting, rec, key, ref):
         return {'did': 'answered', 'key': key, 'ref': ref}
     if outcome == 'asked':
         return {'did': 'asked', 'key': key, 'ref': ref, 'qid': view.get('qid')}
-    return gave_up(flow, sid, waiting, rec, key, view)
+    return gave_up(flow, sid, waiting, rec, key, view, kind)
 
 
 def find_question(flow, qid):
@@ -294,7 +370,7 @@ def chosen(q):
     return (q.get('answer') or {}).get('summary')
 
 
-def gave_up(flow, sid, waiting, rec, key, view):
+def gave_up(flow, sid, waiting, rec, key, view, kind=DESIGN):
     """A decision that gave up: wait for the answer to its driver question, then start one new
     decision (`Try the decision again`) or give the caller `stop` (`Stop the story`, or no
     driver question that can be answered). The new ref goes into the record in one write, so a
@@ -305,10 +381,10 @@ def gave_up(flow, sid, waiting, rec, key, view):
         return {'did': 'gave-up', 'key': key, 'ref': view['ref'], 'qid': qid}
     if chosen(q) != RETRY:
         return {'did': 'stop', 'key': key, 'ref': view['ref'], 'qid': qid,
-                'reason': STOP_REASON}
-    newer = find_decision(flow, sid, waiting, after=view['id'])
+                'reason': kind.stop_reason}
+    newer = find_decision(flow, sid, waiting, after=view['id'], kind=kind)
     if newer is None:
-        newer = start(flow, sid, waiting)
+        newer = start(flow, sid, waiting, kind)
         if newer is None:
             return {'did': 'quiet', 'key': key}
         common.log_decision(
@@ -351,16 +427,28 @@ def log_trivial(flow, view):
                         decision=ref, session=sid, prompt=prompt_id)
 
 
-def catch_up(flow, rec, sid=None, waiting=None):
-    """Advance the decision of each handled prompt that is not the open one (`waiting` of the
-    session sid): log a trivial answer, and cancel the open driver question of a decision that
-    gave up, since its prompt is closed. The results, one dict for each decision that changed."""
+def still_open(key):
+    """True when the prompt of a handled key still waits in its session (the session id and the
+    prompt id of the key)."""
+    sid, _, rest = key.partition(':')
+    st = common.read_json(session_folder(sid) / 'state.json', {}) or {}
+    return st.get('status') == 'waiting' \
+        and str((st.get('waiting') or {}).get('id')) == rest.partition(':')[0]
+
+
+def catch_up(flow, rec, sid=None, waiting=None, kind=DESIGN):
+    """Advance the decision of each handled prompt of this kind (its events) that is not open
+    (`waiting` of the session sid, or a prompt that still waits in another session): log a
+    trivial answer, and cancel the open driver question of a decision that gave up, since its
+    prompt is closed. The results, one dict for each decision that changed."""
     if decide.flow_quiet(flow):
         return []
     skip = handled_key(sid, waiting) if waiting else None
+    events = {kind.event, kind.review_event} - {None}
     done = []
     for key, ref in sorted(((rec or {}).get('handled') or {}).items()):
-        if key == skip or not decide.REF_RE.fullmatch(str(ref)):
+        if key == skip or not decide.REF_RE.fullmatch(str(ref)) or still_open(key) \
+                or decide.read_record(*decide.parse_ref(ref)).get('event') not in events:
             continue
         view = decide.advance(ref)
         if view.get('state') != 'settled':

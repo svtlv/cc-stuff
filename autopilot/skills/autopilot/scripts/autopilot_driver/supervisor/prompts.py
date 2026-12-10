@@ -18,8 +18,8 @@ from pathlib import Path
 
 from .. import account, common
 from ..patterns import (
-    DESIGN_REVIEW_PICK_Q, REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE, REVIEW_PICK_Q, REVIEW_SAME,
-    START_STORY_Q, STOP_HERE)
+    DESIGN_REVIEW_PICK_Q, PLAN_CONTINUE_Q, REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE,
+    REVIEW_PICK_Q, REVIEW_SAME, START_STORY_Q, STOP_HERE)
 from ..common import (
     clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, read_jsonl,
     write_text_atomic)
@@ -152,7 +152,7 @@ class PromptMixin:
         kind, question = prompt['kind'], prompt.get('question') or ''
         if self.meta['kind'] != 'plan':
             return None
-        if kind == 'yesno' and 'Continue with plan implementation' in question:
+        if kind == 'yesno' and PLAN_CONTINUE_Q in question:
             return 'n\n', 'no', 'planning never starts implementation by itself'
         options = prompt.get('options') or []
         if (self.meta.get('mode') in DESIGN_MODES and kind in ('question', 'choice')

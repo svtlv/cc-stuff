@@ -24,7 +24,8 @@ Rules:
   second conductor exits at once with one JSON line (`busy`). A simple, pending or quiet flow, a
   record that is `done` or `stopped`, or the key off: it exits with no work (`idle`).
 - It holds the claim of the label `driver` (stage `design`, then `design-review`) and its lease,
-  and the `worker.json` watch lease of the design session, so `flow next` shows no lost worker.
+  and the `worker.json` watch lease of the design session (`conductlease`), so `flow next` shows
+  no lost worker.
 - Each step finds its earlier work first: the design session of the flow that `superseded` does
   not name, the decision of the epic file and the session, the design-review question of the
   same revision and an open driver question with the same text. A kill between a start and the
@@ -39,9 +40,10 @@ Rules:
 - The stop path writes the record `stopped`, releases the claim and the lease, and only then
   calls `flowcmd.stop_flow`, which waits for no active claim.
 
-Layer: it imports `common`, `conductlaunch`, `conductprompt`, `conductrec`, `decide`, `design`, `designsession`,
-`designstart`, `epicexplain`, `flowcmd`, `flows`, `guard`, `jobs`, `questions`, `timing`,
-`watch` and `watchdogjob`. Only `cli` imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
+Layer: it imports `common`, `conductlaunch`, `conductlease`, `conductprompt`, `conductrec`,
+`decide`, `design`, `designsession`, `designstart`, `epicexplain`, `flowcmd`, `flows`, `guard`,
+`jobs`, `questions`, `timing`, `watch` and `watchdogjob`. Only `cli` imports it; `flowcmd` and the
+watchdog start it through `conductlaunch`.
 """
 import contextlib
 import io
@@ -52,8 +54,8 @@ import sys
 import time
 
 from . import (
-    common, conductlaunch, conductprompt, conductrec, decide, design, designsession, designstart, epicexplain,
-    flowcmd, flows, guard, jobs, questions, timing, watchdogjob)
+    common, conductlaunch, conductlease, conductprompt, conductrec, decide, design, designsession,
+    designstart, epicexplain, flowcmd, flows, guard, jobs, questions, timing, watchdogjob)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
@@ -65,6 +67,7 @@ RESULT_EVENT = 'design-written'  # the event of the result line of a design sess
 ENDED = ('done', 'failed', 'stopped')
 STOP_FLOW, TRY_AGAIN, DESIGN_AGAIN = 'Stop the flow', 'Try again', 'Start the design again'
 REJECTED = 'epic rejected'
+DESIGN_DRAFT = ('draft', conductprompt.DESIGN.draft_key, 'answered')  # kind, decision, state
 DECISION_STOPPED = conductprompt.STOP_REASON
 ASK_KEY = 'recovery'            # the decision key of a driver question of the conductor
 ERROR_CHARS = 300
@@ -165,10 +168,8 @@ class Conductor:
 
     def __init__(self, flow, by='user'):
         self.flow, self.by = flow, by
-        self.claimed = None       # the stage of the claim that this process made
-        self.watched = None       # the session whose worker.json this process holds
+        self.leases = conductlease.Leases(flow, LABEL)  # the claim, its lease, the watch leases
         self.limited = None       # the design session whose long usage limit has a note
-        self.lease = contextlib.ExitStack()
 
     # the process ----------------------------------------------------------------------------
 
@@ -180,7 +181,7 @@ class Conductor:
         watchdogjob.session_start(common.flow_dir(self.flow))  # it restarts a lost conductor
         note(self.flow, f'the conductor started (by {self.by})',
              'driver_steps = on: the driver runs the design stage of the flow')
-        self.lease.enter_context(flows.worker_lease(self.flow, LABEL, 'flow conduct'))
+        self.leases.hold('flow conduct')
         try:
             while True:
                 out = self.step()
@@ -188,8 +189,7 @@ class Conductor:
                     return out
                 time.sleep(POLL_S)
         finally:
-            self.end_watch()
-            self.lease.close()
+            self.leases.close()
 
     def result(self, state, **extra):
         return {'flow': self.flow, 'conductor': state, **extra}
@@ -218,50 +218,10 @@ class Conductor:
     def epic_path(self, rel):
         return epicexplain.resolve_epic(self.flow, rel)
 
-    # claim and watch -------------------------------------------------------------------------
-
-    def claim(self, stage):
-        if self.claimed != stage:
-            flows.claim(self.flow, LABEL, stage)
-            self.claimed = stage
-
-    def release(self):
-        """End the claim of the label `driver` and its lease; a second call changes nothing."""
-        with contextlib.suppress(flows.FlowError):
-            flows.release(self.flow, LABEL)
-        self.claimed = None
-        self.lease.close()
-
-    def watch(self, sid):
-        """Hold `worker.json` of the session sid: a live watch lease of the label `driver`."""
-        if self.watched == sid:
-            return
-        self.end_watch()
-        sdir = session_folder(sid)
-        if not sdir.is_dir():
-            return
-        with common.file_lock(sdir / 'worker.lock'):
-            common.write_json(sdir / 'worker.json', {
-                'pid': os.getpid(), 'owner': None, 'since': 0, 'started': common.now(),
-                'worker': LABEL})
-        self.watched = sid
-
-    def end_watch(self):
-        if not self.watched:
-            return
-        sdir = session_folder(self.watched)
-        self.watched = None
-        with contextlib.suppress(OSError, common.LockTimeout):
-            with common.file_lock(sdir / 'worker.lock'):
-                lease = common.read_json(sdir / 'worker.json', {}) or {}
-                if lease.get('pid') == os.getpid():
-                    common.write_json(sdir / 'worker.json', {
-                        'pid': None, 'owner': None, 'ended': common.now(), 'worker': LABEL})
-
     # the design session ----------------------------------------------------------------------
 
     def design(self, rec):
-        self.claim('design')
+        self.leases.claim('design')
         sid = rec.get('design_session')
         if not sid:
             found = design_sessions(self.flow, rec.get('superseded') or [])
@@ -273,7 +233,7 @@ class Conductor:
         newest = guard.newest(sid)
         sdir = session_folder(newest)
         st = common.read_json(sdir / 'state.json', {}) or {}
-        self.watch(newest)
+        self.leases.watch(newest, alone=True)  # a resume replaces the old session
         status = st.get('status')
         waiting = st.get('waiting') if status == 'waiting' else None
         conductprompt.catch_up(self.flow, rec, newest, waiting)
@@ -330,8 +290,8 @@ class Conductor:
         for value in (rec.get('handled') or {}).values():
             if not questions.QID_RE.fullmatch(str(value)):
                 continue
-            q = find_question(self.flow, value)
-            if q and q.get('kind') == 'draft' and q.get('state') == 'answered' \
+            q = find_question(self.flow, value) or {}  # the design draft, not a plan draft
+            if (q.get('kind'), q.get('decision'), q.get('state')) == DESIGN_DRAFT \
                     and (q.get('answer') or {}).get('action') == 'reject':
                 return True
         return False
@@ -402,7 +362,7 @@ class Conductor:
 
     def review(self, rec):
         """Write the explanation, ask the design-review question once and act on its answer."""
-        self.claim('design-review')
+        self.leases.claim('design-review')
         rel = rec['check']['file']
         path = self.epic_path(rel)
         explain = rec.get('explain')
@@ -457,7 +417,7 @@ class Conductor:
             if self.changed_since_review(rel, info):
                 return self.review_again(rel)
             return self.ask(rec, 'design-start')
-        self.release()
+        self.leases.release()
         conductrec.update(self.flow, state='done', step='done')
         note(self.flow, 'the conductor ran design start: the stories are ready',
              'the user accepted the epic')
@@ -527,8 +487,8 @@ class Conductor:
         stop`. A kill before `flow stop` leaves a `stopped` record: nothing restarts it, and
         `flow recover` or a second `flow stop` ends the flow."""
         conductrec.update(self.flow, state='stopped', step='stop', stop_reason=reason)
-        self.end_watch()
-        self.release()
+        self.leases.end_all()
+        self.leases.release()
         try:
             flowcmd.stop_flow(self.flow, by='autopilot', reason=reason)
         except (flows.FlowError, common.LockTimeout) as exc:
