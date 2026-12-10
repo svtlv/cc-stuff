@@ -298,7 +298,8 @@ class Conductor:
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
-                sid = designsession.start_create(self.flow, info.get('task') or '', (),
+                sid = designsession.start_create(self.flow, info.get('task') or '',
+                                                 list(info.get('cli_args') or ()),
                                                  MAX_RESTARTS, False, report=False)
         except (SystemExit, flows.FlowError, common.LockTimeout) as exc:
             problem = error_of(out.getvalue()) if isinstance(exc, SystemExit) \

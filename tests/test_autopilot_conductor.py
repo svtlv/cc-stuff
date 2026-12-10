@@ -308,6 +308,26 @@ class NoEpic(ConductCase):
         self.assertIn(flows.load_flow(self.flow)['state'], flows.STOP_STATES)
 
 
+class StartFlags(ConductCase):
+    """The conductor starts the design session with the runner flags of the request."""
+
+    def test_the_flags_of_flow_start_reach_the_design_session(self):
+        conductrec.update(self.flow, superseded=[SID])  # no design session to find
+        with flows.edit_flow(self.flow) as info:
+            info['cli_args'] = ['--codex', '--config-dir', 'cfg']
+        seen = []
+        self.creates.append(SID2)
+        real = self.fake_create
+
+        def create(flow, desc, cli_args=(), *rest, **kwargs):
+            seen.append(list(cli_args))
+            return real(flow, desc, cli_args, *rest, **kwargs)
+        with mock.patch.object(designsession, 'start_create', create), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.step())
+        self.assertEqual(seen, [['--codex', '--config-dir', 'cfg']])
+
+
 class StartFailure(ConductCase):
     """A SystemExit of start_create gives one driver question, not a crash loop."""
 
@@ -734,6 +754,17 @@ class Gate(FlowRepo):
         result = json.loads(out.getvalue().strip().splitlines()[-1])
         self.assertEqual(self.launched, [(result['flow'], 'flow-start')])
         self.assertEqual(result['conductor']['by'], 'flow-start')
+
+    def test_flow_start_keeps_the_runner_flags_for_the_conductor(self):
+        args = types.SimpleNamespace(task='add a design step', plan=None, kind=None,
+                                     base=None, cli_args=['--codex'])
+        out = io.StringIO()
+        with mock.patch.object(gate, 'require_ready') as ready, \
+                contextlib.redirect_stdout(out):
+            flowcmd.cmd_flow_start(args)
+        flow = json.loads(out.getvalue().strip().splitlines()[-1])['flow']
+        self.assertEqual(ready.call_args[0][1], ['--codex'])
+        self.assertEqual(flows.load_flow(flow)['cli_args'], ['--codex'])
 
     def test_a_failed_launch_leaves_a_record_for_the_watchdog(self):
         flow = self.pending()

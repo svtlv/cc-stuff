@@ -179,13 +179,15 @@ def cmd_flow_start(args):
     if plan and not plan.is_file():
         die(f'--plan: no such file: {args.plan}')
     # a new flow is new work: before the first change, with the runner flags of the request
-    gate.require_ready(repo, getattr(args, 'cli_args', ()))
+    cli_args = list(getattr(args, 'cli_args', ()))
+    gate.require_ready(repo, cli_args)
     if args.kind == 'complex':  # before the flow is made: a refusal leaves no flow folder
         gate.require_epic()
 
     def start():
+        # the runner flags of the request: the conductor starts the design session with them
         info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan,
-                          path_rule=True)
+                          record={'cli_args': cli_args}, path_rule=True)
         # a switch before the first `flow next` is then a switch too
         if info['owner']:
             chataccount.record_chat(info['flow'], info['owner'])
