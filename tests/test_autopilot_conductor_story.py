@@ -433,6 +433,40 @@ class Questions(StoryCase):
         self.assertEqual((story['plan_session'], story['ask']), (new, None))
         self.assertEqual([sid for sid, _, _ in self.plans], ['1', '3'])  # no second plan
 
+    def stopped_run_asked(self):
+        """The run of story 1 ended stopped and its driver question is open: (run, question)."""
+        run = self.to_run('1')
+        self.end(run, status='stopped')
+        self.advance()
+        self.advance()
+        [q] = self.story_asks()
+        return run, q
+
+    def assert_follows(self, new):
+        """The conductor follows the resumed run new: no stop and no run of its own."""
+        self.assertIsNone(self.advance())
+        self.assertIsNone(self.story('1')['ask'])
+        self.advance()
+        story = self.story('1')
+        self.assertEqual((story['stage'], story['run_session']), ('run', new))
+        self.assertNotEqual(self.record()['state'], 'stopped')
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_kill_after_the_cancel_of_a_moot_question_follows_the_resume(self):
+        run, q = self.stopped_run_asked()
+        new = self.resume(run, 'run')
+        # a kill between questions.cancel and the record write: the record still has the ask
+        questions.cancel(self.flow, 'the session was replaced', qid=q['qid'])
+        self.assertIsNotNone(self.story('1')['ask'])
+        self.assert_follows(new)
+
+    def test_a_resume_wins_over_the_timer_answer_stop_the_flow(self):
+        run, q = self.stopped_run_asked()
+        new = self.resume(run, 'run')
+        # the sweep of the resume answers the question with its default first
+        questions.answer(q['qid'], choice=q['options'].index('Stop the flow') + 1, by='agent')
+        self.assert_follows(new)
+
     def test_a_cancelled_story_question_runs_the_stop_path(self):
         self.open_error = flows.FlowError('the epic branch epic/digest is gone')
         self.advance()

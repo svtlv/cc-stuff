@@ -35,7 +35,8 @@ Rules:
   that was stopped (`AP stop`) gets one too (`Stop the flow`, `I resumed the run`): the
   conductor never resumes it. A resume of the user while such a question is open (a newer
   session of the plan or the run) cancels the question, and the conductor follows the new
-  session: the default `Stop the flow` of its timer never stops a resumed run.
+  session: the default `Stop the flow` of its timer never stops a resumed run (also a question
+  that the timer answered or that a kill left cancelled: a newer session wins over a stop).
 - A failed or stopped run that no newer run of the story replaced (`conductfail.newer_run`) goes to
   `conductfail`; a newer run (a resume of the model, or a run that the limit rule started) is
   followed.
@@ -499,10 +500,20 @@ def replaced(flow, sid, asked):
     return None if asked.get('why') == 'plan' else conductfail.newer_run(flow, sid, session)
 
 
+def drop_ask(flow, sid, asked, newer):
+    """Clear the driver question of the story: the session newer replaced its session, and the
+    next pass follows newer."""
+    conductrec.update_story(flow, sid, ask=None)
+    note(flow, f"the conductor follows the session {newer} of story {sid}",
+         f"it replaced the session {asked['session']} of the driver question "
+         f"{asked.get('qid')}", question=asked.get('qid'))
+    return None
+
+
 def wait_ask(conductor, sid, story):
     """Act on the answer to the driver question of the story: `Try again` and `I resumed the
     run` clear it, `Plan again` supersedes the plan session, each other answer runs the stop
-    path."""
+    path. A newer session of the question (`replaced`) clears it with no stop."""
     flow, asked = conductor.flow, story['ask']
     q = conductprompt.find_question(flow, asked.get('qid'))
     if q is not None and flows.unanswered(q):
@@ -512,13 +523,14 @@ def wait_ask(conductor, sid, story):
         # the user resumed the session (AP resume) and gave no answer: the question is moot
         questions.cancel(flow, f"the session {newer} replaced the session {asked['session']}",
                          qid=asked.get('qid'))
-        conductrec.update_story(flow, sid, ask=None)
-        note(flow, f"the conductor follows the session {newer} of story {sid}",
-             f"it replaced the session {asked['session']} of the driver question "
-             f"{asked.get('qid')}", question=asked.get('qid'))
-        return None
+        return drop_ask(flow, sid, asked, newer)
     answer = conductprompt.chosen(q)
     if answer not in GO_ON:
+        # a resume wins over a stop: a kill after the cancel above leaves a cancelled question,
+        # and the timer can answer `Stop the flow` in the sweep of the resume (questions.rebind)
+        newer = replaced(flow, sid, asked)
+        if newer is not None:
+            return drop_ask(flow, sid, asked, newer)
         return conductor.stop(f"the driver question {asked.get('qid')}: {answer or 'no answer'}")
     fields = {'ask': None}
     if asked.get('why') == conductfail.WHY and asked.get('session'):
