@@ -82,9 +82,9 @@ def decide(s, everyone, t):
     if s.guard is None:
         return Decision(SKIP, 'it has no guard record', False)
     status, resuming = s.st.get('status'), open_resume(s)
-    # a resume marks the old session before its last step: only its own mark counts as open
-    moved = bool(resuming) and status == 'stopped' \
-        and s.st.get('last_error') == f'resumed as {resuming}'
+    # a resume marks the old session before its last step; a kill before that leaves a start
+    mark = status == 'stopped' and s.st.get('last_error') == f'resumed as {resuming}'
+    moved = bool(resuming) and (mark or status in ENDED and half_started(resuming))
     if status in ENDED and not moved:
         return Decision(SKIP, f'it is {status}', False)
     if common.session_active(s.st):
@@ -119,6 +119,12 @@ def open_resume(s):
     data = record.get('data') if isinstance(record, dict) else None
     reserved = data.get('session') if isinstance(data, dict) else None
     return reserved if isinstance(reserved, str) else None
+
+
+def half_started(reserved):
+    """True when a kill stopped a resume after its session.json and before its supervisor."""
+    return (common.state_root() / 'sessions' / reserved / 'session.json').is_file() \
+        and not launched(reserved)
 
 
 def starts_runner(s):

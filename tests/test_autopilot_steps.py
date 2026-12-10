@@ -1002,6 +1002,126 @@ class RunAndResume(EpicRepo):
         step = self.flow_json(flow)['steps']['1']
         self.assertEqual((step['state'], step['session']), ('running', result['session']))
 
+    def test_start_run_finishes_an_open_journal_after_the_run_archived_its_plan(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        (wt / 'docs/plans').mkdir(parents=True)
+        plan = wt / 'docs/plans/20261201-catalog.md'
+        plan.write_text(PLAN, encoding='utf-8')
+        self.in_folder(wt)
+        launched = []
+
+        def start_session(*args, **kwargs):
+            sdir = self.state / 'sessions' / kwargs['sid']
+            common.write_json(sdir / 'session.json', {
+                'flow': flow, 'kind': 'run', 'argv': ['ralphex'], 'op_id': args[5]['op_id']})
+            common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+            launched.append(kwargs['sid'])
+            return {'session': kwargs['sid'], 'flow': flow, 'state_dir': str(sdir)}
+
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session', start_session), \
+                redirect_stdout(io.StringIO()):
+            with unittest.mock.patch.object(runcmd, 'set_step', side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):  # a kill before mark-running
+                runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+            plan.unlink()  # the run finished and archived its plan
+            result = runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+            with self.assertRaises(SystemExit):  # no journal and no plan: still refused
+                runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+        self.assertEqual(launched, [result['session']])
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step['state'], step['session']), ('running', result['session']))
+
+    def test_a_recovered_mark_keeps_the_session_that_a_resume_recorded_while_planning(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        (wt / 'docs/plans').mkdir(parents=True)
+        (wt / 'docs/plans/20261201-catalog.md').write_text(PLAN, encoding='utf-8')
+        self.in_folder(wt)
+        launched = []
+
+        def start_session(*args, **kwargs):
+            sdir = self.state / 'sessions' / kwargs['sid']
+            common.write_json(sdir / 'session.json', {
+                'flow': flow, 'kind': 'run', 'argv': ['ralphex'], 'op_id': args[5]['op_id']})
+            common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+            launched.append(kwargs['sid'])
+            return {'session': kwargs['sid'], 'flow': flow, 'state_dir': str(sdir)}
+
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session', start_session), \
+                redirect_stdout(io.StringIO()):
+            with unittest.mock.patch.object(runcmd, 'set_step', side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):  # a kill before mark-running
+                runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+            # AP resume of the run: the story is still `planning` and points to the new session
+            flows.set_step(flow, '1', 'planning', session='run-new')
+            chain = {launched[0]: {}, 'run-new': {'restore_from': launched[0]}}
+            with unittest.mock.patch.object(runcmd.guard, 'session_metas', return_value=chain):
+                runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step['state'], step['session']), ('running', 'run-new'))
+
+    def test_a_story_that_a_resume_moved_to_a_newer_session_counts_as_marked_running(self):
+        flow, _ = self.start()
+        steps.open_step(flow, '1')
+        flows.set_step(flow, '1', 'running', plan='docs/plans/x.md', session='run-new')
+        chain = {'run-old': {}, 'run-new': {'restore_from': 'run-old'}, 'run-other': {}}
+        with unittest.mock.patch.object(runcmd.guard, 'session_metas', return_value=chain):
+            self.assertEqual(runcmd.story_running(flow, '1', 'run-old'), {'state': 'running'})
+            self.assertIsNone(runcmd.story_running(flow, '1', 'run-other'))
+
+    def test_run_step_finishes_an_open_journal_after_the_run_archived_its_plan(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        (wt / 'docs/plans').mkdir(parents=True)
+        plan = wt / 'docs/plans/20261201-catalog.md'
+        plan.write_text(PLAN, encoding='utf-8')
+        self.in_folder(wt)
+
+        def start_session(*args, **kwargs):
+            sdir = self.state / 'sessions' / kwargs['sid']
+            common.write_json(sdir / 'session.json', {
+                'flow': flow, 'kind': 'run', 'argv': ['ralphex'], 'op_id': args[5]['op_id']})
+            common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+            return {'session': kwargs['sid'], 'flow': flow, 'state_dir': str(sdir)}
+
+        cli = argparse.Namespace(
+            flow=flow, step='1', plan='docs/plans/20261201-catalog.md', force=False,
+            max_restarts=5, cli_args=[], branch=None, new_worktree=False, worktree_path=None)
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session', start_session), \
+                redirect_stdout(io.StringIO()):
+            with unittest.mock.patch.object(runcmd, 'set_step', side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):  # a kill before mark-running
+                runcmd.cmd_run(cli)
+            plan.unlink()  # the run finished and archived its plan
+            runcmd.cmd_run(cli)  # the CLI finishes the journal, as start_run does
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual(step['state'], 'running')
+
+    def test_a_run_of_another_flow_is_never_adopted_by_its_operation_id(self):
+        run = self.state / 'sessions' / 'run-of-a'
+        common.write_json(run / 'session.json', {
+            'flow': 'flow-a', 'kind': 'run', 'argv': ['ralphex'], 'op_id': 'op-1'})
+        common.write_json(run / 'state.json', {'status': 'running', 'pid': os.getpid()})
+        self.assertIsNone(runcmd.op_session('op-1', True, flow='flow-b'))
+        self.assertEqual(runcmd.op_session('op-1', True, flow='flow-a')['session'], 'run-of-a')
+
+    def test_the_session_of_mark_running_is_chosen_inside_the_flow_lock(self):
+        flow, _ = self.start()
+        steps.open_step(flow, '1')
+        chain = {'run-old': {}, 'run-new': {'restore_from': 'run-old'}}
+        with unittest.mock.patch.object(runcmd.guard, 'session_metas', return_value=chain):
+            pick = runcmd.resumed_run('run-old')
+            self.assertEqual(pick({'session': 'run-new'}), 'run-new')  # the newest value wins
+            self.assertEqual(pick({'session': 'run-other'}), 'run-old')
+            self.assertEqual(pick({}), 'run-old')
+            flows.set_step(flow, '1', 'planning', session='run-old')
+            flows.set_step(flow, '1', 'running', session=pick)
+        self.assertEqual(self.flow_json(flow)['steps']['1']['session'], 'run-old')
+
     def test_start_run_refuses_with_the_error_of_run_step(self):
         flow, _ = self.start()
         self.in_folder(self.repo)  # not the worktree of the story

@@ -502,7 +502,10 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         plan = Path(repo) / target
         if source and resumematch.note_rules(source, lacks_safety_rules(plan)):
             decisions.append(resumematch.RULES_DECISION)
-        ensure_safety_rules(plan)
+        try:  # a story run stays in its worktree: a saved path may have changed to a link
+            ensure_safety_rules(plan, repo if (extra or {}).get('step') is not None else None)
+        except ValueError:
+            die(f'the plan {target} is not inside the worktree {repo}')
     _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     # the files that had changes before this flow: a move to a new worktree leaves them here
     baseline = None if flow else dirty_snapshot(repo)

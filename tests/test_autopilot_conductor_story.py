@@ -14,6 +14,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -23,9 +25,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    answers, common, conductfail, conductprompt, conductrec, conductstory, decide, flows,
-    flowtext, flowwatch, handoff, plancmd, questions, recover, runcmd, steps, supervisor, timing,
-    waiting, wake)
+    answers, common, conductfail, conductheal, conductprompt, conductrec, conductstory, control, decide, flows,
+    flowtext, flowwatch, guard, handoff, journal, plancmd, questions, recover, runcmd, sessions, steps,
+    supervisor, timing, waiting, wake)
 import test_autopilot_conductor as conductor_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import FakeProc, Killed  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -53,17 +55,27 @@ PLAN_TEXT = '# Plan: Catalog\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\
 NO_TASKS = '# Notes\n\nno tasks here\n'
 
 
+def link(path, target, case):
+    """A symbolic link at path; the test is skipped where the host allows none (Windows)."""
+    try:
+        path.symlink_to(target)
+    except (OSError, NotImplementedError):
+        case.skipTest('no symbolic links here')
+
+
 class StoryCase(conductor_tests.ConductCase):
     """The flow after `design start`: three queued stories, fake starts of the story stages."""
 
     def setUp(self):
         super().setUp()
-        self.opens, self.plans, self.runs = [], [], []
+        self.opens, self.plans, self.runs, self.stops = [], [], [], []
         self.open_error = None
         self.sups = {}
+        # a fake session has the pid of this process: a real stop would kill the test
         for target, name, value in ((steps, 'open_step', self.fake_open),
                                     (plancmd, 'start_plan', self.fake_plan),
-                                    (runcmd, 'start_run', self.fake_run)):
+                                    (runcmd, 'start_run', self.fake_run),
+                                    (control, 'stop_session', self.fake_stop)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -114,6 +126,15 @@ class StoryCase(conductor_tests.ConductCase):
         self.runs.append((sid, plan, Path.cwd().resolve()))
         flows.set_step(flow, sid, 'running', plan=plan, session=name)
         return {'session': name, 'step': sid}
+
+    def fake_stop(self, sdir, after_task=False, cancel=False, by='user', reason=None):
+        """`control.stop_session`: the session ends `stopped`; the call is recorded."""
+        self.stops.append(Path(sdir).name)
+        st = common.read_json(Path(sdir) / 'state.json')
+        # the real stop kills the runner child that it reads
+        common.write_json(Path(sdir) / 'state.json',
+                          dict(st, status='stopped', child_pid=None, child_token=None))
+        return {'ok': True, 'session': Path(sdir).name, 'status': 'stopped'}
 
     # helpers ------------------------------------------------------------------------------------
 
@@ -284,6 +305,7 @@ class Stages(StoryCase):
         self.assertEqual([sid for sid, _, _ in self.plans].count('1'), 2)
         self.assertNotEqual(self.story('1')['plan_session'], old)
         self.assertEqual(self.runs, [])
+        self.assertEqual(self.stops, [old])  # the launcher refuses a second active planner
 
     def test_a_story_queued_again_with_no_pass_in_its_end_state_starts_again(self):
         run = self.to_run('1')
@@ -302,6 +324,381 @@ class Stages(StoryCase):
 
 class Restarts(StoryCase):
     """A kill between a start and the record write starts nothing twice."""
+
+    def test_an_ended_old_plan_session_is_not_stopped_when_the_story_is_queued_again(self):
+        run = self.to_run('1')
+        self.end(run)
+        self.advance()
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        self.advance()
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()
+        self.assertEqual(self.stops, [])
+
+    def test_a_plan_session_that_no_supervisor_registered_gets_its_supervisor(self):
+        self.advance()  # the worktrees
+        orphan = self.session(self.new_id('plan', '1'), 'plan', '1', self.worktree('1'))
+        common.write_json(self.state / 'sessions' / orphan / 'state.json',
+                          {'status': 'starting', 'seq': 0, 'events': []})  # a kill: no pid
+        launches = []
+
+        def launch(sid, kind, target, cli_args, max_restarts, flow=None, extra=None,
+                   prompt=None):
+            launches.append((sid, kind, Path.cwd().resolve()))
+            common.write_json(self.state / 'sessions' / sid / 'state.json',
+                              {'status': 'running', 'pid': os.getpid(), 'seq': 0, 'events': []})
+        with mock.patch.object(sessions, 'launch_reserved', launch):
+            self.advance()
+            self.advance()
+        self.assertEqual(launches, [(orphan, 'plan', self.worktree('1').resolve())])
+        self.assertEqual(self.story('1')['plan_session'], orphan)
+        self.assertEqual([sid for sid, _, _ in self.plans], ['3'])  # no second plan of story 1
+
+    def test_a_plan_file_outside_the_worktree_never_runs(self):
+        self.advance()
+        self.advance()
+        outside = Path(self.tmp.name) / 'outside.md'
+        outside.write_text(PLAN_TEXT, encoding='utf-8')
+        self.end(self.story('1')['plan_session'], plan_file=str(outside))
+        self.advance()
+        self.assertEqual((self.story('1')['stage'], self.runs), ('plan', []))
+        [entry] = self.flow_entries(kind='note', text='the plan of story 1 fails plan check')
+        self.assertEqual(entry['reason'], 'plan check: no plan file')
+        self.assertEqual(len(self.story_asks()), 1)
+
+    def test_a_plan_file_with_dots_that_leaves_the_worktree_is_refused(self):
+        self.assertIsNone(conductheal.inside(self.tmp.name, '../outside.md'))
+        self.assertIsNone(conductheal.inside(self.tmp.name, '/etc/passwd'))
+        self.assertEqual(conductheal.inside(self.tmp.name, 'docs/../docs/plans/a.md'),
+                         'docs/plans/a.md')
+
+    def test_an_open_run_journal_is_finished_before_the_run_is_adopted(self):
+        run = self.to_run('1')
+        conductrec.update_story(self.flow, '1', run_session=None)  # a kill before the record
+        path = journal.ops_dir(flow=self.flow) / 'run-step-1.json'
+        common.write_json(path, {'kind': 'run-step', 'key': '1', 'started': 1, 'done': {}})
+        calls = []
+
+        def finish(flow, sid, plan, cli_args=(), max_restarts=5):
+            calls.append(sid)
+            path.unlink()  # `run --step` finishes its journal and names the same run
+            return {'session': run, 'step': sid, 'resumed': True}
+        with mock.patch.object(runcmd, 'start_run', finish):
+            self.advance()
+        self.assertEqual((calls, path.exists(), self.story('1')['run_session']),
+                         (['1'], False, run))
+
+    def test_a_link_loop_in_the_plan_path_is_refused(self):
+        wt = Path(self.tmp.name) / 'loop'
+        wt.mkdir()
+        link(wt / 'a', wt / 'b', self)
+        link(wt / 'b', wt / 'a', self)
+        self.assertIsNone(conductheal.inside(wt, 'a/plan.md'))
+
+    def test_an_open_journal_of_a_replacement_run_is_finished_for_the_recorded_run(self):
+        run = self.to_run('1')
+        replacement = self.new_id('run', '1')
+        common.write_json(self.state / 'sessions' / run / 'state.json', {
+            'status': 'failed', 'seq': 0, 'events': []})
+        path = journal.ops_dir(flow=self.flow) / 'run-step-1.json'
+        common.write_json(path, {'kind': 'run-step', 'key': '1', 'started': 1, 'done': {},
+                                 'data': {'cli_args': [conductfail.NO_REVIEW]}})
+        calls = []
+
+        def finish(flow, sid, plan, cli_args=(), max_restarts=5):
+            calls.append(list(cli_args))
+            path.unlink()
+            self.session(replacement, 'run', sid, os.getcwd(), target=plan)
+            return {'session': replacement, 'step': sid, 'resumed': True}
+        with mock.patch.object(runcmd, 'start_run', finish):
+            self.advance()
+        story = self.story('1')
+        self.assertEqual((calls, story['run_session'], story['limit_rule']),
+                         ([[conductfail.NO_REVIEW]], replacement, replacement))
+
+    def test_a_plan_path_that_left_the_worktree_since_the_check_starts_no_run(self):
+        self.advance()
+        self.advance()
+        self.end_plan('1')
+        self.advance()  # the plan check
+        outside = Path(self.tmp.name) / 'elsewhere'
+        outside.mkdir()
+        wt = self.worktree('1')
+        (wt / 'docs/plans').rename(wt / 'docs/old')
+        link(wt / 'docs/plans', outside, self)  # the saved path now leaves the worktree
+        self.advance()
+        self.assertEqual((self.runs, len(self.story_asks())), ([], 1))
+
+    def test_a_plan_session_that_the_record_never_named_is_stopped_when_the_story_is_queued_again(
+            self):
+        self.advance()  # the worktrees
+        self.advance()  # the plan sessions
+        old = self.story('1')['plan_session']
+        conductrec.update_story(self.flow, '1', plan_session=None)  # a kill before the record
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()
+        self.assertEqual(self.stops, [old])
+        self.assertIn(old, self.story('1')['superseded'])
+        self.advance()
+        self.assertNotEqual(self.story('1')['plan_session'], old)  # a new planner, not the old
+
+    def test_an_open_run_journal_of_a_story_queued_again_is_ended_with_its_run(self):
+        run = self.to_run('1')
+        conductrec.update_story(self.flow, '1', run_session=None)  # a kill before the record
+        path = journal.ops_dir(flow=self.flow) / 'run-step-1.json'
+        common.write_json(path, {'kind': 'run-step', 'key': '1', 'started': 1,
+                                 'params': {'plan': PLAN_REL}, 'data': {},
+                                 'done': {'reserve': {'data': {'session': run}}}})
+        flows.set_step(self.flow, '1', 'failed', reason='the run failed')
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()
+        self.assertIn(run, self.stops)
+        self.assertFalse(path.exists())  # the new plan never takes the old run back
+
+    def test_a_plan_file_that_nobody_can_read_asks_one_question_and_the_conductor_goes_on(self):
+        self.advance()
+        self.advance()
+        self.end_plan('1')
+        with mock.patch.object(conductstory.plancheck, 'check_plan',
+                               side_effect=PermissionError('denied')):
+            self.advance()
+        self.assertEqual((self.story('1')['stage'], len(self.story_asks())), ('plan', 1))
+
+    def test_an_open_journal_with_a_session_finishes_with_its_own_plan_after_a_path_change(self):
+        run = self.to_run('1')
+        conductrec.update_story(self.flow, '1', run_session=None)
+        path = journal.ops_dir(flow=self.flow) / 'run-step-1.json'
+        common.write_json(path, {'kind': 'run-step', 'key': '1', 'started': 1,
+                                 'params': {'plan': PLAN_REL}, 'data': {},
+                                 'done': {'launch': {'data': {}}}})
+        outside = Path(self.tmp.name) / 'elsewhere'
+        outside.mkdir()
+        wt = self.worktree('1')
+        (wt / 'docs/plans').rename(wt / 'docs/old')
+        link(wt / 'docs/plans', outside, self)  # the saved path now leaves the worktree
+        calls = []
+
+        def finish(flow, sid, plan, cli_args=(), max_restarts=5):
+            calls.append(plan)
+            path.unlink()
+            return {'session': run, 'step': sid, 'resumed': True}
+        with mock.patch.object(runcmd, 'start_run', finish):
+            self.advance()
+        self.assertEqual((calls, self.story('1')['run_session'], self.story_asks()),
+                         ([PLAN_REL], run, []))
+
+    def test_a_run_that_no_record_names_and_no_journal_holds_is_stopped_when_requeued(self):
+        run = self.to_run('1')
+        conductrec.update_story(self.flow, '1', run_session=None)  # a kill after the journal ended
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()
+        self.assertIn(run, self.stops)
+        self.assertIsNone(self.story('1')['run_session'])
+
+    def requeue_old_plan(self, state, **meta):
+        """Story 1 is queued again while its old plan session has this state.json."""
+        self.advance()  # the worktrees
+        self.advance()  # the plan sessions
+        old = self.story('1')['plan_session']
+        sdir = self.state / 'sessions' / old
+        common.write_json(sdir / 'state.json', dict(state, seq=0, events=[]))
+        if meta:
+            common.write_json(sdir / 'session.json',
+                              dict(common.read_json(sdir / 'session.json'), **meta))
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        return old, sdir
+
+    def test_a_session_that_a_supervisor_may_still_register_is_not_replaced_yet(self):
+        old, sdir = self.requeue_old_plan({'status': 'starting'})  # no pid yet, started now
+        self.advance()
+        self.assertEqual((self.stops, self.story('1')['plan_session']), ([], old))
+        meta = common.read_json(sdir / 'session.json')
+        common.write_json(sdir / 'session.json',
+                          dict(meta, created=common.now() - sessions.REGISTER_WAIT_S - 1))
+        self.advance()  # the wait is over: the stop leaves its mark for a late supervisor
+        self.assertEqual(self.stops, [old])
+        self.assertEqual([common.read_json(p) for p in (sdir / 'inbox').iterdir()],
+                         [{'stop': True}])
+        self.assertIsNone(self.story('1')['plan_session'])
+
+    def test_a_runner_that_outlives_its_supervisor_is_stopped_when_requeued(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait()
+        old, _ = self.requeue_old_plan({'status': 'running', 'pid': dead.pid,
+                                        'child_pid': child.pid})
+        self.advance()
+        self.assertEqual(self.stops, [old])
+
+    def test_a_run_whose_supervisor_died_but_whose_runner_lives_is_stopped_when_requeued(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait()
+        run = self.to_run('1')
+        self.end(run, status='running', pid=dead.pid, child_pid=child.pid)
+        conductrec.update_story(self.flow, '1', run_session=None)  # a kill before the record
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()
+        self.assertIn(run, self.stops)
+
+    def test_a_session_that_a_dead_supervisor_left_while_it_started_a_runner_is_not_stopped(self):
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait()
+        old, _ = self.requeue_old_plan({'status': 'running', 'pid': dead.pid, 'spawning': True,
+                                        'child_pid': None})
+        with mock.patch.object(control, 'refuse_unrecorded_runner',
+                               side_effect=flows.FlowError('a runner runs')) as refuse:
+            self.advance()
+        refuse.assert_called_once()
+        self.assertEqual((self.stops, self.story('1')['plan_session']), ([], old))
+        self.advance()  # no such runner now: the stop goes on
+        self.assertEqual(self.stops, [old])
+
+    def test_a_stopped_session_whose_runner_was_never_recorded_is_not_superseded(self):
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait()
+        # an earlier stop ended the session and kept `spawning`: `unfinished` skips it
+        old, _ = self.requeue_old_plan({'status': 'stopped', 'pid': dead.pid, 'spawning': True,
+                                        'child_pid': None})
+        with mock.patch.object(control, 'refuse_unrecorded_runner',
+                               side_effect=flows.FlowError('a runner runs')) as refuse:
+            self.advance()
+        refuse.assert_called_once()
+        self.assertEqual((self.stops, self.story('1')['plan_session']), ([], old))
+        self.advance()  # no such runner now
+        self.assertIsNone(self.story('1')['plan_session'])
+
+    def test_a_supervisor_that_dies_during_the_stop_leaves_no_confirmed_stop(self):
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait()
+        old, sdir = self.requeue_old_plan({'status': 'running', 'pid': os.getpid(),
+                                           'child_pid': None})
+
+        def die_while_it_spawns(folder, **kwargs):
+            self.fake_stop(folder, **kwargs)
+            st = common.read_json(Path(folder) / 'state.json')
+            common.write_json(Path(folder) / 'state.json',
+                              dict(st, pid=dead.pid, spawning=True))
+        with mock.patch.object(control, 'stop_session', side_effect=die_while_it_spawns), \
+                mock.patch.object(control, 'refuse_unrecorded_runner',
+                                  side_effect=flows.FlowError('a runner runs')):
+            self.advance()
+        self.assertEqual((self.stops, self.story('1')['plan_session']), ([old], old))
+
+    def test_a_session_that_replaces_the_old_one_during_the_stop_is_checked_too(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        old, _ = self.requeue_old_plan({'status': 'running', 'pid': os.getpid(),
+                                        'child_pid': None})
+        newer = self.session(self.new_id('plan', '1'), 'plan', '1', self.worktree('1'),
+                             restore_from=old)
+
+        def switch(folder, **kwargs):
+            self.fake_stop(folder, **kwargs)  # the stop of the old session ended it
+            self.end(newer, child_pid=child.pid)  # the replacement runs a child
+            return {'ok': True, 'session': newer, 'status': 'stopped'}
+        with mock.patch.object(control, 'stop_session', side_effect=switch), \
+                mock.patch.object(guard, 'newest', side_effect=lambda name, *a: name):
+            self.advance()
+        self.assertEqual(self.story('1')['plan_session'], old)  # no confirmed stop
+
+    def test_a_runner_that_the_supervisor_saves_during_the_stop_leaves_no_confirmed_stop(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        old, _ = self.requeue_old_plan({'status': 'running', 'pid': os.getpid(),
+                                        'child_pid': None})
+
+        def save_the_child(folder, **kwargs):
+            self.fake_stop(folder, **kwargs)  # the stop read no child pid: it killed nothing
+            st = common.read_json(Path(folder) / 'state.json')
+            common.write_json(Path(folder) / 'state.json',
+                              dict(st, child_pid=child.pid, spawning=False))
+        with mock.patch.object(control, 'stop_session', side_effect=save_the_child):
+            self.advance()
+        self.assertEqual((self.stops, self.story('1')['plan_session']), ([old], old))
+
+    def test_a_run_that_registers_after_the_scan_keeps_its_journal_and_is_stopped_next(self):
+        self.to_run('1')
+        conductrec.update_story(self.flow, '1', run_session=None)
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        late = self.session(self.new_id('run', '1'), 'run', '1', self.worktree('1'))
+        path = journal.ops_dir(flow=self.flow) / 'run-step-1.json'
+        common.write_json(path, {'kind': 'run-step', 'key': '1', 'started': 1, 'params': {},
+                                 'data': {}, 'done': {'reserve': {'data': {'session': late}}}})
+        scans = [[]]  # the scan came before the launch registered: it found no run
+        with mock.patch.object(conductheal, 'old_runs', side_effect=lambda *a: scans[0]):
+            self.advance()
+        self.assertTrue(path.exists())  # the journal stays: it names a live run
+        self.assertNotIn(late, self.stops)
+        self.advance()  # the next pass finds the run through the journal and stops it
+        self.assertIn(late, self.stops)
+
+    def test_a_stopped_run_whose_runner_was_never_recorded_is_found_when_requeued(self):
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait()
+        run = self.to_run('1')
+        self.end(run, status='stopped', pid=dead.pid, spawning=True, child_pid=None)
+        conductrec.update_story(self.flow, '1', run_session=None)  # a kill before the record
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        with mock.patch.object(control, 'refuse_unrecorded_runner',
+                               side_effect=flows.FlowError('a runner runs')) as refuse:
+            self.advance()
+        refuse.assert_called()
+        self.assertEqual(self.stops, [])  # the new work did not start with the old runner alive
+
+    def test_a_plan_session_that_the_mirror_restores_is_stopped_when_requeued(self):
+        self.advance()  # the worktrees
+        self.advance()  # the plan sessions
+        hidden = self.state / 'hidden'
+        hidden.mkdir()
+        extra = self.session(self.new_id('plan', '1'), 'plan', '1', self.worktree('1'))
+        shutil.move(str(self.state / 'sessions' / extra), str(hidden / extra))
+
+        def restore(flow):  # what `common.on_sessions` does for a lost session folder
+            if (hidden / extra).exists():
+                shutil.move(str(hidden / extra), str(self.state / 'sessions' / extra))
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        with mock.patch.object(common, 'on_sessions', side_effect=restore):
+            self.advance()
+        self.assertIn(extra, self.stops)
+
+    def test_the_open_question_of_a_story_queued_again_is_cancelled(self):
+        self.end(self.to_run('1'), status='stopped')
+        self.advance()
+        self.advance()
+        [q] = self.story_asks()
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()
+        self.assertIsNone(self.story('1')['ask'])
+        [found] = [x for x in flows.flow_questions(self.flow) if x['qid'] == q['qid']]
+        self.assertEqual(found['state'], 'cancelled')
+
+    def test_an_old_session_that_cannot_be_stopped_keeps_its_id_for_the_next_pass(self):
+        self.advance()  # the worktrees
+        self.advance()  # the plan sessions
+        old = self.story('1')['plan_session']
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        with mock.patch.object(control, 'stop_session', side_effect=flows.FlowError('busy')):
+            self.advance()
+            self.advance()
+        story = self.story('1')
+        self.assertEqual((story['plan_session'], story['superseded']), (old, []))
+        self.assertEqual(len(self.flow_entries(
+            kind='note', text=f'the conductor could not stop the session {old} of story 1')), 1)
+        self.advance()  # the stop works now
+        self.assertEqual(self.stops, [old])
+        self.assertIsNone(self.story('1')['plan_session'])
 
     def kill_on(self, field, value=None):
         """update_story raises Killed once, when it writes field (with value, when given)."""

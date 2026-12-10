@@ -64,8 +64,8 @@ from pathlib import Path
 import sys
 
 from . import (
-    common, conductfail, conductprompt, conductrec, decide, flowdone, flows, guard, plancheck,
-    plancmd, questions, runcmd, steps)
+    common, conductfail, conductheal, conductprompt, conductrec, decide, flowdone, flows, guard,
+    plancheck, plancmd, questions, runcmd, steps)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the sender of a driver question of the conductor: `driver`
@@ -98,7 +98,7 @@ ASKS = {  # why: (options, reason)
     'run-stopped': ([STOP_FLOW, RESUMED],
                     'the conductor never resumes a run that was stopped; AP resume resumes it'),
 }
-FAILED_STARTS = (SystemExit, flows.FlowError, common.LockTimeout, OSError)
+FAILED_STARTS = conductheal.FAILED_STARTS
 
 
 def ask_text(why, flow, sid, session=None):
@@ -129,23 +129,8 @@ note = conductprompt.note
 problem_of = conductprompt.problem_of
 
 
-def state_of(sid):
-    return common.read_json(conductprompt.session_folder(sid) / 'state.json', {}) or {}
-
-
-def plan_sessions(flow, sid, superseded=()):
-    """The ids of the plan sessions of story sid, oldest first: each first session of a chain
-    (a resume has `restore_from`) of kind `plan` with no mode, and none whose chain has a
-    session that `superseded` names."""
-    metas, gone = guard.session_metas(), set(superseded or ())
-    out = []
-    for s in flows.flow_sessions(flow):
-        meta = metas.get(s['session']) or {}
-        if meta.get('kind') == 'plan' and not meta.get('mode') \
-                and str(meta.get('step')) == sid and not meta.get('restore_from') \
-                and not guard.chain(s['session'], metas) & gone:
-            out.append(s['session'])
-    return out
+state_of = conductheal.state_of
+plan_sessions = conductheal.plan_sessions
 
 
 def conduct(conductor, rec, info):
@@ -236,6 +221,8 @@ def advance(conductor, rec, info):
         if sid in ready and (sid not in known or story['stage'] == 'ended') \
                 or sid in known and requeued(step, story):
             story = begin(flow, sid, story, sid in known, sid in ready)
+            if story is None:
+                continue  # an old session still runs: the next pass stops it again
         elif sid not in known:
             continue  # not started by the conductor, and not ready
         out = visit(conductor, sid, step, story, rec, info, ready)
@@ -256,9 +243,19 @@ def requeued(step, story):
 def begin(flow, sid, story, again, ready=True):
     """Write the story record of a ready story before its first step. A story that ended and
     is queued again starts with a new plan session: the old one is superseded. A requeued story
-    that is not ready waits in the stage `worktree` for its slot."""
-    old = story['plan_session']
-    superseded = story['superseded'] + ([old] if old and old not in story['superseded'] else [])
+    that is not ready waits in the stage `worktree` for its slot. None when an old session could
+    not be stopped: the record keeps its ids, and the next pass tries again."""
+    olds = conductheal.old_plans(flow, sid, story, again)
+    runs = [story['run_session'], *(conductheal.old_runs(flow, sid) if again else ())]
+    if not all([conductheal.stop_old(flow, sid, s) for s in dict.fromkeys((*olds, *runs))]):
+        return None
+    if again and not conductheal.drop_run_journal(flow, sid, runs):
+        return None
+    superseded = story['superseded'] + [s for s in olds if s not in story['superseded']]
+    asked = (story['ask'] or {}).get('qid')
+    if asked:  # the question is about the old work: it never blocks the queue of the new one
+        questions.cancel(flow, f'story {sid} is queued again: its old work is superseded',
+                         qid=asked)
     story = conductrec.update_story(flow, sid, stage='worktree', plan_session=None,
                                     plan_file=None, run_session=None, ask=None, decision=None,
                                     limit_rule=None, superseded=superseded)
@@ -339,6 +336,13 @@ def plan(conductor, sid, step, story, rec, info):
         first = found[-1] if found else start_plan(conductor, sid, wt, info)
         if first is None:
             return None  # the start failed: the driver question waits
+        problem = conductheal.finish_plan_launch(flow, wt, first, info.get('cli_args') or ()) \
+            if found else None
+        if problem:
+            note(flow, f'the conductor could not finish the start of the plan session {first} '
+                       f'of story {sid}', problem)
+            ask(conductor, sid, 'plan-start')
+            return None  # its supervisor did not start: the driver question waits
         conductrec.update_story(flow, sid, plan_session=first)
         if found:
             note(flow, f'the conductor follows the plan session {first} of story {sid}',
@@ -390,12 +394,15 @@ def start_plan(conductor, sid, wt, info):
 def plan_done(conductor, sid, wt, newest, st):
     """The plan session is done: its plan file must pass `plan check`, else one driver
     question (`Plan again` supersedes the session)."""
-    flow, rel = conductor.flow, st.get('plan_file')
+    flow, rel = conductor.flow, conductheal.inside(wt, st.get('plan_file'))
     verdict = 'no plan file'
     path = Path(wt) / rel if rel else None
-    if path is not None and path.is_file():
-        with decide.in_folder(wt):  # plan check reads the folder of the plans from Git
-            verdict = plancheck.check_plan(path)['verdict']
+    try:
+        if path is not None and path.is_file():
+            with decide.in_folder(wt):  # plan check reads the folder of the plans from Git
+                verdict = plancheck.check_plan(path)['verdict']
+    except OSError:  # a plan that nobody can read (a right): the same driver question
+        verdict = 'the plan file cannot be read'
     if verdict in USABLE:
         conductrec.update_story(flow, sid, stage='run', plan_file=rel)
         note(flow, f'the plan session {newest} of story {sid} wrote the plan {rel}',
@@ -423,7 +430,12 @@ def run(conductor, sid, step, story, rec, info):
     run gets one queue question (`conductprompt.ask_run`)."""
     flow = conductor.flow
     first = story['run_session']
-    if not first:
+    opened = conductheal.open_run_journal(flow, sid)
+    if opened:  # a kill before the end of its journal: close it first, also for a recorded run
+        first = recover_run(conductor, sid, step, story, info, opened, first)
+        if first is None:
+            return None
+    elif not first:
         if step.get('state') == 'running' and step.get('session'):
             first = step['session']  # the run-step journal marked it before a kill
         else:
@@ -457,15 +469,37 @@ def run(conductor, sid, step, story, rec, info):
     return None
 
 
-def start_run(conductor, sid, step, story, info, extra=()):
+def recover_run(conductor, sid, step, story, info, opened, recorded):
+    """Finish the open run-step journal `opened` of the story (the supervisor registers, the
+    story is marked running); the run that it made, now in the story record, or None when the
+    start failed. The run of the limit rule keeps its flag."""
+    rule = conductfail.NO_REVIEW in ((opened.get('data') or {}).get('cli_args') or ())
+    kept = (opened.get('params') or {}).get('plan') if runcmd.has_session(opened) else None
+    first = start_run(conductor, sid, step, story, info, [conductfail.NO_REVIEW] if rule else (),
+                      kept)  # a journal with a session keeps the plan of its first start
+    if first is not None and first != recorded:
+        conductrec.update_story(conductor.flow, sid, run_session=first,
+                                **({'limit_rule': first} if rule else {}))
+    return first
+
+
+def start_run(conductor, sid, step, story, info, extra=(), plan=None):
     """`run --step` of the story in its worktree (the run-step journal makes it idempotent);
     the session id, or None when it did not start (one driver question then). extra: more
-    runner flags (the limit rule: no external review)."""
+    runner flags (the limit rule: no external review). plan: the plan of an open run-step journal
+    (a recovery): the run goes on with it, though the saved path may have changed since."""
     flow, out = conductor.flow, io.StringIO()
     cli_args = with_flags(list(info.get('cli_args') or ()), extra)
+    wt = step.get('worktree') or '.'
+    plan_file = plan or conductheal.inside(wt, story['plan_file'])  # the saved path may change
+    if plan_file is None:
+        note(flow, f'the conductor could not start the run of story {sid}',
+             f"the plan {story['plan_file']} is not inside the worktree")
+        ask(conductor, sid, 'run-start')
+        return None
     try:
-        with contextlib.redirect_stdout(out), decide.in_folder(step.get('worktree') or '.'):
-            started = runcmd.start_run(flow, sid, story['plan_file'], cli_args)
+        with contextlib.redirect_stdout(out), decide.in_folder(wt):
+            started = runcmd.start_run(flow, sid, plan_file, cli_args)
     except FAILED_STARTS as exc:
         sys.stdout.write(out.getvalue())
         note(flow, f'the conductor could not start the run of story {sid}',
@@ -474,7 +508,7 @@ def start_run(conductor, sid, step, story, info, extra=()):
         return None
     sys.stdout.write(out.getvalue())
     note(flow, f"the conductor started the run {started['session']} of story {sid}",
-         f"the plan {story['plan_file']}" + (' (resumed)' if started.get('resumed') else ''))
+         f'the plan {plan_file}' + (' (resumed)' if started.get('resumed') else ''))
     return started['session']
 
 

@@ -271,6 +271,17 @@ class PromptMixin:
                        if f.stat().st_mtime >= since) if plans.is_dir() else []
         return found[-1][1].relative_to(repo).as_posix() if found else None
 
+    def take_stop(self):
+        """True when a stop waits in the inbox, before a runner starts: the message is read, and
+        no other one (an answer, a switch). A late supervisor must find the stop of a story that
+        is queued again before it starts a runner. The message stays: a second late supervisor of
+        the same session, which registers after the first one ended, finds the stop too."""
+        for path in sorted((self.sdir / 'inbox').glob('*.json')):
+            msg = read_json(path, {})
+            if isinstance(msg, dict) and msg.get('stop'):
+                self.stop_requested = True
+        return self.stop_requested
+
     def process_inbox(self):
         for path in sorted((self.sdir / 'inbox').glob('*.json')):
             msg = read_json(path, {})
