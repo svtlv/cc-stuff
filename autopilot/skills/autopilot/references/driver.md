@@ -1578,6 +1578,10 @@ continues each story at the stage of its record.
 dependencies are done, and at most `MAX_ACTIVE` (3) stories are active. This is
 the one "next ready story" path; Story 12 uses it after a merge. A quiet or
 finished flow starts nothing (`decide.flow_quiet`, `flowdone.flow_finished`).
+A story that is `queued` in `flow.json` while its record is in `plan`, `run` or
+`ran` was queued again with no pass in an end state (from `planning`, or while
+no conductor ran). It starts at `worktree` with a new plan session, as an
+`ended` story does, and waits there for its dependencies and a free slot.
 
 **The prompts of a plan session.**
 

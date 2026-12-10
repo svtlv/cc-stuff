@@ -73,6 +73,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   `flow recover` gives only a reason for a dead conductor; it must give the action that restarts it.
 - [Resume a run of the conductor at the reset of a long usage limit](20261210-autopilot-conductor-resume-limit-at-reset.md) (P2).
   With no chat, a story run that fails on a long limit gets only a `run-failed` question, not a resume at the reset.
+- [Make the decision budget of a flow fit an epic with many stories](20261210-autopilot-decision-budget-per-story.md) (P2).
+  30 decision starts for the flow run out after 4 to 6 story plans; then the timer stops the whole flow.
 - [Give the recommend test time before its auto answer](20261210-autopilot-recommend-test-deadline-race.md) (P3).
   Its 2 s question deadline passes before the `recommend` process starts, also when the test runs alone.
 

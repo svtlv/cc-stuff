@@ -20,7 +20,9 @@ each story, so a conductor that starts again continues each story at the stage o
 Rules:
 - The start path: `flows.ready_steps` gives the stories to start (at most `MAX_ACTIVE` stories
   are active). It is the one "next ready story" path, also after a merge (Story 12). A quiet or
-  finished flow starts nothing (`decide.flow_quiet`, `flowdone.flow_finished`).
+  finished flow starts nothing (`decide.flow_quiet`, `flowdone.flow_finished`). A story that
+  is queued again (`requeued`: also from `planning`, or with no pass in its end state) starts
+  at `worktree` with a new plan session.
 - Each step reads the story record and the story of `flow.json` first, and finds its earlier
   work before a start: the worktree of a story in `planning`, the plan session of the story that
   `superseded` does not name, and the run session that the run-step journal marked in
@@ -72,6 +74,7 @@ STOP_FLOW, TRY_AGAIN, PLAN_AGAIN = 'Stop the flow', 'Try again', 'Plan again'
 RESUMED = 'I resumed the run'   # the user resumed a stopped or failed run (AP resume)
 GO_ON = (TRY_AGAIN, PLAN_AGAIN, RESUMED)  # the answers that do not stop the flow
 ENDED = ('done', 'failed', 'blocked')  # a story of flow.json that needs no stage any more
+AFTER_WORKTREE = ('plan', 'run', 'ran')  # the stages of a story that left `queued` in flow.json
 USABLE = ('ready', 'warnings')  # the verdicts of `plan check` that the runner can run
 STORIES_RAN = 'the stories ran'  # the note of the end rule
 ASKS = {  # why: (options, reason)
@@ -229,8 +232,9 @@ def advance(conductor, rec, info):
     known = (rec or {}).get('stories') or {}
     for sid, step in (info.get('steps') or {}).items():
         story = conductrec.story(rec, sid)
-        if sid in ready and (sid not in known or story['stage'] == 'ended'):
-            story = begin(flow, sid, story, sid in known)
+        if sid in ready and (sid not in known or story['stage'] == 'ended') \
+                or sid in known and requeued(step, story):
+            story = begin(flow, sid, story, sid in known, sid in ready)
         elif sid not in known:
             continue  # not started by the conductor, and not ready
         out = visit(conductor, sid, step, story, rec, info, ready)
@@ -240,16 +244,26 @@ def advance(conductor, rec, info):
     return None
 
 
-def begin(flow, sid, story, again):
+def requeued(step, story):
+    """True when the user queued the story again (`design step <id> --state queued`) and no pass
+    saw an end state between: from `planning`, or from `failed` or `blocked` while no conductor
+    ran. Its record keeps a stage of the old work, which a queued story never has: the worktree
+    stage sets `planning` before `plan`."""
+    return (step.get('state') or 'queued') == 'queued' and story['stage'] in AFTER_WORKTREE
+
+
+def begin(flow, sid, story, again, ready=True):
     """Write the story record of a ready story before its first step. A story that ended and
-    is queued again starts with a new plan session: the old one is superseded."""
+    is queued again starts with a new plan session: the old one is superseded. A requeued story
+    that is not ready waits in the stage `worktree` for its slot."""
     old = story['plan_session']
     superseded = story['superseded'] + ([old] if old and old not in story['superseded'] else [])
     story = conductrec.update_story(flow, sid, stage='worktree', plan_session=None,
                                     plan_file=None, run_session=None, ask=None, decision=None,
                                     limit_rule=None, superseded=superseded)
     note(flow, f'the conductor starts story {sid}' + (' again' if again else ''),
-         'the story is ready: its dependencies are done and a slot is free')
+         'the story is ready: its dependencies are done and a slot is free' if ready
+         else 'the story is queued again: it waits for its dependencies and a free slot')
     return story
 
 

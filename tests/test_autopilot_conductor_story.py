@@ -270,6 +270,35 @@ class Stages(StoryCase):
         self.assertNotEqual(self.story('1')['plan_session'], old)
         self.assertEqual(self.story('1')['stage'], 'plan')
 
+    def test_a_story_queued_again_from_planning_starts_with_a_new_plan_session(self):
+        self.advance()  # the worktrees
+        self.advance()  # the plan sessions
+        old = self.story('1')['plan_session']
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()
+        story = self.story('1')
+        self.assertEqual((story['stage'], story['superseded'], story['plan_session']),
+                         ('plan', [old], None))
+        self.assertEqual(self.opens.count('1'), 2)
+        self.advance()  # a new plan session, not the run of the old plan
+        self.assertEqual([sid for sid, _, _ in self.plans].count('1'), 2)
+        self.assertNotEqual(self.story('1')['plan_session'], old)
+        self.assertEqual(self.runs, [])
+
+    def test_a_story_queued_again_with_no_pass_in_its_end_state_starts_again(self):
+        run = self.to_run('1')
+        old = self.story('1')['plan_session']
+        self.end(run)
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        self.advance()  # no pass saw `failed`: the record is in `run`
+        story = self.story('1')
+        self.assertEqual((story['stage'], story['superseded'], story['run_session']),
+                         ('plan', [old], None))
+        self.assertEqual(len(self.flow_entries(kind='note',
+                                               text='the conductor starts story 1 again')), 1)
+        self.assertEqual(len(self.runs), 1)
+
 
 class Restarts(StoryCase):
     """A kill between a start and the record write starts nothing twice."""
