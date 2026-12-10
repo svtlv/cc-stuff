@@ -20,6 +20,10 @@ queue or in `flow wake`, and of a lost decision model (recoverchat). A decision 
 of kind decide) is no session of a part. And a worker that was silent since then gets `continue`
 under its own label, in place of `watch` and `new-worker`: it can be alive or gone.
 
+A complex flow that its conductor runs (`conductrec.owns`: `AP flow conduct`, live, lost or given
+up by the watchdog) gets no item for its parts: the claim `driver` is no chat worker, and the
+watchdog starts a lost conductor again. Only the items of the chat stay.
+
 A part whose claim has a handoff (`flow handoff`) gets no `watch`, no `question wait` and, for a
 CI wait, no `merge` while the driver waits. When it is due, the item goes to a new worker under
 the same label, with the record in its brief, and counts no restart. A session that waits for the
@@ -32,7 +36,8 @@ import shlex
 from pathlib import Path
 
 from . import (
-    ciwait, common, decidelaunch, guard, handoff, journal, recoverchat, switchreport, wakeplan)
+    ciwait, common, conductlaunch, conductrec, decidelaunch, flowdone, guard, handoff, journal,
+    recoverchat, switchreport, wakeplan)
 from .common import one_line, read_json
 from .flows import (
     claim_key, DONE, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
@@ -78,6 +83,7 @@ class Flow:
         self.steps = self.info.get('steps') or {}
         self.workers = self.info.get('workers') or {}
         self.lapsed = {w['worker'] for w in lapsed_workers(flow, self.info)}
+        self.conducted = conducted(flow, self.info)  # why no chat worker starts, or None
         self.switch = switchreport.FlowSwitch(flow, self.info)
         self.questions = flow_questions(flow)
         self.sessions, self.decisions = [], []  # the decision models are no part of the work
@@ -122,7 +128,9 @@ class Part:
         self.data, self.flow, self.info, self.sid = data, data.flow, data.info, sid
         self.step = data.steps.get(sid) or {}
         claims = sorted((w for w in data.workers.values() if w.get('state') == 'active'
-                         and step_id(w.get('step')) == sid), key=lambda w: w.get('claimed') or 0)
+                         and step_id(w.get('step')) == sid and not (
+                             data.conducted and w.get('worker') == conductrec.LABEL)),
+                        key=lambda w: w.get('claimed') or 0)
         self.lost = [w['worker'] for w in claims if w['worker'] in data.lapsed]
         self.claim = last(claims) or {}
         silent = [w for w in claims if data.switch.silent(w)]
@@ -175,6 +183,8 @@ class Part:
     def recover(self):
         """The item of this part. None: its work goes on. A text: it has no work now, and why
         (empty: nothing to say)."""
+        if self.data.conducted:
+            return self.data.conducted if self.sid is None else ''
         if any(op['running'] for op in self.ops):
             return None
         ops = [op for op in self.ops if not self.outdated(op)]
@@ -523,6 +533,20 @@ class Part:
             self.lives and self.claim.get('stage') == stage) else None
         item['brief'] = brief(self, item, first)
         return item
+
+
+def conducted(flow, info):
+    """Why no chat worker starts for a part of the flow: its conductor runs it. None when no
+    conductor owns the flow."""
+    if not conductrec.owns(flow, flowdone.flow_finished(info), info):
+        return None
+    rec = conductrec.read(flow) or {}
+    if rec.get('refused'):
+        log = common.flow_dir(flow) / conductlaunch.FOLDER / conductlaunch.LOG
+        return (f"its conductor stopped ({rec['refused']}): read {log}, then run AP flow "
+                f'conduct --flow {flow}')
+    return ('its conductor runs it (AP flow conduct, claim driver): the watchdog starts a lost '
+            'conductor again')
 
 
 def stage_of(s):

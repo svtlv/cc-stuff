@@ -14,6 +14,10 @@ Rules:
   other watch: the design session of a resume replaces the old one.
 - `unwatch(sid)` and `end_all()` change a lease only when its `pid` is the own pid: a worker that
   took the session over keeps its lease.
+- `watch_set(sids)` watches exactly these sessions: the story stages watch the newest plan or
+  run session of each story.
+- `hold(command)` holds the claim lease once; after `release()` it holds it again (the story
+  stages claim again after `design start`).
 - `release()` ends the claim and the claim lease; a second call changes nothing. `close()` ends
   the watch leases too.
 
@@ -36,11 +40,15 @@ class Leases:
         self.flow, self.label = flow, label
         self.claimed = None       # the stage of the claim that this process made
         self.watched = set()      # the sessions whose worker.json this process holds
+        self.held = False         # the claim lease is held
         self.stack = contextlib.ExitStack()
 
     def hold(self, command):
-        """Hold the claim lease of the label while the process runs (renewed by a thread)."""
-        self.stack.enter_context(flows.worker_lease(self.flow, self.label, command))
+        """Hold the claim lease of the label while the process runs (renewed by a thread); a
+        second call changes nothing."""
+        if not self.held:
+            self.stack.enter_context(flows.worker_lease(self.flow, self.label, command))
+            self.held = True
 
     def claim(self, stage):
         if self.claimed != stage:
@@ -53,6 +61,7 @@ class Leases:
             flows.release(self.flow, self.label)
         self.claimed = None
         self.stack.close()
+        self.held = False
 
     def watch(self, sid, alone=False):
         """Hold `worker.json` of the session sid: a live watch lease of the label. alone: end
@@ -86,6 +95,13 @@ class Leases:
                         'pid': None, 'owner': None, 'ended': common.now(),
                         'worker': self.label})
 
+    def watch_set(self, sids):
+        """Watch exactly the sessions sids: end each other watch lease of this process first."""
+        for old in sorted(self.watched - set(sids)):
+            self.unwatch(old)
+        for sid in sorted(sids):
+            self.watch(sid)
+
     def end_all(self):
         """End each watch lease of this process."""
         for sid in sorted(self.watched):
@@ -95,3 +111,4 @@ class Leases:
         """The end of the process: each watch lease, then the claim lease."""
         self.end_all()
         self.stack.close()
+        self.held = False

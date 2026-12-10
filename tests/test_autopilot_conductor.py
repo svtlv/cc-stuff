@@ -23,9 +23,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductlaunch, conductlease, conductor, conductprompt, conductrec, decide,
-    designsession, designstart, flowcmd, flows, flowtext, flowwatch, gate, journal, questions,
-    timing, waiting, wake)
+    common, conductlaunch, conductlease, conductor, conductprompt, conductrec, conductstory,
+    decide, designsession, designstart, flowcmd, flows, flowtext, flowwatch, gate, journal,
+    questions, timing, waiting, wake)
 import test_autopilot_conductor_prompt as prompt_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import CHOICE, SID  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -187,15 +187,20 @@ class FullPath(ConductCase):
                          ('design-review', 'waiting'))
         questions.answer(q['qid'], choice=1)
         self.assertIsNone(self.step())
-        out = self.step()
-        self.assertEqual(out, {'flow': self.flow, 'conductor': 'done', 'epic': EPIC})
+        self.assertIsNone(self.step())  # design start, then the step `stories` (Story 11)
         self.assertEqual(self.started, [EPIC])
         rec = self.record()
-        self.assertEqual((rec['state'], rec['step']), ('done', 'done'))
-        self.assertEqual(self.claim()['state'], 'released')
+        self.assertEqual((rec['state'], rec['stage'], rec['step']),
+                         ('running', 'stories', 'stories'))
+        self.assertEqual(self.claim()['state'], 'released')  # the design claim
         self.assertEqual(flows.ready_steps(flows.load_flow(self.flow)), ['1'])
-        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done'})
-        self.assertEqual(self.started, [EPIC])  # design start ran once
+        reviews = len(self.reviews())
+        with mock.patch.object(conductstory, 'conduct', return_value={'stories': True}) as run:
+            self.assertEqual(self.step(), {'stories': True})
+        run.assert_called_once()
+        # the record still holds the review question and the ready verdict: no review again
+        self.assertEqual((self.started, len(self.reviews())), ([EPIC], reviews))
+        self.assertEqual(self.claim()['state'], 'released')
 
 
 class Review(ConductCase):
@@ -499,7 +504,8 @@ class DesignStartFailure(ConductCase):
         questions.answer(q['qid'], choice=2)
         self.assertIsNone(self.step())
         self.assertIsNone(self.record()['ask'])
-        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done', 'epic': EPIC})
+        self.assertIsNone(self.step())
+        self.assertEqual(self.record()['step'], 'stories')
         self.assertEqual(self.started, [EPIC])
 
     def test_stop_the_flow_runs_the_stop_path(self):
@@ -662,9 +668,9 @@ class Restart(ConductCase):
         self.accepted()
         self.started_epic()  # a kill came before the record `done`
         self.restart()
-        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done', 'epic': EPIC})
+        self.assertIsNone(self.step())
         self.assertEqual(self.started, [])
-        self.assertEqual(self.record()['state'], 'done')
+        self.assertEqual((self.record()['state'], self.record()['step']), ('running', 'stories'))
 
     def test_finished_reads_only_this_epic_in_the_repository(self):
         self.epic()
@@ -680,7 +686,8 @@ class Restart(ConductCase):
         common.write_json(journal.ops_dir(flow=self.flow) / 'design-start.json',
                           {'kind': 'design-start', 'started': common.now()})
         self.restart()
-        self.assertEqual(self.step()['conductor'], 'done')
+        self.assertIsNone(self.step())
+        self.assertEqual(self.record()['step'], 'stories')
         self.assertEqual(self.started, [EPIC])
 
     def test_a_restart_keeps_the_state_and_a_user_start_ends_a_refusal(self):

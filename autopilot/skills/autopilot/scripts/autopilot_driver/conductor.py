@@ -14,7 +14,11 @@ through `conductlaunch` when the kind of a flow becomes `complex`.
                                                         │ yes            │ no, cancelled
                                                         ▼                ▼
                                                   design start      the stop path
-                                                  (record done)     (record stopped)
+                                                        │           (record stopped)
+                                                        ▼
+                                    the step `stories` (conductstory, Story 11): the plan and the
+                                    run of each ready story; the record `done` when each story is
+                                    done, failed or blocked
 
 Note: each box is one step of the record `conductor.json` (conductrec). A conductor that starts
 again reads the record first and continues at the same step.
@@ -23,9 +27,11 @@ Rules:
 - One conductor for each flow: the process holds the lock `conductor.lock` while it runs. A
   second conductor exits at once with one JSON line (`busy`). A simple, pending or quiet flow, a
   record that is `done` or `stopped`, or the key off: it exits with no work (`idle`).
-- It holds the claim of the label `driver` (stage `design`, then `design-review`) and its lease,
-  and the `worker.json` watch lease of the design session (`conductlease`), so `flow next` shows
-  no lost worker.
+- It holds the claim of the label `driver` (stage `design`, then `design-review`; in the step
+  `stories` `plan` or `run`) and its lease, and the `worker.json` watch lease of the design
+  session or of each story session (`conductlease`), so `flow next` shows no lost worker.
+- The step `stories` comes right after the driver question in `step`: the record still holds the
+  design-review question and the `ready` verdict, and the design review must not run again.
 - Each step finds its earlier work first: the design session of the flow that `superseded` does
   not name, the decision of the epic file and the session, the design-review question of the
   same revision and an open driver question with the same text. A kill between a start and the
@@ -41,9 +47,9 @@ Rules:
   calls `flowcmd.stop_flow`, which waits for no active claim.
 
 Layer: it imports `common`, `conductlaunch`, `conductlease`, `conductprompt`, `conductrec`,
-`decide`, `design`, `designsession`, `designstart`, `epicexplain`, `flowcmd`, `flows`, `guard`,
-`jobs`, `questions`, `timing`, `watch` and `watchdogjob`. Only `cli` imports it; `flowcmd` and the
-watchdog start it through `conductlaunch`.
+`conductstory`, `decide`, `design`, `designsession`, `designstart`, `epicexplain`, `flowcmd`,
+`flows`, `guard`, `jobs`, `questions`, `timing`, `watch` and `watchdogjob`. Only `cli`
+imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
 """
 import contextlib
 import io
@@ -54,8 +60,9 @@ import sys
 import time
 
 from . import (
-    common, conductlaunch, conductlease, conductprompt, conductrec, decide, design, designsession,
-    designstart, epicexplain, flowcmd, flows, guard, jobs, questions, timing, watchdogjob)
+    common, conductlaunch, conductlease, conductprompt, conductrec, conductstory, decide, design,
+    designsession, designstart, epicexplain, flowcmd, flows, guard, jobs, questions, timing,
+    watchdogjob)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
@@ -180,7 +187,7 @@ class Conductor:
         conductrec.update(self.flow, pid=os.getpid(), token=common.own_token(), **fresh)
         watchdogjob.session_start(common.flow_dir(self.flow))  # it restarts a lost conductor
         note(self.flow, f'the conductor started (by {self.by})',
-             'driver_steps = on: the driver runs the design stage of the flow')
+             'driver_steps = on: the driver runs the design stage and the stories of the flow')
         self.leases.hold('flow conduct')
         try:
             while True:
@@ -201,12 +208,15 @@ class Conductor:
             rec = (info and conductrec.read(self.flow)) or {}
             if rec.get('design_session'):  # stop --after-task: the session can still wait
                 conductprompt.unhold(self.flow, guard.newest(rec['design_session']), rec)
+            conductstory.unhold(self.flow, rec)
             return self.result('quiet', reason=f"the flow is {(info or {}).get('state')}")
         rec = conductrec.read(self.flow) or conductrec.update(self.flow)
         if rec['state'] in conductrec.FINAL:
             return self.result(rec['state'])
         if rec.get('ask'):
             return self.wait_ask(rec)
+        if rec.get('step') == 'stories':  # before the review: its question and verdict stay
+            return conductstory.conduct(self, rec, info)
         if rec.get('step') == 'start':
             return self.start_epic(rec, info)
         if rec.get('review_qid') or (rec.get('check') or {}).get('verdict') == 'ready':
@@ -403,7 +413,7 @@ class Conductor:
         return None
 
     def start_epic(self, rec, info):
-        """`design start` of the accepted epic (journaled), then the record `done`."""
+        """`design start` of the accepted epic (journaled), then the step `stories`."""
         rel = rec['check']['file']
         out = io.StringIO()
         try:
@@ -417,11 +427,11 @@ class Conductor:
             if self.changed_since_review(rel, info):
                 return self.review_again(rel)
             return self.ask(rec, 'design-start')
-        self.leases.release()
-        conductrec.update(self.flow, state='done', step='done')
+        self.leases.release()  # the design claim; the story stages claim again
+        conductrec.update(self.flow, state='running', stage='stories', step='stories')
         note(self.flow, 'the conductor ran design start: the stories are ready',
              'the user accepted the epic')
-        return self.result('done', epic=rel)
+        return None
 
     def changed_since_review(self, rel, info):
         """True when the epic file differs from the revision that the user accepted: `design

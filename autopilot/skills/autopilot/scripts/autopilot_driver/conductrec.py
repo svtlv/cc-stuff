@@ -23,7 +23,10 @@ same step and asks no answered prompt again:
                         limit_rule    the run that the rule `skip-review` started again
                         decision      the ref of the open decision of the story
                         failed        failed run session id: {refs: its `run-failed`
-                                      decisions, answered: the follow-up of the answer started}
+                                      decisions, answered: the follow-up of the answer started,
+                                      answer: [question, answer] of that follow-up, retried: the
+                                      `Try the decision again` starts, grant: `Try again` of the
+                                      driver question allows one more start} (`conductfail`)
     stop_reason     why the stop path ran (state `stopped`)
     restarts        the watchdog starts with no progress in the record (`count_restart`)
     restart_mark    the step fields at the last watchdog start (`progress_mark`)
@@ -38,14 +41,17 @@ The watchdog (`conductwatch`) starts a lost conductor again: `pending` (work is 
 `restart_due` (work is left and no conductor lives). It counts each start with `count_restart`:
 MAX_RESTARTS starts in a row that change no step field end the restarts (`refused`).
 
-Layer: it imports only `common` and `flows`. The caller gives the test of a finished flow
-(`flowdone.flow_finished`) to `pending` and `restart_due`, so this module stays below
+`owns` tells the readers of the claims (`flow recover`, `handoff.needed`) that the claim `driver`
+is no chat worker: the conductor runs the parts of the flow, and the watchdog starts a lost one.
+
+Layer: it imports only `common`, `flows` and `timing`. The caller gives the test of a finished
+flow (`flowdone.flow_finished`) to `pending`, `restart_due` and `owns`, so this module stays below
 `flowdone`.
 """
 import contextlib
 import json
 
-from . import common, flows
+from . import common, flows, timing
 from .common import now, read_json, write_json
 
 RECORD = 'conductor.json'
@@ -168,6 +174,21 @@ def pending(flow, finished, info=None):
     if rec is None or rec.get('state') in FINAL or rec.get('refused'):
         return None
     return rec
+
+
+def owns(flow, finished, info=None):
+    """True when the conductor owns the work of the flow: `driver_steps` is on for its repository,
+    and its record is not `done` or `stopped` (a live or lost conductor, also one that the
+    watchdog gave up: `refused`). No chat worker starts for a part of such a flow."""
+    if finished:
+        return False
+    info = info if info is not None else flows.load_flow(flow)
+    if not isinstance(info, dict) or info.get('kind') != 'complex' \
+            or info.get('state') in flows.QUIET_STATES:
+        return False
+    rec = read(flow)
+    return rec is not None and rec.get('state') not in FINAL \
+        and timing.driver_steps(info.get('repo'))
 
 
 def restart_due(flow, finished, info=None):

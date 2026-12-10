@@ -100,7 +100,8 @@ def worker_quiet(flow, d, st):
 
 def conducted(info, d):
     """True when the conductor (Story 4) holds an active claim and watched the session d last (its
-    `worker.json`): a lost conductor gives one `QUIET WORKER driver` line, not a `NO WORKER` too."""
+    `worker.json`: the design session, or a plan or run session of a story, Story 11): a lost
+    conductor gives one `QUIET WORKER driver` line, not a `NO WORKER` too."""
     claim = ((info or {}).get('workers') or {}).get(conductrec.LABEL) or {}
     return claim.get('state') == 'active' \
         and (read_json(d / 'worker.json', {}) or {}).get('worker') == conductrec.LABEL

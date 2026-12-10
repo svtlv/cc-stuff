@@ -21,8 +21,8 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, acctswitch, chataccount, cli, common, delivery, flows, journal, questions, recover,
-    recovertext, uncommitted)
+    account, acctswitch, chataccount, cli, common, conductrec, delivery, flows, journal,
+    questions, recover, recovertext, timing, uncommitted)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_resume as resumes  # noqa: E402
 from test_autopilot_flows import DESIGN, git  # noqa: E402
@@ -289,6 +289,18 @@ class DesignStage(Recover):
         self.assertIn('worker: design-1-r1 (role: design; in place of design-1)', brief['text'])
         self.assertIn('flow: ' + self.flow + ': build the digest platform', brief['text'])
         self.assertIn(f'env: AUTOPILOT_STATE_DIR={self.state}', brief['text'])
+
+    def test_a_lost_conductor_gives_no_worker_and_the_key_off_the_old_item(self):
+        """The claim `driver` of a conductor (Story 11): the watchdog starts it again."""
+        self.claim(self.flow, 'driver', 'design')
+        conductrec.update(self.flow, state='waiting', stage='design')
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True):
+            out = self.recover(self.flow)
+        self.assertEqual((out['items'], out['notes']), ([], []))
+        self.assertIn('its conductor runs it', out['why'])
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=False):
+            item = self.one(self.flow)
+        self.check(item, action='new-worker', stage='design', replaces=['driver'])
 
     def test_an_open_draft_keeps_its_question(self):
         self.claim(self.flow, 'design-1', 'design')

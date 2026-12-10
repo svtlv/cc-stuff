@@ -1,15 +1,16 @@
 """The story stages of the conductor (Story 11): the plan and the run of each ready story.
 
 After `design start`, the conductor (`AP flow conduct`) goes on in the same process with the
-stories of the epic. `advance(conductor, rec, info)` makes one pass over them, with no worker,
-no chat and no model of its own:
+stories of the epic. `conduct(conductor, rec, info)` is one pass of the step `stories`:
+`advance` makes one pass over them, with no worker, no chat and no model of its own:
 
     ready story ──► worktree ──► plan ──────────────────────► run ──────────► ran
     (ready_steps)   open_step    plan session, its prompts    run session     waits for the
          │              │        (conductprompt, kind PLAN),  (start_run)     merge (Story 12)
-         │              │        plan check of its plan file      │
+         │              │        plan check of its plan file      │ failed
          │              ▼                 ▼                       ▼
-         │      driver question: Stop the flow, and Try again or Plan again
+         │      driver question: Stop the flow, and    conductfail: the limit rule or a
+         │      Try again or Plan again                `run-failed` decision
          ▼
     a story that is done, failed or blocked in flow.json: stage `ended`
 
@@ -31,21 +32,30 @@ Rules:
 - A plan session with a long usage limit (`limit.handled_by = agent`) is not lost: no question.
 - A failed start, a plan that `plan check` refuses or a lost plan session gets one driver
   question with fixed text and ids only (`ask`); only that story waits for its answer.
+- A failed run that no newer run of the story replaced (`conductfail.newer_run`) goes to
+  `conductfail`; a newer run (a resume of the model, or a run that the limit rule started) is
+  followed.
+- After each pass `conduct` sets the claim `driver` (`plan` while a story plans and no story
+  runs, else `run`) and the watch leases of the newest plan or run session of each story.
+- The end rule: the record is `done` only when each story is `done`, `failed` or `blocked` in
+  `flow.json`. Else it is `waiting` (`running` when a story record changed in the pass), and
+  the process polls: a story in `ran` waits for its merge, a queued story for its dependency.
 - The conductor reads the sessions through their `state.json` only. It calls no `wake.deliver`.
 
-Layer: it imports `common`, `conductprompt`, `conductrec`, `decide`, `flowdone`, `flows`,
-`guard`, `plancheck`, `plancmd`, `questions`, `runcmd`, `steps` and `watch`. Only `conductor`
-imports it.
+Layer: it imports `common`, `conductfail`, `conductprompt`, `conductrec`, `decide`,
+`flowdone`, `flows`, `guard`, `plancheck`, `plancmd`, `questions`, `runcmd`, `steps` and
+`watch`. Only `conductor` imports it.
 """
 import contextlib
+import functools
 import io
 import json
 from pathlib import Path
 import sys
 
 from . import (
-    common, conductprompt, conductrec, decide, flowdone, flows, guard, plancheck, plancmd,
-    questions, runcmd, steps)
+    common, conductfail, conductprompt, conductrec, decide, flowdone, flows, guard, plancheck,
+    plancmd, questions, runcmd, steps)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the sender of a driver question of the conductor: `driver`
@@ -55,6 +65,7 @@ STOP_FLOW, TRY_AGAIN, PLAN_AGAIN = 'Stop the flow', 'Try again', 'Plan again'
 ENDED = ('done', 'failed', 'blocked')  # a story of flow.json that needs no stage any more
 USABLE = ('ready', 'warnings')  # the verdicts of `plan check` that the runner can run
 ERROR_CHARS = 300
+STORIES_RAN = 'the stories ran'  # the note of the end rule
 ASKS = {  # why: (options, reason)
     'worktree': ([STOP_FLOW, TRY_AGAIN],
                  'the worktree of the story did not open; the flow decision log has the reason'),
@@ -66,6 +77,9 @@ ASKS = {  # why: (options, reason)
              'starts again'),
     'run-start': ([STOP_FLOW, TRY_AGAIN],
                   'the run of the story did not start; the flow decision log has the reason'),
+    conductfail.WHY: ([STOP_FLOW, TRY_AGAIN],
+                      'no decision start is left for the failed run; the flow decision log has '
+                      'the reason'),
 }
 FAILED_STARTS = (SystemExit, flows.FlowError, common.LockTimeout, OSError)
 
@@ -81,6 +95,9 @@ def ask_text(why, flow, sid, session=None):
     if why == 'run-start':
         return (f'The conductor of flow {flow} could not start the run of story {sid}. '
                 'Stop the flow, or try again?')
+    if why == conductfail.WHY:
+        return (f'The run {session} of story {sid} of flow {flow} failed, and no decision start '
+                'is left for it. Stop the flow, or try again?')
     return (f'The plan session {session} of story {sid} of flow {flow} ended with no plan that '
             'the runner can use. Stop the flow, or plan again?')
 
@@ -125,6 +142,74 @@ def plan_sessions(flow, sid, superseded=()):
     return out
 
 
+def conduct(conductor, rec, info):
+    """One pass of the step `stories` of the conductor: the stages of each story, then the claim,
+    the watch leases and the end rule. None to go on, else the result of the process."""
+    flow, leases = conductor.flow, conductor.leases
+    leases.hold('flow conduct')  # `design start` released the claim and its lease
+    leases.claim(claim_stage((rec or {}).get('stories') or {}))
+    out = advance(conductor, rec, info)
+    if out is not None:
+        return out
+    fresh = conductrec.read(flow) or {}
+    if all_ended(flows.load_flow(flow) or info):
+        return finish(conductor)
+    stories = fresh.get('stories') or {}
+    leases.claim(claim_stage(stories))
+    leases.watch_set(watched(stories))
+    state = 'running' if stories != ((rec or {}).get('stories') or {}) else 'waiting'
+    if fresh.get('state') != state:  # a story that waits for a merge or a dependency: waiting
+        conductrec.update(flow, state=state)
+    return None
+
+
+def claim_stage(stories):
+    """The stage of the claim `driver`: `plan` while a story plans (or before the first story)
+    and no story runs, else `run`."""
+    stages = {s.get('stage') for s in stories.values() if isinstance(s, dict)}
+    if 'run' in stages or stages and not stages & {'worktree', 'plan'}:
+        return 'run'
+    return 'plan'
+
+
+def watched(stories):
+    """The sessions that the conductor watches: the newest plan or run session of each story in
+    the stage `plan` or `run`."""
+    metas, out = guard.session_metas(), set()
+    for s in stories.values():
+        field = {'plan': 'plan_session', 'run': 'run_session'}.get((s or {}).get('stage'))
+        if field and s.get(field):
+            out.add(guard.newest(s[field], metas))
+    return out
+
+
+def all_ended(info):
+    """True when every story of the flow is done, failed or blocked in flow.json."""
+    found = (info or {}).get('steps') or {}
+    return bool(found) and all((s.get('state') or 'queued') in ENDED for s in found.values())
+
+
+def finish(conductor):
+    """The end rule: every story ended, so the record is `done` and the process ends. The note
+    comes first: a kill before the record write writes it no second time."""
+    flow = conductor.flow
+    if not conductprompt.logged(flow, kind='note', text=STORIES_RAN):
+        note(flow, STORIES_RAN, 'every story is done, failed or blocked in flow.json')
+    conductrec.update(flow, state='done', step='done')
+    conductor.leases.end_all()
+    conductor.leases.release()
+    return conductor.result('done')
+
+
+def unhold(flow, rec):
+    """A quiet flow: the held prompt of each plan session gets its safety deadline again
+    (`conductprompt.unhold`)."""
+    metas = guard.session_metas()
+    for s in ((rec or {}).get('stories') or {}).values():
+        if isinstance(s, dict) and s.get('plan_session'):
+            conductprompt.unhold(flow, guard.newest(s['plan_session'], metas), rec, PLAN)
+
+
 def advance(conductor, rec, info):
     """One pass over the stories of the flow: None to go on, else the result of the process
     (the stop path)."""
@@ -143,6 +228,7 @@ def advance(conductor, rec, info):
         out = visit(conductor, sid, step, story, rec, info, ready)
         if out is not None:
             return out
+    conductfail.catch_up(flow, conductrec.read(flow))  # after the visits: the newest runs
     return None
 
 
@@ -314,21 +400,33 @@ def run(conductor, sid, step, story, info):
                 return None
         conductrec.update_story(flow, sid, run_session=first)
     newest = follow(flow, sid, 'run_session', first)
-    if state_of(newest).get('status') == 'done':
+    st = state_of(newest)
+    if st.get('status') == 'done':
         conductrec.update_story(flow, sid, stage='ran')
         note(flow, f'the run {newest} of story {sid} is done: the story waits for its merge',
              'the run session ended done')
+    elif st.get('status') == 'failed':
+        newer = conductfail.newer_run(flow, sid, newest)
+        if newer:  # a decision model or the user started it: it carries the work on
+            conductrec.update_story(flow, sid, run_session=newer)
+            note(flow, f'the conductor follows the run {newer} of story {sid}',
+                 f'it started after the failed run {newest}')
+            return None
+        return conductfail.handle(
+            conductor, sid, story, newest, st, functools.partial(ask, conductor, sid),
+            functools.partial(start_run, conductor, sid, step, story, info))
     return None
 
 
-def start_run(conductor, sid, step, story, info):
+def start_run(conductor, sid, step, story, info, extra=()):
     """`run --step` of the story in its worktree (the run-step journal makes it idempotent);
-    the session id, or None when it did not start (one driver question then)."""
+    the session id, or None when it did not start (one driver question then). extra: more
+    runner flags (the limit rule: no external review)."""
     flow, out = conductor.flow, io.StringIO()
+    cli_args = with_flags(list(info.get('cli_args') or ()), extra)
     try:
         with contextlib.redirect_stdout(out), decide.in_folder(step.get('worktree') or '.'):
-            started = runcmd.start_run(flow, sid, story['plan_file'],
-                                       list(info.get('cli_args') or ()))
+            started = runcmd.start_run(flow, sid, story['plan_file'], cli_args)
     except FAILED_STARTS as exc:
         sys.stdout.write(out.getvalue())
         note(flow, f'the conductor could not start the run of story {sid}',
@@ -339,6 +437,21 @@ def start_run(conductor, sid, step, story, info):
     note(flow, f"the conductor started the run {started['session']} of story {sid}",
          f"the plan {story['plan_file']}" + (' (resumed)' if started.get('resumed') else ''))
     return started['session']
+
+
+def with_flags(cli_args, extra):
+    """cli_args with the flags of extra (`--name=value`): each flag of the same name goes first,
+    also in the form `--name value`."""
+    names = {flag.partition('=')[0] for flag in extra}
+    out, drop_next = [], False
+    for arg in cli_args:
+        if drop_next:
+            drop_next = False
+        elif arg in names:
+            drop_next = True  # its value is the next argument
+        elif arg.partition('=')[0] not in names:
+            out.append(arg)
+    return out + list(extra)
 
 
 # the driver questions of a story ---------------------------------------------------------------
@@ -373,6 +486,8 @@ def wait_ask(conductor, sid, story):
     if answer not in (TRY_AGAIN, PLAN_AGAIN):
         return conductor.stop(f"the driver question {asked.get('qid')}: {answer or 'no answer'}")
     fields = {'ask': None}
+    if asked.get('why') == conductfail.WHY and asked.get('session'):
+        fields['failed'] = conductfail.grant(story, asked['session'])
     if answer == PLAN_AGAIN:
         old = [s for s in (story['plan_session'], asked.get('session'))
                if s and s not in story['superseded']]

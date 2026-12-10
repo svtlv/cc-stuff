@@ -21,8 +21,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductprompt, conductrec, conductstory, flows, plancmd, questions, runcmd, steps,
-    supervisor, timing)
+    common, conductprompt, conductrec, conductstory, flows, flowtext, flowwatch, handoff,
+    plancmd, questions, recover, runcmd, steps, supervisor, timing, waiting)
 import test_autopilot_conductor as conductor_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import FakeProc, Killed  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -457,6 +457,189 @@ class Prompts(StoryCase):
         self.advance()
         self.assertEqual(len([q for q in flows.flow_questions(self.flow)
                               if q['kind'] == 'draft']), 1)
+
+
+class Conducted(StoryCase):
+    """The step `stories` of `Conductor.step`: the end rule, the claim and the watch leases."""
+
+    def setUp(self):
+        super().setUp()
+        conductrec.update(self.flow, stage='stories', step='stories', state='running')
+
+    def step(self):
+        return self.conductor.step()
+
+    def lease(self, name):
+        return common.read_json(self.state / 'sessions' / name / 'worker.json', {}) or {}
+
+    def stories_ran(self):
+        return self.flow_entries(kind='note', text=conductstory.STORIES_RAN)
+
+    def to_run_by_steps(self, sid='1'):
+        """The passes of the conductor up to the run of story sid; its run session."""
+        self.step()  # the worktrees
+        self.step()  # the plan sessions
+        self.end_plan(sid)
+        self.step()  # the plan check
+        self.step()  # the run
+        return self.story(sid)['run_session']
+
+    def test_the_end_rule_keeps_the_record_waiting_until_each_story_ended(self):
+        run = self.to_run_by_steps('1')
+        self.assertEqual(self.record()['state'], 'running')
+        flows.set_step(self.flow, '3', 'failed', reason='by hand')
+        self.end(run)
+        self.assertIsNone(self.step())
+        self.assertEqual((self.story('1')['stage'], self.story('3')['stage']), ('ran', 'ended'))
+        self.assertIsNone(self.step())  # A waits for its merge, B for A: nothing moves
+        rec = self.record()
+        self.assertEqual((rec['state'], rec['step']), ('waiting', 'stories'))
+        self.assertNotIn('2', rec['stories'])
+        self.assertEqual(self.stories_ran(), [])
+        self.set_done(self.flow, '1')  # `design merge` (Story 12)
+        self.assertIsNone(self.step())
+        self.assertEqual((self.story('2')['stage'], self.record()['state']), ('plan', 'running'))
+        self.step()
+        self.end_plan('2')
+        self.step()
+        self.step()
+        self.end(self.story('2')['run_session'])
+        self.assertIsNone(self.step())
+        self.assertIsNone(self.step())
+        self.assertEqual((self.story('2')['stage'], self.record()['state']), ('ran', 'waiting'))
+        self.set_done(self.flow, '2')
+        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done'})
+        rec = self.record()
+        self.assertEqual((rec['state'], rec['step']), ('done', 'done'))
+        self.assertEqual(self.claim()['state'], 'released')
+        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual(len(self.stories_ran()), 1)
+        self.assertEqual((len(self.plans), len(self.runs)), (3, 2))
+
+    def test_the_claim_has_the_stage_plan_then_run(self):
+        self.step()
+        claim = self.claim()
+        self.assertEqual((claim['stage'], claim['step'], claim['state']),
+                         ('plan', None, 'active'))
+        self.assertEqual(flows.load_flow(self.flow)['stage'], 'plan')
+        self.to_run_by_steps('1')
+        [claim] = [c for c in waiting.status_view(self.flow)['claims']
+                   if c['worker'] == 'driver']
+        self.assertEqual((claim['stage'], claim['state']), ('run', 'active'))
+        self.assertEqual(flows.load_flow(self.flow)['stage'], 'run')
+
+    def test_each_story_session_has_the_watch_lease_of_the_conductor(self):
+        self.step()
+        self.step()
+        plans = [self.story(sid)['plan_session'] for sid in ('1', '3')]
+        for name in plans:
+            self.assertEqual((self.lease(name)['worker'], self.lease(name)['pid']),
+                             ('driver', os.getpid()))
+        self.end_plan('1')
+        self.step()
+        self.step()
+        run = self.story('1')['run_session']
+        self.assertEqual((self.lease(run)['worker'], self.lease(run)['pid']),
+                         ('driver', os.getpid()))
+        self.assertIsNone(self.lease(plans[0])['pid'])  # story 1 plans no more
+        self.assertEqual(self.lease(plans[1])['pid'], os.getpid())
+        self.end(run)
+        self.step()
+        self.assertIsNone(self.lease(run)['pid'])  # `ran`: the run ended
+        self.assertEqual(self.conductor.leases.watched, {plans[1]})
+
+    def test_a_quiet_flow_unholds_the_held_prompt_of_a_plan_session(self):
+        self.step()
+        self.step()
+        with mock.patch.object(conductprompt, 'unhold') as unhold:
+            self.edit_flow_json(self.flow, state='stopping')
+            self.assertEqual(self.step()['conductor'], 'quiet')
+        held = sorted(call.args[1] for call in unhold.call_args_list
+                      if len(call.args) > 3 and call.args[3] is conductprompt.PLAN)
+        self.assertEqual(held, sorted(self.story(sid)['plan_session'] for sid in ('1', '3')))
+
+
+class Readers(Conducted):
+    """The readers of the claims start no chat worker for a part of a conducted flow."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(timing, 'driver_steps', return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def lost(self):
+        """The conductor died long ago: its lease, its claim and its watch leases are old."""
+        watched = sorted(self.conductor.leases.watched)
+        self.conductor.leases.close()
+        old = common.now() - 10 * common.WATCH_GAP_S
+        common.write_json(flows.lease_file(self.flow, 'driver'),
+                          {'worker': 'driver', 'pid': 99_999_999, 't': old, 'holding': True})
+        with flows.edit_flow(self.flow) as info:
+            info['workers']['driver'].update(claimed=old, renewed=old)
+        for name in watched:
+            common.write_json(self.state / 'sessions' / name / 'worker.json', {
+                'pid': 99_999_999, 'owner': None, 'since': 0, 'started': old,
+                'worker': 'driver'})
+
+    def test_a_live_conductor_gives_no_worker_brief(self):
+        self.to_run_by_steps('1')
+        out = recover.plan(self.flow)
+        self.assertEqual((out['items'], out['notes']), ([], []))
+        self.assertIn('its conductor runs it', out['why'])
+        found = flowwatch.FlowWatch(self.flow).check(False)
+        for key in ('lapsed', 'unwatched', 'needed'):
+            self.assertNotIn(key, found)
+
+    def test_a_dead_conductor_in_the_run_stage_gives_no_worker_brief(self):
+        self.to_run_by_steps('1')
+        self.lost()
+        out = recover.plan(self.flow)
+        self.assertEqual((out['items'], out['notes']), ([], []))
+        found = flowwatch.FlowWatch(self.flow).check(False)
+        self.assertEqual([(w['worker'], w['stage']) for w in found['lapsed']], [('driver', 'run')])
+        self.assertNotIn('unwatched', found)
+        lines = flowtext.flow_text(dict(found, flow=self.flow)).splitlines()
+        self.assertEqual([line for line in lines if line.startswith('QUIET WORKER')][0][:26],
+                         'QUIET WORKER driver (run):')
+        self.assertFalse([line for line in lines if line.startswith(('NO WORKER', 'WORKER N'))])
+
+    def test_a_dead_conductor_in_the_plan_stage_gives_no_worker_brief(self):
+        self.step()
+        self.step()
+        self.lost()
+        out = recover.plan(self.flow)
+        self.assertEqual((out['items'], out['notes']), ([], []))
+        found = flowwatch.FlowWatch(self.flow).check(False)
+        self.assertEqual([w['stage'] for w in found['lapsed']], ['plan'])
+
+    def test_handoff_needed_skips_the_driver_claim_and_it_makes_no_handoff(self):
+        self.step()
+        with flows.edit_flow(self.flow) as info:
+            info['workers']['driver']['handoff'] = {'question': 'q-1', 'next': 'go on',
+                                                    'stage': 'plan', 't': common.now()}
+        info = flows.load_flow(self.flow)
+        self.assertEqual(handoff.needed(self.flow, info, handoff.flow_metas(self.flow)), [])
+        with self.assertRaisesRegex(flows.FlowError, 'belongs to the conductor'):
+            handoff.record(self.flow, 'driver', 'wait for the answer', question='q-1')
+
+    def test_a_conductor_that_the_watchdog_gave_up_names_its_log(self):
+        self.step()
+        conductrec.update(self.flow, refused='no progress')
+        out = recover.plan(self.flow)
+        self.assertEqual(out['items'], [])
+        self.assertIn('its conductor stopped (no progress)', out['why'])
+        self.assertIn(f'AP flow conduct --flow {self.flow}', out['why'])
+
+    def test_the_key_off_or_a_done_record_gives_the_worker_path_as_before(self):
+        self.step()
+        self.lost()
+        with mock.patch.object(timing, 'driver_steps', return_value=False):
+            items = recover.plan(self.flow)['items']
+        self.assertTrue(items)
+        self.assertIn('driver', [w for i in items for w in i['replaces']])
+        conductrec.update(self.flow, state='done')
+        self.assertEqual(recover.plan(self.flow)['items'], items)
 
 
 if __name__ == '__main__':
