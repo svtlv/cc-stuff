@@ -400,6 +400,28 @@ class SessionQuestions(Queue):
                 self.assertTrue(questions.answer(qid, by='user', **flags)['sent'])
                 self.assertEqual(self.inbox(sdir)[0]['send'], send)
 
+    def test_a_design_draft_question_takes_its_format_problems_as_the_details_file(self):
+        draft, edited = self.write('draft.md', 'x\n'), self.write('draft-edited.md', 'x\n')
+        problems = self.write('draft-problems.md', '- Story 2 names no files\n')
+        prompt = {'id': 3, 'kind': 'draft', 'question': 'Review the design draft',
+                  'draft_file': str(draft), 'edited_file': str(edited),
+                  'problems_file': str(problems)}
+
+        def add(**kw):
+            sdir = self.session(dict(prompt))
+            return self.add('Accept the epic?', options=None, session=sdir.name, prompt=3,
+                            decision='design', **kw)
+
+        self.assertEqual(add()['details_file'], str(problems.resolve()))
+        # an explicit --details-file wins
+        mine = self.write('why.md', '# Why\n')
+        self.assertEqual(add(details_file=str(mine))['details_file'], str(mine.resolve()))
+        # a problems file that is gone (a lost state folder) is no error: no details
+        problems.unlink()
+        self.assertIsNone(add()['details_file'])
+        # a question without a session has no problems file
+        self.assertIsNone(self.add()['details_file'])
+
 
 OTHERS = ['SQLite', 'Files', common.OTHER]
 MISSING, NO_OPTION = 'give --choice N or --text', 'give --choice N, or --text matching an option'

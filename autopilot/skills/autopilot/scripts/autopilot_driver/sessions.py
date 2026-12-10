@@ -25,7 +25,8 @@ from .events import DESIGN_MODES
 from .ini import redact
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
-from .layout import context_block, detect_layout, ensure_safety_rules, lacks_safety_rules
+from .layout import (
+    context_block, detect_layout, ensure_safety_rules, lacks_safety_rules, repo_relative)
 from .flowdone import reopen
 from .flows import (
     FlowError, launch_problem, load_flow, session_owner, step_description)
@@ -520,8 +521,11 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     # a flow with flow.json: the worker (or the inline loop) sends the critical prompts of its
     # session with `question add`, so they wait for the question queue, with a safety deadline
     queued = load_flow(flow) is not None
+    # the plan of a plan review; never the epic of a design session (the guard reads plan_file)
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
-                                     **({'plan_file': target} if review_only else {})})
+                                     **({'plan_file': target} if review_only else {}),
+                                     **({'epic_file': repo_relative(repo, target)}
+                                        if mode == 'design-review' else {})})
     wt = (extra or {}).get('worktree') or {}
     launchlog.write(sdir, kind, cli, review_native, decisions, record, wt)
     meta = {

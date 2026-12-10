@@ -46,7 +46,8 @@ def report(sdir, st, since, with_routine=True):
         'new_events': [dict(e, line=event_line(e)) for e in shown],
         'updates': [event_line(e) for e in shown if event_line(e)],
         'phase': st.get('phase'), 'section': st.get('section'), 'tasks': st.get('tasks'),
-        'waiting': waiting, 'plan_file': st.get('plan_file'), 'flow': meta.get('flow'),
+        'waiting': waiting, 'plan_file': st.get('plan_file'), 'epic_file': st.get('epic_file'),
+        'flow': meta.get('flow'),
         'auto_answer_in_s': max(0, int(waiting['deadline'] - now())) if timed else None,
         'auto_answer': (waiting or {}).get('policy_key'),
         'attempt': st.get('attempt'), 'restarts': len(st.get('restarts', [])),
@@ -443,8 +444,9 @@ def next_text(out, sdir, worker=None):
             when = ('in the question queue: its head timer decides' if w.get('deadline')
                     else 'no timer of its own: relay it with question add, or answer it')
         review = w.get('review') or {}
-        step = {'pick': ' · plan review: which reviewer',
-                'apply': ' · plan review: which findings'}.get(review.get('step'), '')
+        noun = review.get('noun') or 'plan'  # a design review has the noun design (review_prompt)
+        step = {'pick': f' · {noun} review: which reviewer',
+                'apply': f' · {noun} review: which findings'}.get(review.get('step'), '')
         lines.append(f"PROMPT {w['kind']} (id {w.get('id')}){step} · {when}")
         if not w.get('queue'):  # a queue prompt takes its recommendation in question add
             lines.append('recommended: ' + (f"{rec['summary']} ({rec.get('reason') or ''})" if rec
@@ -454,7 +456,9 @@ def next_text(out, sdir, worker=None):
             lines.append(f"default on no reply: {review['default']['answer']} "
                          f"({review['default']['reason']})")
         if review:
-            lines.append(f"plan: {review.get('plan_file') or 'unknown'} · round {review.get('round')}"
+            target = (f"epic: {review.get('epic_file') or 'unknown'}" if noun == 'design'
+                      else f"plan: {review.get('plan_file') or 'unknown'}")
+            lines.append(f"{target} · round {review.get('round')}"
                          + (f" · reviewer: {review['reviewer']}" if review.get('reviewer') else ''))
         if w.get('question') and w['kind'] != 'draft':
             lines.append('question: ' + one_line(w['question']))
@@ -470,6 +474,8 @@ def next_text(out, sdir, worker=None):
         if w['kind'] == 'draft':
             lines.append(f"draft: {w.get('draft_file')}")
             lines.append(f"edit copy: {w.get('edited_file')}")
+            if w.get('problems_file'):  # the check problems of a design draft (scan_draft_problems)
+                lines.append(f"format problems: {w['problems_file']}")
             lines.append(f'{reply} --action accept | --action revise --text "..." '
                          '| --action edited | --action reject')
         elif review.get('step') == 'apply':
@@ -485,12 +491,14 @@ def next_text(out, sdir, worker=None):
         if w.get('queue') and out.get('flow'):
             numbered = w['kind'] in ('yesno', 'draft') or (w['kind'] != 'text' and w.get('options'))
             recommend = '--recommend N' if numbered else '--recommend-text "..."'
+            details = f' --details-file "{w["problems_file"]}"' if w.get('problems_file') else ''
             lines.append(f"relay: {ap} question add --flow {out['flow']} --from "
                          f"{worker or '<worker>'} --session {sid} --prompt {w.get('id')} "
                          f'--question "..." {recommend} --reason "..." --decision '
-                         f"{w.get('policy_key') or 'question'}")
+                         f"{w.get('policy_key') or 'question'}{details}")
     elif status == 'done':
-        lines.append('DONE' + (f" · plan file: {out['plan_file']}" if out.get('plan_file') else ''))
+        lines.append('DONE' + (f" · plan file: {out['plan_file']}" if out.get('plan_file') else '')
+                     + (f" · epic file: {out['epic_file']}" if out.get('epic_file') else ''))
     elif status in ('failed', 'lost', 'stopped'):
         lines.append(f'{status.upper()}' + (f": {out['last_error']}" if out.get('last_error') else ''))
         lines += [f'  error: {e}' for e in out.get('recent_errors') or []]

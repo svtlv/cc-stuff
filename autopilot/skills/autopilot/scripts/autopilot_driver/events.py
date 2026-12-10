@@ -23,6 +23,8 @@ def router_warning_line(text):
 SPEC_FLAGS = {'plan_model': '--plan-model', 'design_model': '--design-model',
               'task_model': '--task-model', 'review_model': '--review-model'}
 DESIGN_MODES = ('design', 'design-review')
+# the phase names of a design session in its chat lines (it prints the plan headers)
+DESIGN_PHASES = {'planning': 'designing', 'plan review': 'design review'}
 
 
 def current_run(events):
@@ -290,8 +292,11 @@ def event_line(e):
     if k == 'task-waiting':
         return f"… {task}: {title}: boxes ticked, waiting for the commit"
     if k == 'phase-start':
+        phase = e['phase']
+        if e.get('noun') == 'design':  # the section stays the runner's own words
+            phase = DESIGN_PHASES.get(phase, phase)
         return ' · '.join(x for x in (
-            f"▶ {e['phase'][:1].upper()}{e['phase'][1:]}: {e['section']}",
+            f"▶ {phase[:1].upper()}{phase[1:]}: {e['section']}",
             model_label(e.get('model'), e.get('how')), e.get('how')) if x)
     if k == 'commit':
         return f"• Commit {e['commit']}: {e['subject']}"
@@ -373,9 +378,16 @@ def event_line(e):
                 + (f"\n{e['text']}" if e.get('text') else ''))
     if k == 'review-skipped':
         return f"• External review skipped ({e.get('how')})."
-    if k == 'plan-review':
-        text = e.get('text') or ''
-        return f"{'⚠' if e.get('warning') else '•'} Plan review: {text[:1].upper()}{text[1:]}."
+    if k == 'plan-review':  # scan_review gives the event of a design session the noun design
+        text, noun = e.get('text') or '', 'Design' if e.get('noun') == 'design' else 'Plan'
+        return f"{'⚠' if e.get('warning') else '•'} {noun} review: {text[:1].upper()}{text[1:]}."
+    if k == 'design-written':
+        return f"✓ Design written: {e.get('path') or 'path unknown'}."
+    if k == 'epic-problems':
+        return (f"⚠ The epic has problems, so no story of it can start: "
+                f"{e.get('path') or 'path unknown'}.")
+    if k == 'design-review-done':
+        return f"✓ Design review completed in {e.get('elapsed') or 'unknown time'}."
     if k == 'error':
         return f"⚠ {e.get('line')}"
     if k == 'heartbeat':

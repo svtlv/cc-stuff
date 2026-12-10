@@ -206,6 +206,9 @@ each, and commits outside tasks (review fixes) get their own line.
 | `limit`, `limit-cleared` | `⏸`, `▶` | The reset as a clock time, per `limits.md` |
 | `login`, `login-restored` | `⏸`, `▶` | None. The run is paused until the login works. Show the login question (or the prompt) to the user. Never answer it yourself and never log in for the user |
 | `network`, `network-restored` | `⏸`, `▶` | None. The run waits until the network is back, then it goes on by itself ("The Lost Network" in `driver.md`) |
+| `plan-review` | `•`, `⚠` | None. A plan or design review outcome; a warning is an important update |
+| `design-written`, `design-review-done` | `✓` | None. The epic path is in `epic_file` of `next` |
+| `epic-problems` | `⚠` | The accepted epic fails the check, so no story of it can start. Name the problems (`epic_problems` of the state, or `design check`) and the fix |
 | `auto-answered` | `⏱` | None |
 | `state-restored` | `⚠` | None. The run goes on. When the line says that the flow record is lost, see "A Lost State Folder and Mirror" in `recovery.md` |
 | `failed` | `✗` | One or two lines of diagnosis, then recovery (`recovery.md`) |

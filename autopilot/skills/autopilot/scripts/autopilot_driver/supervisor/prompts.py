@@ -18,11 +18,14 @@ from pathlib import Path
 
 from .. import account, common
 from ..patterns import (
-    REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE, REVIEW_PICK_Q, REVIEW_SAME)
+    DESIGN_REVIEW_PICK_Q, REVIEW_APPLY_Q, REVIEW_EXTERNAL, REVIEW_NONE, REVIEW_PICK_Q, REVIEW_SAME,
+    START_STORY_Q, STOP_HERE)
 from ..common import (
     clean_line, DRAFT_OPTIONS, log_decision, now, OTHER, read_json, read_jsonl,
     write_text_atomic)
 from ..ini import cli_config_paths, runner_settings
+from ..events import DESIGN_MODES
+from ..layout import DESIGNS_DIR
 from ..timing import load_policy, NOT_ASKED
 from ..capabilities import plan_review_pick
 from ..watch import answer_lock, answer_pending, claimed, queue_lock
@@ -104,11 +107,20 @@ class PromptMixin:
                     question = clean_line(line)
                     break
             if opts == DRAFT_OPTIONS:
+                design = self.meta.get('mode') in DESIGN_MODES
+                with self.state_lock:
+                    # the reader adds the output to buf before it scans the lines: a design draft
+                    # waits for the scan of its problem lines, so its problems_file never changes
+                    if design and self.scanned_lines < buf.count('\n'):
+                        return None
+                    problems = design and bool(self.state.get('draft_problems'))
                 draft = self.extract_draft(buf)
                 return {'kind': 'draft', 'question': question,
                         'actions': ['accept', 'revise', 'edited', 'reject'],
                         'draft_file': str(draft) if draft else None,
-                        'edited_file': str(self.sdir / 'draft-edited.md')}
+                        'edited_file': str(self.sdir / 'draft-edited.md'),
+                        **({'problems_file': str(self.sdir / 'draft-problems.md') if problems
+                            else None} if design else {})}
             return {'kind': 'choice', 'question': question, 'options': opts,
                     'free_text': OTHER in opts}
         if tail.endswith('[y/N]: '):
@@ -120,7 +132,8 @@ class PromptMixin:
         return None
 
     def extract_draft(self, buf):
-        start = buf.rfind('━━━ Plan Draft ━━━')
+        # a design session prints a design draft with the menu of a plan draft: the later wins
+        start = max(buf.rfind('━━━ Plan Draft ━━━'), buf.rfind('━━━ Design Draft ━━━'))
         if start < 0:
             return None
         body = buf[start:].split('\n', 1)[1] if '\n' in buf[start:] else ''
@@ -134,17 +147,30 @@ class PromptMixin:
             self.last_draft = start
         return path
 
+    def own_answer(self, prompt):
+        """(send, answer, reason) of a prompt that the driver always answers itself, else None."""
+        kind, question = prompt['kind'], prompt.get('question') or ''
+        if self.meta['kind'] != 'plan':
+            return None
+        if kind == 'yesno' and 'Continue with plan implementation' in question:
+            return 'n\n', 'no', 'planning never starts implementation by itself'
+        options = prompt.get('options') or []
+        if (self.meta.get('mode') in DESIGN_MODES and kind in ('question', 'choice')
+                and START_STORY_Q in question and STOP_HERE in options):
+            send = STOP_HERE if kind == 'question' else str(options.index(STOP_HERE) + 1)
+            return send + '\n', STOP_HERE, 'the driver starts the stories itself'
+        return None
+
     def handle_prompt(self, prompt):
-        if (prompt['kind'] == 'yesno' and self.meta['kind'] == 'plan'
-                and 'Continue with plan implementation' in prompt['question']):
+        own = self.own_answer(prompt)
+        if own:
             try:
-                self.send('n\n')
+                self.send(own[0])
             except OSError:
                 return  # the runner is gone: its prompt goes with it
-            log_decision(self.sdir, kind='answer', by='autopilot', prompt='yesno',
-                         question=prompt['question'], answer='no',
-                         reason='planning never starts implementation by itself')
-            self.event('auto-answer', question=prompt['question'], answer='no')
+            log_decision(self.sdir, kind='answer', by='autopilot', prompt=prompt['kind'],
+                         question=prompt['question'], answer=own[1], reason=own[2])
+            self.event('auto-answer', question=prompt['question'], answer=own[1])
             return
         current = dict(self.state.get('waiting') or {})
         for field in ('id', 'asked_at', 'deadline', 'remind_at', 'reminded', 'policy_key',
@@ -154,6 +180,8 @@ class PromptMixin:
             prompt['asked_at'] = now()
             key = prompt['kind'] if self.meta['kind'] == 'plan' or prompt['kind'] == 'text' \
                 else 'runtime'
+            if key == 'draft' and self.meta.get('mode') in DESIGN_MODES:
+                key = 'design'  # the draft of an epic: a flow relays it with --decision design
             review = self.review_prompt(prompt)
             if review:
                 prompt['review'] = review
@@ -180,19 +208,23 @@ class PromptMixin:
             self.match_restored(prompt)  # takes the queue lock: not under the state lock
 
     def review_prompt(self, prompt):
-        """Context for one of the runner's plan review questions, or None for other prompts.
+        """Context for one of the runner's plan or design review questions, or None for others.
 
         `default` is the answer taken when the response time passes with no recommendation
         registered: the external reviewer (else the same agent) for the first round, skip
-        after a revision,
-        and the CRITICAL and MAJOR findings for the findings question.
+        after a revision, and the CRITICAL and MAJOR findings for the findings question. A design
+        session (its mode) has the noun `design` and the epic in `epic_file`, never `plan_file`.
         """
         if self.meta['kind'] != 'plan' or prompt['kind'] not in ('question', 'choice'):
             return None
+        design = self.meta.get('mode') in DESIGN_MODES
         question = prompt.get('question', '').rstrip(': ').strip()
         offered = [o for o in prompt.get('options') or [] if o != OTHER]
-        plan = self.review_plan_file()
-        if question == REVIEW_PICK_Q:
+        if question not in (DESIGN_REVIEW_PICK_Q if design else REVIEW_PICK_Q, REVIEW_APPLY_Q):
+            return None
+        path = self.review_plan_file()
+        target = {'noun': 'design', 'epic_file': path} if design else {'plan_file': path}
+        if question != REVIEW_APPLY_Q:
             self.state['review_rounds'] = self.state.get('review_rounds', 0) + 1
             gone = 'the runner does not offer it (no external review tool, or the Codex executor)'
             pick = plan_review_pick(
@@ -200,36 +232,40 @@ class PromptMixin:
                 {REVIEW_EXTERNAL: (REVIEW_EXTERNAL in offered, None if REVIEW_EXTERNAL in offered
                                    else gone),
                  REVIEW_SAME: (REVIEW_SAME in offered, None)},
-                revised=self.state.get('review_revised', 0))
-            return {'step': 'pick', 'round': self.state['review_rounds'], 'plan_file': plan,
+                revised=self.state.get('review_revised', 0), what='designs' if design else 'plans')
+            return {'step': 'pick', 'round': self.state['review_rounds'], **target,
                     'default': {'answer': pick['recommended'], 'reason': pick['recommended_why']}}
-        if question == REVIEW_APPLY_Q:
-            findings = list(self.state.get('review_findings') or [])
-            serious = [str(f['n']) for f in findings if f['severity'] in ('CRITICAL', 'MAJOR')]
-            if serious:
-                default = {'answer': ','.join(serious),
-                           'reason': 'applies the critical and major findings'}
-            else:
-                default = {'answer': REVIEW_NONE, 'reason': 'only minor findings' if findings
-                           else 'the findings could not be read'}
-            counts = ', '.join(f"{sum(f['severity'] == s for f in findings)} {s.lower()}"
-                               for s in ('CRITICAL', 'MAJOR', 'MINOR'))
-            log_decision(self.sdir, kind='note', by='ralphex',
-                         text=f"Plan review round {self.state.get('review_rounds', 1)} "
-                              f"({self.state.get('review_reviewer') or 'reviewer'}): "
-                              f"{len(findings)} findings ({counts})")
-            return {'step': 'apply', 'round': self.state.get('review_rounds', 1),
-                    'plan_file': plan, 'reviewer': self.state.get('review_reviewer'),
-                    'findings': findings, 'default': default}
-        return None
+        findings = list(self.state.get('review_findings') or [])
+        serious = [str(f['n']) for f in findings if f['severity'] in ('CRITICAL', 'MAJOR')]
+        if serious:
+            default = {'answer': ','.join(serious),
+                       'reason': 'applies the critical and major findings'}
+        else:
+            default = {'answer': REVIEW_NONE, 'reason': 'only minor findings' if findings
+                       else 'the findings could not be read'}
+        counts = ', '.join(f"{sum(f['severity'] == s for f in findings)} {s.lower()}"
+                           for s in ('CRITICAL', 'MAJOR', 'MINOR'))
+        log_decision(self.sdir, kind='note', by='ralphex',
+                     text=f"{'Design' if design else 'Plan'} review round "
+                          f"{self.state.get('review_rounds', 1)} "
+                          f"({self.state.get('review_reviewer') or 'reviewer'}): "
+                          f"{len(findings)} findings ({counts})")
+        return {'step': 'apply', 'round': self.state.get('review_rounds', 1), **target,
+                'reviewer': self.state.get('review_reviewer'),
+                'findings': findings, 'default': default}
 
     def review_plan_file(self):
-        """The plan under review: known for --plan-review, else the newest plan of this session."""
-        if self.state.get('plan_file'):
-            return self.state['plan_file']
+        """The plan under review: known for --plan-review, else the newest plan of this session.
+
+        A design session reviews its epic: `epic_file` (set by `design epic written: <path>` or by
+        the start of --design-review), else the newest epic of the designs folder, never a plan."""
+        design = self.meta.get('mode') in DESIGN_MODES
+        known = self.state.get('epic_file' if design else 'plan_file')
+        if known:
+            return known
         repo = Path(self.meta['repo'])
-        plans = repo / (runner_settings(cli_config_paths(str(repo))).get('plans_dir')
-                        or 'docs/plans')
+        plans = repo / (DESIGNS_DIR if design else (
+            runner_settings(cli_config_paths(str(repo))).get('plans_dir') or 'docs/plans'))
         since = self.meta.get('created', 0) - 2
         found = sorted((f.stat().st_mtime, f) for f in plans.glob('*.md')
                        if f.stat().st_mtime >= since) if plans.is_dir() else []

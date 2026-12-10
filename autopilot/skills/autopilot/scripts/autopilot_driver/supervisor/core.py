@@ -54,6 +54,7 @@ class SupervisorCore(RestoreMixin):
         self.lock = threading.Lock()
         self.state_lock = threading.RLock()
         self.buf = ''           # output of the current attempt
+        self.scanned_lines = 0  # lines of buf that the reader scanned (detect_prompt)
         self.consumed = 0       # buffer length when the last prompt was answered
         self.two_lines = False  # the last answer had a second line, for a prompt after that one
         self.last_output = now()
@@ -86,6 +87,8 @@ class SupervisorCore(RestoreMixin):
         self.head_where = None  # the checkout self.head belongs to
         self.stalled = False
         self.findings = None    # plan review findings being read, None outside that block
+        self.problems, self.problems_back = None, False  # scan_draft_problems
+        self.epic_problems = None  # scan_epic_problems: None outside its list
         self.state.setdefault('task_log', {})
         self.router_mark = None  # (agrouter.log path, size) when a codex step started
         self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
@@ -328,7 +331,9 @@ class SupervisorCore(RestoreMixin):
         self.kill_child()
 
     def attempt(self):
-        self.state['attempt'] += 1
+        with self.state_lock:  # read_line counts only the lines of the current attempt
+            self.state['attempt'] += 1
+            self.scanned_lines = 0
         with self.lock:
             self.buf, self.consumed, self.two_lines = '', 0, False
         # a prompt of the previous process is gone with it: never answer it into the new one
@@ -462,7 +467,8 @@ class SupervisorCore(RestoreMixin):
             if rc == 0:
                 self.state['status'] = 'done'
                 self.state['waiting'] = None
-                self.event('done', plan_file=self.state.get('plan_file'))
+                self.event('done', plan_file=self.state.get('plan_file'),
+                           epic_file=self.state.get('epic_file'))
                 return
             if self.restart_now:
                 self.restart_now = False

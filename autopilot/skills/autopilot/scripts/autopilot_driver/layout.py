@@ -48,6 +48,19 @@ def rel(repo, path):
         return Path(path).resolve().as_posix()
 
 
+def repo_relative(repo, path):
+    """An absolute path inside the repository as a POSIX path relative to it. A relative path,
+    and a path outside the repository, stay as they are (the runner prints both forms)."""
+    if not path or not Path(path).is_absolute():
+        return path
+    for base, full in ((Path(repo), Path(path)), (Path(repo).resolve(), Path(path).resolve())):
+        try:
+            return full.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return path
+
+
 def plans_dir(repo):
     """(path relative to the repo, source) of the effective runner plans_dir."""
     value = runner_settings(cli_config_paths(repo)).get('plans_dir', '')

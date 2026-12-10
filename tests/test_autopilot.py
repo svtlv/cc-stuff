@@ -29,9 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import temp_home  # noqa: E402,F401  (before the driver: no test reads the real home)
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    capabilities, common, docsconfig, doctor, events, hooks, ini, jobs, patterns, place, plancheck,
-    readers, report, runcmd, sessions, sleepguard, supervisor, templates, timing, updates, wake,
-    watch, worktree)
+    capabilities, common, docsconfig, doctor, events, grouped, hooks, ini, jobs, patterns, place,
+    plancheck, readers, report, runcmd, sessions, sleepguard, supervisor, templates, timing,
+    updates, wake, watch, worktree)
 from autopilot_driver.layout import SAFETY_HEADING  # noqa: E402
 
 
@@ -155,17 +155,18 @@ FAKE = textwrap.dedent('''\
         assert p.returncode == 1, p.returncode
         out('Enter your answer: ', end='')
         return line()
-    def review(plan):
-        # the runner's plan review loop: reviewer, findings, revision, then the question again
+    def review(plan, noun='plan', file='plan', question='Review the plan before implementation?'):
+        # the runner's review loop (plan_review_phase.go): reviewer, findings, revision, then the
+        # question again. A design review has its own question, noun and file; the round header
+        # and the findings line say "plan review" for both
         for rnd in (1, 2):
-            pick = ask('Review the plan before implementation?',
-                       ['External reviewer', 'Same agent', 'Skip review'])
+            pick = ask(question, ['External reviewer', 'Same agent', 'Skip review'])
             out('REVIEWER: ' + pick)
             if pick == 'Skip review':
-                out('[26-01-01 10:00:03] plan review skipped'); return
+                out('[26-01-01 10:00:03] %s review skipped' % noun); return
             out('\\n--- plan review round %d ---\\n' % rnd)
             if rnd == 2:
-                out('[26-01-01 10:00:04] plan review found no issues'); return
+                out('[26-01-01 10:00:04] %s review found no issues' % noun); return
             out('[26-01-01 10:00:03] plan review findings:')
             out('[26-01-01 10:00:03]   1. CRITICAL: Task 1 - no test step')
             out('[26-01-01 10:00:03]   2. MINOR: Overview - wording')
@@ -174,10 +175,27 @@ FAKE = textwrap.dedent('''\
             picked = ask('Which findings should be applied?', ['All findings', 'None'])
             out('SELECTED: ' + picked)
             if picked == 'None':
-                out('[26-01-01 10:00:03] no findings selected, plan left unchanged'); return
-            out('[26-01-01 10:00:03] applying selected findings to the plan...')
+                out('[26-01-01 10:00:03] no findings selected, %s left unchanged' % file); return
+            out('[26-01-01 10:00:03] applying selected findings to the %s...' % file)
             plan.write_text(plan.read_text() + '- [ ] test it\\n')
-            out('[26-01-01 10:00:04] plan revised')
+            out('[26-01-01 10:00:04] %s revised' % noun)
+            if noun == 'design':  # the format check of the revised epic warns only
+                out('[26-01-01 10:00:04] warning: epic format: Story 2 names no files')
+    def edit():
+        # Interactive review: like the runner, resolve the editor, then execx adds "cmd /C" for
+        # a .cmd path
+        import shutil
+        tmp = Path('edit-tmp.md'); tmp.write_text('x')
+        editor = shutil.which(os.environ['VISUAL'])
+        argv = [editor, str(tmp)]
+        if editor.lower().endswith(('.cmd', '.bat')):
+            argv = ['cmd', '/C'] + argv
+        subprocess.run(argv, check=True)
+        out('[26-01-01 10:00:02] EDITED: ' + tmp.read_text().splitlines()[0]); tmp.unlink()
+    def start_story(epic):
+        # finishDesign of main.go: the command of the first story, then the start question
+        out('start a story: ralphex --story=1 ' + epic)
+        out('ANSWER-START: ' + ask('Start the first story now?', ['Start now', 'Stop here']))
     if os.environ.get('FAKE_FATAL'):
         out('error: unknown flag --bogus'); sys.exit(2)
     if os.environ.get('FAKE_MODE') == 'claude-down' and '--codex' not in args:
@@ -212,15 +230,7 @@ FAKE = textwrap.dedent('''\
                 out('[26-01-01 10:00:01] FEEDBACK: ' + line())
                 continue
             if pick == '3':
-                tmp = Path('edit-tmp.md'); tmp.write_text('x')
-                # like the runner: resolve the editor, then execx adds "cmd /C" for a .cmd path
-                import shutil
-                editor = shutil.which(os.environ['VISUAL'])
-                argv = [editor, str(tmp)]
-                if editor.lower().endswith(('.cmd', '.bat')):
-                    argv = ['cmd', '/C'] + argv
-                subprocess.run(argv, check=True)
-                out('[26-01-01 10:00:02] EDITED: ' + tmp.read_text().splitlines()[0]); tmp.unlink()
+                edit()
                 continue
             break
         Path('docs/plans').mkdir(parents=True, exist_ok=True)
@@ -232,17 +242,69 @@ FAKE = textwrap.dedent('''\
         out('ANSWER-CONTINUE: ' + line())
         sys.exit(0)
     if args[0] == '--design':
-        # the design creation: the test author chose these lines; Story 3 owns the real contract
+        # ralphex runDesign (v1.7.0-windows.8): the creation (its sections are plan iterations,
+        # pkg/status/section.go), the epic, its review in the same session, then main.go prints
+        # the result line and asks the start question. No "design review completed" line here
         out('ARGS: ' + ' '.join(args))
         out('--- plan iteration 1 ---')
-        gate()  # a test that sets FAKE_GATE keeps the session alive until the gate file is there
-        out('\\ndesign creation completed in 1s')
+        if os.environ.get('FAKE_MODE') != 'design':
+            gate()  # a test that sets FAKE_GATE keeps the session alive until the gate file is there
+            sys.exit(0)
+        out('[26-01-01 10:00:00] ANSWER: ' + ask('Which cache backend?', ['Redis', 'In-memory']))
+        # the first draft has check problems: the runner sends them back to its own session
+        out('--- plan iteration 2 ---')
+        out('[26-01-01 10:00:01] design draft has check problems, sending them back to the '
+            'session (1 of 2)')
+        out('[26-01-01 10:00:01] - Story 1 has no Done when')
+        n, problems = 3, ['Story 2 names no files', 'the epic has no title']
+        while True:
+            out('--- plan iteration %d ---' % n)
+            if problems:  # askDraftReview: the problems that are left, before the draft
+                out('[26-01-01 10:00:02] design draft still has check problems:')
+                for problem in problems:
+                    out('[26-01-01 10:00:02] - ' + problem)
+            out('[26-01-01 10:00:02] design draft ready for review')
+            out('\\n━━━ Design Draft ━━━\\n# Epic: cache\\n### Story 1: add\\n- scope: x\\n'
+                '━━━━━━━━━━━━━━━━━━\\n')
+            out('Review the design draft')
+            for i, o in enumerate(['Accept', 'Revise', 'Interactive review', 'Reject'], 1):
+                out(f'  {i}) {o}')
+            out('Enter number (1-4): ', end='')
+            pick = line()
+            if pick == '4':
+                out('[26-01-01 10:00:02] design rejected by user')
+                out('error: design creation: user rejected the design'); sys.exit(1)
+            if pick not in ('2', '3'):
+                break
+            if pick == '2':
+                out('\\nEnter revision feedback: ', end='')
+                out('[26-01-01 10:00:02] FEEDBACK: ' + line())
+            else:
+                edit()
+            n, problems = n + 1, []
+        out('[26-01-01 10:00:03] draft accepted, writing the epic...')
+        epic = Path('docs/designs/20261210-cache.md')
+        epic.parent.mkdir(parents=True, exist_ok=True)
+        epic.write_text('# Epic: cache\\n### Story 1: add\\n- scope: x\\n')
+        # writeEpic prints the path of the epic store (absolute in the real runner)
+        written = str(epic.resolve()) if os.environ.get('FAKE_EPIC_PATH') == 'absolute' \\
+            else epic.as_posix()
+        out('[26-01-01 10:00:03] design epic written: ' + written)
+        out('[26-01-01 10:00:03] design creation completed')
+        review(epic, 'design', 'epic', 'Review the design before planning?')
+        out('\\ndesign creation completed in 1s, created ' + epic.as_posix())
+        start_story(epic.as_posix())
         sys.exit(0)
     if args[0] == '--design-review':
+        # ralphex reviewDesign (main.go): the review loop, the end line, then the start question
         out('ARGS: ' + ' '.join(args))
-        out('--- plan review round 1 ---')
-        gate()
-        out('\\ndesign review completed')
+        if os.environ.get('FAKE_MODE') != 'design':
+            out('--- plan review round 1 ---')
+            gate()
+            sys.exit(0)
+        review(Path(args[1]), 'design', 'epic', 'Review the design before planning?')
+        out('\\ndesign review completed in 1s')
+        start_story(args[1])
         sys.exit(0)
     if args[0] == '--plan-review':
         out('ARGS: ' + ' '.join(args))
@@ -3549,6 +3611,10 @@ class DesignSessionTests(unittest.TestCase):
         return self.drive('flow', 'start', '--kind', 'complex', '--task', 'add a cache',
                           env=env)['flow']
 
+    def state(self, session):
+        return json.loads((Path(self.env['AUTOPILOT_STATE_DIR']) / 'sessions' / session
+                           / 'state.json').read_text(encoding='utf-8'))
+
     def design(self, name='x.md'):
         path = self.repo / 'docs/designs' / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3567,6 +3633,7 @@ class DesignSessionTests(unittest.TestCase):
         self.assertRegex(log, r'--wait=\d+s')
         listed = [x for x in self.drive('list')['sessions'] if x['session'] == start['session']]
         self.assertEqual([(x['kind'], x['mode']) for x in listed], [('plan', 'design')])
+        self.assertNotIn('plan_file', self.state(start['session']))  # the guard reads it as a plan
 
     def test_design_review_starts_the_design_review_flag_and_reviews_an_edited_file(self):
         flow = self.flow()
@@ -3578,6 +3645,9 @@ class DesignSessionTests(unittest.TestCase):
         self.assertIn(f'ARGS: --design-review {epic}', Path(rep['log']).read_text(encoding='utf-8'))
         listed = [x for x in self.drive('list')['sessions'] if x['session'] == first['session']]
         self.assertEqual([(x['kind'], x['mode']) for x in listed], [('plan', 'design-review')])
+        state = self.state(first['session'])
+        self.assertEqual(state['epic_file'], epic)
+        self.assertNotIn('plan_file', state)
         # the user says no, edits the file and asks again: the second start works
         (self.repo / epic).write_text('# Epic\n\nEdited after a no.\n', encoding='utf-8')
         second = self.drive('design', 'review', epic, '--flow', flow)
@@ -3630,6 +3700,209 @@ class DesignSessionTests(unittest.TestCase):
         self.assertTrue(phases)
         self.assertEqual({e['how'] for e in phases},
                          {'set by design_model = opus:high in .ralphex/config'})
+
+
+class DesignContract(unittest.TestCase):
+    """The output of `--design` and `--design-review` (FAKE_MODE=design, the order of ralphex
+    v1.7.0-windows.8) under a real supervisor: the draft, the review, the result, Stop here."""
+
+    setUp_driver = AutopilotDriver.setUp
+    drive = AutopilotDriver.drive
+    wait = AutopilotDriver.wait
+    until = AutopilotDriver.until
+    EPIC = 'docs/designs/20261210-cache.md'
+
+    def setUp(self):
+        self.setUp_driver()
+        self.env['FAKE_MODE'] = 'design'
+        self.state_root = Path(self.env['AUTOPILOT_STATE_DIR'])
+        # a plan newer than every epic: a review that looks in the plans folder names it
+        newer = self.repo / 'docs/plans/newer.md'
+        newer.parent.mkdir(parents=True)
+        newer.write_text('# Plan\n', encoding='utf-8')
+        os.utime(newer, (time.time() + 3600,) * 2)
+        self.flow = self.drive('flow', 'start', '--kind', 'complex', '--task', 'add a cache')['flow']
+
+    def start(self, *args, env=None):
+        sid = self.drive('design', *args, '--flow', self.flow, env=env)['session']
+        # a failed check leaves the runner at a prompt: stop it before the folder goes
+        self.addCleanup(subprocess.run, [sys.executable, str(DRIVER), 'stop', sid],
+                        cwd=self.repo, env=self.env, capture_output=True, timeout=60)
+        return sid, self.state_root / 'sessions' / sid
+
+    def next_prompt(self, sid, last=None):
+        """The report of the next open prompt after last (a report of wait)."""
+        since, old = (last or {}).get('seq', 0), ((last or {}).get('waiting') or {}).get('id')
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            rep = self.wait(sid, since)
+            w = rep.get('waiting')
+            if rep['status'] == 'waiting' and w and w['id'] != old:
+                return rep
+            self.assertNotIn(rep['status'], ('done', 'failed', 'stopped'), rep)
+            since = rep['seq']
+        self.fail(f'no new prompt after {old}')
+
+    def answer(self, sid, rep, *answer):
+        self.drive('answer', sid, '--prompt', str(rep['waiting']['id']), *answer)
+
+    def stored_state(self, sdir):
+        return json.loads((sdir / 'state.json').read_text(encoding='utf-8'))
+
+    def next_text(self, sid, sdir, worker=None):
+        """The `AP next` text of every update line of the session (from seq 0)."""
+        rep = self.drive('wait', sid, '--timeout', '1', '--since', '0')
+        return watch.next_text(rep, sdir, worker)
+
+    def done(self, sid, sdir, rep):
+        """The end: Stop here sent and logged, the epic in the state and in `AP next`."""
+        rep = self.until(sid, 'done', rep['seq'])
+        self.assertIn('ANSWER-START: Stop here', Path(rep['log']).read_text(encoding='utf-8'))
+        logged = [(d['by'], d['answer'], d['reason'])
+                  for d in common.read_jsonl(sdir / 'decisions.jsonl')
+                  if d['kind'] == 'answer' and d['question'] == patterns.START_STORY_Q]
+        self.assertEqual(logged, [('autopilot', 'Stop here', 'the driver starts the stories itself')])
+        return rep, self.stored_state(sdir), self.next_text(sid, sdir)
+
+    def review_pick(self, sid, sdir, rep, epic):
+        """The first review question: the epic is known, and no plan, before it is asked."""
+        rep = self.next_prompt(sid, rep)
+        state = self.stored_state(sdir)
+        self.assertEqual(state['epic_file'], epic)
+        self.assertNotIn('plan_file', state)  # the guard and plan_progress read it as a plan
+        w = rep['waiting']
+        self.assertEqual((w['question'], w['policy_key']),
+                         (patterns.DESIGN_REVIEW_PICK_Q, 'review_pick'))
+        self.assertEqual({k: w['review'][k] for k in ('step', 'round', 'noun', 'epic_file')},
+                         {'step': 'pick', 'round': 1, 'noun': 'design', 'epic_file': epic})
+        self.assertEqual(w['review']['default']['answer'], patterns.REVIEW_EXTERNAL)
+        self.assertIn('reviews designs here', w['review']['default']['reason'])
+        text = watch.next_text(rep, sdir)
+        self.assertIn('· design review: which reviewer', text)
+        self.assertIn(f'epic: {epic} · round 1', text)
+        return rep
+
+    def test_design_session_in_the_order_of_the_runner(self):
+        sid, sdir = self.start('create', '--desc', 'add caching')
+        rep = self.next_prompt(sid)
+        self.assertEqual((rep['waiting']['kind'], rep['waiting']['question']),
+                         ('question', 'Which cache backend?'))
+        self.answer(sid, rep, '--choice', '2')
+        # draft 1 comes with its format problems; the sent-back ones never reach the user
+        rep = self.next_prompt(sid, rep)
+        w = rep['waiting']
+        self.assertEqual((w['kind'], w['policy_key']), ('draft', 'design'))
+        self.assertEqual(w['actions'], ['accept', 'revise', 'edited', 'reject'])
+        self.assertIn('# Epic: cache\n### Story 1: add', Path(w['draft_file']).read_text(encoding='utf-8'))
+        self.assertEqual(Path(w['edited_file']).read_text(encoding='utf-8'),
+                         Path(w['draft_file']).read_text(encoding='utf-8'))
+        problems = sdir / 'draft-problems.md'
+        self.assertEqual(w['problems_file'], str(problems))
+        listed = problems.read_text(encoding='utf-8')
+        self.assertIn('- Story 2 names no files\n- the epic has no title\n', listed)
+        self.assertNotIn('Done when', listed)
+        text = watch.next_text(rep, sdir, 'design-1')
+        self.assertIn(f'format problems: {problems}', text)
+        self.assertIn(f'--decision design --details-file "{problems}"', text)
+        # the worker relays it: the queue question has the problems and the design time
+        q = self.drive('question', 'add', '--flow', self.flow, '--from', 'design-1', '--session',
+                       sid, '--prompt', str(w['id']), '--question', 'Accept the epic draft?',
+                       '--recommend', '1', '--reason', 'the problems are small', '--decision',
+                       'design')
+        self.assertIn('qid', q, q)
+        stored = json.loads((self.state_root / 'flows' / self.flow / 'questions'
+                             / f"{q['qid'].rsplit('.', 1)[1]}.json").read_text(encoding='utf-8'))
+        self.assertEqual((stored['kind'], stored['decision'], stored['timeout'],
+                          stored['remind_before'], stored['details_file']),
+                         ('draft', 'design', 3600, 900, str(problems.resolve())))
+        self.drive('question', 'shown', q['qid'])
+        got = self.drive('question', 'answer', q['qid'], '--action', 'revise', '--text',
+                         'name the files', '--by', 'user')
+        self.assertEqual((got['state'], got['sent']), ('answered', True))
+        # draft 2 has no problems: no problems file; the user edits it
+        rep = self.next_prompt(sid, rep)
+        w = rep['waiting']
+        self.assertEqual((w['kind'], w['policy_key'], w['problems_file']), ('draft', 'design', None))
+        self.assertFalse(problems.exists())
+        Path(w['edited_file']).write_text('EDITED EPIC\n', encoding='utf-8')
+        self.answer(sid, rep, '--action', 'edited')
+        rep = self.next_prompt(sid, rep)
+        self.answer(sid, rep, '--action', 'accept')
+        # the design review: the epic of `design epic written`, never the newer plan
+        rep = self.review_pick(sid, sdir, rep, self.EPIC)
+        self.answer(sid, rep, '--choice', '1')
+        rep = self.next_prompt(sid, rep)
+        review = rep['waiting']['review']
+        self.assertEqual((review['step'], review['noun'], review['epic_file'], review['default']),
+                         ('apply', 'design', self.EPIC,
+                          {'answer': '1,3', 'reason': 'applies the critical and major findings'}))
+        self.assertEqual(rep['waiting']['policy_key'], 'review_apply')
+        self.answer(sid, rep, '--text', '1,3')
+        rep = self.next_prompt(sid, rep)
+        self.assertEqual((rep['waiting']['review']['round'], rep['waiting']['review']['default']),
+                         (2, {'answer': patterns.REVIEW_SKIP,
+                              'reason': 'one review round already revised the design'}))
+        self.answer(sid, rep, '--choice', '3')
+        rep, state, text = self.done(sid, sdir, rep)
+        # the result line confirms the epic; a --design session has no review end line
+        self.assertEqual((rep['epic_file'], state['epic_file']), (self.EPIC, self.EPIC))
+        self.assertNotIn('plan_file', state)
+        kinds = [e['kind'] for e in state['events']]
+        self.assertNotIn('design-review-done', kinds)
+        self.assertEqual([e['path'] for e in state['events'] if e['kind'] == 'design-written'],
+                         [self.EPIC])
+        lines = text.splitlines()
+        for line in ('• Design review: Applying selected findings to the epic.',
+                     '• Design review: Design revised.',
+                     '⚠ Design review: Epic format: Story 2 names no files.',
+                     '• Design review: Design review skipped.',
+                     f'✓ Design written: {self.EPIC}.', f'DONE · epic file: {self.EPIC}'):
+            self.assertIn(line, lines)
+        self.assertTrue([x for x in lines if x.startswith('▶ Design review: plan review round 1')],
+                        text)
+        self.assertNotIn('Plan review', text)
+        log = Path(rep['log']).read_text(encoding='utf-8')
+        for expected in ('ANSWER: In-memory', 'FEEDBACK: name the files', 'EDITED: EDITED EPIC',
+                         'REVIEWER: External reviewer', 'SELECTED: 1,3', 'REVIEWER: Skip review'):
+            self.assertIn(expected, log)
+
+    def test_an_absolute_epic_path_is_relative_before_the_review_question(self):
+        sid, sdir = self.start('create', '--desc', 'add caching',
+                               env=dict(self.env, FAKE_EPIC_PATH='absolute'))
+        rep = self.next_prompt(sid)
+        self.answer(sid, rep, '--choice', '1')
+        rep = self.next_prompt(sid, rep)
+        self.answer(sid, rep, '--action', 'accept')
+        rep = self.review_pick(sid, sdir, rep, self.EPIC)
+        self.assertIn(f'design epic written: {(self.repo / self.EPIC).resolve()}',
+                      Path(rep['log']).read_text(encoding='utf-8'))
+        self.answer(sid, rep, '--choice', '3')
+        rep, state, _ = self.done(sid, sdir, rep)
+        self.assertEqual(state['epic_file'], self.EPIC)
+
+    def test_design_review_session_ends_with_its_line_and_stop_here(self):
+        epic = 'docs/designs/x.md'
+        (self.repo / epic).parent.mkdir(parents=True)
+        (self.repo / epic).write_text('# Epic\n', encoding='utf-8')
+        sid, sdir = self.start('review', epic)
+        rep = self.review_pick(sid, sdir, None, epic)
+        self.answer(sid, rep, '--choice', '2')  # the same agent, not the default
+        rep = self.next_prompt(sid, rep)
+        self.assertEqual(rep['waiting']['review']['default']['answer'], '1,3')
+        self.answer(sid, rep, '--choice', '2')  # None
+        rep, state, text = self.done(sid, sdir, rep)
+        self.assertEqual((rep['epic_file'], state['epic_file']), (epic, epic))
+        self.assertNotIn('plan_file', state)
+        self.assertEqual([e['elapsed'] for e in state['events']
+                          if e['kind'] == 'design-review-done'], ['1s'])
+        self.assertNotIn('design-written', [e['kind'] for e in state['events']])
+        lines = text.splitlines()
+        for line in ('• Design review: No findings selected, epic left unchanged.',
+                     '✓ Design review completed in 1s.', f'DONE · epic file: {epic}'):
+            self.assertIn(line, lines)
+        log = Path(rep['log']).read_text(encoding='utf-8')
+        for expected in ('REVIEWER: Same agent', 'SELECTED: None'):
+            self.assertIn(expected, log)
 
 
 class IniEditing(unittest.TestCase):
@@ -3694,6 +3967,10 @@ if __name__ == '__main__':
 DRAFT_MENU = ('\n━━━ Plan Draft ━━━\n# Plan: cache\n### Task 1: add\n- [ ] do it\n━━━━━━━━━━\n'
               'Review the plan draft\n  1) Accept\n  2) Revise\n  3) Interactive review\n'
               '  4) Reject\nEnter number (1-4): ')
+# a design draft (ralphex.windows v1.7.0-windows.8): the menu of a plan draft
+DESIGN_DRAFT_MENU = ('\n━━━ Design Draft ━━━\n# Epic: cache\n### Story 1: add\n- scope: x\n'
+                     '━━━━━━━━━━\nReview the design draft\n  1) Accept\n  2) Revise\n'
+                     '  3) Interactive review\n  4) Reject\nEnter number (1-4): ')
 
 
 class FakeProc:
@@ -4160,6 +4437,494 @@ class SupervisorUnits(unittest.TestCase):
         answered = [e for e in self.sup.state['events'] if e['kind'] == 'auto-answered']
         self.assertEqual(len(answered), 1)
         self.assertNotIn('recommended option', answered[0]['reason'])  # the safe default, not 'old'
+
+    def design_sup(self, mode='design', name=None):
+        """A supervisor of a design session: kind plan, mode design or design-review."""
+        sdir = self.sdir / f'session-{name or mode}'
+        (sdir / 'inbox').mkdir(parents=True)
+        common.write_json(sdir / 'session.json', {
+            'kind': 'plan', 'target': 'add caching', 'repo': self.tmp.name, 'mode': mode,
+            'argv': ['ralphex', f'--{mode}', 'add caching'], 'policy': timing.load_policy()})
+        sup = supervisor.Supervisor(sdir)
+        self.addCleanup(sup.log.close)
+        return sup
+
+    @staticmethod
+    def scan(sup, *lines):
+        for raw in lines:
+            sup.scan_line(common.clean_line(raw), raw)
+
+    @staticmethod
+    def of_kind(sup, kind):
+        return [e for e in sup.state['events'] if e['kind'] == kind]
+
+    def test_each_design_review_line_gives_its_event_with_the_design_noun(self):
+        sup = self.design_sup()
+        self.scan(sup, '--- plan review round 1 ---', 'plan review findings:',
+                  '  1. MAJOR: Story 2 - the scope is open', 'and too wide',
+                  'design review skipped', 'design revised',
+                  '[26-12-10 10:00:00] warning: design review changed the epic file, restored it '
+                  'from the saved copy',
+                  'no findings selected, epic left unchanged',
+                  'applying selected findings to the epic...',
+                  'max design review rounds (5) reached, continuing...',
+                  'warning: design revision ended without PLAN_READY, design review ends',
+                  'design review found no issues')
+        reviews = self.of_kind(sup, 'plan-review')
+        self.assertEqual([e['text'] for e in reviews], [
+            'design review skipped', 'design revised',
+            'design review changed the epic file, restored it from the saved copy',
+            'no findings selected, epic left unchanged', 'applying selected findings to the epic',
+            'max design review rounds (5) reached, continuing',
+            'design revision ended without PLAN_READY, design review ends',
+            'design review found no issues'])
+        self.assertEqual({e.get('noun') for e in reviews}, {'design'})
+        self.assertEqual([e['warning'] for e in reviews],
+                         [False, False, True, False, False, False, True, False])
+        self.assertEqual(sup.state['review_revised'], 1)
+        self.assertEqual(sup.state['review_findings'], [
+            {'n': 1, 'severity': 'MAJOR', 'text': 'Story 2 - the scope is open and too wide'}])
+        notes = [d['text'] for d in common.read_jsonl(sup.sdir / 'decisions.jsonl')]
+        self.assertIn('Design review: design review skipped', notes)
+        self.assertFalse([n for n in notes if n.startswith('Plan review')])
+
+    def test_the_end_lines_of_a_design_session_give_their_events(self):
+        sup = self.design_sup('design-review')
+        self.scan(sup, 'design review completed in 1m5s')
+        self.assertEqual([e['elapsed'] for e in self.of_kind(sup, 'design-review-done')], ['1m5s'])
+        sup = self.design_sup()
+        self.scan(sup, 'design creation completed in 2m3s, created docs/designs/20261210-cache.md')
+        self.assertEqual([(e['path'], e['elapsed']) for e in self.of_kind(sup, 'design-written')],
+                         [('docs/designs/20261210-cache.md', '2m3s')])
+
+    def test_an_epic_with_problems_ends_the_design_session_with_a_warning(self):
+        sup = self.design_sup()
+        self.scan(sup, 'design creation completed in 2m3s, created docs/designs/20261210-cache.md',
+                  'the epic has problems, fix them first, because no story of it can start:',
+                  '- Story 2 has no Done when', '- a cycle: 3, 4')
+        self.assertEqual([e['path'] for e in self.of_kind(sup, 'epic-problems')],
+                         ['docs/designs/20261210-cache.md'])
+        self.assertEqual(sup.state['epic_problems'],
+                         ['Story 2 has no Done when', 'a cycle: 3, 4'])
+        self.assertEqual(common.read_json(sup.sdir / 'state.json')['epic_problems'],
+                         ['Story 2 has no Done when', 'a cycle: 3, 4'])
+        line = events.event_line(self.of_kind(sup, 'epic-problems')[0])
+        self.assertTrue(line.startswith('⚠ The epic has problems'), line)
+        self.assertFalse(grouped.routine(self.of_kind(sup, 'epic-problems')[0]))
+        # another line ends the list: a later "- " line is no problem of the epic
+        self.scan(sup, 'done', '- not a problem')
+        self.assertEqual(len(sup.state['epic_problems']), 2)
+        # a plan session has no such end
+        self.scan(self.sup, 'the epic has problems, fix them first, because no story of it '
+                            'can start:')
+        self.assertEqual(self.of_kind(self.sup, 'epic-problems'), [])
+
+    def test_the_shared_review_lines_give_the_noun_of_the_session(self):
+        shared = ['warning: repo state unavailable, read-only guard checks the epic file only: x',
+                  'warning: findings of this review round are discarded, design review ends',
+                  'warning: no valid findings selection after 3 attempts, applying none',
+                  'note: ralphex does not revert these changes; check them with git status']
+        for sup, noun in ((self.design_sup(), 'design'), (self.sup, None)):
+            with self.subTest(noun=noun):
+                self.scan(sup, *shared)
+                reviews = self.of_kind(sup, 'plan-review')
+                self.assertEqual(len(reviews), len(shared))
+                self.assertTrue(all(e['warning'] for e in reviews))
+                self.assertEqual({e.get('noun') for e in reviews}, {noun})
+
+    def test_the_epic_path_goes_to_epic_file_and_never_to_plan_file(self):
+        sup = self.design_sup()
+        epic = Path(self.tmp.name) / 'docs' / 'designs' / '20261210-cache.md'
+        # writeEpic prints the absolute path before the design review: it becomes relative
+        self.scan(sup, f'[26-12-10 10:00:00] design epic written: {epic}')
+        self.assertEqual(sup.state['epic_file'], 'docs/designs/20261210-cache.md')
+        self.assertEqual(common.read_json(sup.sdir / 'state.json')['epic_file'],
+                         'docs/designs/20261210-cache.md')
+        self.assertEqual(self.of_kind(sup, 'design-written'), [])  # the result line posts it
+        # the result line confirms the path, and wins when the two differ
+        self.scan(sup, '', 'design creation completed in 2m3s, created docs/designs/20261210-b.md')
+        self.assertEqual(sup.state['epic_file'], 'docs/designs/20261210-b.md')
+        self.assertEqual(len(self.of_kind(sup, 'design-written')), 1)
+        self.assertNotIn('plan_file', sup.state)
+        self.assertNotIn('plan_file', common.read_json(sup.sdir / 'state.json'))
+        # a relative path, and a path outside the repository, stay as they are
+        self.scan(sup, 'design epic written: docs/designs/c.md')
+        self.assertEqual(sup.state['epic_file'], 'docs/designs/c.md')
+        outside = Path(self.tmp.name).parent / 'elsewhere' / 'd.md'
+        self.scan(sup, f'design epic written: {outside}')
+        self.assertEqual(sup.state['epic_file'], str(outside))
+        # a resumed session whose epic is written prints its path in another line
+        self.scan(sup, f'[26-12-10 10:05:00] epic already written by the previous run: {epic}')
+        self.assertEqual(sup.state['epic_file'], 'docs/designs/20261210-cache.md')
+
+    def test_a_plan_session_ignores_the_design_lines(self):
+        self.scan(self.sup, 'design revised', 'design review skipped',
+                  'design review found no issues', 'no findings selected, epic left unchanged',
+                  'warning: design revision ended without PLAN_READY, design review ends',
+                  'warning: design review changed the epic file, restored it from the saved copy',
+                  'warning: the epic format check failed',
+                  'design epic written: docs/designs/x.md', 'design review completed in 3s',
+                  'design draft still has check problems:', '- Story 1 has no Done when',
+                  'design draft ready for review')
+        state = self.sup.state
+        self.assertEqual(self.of_kind(self.sup, 'plan-review'), [])
+        self.assertEqual(self.of_kind(self.sup, 'design-review-done'), [])
+        self.assertNotIn('review_revised', state)
+        for key in ('epic_file', 'draft_problems', 'plan_file'):
+            self.assertNotIn(key, state)
+        self.assertFalse((self.sdir / 'draft-problems.md').exists())
+        # its own lines still count
+        self.scan(self.sup, 'plan revised')
+        self.assertEqual((state['review_revised'], self.of_kind(self.sup, 'plan-review')[0]['text']),
+                         (1, 'plan revised'))
+        self.assertNotIn('noun', self.of_kind(self.sup, 'plan-review')[0])
+
+    def test_the_draft_problems_are_saved_replaced_and_the_sent_back_ones_skipped(self):
+        sup = self.design_sup()
+        problems = sup.sdir / 'draft-problems.md'
+        self.scan(sup, 'design draft has check problems, sending them back to the session (1 of 2)',
+                  '- Story 1 has no Done when',
+                  'design draft still has check problems:',
+                  '[26-12-10 10:00:00] - Story 2 names no files', '- the epic has no title',
+                  'design draft ready for review')
+        self.assertEqual(sup.state['draft_problems'], ['Story 2 names no files',
+                                                       'the epic has no title'])
+        self.assertEqual(common.read_json(sup.sdir / 'state.json')['draft_problems'],
+                         sup.state['draft_problems'])
+        text = problems.read_text(encoding='utf-8')
+        self.assertIn('- Story 2 names no files\n- the epic has no title\n', text)
+        self.assertNotIn('Done when', text)
+        # a sent-back list ends at the first other line, and that line is scanned as usual
+        self.scan(sup, 'design draft has check problems, sending them back to the session (2 of 2)',
+                  '- Story 3 is too big', 'design review skipped')
+        self.assertEqual([e['text'] for e in self.of_kind(sup, 'plan-review')],
+                         ['design review skipped'])
+        self.assertEqual(sup.state['draft_problems'], ['Story 2 names no files',
+                                                       'the epic has no title'])
+        # a later draft with no problems clears them
+        self.scan(sup, 'design draft ready for review')
+        self.assertEqual(sup.state['draft_problems'], [])
+        self.assertFalse(problems.exists())
+        # a broken list (another line before the ready line) is dropped
+        self.scan(sup, 'design draft still has check problems:', '- x', 'something else',
+                  'design draft ready for review')
+        self.assertEqual(sup.state['draft_problems'], [])
+
+    def test_the_design_draft_waits_until_its_problem_lines_are_scanned(self):
+        sup = self.design_sup()
+        head = ('design draft still has check problems:\n- Story 2 names no files\n'
+                'design draft ready for review\n')
+        # the reader adds the output to buf before it scans the lines
+        sup.buf = head + DESIGN_DRAFT_MENU
+        self.assertIsNone(sup.detect_prompt())
+        for line in head.splitlines():
+            sup.read_line(line)
+        self.assertIsNone(sup.detect_prompt())  # the draft and its menu are not scanned yet
+        for line in DESIGN_DRAFT_MENU.splitlines()[:-1]:
+            sup.read_line(line)
+        prompt = sup.detect_prompt()
+        self.assertEqual((prompt['kind'], prompt['problems_file']),
+                         ('draft', str(sup.sdir / 'draft-problems.md')))
+        sup.handle_prompt(dict(prompt))
+        self.assertEqual(sup.state['waiting']['problems_file'], prompt['problems_file'])
+        sup.handle_prompt(dict(sup.detect_prompt()))  # the next poll: the same prompt
+        self.assertEqual(len(self.of_kind(sup, 'waiting')), 1)
+        # a restart starts the count again with the new output
+        sup.spawn = lambda: setattr(sup, 'proc', FakeProc(rc=1))
+        old_attempt = sup.state['attempt']
+        sup.attempt()
+        self.assertEqual(sup.scanned_lines, 0)
+        # a late line of the old reader does not count for the new attempt
+        sup.read_line('a late line of the old runner', old_attempt)
+        self.assertEqual(sup.scanned_lines, 0)
+        sup.read_line('a line of the new runner', sup.state['attempt'])
+        self.assertEqual(sup.scanned_lines, 1)
+        # a late text of the old reader goes to the log, never to the buf of the new attempt
+        sup.buf, sup.scanned_lines = '', 0
+        sup.take_output('a late text of the old runner\n', old_attempt)
+        self.assertEqual(sup.buf, '')
+        sup.take_output('new\n', sup.state['attempt'])
+        self.assertEqual(sup.buf, 'new\n')
+        sup.scanned_lines = 0
+        # a clean design draft has no problems file; a plan draft has no such field
+        sup.buf = 'design draft ready for review\n' + DESIGN_DRAFT_MENU
+        for line in sup.buf.splitlines()[:-1]:
+            sup.read_line(line)
+        self.assertIsNone(sup.detect_prompt()['problems_file'])
+        self.sup.buf = DRAFT_MENU
+        self.assertNotIn('problems_file', self.sup.detect_prompt())
+
+    def asked_draft(self, sup):
+        """The design draft prompt of sup, asked: its output lines are scanned first."""
+        sup.buf = 'design draft ready for review\n' + DESIGN_DRAFT_MENU
+        for line in sup.buf.splitlines()[:-1]:
+            sup.read_line(line)
+        prompt = sup.detect_prompt()
+        sup.handle_prompt(dict(prompt))
+        return prompt, sup.state['waiting']
+
+    def test_a_design_draft_gives_the_draft_files_and_the_design_time(self):
+        prompt, waiting = self.asked_draft(self.design_sup())
+        self.assertEqual(prompt['actions'], ['accept', 'revise', 'edited', 'reject'])
+        draft, edited = Path(prompt['draft_file']), Path(prompt['edited_file'])
+        self.assertEqual(draft.name, 'draft.md')
+        self.assertIn('# Epic: cache\n### Story 1: add', draft.read_text(encoding='utf-8'))
+        self.assertEqual(edited.read_text(encoding='utf-8'), draft.read_text(encoding='utf-8'))
+        self.assertEqual(waiting['policy_key'], 'design')
+        self.assertEqual(round(waiting['deadline'] - waiting['asked_at']), 3600)
+        self.assertEqual(round(waiting['deadline'] - waiting['remind_at']), 900)
+        # the later of the two titles wins: a plan draft printed before the design draft
+        sup = self.design_sup('design-review')
+        self.assertIn('# Epic: cache', sup.extract_draft(DRAFT_MENU + DESIGN_DRAFT_MENU)
+                      .read_text(encoding='utf-8'))
+        self.assertIn('# Plan: cache', sup.extract_draft(DESIGN_DRAFT_MENU + DRAFT_MENU)
+                      .read_text(encoding='utf-8'))
+        # a plan draft still has the draft time
+        self.sup.buf = DRAFT_MENU
+        self.sup.handle_prompt(dict(self.sup.detect_prompt()))
+        self.assertEqual(self.sup.state['waiting']['policy_key'], 'draft')
+
+    def test_a_design_time_override_applies_and_a_flow_keeps_its_safety_deadline(self):
+        with unittest.mock.patch.object(timing, 'autopilot_config', side_effect=lambda section: {
+                'design': '2h', 'design.remind': '30m'} if section == 'timeouts' else {}):
+            sup = self.design_sup()
+        _, waiting = self.asked_draft(sup)
+        self.assertEqual((round(waiting['deadline'] - waiting['asked_at']),
+                          round(waiting['deadline'] - waiting['remind_at'])), (7200, 1800))
+        # a flow relays the draft with --decision design; its deadline is the safety one
+        sup = self.design_sup('design-review')
+        sup.meta['queue_prompts'] = True
+        _, waiting = self.asked_draft(sup)
+        runtime = timing.load_policy()['runtime']['timeout']
+        self.assertEqual(waiting['policy_key'], 'design')
+        self.assertEqual(round(waiting['deadline'] - waiting['asked_at']),
+                         supervisor.prompts.SAFETY_FACTOR * runtime)
+        self.assertIsNone(waiting['remind_at'])
+
+    @staticmethod
+    def review_ask(question, options=(patterns.REVIEW_EXTERNAL, patterns.REVIEW_SAME,
+                                      patterns.REVIEW_SKIP)):
+        return {'kind': 'question', 'question': question, 'options': list(options),
+                'free_text': True}
+
+    def test_the_design_review_questions_get_their_defaults(self):
+        sup = self.design_sup()
+        self.scan(sup, 'design epic written: docs/designs/e.md')
+        pick = sup.review_prompt(self.review_ask(patterns.DESIGN_REVIEW_PICK_Q))
+        self.assertEqual((pick['step'], pick['round'], pick['noun'], pick['epic_file']),
+                         ('pick', 1, 'design', 'docs/designs/e.md'))
+        self.assertNotIn('plan_file', pick)
+        self.assertEqual(pick['default']['answer'], patterns.REVIEW_EXTERNAL)
+        self.assertIn('reviews designs here', pick['default']['reason'])
+        # no external reviewer offered: the same agent
+        pick = sup.review_prompt(self.review_ask(
+            patterns.DESIGN_REVIEW_PICK_Q, (patterns.REVIEW_SAME, patterns.REVIEW_SKIP)))
+        self.assertEqual(pick['default']['answer'], patterns.REVIEW_SAME)
+        # the findings: the critical and major ones
+        sup.state['review_findings'] = [
+            {'n': 1, 'severity': 'CRITICAL', 'text': 'a'}, {'n': 2, 'severity': 'MINOR', 'text': 'b'},
+            {'n': 3, 'severity': 'MAJOR', 'text': 'c'}]
+        apply = sup.review_prompt(self.review_ask(patterns.REVIEW_APPLY_Q, ('All findings', 'None')))
+        self.assertEqual((apply['step'], apply['noun'], apply['epic_file'], apply['default']),
+                         ('apply', 'design', 'docs/designs/e.md',
+                          {'answer': '1,3', 'reason': 'applies the critical and major findings'}))
+        sup.state['review_findings'] = [{'n': 1, 'severity': 'MINOR', 'text': 'b'}]
+        apply = sup.review_prompt(self.review_ask(patterns.REVIEW_APPLY_Q, ('All findings', 'None')))
+        self.assertEqual(apply['default'], {'answer': 'None', 'reason': 'only minor findings'})
+        notes = [d['text'] for d in common.read_jsonl(sup.sdir / 'decisions.jsonl')]
+        self.assertIn('Design review round 2 (reviewer): 3 findings (1 critical, 1 major, 1 minor)',
+                      notes)
+        # after a round that revised the epic: skip
+        self.scan(sup, 'design revised')
+        pick = sup.review_prompt(self.review_ask(patterns.DESIGN_REVIEW_PICK_Q))
+        self.assertEqual((pick['round'], pick['default']),
+                         (3, {'answer': patterns.REVIEW_SKIP,
+                              'reason': 'one review round already revised the design'}))
+        # each session answers only its own pick question; the prompt gets the review keys
+        self.assertIsNone(sup.review_prompt(self.review_ask(patterns.REVIEW_PICK_Q)))
+        self.assertIsNone(self.sup.review_prompt(self.review_ask(patterns.DESIGN_REVIEW_PICK_Q)))
+        self.assertIn('reviews plans here', self.sup.review_prompt(
+            self.review_ask(patterns.REVIEW_PICK_Q))['default']['reason'])
+        sup.handle_prompt(self.review_ask(patterns.DESIGN_REVIEW_PICK_Q))
+        self.assertEqual(sup.state['waiting']['policy_key'], 'review_pick')
+
+    def test_the_review_of_a_design_session_names_the_epic_and_never_a_plan(self):
+        repo = Path(self.tmp.name)
+        designs, plans = repo / 'docs/designs', repo / 'docs/plans'
+        sup = self.design_sup()
+        self.assertIsNone(sup.review_plan_file())  # no designs folder: never the plans folder
+        for folder, name, age in ((designs, 'old.md', 60), (designs, 'epic.md', 30),
+                                  (plans, 'newer.md', 0)):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text('# x\n', encoding='utf-8')
+            os.utime(folder / name, (time.time() - age, time.time() - age))
+        # a --design session: no epic_file yet, the newest epic of the designs folder
+        self.assertEqual(sup.review_plan_file(), 'docs/designs/epic.md')
+        # design epic written: <path> sets it before the review question (an absolute path)
+        self.scan(sup, f"design epic written: {designs / 'old.md'}")
+        ask = sup.review_prompt(self.review_ask(patterns.DESIGN_REVIEW_PICK_Q))
+        self.assertEqual(ask['epic_file'], 'docs/designs/old.md')
+        # a plan session keeps the plans folder
+        self.assertEqual(self.sup.review_plan_file(), 'docs/plans/newer.md')
+
+    def test_the_start_question_of_a_design_session_is_answered_stop_here(self):
+        start = ['Start now', patterns.STOP_HERE]
+        for mode, kind, sent in (('design', 'question', b'Stop here\n'),
+                                 ('design-review', 'choice', b'2\n')):
+            with self.subTest(mode=mode, kind=kind):
+                sup = self.design_sup(mode)
+                sup.proc = FakeProc(rc=None)
+                sup.handle_prompt({'kind': kind, 'question': patterns.START_STORY_Q,
+                                   'options': list(start), 'free_text': kind == 'question'})
+                sup.proc.stdin.write.assert_called_once_with(sent)
+                self.assertIsNone(sup.state.get('waiting'))
+                logged = [d for d in common.read_jsonl(sup.sdir / 'decisions.jsonl')
+                          if d['kind'] == 'answer']
+                self.assertEqual([(d['by'], d['prompt'], d['answer'], d['reason']) for d in logged],
+                                 [('autopilot', kind, 'Stop here',
+                                   'the driver starts the stories itself')])
+                self.assertEqual([(e['question'], e['answer'])
+                                  for e in self.of_kind(sup, 'auto-answer')],
+                                 [(patterns.START_STORY_Q, 'Stop here')])
+        # a start question without the Stop here option goes to the user
+        sup = self.design_sup(name='other')
+        sup.proc = FakeProc(rc=None)
+        sup.handle_prompt({'kind': 'choice', 'question': patterns.START_STORY_Q,
+                           'options': ['Start now', 'Stop'], 'free_text': False})
+        sup.proc.stdin.write.assert_not_called()
+        self.assertEqual(sup.state['waiting']['question'], patterns.START_STORY_Q)
+        # the numbered menu, read from the output
+        sup = self.design_sup(name='menu')
+        sup.proc = FakeProc(rc=None)
+        sup.buf = 'Start the first story now?\n  1) Start now\n  2) Stop here\nEnter number (1-2): '
+        sup.handle_prompt(dict(sup.detect_prompt()))
+        sup.proc.stdin.write.assert_called_once_with(b'2\n')
+        # a plan session never answers it itself: the user gets the question
+        self.sup.proc = FakeProc(rc=None)
+        self.sup.handle_prompt({'kind': 'choice', 'question': patterns.START_STORY_Q,
+                                'options': list(start), 'free_text': False})
+        self.sup.proc.stdin.write.assert_not_called()
+        self.assertEqual(self.sup.state['waiting']['question'], patterns.START_STORY_Q)
+        # the plan mode answer stays
+        self.sup.state['waiting'] = None
+        self.sup.handle_prompt({'kind': 'yesno', 'question': 'Continue with plan implementation?'})
+        self.sup.proc.stdin.write.assert_called_once_with(b'n\n')
+
+    def test_the_design_lines_reach_the_chat(self):
+        sup = self.design_sup('design-review')
+        self.scan(sup, 'design revised',
+                  'warning: design review changed the epic file, restored it from the saved copy',
+                  'design review completed in 1m5s')
+        self.assertEqual([events.event_line(e) for e in sup.state['events']
+                          if e['kind'] in ('plan-review', 'design-review-done')], [
+            '• Design review: Design revised.',
+            '⚠ Design review: Design review changed the epic file, restored it from the saved '
+            'copy.',
+            '✓ Design review completed in 1m5s.'])
+        self.scan(self.sup, 'plan revised')  # a plan review keeps its label
+        self.assertEqual([events.event_line(e) for e in self.of_kind(self.sup, 'plan-review')],
+                         ['• Plan review: Plan revised.'])
+        sup = self.design_sup(name='written')
+        self.scan(sup, 'design creation completed in 2m3s, created docs/designs/20261210-cache.md')
+        written = self.of_kind(sup, 'design-written')[0]
+        self.assertEqual(events.event_line(written),
+                         '✓ Design written: docs/designs/20261210-cache.md.')
+        # the end lines and a warning are important; a design review line is routine
+        self.assertFalse(grouped.routine(written))
+        self.assertFalse(grouped.routine({'kind': 'design-review-done', 'elapsed': '1m5s'}))
+        self.assertFalse(grouped.routine({'kind': 'plan-review', 'noun': 'design',
+                                          'text': 'x', 'warning': True}))
+        self.assertTrue(grouped.routine({'kind': 'plan-review', 'noun': 'design', 'text': 'x'}))
+
+    def test_the_phase_line_of_a_design_session_names_the_design(self):
+        sel = 'agrouter: selection: {"cli":"claude","model":"claude-opus-5-5","effort":"high"}'
+        sup = self.design_sup()
+        self.scan(sup, '--- plan iteration 1 ---', sel, '--- plan review round 1 ---', sel)
+        self.scan(self.sup, '--- plan iteration 1 ---', sel)
+
+        def heads(s):
+            return [events.event_line(e).split(' · ')[0] for e in self.of_kind(s, 'phase-start')]
+
+        # the runner prints the plan headers in a design session (pkg/status/section.go)
+        self.assertEqual(heads(sup), ['▶ Designing: plan iteration 1',
+                                      '▶ Design review: plan review round 1'])
+        # the phase itself stays: the model chain (design_model) reads it
+        self.assertEqual([e['phase'] for e in self.of_kind(sup, 'phase-start')],
+                         ['planning', 'plan review'])
+        self.assertEqual(heads(self.sup), ['▶ Planning: plan iteration 1'])
+
+    def next_of(self, sup, worker=None, **extra):
+        """The `AP next` text of sup's saved state."""
+        sup.save()
+        out = dict(watch.report(sup.sdir, sup.state, 0), **extra)
+        return watch.next_text(out, sup.sdir, worker)
+
+    def test_next_shows_a_design_draft_with_its_format_problems_and_the_relay(self):
+        sup = self.design_sup()
+        sup.meta['queue_prompts'] = True
+        sup.buf = ('design draft still has check problems:\n- Story 2 names no files\n'
+                   'design draft ready for review\n' + DESIGN_DRAFT_MENU)
+        for line in sup.buf.splitlines()[:-1]:
+            sup.read_line(line)
+        sup.handle_prompt(dict(sup.detect_prompt()))
+        problems = sup.sdir / 'draft-problems.md'
+        text = self.next_of(sup, 'design-1', flow='flow-x')
+        self.assertIn(f"draft: {sup.sdir / 'draft.md'}", text)
+        self.assertIn(f'format problems: {problems}', text)
+        relay = [x for x in text.splitlines() if x.startswith('relay: ')]
+        self.assertEqual(relay, [
+            f'relay: AP question add --flow flow-x --from design-1 --session {sup.sdir.name} '
+            f"--prompt {sup.state['waiting']['id']} --question \"...\" --recommend N "
+            f'--reason "..." --decision design --details-file "{problems}"'])
+        # a clean design draft: no problems line and no details file
+        sup = self.design_sup(name='clean')
+        sup.meta['queue_prompts'] = True
+        self.asked_draft(sup)
+        text = self.next_of(sup, 'design-1', flow='flow-x')
+        self.assertNotIn('format problems:', text)
+        self.assertNotIn('--details-file', text)
+        self.assertIn('--decision design', text)
+
+    def test_next_names_the_design_review_and_its_epic(self):
+        sup = self.design_sup()
+        self.scan(sup, 'design epic written: docs/designs/e.md')
+        sup.handle_prompt(self.review_ask(patterns.DESIGN_REVIEW_PICK_Q))
+        text = self.next_of(sup)
+        self.assertIn('· design review: which reviewer', text)
+        self.assertIn('epic: docs/designs/e.md · round 1', text)
+        self.assertNotIn('plan review', text)
+        self.assertNotIn('plan:', text)
+        sup.state['waiting'] = None
+        self.scan(sup, 'plan review findings:', '  1. MAJOR: Story 2 is too wide')
+        sup.handle_prompt(self.review_ask(patterns.REVIEW_APPLY_Q, ('All findings', 'None')))
+        text = self.next_of(sup)
+        self.assertIn('· design review: which findings', text)
+        self.assertIn('epic: docs/designs/e.md · round 1', text)
+        self.assertIn('  #1 MAJOR: Story 2 is too wide', text)
+        # a plan review keeps its words
+        self.sup.handle_prompt(self.review_ask(patterns.REVIEW_PICK_Q))
+        text = self.next_of(self.sup)
+        self.assertIn('· plan review: which reviewer', text)
+        self.assertIn('plan: unknown · round 1', text)
+
+    def test_the_done_event_and_the_next_text_carry_the_epic_file(self):
+        sup = self.design_sup()
+        self.scan(sup, 'design epic written: docs/designs/e.md')
+        quiet = {name: (lambda *a, **k: None) for name in ('start_watch', 'report_restored')}
+        ready = {name: (lambda *a, **k: True) for name in (
+            'wait_restored_limit', 'wait_restored_login', 'wait_restored_network')}
+        with unittest.mock.patch.multiple(sup, attempt=lambda: 0, check_loss=lambda **k: False,
+                                          **quiet, **ready):
+            sup.run()
+        done = self.of_kind(sup, 'done')
+        self.assertEqual([(e['epic_file'], e['plan_file']) for e in done],
+                         [('docs/designs/e.md', None)])
+        text = self.next_of(sup)
+        self.assertIn('DONE · epic file: docs/designs/e.md', text.splitlines())
+        self.assertEqual(watch.report(sup.sdir, sup.state, 0)['epic_file'], 'docs/designs/e.md')
+        # a plan session keeps its line
+        self.sup.state.update(status='done', plan_file='docs/plans/p.md')
+        self.assertIn('DONE · plan file: docs/plans/p.md', self.next_of(self.sup).splitlines())
 
 
 def git(cwd, *args):
