@@ -33,7 +33,9 @@ Rules:
 - A failed start, a plan that `plan check` refuses or a lost plan session gets one driver
   question with fixed text and ids only (`ask`); only that story waits for its answer. A run
   that was stopped (`AP stop`) gets one too (`Stop the flow`, `I resumed the run`): the
-  conductor never resumes it.
+  conductor never resumes it. A resume of the user while such a question is open (a newer
+  session of the plan or the run) cancels the question, and the conductor follows the new
+  session: the default `Stop the flow` of its timer never stops a resumed run.
 - A failed or stopped run that no newer run of the story replaced (`conductfail.newer_run`) goes to
   `conductfail`; a newer run (a resume of the model, or a run that the limit rule started) is
   followed.
@@ -47,7 +49,8 @@ Rules:
 - The conductor reads the sessions through their `state.json` only. It calls no `wake.deliver`.
 
 Layer: it imports `common`, `conductfail`, `conductprompt`, `conductrec`, `decide`,
-`flowdone`, `flows`, `guard`, `plancheck`, `plancmd`, `runcmd`, `steps` and `watch`. Only
+`flowdone`, `flows`, `guard`, `plancheck`, `plancmd`, `questions`, `runcmd`, `steps` and
+`watch`. Only
 `conductor` imports it.
 """
 import contextlib
@@ -58,7 +61,7 @@ import sys
 
 from . import (
     common, conductfail, conductprompt, conductrec, decide, flowdone, flows, guard, plancheck,
-    plancmd, runcmd, steps)
+    plancmd, questions, runcmd, steps)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the sender of a driver question of the conductor: `driver`
@@ -484,6 +487,18 @@ def ask(conductor, sid, why, session=None):
     return None
 
 
+def replaced(flow, sid, asked):
+    """The session that replaced the session of an open driver question of the story (a resume,
+    or for a run a newer run of the story), else None. A question with no session: None."""
+    session = asked.get('session')
+    if not session:
+        return None
+    newest = guard.newest(session)
+    if newest != session:
+        return newest
+    return None if asked.get('why') == 'plan' else conductfail.newer_run(flow, sid, session)
+
+
 def wait_ask(conductor, sid, story):
     """Act on the answer to the driver question of the story: `Try again` and `I resumed the
     run` clear it, `Plan again` supersedes the plan session, each other answer runs the stop
@@ -491,6 +506,16 @@ def wait_ask(conductor, sid, story):
     flow, asked = conductor.flow, story['ask']
     q = conductprompt.find_question(flow, asked.get('qid'))
     if q is not None and flows.unanswered(q):
+        newer = replaced(flow, sid, asked)
+        if newer is None:
+            return None
+        # the user resumed the session (AP resume) and gave no answer: the question is moot
+        questions.cancel(flow, f"the session {newer} replaced the session {asked['session']}",
+                         qid=asked.get('qid'))
+        conductrec.update_story(flow, sid, ask=None)
+        note(flow, f"the conductor follows the session {newer} of story {sid}",
+             f"it replaced the session {asked['session']} of the driver question "
+             f"{asked.get('qid')}", question=asked.get('qid'))
         return None
     answer = conductprompt.chosen(q)
     if answer not in GO_ON:

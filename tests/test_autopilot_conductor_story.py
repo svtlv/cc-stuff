@@ -397,6 +397,42 @@ class Questions(StoryCase):
                          ('run', new, None))
         self.assertEqual(len(self.runs), 1)  # the conductor started no run of its own
 
+    def test_a_resume_with_no_answer_cancels_the_question_of_a_stopped_run(self):
+        run = self.to_run('1')
+        self.end(run, status='stopped')
+        self.advance()
+        self.advance()
+        [q] = self.story_asks()
+        new = self.resume(run, 'run')  # the user resumes the run and does not answer
+        self.assertIsNone(self.advance())
+        [q] = self.story_asks()
+        self.assertEqual(q['state'], 'cancelled')
+        self.assertIsNone(self.story('1')['ask'])
+        self.advance()
+        story = self.story('1')
+        self.assertEqual((story['stage'], story['run_session']), ('run', new))
+        self.assertNotEqual(self.record()['state'], 'stopped')
+        self.end(new)
+        self.advance()
+        self.assertEqual(self.story('1')['stage'], 'ran')
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_resume_with_no_answer_cancels_the_question_of_a_failed_plan_session(self):
+        self.advance()
+        self.advance()
+        old = self.story('1')['plan_session']
+        self.end(old, status='failed')
+        self.advance()
+        [q] = self.story_asks()
+        new = self.resume(old, 'plan')
+        self.advance()
+        [q] = self.story_asks()
+        self.assertEqual(q['state'], 'cancelled')
+        self.advance()
+        story = self.story('1')
+        self.assertEqual((story['plan_session'], story['ask']), (new, None))
+        self.assertEqual([sid for sid, _, _ in self.plans], ['1', '3'])  # no second plan
+
     def test_a_cancelled_story_question_runs_the_stop_path(self):
         self.open_error = flows.FlowError('the epic branch epic/digest is gone')
         self.advance()
