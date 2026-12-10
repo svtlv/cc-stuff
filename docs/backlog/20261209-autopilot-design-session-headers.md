@@ -13,6 +13,13 @@ Story 2 of the design-step epic starts `--design` and `--design-review` as sessi
 
 If the real runner prints other headers, the model line of a design session falls back to the wrong phase, or shows none.
 
+## Findings
+
+- 2026-12-10, Story 3 (`docs/plans/20261210-autopilot-story-3-read-the-prompts-and-the-result-of-the-design-session.md`): the ralphex source of tag `v1.7.0-windows.8` confirms both headers. `--design` runs the plan creation phase (`pkg/processor/runner.go` `runDesign`), which prints `plan iteration N` for each iteration (`pkg/processor/phase/plan_creation.go`, `status.NewPlanIterationSection` of `pkg/status/section.go`). The review of both design modes prints `plan review round N` (`plan_review_phase.go`, a generic section). `--design-review` prints no `plan iteration N`.
+- The `FAKE` runner of `tests/test_autopilot.py` (`FAKE_MODE=design`) now prints these headers in the order of `runDesign`. The `DesignContract` tests run it under a real supervisor.
+- The chat line of a phase names the design: `▶ Designing: plan iteration 1` and `▶ Design review: plan review round 1`. The phase itself stays `planning` and `plan review`, because the model chain (`design_model`) reads it.
+- The source is not a log. The item stays open until a real log of `ralphex --design` and `ralphex --design-review` confirms the headers.
+
 ## Acceptance criteria
 
 - [ ] A real log of `ralphex --design` and `ralphex --design-review` is read (Story 3 reads these sessions anyway).

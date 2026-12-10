@@ -23,6 +23,8 @@ def router_warning_line(text):
 SPEC_FLAGS = {'plan_model': '--plan-model', 'design_model': '--design-model',
               'task_model': '--task-model', 'review_model': '--review-model'}
 DESIGN_MODES = ('design', 'design-review')
+# the phase names of a design session in its chat lines (it prints the plan headers)
+DESIGN_PHASES = {'planning': 'designing', 'plan review': 'design review'}
 
 
 def current_run(events):
@@ -290,8 +292,11 @@ def event_line(e):
     if k == 'task-waiting':
         return f"… {task}: {title}: boxes ticked, waiting for the commit"
     if k == 'phase-start':
+        phase = e['phase']
+        if e.get('noun') == 'design':  # the section stays the runner's own words
+            phase = DESIGN_PHASES.get(phase, phase)
         return ' · '.join(x for x in (
-            f"▶ {e['phase'][:1].upper()}{e['phase'][1:]}: {e['section']}",
+            f"▶ {phase[:1].upper()}{phase[1:]}: {e['section']}",
             model_label(e.get('model'), e.get('how')), e.get('how')) if x)
     if k == 'commit':
         return f"• Commit {e['commit']}: {e['subject']}"

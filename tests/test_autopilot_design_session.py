@@ -294,6 +294,26 @@ class DesignSessionTests(LaunchCase):
         self.assertEqual(meta['mode'], 'design-review')
         self.assertEqual(sessions.list_sessions(str(self.repo))[0]['mode'], 'design-review')
 
+    def test_the_state_of_a_design_session_holds_the_epic_and_never_a_plan(self):
+        """plan_progress and the guard read plan_file as a plan: no design session has one."""
+        self.make_flow()
+        (self.repo / 'docs/designs/y.md').write_text('# Epic\n', encoding='utf-8')
+        # the epic of a review is known at the start; an absolute path inside the repository
+        # becomes relative, as the scan of the runner's lines makes it
+        for file, epic in (('docs/designs/x.md', 'docs/designs/x.md'),
+                           (str(self.repo / 'docs/designs/y.md'), 'docs/designs/y.md')):
+            with self.subTest(file=file):
+                result, error = self.run_cmd(designsession.cmd_design_review, file=file)
+                self.assertIsNone(error)
+                state = common.read_json(Path(result['state_dir']) / 'state.json')
+                self.assertEqual(state['epic_file'], epic)
+                self.assertNotIn('plan_file', state)
+        # a design creation knows no epic yet: the runner prints it later
+        result, _ = self.run_cmd(designsession.cmd_design_create, desc='add caching')
+        state = common.read_json(Path(result['state_dir']) / 'state.json')
+        self.assertNotIn('epic_file', state)
+        self.assertNotIn('plan_file', state)
+
     def test_a_missing_file_is_an_error(self):
         self.make_flow()
         result, error = self.run_cmd(designsession.cmd_design_review, file='docs/designs/none.md')
