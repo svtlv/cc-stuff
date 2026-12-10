@@ -373,9 +373,13 @@ def event_line(e):
                 + (f"\n{e['text']}" if e.get('text') else ''))
     if k == 'review-skipped':
         return f"• External review skipped ({e.get('how')})."
-    if k == 'plan-review':
-        text = e.get('text') or ''
-        return f"{'⚠' if e.get('warning') else '•'} Plan review: {text[:1].upper()}{text[1:]}."
+    if k == 'plan-review':  # scan_review gives the event of a design session the noun design
+        text, noun = e.get('text') or '', 'Design' if e.get('noun') == 'design' else 'Plan'
+        return f"{'⚠' if e.get('warning') else '•'} {noun} review: {text[:1].upper()}{text[1:]}."
+    if k == 'design-written':
+        return f"✓ Design written: {e.get('path') or 'path unknown'}."
+    if k == 'design-review-done':
+        return f"✓ Design review completed in {e.get('elapsed') or 'unknown time'}."
     if k == 'error':
         return f"⚠ {e.get('line')}"
     if k == 'heartbeat':

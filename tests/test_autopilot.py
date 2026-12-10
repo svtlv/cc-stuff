@@ -29,9 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import temp_home  # noqa: E402,F401  (before the driver: no test reads the real home)
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    capabilities, common, docsconfig, doctor, events, hooks, ini, jobs, patterns, place, plancheck,
-    readers, report, runcmd, sessions, sleepguard, supervisor, templates, timing, updates, wake,
-    watch, worktree)
+    capabilities, common, docsconfig, doctor, events, grouped, hooks, ini, jobs, patterns, place,
+    plancheck, readers, report, runcmd, sessions, sleepguard, supervisor, templates, timing,
+    updates, wake, watch, worktree)
 from autopilot_driver.layout import SAFETY_HEADING  # noqa: E402
 
 
@@ -4388,6 +4388,105 @@ class SupervisorUnits(unittest.TestCase):
         self.sup.state['waiting'] = None
         self.sup.handle_prompt({'kind': 'yesno', 'question': 'Continue with plan implementation?'})
         self.sup.proc.stdin.write.assert_called_once_with(b'n\n')
+
+    def test_the_design_lines_reach_the_chat(self):
+        sup = self.design_sup('design-review')
+        self.scan(sup, 'design revised',
+                  'warning: design review changed the epic file, restored it from the saved copy',
+                  'design review completed in 1m5s')
+        self.assertEqual([events.event_line(e) for e in sup.state['events']
+                          if e['kind'] in ('plan-review', 'design-review-done')], [
+            '• Design review: Design revised.',
+            '⚠ Design review: Design review changed the epic file, restored it from the saved '
+            'copy.',
+            '✓ Design review completed in 1m5s.'])
+        self.scan(self.sup, 'plan revised')  # a plan review keeps its label
+        self.assertEqual([events.event_line(e) for e in self.of_kind(self.sup, 'plan-review')],
+                         ['• Plan review: Plan revised.'])
+        sup = self.design_sup(name='written')
+        self.scan(sup, 'design creation completed in 2m3s, created docs/designs/20261210-cache.md')
+        written = self.of_kind(sup, 'design-written')[0]
+        self.assertEqual(events.event_line(written),
+                         '✓ Design written: docs/designs/20261210-cache.md.')
+        # the end lines and a warning are important; a design review line is routine
+        self.assertFalse(grouped.routine(written))
+        self.assertFalse(grouped.routine({'kind': 'design-review-done', 'elapsed': '1m5s'}))
+        self.assertFalse(grouped.routine({'kind': 'plan-review', 'noun': 'design',
+                                          'text': 'x', 'warning': True}))
+        self.assertTrue(grouped.routine({'kind': 'plan-review', 'noun': 'design', 'text': 'x'}))
+
+    def next_of(self, sup, worker=None, **extra):
+        """The `AP next` text of sup's saved state."""
+        sup.save()
+        out = dict(watch.report(sup.sdir, sup.state, 0), **extra)
+        return watch.next_text(out, sup.sdir, worker)
+
+    def test_next_shows_a_design_draft_with_its_format_problems_and_the_relay(self):
+        sup = self.design_sup()
+        sup.meta['queue_prompts'] = True
+        sup.buf = ('design draft still has check problems:\n- Story 2 names no files\n'
+                   'design draft ready for review\n' + DESIGN_DRAFT_MENU)
+        for line in sup.buf.splitlines()[:-1]:
+            sup.read_line(line)
+        sup.handle_prompt(dict(sup.detect_prompt()))
+        problems = sup.sdir / 'draft-problems.md'
+        text = self.next_of(sup, 'design-1', flow='flow-x')
+        self.assertIn(f"draft: {sup.sdir / 'draft.md'}", text)
+        self.assertIn(f'format problems: {problems}', text)
+        relay = [x for x in text.splitlines() if x.startswith('relay: ')]
+        self.assertEqual(relay, [
+            f'relay: AP question add --flow flow-x --from design-1 --session {sup.sdir.name} '
+            f"--prompt {sup.state['waiting']['id']} --question \"...\" --recommend N "
+            f'--reason "..." --decision design --details-file "{problems}"'])
+        # a clean design draft: no problems line and no details file
+        sup = self.design_sup(name='clean')
+        sup.meta['queue_prompts'] = True
+        self.asked_draft(sup)
+        text = self.next_of(sup, 'design-1', flow='flow-x')
+        self.assertNotIn('format problems:', text)
+        self.assertNotIn('--details-file', text)
+        self.assertIn('--decision design', text)
+
+    def test_next_names_the_design_review_and_its_epic(self):
+        sup = self.design_sup()
+        self.scan(sup, 'design epic written: docs/designs/e.md')
+        sup.handle_prompt(self.review_ask(patterns.DESIGN_REVIEW_PICK_Q))
+        text = self.next_of(sup)
+        self.assertIn('· design review: which reviewer', text)
+        self.assertIn('epic: docs/designs/e.md · round 1', text)
+        self.assertNotIn('plan review', text)
+        self.assertNotIn('plan:', text)
+        sup.state['waiting'] = None
+        self.scan(sup, 'plan review findings:', '  1. MAJOR: Story 2 is too wide')
+        sup.handle_prompt(self.review_ask(patterns.REVIEW_APPLY_Q, ('All findings', 'None')))
+        text = self.next_of(sup)
+        self.assertIn('· design review: which findings', text)
+        self.assertIn('epic: docs/designs/e.md · round 1', text)
+        self.assertIn('  #1 MAJOR: Story 2 is too wide', text)
+        # a plan review keeps its words
+        self.sup.handle_prompt(self.review_ask(patterns.REVIEW_PICK_Q))
+        text = self.next_of(self.sup)
+        self.assertIn('· plan review: which reviewer', text)
+        self.assertIn('plan: unknown · round 1', text)
+
+    def test_the_done_event_and_the_next_text_carry_the_epic_file(self):
+        sup = self.design_sup()
+        self.scan(sup, 'design epic written: docs/designs/e.md')
+        quiet = {name: (lambda *a, **k: None) for name in ('start_watch', 'report_restored')}
+        ready = {name: (lambda *a, **k: True) for name in (
+            'wait_restored_limit', 'wait_restored_login', 'wait_restored_network')}
+        with unittest.mock.patch.multiple(sup, attempt=lambda: 0, check_loss=lambda **k: False,
+                                          **quiet, **ready):
+            sup.run()
+        done = self.of_kind(sup, 'done')
+        self.assertEqual([(e['epic_file'], e['plan_file']) for e in done],
+                         [('docs/designs/e.md', None)])
+        text = self.next_of(sup)
+        self.assertIn('DONE · epic file: docs/designs/e.md', text.splitlines())
+        self.assertEqual(watch.report(sup.sdir, sup.state, 0)['epic_file'], 'docs/designs/e.md')
+        # a plan session keeps its line
+        self.sup.state.update(status='done', plan_file='docs/plans/p.md')
+        self.assertIn('DONE · plan file: docs/plans/p.md', self.next_of(self.sup).splitlines())
 
 
 def git(cwd, *args):

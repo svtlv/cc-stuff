@@ -464,7 +464,8 @@ class SupervisorCore(RestoreMixin):
             if rc == 0:
                 self.state['status'] = 'done'
                 self.state['waiting'] = None
-                self.event('done', plan_file=self.state.get('plan_file'))
+                self.event('done', plan_file=self.state.get('plan_file'),
+                           epic_file=self.state.get('epic_file'))
                 return
             if self.restart_now:
                 self.restart_now = False

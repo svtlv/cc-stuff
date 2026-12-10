@@ -326,6 +326,8 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
             raise QuestionError(f'the prompt is a {shape[0]}, not a {kind}')
         kind, opts = shape
         bound = (sdir.name, w)
+        if not details_file and w.get('problems_file') and Path(w['problems_file']).is_file():
+            details_file = w['problems_file']  # the format problems of a design draft
     else:
         opts = [one_line(o) for o in options or [] if one_line(o)]
         kind = kind or ('choice' if opts else 'question')
