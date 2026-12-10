@@ -36,6 +36,9 @@ start.
 | Worker | the `autopilot` orchestrator, in a subagent, with a brief ("Design Worker" in `../autopilot/references/worker.md`) | `AP question add`, then `AP question wait` in a loop; never ask the user |
 | Inline | the orchestrator chat itself, when the host has no subagents | `AP question add`, then the same chat relays it ("Inline Mode" in `../autopilot/references/orchestrator.md`); never block in `question wait` |
 | Standalone | the user runs this skill directly | as inline, in a flow that Step 1 starts |
+| Decision model | the conductor (`AP flow conduct`, `driver_steps = on`), one headless model for the event `design-prompt` or `design-format` | `AP question add` with the line of its job, then `result.json`; never wait |
+
+The decision-model mode follows `references/decision-model.md`, not the steps below.
 
 Every mode uses the flow's queue, so each critical question has a
 recommendation, a response time and a log entry.

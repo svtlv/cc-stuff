@@ -675,6 +675,23 @@ class Start(DecisionCase):
             common.flow_dir(self.flow) / 'decisions.jsonl')])
         self.assertNotIn('sk-live', stored)
 
+    def test_a_design_job_names_the_skill_text_and_starts(self):
+        rec = self.begin('design-prompt')
+        self.assertIn(f'`{decidejob.skill_path()}`', Path(rec['job']).read_text(encoding='utf-8'))
+        self.assertEqual((rec['state'], len(self.launch.calls)), ('running', 1))
+
+    def test_a_missing_skill_text_starts_no_model(self):
+        empty = Path(self.tmp.name) / 'no-plugin'
+        empty.mkdir()
+        with mock.patch.object(decidejob, 'plugin_roots', lambda: [empty]):
+            rec = self.begin('design-prompt')
+        self.assertEqual(self.launch.calls, [])
+        self.assertFalse(Path(rec['job']).exists())
+        self.assertEqual([(s['session'], s['problem']) for s in rec['starts']],
+                         [(None, 'no-skill')])
+        self.assert_gave_up(rec, 'no-skill')
+        self.assertEqual(self.advance(rec)['starts'], rec['starts'])  # no retry
+
     def test_a_webhook_path_part_in_the_fixed_job_text_starts_the_model(self):
         self.config('notify_webhook_urls = https://ntfy.sh/autopilot\n')
         rec = self.begin()

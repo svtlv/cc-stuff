@@ -38,7 +38,8 @@ Rules:
   else the worktree of the story, else the flow repository; the first that is a Git root.
 - A start launches a reserved session id that the record holds first, so a rerun after a kill
   starts no second session. A failed start counts as a start. No CLI, a secret in the job, the
-  sandbox, no folder and the flow budget (`MAX_FLOW_STARTS`) settle at once, with no retry.
+  sandbox, no folder, a missing skill text (`no-skill`) and the flow budget (`MAX_FLOW_STARTS`)
+  settle at once, with no retry.
 - The model summary goes to the flow log only (by `decision-model`). The driver question has
   fixed text with ids only. Nothing goes through `wake.deliver`.
 """
@@ -62,8 +63,8 @@ QUESTION_KEY = decidejob.QUESTION_KEY  # its decision key: a critical question
 OPTIONS = ['Stop the story', 'Try the decision again']
 # the reason classes that end a decision at once: a retry cannot change them, or the user stopped
 # the model (`AP stop`)
-NO_RETRY = ('no-cli', 'secret', 'sandbox', 'no-folder', 'budget', 'job-changed', 'interrupted',
-            'session-stopped')
+NO_RETRY = ('no-cli', 'secret', 'sandbox', 'no-folder', 'no-skill', 'budget', 'job-changed',
+            'interrupted', 'session-stopped')
 SUBJECT_KEYS = ('session', 'prompt', 'file', 'story', 'pr')
 REF_RE = re.compile(r'(?P<flow>[A-Za-z0-9][A-Za-z0-9._-]*)\.(?P<id>d[0-9]+)')
 ID_RE = re.compile(r'd([0-9]+)')
@@ -296,8 +297,11 @@ def first_start(rec, text, info):
     job_path = Path(rec['job'])
     rules = decidejob.flow_rules(flow)
     out = result_file(flow, rec['id'])
-    job = decidejob.build_job(rec['ref'], flow, rec['event'], rec['subject'], text or '',
-                              rules, str(out))
+    try:
+        job = decidejob.build_job(rec['ref'], flow, rec['event'], rec['subject'], text or '',
+                                  rules, str(out))
+    except decidejob.JobError as exc:  # no job without its rules: `no-skill`
+        return failed_start(rec, exc.reason)
     known = set(decidejob.known_secrets(workdir)) | set(decidejob.known_secrets(info.get('repo')))
     # a known value only in the parts from outside: a part of a webhook path (`autopilot`) is
     # also in the paths of the fixed job text

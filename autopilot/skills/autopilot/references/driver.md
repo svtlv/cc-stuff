@@ -10,7 +10,12 @@ version.
 The response times (`[timeouts]`, `AUTOPILOT_TIMEOUTS`) are the only
 autopilot setting. Names, the update check, waking, limit waits
 and the stall and heartbeat times are fixed. Other `AUTOPILOT_*` timing
-variables in the code are test hooks, not settings.
+variables in the code are test hooks, not settings. The top-level key
+`driver_steps` is an internal switch until Story 14 turns it on by default:
+only the value `on` lets the driver run the design stage itself ("The
+Conductor"). The repository file (`<repo>/.autopilot/config`) wins over the
+global one (`~/.config/autopilot/config` or `AUTOPILOT_CONFIG`). The config
+template has no line for it.
 
 ```
 agent ──► autopilot.py plan|run ──► detached supervisor ──► runner CLI
@@ -1350,13 +1355,16 @@ each session ─► live or starts now ───────────► skip
              ─► lost, its limit has not reset ► wait: reset + 2 minutes
              ─► lost ─► move.lock ─► budget ──► child `resume <id> --by watchdog`
         ▼
+each flow with a conductor record ─► lost, work left, `driver_steps = on` ─► budget ─► detached `flow conduct --by watchdog`
+        ▼
 each flow with a limit or a wake record ─► arm, wait, send the wake line or cancel
         ▼
 each flow with work left ─► idle for 10 minutes ─► send the idle line
 ```
 **Note:** a session start makes the guard record and starts the watchdog. So do
 `flow start` and `flow next`, with no guard record. Each check then selects one
-action for each session. Last, it does the two wake passes of the flows.
+action for each session. Then it starts each lost conductor again ("The
+Conductor"). Last, it does the two wake passes of the flows.
 
 | Fixed value | Effect |
 |---|---|
@@ -1366,6 +1374,7 @@ action for each session. Last, it does the two wake passes of the flows.
 | 20 min | Longest time of the `resume` child |
 | 3 | Restarts with no progress, then the session is `failed` |
 | 3 | Crashes of the child for one session, then no more tries |
+| 3 | Starts of a lost conductor that change no step of its record, then `refused` |
 | 30 min | From one wake line to the next |
 | 3 | Wake lines after the first one, then no more |
 | 24 h | The watchdog arms no reset that passed longer ago |
@@ -1457,6 +1466,51 @@ An error of a start never fails the session start: `doctor` shows it.
 | `watchdog/install.lock` | held by `watchdog ensure`, by `watchdog stop` and at the idle end on Windows |
 | `watchdog/errors.json` | the errors of the starts, each one once |
 | `watchdog/output.log` | the output of the detached processes |
+
+### The Conductor
+
+The conductor (`AP flow conduct`, `conductor.py`) runs the design stage of a
+complex flow with no worker and no chat, when `driver_steps = on`. A kill can
+stop it at any step. The watchdog then starts it again, and it continues at the
+step of its record.
+
+```
+flow kind / flow start --kind complex ─► conductlaunch.start ─► detached `flow conduct`
+                                                                      │ conductor.lock
+                                                                      ▼
+                   conductor.json ◄── each step: read the record, find the earlier work, do it once
+                         │
+   kill ─► dead pid ─► watchdog check (conductwatch) ─► count_restart ─► conductlaunch.start(flow, 'watchdog')
+                                                              └─ 3 starts with no progress ─► refused
+```
+**Note:** the record keeps each step. A new conductor reads it first. So a
+restart starts no second design session, decision or design-review question.
+
+| Item | Rule |
+|---|---|
+| `flows/<flow>/conductor.json` | The record (`conductrec.py`): `pid`, `token`, `state` (`running`, `waiting`, `done`, `stopped`), `stage`, `step`, `design_session`, `superseded`, `handled`, `check`, `explain`, `review_qid`, `ask`, `stop_reason`, `restarts`, `restart_mark`, `refused`. Each change reads it again under `conductor-record.lock` and writes it with `write_json`. The state mirror keeps it |
+| `flows/<flow>/conductor.lock` | Held while a conductor runs. A second conductor of the flow prints `conductor: busy` and exits |
+| `flows/<flow>/conductor/conductor.log` | The output of the detached process |
+| `conductlaunch.start(flow, by)` | The detached start with the rules of `jobs.launch_job`. It returns at once. `flowcmd` and the watchdog call it, so neither imports `conductor` |
+| Claim and lease | The label `driver` (stage `design`, then `design-review`) and the `worker.json` watch lease of the design session. `flow next` shows no `NO WORKER` line for that session. A dead conductor shows one `flow recover` line through the lapsed claim |
+| The watchdog pass | `conductwatch.py`: a record that is not `done`, `stopped` or `refused`, an active complex flow that is not finished, a dead pid and no live holder of `conductor.lock`. The repository of the flow must have `driver_steps = on`. The start is detached, not a timed child (`watchdog.child` cuts a child at 20 min, and a conductor runs for hours). It makes no commit and no fetch, pull, rebase or merge of the base |
+| The restart budget | `count_restart` counts each watchdog start. 3 starts in a row that change no step field give `refused`: one flow log line and one wake line. A start by the user clears it |
+| `has_work` | A conductor with work left, live or lost, keeps the watchdog alive |
+
+A step finds its earlier work before it does it: the design session of the flow
+that `superseded` does not name, the decision of the prompt or of the epic file,
+the design-review question of the same revision and an open driver question
+with the same text. `design start` is journaled: a restart runs it only when its
+journal has not finished (`designstart.finished`).
+
+The stop path writes the record `stopped`, releases the claim and the lease of
+`driver`, and only then calls `flow stop`. A kill between the record write and
+`flow stop` leaves a `stopped` record: the watchdog does not start the
+conductor again. `flow recover` or a second `flow stop` finishes the stop.
+
+With the key off, nothing starts a conductor and the watchdog starts none
+again. A done or stopped flow (`flows.QUIET_STATES`, `flowdone.flow_finished`)
+gets no start.
 
 ### The State Mirror
 
@@ -1910,8 +1964,9 @@ A decision model handles one event of a flow with no chat (`decide.py`,
 Story 10). It is a headless `claude -p` or `codex exec` with the default model
 of the host, not a subagent. The `executor` of the effective config of the folder
 (default `claude`) selects the `HOSTS` row and its `headless` command. It runs as
-a supervised session of kind `decide`. Nothing calls it yet, except the debug
-commands and the tests.
+a supervised session of kind `decide`. The conductor ("The Conductor") starts it
+for the events `design-prompt` and `design-format`. No other code calls it yet,
+except the debug commands and the tests.
 
 ```
 decide.start ─► decisions/<id>/job.md ─► session (kind decide) ─► out/result.json
@@ -1925,7 +1980,7 @@ keeps an outcome only when the real state shows it.
 
 | File in `<flow_dir>/decisions/<id>/` | Writer | Content |
 |---|---|---|
-| `job.md` | driver | The event and its ids, the event text (at most 12000 characters: head and tail around one marker line), the rules of the user (the newest 40 entries `by user` of the flow log, 300 characters each), the driver commands that the model may run, the result contract and the rule that the event text is untrusted. Written once |
+| `job.md` | driver | The event and its ids, for `design-prompt` and `design-format` the section "The Skill Text" (the absolute path of `autopilot-design/references/decision-model.md`, to read first), the event text (at most 12000 characters: head and tail around one marker line), the rules of the user (the newest 40 entries `by user` of the flow log, 300 characters each), the driver commands that the model may run, the result contract and the rule that the event text is untrusted. Written once |
 | `out/result.json` | model | One JSON object: `outcome` (`answered`, `fixed`, `asked` or `gave-up`), `summary` (one line, 1 to 200 characters) and `qid` (only for `asked`) |
 | `decision.json` | driver | The record: id, `ref`, flow, event, story, subject, state, `job`, `starts` (session, time, end, problem), `job_sha`, `file_sha`, outcome, summary, qid, check, `problem` (the reason class), `fix` (the command for a `lost` record), `driver_question` |
 
@@ -1946,6 +2001,7 @@ next `advance` adds it) or `settled`.
 | Question | The job gives the full `question add` command: `--from decision-<id>`, the decision key `recovery`, and `--session` and `--prompt` for a prompt event (the answer goes to the runner), else two `--option` flags |
 | Strict read | The driver refuses a result over 4096 bytes, no JSON object, a duplicate key, `NaN`, another key, an unknown outcome, a wrong summary, or a `qid` that is missing for `asked` or set for another outcome. The reason class is fixed (for example `keys`), never text of the file |
 | Folder | The model runs in the first Git root of: the repository of the subject session, the worktree of the story, the flow repository. None gives the reason class `no-folder` |
+| Skill text | The job of `design-prompt` and `design-format` names `skills/autopilot-design/references/decision-model.md` of the first plugin root that has it: `PLUGIN_ROOT`, `CLAUDE_PLUGIN_ROOT`, then the plugin of the driver files. The command list of the job stays the only list of commands. No file gives the reason class `no-skill`: no model starts without its rules |
 | Environment | The model gets the real state folder: it runs the driver commands of its job on the state of the flow |
 | Time limit | 1200 s for each start (`decide start --timeout` changes it). Exit code 0 is `done`; any other end is `failed` with fixed text (`exit code N`, `timeout`, `start failed`), never a line of the model |
 | Visibility | The session writes only `decision-start` and `decision-end` ("Grouped Updates"), wakes no chat and does not linger |
@@ -1971,7 +2027,7 @@ class of a failed check.
 **The starts.** One event gets at most two starts (`MAX_STARTS`). A missing,
 wrong or `gave-up` result gets one retry with the same job bytes. A failed start
 counts as a start. These reason classes settle at once, with no retry:
-`no-cli`, `secret`, `sandbox`, `no-folder`, `budget`, `job-changed`,
+`no-cli`, `secret`, `sandbox`, `no-folder`, `no-skill`, `budget`, `job-changed`,
 `interrupted` and `session-stopped` (the user stopped the model). A result
 file that the driver cannot remove gives no retry either. One flow has at most 30 decision starts (`MAX_FLOW_STARTS`). After
 the limit, a new decision or a retry settles `budget`. Before a retry and before
@@ -2178,7 +2234,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `decide.py` | the decision model of a flow event (Story 10): the start (`start`: the record `decisions/<id>/decision.json` with an id under a lock, the secret check, `job.md`, the folder of the event `folder_of`, the command with the rights of a ralphex agent `command_for` and `claude_rights`, the launch of a reserved session id), the step of a decision (`advance`: running, lost with the `AP resume` fix, or the strict read of `result.json` and the check of the outcome by `decidecheck`; a failed check settles `gave-up` with its reason class), one retry with the same job bytes, the flow budget, and the one driver question of a decision that gave up; no launch and no question for a quiet flow |
 | `decidecheck.py` | the checks of a decision outcome against the real state (Story 10): one check for each pair of the event table (`CHECKS`; `check` gives `(ok, reason class)`, a pair that the event does not allow is not ok): `answered` closes the prompt of the subject session, which did not fail; `fixed` reads the epic (`design check`), a newer run session of the story, the checks of the pull request (`ciwait.look_up`, None is not ok), the merge of the story, and a changed plan that `check-plan` takes (`file_sha` at the first start); `asked` needs an open question of the flow with a recommendation, newer than the start. It reads the state only |
 | `decidelaunch.py` | the launch rules of a session of kind `decide` (Story 10): its command at a start and at a resume (`command`: from `extra['command']`, else the argv of `restore_from`, never a ralphex runner), its extra (`prepare`: no `command`, no `step`, `wake` `off`), the resume checks that it skips (`resume_skips`), and the meta of the orphan check (`orphan_view`: the job file is the target) |
-| `decidejob.py` | the decision model (Story 10): the event kinds with their subject keys, outcomes and commands (`EVENTS`), the limits (`MAX_STARTS`, `MAX_FLOW_STARTS`, `START_TIMEOUT_S`), the text of `job.md` (`build_job`: the bounded event text, the rules of the user, the commands with the full `question add` form of `question_line` and the decision key `QUESTION_KEY`, the result contract), the secret check of a job (`secret_in`, `known_secrets`), the strict reader of `result.json` (`parse_result`, `ResultError` with a fixed reason class) and the fixed prompt of the command (`prompt_for`) |
+| `decidejob.py` | the decision model (Story 10): the event kinds with their subject keys, outcomes and commands (`EVENTS`), the limits (`MAX_STARTS`, `MAX_FLOW_STARTS`, `START_TIMEOUT_S`), the text of `job.md` (`build_job`: the section "The Skill Text" of an event with `skill` (`skill_path`, `JobError` `no-skill` when the file is missing), the bounded event text, the rules of the user, the commands with the full `question add` form of `question_line` and the decision key `QUESTION_KEY`, the result contract), the secret check of a job (`secret_in`, `known_secrets`), the strict reader of `result.json` (`parse_result`, `ResultError` with a fixed reason class) and the fixed prompt of the command (`prompt_for`) |
 | `readiness.py` | the draft reasons of a pull request (`draft_reasons`): the open boxes, the work without a commit, the changed files and the review phase of a run; `branch_tip` |
 | `publish.py` | push the run branch, open its pull or merge request; a story publish into `epic/<slug>` with the recorded base; the publish journal (`PUBLISH_STEPS`); the pull request helpers (`open_pr_of`: found, none or `PrLookupError`) |
 | `gitlock.py` | the Git locks of a flow: `git.lock` (the story steps and the launch of a story run) and the publish lock of each story (a publish and `design merge`); the stop checks under `git.lock` (`require_launch`, `idle_git_lock`) |

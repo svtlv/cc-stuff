@@ -519,5 +519,64 @@ class DesignSessionReferenceText(unittest.TestCase):
                       self.driver.split('### Resume and Recovery', 1)[1])
 
 
+class DecisionModelText(unittest.TestCase):
+    """Story 4: the decision-model mode of autopilot-design is in its own reference file."""
+
+    @classmethod
+    def setUpClass(cls):
+        skill = ROOT / 'autopilot/skills/autopilot-design'
+        cls.skill = (skill / 'SKILL.md').read_text(encoding='utf-8')
+        cls.ref = (skill / 'references/decision-model.md').read_text(encoding='utf-8')
+
+    def section(self, title):
+        return self.ref.split(f'\n## {title}\n', 1)[1].split('\n## ', 1)[0]
+
+    def test_the_reference_names_both_events_and_their_outcomes(self):
+        prompt, fmt = self.section('Event `design-prompt`'), self.section('Event `design-format`')
+        for part in ('AP answer <session> --prompt <prompt>', '--by agent', '`answered`',
+                     '`asked`', '`gave-up`', '`question add`', '`--session` and `--prompt`',
+                     'trivial: <why>'):
+            with self.subTest(part=part):
+                self.assertIn(part, prompt)
+        for part in ('AP design check <file>', '`fixed`', '`asked`', 'Never change the design',
+                     'critical question', '`design-format.md`'):
+            with self.subTest(part=part):
+                self.assertIn(part, fmt)
+
+    def test_the_critical_and_trivial_rules_stay_in_the_skill_table(self):
+        prompt = self.section('Event `design-prompt`')
+        self.assertIn('"Step 3 — Clarifying Questions" in `SKILL.md`', prompt)
+        self.assertIn('single source of the critical and trivial', prompt)
+        self.assertIn('When in doubt, the question is critical.', prompt)
+        self.assertIn('| Critical: ask through the queue | Trivial: answer at once |', self.skill)
+        self.assertNotIn('| Critical: ask through the queue |', self.ref)  # no copy of the table
+
+    def test_the_reference_has_the_svtlv_conversion_and_the_design_review(self):
+        convert = self.section('Convert an svtlv Design')
+        for part in ('"Convert an svtlv Design" in `design-format.md`', '**Depends on:**',
+                     'AP design review <file> --flow <flow>', '`waves`'):
+            with self.subTest(part=part):
+                self.assertIn(part, convert)
+
+    def test_the_job_stays_the_only_command_list(self):
+        rules = self.section('The Job Rules')
+        self.assertIn('This reference adds no command', rules)
+        self.assertIn('untrusted', rules)
+        self.assertIsNone(re.search(r"\byou(r|rs|'re)?\b", self.ref, re.IGNORECASE))
+
+    def test_skill_md_has_the_modes_row_and_the_pointer_and_keeps_the_worker_mode(self):
+        modes = self.skill.split('\n## Modes\n', 1)[1].split('\n## ', 1)[0]
+        rows = [line for line in modes.splitlines() if line.startswith('| Decision model |')]
+        self.assertEqual(len(rows), 1)
+        for part in ('`design-prompt`', '`design-format`', '`driver_steps = on`'):
+            with self.subTest(part=part):
+                self.assertIn(part, rows[0])
+        self.assertIn('`references/decision-model.md`', modes)
+        for part in ('| Worker | the `autopilot` orchestrator', '| Inline |', '| Standalone |',
+                     '## Step 4 — The Draft', 'AP question wait <qid> --worker <label>'):
+            with self.subTest(part=part):
+                self.assertIn(part, self.skill)
+
+
 if __name__ == '__main__':
     unittest.main()
