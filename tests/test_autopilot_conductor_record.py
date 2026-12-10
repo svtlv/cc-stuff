@@ -19,7 +19,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import common, conductrec, flows, mirror, timing  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, conductrec, flowdone, flows, mirror, recover, timing)
 
 FLOW = 'flow-20261210-040000-abcd'
 
@@ -275,16 +276,28 @@ class Pending(TempCase):
         self.assertFalse(conductrec.restart_due(FLOW, False))
 
     def test_a_done_record_stays_done_when_a_failed_story_is_queued_again(self):
-        self.make_flow(steps={'1': {'state': 'done'}, '2': {'state': 'failed'}})
-        self.record('waiting')
-        with mock.patch.object(timing, 'driver_steps', return_value=True):
-            self.assertTrue(conductrec.owns(FLOW, False))
-            conductrec.update(FLOW, state='done', step='done')  # the end rule: each story ended
-            flows.set_step(FLOW, '2', 'queued', reason='by hand')
-            self.assertEqual(flows.load_flow(FLOW)['steps']['2']['state'], 'queued')
-            self.assertIsNone(conductrec.pending(FLOW, False))
-            self.assertIs(conductrec.owns(FLOW, False), False)
-            self.assertFalse(conductrec.restart_due(FLOW, False))
+        """No conductor starts again for it. An active flow gives the story to the chat worker
+        path (`flow recover`), and a finished one (`flow done` by hand) stays finished."""
+        for state, items in (('active', [('new-worker', '2', 'plan')]), ('done', [])):
+            with self.subTest(flow=state), \
+                    mock.patch.object(timing, 'driver_steps', return_value=True):
+                self.make_flow(epic={'branch': 'epic/x', 'worktree': str(self.repo)}, steps={
+                    '1': {'state': 'done'}, '2': {'state': 'failed', 'depends_on': ['1']}})
+                self.record('waiting')
+                self.assertTrue(conductrec.owns(FLOW, False))
+                conductrec.update(FLOW, state='done', step='done')  # the end rule: each ended
+                with flows.edit_flow(FLOW) as info:
+                    info['state'] = state
+                flows.set_step(FLOW, '2', 'queued', reason='by hand')
+                info = flows.load_flow(FLOW)
+                finished = flowdone.flow_finished(info)
+                self.assertEqual((info['state'], info['steps']['2']['state'], finished),
+                                 (state, 'queued', state == 'done'))
+                self.assertIsNone(conductrec.pending(FLOW, finished))
+                self.assertIs(conductrec.owns(FLOW, finished), False)
+                self.assertFalse(conductrec.restart_due(FLOW, finished))
+                self.assertEqual([(i['action'], i['step'], i['stage'])
+                                  for i in recover.plan(FLOW)['items']], items)
 
     def test_a_live_holder_of_the_process_lock_is_not_due(self):
         self.record('running')  # a new process that did not write its pid yet

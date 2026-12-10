@@ -12,10 +12,11 @@ autopilot setting. Names, the update check, waking, limit waits
 and the stall and heartbeat times are fixed. Other `AUTOPILOT_*` timing
 variables in the code are test hooks, not settings. The top-level key
 `driver_steps` is an internal switch until Story 14 turns it on by default:
-only the value `on` lets the driver run the design stage and the story stages
-itself ("The Conductor", "The Story Stages"). The repository file (`<repo>/.autopilot/config`) wins over the
-global one (`~/.config/autopilot/config` or `AUTOPILOT_CONFIG`). The config
-template has no line for it.
+only the value `on` lets the driver run the design stage, the story stages and
+the end stages itself ("The Conductor", "The Story Stages", "The End Stages").
+The repository file (`<repo>/.autopilot/config`) wins over the global one
+(`~/.config/autopilot/config` or `AUTOPILOT_CONFIG`). The config template has
+no line for it.
 
 ```
 agent ──► autopilot.py plan|run ──► detached supervisor ──► runner CLI
@@ -49,7 +50,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `config-changes --set ID --scope user\|repo (--value V\|--value-stdin\|--comment-out\|--rename KEY) [--write]` | One change into the global file of the tool (`user`) or into the repository file (`repo`): see "The Write of a Change". Without `--write` it writes nothing. Prints `ok`, `id`, `scope`, `file`, `new_file` (the file did not exist or was empty), `written`, `diff` (`- <old line>` and `+ <new line>`, with no secret) and, with `--write`, `open` (the change is still open). A refusal: exit code 1 with `ok` false, `error` and, for most errors, the `key` or the `file`. It holds no value of the user. |
 | `flow start [--kind simple\|complex] --task TEXT [--base B] [--plan FILE] [-- CLI ARGS]` | A new flow passes the gate first (see "The Gate for New Work"), with the runner flags of the request; `--kind complex` also needs the design step of the runner (the item `epic_runner`) and makes no flow without it. `--plan` names the plan file that is the input of the flow; `flow.json` keeps it as `plan`, and `flow recover` uses it while no session has a plan. Start a flow: the folder `<state>/flows/<flow>/` with `flow.json` (`kind`, `task`, `owner` chat, `tab`, `agent`, `repo`, `base_branch` (default: the current branch), `created`, `state_root`, `stage` (`plan` or `design`; without `--kind`: kind `pending` and stage `triage`, so the triage question has a flow ID for the queue), `state` (`active`, `stopping`, `stopped` or `done`; a flow starts `active`), `design`, `steps`, `workers` (the claims), `restarts`, `baseline`, `cli_args` (the runner flags of the request: the conductor starts the design session with them); later also `reported` (the time of the final report) and `reopened` ("The Done State")). It also starts the watchdog when none runs ("The Idle Wake-up"). `baseline` holds the files that had changes when the flow started; `run --new-worktree --flow` and `place --flow` read it first (then, for a flow without `flow.json`, the first session as in v1). Prints `flow`, `kind`, `stage`, `repo`, `base_branch`, `state_root` (absolute), `flow_dir`, `baseline_files` and `env` (`AUTOPILOT_STATE_DIR=<absolute state root>`); for `--kind complex` with `driver_steps = on` also `conductor` (see `flow kind`): pass that line to every worker brief and runner launch of the flow. Every change of `flow.json` holds the flow lock (`flow.lock`, see `file_lock`), because parallel workers write it. |
 | `flow kind --flow ID --kind simple\|complex [--reason T]` | Record the triage result of a `pending` flow, once: the kind and its first stage (`plan` or `design`), logged as a flow note. Prints `flow`, `kind` and `stage`. For `complex` with `driver_steps = on` in the repository of the flow, it writes the record `conductor.json` first and then starts the conductor ("The Conductor"); it also prints `conductor` (`flow`, `by`, `method`, `pid`, `log`). A launch that fails is no `error`: `conductor` has `error`, the flow log has a note and the watchdog starts the conductor. A second call is an `error`. `complex` is an `error` with the item `epic_runner` when the runner has no design step; the flow stays `pending` ("The Gate for New Work"). `plan`, `plan-review`, `design create`, `design review`, `run`, `resume`, `design start` and `design worktree` refuse a `pending` flow. |
-| `flow conduct --flow ID [--by flow-kind\|flow-start\|watchdog\|user]` | The conductor of a complex flow (Story 4, the key `driver_steps = on`; internal until Story 14). `flow kind` and `flow start --kind complex` start it detached through `conductlaunch` (output in `<flow folder>/conductor/conductor.log`); the key off starts nothing. It runs the design stage with no worker and no chat: the design session, its prompts, `design check`, a `design-format` decision for a not-ready epic, `epic-explain.md`, the design-review question and `design start` on a yes. Then it runs the story stages in the same process (Story 11): the worktree, the plan session and the run of each ready story, until each story is `done`, `failed` or `blocked` ("The Story Stages"). Its record is `conductor.json` in the flow folder. A second conductor of the flow prints `conductor: busy` and exits; a simple, pending or quiet flow, a record that is `done` or `stopped`, or the key off prints `conductor: idle`. It prints one JSON line at its end (`done`, `stopped` or `quiet`). |
+| `flow conduct --flow ID [--by flow-kind\|flow-start\|watchdog\|user]` | The conductor of a complex flow (Story 4, the key `driver_steps = on`; internal until Story 14). `flow kind` and `flow start --kind complex` start it detached through `conductlaunch` (output in `<flow folder>/conductor/conductor.log`); the key off starts nothing. It runs the design stage with no worker and no chat: the design session, its prompts, `design check`, a `design-format` decision for a not-ready epic, `epic-explain.md`, the design-review question and `design start` on a yes. Then it runs the story stages in the same process (Story 11): the worktree, the plan session and the run of each ready story ("The Story Stages"). The end stages follow (Story 12): the publish, the CI wait and the merge of each story, then the pull request of the epic and the end of the flow ("The End Stages"). It ends when each story is `done`, `failed` or `blocked` with no merge conflict. Its record is `conductor.json` in the flow folder. A second conductor of the flow prints `conductor: busy` and exits; a simple, pending or quiet flow, a record that is `done` or `stopped`, or the key off prints `conductor: idle`. It prints one JSON line at its end (`done`, `stopped` or `quiet`). |
 | `flow stop --flow ID [--after-task] [--by user\|agent] [--reason T]` | Stop a whole flow. The flow becomes `stopping` at once, and every runner launch of it is refused (the check sits in the one place that starts a runner, `start_session`, and in `design start` and `design worktree`). `design start` and `design worktree` check again while they hold `git.lock`, and `design start` checks once more before its push; the flow does not become `stopped` while a command holds that lock. A launch checks again and registers its supervisor under the flow lock, so a stop either sees the session or the launch starts nothing. The supervisor records its pid and then checks the flow again before it starts the runner, so this also holds when the launcher was interrupted. Without `--after-task`: cancel every open question (a worker in `question wait` gets `cancelled`), stop every live session with the v1 `stop`, mark the active claims `stopped`. With `--after-task`: send the v1 `stop --after-task` to every live session and keep the questions and claims, so a worker can still answer what its runner needs to reach the task boundary. A claim ends (`stopped`, its open questions `cancelled`) when no live session of its story is left; the flow becomes `stopped` when no active claim, no live session and no holder of `git.lock` is left (`flow next` and `flow status` check it). Returns `sessions` (each stop result with its `step`), `cancelled`, `stopped_claims` and `state`. A `stopped` flow is an `error`. |
 | `flow done --flow ID` | Make a flow `done` by hand ("The Done State"), for example one that ended with no publish. Refused: a flow with a live session or an unanswered question, and a `stopping` or `stopped` flow. A `done` flow stays `done`. Returns `flow`, `state` and `next`. |
 | `flow cleanup --flow ID` | The clean-up of a SIMPLE flow, after the user merged its pull request outside autopilot. It asks `gh` or `glab` for the state of the request that `publish` recorded. An open or closed request changes nothing (`removed: false`, `state`, `kept`). A merged one: the run worktree, the remote branch and the local branch go, as in "Clean-up of Merged Work". A squash or rebase merge leaves no ancestor, so the remote branch also counts as merged when its tip is the head commit of the merged request (`headRefOid` of `gh`, `sha` of `glab`). A tip that moved after the merge stays. A COMPLEX flow, a flow with no run worktree or with no recorded request is an `error`. |
@@ -1471,9 +1472,9 @@ An error of a start never fails the session start: `doctor` shows it.
 
 The conductor (`AP flow conduct`, `conductor.py`) runs the design stage of a
 complex flow with no worker and no chat, when `driver_steps = on`. After
-`design start`, the same process runs the story stages ("The Story Stages"). A
-kill can stop it at any step. The watchdog then starts it again, and it
-continues at the step of its record.
+`design start`, the same process runs the story stages ("The Story Stages") and
+the end stages ("The End Stages"). A kill can stop it at any step. The watchdog
+then starts it again, and it continues at the step of its record.
 
 ```
 flow kind / flow start --kind complex ─► conductlaunch.start ─► detached `flow conduct`
@@ -1548,8 +1549,8 @@ gets no start.
 After `design start`, the conductor goes on in the same process with the step
 `stories` (Story 11, `conductstory.py`). For each ready story it opens the
 worktree, starts the plan session, handles its prompts, starts the run and
-watches the run to its end. The end stages follow (Story 12, `conductend.py`):
-publish, the CI wait and the merge. It needs no worker and no chat.
+watches the run to its end. The end stages follow ("The End Stages"). It needs
+no worker and no chat.
 
 ```
 design start ─► step `stories`: one pass of conductstory.conduct, then POLL_S (2 s)
@@ -1571,9 +1572,7 @@ continues each story at the stage of its record.
 | `worktree` | `steps.open_step` (journaled). A story in `planning` with a worktree keeps it | `plan` |
 | `plan` | Finds the plan session of the story (kind `plan`, no mode, `step` of the story, the first of its chain, no session in `superseded`), else starts it (`plancmd.start_plan` in the worktree, with the `cli_args` of `flow.json`). Each prompt goes to `conductprompt` (kind `PLAN`). A `done` session gives the plan file, and `plan check` must give `ready` or `warnings` | `run` |
 | `run` | Finds the run session that the run-step journal marked in `flow.json`, else starts it (`runcmd.start_run` in the worktree). A prompt of the run gets one queue question (`conductprompt.ask_run`: policy key `runtime`, the safe answer of the supervisor as the recommendation, none for a text prompt, no model). A `done` run ends the stage | `ran` |
-| `ran` | `AP publish` of the run in the story worktree (`publish_story`), once: the final fields of a publish of this run in `flow.json` skip it. No pull request, no support for its host, or no `gh` or `glab`: no CI wait, with a note in the flow log | `ci` or `merge` |
-| `ci` | One lookup of the checks when it is due (`conductci.poll`). `passed`, `none` and `merged` end the stage. `failed` starts the fix cycle `ci-failed` (`conductfix`), and its `fixed` ends the stage with a new CI record. `manual`, `closed` and `unknown` ask one driver question | `merge`, or `ran` for a branch with a commit that is not published |
-| `merge` | `design merge` outside the story worktree (`merge_story`). A conflict starts the fix cycle `merge-conflict`. A story that is `done` waits for the end of its decision model, gets its cleanup once more and ends | `ended` |
+| `ran`, `ci`, `merge` | The publish, the CI wait and the merge: "The End Stages" | `ended` |
 | `ended` | Nothing: the story is `done`, `failed`, or `blocked` with no `conflicts` in `flow.json`. A story that is queued again starts at `worktree` with a new plan session (the old one goes into `superseded`) | `worktree` |
 
 **The start.** `flows.ready_steps` gives the stories to start: their
@@ -1641,12 +1640,12 @@ the gap. A plan session with a long usage limit gets no question: it waits for
 its resume after the reset.
 
 **The driver questions of a story.** A refused worktree, a start that fails,
-a plan that `plan check` refuses, a lost plan session, a stopped run or a
-problem of an end stage gets one driver question of the story (`Stop the flow`,
-and `Try again`, `Plan again` or `I resumed the run`). Its text is
-fixed and holds ids only. Only that story waits for its answer. `Plan again`
-puts the plan session into `superseded`, so a new one starts. Each other answer
-runs the stop path.
+a plan that `plan check` refuses, a lost plan session or a stopped run gets one
+driver question of the story (`Stop the flow`, and `Try again`, `Plan again` or
+`I resumed the run`). Its text is fixed and holds ids only. Only that story
+waits for its answer. `Plan again` puts the plan session into `superseded`, so a
+new one starts. Each other answer runs the stop path. The end stages have their
+own table of questions ("The End Stages").
 
 **The claim.** The conductor holds one claim of the label `driver` with no
 step: the stage is `plan` while a story plans and no story runs, else `run`.
@@ -1667,22 +1666,8 @@ stage keeps the record open until `conductend.close` ended it. A killed
 conductor in the state `waiting` is still `pending` for the watchdog.
 The rule reads `flow.json` again after the pass: a story that a merge
 ended during the pass gets the stage `ended` before the record is `done`.
-
-**The epic step.** Before the record is `done`, `conductend.epic` ends the
-epic. With each story `done`, it runs `design publish` once, with the text of
-`conductpr.py` and no model. The publish makes the flow `done`, so `flow next`
-ends with `FLOW done`. A story that is `failed` or `blocked` gives no pull
-request: the flow log gets a note, and the flow stays `active`.
-
-| Problem | Driver question | The answers |
-|---|---|---|
-| `design publish` was refused, or a live session keeps the published flow open | `epic-publish` | `Stop the flow` (recommended) runs the stop path. `Try again` runs the open part again |
-| The publish opened no pull request (for example, no `gh`) | `epic-no-pr` | `Finish with no pull request` (recommended) makes the flow `done`, after the end of its live sessions and open questions. `Try again` publishes again |
-
-The question is in the record field `epic` ({pr, ask}), not in `ask`. While it
-waits, each pass looks at the live sessions again. After the last one ended, the
-flow is `done` and the question is cancelled. A publish that has the last merge
-(`flowdone.epic_published`) does not run again, also after a restart.
+A failed story that the user queues again after the record is `done` starts no
+conductor. `flow recover` gives it to a chat worker while the flow is `active`.
 
 **The claim readers.** A reader that treats a lapsed claim or an unwatched
 session as a lost chat worker checks `conductrec.owns` first: `driver_steps` is
@@ -1705,6 +1690,110 @@ each decision of the same subject. So a kill and a restart start no second
 plan session, run or decision. The conductor reads the sessions through their
 `state.json` only and waits with `time.sleep(POLL_S)`. It starts no model of
 its own and calls no `wake.deliver`.
+
+### The End Stages
+
+A story whose run is `done` goes through the end stages (Story 12,
+`conductend.py`): the publish, the CI wait and the merge. After the last story,
+the epic step opens the pull request of the epic and ends the flow. No worker
+and no chat do this work. A model runs only for failed checks and for a merge
+conflict.
+
+```
+run done ─► ran ─ publish ─► ci ─ checks pass ─► merge ─ design merge ─► ended ─► the next ready story
+             │                │ failed           ▲ ▲ │ conflict              ▲
+             │                ▼                  │ │ ▼                       │
+             │            `ci-failed` ─ fixed ───┘ │ `merge-conflict` ─ fixed ┘
+             └─ no request tool ───────────────────┘
+
+each story `done` ─► the epic step: design publish ─► flow `done` ─► record `done`
+```
+**Note:** `ran`, `ci`, `merge` and `ended` are stages of the story record in
+`conductor.json`. `ci-failed` and `merge-conflict` are decision models. One pass
+does one step of each story, so a story that waits never holds another one.
+
+| Stage | The conductor | Next stage |
+|---|---|---|
+| `ran` | `AP publish` of the run in the story worktree (`publish_story`), once: the final fields of a publish of this run in `flow.json` skip it. With no request tool for the host (no `gh` or `glab`, or another host) there is no pull request and no CI wait, with a note in the flow log | `ci` or `merge` |
+| `ci` | One lookup of the checks when it is due (`conductci.poll`). `passed`, `none` and `merged` end the stage. `failed` starts the fix cycle `ci-failed` (`conductfix`), and its `fixed` ends the stage with a new CI record. `manual`, `closed` and `unknown` ask one driver question | `merge`, or `ran` for a branch with a commit that is not published |
+| `merge` | `design merge` outside the story worktree (`merge_story`). A conflict starts the fix cycle `merge-conflict`. A story that is `done` waits for the end of its decision model, gets its cleanup once more and ends | `ended` |
+
+A story can also go back. A newer run of the story (the user resumed it, or
+started one) sends it to the stage `run`, and its open question is cancelled
+(`follow_run`). A branch with a commit that no publish recorded goes to `ran`
+(`unpublished`), because the merge takes the published commit only.
+
+A story that waits for its checks stays `running` in `flow.json`. So it keeps
+its slot of `MAX_ACTIVE` (3). A story with a merge conflict is `blocked` and
+holds no slot.
+
+**The result of the checks** (`conductci.py`). The lookups, their times and the
+results are the ones of "The CI Wait". The record is `ci` of the story record
+({url, t, checks}), so a conductor that starts again goes on with the same wait.
+
+| Result | When | The conductor |
+|---|---|---|
+| No result | A check still runs, or no lookup is due (about one each minute) | Looks again in a later pass |
+| `passed` | Each check ended, and none failed | The merge |
+| `none` | No check started in 5 minutes | The merge |
+| `merged` | The request is merged on the host | The merge |
+| `failed` | Each check ended, and one or more failed | The fix cycle `ci-failed` |
+| `manual` | A GitLab pipeline waits for a manual job | The driver question `ci-other` |
+| `closed` | The request is closed with no merge | The driver question `ci-other` |
+| `unknown` | 10 lookups in a row failed, and the network was on | The driver question `ci-other` |
+
+**The fix cycle** (`conductfix.py`, open question 22). One attempt is one
+decision model ("The Decision Model"). The second start of `decide` for a lost
+result is inside the same attempt. A cycle has at most two attempts
+(`ATTEMPTS`). Both events use the same rules:
+
+| The end of an attempt | The conductor |
+|---|---|
+| `fixed` | Goes on: the driver checked that the new checks pass, or that the story is merged |
+| `asked` | Waits for the queue answer. `Stop the story` and `Stop the flow` run the stop path. Each other answer goes into the text of the next attempt |
+| `gave-up` | Waits for the driver question of the decision. `Try the decision again` is the next attempt. Each other answer runs the stop path |
+| No attempt is left, the question of the model has no answer, or the flow budget (`MAX_FLOW_STARTS`, 30) is spent | Asks the limit question of the story (`ci-failed` or `merge-conflict`). `Try again` starts a new cycle of two attempts |
+
+A conflict that the user resolved and published merges with no decision, when no
+cycle is open.
+
+**The driver questions.** Each one has the options `Stop the flow`
+(recommended) and `Try again`. Its text is fixed: ids and the result class only.
+The flow log holds the problem. Only that story waits for the answer.
+
+| Question | Why | `Try again` does this first |
+|---|---|---|
+| `publish` | `AP publish` was refused, or it recorded no request to merge | Nothing: the next pass publishes again |
+| `merge` | `design merge` was refused | Nothing: the next pass merges again |
+| `ci-other` | The result is `manual`, `closed` or `unknown` | A new CI record: the checks are read again |
+| `ci-failed` | The limit of the fix cycle | A new cycle and a new CI record |
+| `merge-conflict` | The limit of the fix cycle | A new cycle |
+
+**The epic step.** Before the record is `done`, `conductend.epic` ends the
+epic. With each story `done`, it runs `design publish` once, with the text of
+`conductpr.py` and no model. The publish makes the flow `done`, so `flow next`
+ends with `FLOW done`. A story that is `failed` or `blocked` gives no pull
+request: the flow log gets a note, and the flow stays `active`.
+
+| Problem | Driver question | The answers |
+|---|---|---|
+| `design publish` was refused, or a live session keeps the published flow open | `epic-publish` | `Stop the flow` (recommended) runs the stop path. `Try again` runs the open part again |
+| The publish opened no pull request (for example, no `gh`) | `epic-no-pr` | `Finish with no pull request` (recommended) makes the flow `done`, after the end of its live sessions and open questions. `Try again` publishes again |
+
+The question is in the record field `epic` ({pr, ask}), not in `ask`. While it
+waits, each pass looks at the live sessions again. After the last one ended, the
+flow is `done` and the question is cancelled. A publish that has the last merge
+(`flowdone.epic_published`) does not run again, also after a restart.
+
+**Kill safety.** `publish`, `design merge` and `design publish` are journaled,
+and each pass reads `flow.json` again. A publish of the newest run that ended is
+skipped, and a story that is `done` merges no more. The stage and the CI record
+change in one write. A start of a decision first looks for a decision that is
+newer than the last one of the record. So a kill in each stage gives no second
+publish, merge, decision or epic pull request.
+
+The test-only variable `AUTOPILOT_END_STAGES=off` switches the end stages off
+("Test-Only Hooks").
 
 ### The State Mirror
 
@@ -2139,7 +2228,7 @@ on the handoff (`checks`). No model call and no worker.
 | Rule | Detail |
 |---|---|
 | Rate | The first lookup 1 minute after the handoff (a new push starts its checks late), then about one each minute |
-| Who looks | Only `flow next`. With no chat that watches the flow, nothing reads the checks |
+| Who looks | Only `flow next`. With no chat that watches the flow, nothing reads the checks. The conductor has its own wait with the same rules ("The End Stages") |
 | Running | Any check that still runs keeps the wait, also after another one failed |
 | Result | `passed`, `failed`, `manual` (a GitLab pipeline that waits for a manual job), `closed` or `merged` |
 | No checks | `none`, 5 minutes after the handoff |
@@ -2163,8 +2252,8 @@ a supervised session of kind `decide`. The conductor ("The Conductor") starts it
 for the events `design-prompt` and `design-format`, and in the story stages for
 `plan-prompt`, `review-choice` and `run-failed` ("The Story Stages"). The fix
 cycle of a story (`conductfix.py`) starts it for `ci-failed` and
-`merge-conflict`. No other code calls it yet, except the debug commands and the
-tests.
+`merge-conflict` ("The End Stages"). No other code calls it yet, except the
+debug commands and the tests.
 
 ```
 decide.start ─► decisions/<id>/job.md ─► session (kind decide) ─► out/result.json
