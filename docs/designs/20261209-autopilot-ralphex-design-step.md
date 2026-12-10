@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | Revision 3, waiting for approval. Stories 1, 6 and 7 are running. |
+| Status | Revision 4, waiting for approval. Stories 1 to 7 and 10 are done; Story 11 is running. |
 | Date | 2026-12-09 |
 | Scope | The `autopilot` plugin: the driver package `autopilot/skills/autopilot/scripts/autopilot_driver/` (gate, capabilities, sessions, supervisor, events, doctor, routing), the skills `autopilot`, `autopilot-design` and `autopilot-setup` with their references, the plugin version, the backlog files that the stories fix, and the tests in `tests/`. No ralphex or agrouter change. |
-| How it was made | From the backlog item `docs/backlog/20261207-autopilot-use-ralphex-design-step.md` and four small backlog items on the same code, in autopilot flow `flow-20261209-093049-5a40`. The user settled the scope, the `design_model` setting, the version bump and the removal of the fallback. The user then added Story 9 (agrouter routes every worker start). The design worker decided the trivial questions. Revision 3 adds the user decision of 11:11: the driver runs the steps, a decision model runs at events, and the user can send change requests. |
+| How it was made | From the backlog item `docs/backlog/20261207-autopilot-use-ralphex-design-step.md` and four small backlog items on the same code, in autopilot flow `flow-20261209-093049-5a40`. The user settled the scope, the `design_model` setting, the version bump and the removal of the fallback. The user then added Story 9 (agrouter routes every worker start). The design worker decided the trivial questions. Revision 3 adds the user decision of 11:11: the driver runs the steps, a decision model runs at events, and the user can send change requests. Revision 4 adds Story 15 (user decision of 2026-12-10, 10:31): the SIMPLE flow also moves to the driver in this epic. |
 | Next step | Each story in [Implementation stories](#6-implementation-stories) becomes its own plan in `docs/plans/`. The plan of a story settles its open questions. This file is in `docs/designs/` because the runner treats every file in `docs/plans/` as a plan. |
 
 <!-- autopilot:steps -->
@@ -23,13 +23,14 @@
 | 12 | Publish, wait for CI, merge and finish from the driver | 11 | queued | — | — | — |
 | 13 | Add change requests | 11 | queued | — | — | — |
 | 9 | Route each decision model start with agrouter | 10, 13 | queued | — | — | — |
-| 14 | Rewrite the orchestrator and the docs, and turn the driver on | 4, 9, 11, 12, 13 | queued | — | — | — |
-| 8 | Release Autopilot 2.2.0 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14 | queued | — | — | — |
+| 15 | Run the SIMPLE flow from the driver | 11, 12, 13 | queued | — | — | — |
+| 14 | Rewrite the orchestrator and the docs, and turn the driver on | 4, 9, 11, 12, 13, 15 | queued | — | — | — |
+| 8 | Release Autopilot 2.2.0 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15 | queued | — | — | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
 
-Autopilot writes and reviews an epic with the ralphex design step: `ralphex --design "<task>"` and `ralphex --design-review <epic-file>`. Revision 3 goes one step further: the driver runs every step that needs no judgment, for the design step and for every story, with no worker and no subagent. A model runs only at an event that needs judgment. The user can also ask for a change during the flow, and the driver tells the current run about it.
+Autopilot writes and reviews an epic with the ralphex design step: `ralphex --design "<task>"` and `ralphex --design-review <epic-file>`. Revision 3 goes one step further: the driver runs every step that needs no judgment, for the design step and for every story, with no worker and no subagent. A model runs only at an event that needs judgment. The user can also ask for a change during the flow, and the driver tells the current run about it. Revision 4 moves the SIMPLE flow to the driver too (Story 15), so after this epic no flow uses a subagent.
 
 Four parts make the target:
 
@@ -45,7 +46,7 @@ The work is due now: ralphex.windows v1.7.0-windows.8 is installed, and the earl
 - `ralphex --story=<id>` for the story plans. Autopilot keeps the parallel stories, the worktrees and the merges.
 - A fallback for an older runner. An epic needs ralphex.windows v1.7.0-windows.7 or newer.
 - A change to `AP design check`, to the design-review question or to `AP design start`. The driver calls them as the worker does today.
-- A change to the SIMPLE path: it keeps its worker and works with every runner that it works with today. A backlog item records its move to the driver (Story 14).
+- A runner gate for the SIMPLE flow. It moves to the driver (Story 15), but it uses only the plan mode and the run, so it works with every runner that it works with today.
 - A change in ralphex or agrouter. Autopilot only changes what it sends to agrouter and what it does with the answer. Ralphex takes no new text in the middle of a task, so a change request waits for a safe point.
 - A new routing rule for the `watch` worker: after this epic no epic flow has a watch worker, and the driver waits with no model.
 
@@ -160,7 +161,7 @@ Decisions of this design:
 
   The user gets update lines: recorded, applied (with the task) or refused (with the reason). A change with no story id applies to every story that is not merged. The routed brief of later starts holds the change.
 - **Hosts and no chat.** The decision model needs only the CLI of the executor, so a host with no subagents works the same, and so does Codex (`hosts.md`). The chat only watches the flow (`flow next`), shows the questions and takes the change requests. When no chat watches, the conductor goes on: a question with a recommendation takes it at its time, a question with no recommendation waits for the user, and the watchdog restarts a dead conductor. When the CLI cannot start (a limit or a login), the event becomes a critical question of the driver.
-- **The switch.** Stories 4 to 13 add the driver path behind the key `driver_steps` of the autopilot config, off by default. The 2.1.0 worker path works until Story 14 turns the key on and removes the old text. So each story ships alone.
+- **The switch.** Stories 4 to 13 and 15 add the driver path behind the key `driver_steps` of the autopilot config, off by default. The 2.1.0 worker path works until Story 14 turns the key on and removes the old text. So each story ships alone.
 
 ## 4. Components
 
@@ -177,6 +178,7 @@ Decisions of this design:
 | `autopilot-setup` skill and its references | changed: `design_model` is offered like `plan_model` | The setup of `design_model` |
 | `supervisor/scan.py`, `patterns.py`, `answers.py`, `watch.py`, `questions.py` | changed: the four small faults are fixed | The update lines and the answer commands |
 | `routing.py`, `cli.py`, `wake.py` callers, `report.py` | changed: no flow cache, the routed brief of each decision model start (with the change requests), the failure line and the log entry; the report keeps the model, effort and source of each start | The model and effort of each decision model start |
+| `conductor.py`, `flowcmd.py`, a new plan explanation module | changed, new: the SIMPLE stages (plan, explanation, the decide question, run, publish) and the built-in plan explanation | The SIMPLE flow on the driver |
 | `agents/story-worker.md`, `SKILL.md`, `report.md` | changed: the story worker agent goes; the skill describes the new flow | The orchestrator contract |
 | Manifests, `README.md` files | changed: the new version and "What Is New" | The release |
 
@@ -192,7 +194,7 @@ The new records (the conductor, the decisions, the change requests) are written 
 
 ## 6. Implementation stories
 
-Each story ships alone and keeps the system working. Story 1 adds the gate, so an epic with an old runner stops early. Story 10 adds the decision model, which nothing calls yet. Stories 4, 11, 12 and 13 add the driver path behind the key `driver_steps` (off by default), so the 2.1.0 worker path keeps working. Story 9 routes each decision model start. Story 14 rewrites the orchestrator and the worker texts, turns the key on and removes the old text. Stories 6 and 7 do not depend on the design step and run in parallel with it. Story 10 needs no other story and starts at once.
+Each story ships alone and keeps the system working. Story 1 adds the gate, so an epic with an old runner stops early. Story 10 adds the decision model, which nothing calls yet. Stories 4, 11, 12, 13 and 15 add the driver path behind the key `driver_steps` (off by default), so the 2.1.0 worker path keeps working. Story 15 moves the SIMPLE flow to the driver. Story 9 routes each decision model start. Story 14 rewrites the orchestrator and the worker texts, turns the key on and removes the old text. Stories 6 and 7 do not depend on the design step and run in parallel with it. Story 10 needs no other story and starts at once.
 
 Every story that adds driver code follows `AGENTS.md`: each test uses its own temporary state folder, imports `tests/autopilot_fence.py`, uses a fake CLI in place of ralphex or a model, and sets `AUTOPILOT_LAUNCH_METHOD=popen` when it starts a real supervisor. Each new module goes into the Code Layout diagram and table of `driver.md`, each new record into `mirror.MIRRORED`, and no new path restarts a `done` flow (`flows.QUIET_STATES`). The prose of `orchestrator.md`, `worker.md`, `hosts.md`, `report.md` and `SKILL.md` changes only in Story 14.
 
@@ -202,8 +204,9 @@ Every story that adds driver code follows `AGENTS.md`: each test uses its own te
 10 Decision model ─► (feeds 4 and 9)                                                         │                  9 Route each start ─► 14 Docs, switch on ─► 8 Release
 6 Runner output lines ───────────────────────────────────────────────────────────────────────┤    (9 needs 10 and 13; 14 needs 4, 9, 11, 12, 13)
 7 Answer command faults ─────────────────────────────────────────────────────────────────────┴─► 8
+11, 12, 13 ─► 15 SIMPLE flow on the driver ─► 14
 ```
-**Note:** stories 1, 6, 7 and 10 start at once. Story 2 needs 1. Stories 3 and 5 need 2. Story 4 needs 3 and 10. Story 11 needs 4. Stories 12 and 13 need 11 and run in parallel. Story 9 needs 10 and 13. Story 14 needs 4, 9, 11, 12 and 13. Story 8 needs every other story.
+**Note:** stories 1, 6, 7 and 10 start at once. Story 2 needs 1. Stories 3 and 5 need 2. Story 4 needs 3 and 10. Story 11 needs 4. Stories 12 and 13 need 11 and run in parallel. Story 9 needs 10 and 13. Story 15 needs 11, 12 and 13, and runs in parallel with Story 9. Story 14 needs 4, 9, 11, 12, 13 and 15. Story 8 needs every other story.
 
 | Wave | Stories | Starts when |
 |---|---|---|
@@ -213,8 +216,8 @@ Every story that adds driver code follows `AGENTS.md`: each test uses its own te
 | 4 | 4 | 3 and 10 are merged |
 | 5 | 11 | 4 is merged |
 | 6 | 12, 13 | 11 is merged |
-| 7 | 9 | 10 and 13 are merged |
-| 8 | 14 | 4, 9, 11, 12 and 13 are merged |
+| 7 | 9, 15 | 9: 10 and 13 are merged; 15: 11, 12 and 13 are merged |
+| 8 | 14 | 4, 9, 11, 12, 13 and 15 are merged |
 | 9 | 8 | Every other story is merged |
 
 ### Story 1 — Check the runner version and gate an epic
@@ -324,20 +327,29 @@ Every story that adds driver code follows `AGENTS.md`: each test uses its own te
 - Keep the model, effort and source of each start in the report (`report.md`, `report.py`): one row for each decision model start, with the source `agrouter`, `default` or `rule`.
 - **Done when:** a fake agrouter is called once for each decision model start with no cache reuse across starts, the same job bytes of a retry reuse the decision and a changed brief gives a new call, the brief that agrouter receives holds the event, the story section and a change request, a failed, timed-out and undecided call each start the host default with one `⚠` line (fixed text) and a log entry, a repository with no router makes no call, the report lists model, effort and source of each start, and the layout tests pass.
 
-### Story 14 — Rewrite the orchestrator and the docs, and turn the driver on
-**Depends on:** 4, 9, 11, 12, 13
+### Story 15 — Run the SIMPLE flow from the driver
+**Depends on:** 11, 12, 13
 
-- Set `driver_steps` on by default. Epic flows then have no design worker, no story worker, no final worker, no `WORKER NEEDED` and no worker restart. `flow recover` still reports a lost session and a dead conductor, and the watchdog restarts the conductor.
-- Rewrite `orchestrator.md` (the chat only watches `flow next`, relays the queue questions, shows the update lines and takes the change requests; remove "The Handoff", "Restart a Worker" for an epic and "Route the Worker"; add the routing of the decision model and the change request flow), `worker.md` (remove the Story, Design and Final worker parts and the epic hand-off text; keep the SIMPLE worker), `hosts.md` (the subagent row now names only the SIMPLE worker; add the decision model rows for Claude Code, Codex and a host with no subagents), `control.md` ("Mid-Run Requests": a change request is the first answer for a change), `plan-revision.md`, `driver.md`, `report.md`, `reviews.md`, `response-times.md` and `SKILL.md`.
+- Add the SIMPLE stages to the conductor, behind `driver_steps`: `flow kind --kind simple` and `flow start --kind simple` (also with `--plan <file>`) start the conductor, as for an epic. The stages are the plan (`AP plan` with the task, or the plan check of a given file), the plan review rules of the user, the explanation, the decide question, `AP place`, the run in the chosen place and `AP publish`. The flow ends at the publish, as the SIMPLE worker ends it today: no CI wait and no merge.
+- The driver writes the explanation of the plan for the decide question with no model start, as `epicexplain.py` does for an epic: the goal, the task table, the files, the tests and the decisions made without the user. The decide question keeps its options (the two places, `Revise the plan`, `Stop here`) and its response time. `decide = 0` runs the plan right after the plan review, with no question.
+- Reuse the events of the story stages: `plan-prompt` for a planner prompt, `review-choice`, `run-failed`, and `plan-change` for `Revise the plan` and for a change request (Story 13). The decision model runs in the folder of the flow (the checkout or the new worktree), with the rights of a ralphex agent.
+- Keep the flags after `--` (the planning flags, the execution flags and `--worktree`) for the plan and the run, as today. The SIMPLE flow needs no runner gate: it uses only the plan mode and the run.
+- With `driver_steps` off, the SIMPLE worker path stays as it is. Story 14 turns the key on and removes the SIMPLE worker.
+- **Done when:** with a fake runner, a fake decision CLI, a fake `gh` and `driver_steps = on`, a SIMPLE flow from a task and one from a plan file go to the published pull request with no subagent and no chat; the decide question has the built-in explanation as its details file, and each option works (both places, `Revise the plan` once, `Stop here`); `decide = 0` runs with no question; a kill of the conductor in each stage restarts with no second plan, run or publish; a runner older than v1.7.0-windows.7 still runs a SIMPLE flow; with the key off nothing changes; and tests cover each case with the fence and `AUTOPILOT_LAUNCH_METHOD=popen`.
+
+### Story 14 — Rewrite the orchestrator and the docs, and turn the driver on
+**Depends on:** 4, 9, 11, 12, 13, 15
+
+- Set `driver_steps` on by default. Epic and SIMPLE flows then have no design worker, no story worker, no final worker, no SIMPLE worker, no `WORKER NEEDED` and no worker restart. `flow recover` still reports a lost session and a dead conductor, and the watchdog restarts the conductor.
+- Rewrite `orchestrator.md` (the chat only watches `flow next`, relays the queue questions, shows the update lines and takes the change requests; remove "The Handoff", "Restart a Worker" for an epic and "Route the Worker"; add the routing of the decision model and the change request flow), `worker.md` (remove the Story, Design, Final and SIMPLE worker parts and the hand-off text; remove the file when no text needs it), `hosts.md` (remove the subagent row; add the decision model rows for Claude Code, Codex and a host with no subagents), `control.md` ("Mid-Run Requests": a change request is the first answer for a change), `plan-revision.md`, `driver.md`, `report.md`, `reviews.md`, `response-times.md` and `SKILL.md`.
 - Remove the worker mode and the template text of `autopilot-design` that only served the self-writing path. Keep the story format, the `design check` rules and the conversion of an svtlv design. Remove `agents/story-worker.md`. The inline mode text keeps one role of the chat: the watcher.
-- Add a backlog item for the move of the SIMPLE flow to the driver (`AP backlog add`).
-- **Done when:** no text of the skills or references tells a worker to run a story step, write the epic or relay a plan prompt for an epic flow, the layout tests and `python3 scripts/validate_plugins.py` pass, a fake-runner epic flow goes from a task to the final pull request with no subagent and no chat, the same flow with a chat that never calls `flow next` still ends and takes each recommendation at its time, and `driver.md`, `hosts.md` and `orchestrator.md` name the change request flow and the decision model for Claude Code and Codex.
+- **Done when:** no text of the skills or references tells a worker to run a story step, write the epic or relay a plan prompt for an epic flow, the layout tests and `python3 scripts/validate_plugins.py` pass, a fake-runner epic flow goes from a task to the final pull request and a fake-runner SIMPLE flow goes from a task to its pull request, each with no subagent and no chat, the same flow with a chat that never calls `flow next` still ends and takes each recommendation at its time, and `driver.md`, `hosts.md` and `orchestrator.md` name the change request flow and the decision model for Claude Code and Codex.
 
 ### Story 8 — Release Autopilot 2.2.0
-**Depends on:** 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14
+**Depends on:** 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15
 
 - Set the version 2.2.0 (open question 29) in both manifests, in the `metadata.version` of every autopilot skill and in the root `README.md` plugin table.
-- Add "What Is New in 2.2.0" to `autopilot/README.md`: the driver runs the steps, the decision model, the change requests, the ralphex design step, the epic gate for an old runner, `design_model`, the routing of each decision model start with its failure line, the removal of the story worker agent, and the four fixes. Add the upgrade notes: the chat contract changed. Document the install and invocation for both hosts.
+- Add "What Is New in 2.2.0" to `autopilot/README.md`: the driver runs the steps of an epic and of a SIMPLE flow, the decision model, the change requests, the ralphex design step, the epic gate for an old runner, `design_model`, the routing of each decision model start with its failure line, the removal of the story worker agent, and the four fixes. Add the upgrade notes: the chat contract changed. Document the install and invocation for both hosts.
 - Check every acceptance criterion of `docs/backlog/20261207-autopilot-use-ralphex-design-step.md` against the merged stories, then delete that file and its README line.
 - **Done when:** `python3 scripts/validate_plugins.py`, `claude plugin validate ./autopilot` and `python3 scripts/run_tests.py` pass with the new version, `docs/backlog/` holds no file of the five items of this epic, and `autopilot/README.md` names the new commands and the upgrade notes for both hosts.
 
@@ -373,8 +385,10 @@ The plan of each story settles the questions of its rows and records the answer.
 | 24 | 13 | What happens to a change for a story that is merged? | Refused with the reason `story merged`. The user may ask for a new change of the flow |
 | 25 | 13 | Where does a change for a story that did not start go? | Into the story text that `plan` gets (a block "Changes asked by the user"). The epic file stays as accepted |
 | 26 | 13 | Which prompt of a plan or design session gets a change? | The next draft review gets it as `revise` feedback; a question prompt gets it in the job of its decision model; a session at no prompt waits for the next one |
-| 27 | 14 | What happens to the SIMPLE flow? | It keeps its worker in this epic. A backlog item records its move to the driver |
+| 27 | 15 | What happens to the SIMPLE flow? | **Settled (user, 2026-12-10, revision 4):** it moves to the driver in this epic (Story 15). No backlog item |
 | 28 | 14 | What replaces `WORKER NEEDED` and the worker restart for an epic? | Nothing for the worker: `flow recover` reports a lost session and a dead conductor, and the watchdog restarts the conductor |
+| 30 | 15 | Who writes the plan explanation for the decide question? | The driver, with a compact built-in report and no model start, as Q18 for the epic. The user can ask the chat for `explain-summarize` after |
+| 31 | 15 | Does a SIMPLE flow wait for CI after the publish? | No, as today: it ends at the publish. A later item can add the CI wait of Story 12 |
 | 29 | 8 | Which version does the release get? | 2.2.0, decided by the user at 11:22 (revision 3 proposed 3.0.0 because the worker model changes; the user keeps the version of the epic as before). |
 
 ## 8. Decision log
@@ -404,3 +418,4 @@ The plan of each story settles the questions of its rows and records the answer.
 | Stories 6 and 7 combine two items each | One story for each item | The items touch the same files and are small | agent |
 | Story 8 removes the main backlog item | Story 4 removes it | Only the last story shows that every criterion is done | agent |
 | `review-choice` serves only the plan review prompts; a run that failed on a Codex limit in the external review with no `skip-review` rule starts `run-failed` (Story 11) | `review-choice` for the limit too, as Story 11 first said | The event needs a prompt (its check is `prompt_closed`), and the failed run has none; the `run-failed` job holds the rules of the user | agent |
+| The SIMPLE flow moves to the driver in this epic, as Story 15 before Story 14 | Keep its worker and record a backlog item; add it to Story 14 | One rewrite of the docs for both flows, no subagent left, and the same live view later. A new story, because Story 14 is already large and the move is new driver code | user |
