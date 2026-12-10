@@ -19,7 +19,7 @@
 | 6 | Fix the two update lines of the runner output | none | done | `docs/plans/20261209-fix-the-two-update-lines-of-the-runner-output.md` | `bugfix/autopilot-ralphex-design-step-6-fix-the-two-update-lines-of-the-runner-o` | [#27](https://github.com/svtlv/cc-stuff/pull/27) |
 | 7 | Fix the faults of the answer commands | none | done | `docs/plans/20261209-fix-the-faults-of-the-answer-commands.md` | `bugfix/autopilot-ralphex-design-step-7-fix-the-faults-of-the-answer-commands` | [#25](https://github.com/svtlv/cc-stuff/pull/25) |
 | 10 | Start a decision model and read its result | none | done | `docs/plans/20261209-autopilot-story-10-start-a-decision-model-and-read-its-result.md` | `feature/autopilot-ralphex-design-step-10-start-a-decision-model-and-read-its-resu` | [#29](https://github.com/svtlv/cc-stuff/pull/29) |
-| 11 | Run the plan and the run of each story from the driver | 4 | done | `docs/plans/20261210-autopilot-story-11-run-the-plan-and-the-run-of-each-story.md` | `feature/autopilot-ralphex-design-step-11-run-the-plan-and-the-run-of-each-story-f` | — |
+| 11 | Run the plan and the run of each story from the driver | 4 | done | `docs/plans/20261210-autopilot-story-11-run-the-plan-and-the-run-of-each-story.md` | `feature/autopilot-ralphex-design-step-11-run-the-plan-and-the-run-of-each-story-f` | [#34](https://github.com/svtlv/cc-stuff/pull/34) |
 | 12 | Publish, wait for CI, merge and finish from the driver | 11 | queued | — | — | — |
 | 13 | Add change requests | 11 | queued | — | — | — |
 | 9 | Route each decision model start with agrouter | 10, 13 | queued | — | — | — |
