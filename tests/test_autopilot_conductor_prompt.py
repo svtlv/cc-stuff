@@ -304,6 +304,14 @@ class Hold(PromptCase):
         self.assertFalse(conductprompt.hold(SID, w))
         self.assertFalse([m for m in self.inbox() if 'extend' in m])
 
+    def test_unhold_leaves_a_prompt_that_no_decision_holds(self):
+        w = self.ask()
+        answers.post_extend(self.sdir, w, None)  # the user: `AP extend --never`
+        self.sup.process_inbox()
+        self.assertIsNone(self.waiting()['deadline'])
+        self.assertFalse(conductprompt.unhold(self.flow, SID, self.record()))
+        self.assertFalse([m for m in self.inbox() if 'extend' in m])
+
     def test_the_extend_command_keeps_its_output(self):
         w = self.ask()
         args = mock.Mock(session=SID, never=True, by='30m', prompt=None)

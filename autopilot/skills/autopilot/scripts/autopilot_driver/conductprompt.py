@@ -24,7 +24,9 @@ Each step finds its earlier work first (the record, then the decisions of the pr
 answer in the inbox), so a kill between a start and the record write starts nothing twice.
 `catch_up` advances the decisions of closed prompts: their outcome comes after the prompt closed.
 
-A flow in `flows.QUIET_STATES` gets no model, no question and no answer.
+A flow in `flows.QUIET_STATES` gets no model, no question and no answer. As the conductor exits
+on such a flow, `unhold` gives a held prompt its safety deadline again: `flow stop --after-task`
+keeps the design session alive, and no process follows its decision now.
 """
 import hashlib
 import json
@@ -41,6 +43,8 @@ DEFAULT = 'default'             # the handled value of a prompt that took the St
 DRAFT_QUESTION = 'Accept the epic draft?'
 STOP_REASON = 'design decision stopped'
 LOCK_WAIT_S = 5                 # a busy answer lock: the next pass tries again
+UNHOLD_LOCK_S = 30              # `unhold` runs once, as the conductor exits: it waits longer
+UNHOLD_S = 300                  # the safety deadline of a held prompt of a stopping flow
 TEXT_CHARS = 300                # the characters of a question or an answer in a log line
 
 
@@ -116,6 +120,35 @@ def hold(sid, waiting):
             return True
     except common.LockTimeout:
         return False  # the next pass holds it
+
+
+def unhold(flow, sid, rec):
+    """Give the open prompt of the design session sid a safety deadline again when the conductor
+    held it for a decision (`hold`): the message of `AP extend` with UNHOLD_S. The conductor of a
+    quiet flow follows no decision, and `flow stop --after-task` keeps the session alive: else
+    the prompt waits for ever and the flow stays `stopping`. The supervisor answers it with the
+    fallback when no answer comes first. True when it is posted now."""
+    sdir = session_folder(sid)
+    st = common.read_json(sdir / 'state.json', {}) or {}
+    waiting = st.get('waiting') or {}
+    ref = ((rec or {}).get('handled') or {}).get(handled_key(sid, waiting))
+    if st.get('status') != 'waiting' or not decide.REF_RE.fullmatch(str(ref)):
+        return False
+    try:
+        with answer_lock(sdir, wait=UNHOLD_LOCK_S):
+            state, now_waiting = prompt_state(sdir, waiting)
+            if state != 'open' or now_waiting.get('deadline') is not None \
+                    or answers.extend_pending(sdir, now_waiting.get('id')):
+                return False
+            answers.post_extend(sdir, now_waiting, UNHOLD_S, by='autopilot')
+    except common.LockTimeout:
+        return False  # the conductor exits now: the prompt keeps no deadline
+    common.log_decision(common.flow_dir(flow), kind='note', by='autopilot', session=sid,
+                        prompt=waiting.get('id'), decision=ref,
+                        text=f"the prompt {waiting.get('id')} of the design session {sid} has a "
+                             f'safety deadline again ({UNHOLD_S // 60} min)',
+                        reason='the flow is stopping: the conductor follows no decision now')
+    return True
 
 
 def handle(flow, sid, waiting, rec):

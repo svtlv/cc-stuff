@@ -198,6 +198,9 @@ class Conductor:
         """One pass: None to go on, else the result of the process."""
         info = flows.load_flow(self.flow)
         if info is None or info.get('state') in flows.QUIET_STATES:
+            rec = (info and conductrec.read(self.flow)) or {}
+            if rec.get('design_session'):  # stop --after-task: the session can still wait
+                conductprompt.unhold(self.flow, guard.newest(rec['design_session']), rec)
             return self.result('quiet', reason=f"the flow is {(info or {}).get('state')}")
         rec = conductrec.read(self.flow) or conductrec.update(self.flow)
         if rec['state'] in conductrec.FINAL:

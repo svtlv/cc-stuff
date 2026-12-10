@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductlaunch, conductor, conductrec, decide, designsession,
+    common, conductlaunch, conductor, conductprompt, conductrec, decide, designsession,
     designstart, flowcmd, flows, flowtext, flowwatch, gate, journal, questions, timing, waiting,
     wake)
 import test_autopilot_conductor_prompt as prompt_tests  # noqa: E402  (no test runs twice)
@@ -560,6 +560,27 @@ class StopOrder(ConductCase):
     def test_a_quiet_flow_ends_the_conductor(self):
         flowcmd.stop_flow(self.flow, by='user')
         self.assertEqual(self.step()['conductor'], 'quiet')
+
+    def test_a_stop_after_the_task_gives_a_held_prompt_its_deadline_again(self):
+        """`flow stop --after-task` keeps the design session alive, and the conductor exits:
+        the prompt that it held for a decision must not wait for ever."""
+        self.assertIsNone(self.step())
+        w = self.ask()
+        self.assertIsNone(self.step())  # a decision starts and holds the prompt
+        self.sup.process_inbox()
+        self.assertIsNone(self.waiting()['deadline'])
+        with mock.patch.object(flowcmd, 'stop_session',
+                               lambda sdir, **kw: {'session': Path(sdir).name}):
+            flowcmd.stop_flow(self.flow, after_task=True, by='user')
+        self.assertEqual(self.step()['conductor'], 'quiet')
+        self.assertEqual([m for m in self.inbox() if 'extend' in m],
+                         [{'extend': conductprompt.UNHOLD_S, 'prompt_id': w['id'],
+                           'by': 'autopilot'}])
+        self.sup.process_inbox()
+        self.assertIsNotNone(self.waiting()['deadline'])
+        self.assertEqual(len(self.flow_entries(kind='note', prompt=w['id'])), 1)
+        self.assertEqual(self.step()['conductor'], 'quiet')  # the deadline is there: no more
+        self.assertFalse([m for m in self.inbox() if 'extend' in m])
 
 
 class Restart(ConductCase):
