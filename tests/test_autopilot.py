@@ -4455,6 +4455,9 @@ class SupervisorUnits(unittest.TestCase):
         outside = Path(self.tmp.name).parent / 'elsewhere' / 'd.md'
         self.scan(sup, f'design epic written: {outside}')
         self.assertEqual(sup.state['epic_file'], str(outside))
+        # a resumed session whose epic is written prints its path in another line
+        self.scan(sup, f'[26-12-10 10:05:00] epic already written by the previous run: {epic}')
+        self.assertEqual(sup.state['epic_file'], 'docs/designs/20261210-cache.md')
 
     def test_a_plan_session_ignores_the_design_lines(self):
         self.scan(self.sup, 'design revised', 'design review skipped',
@@ -4538,6 +4541,12 @@ class SupervisorUnits(unittest.TestCase):
         self.assertEqual(sup.scanned_lines, 0)
         sup.read_line('a line of the new runner', sup.state['attempt'])
         self.assertEqual(sup.scanned_lines, 1)
+        # a late text of the old reader goes to the log, never to the buf of the new attempt
+        sup.buf, sup.scanned_lines = '', 0
+        sup.take_output('a late text of the old runner\n', old_attempt)
+        self.assertEqual(sup.buf, '')
+        sup.take_output('new\n', sup.state['attempt'])
+        self.assertEqual(sup.buf, 'new\n')
         sup.scanned_lines = 0
         # a clean design draft has no problems file; a plan draft has no such field
         sup.buf = 'design draft ready for review\n' + DESIGN_DRAFT_MENU

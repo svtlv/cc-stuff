@@ -797,8 +797,9 @@ source of tag v1.7.0-windows.8 (questions 5 and 6 of the epic
 --design-review:  design review ─► design review completed in <t> ─► Start the first story now?
 ```
 **Note:** the order of the runner. A `--design` session knows its epic
-before its review question, from `design epic written: <path>`. The result
-line comes after the review and confirms the path.
+before its review question, from `design epic written: <path>`. A resumed
+session with a written epic prints `epic already written by the previous run:
+<path>` there. The result line comes after the review and confirms the path.
 
 | Part | What the supervisor does |
 |---|---|
@@ -809,7 +810,7 @@ line comes after the review and confirms the path.
 | Review apply | `Which findings should be applied?`, after `plan review round N` and `plan review findings:` as in a plan review. The key is `review_apply`, and the default is the CRITICAL and MAJOR findings |
 | Epic under review | `epic_file`, else the newest `*.md` of `docs/designs` written since the session start. Never a file of the plans folder |
 | Review lines | `design review skipped`, `design review found no issues`, `no findings selected, epic left unchanged`, `applying selected findings to the epic`, `design revised` (it counts in `review_revised`), `max design review rounds (N) reached`, and the warnings that name `design review`, `design revision`, `epic file` or `epic format` (`DESIGN_REVIEW_LINE_RE`). Each gives a `plan-review` event with `noun: design`: `• Design review: ...`, or `⚠` for a warning |
-| Epic path | `design epic written: <path>` sets `epic_file`. The result line `design creation completed in <t>, created <path>` sets it again (it wins on a difference) and gives `design-written`: `✓ Design written: <path>.` A path inside the repository becomes relative to it; a path outside stays as it is. A `design-review` session starts with `epic_file` from its file. No design session sets `plan_file`, because the plan progress and the guard read it as a plan |
+| Epic path | `design epic written: <path>` sets `epic_file`. On a resume, `epic already written by the previous run: <path>` sets it. The result line `design creation completed in <t>, created <path>` sets it again (it wins on a difference) and gives `design-written`: `✓ Design written: <path>.` A path inside the repository becomes relative to it; a path outside stays as it is. A `design-review` session starts with `epic_file` from its file. No design session sets `plan_file`, because the plan progress and the guard read it as a plan |
 | Review end | `design review completed in <t>` (only `--design-review`) gives `design-review-done`: `✓ Design review completed in <t>.` |
 | Epic with problems | The user can accept a draft, or keep a review result, that fails the check. Then the runner prints `the epic has problems, fix them first, ...` and one `- <problem>` line for each, and ends with no start question. The supervisor gives `epic-problems`: `⚠ The epic has problems, so no story of it can start: <path>.` The problems go to `epic_problems` in the state |
 | Start question | `Start the first story now?` gets `Stop here`: the text for a `question`, its number for a `choice`. The decision log has `answer`, `by: autopilot` and the reason `the driver starts the stories itself`; the event is `auto-answer` |

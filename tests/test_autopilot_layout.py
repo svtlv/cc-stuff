@@ -45,7 +45,7 @@ SUPERVISOR_METHODS = {
              'run_branch', 'launch', 'runner_env', 'remove_runner_folder', 'spawn',
              'break_external_review', 'kill_child',
              'safe_point', 'attempt', 'classify', 'run', 'sleep_interruptible'],
-    'scan': ['reader', 'read_line', 'scan_line', 'hold_or_join_warning', 'flush_warning',
+    'scan': ['reader', 'take_output', 'read_line', 'scan_line', 'hold_or_join_warning', 'flush_warning',
              'post_warning',
              'scan_review', 'scan_design', 'take_epic_file', 'scan_epic_problems',
              'scan_draft_problems',

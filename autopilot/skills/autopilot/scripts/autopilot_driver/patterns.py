@@ -142,8 +142,10 @@ DESIGN_REVIEW_LINE_RE = re.compile(
     r'no findings selected, epic left unchanged|applying selected findings to the epic|'
     r'design revised$|max design review rounds|'
     r'warning: .*(design review|design revision|epic file|epic format)|' + REVIEW_SHARED + ')')
-# writeEpic, before the review of a --design session: the first source of the epic path
-DESIGN_EPIC_WRITTEN_RE = re.compile(r'^design epic written: (.+?)\s*$')
+# writeEpic, before the review of a --design session: the first source of the epic path. A
+# resumed session whose epic is written prints the second form (plan_creation.go useWrittenFile)
+DESIGN_EPIC_WRITTEN_RE = re.compile(
+    r'^(?:design epic written|epic already written by the previous run): (.+?)\s*$')
 # the result lines of main.go: a --design session, and a --design-review session
 DESIGN_RESULT_RE = re.compile(r'^design creation completed in (\S+), created (.+\.md)\s*$')
 DESIGN_REVIEW_DONE_RE = re.compile(r'^design review completed in (\S+?)\.?\s*$')

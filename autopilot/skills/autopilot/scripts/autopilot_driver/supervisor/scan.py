@@ -37,11 +37,7 @@ class ScanMixin:
             text = decoder.decode(chunk, final=not chunk)
             if not text:
                 continue
-            with self.lock:  # survive.py swaps the log handle under this lock
-                self.buf += text
-                self.last_output = now()
-                self.log.write(text)
-                self.log.flush()
+            self.take_output(text, attempt)
             lines = (partial + text).split('\n')
             partial = lines.pop()
             for line in lines:
@@ -49,6 +45,20 @@ class ScanMixin:
         if partial:
             self.read_line(partial, attempt)
         self.flush_warning()  # the output ended: a held warning has no reason coming
+
+    def take_output(self, text, attempt):
+        """Write the output of the reader of `attempt` to the log, and to buf for its attempt only.
+
+        attempt() empties buf and sets `scanned_lines` to 0 for the new runner. A late text of
+        an old runner goes to the log only: in buf it would be a line that read_line never
+        counts, and detect_prompt would hold a design draft for the rest of the attempt.
+        """
+        with self.lock:  # survive.py swaps the log handle under this lock
+            if attempt == self.state['attempt']:
+                self.buf += text
+                self.last_output = now()
+            self.log.write(text)
+            self.log.flush()
 
     def read_line(self, line, attempt=None):
         """One output line: scan it with the wrap flag, then keep it as the previous line.
@@ -205,7 +215,8 @@ class ScanMixin:
         """The lines of a design session (--design, --design-review); True when the line was one.
 
         `design epic written: <path>` comes before the design review of a --design session, so
-        it sets `epic_file` first; the result line `design creation completed in <t>, created
+        it sets `epic_file` first (a resumed session prints `epic already written by the
+        previous run: <path>` there); the result line `design creation completed in <t>, created
         <path>` sets it again and wins. The epic is never `plan_file`: plan_progress and the
         guard read that one as a plan.
         """
