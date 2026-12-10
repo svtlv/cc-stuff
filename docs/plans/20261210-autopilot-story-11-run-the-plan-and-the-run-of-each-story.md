@@ -69,11 +69,11 @@ Settled open questions (recorded in the epic in the last task):
 - Create: `tests/test_autopilot_conductor_rules.py`
 - Modify: `tests/test_autopilot_conductor_record.py`
 
-- [ ] `conductrules.py`: `rules(flow)` parses the entries of `decisions.jsonl` with `by user` and a text `rule: <name> [argument]`; the newest entry of a name wins; an unknown name is ignored. Functions: `skip_review(flow)`, `skip_plan_review(flow)`, `reviewer(flow)` and `review_answer(flow, waiting)` (the answer for a plan review pick or findings prompt from the rules, or None when no rule applies; it picks an option that the prompt offers, else None)
-- [ ] `conductrec.py`: add `stories` (a map story id to its record) to `DEFAULTS` and `PROGRESS`; add `story(rec, sid)` and `update_story(flow, sid, **fields)` (read again under the record lock, `write_json`); a story record holds `stage` (`worktree`, `plan`, `run`, `ran`, `ended`), `plan_session`, `plan_file`, `run_session`, `superseded`, `ask`, `limit_rule`, `decision`, `failed` (a map of a failed run session id to its `run-failed` decision refs and the flag `answered`)
-- [ ] the record stays in `mirror.MIRRORED` (no new file)
-- [ ] write tests: the rule parser (each rule, newest wins, an entry by the agent is no rule, a text with no `rule:` is ignored); `review_answer` with and without an offered option; the record fields and the progress mark with `stories`
-- [ ] run the tests of the changed modules - must pass before Task 3
+- [x] `conductrules.py`: `rules(flow)` parses the entries of `decisions.jsonl` with `by user` and a text `rule: <name> [argument]`; the newest entry of a name wins; an unknown name is ignored. Functions: `skip_review(flow)`, `skip_plan_review(flow)`, `reviewer(flow)` and `review_answer(flow, waiting)` (the answer for a plan review pick or findings prompt from the rules, or None when no rule applies; it picks an option that the prompt offers, else None) (done: a skip rule also takes `on` or `off`; `review_answer` takes the `executor` of the plan session and the `external_tool` of the runner, and returns `(send, summary, reason)` like `fallback_answer`; `skip-plan-review` gives `Skip review` or `None` for the findings; `reviewer` keeps a `Skip review` default; a design review prompt gets no answer; the Code Layout row was added in this task)
+- [x] `conductrec.py`: add `stories` (a map story id to its record) to `DEFAULTS` and `PROGRESS`; add `story(rec, sid)` and `update_story(flow, sid, **fields)` (read again under the record lock, `write_json`); a story record holds `stage` (`worktree`, `plan`, `run`, `ran`, `ended`), `plan_session`, `plan_file`, `run_session`, `superseded`, `ask`, `limit_rule`, `decision`, `failed` (a map of a failed run session id to its `run-failed` decision refs and the flag `answered`)
+- [x] the record stays in `mirror.MIRRORED` (no new file)
+- [x] write tests: the rule parser (each rule, newest wins, an entry by the agent is no rule, a text with no `rule:` is ignored); `review_answer` with and without an offered option; the record fields and the progress mark with `stories`
+- [x] run the tests of the changed modules - must pass before Task 3
 
 ### Task 3: Room in `conductor.py` and one prompt handler for design sessions and plan sessions
 
