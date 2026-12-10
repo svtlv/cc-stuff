@@ -157,10 +157,10 @@ Open questions of this story, settled here:
 
 ### Task 8: Update documentation
 
-- [ ] record the answers to open questions 7, 18 and 19 in the epic table of open questions (`docs/designs/20261209-autopilot-ralphex-design-step.md`, the "Settled" form of the earlier stories). Leave the story state table to the flow
-- [ ] check that `autopilot/README.md` names the five new modules (`conductrec`, `epicexplain`, `conductprompt`, `conductlaunch`, `conductor`) in its Code Layout table (each task added its rows; `test_the_readme_names_each_module` checks it). Add a "What Is New" entry only if the key or the command is user-facing now; the key is internal until Story 14, so no entry
-- [ ] update `AGENTS.md` only if a new internal rule came out of this story (for example the test fence for the conductor); otherwise leave it
-- [ ] add a backlog item with `AP backlog add` for each real side finding that is out of scope (one file per item in `docs/backlog/`)
+- [x] record the answers to open questions 7, 18 and 19 in the epic table of open questions (`docs/designs/20261209-autopilot-ralphex-design-step.md`, the "Settled" form of the earlier stories). Leave the story state table to the flow (rows 7, 18 and 19 have their **Settled** text; the story state table is unchanged)
+- [x] check that `autopilot/README.md` names the five new modules (`conductrec`, `epicexplain`, `conductprompt`, `conductlaunch`, `conductor`) in its Code Layout table (each task added its rows; `test_the_readme_names_each_module` checks it). Add a "What Is New" entry only if the key or the command is user-facing now; the key is internal until Story 14, so no entry (the table names all five and `conductwatch`; `tests.test_autopilot_layout` passes; no "What Is New" entry)
+- [x] update `AGENTS.md` only if a new internal rule came out of this story (for example the test fence for the conductor); otherwise leave it (the `AUTOPILOT_LAUNCH_METHOD=popen` rule now names a real conductor, and a test that kills one waits for its `Popen` handle)
+- [x] add a backlog item with `AP backlog add` for each real side finding that is out of scope (one file per item in `docs/backlog/`) (`20261210-autopilot-decision-check-inbox-answer.md` and `20261210-autopilot-recover-lost-conductor.md`)
 
 ## Post-Completion
 - The key `driver_steps` stays off by default. Story 11 adds the story stages to the conductor, and Story 14 turns the key on and makes the watchdog restart (Task 5) the only restart path.

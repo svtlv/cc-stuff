@@ -67,6 +67,10 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   The wake line is lost, and the driver counts it as sent.
 - [Do not read an unwrapped agent line that starts with `ERROR:` as a runner failure](20261209-autopilot-agent-error-line-false-update.md) (P3).
   Unittest output gives a false `⚠` update. A marker on runner lines in ralphex could fix it.
+- [Count an answer in the session inbox as not final in the prompt check of a decision](20261210-autopilot-decision-check-inbox-answer.md) (P2).
+  A correct answer of a decision model can settle `gave-up` before the supervisor reads its inbox.
+- [Restart a lost conductor in flow recover, not a chat design worker](20261210-autopilot-recover-lost-conductor.md) (P2).
+  `flow recover` offers a new chat design worker for a dead conductor; it must restart the conductor.
 
 ## Later (`worth: later`)
 
