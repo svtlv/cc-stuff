@@ -6,7 +6,9 @@ complex flow. The design session is a `Supervisor` object of this process with a
 CLI: it writes a mark when a model starts, and no model may start here (a draft and the
 design-review question need none; the unit test `Restart` of test_autopilot_conductor checks the
 decision refs). The test kills the conductor after a handled prompt and after the review
-question, and the real watchdog pass (`conductwatch.watch_pass`) starts it again.
+question, and the real watchdog pass (`conductwatch.watch_pass`) starts it again. The class
+`Processes` starts real `flow conduct` processes: a busy one, an idle one and the detached start
+of `flow kind`.
 
 It starts and kills real processes, so the file is in INTEGRATION of scripts/run_tests.py. CI runs
 it; the plan of Story 4 runs it in CI only.
@@ -25,7 +27,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductlaunch, conductrec, conductwatch, decide, flows, questions, supervisor, timing)
+    common, conductlaunch, conductor, conductrec, conductwatch, decide, flowcmd, flows, gate, jobs,
+    questions, supervisor, timing)
 from test_autopilot import python_tool  # noqa: E402
 from test_autopilot_conductor_prompt import FakeProc, SID  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -228,6 +231,60 @@ class KillAndRestart(KillCase):
         self.assertIn(flows.load_flow(self.flow)['state'], flows.STOP_STATES)
         self.assertEqual(conductwatch.watch_pass()[conductwatch.key(self.flow)][0],
                          conductwatch.SKIP)  # a stopped record starts nothing
+
+
+class Processes(FlowRepo):
+    """Real conductor processes (popen) of `flow conduct` and `flow kind`."""
+
+    def setUp(self):
+        super().setUp()
+        self.env['AUTOPILOT_LAUNCH_METHOD'] = 'popen'
+        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_LAUNCH_METHOD': 'popen'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.flow = flows.start_flow('complex', 'add a design step', str(self.repo))['flow']
+
+    def key_on(self):
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = on\n', encoding='utf-8')
+
+    def test_a_second_real_conductor_exits_at_once(self):
+        self.key_on()
+        with common.file_lock(common.flow_dir(self.flow) / conductor.LOCK):
+            out = self.ap('flow', 'conduct', '--flow', self.flow)
+        self.assertEqual(out, {'flow': self.flow, 'conductor': 'busy',
+                               'reason': 'another conductor runs this flow'})
+
+    def test_the_key_off_conductor_exits_with_no_work(self):
+        out = self.ap('flow', 'conduct', '--flow', self.flow)
+        self.assertEqual((out['conductor'], out['reason']), ('idle', 'driver_steps is off'))
+        self.assertIsNone(conductrec.read(self.flow))
+
+    def test_flow_kind_starts_a_detached_conductor(self):
+        self.key_on()
+        flow = flows.start_flow(None, 'add a design step', str(self.repo))['flow']
+        log = common.flow_dir(flow) / 'conductor' / 'conductor.log'
+        procs, real = [], jobs.launch_job
+
+        def launch_job(*args, **kwargs):  # keep the handle: the test reaps its child
+            job = real(*args, **kwargs)
+            procs.append(job.proc)
+            return job
+        self.addCleanup(lambda: [p.wait(timeout=WAIT_S) for p in procs if p is not None])
+        # the test holds the lock: the detached conductor finds it and exits at once
+        with common.file_lock(common.flow_dir(flow) / conductor.LOCK), \
+                mock.patch.object(gate, 'epic_refusal', return_value=None), \
+                mock.patch.object(jobs, 'launch_job', launch_job):
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(self.repo)
+            out = flowcmd.set_kind(flow, 'complex')
+            self.assertEqual((out['conductor']['by'], out['conductor']['method']),
+                             ('flow-kind', 'popen'))
+            deadline = time.monotonic() + WAIT_S
+            while time.monotonic() < deadline and 'busy' not in (
+                    log.read_text(encoding='utf-8') if log.is_file() else ''):
+                time.sleep(0.2)
+        last = json.loads(log.read_text(encoding='utf-8').strip().splitlines()[-1])
+        self.assertEqual((last['flow'], last['conductor']), (flow, 'busy'))
 
 
 if __name__ == '__main__':

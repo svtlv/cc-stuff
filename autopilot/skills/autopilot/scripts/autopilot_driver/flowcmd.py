@@ -14,7 +14,8 @@ from pathlib import Path
 
 from . import common
 from .common import die, log_decision, now, one_line
-from . import chataccount, conductlaunch, design, gate, questions, timing, waiting, watchdogjob
+from . import (
+    chataccount, conductlaunch, conductrec, design, gate, questions, timing, waiting, watchdogjob)
 from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
@@ -52,11 +53,24 @@ def set_kind(flow, kind, reason=None):
 
 
 def start_conductor(flow, kind, by):
-    """Start the conductor of a complex flow when `driver_steps` is on (Story 4); its start
-    result, or None (a simple flow or the key off: no start and no change)."""
-    if kind != 'complex' or not timing.driver_steps():
+    """Start the conductor of a complex flow when `driver_steps` is on in the repository of the
+    flow (Story 4); its start result, or None (a simple flow or the key off: no start and no
+    change).
+
+    The record `conductor.json` and the watchdog come first: a launch that fails, or a process
+    that dies before its first record write, is a lost conductor that the watchdog starts again
+    (`conductwatch`). So a failed launch is a flow log line and the key `error`, not a failed
+    command: the kind of the flow is recorded already."""
+    if kind != 'complex' or not timing.driver_steps((load_flow(flow) or {}).get('repo')):
         return None
-    started = conductlaunch.start(flow, by)
+    conductrec.update(flow)
+    watchdogjob.session_start(common.flow_dir(flow))
+    try:
+        started = conductlaunch.start(flow, by)
+    except Exception as exc:  # the watchdog starts it on its next check
+        problem = f'{type(exc).__name__}: {one_line(exc)}'
+        flow_note(flow, 'the conductor did not start: the watchdog starts it again', problem)
+        return {'flow': flow, 'by': by, 'method': None, 'pid': None, 'error': problem}
     flow_note(flow, f"started the conductor ({started['method']})",
               'driver_steps = on: the driver runs the design stage')
     return started

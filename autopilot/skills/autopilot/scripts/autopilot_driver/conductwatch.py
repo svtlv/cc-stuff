@@ -58,7 +58,7 @@ def check_flow(flow):
     info, rec = work_left(flow)
     if rec is None:
         return SKIP, 'its conductor has no work', False
-    if not conductrec.restart_due(flow, flowdone.flow_finished(info), info):
+    if conductrec.alive(rec) or conductrec.locked(flow):  # restart_due of this record
         return SKIP, 'its conductor is live', True
     if not conductrec.count_restart(flow):
         return give_up(flow, info)
@@ -78,9 +78,10 @@ def give_up(flow, info):
     common.log_decision(common.flow_dir(flow), kind='recovery', by='autopilot', text=GIVE_UP,
                         reason=why)
     if wake_mode() != 'off' and common.FLOW_ID_RE.fullmatch(flow):
-        # fixed text and the flow id only: the chat reads the line as a message of the user
-        line = (f'autopilot: reattach to flow {flow} (a lost run needs you): run flow recover '
-                f'--flow {flow}, then flow next --flow {flow}')
+        # fixed text and the flow id only: the chat reads the line as a message of the user.
+        # Not `flow recover`: it would start a chat design worker next to the record
+        line = (f'autopilot: reattach to flow {flow} (its conductor stopped): run flow next '
+                f'--flow {flow}, then post the missed updates')
         deliver(info, line, line)
     return REFUSED, why, False
 

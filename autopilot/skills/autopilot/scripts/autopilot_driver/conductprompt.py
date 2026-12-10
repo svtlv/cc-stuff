@@ -44,13 +44,16 @@ LOCK_WAIT_S = 5                 # a busy answer lock: the next pass tries again
 TEXT_CHARS = 300                # the characters of a question or an answer in a log line
 
 
-def handled_key(waiting):
-    """The key of a prompt in `handled`: `<prompt id>:<sha1 of the JSON of answers.prompt_key>`.
+def handled_key(sid, waiting):
+    """The key of a prompt in `handled`: `<session id>:<prompt id>:<sha1 of the JSON of
+    answers.prompt_key>`.
 
     `prompt_key` is a dict (no JSON map key), and two prompts with the same kind, text and options
-    share it. The prompt id is the seq of its own event, so it is unique in the session."""
+    share it. The prompt id is the seq of its own event, so it is unique only in its session: a
+    resumed design session has a new folder whose seq starts again, so the key names the session
+    (sid: the session that shows the prompt, `guard.newest` of the design session)."""
     key = json.dumps(answers.prompt_key(waiting), sort_keys=True, ensure_ascii=False)
-    return f"{waiting.get('id')}:{hashlib.sha1(key.encode('utf-8')).hexdigest()}"
+    return f"{sid}:{waiting.get('id')}:{hashlib.sha1(key.encode('utf-8')).hexdigest()}"
 
 
 def kind_of(waiting):
@@ -121,7 +124,7 @@ def handle(flow, sid, waiting, rec):
     asked, gave-up, retry or stop). `stop` asks the caller to run the conductor stop path."""
     if decide.flow_quiet(flow):
         return {'did': 'quiet'}
-    key = handled_key(waiting)
+    key = handled_key(sid, waiting)
     value = ((rec or {}).get('handled') or {}).get(key)
     kind = kind_of(waiting)
     if kind in ('login', 'supervisor'):
@@ -182,19 +185,25 @@ def number(did):
     return int(found[1]) if found else 0
 
 
-def find_decision(flow, sid, waiting, after=None):
-    """The ref of the newest `design-prompt` decision of this prompt with an id above after (a
-    decision id `d<N>`), or None: a kill can come between a start and the record write."""
-    root, subject, best = decide.decisions_dir(flow), subject_of(sid, waiting), None
+def newest_decision(flow, event, subject, after=None):
+    """The ref of the newest decision of the flow with this event and subject and an id above
+    after (a decision id `d<N>`), or None: a kill can come between a start and the record
+    write."""
+    root, best = decide.decisions_dir(flow), None
     for folder in sorted(root.iterdir()) if root.is_dir() else ():
         n = number(folder.name)
         if not n or n <= number(after):
             continue
         rec = common.read_json(folder / 'decision.json', {})
-        if isinstance(rec, dict) and rec.get('event') == EVENT \
+        if isinstance(rec, dict) and rec.get('event') == event \
                 and rec.get('subject') == subject and (best is None or n > best[0]):
             best = (n, rec.get('ref'))
     return best[1] if best else None
+
+
+def find_decision(flow, sid, waiting, after=None):
+    """The ref of the newest `design-prompt` decision of this prompt with an id above after."""
+    return newest_decision(flow, EVENT, subject_of(sid, waiting), after)
 
 
 def event_text(sid, waiting):
@@ -239,9 +248,17 @@ def follow(flow, sid, waiting, rec, key, ref):
     return gave_up(flow, sid, waiting, rec, key, view)
 
 
-def driver_question(flow, qid):
+def find_question(flow, qid):
+    """The question qid of the flow, or None."""
     return next((q for q in flows.flow_questions(flow) if q.get('qid') == qid), None) \
         if qid else None
+
+
+def chosen(q):
+    """The answer summary of an answered question, else None (open, cancelled, stale)."""
+    if not q or q.get('state') != 'answered':
+        return None
+    return (q.get('answer') or {}).get('summary')
 
 
 def gave_up(flow, sid, waiting, rec, key, view):
@@ -250,12 +267,10 @@ def gave_up(flow, sid, waiting, rec, key, view):
     driver question that can be answered). The new ref goes into the record in one write, so a
     restart never starts a third decision."""
     qid = view.get('driver_question')
-    q = driver_question(flow, qid)
+    q = find_question(flow, qid)
     if q is not None and flows.unanswered(q):
         return {'did': 'gave-up', 'key': key, 'ref': view['ref'], 'qid': qid}
-    chosen = ((q or {}).get('answer') or {}).get('summary') \
-        if (q or {}).get('state') == 'answered' else None
-    if chosen != RETRY:
+    if chosen(q) != RETRY:
         return {'did': 'stop', 'key': key, 'ref': view['ref'], 'qid': qid,
                 'reason': STOP_REASON}
     newer = find_decision(flow, sid, waiting, after=view['id'])
@@ -303,13 +318,13 @@ def log_trivial(flow, view):
                         decision=ref, session=sid, prompt=prompt_id)
 
 
-def catch_up(flow, rec, waiting=None):
-    """Advance the decision of each handled prompt that is not the open one (`waiting`): log a
-    trivial answer, and cancel the open driver question of a decision that gave up, since its
-    prompt is closed. The results, one dict for each decision that changed."""
+def catch_up(flow, rec, sid=None, waiting=None):
+    """Advance the decision of each handled prompt that is not the open one (`waiting` of the
+    session sid): log a trivial answer, and cancel the open driver question of a decision that
+    gave up, since its prompt is closed. The results, one dict for each decision that changed."""
     if decide.flow_quiet(flow):
         return []
-    skip = handled_key(waiting) if waiting else None
+    skip = handled_key(sid, waiting) if waiting else None
     done = []
     for key, ref in sorted(((rec or {}).get('handled') or {}).items()):
         if key == skip or not decide.REF_RE.fullmatch(str(ref)):
@@ -321,7 +336,7 @@ def catch_up(flow, rec, waiting=None):
             log_trivial(flow, view)
             done.append({'did': 'answered', 'key': key, 'ref': ref})
         elif view.get('outcome') == 'gave-up':
-            q = driver_question(flow, view.get('driver_question'))
+            q = find_question(flow, view.get('driver_question'))
             if q is not None and flows.unanswered(q):
                 questions.cancel(flow, 'the prompt of the decision is closed', qid=q['qid'])
                 done.append({'did': 'cancelled', 'key': key, 'ref': ref, 'qid': q['qid']})

@@ -1,13 +1,11 @@
 """conductor: `flow conduct`, the conductor of a complex flow (Story 4).
 
-The classes before `Processes` start no process. They call `Conductor.step` in this process over
-the fixture of test_autopilot_conductor_prompt: a design session as a `Supervisor` object with a
-fake runner, and the fake decision launch with a fake `claude` on the program lookup.
-`designstart.start_epic` is a fake that queues the stories of the epic (the real one pushes to a
-remote). They run alone too: `python3 -m unittest tests.test_autopilot_conductor.<Class>`.
-
-The class `Processes` starts real conductor processes (`AUTOPILOT_LAUNCH_METHOD=popen`), so the
-file is in INTEGRATION of scripts/run_tests.py.
+The classes start no process. They call `Conductor.step` in this process over the fixture of
+test_autopilot_conductor_prompt: a design session as a `Supervisor` object with a fake runner, and
+the fake decision launch with a fake `claude` on the program lookup. `designstart.start_epic` is a
+fake that queues the stories of the epic (the real one pushes to a remote). They run alone too:
+`python3 -m unittest tests.test_autopilot_conductor.<Class>`. The real conductor processes are in
+test_autopilot_conductor_kill (INTEGRATION of scripts/run_tests.py).
 """
 import ast
 import contextlib
@@ -16,7 +14,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 import types
 import unittest
 from unittest import mock
@@ -26,7 +23,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductlaunch, conductor, conductprompt, conductrec, decide, designsession,
+    common, conductlaunch, conductor, conductrec, decide, designsession,
     designstart, flowcmd, flows, flowtext, flowwatch, gate, journal, questions, timing, waiting,
     wake)
 import test_autopilot_conductor_prompt as prompt_tests  # noqa: E402  (no test runs twice)
@@ -403,6 +400,96 @@ class Format(ConductCase):
         self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'stopped',
                                        'reason': 'design decision stopped'})
 
+    def test_the_answer_to_the_model_question_goes_into_the_next_decision(self):
+        """An answer that is not by the user is not in the user rules of the job: the event
+        text of the next decision carries it."""
+        ref = self.to_decision()
+        q = questions.add(self.flow, f'decision-{ref}', 'Merge stories 2 and 3?',
+                          'a change of the story list', 'recovery', kind='choice',
+                          options=['Merge them', 'Keep them'], recommend=1)
+        self.end(self.decision(ref), result={'outcome': 'asked', 'qid': q['qid'],
+                                             'summary': 'a design-level problem'})
+        self.assertIsNone(self.step())  # the question waits
+        self.assertEqual(self.record()['check']['decision'], ref)
+        questions.answer(q['qid'], choice=1, by='agent')
+        self.assertIsNone(self.step())
+        new = self.record()['check']['decision']
+        self.assertNotEqual(new, ref)
+        job = Path(decide.read_record(*decide.parse_ref(new))['job']).read_text(encoding='utf-8')
+        self.assertIn('The last decision asked: Merge stories 2 and 3?', job)
+        self.assertIn('The answer: Merge them', job)
+
+
+class DesignStartFailure(ConductCase):
+    """A failed `design start` gives one driver question; an epic that changed after the yes
+    gets a new design-review question instead."""
+
+    def accepted(self):
+        q = self.to_review()
+        questions.answer(q['qid'], choice=1)
+        self.assertIsNone(self.step())
+        self.assertEqual(self.record()['step'], 'start')
+        return q
+
+    def failing(self):
+        def fail(flow, design_file, cwd=None):
+            print(json.dumps({'error': 'push refused'}))
+            raise SystemExit(1)
+        return mock.patch.object(designstart, 'start_epic', fail)
+
+    def design_start_asks(self):
+        return [q for q in self.driver_asks() if 'could not run design start' in q['question']]
+
+    def fail_once(self):
+        self.accepted()
+        with self.failing(), contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.step())
+        [q] = self.design_start_asks()
+        return q
+
+    def test_a_failed_design_start_gives_one_driver_question(self):
+        q = self.fail_once()
+        self.assertEqual(q['options'], ['Stop the flow', 'Try again'])
+        self.assertEqual(self.flow_entries(text='design start failed')[0]['reason'],
+                         'push refused')
+        rec = self.record()
+        self.assertEqual((rec['step'], rec['state'], rec['ask']['why']),
+                         ('start', 'waiting', 'design-start'))
+        self.assertIsNone(self.step())  # it waits for the answer: no second start
+        self.assertEqual((len(self.design_start_asks()), self.started), (1, []))
+
+    def test_try_again_runs_design_start_once_more(self):
+        q = self.fail_once()
+        questions.answer(q['qid'], choice=2)
+        self.assertIsNone(self.step())
+        self.assertIsNone(self.record()['ask'])
+        self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done', 'epic': EPIC})
+        self.assertEqual(self.started, [EPIC])
+
+    def test_stop_the_flow_runs_the_stop_path(self):
+        q = self.fail_once()
+        questions.answer(q['qid'], choice=1)
+        self.assertEqual(self.step()['conductor'], 'stopped')
+        self.assertEqual(self.record()['state'], 'stopped')
+
+    def test_an_epic_that_changed_after_the_yes_gets_a_new_review_question(self):
+        old = self.accepted()
+        self.epic(COMPLETE + '\nA late fix of a typo.\n')
+
+        def refuse_changed(flow, design_file, cwd=None):
+            raise flows.FlowError('the epic changed after its approval')
+        with mock.patch.object(designstart, 'start_epic', refuse_changed):
+            self.assertIsNone(self.step())
+        rec = self.record()
+        self.assertEqual((rec['step'], rec['review_qid'], rec['explain'], rec['state']),
+                         ('check', None, None, 'running'))
+        self.assertEqual(self.design_start_asks(), [])
+        for _ in range(3):
+            self.assertIsNone(self.step())
+        new = [q for q in self.reviews() if q['qid'] != old['qid']]
+        self.assertEqual(len(new), 1)
+        self.assertEqual(self.record()['review_qid'], new[0]['qid'])
+
 
 class StopOrder(ConductCase):
     """The stop path: the record `stopped`, the claim released, then `flow stop`."""
@@ -509,6 +596,14 @@ class Restart(ConductCase):
         self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done', 'epic': EPIC})
         self.assertEqual(self.started, [])
         self.assertEqual(self.record()['state'], 'done')
+
+    def test_finished_reads_only_this_epic_in_the_repository(self):
+        self.epic()
+        self.started_epic()
+        self.assertTrue(designstart.finished(self.flow, EPIC))
+        self.assertTrue(designstart.finished(self.flow, str(self.repo / EPIC)))
+        self.assertFalse(designstart.finished(self.flow, str(self.repo.parent / 'other.md')))
+        self.assertFalse(designstart.finished(self.flow, 'docs/designs/other.md'))
 
     def test_an_open_design_start_journal_runs_design_start_again(self):
         self.accepted()
@@ -640,6 +735,30 @@ class Gate(FlowRepo):
         self.assertEqual(self.launched, [(result['flow'], 'flow-start')])
         self.assertEqual(result['conductor']['by'], 'flow-start')
 
+    def test_a_failed_launch_leaves_a_record_for_the_watchdog(self):
+        flow = self.pending()
+        with self.key(True), mock.patch.object(conductlaunch, 'start',
+                                               side_effect=OSError('no systemd-run')):
+            out = flowcmd.set_kind(flow, 'complex')
+        self.assertEqual((out['kind'], out['conductor']['error']),
+                         ('complex', 'OSError: no systemd-run'))
+        rec = conductrec.read(flow)
+        self.assertEqual((rec['state'], rec['pid']), ('running', None))
+        self.assertTrue(conductrec.restart_due(flow, False))
+        [entry] = [e for e in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')
+                   if e.get('text', '').startswith('the conductor did not start')]
+        self.assertEqual(entry['reason'], 'OSError: no systemd-run')
+
+    def test_the_key_of_the_flow_repository_counts_in_another_folder(self):
+        Path(os.environ['AUTOPILOT_CONFIG']).write_text('driver_steps = off\n', encoding='utf-8')
+        common.make_dirs(self.repo / '.autopilot')
+        (self.repo / '.autopilot' / 'config').write_text('driver_steps = on\n', encoding='utf-8')
+        flow = self.pending()
+        elsewhere = common.make_dirs(Path(self.tmp.name) / 'elsewhere')
+        os.chdir(elsewhere)
+        flowcmd.set_kind(flow, 'complex')
+        self.assertEqual(self.launched, [(flow, 'flow-kind')])
+
     def test_conduct_is_idle_for_a_flow_with_no_work(self):
         simple = flows.start_flow('simple', 'x', str(self.repo))['flow']
         stopped = flows.start_flow('complex', 'x', str(self.repo))['flow']
@@ -698,50 +817,41 @@ class Imports(unittest.TestCase):
         self.assertEqual((out['method'], out['pid']), ('popen', 7))
 
 
-class Processes(FlowRepo):
-    """Real conductor processes (popen): the file is in INTEGRATION."""
+class ManagerStart(unittest.TestCase):
+    """`flow conduct --env-file`: the start of a service manager loads the clean environment."""
 
-    def setUp(self):
-        super().setUp()
-        self.env['AUTOPILOT_LAUNCH_METHOD'] = 'popen'
-        patcher = mock.patch.dict(os.environ, {'AUTOPILOT_LAUNCH_METHOD': 'popen'})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.flow = flows.start_flow('complex', 'add a design step', str(self.repo))['flow']
+    FLOW = 'flow-20261210-000000-abcd'
 
-    def key_on(self):
-        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = on\n', encoding='utf-8')
+    def args(self):
+        return types.SimpleNamespace(flow=self.FLOW, by='watchdog', env_file='/x/env',
+                                     launch_method='systemd', launch_label='ap-conductor')
 
-    def test_a_second_real_conductor_exits_at_once(self):
-        self.key_on()
-        with common.file_lock(common.flow_dir(self.flow) / conductor.LOCK):
-            out = self.ap('flow', 'conduct', '--flow', self.flow)
-        self.assertEqual(out, {'flow': self.flow, 'conductor': 'busy',
-                               'reason': 'another conductor runs this flow'})
+    def test_a_fresh_process_keeps_who_started_it(self):
+        with mock.patch.object(conductor.jobs, 'load_launch_env', return_value={'A': '1'}), \
+                mock.patch.object(common, 'WINDOWS', False), \
+                mock.patch.object(conductor.os, 'execve',
+                                  side_effect=SystemExit('exec')) as execve:
+            with self.assertRaises(SystemExit):
+                conductor.cmd_flow_conduct(self.args())
+        exe, argv, env = execve.call_args[0]
+        self.assertEqual(argv[2:], ['flow', 'conduct', '--flow', self.FLOW, '--by', 'watchdog',
+                                    '--launch-method', 'systemd',
+                                    '--launch-label', 'ap-conductor'])
+        self.assertNotIn('--env-file', argv)
+        self.assertEqual((exe, env), (sys.executable, {'A': '1'}))
 
-    def test_the_key_off_conductor_exits_with_no_work(self):
-        out = self.ap('flow', 'conduct', '--flow', self.flow)
-        self.assertEqual((out['conductor'], out['reason']), ('idle', 'driver_steps is off'))
-        self.assertIsNone(conductrec.read(self.flow))
-
-    def test_flow_kind_starts_a_detached_conductor(self):
-        self.key_on()
-        flow = flows.start_flow(None, 'add a design step', str(self.repo))['flow']
-        log = common.flow_dir(flow) / 'conductor' / 'conductor.log'
-        # the test holds the lock: the detached conductor finds it and exits at once
-        with common.file_lock(common.flow_dir(flow) / conductor.LOCK), \
-                mock.patch.object(gate, 'epic_refusal', return_value=None):
-            self.addCleanup(os.chdir, os.getcwd())
-            os.chdir(self.repo)
-            out = flowcmd.set_kind(flow, 'complex')
-            self.assertEqual((out['conductor']['by'], out['conductor']['method']),
-                             ('flow-kind', 'popen'))
-            deadline = time.monotonic() + 60
-            while time.monotonic() < deadline and 'busy' not in (
-                    log.read_text(encoding='utf-8') if log.is_file() else ''):
-                time.sleep(0.2)
-        last = json.loads(log.read_text(encoding='utf-8').strip().splitlines()[-1])
-        self.assertEqual((last['flow'], last['conductor']), (flow, 'busy'))
+    def test_windows_runs_in_this_process_and_releases_the_job(self):
+        with mock.patch.object(conductor.jobs, 'load_launch_env', return_value={'AP_X': '1'}), \
+                mock.patch.object(common, 'WINDOWS', True), \
+                mock.patch.object(conductor.os, 'execve', refuse('os.execve')), \
+                mock.patch.object(conductor, 'conduct',
+                                  return_value={'conductor': 'idle'}) as conduct, \
+                mock.patch.object(conductor.jobs, 'release_job') as release, \
+                mock.patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()):
+            conductor.cmd_flow_conduct(self.args())
+            self.assertEqual(os.environ.get('AP_X'), '1')
+        conduct.assert_called_once_with(self.FLOW, 'watchdog')
+        release.assert_called_once_with('systemd', 'ap-conductor')
 
 
 if __name__ == '__main__':

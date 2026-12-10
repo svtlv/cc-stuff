@@ -346,15 +346,47 @@ class ConductorPass(CheckCase):
         self.assertEqual([e['action'] for e in lines], [watchdog.RESTARTED])
 
     def test_the_pass_makes_no_commit_and_no_fetch(self):
-        started = []
+        """The real start path (conductlaunch.start) up to the launch of the job runs no Git."""
+        started, launched = [], []
         real = subprocess.Popen.__init__
 
         def start(proc, *args, **kw):
             started.append(kw.get('args') or args[0])
             return real(proc, *args, **kw)
-        with mock.patch.object(subprocess.Popen, '__init__', start):
+
+        def launch_job(argv, cwd, log, sdir, env, force=None):
+            launched.append(argv)
+            return mock.Mock(method='popen', proc=mock.Mock(pid=GONE), attempts=[])
+        with mock.patch.object(subprocess.Popen, '__init__', start), \
+                mock.patch.object(conductlaunch, 'start', REAL_START), \
+                mock.patch.object(conductlaunch.jobs, 'launch_job', launch_job):
             self.assert_found(watchdog.RESTARTED, 'its conductor started again (popen)', True)
+        self.assertEqual(len(launched), 1)
         self.assertEqual([a for a in started if Path(str(a[0])).stem == 'git'], [])
+
+    def test_the_give_up_wake_line_has_fixed_text_and_names_no_recover(self):
+        lines = []
+        with mock.patch.object(conductwatch, 'wake_mode', return_value='type'), \
+                mock.patch.object(conductwatch, 'deliver',
+                                  lambda info, line, short: lines.append(line)):
+            for _ in range(conductrec.MAX_RESTARTS + 1):
+                self.found()
+        self.assertEqual(lines, [f'autopilot: reattach to flow {FLOW} (its conductor stopped): '
+                                 f'run flow next --flow {FLOW}, then post the missed updates'])
+
+    def test_a_damaged_record_never_stops_the_other_flows(self):
+        other = 'flow-20261210-000000-beef'
+
+        def check_flow(flow):
+            if flow == FLOW:
+                raise ValueError('bad record')
+            return (watchdog.SKIP, 'its conductor is live', True)
+        with mock.patch.object(conductwatch, 'record_flows', return_value=[FLOW, other]), \
+                mock.patch.object(conductwatch, 'check_flow', check_flow):
+            out = conductwatch.watch_pass()
+        self.assertEqual(out, {self.KEY: (conductwatch.ERROR, 'ValueError: bad record', False),
+                               f'conductor {other}': (watchdog.SKIP, 'its conductor is live',
+                                                      True)})
 
 
 def refuse_child(*args, **kwargs):

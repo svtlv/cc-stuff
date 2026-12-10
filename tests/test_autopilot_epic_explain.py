@@ -247,6 +247,22 @@ class WriteExplain(TempCase):
             self.assertLessEqual(len(sentence.split()), 25, sentence)
 
 
+class Cycle(unittest.TestCase):
+    """A dependency cycle: its stories are in no wave, and the report says so."""
+
+    STEPS = [{'id': '1', 'title': 'Collect', 'depends_on': ['2']},
+             {'id': '2', 'title': 'Send', 'depends_on': ['1']}]
+
+    def test_the_wave_table_names_the_stories_of_the_cycle(self):
+        self.assertEqual(epicexplain.wave_rows(self.STEPS, [])[-1],
+                         '| none | 1, 2 | never: a dependency cycle stops them |')
+
+    def test_the_graph_puts_them_under_no_wave(self):
+        self.assertEqual(epicexplain.graph_lines(self.STEPS, []), [
+            'no wave  ── [1] Collect  ◀── 2',
+            '         ── [2] Send  ◀── 1'])
+
+
 class WriteKill(TempCase):
     """A kill in the write leaves the old file or no file, never a part of the new one."""
 

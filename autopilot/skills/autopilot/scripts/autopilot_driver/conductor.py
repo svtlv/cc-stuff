@@ -37,7 +37,7 @@ Rules:
 - The stop path writes the record `stopped`, releases the claim and the lease, and only then
   calls `flowcmd.stop_flow`, which waits for no active claim.
 
-Layer: it imports `common`, `conductprompt`, `conductrec`, `decide`, `design`, `designsession`,
+Layer: it imports `common`, `conductlaunch`, `conductprompt`, `conductrec`, `decide`, `design`, `designsession`,
 `designstart`, `epicexplain`, `flowcmd`, `flows`, `guard`, `jobs`, `questions`, `timing`,
 `watch` and `watchdogjob`. Only `cli` imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
 """
@@ -50,7 +50,7 @@ import sys
 import time
 
 from . import (
-    common, conductprompt, conductrec, decide, design, designsession, designstart, epicexplain,
+    common, conductlaunch, conductprompt, conductrec, decide, design, designsession, designstart, epicexplain,
     flowcmd, flows, guard, jobs, questions, timing, watchdogjob)
 from .watch import answer_pending
 
@@ -90,10 +90,6 @@ ASKS = {  # why: (options, reason)
 }
 
 
-def session_folder(sid):
-    return common.state_root() / 'sessions' / str(sid)
-
-
 def note(flow, text, reason=None, **extra):
     common.log_decision(common.flow_dir(flow), kind='note', by='autopilot', text=text,
                         reason=reason, **extra)
@@ -110,16 +106,9 @@ def error_of(output):
     return common.one_line(lines[-1])[:ERROR_CHARS] if lines else 'no error text'
 
 
-def find_question(flow, qid):
-    return next((q for q in flows.flow_questions(flow) if q.get('qid') == qid), None) \
-        if qid else None
-
-
-def chosen(q):
-    """The answer summary of an answered question, else None (open, cancelled, stale)."""
-    if not q or q.get('state') != 'answered':
-        return None
-    return (q.get('answer') or {}).get('summary')
+session_folder = conductprompt.session_folder
+find_question = conductprompt.find_question
+chosen = conductprompt.chosen
 
 
 def result_line(sdir, st):
@@ -148,25 +137,24 @@ def format_subject(rec):
 def find_format(flow, subject, after=None):
     """The ref of the newest `design-format` decision of this file and design session after the
     decision ref after, or None: a kill can come between a start and the record write."""
-    root, best = decide.decisions_dir(flow), None
-    floor = conductprompt.number(decide.parse_ref(after)[1]) if after else 0
-    for folder in sorted(root.iterdir()) if root.is_dir() else ():
-        n = conductprompt.number(folder.name)
-        if not n or n <= floor:
-            continue
-        rec = common.read_json(folder / 'decision.json', {})
-        if isinstance(rec, dict) and rec.get('event') == FORMAT_EVENT \
-                and rec.get('subject') == {k: v for k, v in subject.items() if v} \
-                and (best is None or n > best[0]):
-            best = (n, rec.get('ref'))
-    return best[1] if best else None
+    return conductprompt.newest_decision(
+        flow, FORMAT_EVENT, {k: v for k, v in subject.items() if v},
+        decide.parse_ref(after)[1] if after else None)
 
 
-def format_text(rel, check):
-    """The event text of a `design-format` job: the file and the problems of `design check`."""
+def format_text(rel, check, answered=None):
+    """The event text of a `design-format` job: the file and the problems of `design check`.
+
+    answered: the critical question of the last decision and its answer, (question, answer):
+    the new decision follows that answer. A question that the timer answered (`by auto`) is not
+    in the user rules of the job, so the text carries it."""
     lines = [f'The epic {rel} fails design check (verdict {check.get("verdict")}).',
              'Fix the format of the epic. Never change its scope, stories or dependencies.']
     lines += [f'- {common.one_line(p)}' for p in check.get('problems') or []]
+    if answered:
+        question, answer = (common.one_line(t)[:ERROR_CHARS] for t in answered)
+        lines += [f'The last decision asked: {question}', f'The answer: {answer}',
+                  'Follow this answer. It can allow the one change that it names.']
     return '\n'.join(lines)
 
 
@@ -182,7 +170,8 @@ class Conductor:
     # the process ----------------------------------------------------------------------------
 
     def run(self):
-        # the state stays (a restart can wait on a question); a start of the user ends a refusal
+        # the state stays (a restart can wait on a question); a start that is not by the
+        # watchdog ends a refusal
         fresh = {} if self.by == guard.WATCHDOG else {'refused': None, 'restarts': 0}
         conductrec.update(self.flow, pid=os.getpid(), token=common.own_token(), **fresh)
         watchdogjob.session_start(common.flow_dir(self.flow))  # it restarts a lost conductor
@@ -221,10 +210,7 @@ class Conductor:
         return self.design(rec)
 
     def epic_path(self, rel):
-        path = Path(rel)
-        if path.is_absolute():
-            return path
-        return Path((flows.load_flow(self.flow) or {}).get('repo') or '.') / path
+        return epicexplain.resolve_epic(self.flow, rel)
 
     # claim and watch -------------------------------------------------------------------------
 
@@ -284,7 +270,7 @@ class Conductor:
         self.watch(newest)
         status = st.get('status')
         waiting = st.get('waiting') if status == 'waiting' else None
-        conductprompt.catch_up(self.flow, rec, waiting)
+        conductprompt.catch_up(self.flow, rec, newest, waiting)
         if self.draft_rejected(rec):
             return self.stop(REJECTED)
         if waiting and not answer_pending(sdir, st):
@@ -345,7 +331,7 @@ class Conductor:
         path = self.epic_path(chk['file'])
         if not path.is_file():
             return self.ask(rec, 'recovery', rec.get('design_session'))
-        ref = chk.get('decision')
+        ref, answered = chk.get('decision'), None
         if ref:
             view = decide.advance(ref)
             if view.get('state') != 'settled':
@@ -356,12 +342,15 @@ class Conductor:
                 q = find_question(self.flow, view.get('qid'))
                 if q is not None and flows.unanswered(q):
                     return None  # the critical question of the model waits for the user
+                if chosen(q):
+                    answered = (q.get('question') or '', chosen(q))
         verdict = design.check_design(path)
         if verdict['verdict'] == 'ready':
             conductrec.update(self.flow, step='explain', check=dict(chk, verdict='ready'))
             return None
         subject = format_subject(rec)
-        new = find_format(self.flow, subject, after=ref) or self.start_format(subject, verdict)
+        new = find_format(self.flow, subject, after=ref) \
+            or self.start_format(subject, verdict, answered)
         if new is None:
             return self.result('quiet', reason='the flow is quiet')
         conductrec.update(self.flow, step='check',
@@ -371,9 +360,9 @@ class Conductor:
                  'the epic still fails design check', decision=new)
         return None
 
-    def start_format(self, subject, verdict):
-        view = decide.start(self.flow, FORMAT_EVENT, format_text(subject['file'], verdict),
-                            subject)
+    def start_format(self, subject, verdict, answered=None):
+        view = decide.start(self.flow, FORMAT_EVENT,
+                            format_text(subject['file'], verdict, answered), subject)
         return view['ref'] if view else None
 
     def format_gave_up(self, rec, view):
@@ -452,12 +441,33 @@ class Conductor:
             problem = error_of(out.getvalue()) if isinstance(exc, SystemExit) \
                 else common.one_line(exc)[:ERROR_CHARS]
             note(self.flow, 'design start failed', problem)
+            if self.changed_since_review(rel, info):
+                return self.review_again(rel)
             return self.ask(rec, 'design-start')
         self.release()
         conductrec.update(self.flow, state='done', step='done')
         note(self.flow, 'the conductor ran design start: the stories are ready',
              'the user accepted the epic')
         return self.result('done', epic=rel)
+
+    def changed_since_review(self, rel, info):
+        """True when the epic file differs from the revision that the user accepted: `design
+        start` refuses it, and `Try again` would fail the same way."""
+        accepted = (info.get('accepted_design') or {}).get('blob')
+        try:
+            data = self.epic_path(rel).read_bytes()
+        except OSError:
+            return False
+        return bool(accepted) and design.blob_hash(data) != accepted
+
+    def review_again(self, rel):
+        """The epic changed after the yes: check it again and ask the design-review question
+        for the new revision (`find_review` finds none for it)."""
+        conductrec.update(self.flow, step='check', state='running', explain=None,
+                          review_qid=None, check={'file': rel, 'verdict': None, 'decision': None})
+        note(self.flow, f'the epic {rel} changed after its approval',
+             'the conductor checks it again and asks the design-review question again')
+        return None
 
     # the driver questions of the conductor and the stop path -------------------------------
 
@@ -568,8 +578,7 @@ def add_parsers(flow):
     s = flow.add_parser('conduct', help='the conductor of a complex flow (driver_steps = on): '
                                         'runs the design stage with no worker and no chat')
     s.add_argument('--flow', required=True)
-    s.add_argument('--by', default='user', help='who started it (flow-kind, flow-start, '
-                                                'watchdog, user)')
+    s.add_argument('--by', default='user', choices=conductlaunch.BY, help='who started it')
     s.add_argument('--env-file', help='the clean environment of a service-manager start')
     s.add_argument('--launch-method', default='popen', help='how the launcher started this process')
     s.add_argument('--launch-label', default='', help='the job label in the service manager')

@@ -16,7 +16,8 @@ same step and asks no answered prompt again:
     stop_reason     why the stop path ran (state `stopped`)
     restarts        the watchdog starts with no progress in the record (`count_restart`)
     restart_mark    the step fields at the last watchdog start (`progress_mark`)
-    refused         why the watchdog starts the conductor no more (a start by the user clears it)
+    refused         why the watchdog starts the conductor no more (a start that is not by the
+                    watchdog clears it)
     updated         the time of the last write
 
 The record is in the state mirror (`mirror.MIRRORED`). Each change reads it again under its own

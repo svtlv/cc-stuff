@@ -80,7 +80,7 @@ class PromptCase(decisions.DecisionCase):
         return conductprompt.handle(self.flow, SID, waiting or self.waiting(), self.record())
 
     def catch_up(self, waiting=None):
-        return conductprompt.catch_up(self.flow, self.record(), waiting)
+        return conductprompt.catch_up(self.flow, self.record(), SID, waiting)
 
     def handled(self):
         return self.record().get('handled', {})  # no record yet: nothing handled
@@ -136,26 +136,33 @@ class PromptCase(decisions.DecisionCase):
 
 
 class Keys(unittest.TestCase):
-    """handled_key: the prompt id and the hash of answers.prompt_key."""
+    """handled_key: the session id, the prompt id and the hash of answers.prompt_key."""
 
-    def test_the_key_has_the_id_and_a_hash(self):
-        key = conductprompt.handled_key(dict(CHOICE, id=5))
-        number, digest = key.split(':')
-        self.assertEqual(number, '5')
+    def test_the_key_has_the_session_the_id_and_a_hash(self):
+        key = conductprompt.handled_key(SID, dict(CHOICE, id=5))
+        sid, number, digest = key.split(':')
+        self.assertEqual((sid, number), (SID, '5'))
         self.assertRegex(digest, '^[0-9a-f]{40}$')
-        self.assertEqual(key, conductprompt.handled_key(dict(CHOICE, id=5, deadline=9)))
+        self.assertEqual(key, conductprompt.handled_key(SID, dict(CHOICE, id=5, deadline=9)))
 
     def test_a_repeated_identical_prompt_with_a_new_id_has_a_new_key(self):
-        first = conductprompt.handled_key(dict(CHOICE, id=5))
-        again = conductprompt.handled_key(dict(CHOICE, id=9))
+        first = conductprompt.handled_key(SID, dict(CHOICE, id=5))
+        again = conductprompt.handled_key(SID, dict(CHOICE, id=9))
         self.assertNotEqual(first, again)
-        self.assertEqual(first.split(':')[1], again.split(':')[1])
+        self.assertEqual(first.split(':')[2], again.split(':')[2])
+
+    def test_the_same_prompt_id_in_a_resumed_session_has_a_new_key(self):
+        """A resumed session counts its seq from 0 again: its prompt is not the old one."""
+        first = conductprompt.handled_key(SID, dict(CHOICE, id=5))
+        resumed = conductprompt.handled_key('20261210-110000-plan-e2e2', dict(CHOICE, id=5))
+        self.assertNotEqual(first, resumed)
 
     def test_another_text_or_option_has_another_hash(self):
-        base = conductprompt.handled_key(dict(CHOICE, id=5))
+        base = conductprompt.handled_key(SID, dict(CHOICE, id=5))
         for change in ({'question': 'Which cache?'}, {'options': ['SQLite', 'Redis']}):
             with self.subTest(change=change):
-                self.assertNotEqual(base, conductprompt.handled_key(dict(CHOICE, id=5, **change)))
+                self.assertNotEqual(
+                    base, conductprompt.handled_key(SID, dict(CHOICE, id=5, **change)))
 
     def test_the_kind_of_each_prompt(self):
         review = {'step': 'pick', 'default': {'answer': REVIEW_SAME, 'reason': 'x'}}
@@ -189,11 +196,11 @@ class QuestionPrompts(PromptCase):
         self.assertEqual((rec['event'], rec['subject']),
                          ('design-prompt', {'session': SID, 'prompt': str(w['id'])}))
         self.assertIn('Which store should the cache use?', Path(rec['job']).read_text())
-        self.assertEqual(self.handled(), {conductprompt.handled_key(w): ref})
+        self.assertEqual(self.handled(), {conductprompt.handled_key(SID, w): ref})
         self.model_answers(ref, 1, 'the repository already uses SQLite')
         self.sup.proc.stdin.write.assert_called_with(b'1\n')  # the runner got the answer
         self.assertIsNone(self.waiting())
-        self.assertEqual(self.catch_up(), [{'did': 'answered', 'key': conductprompt.handled_key(w),
+        self.assertEqual(self.catch_up(), [{'did': 'answered', 'key': conductprompt.handled_key(SID, w),
                                             'ref': ref}])
         [entry] = self.flow_entries(trivial=True)
         self.assertEqual((entry['kind'], entry['by'], entry['text'], entry['reason']),
@@ -215,7 +222,7 @@ class QuestionPrompts(PromptCase):
         ref = self.handle()['ref']
         qid = self.model_asks(ref)
         out = self.handle()
-        self.assertEqual(out, {'did': 'asked', 'key': conductprompt.handled_key(w), 'ref': ref,
+        self.assertEqual(out, {'did': 'asked', 'key': conductprompt.handled_key(SID, w), 'ref': ref,
                                'qid': qid})
         q = next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
         self.assertEqual((q['state'], q['session'], q['prompt_id'], q['recommend']['summary']),
@@ -232,7 +239,7 @@ class QuestionPrompts(PromptCase):
             self.assertEqual((again['did'], again['ref']), ('decision', first['ref']))
         self.assertEqual(len(self.launch.calls), 1)
         self.assertEqual(self.decision_refs(), ['d1'])
-        self.assertEqual(list(self.handled()), [conductprompt.handled_key(w)])
+        self.assertEqual(list(self.handled()), [conductprompt.handled_key(SID, w)])
 
     def test_a_kill_between_the_start_and_the_record_starts_no_second_decision(self):
         self.ask()
@@ -315,7 +322,7 @@ class GaveUp(PromptCase):
         ref = self.handle()['ref']
         qid = self.model_gives_up(ref)
         out = self.handle()
-        self.assertEqual(out, {'did': 'gave-up', 'key': conductprompt.handled_key(w),
+        self.assertEqual(out, {'did': 'gave-up', 'key': conductprompt.handled_key(SID, w),
                                'ref': ref, 'qid': qid})
         q = next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
         self.assertEqual((q['from'], q['options']), ('driver', decide.OPTIONS))
@@ -325,9 +332,9 @@ class GaveUp(PromptCase):
         w, ref, qid = self.gave_up()
         questions.answer(qid, choice=1)
         out = self.handle()
-        self.assertEqual(out, {'did': 'stop', 'key': conductprompt.handled_key(w), 'ref': ref,
+        self.assertEqual(out, {'did': 'stop', 'key': conductprompt.handled_key(SID, w), 'ref': ref,
                                'qid': qid, 'reason': 'design decision stopped'})
-        self.assertEqual(self.handled(), {conductprompt.handled_key(w): ref})
+        self.assertEqual(self.handled(), {conductprompt.handled_key(SID, w): ref})
         self.assertEqual(self.decision_refs(), ['d1'])
 
     def test_try_again_starts_one_new_decision(self):
@@ -337,7 +344,7 @@ class GaveUp(PromptCase):
         out = self.handle()
         self.assertEqual((out['did'], out['old']), ('retry', ref))
         self.assertEqual(self.decision_refs(), ['d1', 'd2'])
-        self.assertEqual(self.handled(), {conductprompt.handled_key(w): out['ref']})
+        self.assertEqual(self.handled(), {conductprompt.handled_key(SID, w): out['ref']})
         self.assertEqual(len(self.launch.calls), starts + 1)
         self.assertEqual(self.decision(ref)['outcome'], 'gave-up')  # the old one stays
         for _ in range(2):
@@ -353,7 +360,7 @@ class GaveUp(PromptCase):
         with mock.patch.object(conductprompt, 'remember', side_effect=Killed):
             with self.assertRaises(Killed):
                 self.handle()
-        self.assertEqual(self.handled(), {conductprompt.handled_key(w): ref})
+        self.assertEqual(self.handled(), {conductprompt.handled_key(SID, w): ref})
         out = self.handle()  # the restart reads the old ref and finds the new decision
         self.assertEqual((out['did'], out['ref']), ('retry', f'{self.flow}.d2'))
         self.assertEqual(self.decision_refs(), ['d1', 'd2'])
@@ -377,7 +384,7 @@ class GaveUp(PromptCase):
         self.sup.process_inbox()
         self.assertIsNone(self.waiting())
         self.assertEqual(self.catch_up(), [{'did': 'cancelled', 'key':
-                                            conductprompt.handled_key(w), 'ref': ref,
+                                            conductprompt.handled_key(SID, w), 'ref': ref,
                                             'qid': qid}])
         q = next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
         self.assertEqual(q['state'], 'cancelled')
@@ -413,7 +420,7 @@ class Drafts(PromptCase):
                          (SID, w['id'], 'accept'))
         self.assertEqual(Path(q['details_file']), (self.sdir / 'draft-problems.md').resolve())
         self.assertIn('format problems', q['reason'])
-        self.assertEqual(self.handled(), {conductprompt.handled_key(w): q['qid']})
+        self.assertEqual(self.handled(), {conductprompt.handled_key(SID, w): q['qid']})
         self.assertEqual(self.launch.calls, [])  # no model
 
     def test_a_draft_with_a_question_is_not_added_again(self):
@@ -443,7 +450,7 @@ class Defaults(PromptCase):
         self.assertEqual((message['summary'], message['by'], message['prompt_id']),
                          (default['answer'], 'autopilot', w['id']))
         self.assertEqual(message['reason'], f"took the default: {default['reason']}")
-        self.assertEqual(self.handled(), {conductprompt.handled_key(w): 'default'})
+        self.assertEqual(self.handled(), {conductprompt.handled_key(SID, w): 'default'})
         [entry] = self.flow_entries(session=SID, prompt=w['id'])
         self.assertEqual((entry['by'], entry['kind']), ('autopilot', 'decision'))
         self.assertTrue(entry['text'].endswith(f"→ {default['answer']}"))

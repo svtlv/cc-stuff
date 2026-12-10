@@ -99,7 +99,7 @@ def driver_steps(repo=None):
     missing key or any other value is off. It is an internal switch, so the config template has
     no line for it, until Story 14 turns it on by default.
     """
-    values = autopilot_config(None, repo) if repo else autopilot_config(None)
+    values = autopilot_config(None, repo)
     return (values.get('driver_steps') or '').strip().lower() == 'on'
 
 

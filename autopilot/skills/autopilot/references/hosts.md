@@ -216,8 +216,9 @@ in `report.md`). Find the skill in this order:
    exists next to this plugin (`<autopilot-skill-dir>/../../../code-explainer/`)
    and follow it.
 3. Otherwise write the compact built-in report. Do this also when the skill
-   says that one of its sibling skills is missing. The report has the same
-   layout:
+   says that one of its sibling skills is missing. The conductor
+   (`driver_steps = on`) always writes this report for the explanation of an
+   epic (`epicexplain.py`), with no model. The report has the same layout:
 
    ````markdown
    # <plain title>
