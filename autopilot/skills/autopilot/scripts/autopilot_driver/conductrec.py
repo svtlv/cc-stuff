@@ -14,7 +14,7 @@ same step and asks no answered prompt again:
     review_qid      the design-review question
     ask             the open driver question of the conductor: {qid, why, session}
     stories         story id: the story record of the story stages (Story 11, `story`):
-                        stage         worktree | plan | run | ran | ended
+                        stage         worktree | plan | run | ran | ci | merge | ended
                         plan_session  the plan session of the story (`guard.newest` follows it)
                         plan_file     the plan file of the done plan session
                         run_session   the run session of the story (`guard.newest` follows it)
@@ -27,6 +27,12 @@ same step and asks no answered prompt again:
                                       answer: [question, answer] of that follow-up, retried: the
                                       `Try the decision again` starts, grant: `Try again` of the
                                       driver question allows one more start} (`conductfail`)
+                        ci            the CI wait of the pull request (Story 12): {url, t, checks}
+                        fix           event (`ci-failed`, `merge-conflict`): its decision cycle,
+                                      {refs: its decisions, answered, answer, base: the attempts
+                                      of the cycles before, exhausted: the limit is reached}
+    epic            the end of the epic (Story 12): {pr: its pull request, ask: the open driver
+                    question of the epic step, {qid, why}}
     stop_reason     why the stop path ran (state `stopped`)
     restarts        the watchdog starts with no progress in the record (`count_restart`)
     restart_mark    the step fields at the last watchdog start (`progress_mark`)
@@ -63,16 +69,16 @@ STATES = ('running', 'waiting', 'done', 'stopped')
 FINAL = ('done', 'stopped')  # a record that no restart continues
 DEFAULTS = {'pid': None, 'token': None, 'state': 'running', 'stage': None, 'step': None,
             'design_session': None, 'superseded': [], 'handled': {}, 'check': None,
-            'explain': None, 'review_qid': None, 'ask': None, 'stories': {},
+            'explain': None, 'review_qid': None, 'ask': None, 'stories': {}, 'epic': None,
             'stop_reason': None, 'restarts': 0, 'restart_mark': None, 'refused': None,
             'updated': None}
 # the step fields: a start of the conductor that changes none of them made no progress
 PROGRESS = ('state', 'stage', 'step', 'design_session', 'superseded', 'handled', 'check',
-            'explain', 'review_qid', 'ask', 'stories')
-STORY_STAGES = ('worktree', 'plan', 'run', 'ran', 'ended')
+            'explain', 'review_qid', 'ask', 'stories', 'epic')
+STORY_STAGES = ('worktree', 'plan', 'run', 'ran', 'ci', 'merge', 'ended')
 STORY_DEFAULTS = {'stage': 'worktree', 'plan_session': None, 'plan_file': None,
                   'run_session': None, 'superseded': [], 'ask': None, 'limit_rule': None,
-                  'decision': None, 'failed': {}}
+                  'decision': None, 'failed': {}, 'ci': None, 'fix': {}}
 
 
 def path(flow):

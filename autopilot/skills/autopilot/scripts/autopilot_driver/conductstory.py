@@ -5,14 +5,14 @@ stories of the epic. `conduct(conductor, rec, info)` is one pass of the step `st
 `advance` makes one pass over them, with no worker, no chat and no model of its own:
 
     ready story ──► worktree ──► plan ──────────────────────► run ──────────► ran
-    (ready_steps)   open_step    plan session, its prompts    run session     waits for the
-         │              │        (conductprompt, kind PLAN),  (start_run)     merge (Story 12)
+    (ready_steps)   open_step    plan session, its prompts    run session     conductend: the
+         │              │        (conductprompt, kind PLAN),  (start_run)     end stages (Story 12)
          │              │        plan check of its plan file      │ failed
          │              ▼                 ▼                       ▼
          │      driver question: Stop the flow, and    conductfail: the limit rule or a
          │      Try again or Plan again                `run-failed` decision
          ▼
-    a story that is done, failed or blocked in flow.json: stage `ended`
+    a story that ended in flow.json (`conductend.ended`): stage `ended`
 
 Note: each box is one stage of the story record (`conductrec.story`). A pass does one step of
 each story, so a conductor that starts again continues each story at the stage of its record.
@@ -45,17 +45,15 @@ Rules:
   followed.
 - After each pass `conduct` sets the claim `driver` (`plan` while a story plans and no story
   runs, else `run`) and the watch leases of the newest plan or run session of each story.
-- The end rule: the record is `done` only when each story is `done`, `failed` or `blocked` in
-  `flow.json`. Else it is `waiting` (`running` when a story record changed in the pass), and
-  the process polls: a story in `ran` waits for its merge, a queued story for its dependency.
-  The rule reads `flow.json` again after the pass, so a story that a merge ended during the
-  pass gets the stage `ended` before the record is `done`.
+- The end rule (`conductend`): the record is `done` only when each story ended in `flow.json`.
+  Else it is `waiting` (`running` when a story record changed in the pass), and the process
+  polls. The rule reads `flow.json` again after the pass, so a story that a merge ended during
+  the pass gets the stage `ended` before the record is `done`.
 - The conductor reads the sessions through their `state.json` only. It calls no `wake.deliver`.
 
-Layer: it imports `common`, `conductfail`, `conductprompt`, `conductrec`, `decide`,
-`flowdone`, `flows`, `guard`, `plancheck`, `plancmd`, `questions`, `runcmd`, `steps` and
-`watch`. Only
-`conductor` imports it.
+Layer: it imports `common`, `conductend`, `conductfail`, `conductheal`, `conductprompt`,
+`conductrec`, `decide`, `flowdone`, `flows`, `guard`, `plancheck`, `plancmd`, `questions`,
+`runcmd`, `steps` and `watch`. Only `conductor` imports it.
 """
 import contextlib
 import functools
@@ -64,8 +62,8 @@ from pathlib import Path
 import sys
 
 from . import (
-    common, conductfail, conductheal, conductprompt, conductrec, decide, flowdone, flows, guard,
-    plancheck, plancmd, questions, runcmd, steps)
+    common, conductend, conductfail, conductheal, conductprompt, conductrec, decide, flowdone,
+    flows, guard, plancheck, plancmd, questions, runcmd, steps)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the sender of a driver question of the conductor: `driver`
@@ -74,10 +72,9 @@ PLAN = conductprompt.PLAN
 STOP_FLOW, TRY_AGAIN, PLAN_AGAIN = 'Stop the flow', 'Try again', 'Plan again'
 RESUMED = 'I resumed the run'   # the user resumed a stopped or failed run (AP resume)
 GO_ON = (TRY_AGAIN, PLAN_AGAIN, RESUMED)  # the answers that do not stop the flow
-ENDED = ('done', 'failed', 'blocked')  # a story of flow.json that needs no stage any more
-AFTER_WORKTREE = ('plan', 'run', 'ran')  # the stages of a story that left `queued` in flow.json
+# the stages of a story that left `queued` in flow.json
+AFTER_WORKTREE = ('plan', 'run', 'ran', 'ci', 'merge')
 USABLE = ('ready', 'warnings')  # the verdicts of `plan check` that the runner can run
-STORIES_RAN = 'the stories ran'  # the note of the end rule
 ASKS = {  # why: (options, reason)
     'worktree': ([STOP_FLOW, TRY_AGAIN],
                  'the worktree of the story did not open; the flow decision log has the reason'),
@@ -144,8 +141,9 @@ def conduct(conductor, rec, info):
         return out
     fresh = conductrec.read(flow) or {}
     now = flows.load_flow(flow) or info  # a merge can come after the read of the pass
-    if all_ended(now):
-        return finish(conductor, now)
+    if conductend.all_ended(now):
+        held = conductend.epic(conductor, now)
+        return conductend.finish(conductor, now) if held is True else held
     stories = fresh.get('stories') or {}
     leases.claim(claim_stage(stories))
     leases.watch_set(watched(stories))
@@ -173,29 +171,6 @@ def watched(stories):
         if field and s.get(field):
             out.add(guard.newest(s[field], metas))
     return out
-
-
-def all_ended(info):
-    """True when every story of the flow is done, failed or blocked in flow.json."""
-    found = (info or {}).get('steps') or {}
-    return bool(found) and all((s.get('state') or 'queued') in ENDED for s in found.values())
-
-
-def finish(conductor, info):
-    """The end rule: every story ended, so the record is `done` and the process ends. The stage
-    of each story that ended after the read of the pass becomes `ended` first. The note comes
-    next: a kill before the record write writes it no second time."""
-    flow = conductor.flow
-    stories = (conductrec.read(flow) or {}).get('stories') or {}
-    for sid, step in sorted(((info or {}).get('steps') or {}).items()):
-        if sid in stories:
-            end_stage(flow, sid, conductrec.story({'stories': stories}, sid), step)
-    if not conductprompt.logged(flow, kind='note', text=STORIES_RAN):
-        note(flow, STORIES_RAN, 'every story is done, failed or blocked in flow.json')
-    conductrec.update(flow, state='done', step='done')
-    conductor.leases.end_all()
-    conductor.leases.release()
-    return conductor.result('done')
 
 
 def unhold(flow, rec):
@@ -258,7 +233,8 @@ def begin(flow, sid, story, again, ready=True):
                          qid=asked)
     story = conductrec.update_story(flow, sid, stage='worktree', plan_session=None,
                                     plan_file=None, run_session=None, ask=None, decision=None,
-                                    limit_rule=None, superseded=superseded)
+                                    limit_rule=None, superseded=superseded,
+                                    **conductend.renewed(story))
     note(flow, f'the conductor starts story {sid}' + (' again' if again else ''),
          'the story is ready: its dependencies are done and a slot is free' if ready
          else 'the story is queued again: it waits for its dependencies and a free slot')
@@ -268,8 +244,10 @@ def begin(flow, sid, story, again, ready=True):
 def visit(conductor, sid, step, story, rec, info, ready):
     """One step of the story sid; None, or the result of the stop path."""
     flow = conductor.flow
-    if end_stage(flow, sid, story, step):
+    if conductend.end_stage(flow, sid, story, step):
         return None
+    if conductend.owns(story):
+        return conductend.visit(conductor, sid, step, story, rec, info)
     if story['ask']:
         return wait_ask(conductor, sid, story)
     if story['stage'] == 'worktree':
@@ -278,20 +256,7 @@ def visit(conductor, sid, step, story, rec, info, ready):
         return plan(conductor, sid, step, story, rec, info)
     if story['stage'] == 'run':
         return run(conductor, sid, step, story, rec, info)
-    return None  # `ran`: the story waits for its merge (Story 12)
-
-
-def end_stage(flow, sid, story, step):
-    """True when the story is done, failed or blocked in flow.json; its stage becomes `ended`
-    (once, with a note)."""
-    state = step.get('state') or 'queued'
-    if state not in ENDED:
-        return False
-    if story['stage'] != 'ended':
-        conductrec.update_story(flow, sid, stage='ended')
-        note(flow, f'story {sid} is {state}: the conductor ends its stages',
-             'the state of the story in flow.json')
-    return True
+    return None
 
 
 # the worktree ----------------------------------------------------------------------------------

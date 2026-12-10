@@ -25,9 +25,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    answers, common, conductfail, conductheal, conductprompt, conductrec, conductstory, control, decide, flows,
-    flowtext, flowwatch, guard, handoff, journal, plancmd, questions, recover, runcmd, sessions, steps,
-    supervisor, timing, waiting, wake)
+    answers, common, conductend, conductfail, conductheal, conductprompt, conductrec, conductstory, control,
+    decide, flows, flowtext, flowwatch, guard, handoff, journal, plancmd, questions, recover, runcmd,
+    sessions, steps, supervisor, timing, waiting, wake, watchdogjob)
 import test_autopilot_conductor as conductor_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import FakeProc, Killed  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -1133,7 +1133,7 @@ class Conducted(StoryCase):
         return common.read_json(self.state / 'sessions' / name / 'worker.json', {}) or {}
 
     def stories_ran(self):
-        return self.flow_entries(kind='note', text=conductstory.STORIES_RAN)
+        return self.flow_entries(kind='note', text=conductend.STORIES_RAN)
 
     def to_run_by_steps(self, sid='1'):
         """The passes of the conductor up to the run of story sid; its run session."""
@@ -1195,7 +1195,7 @@ class Conducted(StoryCase):
             kind='note', text='story 1 is done: the conductor ends its stages')), 1)
         self.assertEqual(len(self.stories_ran()), 1)
         self.assertEqual(self.step(), {'flow': self.flow, 'conductor': 'done'})
-        self.assertEqual(len(self.flow_entries(kind='note', text=conductstory.STORIES_RAN)), 1)
+        self.assertEqual(len(self.flow_entries(kind='note', text=conductend.STORIES_RAN)), 1)
 
     def test_the_claim_has_the_stage_plan_then_run(self):
         self.step()
@@ -1238,6 +1238,137 @@ class Conducted(StoryCase):
         held = sorted(call.args[1] for call in unhold.call_args_list
                       if len(call.args) > 3 and call.args[3] is conductprompt.PLAN)
         self.assertEqual(held, sorted(self.story(sid)['plan_session'] for sid in ('1', '3')))
+
+
+class EndRule(StoryCase):
+    """`conductend`: which story ended, and which story it takes over from `conductstory`."""
+
+    def setUp(self):
+        super().setUp()
+        conductrec.update(self.flow, stage='stories', step='stories', state='running')
+
+    def end_stages_on(self):
+        """The end stages run in this test, as with no test-only variable."""
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(conductend.SWITCH)
+
+    def ran(self, sid='1'):
+        """Story sid with a done run: the stage `ran`."""
+        self.end(self.to_run(sid))
+        self.advance()
+        self.assertEqual(self.story(sid)['stage'], 'ran')
+
+    def test_a_story_that_a_conflict_blocked_has_not_ended(self):
+        conflict = {'state': 'blocked', 'conflicts': ['a.py']}
+        for step, ended, conflicted in (
+                ({}, False, False), ({'state': 'queued'}, False, False),
+                ({'state': 'running', 'conflicts': ['a.py']}, False, False),
+                ({'state': 'merging'}, False, False), ({'state': 'done'}, True, False),
+                ({'state': 'failed'}, True, False), ({'state': 'blocked'}, True, False),
+                ({'state': 'blocked', 'conflicts': []}, True, False), (conflict, False, True)):
+            with self.subTest(step=step):
+                self.assertEqual((conductend.ended(step), conductend.conflicted(step)),
+                                 (ended, conflicted))
+        for info, ended in ((None, False), ({}, False), ({'steps': {}}, False),
+                            ({'steps': {'1': {'state': 'done'}, '2': conflict}}, False),
+                            ({'steps': {'1': {'state': 'done'}, '2': {'state': 'blocked'}}}, True)):
+            with self.subTest(info=info):
+                self.assertEqual(conductend.all_ended(info), ended)
+
+    def test_a_conflicted_story_keeps_its_stage_and_the_flow_goes_on(self):
+        self.ran()
+        flows.set_step(self.flow, '3', 'failed', reason='by hand')
+        flows.set_step(self.flow, '1', 'blocked', reason='the merge has conflicts',
+                       extra={'conflicts': ['a.py']})
+        self.assertEqual(self.states(), {'1': 'blocked', '2': 'blocked', '3': 'failed'})
+        self.assertIsNone(self.conductor.step())
+        self.assertIsNone(self.conductor.step())
+        self.assertEqual((self.story('1')['stage'], self.story('3')['stage']), ('ran', 'ended'))
+        self.assertEqual(self.record()['state'], 'waiting')
+        flows.record_step(self.flow, '1', drop=('conflicts',))  # blocked by hand: it ended
+        self.assertEqual(self.conductor.step(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual(self.story('1')['stage'], 'ended')
+
+    def test_the_switch_works_for_a_state_root_in_a_temp_folder_only(self):
+        tmp = Path(self.tmp.name)
+        with mock.patch.object(watchdogjob, 'temp_folders', return_value=[str(tmp / 'temp')]):
+            self.assertFalse(conductend.enabled(tmp / 'temp' / 'state'))
+            self.assertTrue(conductend.enabled(tmp / 'home' / 'state'))  # a user environment
+            self.assertTrue(conductend.enabled())  # the state root of this test
+            with mock.patch.dict(os.environ, {conductend.SWITCH: 'on'}):
+                self.assertTrue(conductend.enabled(tmp / 'temp' / 'state'))
+        self.assertFalse(conductend.enabled())
+        self.end_stages_on()
+        self.assertTrue(conductend.enabled())
+
+    def test_it_owns_the_end_stages_and_its_own_questions(self):
+        def story(stage, why=None):
+            ask = {'qid': 'q-1', 'why': why, 'session': None} if why else None
+            return dict(conductrec.story(None, '1'), stage=stage, ask=ask)
+        self.assertFalse(set(conductend.WHYS) & set(conductstory.ASKS))
+        self.assertTrue(set(conductend.STAGES) <= set(conductrec.STORY_STAGES))
+        for stage in conductend.STAGES:
+            self.assertFalse(conductend.owns(story(stage)))  # the switch is off
+            self.assertFalse(conductend.owns(story(stage, 'merge')))
+        self.end_stages_on()
+        for stage in conductrec.STORY_STAGES:
+            with self.subTest(stage=stage):
+                self.assertEqual(conductend.owns(story(stage)), stage in conductend.STAGES)
+                for why in conductstory.ASKS:
+                    self.assertFalse(conductend.owns(story(stage, why)))
+                for why in conductend.WHYS:
+                    self.assertTrue(conductend.owns(story(stage, why)))
+
+    def test_a_pass_hands_its_stories_over_before_the_question_of_the_story(self):
+        self.ran()
+        stop = {'flow': self.flow, 'conductor': 'stopped'}
+        with mock.patch.object(conductend, 'visit', return_value=stop) as visit, \
+                mock.patch.object(conductstory, 'wait_ask') as wait_ask:
+            self.assertIsNone(self.advance())  # the switch is off: `ran` waits for a merge by hand
+            visit.assert_not_called()
+            self.end_stages_on()
+            self.assertEqual(self.advance(), stop)
+            self.assertEqual(visit.call_args.args[:2], (self.conductor, '1'))
+            conductrec.update_story(self.flow, '1', stage='merge',
+                                    ask={'qid': 'q-1', 'why': 'merge', 'session': None})
+            self.assertEqual(self.advance(), stop)
+            wait_ask.assert_not_called()
+        self.assertIsNone(self.advance())  # no end stage has work yet
+        self.assertEqual(self.story('1')['stage'], 'merge')
+
+    def test_the_epic_step_holds_the_end_of_the_record(self):
+        self.advance()
+        for sid in ('1', '3'):
+            flows.set_step(self.flow, sid, 'failed', reason='by hand')
+        stop = {'flow': self.flow, 'conductor': 'stopped'}
+        with mock.patch.object(conductend, 'epic', side_effect=[None, stop]) as epic:
+            self.assertIsNone(self.conductor.step())  # its question waits
+            self.assertEqual(self.record()['state'], 'running')
+            self.assertEqual(self.conductor.step(), stop)
+        self.assertEqual(epic.call_args.args[0], self.conductor)
+        self.assertEqual(self.flow_entries(kind='note', text=conductend.STORIES_RAN), [])
+        self.assertEqual(self.conductor.step(), {'flow': self.flow, 'conductor': 'done'})
+
+    def test_a_story_queued_again_at_an_end_stage_starts_again_with_clean_fields(self):
+        for stage in ('ci', 'merge'):
+            self.assertTrue(conductstory.requeued({'state': 'queued'}, {'stage': stage}))
+            self.assertFalse(conductstory.requeued({'state': 'running'}, {'stage': stage}))
+        self.ran()
+        fix = {'ci-failed': {'refs': ['d-1', 'd-2'], 'answered': True, 'answer': ['q', 'a'],
+                             'base': 0, 'exhausted': True}}
+        conductrec.update_story(self.flow, '1', stage='ci', fix=fix,
+                                ci={'url': 'https://github.com/o/r/pull/1', 't': 1, 'checks': {}})
+        old = self.story('1')['plan_session']
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        flows.set_step(self.flow, '1', 'queued', reason='by hand')  # no pass between the two
+        self.advance()
+        story = self.story('1')
+        self.assertEqual((story['plan_session'], story['superseded'], story['ci']),
+                         (None, [old], None))
+        # the old decisions stay: the new cycle starts after them
+        self.assertEqual(story['fix'], {'ci-failed': {'refs': ['d-1', 'd-2'], 'base': 2}})
 
 
 class Readers(Conducted):
@@ -1621,7 +1752,7 @@ class Scenario(StoryCase):
         self.assertEqual(self.conductor.step(), {'flow': self.flow, 'conductor': 'done'})
 
     def stories_ran_notes(self):
-        return len(self.flow_entries(kind='note', text=conductstory.STORIES_RAN))
+        return len(self.flow_entries(kind='note', text=conductend.STORIES_RAN))
 
 
 if __name__ == '__main__':
