@@ -67,6 +67,13 @@ class Finished(unittest.TestCase):
                 self.assertTrue(flowdone.flow_finished(info))
                 self.assertFalse(flowdone.flow_finished(dict(info, reopened=1.0)))
 
+    def test_an_early_draft_before_the_last_merge_is_no_end(self):
+        early = dict(self.COMPLEX, epic={'pr': PR, 'published_at': 10.0},
+                     steps={'1': {'state': 'done', 'merged_at': 20.0}, '2': {'state': 'failed'}})
+        self.assertFalse(flowdone.flow_finished(early))
+        late = dict(early, epic={'pr': PR, 'published_at': 30.0})
+        self.assertTrue(flowdone.flow_finished(late))
+
     def test_a_flow_with_work_left_is_not_finished(self):
         work = dict(self.COMPLEX, steps={'1': {'state': 'queued'}})
         for info in (work, dict(self.COMPLEX, epic={}), dict(self.SIMPLE, publish=None), {}):

@@ -18,7 +18,7 @@ from .flows import (
     run_flow_command, set_step, step_id, with_lease)
 from .gitlock import git_lock, publish_lock
 from .publish import NO_TOOL
-from .remotes import remote_sha
+from .remotes import fetch_pushed, remote_sha
 from .steps import (
     NAV, begin_op, commit_paths, git, git_ok, is_ancestor, push_branch, read_text,
     require_checkout, require_epic, require_step, tail)
@@ -130,7 +130,7 @@ def take_remote(flow, sid):
         return
     require_checkout(wt, branch)
     abort_leftover(wt)
-    git(wt, 'fetch', remote, f'refs/heads/{branch}', timeout=300)
+    fetch_pushed(wt, remote, branch)  # from where `remote_sha` read the tip
     code, out = git(wt, 'merge', '--ff-only', tip, timeout=300)
     if code != 0:
         raise FlowError(f'{remote} has the commit {tip[:12]} of {branch}, and {wt} cannot '
@@ -272,8 +272,16 @@ def finish_merge(flow, sid, wt):
         return {'merged_sha': head, 'unblocked': free_dependents(info['steps'], sid)}
 
 
-def merge_step(flow, sid):
+class CommitChanged(FlowError):
+    """The published commit or request of the story is not the one that the caller expected."""
+
+
+def merge_step(flow, sid, expect=None, expect_pr=None):
     """`design merge`: merge the published commit of a story into epic/<slug>; one at a time.
+
+    expect, expect_pr: the commit and the pull request whose checks passed (the conductor). Under
+    the publish lock, another published commit or request raises CommitChanged, and nothing
+    changes: a publish after the checks cannot pass them.
 
     The order is: check the run, store `merging` (begin), merge (--no-ff, the published
     commit, not the local step head), render the table and the README and commit them
@@ -295,7 +303,7 @@ def merge_step(flow, sid):
         settled = settle_pending(flow, sid, ops, held)
         take_remote(flow, sid)
         with publish_lock(flow, sid):
-            out = merge_locked(flow, sid, ops)
+            out = merge_locked(flow, sid, ops, expect, expect_pr)
     return dict(out, settled=settled) if settled else out
 
 
@@ -315,7 +323,8 @@ def settle_pending(flow, sid, ops, guard):
         other = str(other)
         try:
             with journal.adopted(ops, 'merge', other, guard), publish_lock(flow, other):
-                out = merge_locked(flow, other, ops)
+                # only the commit of its journal: a newer publish has had no checks
+                out = merge_locked(flow, other, ops, (record.get('params') or {}).get('sha'))
         except FlowError as exc:
             common.log_decision(
                 common.flow_dir(flow), kind='decision', by='autopilot', op_id=record.get('op_id'),
@@ -341,9 +350,9 @@ def settle_older(flow, sid, old):
         reason='the story was published again after it stopped')
 
 
-def merge_locked(flow, sid, ops):
+def merge_locked(flow, sid, ops, expect=None, expect_pr=None):
     """merge_step while it holds the operation lock of the story (or adopts its journal under
-    git_lock), git_lock and the publish lock of the story."""
+    git_lock), git_lock and the publish lock of the story. expect, expect_pr: see merge_step."""
     info = require_flow(flow)
     epic = require_epic(info)
     step = require_step(info, sid)
@@ -362,6 +371,11 @@ def merge_locked(flow, sid, ops):
     if state == 'done' and not resume:
         return dict(result, state='done', already=True, merged_sha=step.get('merged_sha'),
                     ready=ready_steps(info), cleanup=clean_story(flow, sid))
+    if (expect and sha != expect) or (expect_pr and step.get('pr') != expect_pr):
+        # before any change: the caller starts its checks again
+        raise CommitChanged(f'story {sid} has the published commit {str(sha)[:12]} and the '
+                            f"request {step.get('pr')}, and the checks belong to "
+                            f'{str(expect)[:12]} and {expect_pr}')
     require_checkout(wt, branch)  # before the abort: another branch has its own merge
     abort_leftover(wt)
     retry = state == 'merging' and bool(sha) and step.get('merging_sha') == sha

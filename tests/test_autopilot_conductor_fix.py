@@ -37,6 +37,8 @@ class FixCase(fail_tests.FailCase):
     def setUp(self):
         super().setUp()
         self.asks = []
+        # the publish of the story is complete: a request, and the commit that it pushed
+        flows.record_step(self.flow, '1', pr=PR, published_sha='sha-1')
         self.checks = {'result': 'failed', 'failed': 1, 'total': 2}
         for target, name, value in ((ciwait, 'look_up', lambda url, folder=None: self.checks),
                                     (ciwait, 'POLL_S', 0)):  # failed checks are final at once
@@ -394,6 +396,14 @@ class Limits(FixCase):
                 [entry] = self.flow_entries(
                     kind='note', text=f'no fix attempt is left for the event {event} of story 1')
                 self.assertEqual(entry['reason'], 'the 2 fix attempts of this cycle are used')
+
+    def test_a_cycle_is_idle_before_its_first_attempt_and_at_its_limit_only(self):
+        self.assertTrue(conductfix.idle(self.story('1')))
+        self.assertEqual(self.handle(), WAIT)  # the first attempt runs
+        self.assertFalse(conductfix.idle(self.story('1')))
+        self.two_attempts(CI)
+        self.assertEqual(self.handle(), WAIT)  # the limit
+        self.assertTrue(conductfix.idle(self.story('1')))
 
     def test_a_kill_before_the_limit_question_asks_it_in_the_next_pass(self):
         self.two_attempts()

@@ -187,6 +187,39 @@ def handle(conductor, sid, story, event, subject, text, ask, gone=None):
     return gave_up(conductor, event, view, attempt)
 
 
+def checked(flow, sid, story):
+    """(commit, request) that the newest `ci-failed` decision read before it checked the fix, or
+    the published ones now when no decision has them (the cause went away). A publish after the
+    check is no part of it: the merge refuses another commit or another request."""
+    ref = (entry_of(story, CI)['refs'] or [None])[-1]
+    try:
+        rec = decide.read_record(*decide.parse_ref(ref)) if ref else {}
+    except decide.DecisionError:
+        rec = {}
+    if rec.get('sha'):
+        return rec['sha'], rec.get('checked_pr')
+    step = ((flows.load_flow(flow) or {}).get('steps') or {}).get(sid) or {}
+    return step.get('published_sha'), step.get('pr')
+
+
+def keep_sha(view):
+    """Put the commit and the request that a check of the retry read (`sha`, `checked_pr` of the
+    view) into the saved decision: `checked` reads them there, so a publish after the check is no
+    part of the checked fix."""
+    flow, did = decide.parse_ref(view['ref'])
+    with decide.record_lock(flow, did):
+        rec = decide.read_record(flow, did)
+        rec['sha'], rec['checked_pr'] = view.get('sha'), view.get('checked_pr')
+        decide.save(rec)
+
+
+def idle(story):
+    """True when no fix attempt of the `ci-failed` cycle can be open: it has no attempt yet, or its
+    limit is reached (the last decision is settled then)."""
+    entry = entry_of(story, CI)
+    return not used(entry) or entry['exhausted']
+
+
 def read_after(story, view):
     """True when the CI record of the story is newer than the model of the decision: its result
     belongs to the fix."""
@@ -255,7 +288,9 @@ def gave_up(conductor, event, view, attempt):
         return WAIT
     if conductprompt.chosen(q) != conductprompt.RETRY:
         return conductor.stop(f'{event} decision stopped')
+    view = dict(view)
     fixed, problem = decidecheck.check(view, {'outcome': 'fixed'})
     if fixed:
+        keep_sha(view)
         return FIXED
     return USER if problem in decidecheck.NEEDS_USER else attempt()

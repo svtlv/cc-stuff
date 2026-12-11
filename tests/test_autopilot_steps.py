@@ -23,8 +23,8 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, netwait,
-    plancmd, publish, remotes, questions, runcmd, sessions, steps, worktree)
+    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flowdone, flows,
+    netwait, plancmd, publish, remotes, questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -1967,6 +1967,39 @@ class Merge(EpicRepo):
         self.assertEqual(self.states(flow), {'1': 'done', '2': 'done', '3': 'done'})
 
 
+    def test_the_merge_of_a_story_never_finishes_another_journal_for_a_newer_commit(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        self.story(flow, '2', {'b.txt': 'b\n'})
+        with unittest.mock.patch.object(epicmerge, 'merge_commit', side_effect=Interrupted):
+            with self.assertRaises(Interrupted):
+                epicmerge.merge_step(flow, '1')
+        info = self.flow_json(flow)  # a publish of story 1 after its checks: no check saw it
+        info['steps']['1']['published_sha'] = 'f' * 40
+        self.edit_flow_json(flow, steps=info['steps'])
+        tip = self.remote_sha(EPIC)
+        out = epicmerge.merge_step(flow, '2')
+        [other] = out['settled']
+        self.assertEqual(other['step'], '1')
+        self.assertIn('checks belong to', other['error'])
+        self.assertEqual(self.states(flow)['1'], 'merging')
+        self.assertEqual(len(self.merges(flow)), 1)  # the merge of story 2 only
+        self.assertNotEqual(self.remote_sha(EPIC), tip)
+
+    def test_a_merge_refuses_a_request_that_the_checks_did_not_read(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        step = self.flow_json(flow)['steps']['1']
+        before, tip = self.states(flow)['1'], self.remote_sha(EPIC)
+        other = 'https://github.com/o/r/pull/99'
+        self.assertNotEqual(step.get('pr'), other)
+        with self.assertRaises(epicmerge.CommitChanged):  # the commit is the same: the request not
+            epicmerge.merge_step(flow, '1', step['published_sha'], other)
+        self.assertEqual((self.states(flow)['1'], self.remote_sha(EPIC), self.merges(flow)),
+                         (before, tip, []))
+        out = epicmerge.merge_step(flow, '1', step['published_sha'], step.get('pr'))
+        self.assertEqual(out['state'], 'done')
+
     def test_a_merge_retry_needs_the_pr_that_a_later_publish_lost(self):
         flow, _ = self.start()
         _, name = self.story(flow, '1', {'a.txt': 'a\n'})
@@ -2776,6 +2809,26 @@ class FinalPullRequest(EpicRepo):
             again = steps.publish_epic(flow)
         self.assertEqual((again['pr']['created'], again['pr']['url']),
                          (False, 'https://github.com/o/r/pull/7'))
+
+    def test_a_story_that_merges_before_the_save_leaves_the_draft_unpublished(self):
+        flow, _ = self.start()
+        real = steps.open_pr
+
+        def merged_meanwhile(*args, **kwargs):  # the last merge comes after git_lock is released
+            out = real(*args, **kwargs)
+            self.set_done(flow, '1', '2', '3')
+            return out
+
+        with unittest.mock.patch.object(steps, 'open_pr', merged_meanwhile):
+            out = steps.publish_epic(flow)
+        info = self.flow_json(flow)
+        self.assertEqual((out['draft'], out['flow_done'], info['state']), (True, False, 'active'))
+        self.assertIs(info['epic']['published_all'], False)
+        self.assertFalse(flowdone.epic_published(info))
+        out = steps.publish_epic(flow)  # the next publish has every story: the request is ready
+        info = self.flow_json(flow)
+        self.assertEqual((info['epic']['published_all'], out['flow_done']), (True, True))
+        self.assertTrue(flowdone.epic_published(info))
 
     def test_a_reused_draft_becomes_ready_when_every_story_is_done(self):
         flow, _ = self.start()

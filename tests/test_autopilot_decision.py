@@ -1361,7 +1361,9 @@ class Checks(DecisionCase):
                 self.assertEqual(subject['story'], '2')
 
     def fake_gh(self):
-        """A fake `gh` on PATH that prints the text of the returned file ('error': it fails)."""
+        """A fake `gh` on PATH that prints the text of the returned file ('error': it fails).
+        The publish of story 2 is complete: its request and its commit are in flow.json."""
+        self.edit_flow_json(self.flow, steps={'2': {'pr': PR, 'published_sha': 'sha-2'}})
         fakebin = Path(self.tmp.name) / 'ci-bin'
         fakebin.mkdir()
         python_tool(fakebin / 'gh', FAKE_GH)
@@ -1453,6 +1455,7 @@ class Checks(DecisionCase):
 
     def test_checks_of_a_fix_that_need_the_user_have_their_own_class(self):
         subject = {'story': '2', 'pr': PR}
+        self.edit_flow_json(self.flow, steps={'2': {'pr': PR, 'published_sha': 'sha-2'}})
         for result in ('manual', 'closed'):  # no check failed, so the class is not `checks`
             with self.subTest(result=result), mock.patch.object(ciwait, 'POLL_S', 0), \
                     mock.patch.object(ciwait, 'look_up', return_value={'result': result}):

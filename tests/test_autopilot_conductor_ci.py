@@ -126,7 +126,7 @@ class Records(CiCase):
         conductrec.update_story(FLOW, '1', stage='ran', run_session='r1')
         conductrec.update_story(FLOW, '2', stage='run')
         story = conductci.begin(FLOW, '1', PR)
-        self.assertEqual(story['ci'], {'url': PR, 't': self.clock, 'checks': None})
+        self.assertEqual(story['ci'], {'url': PR, 't': self.clock, 'checks': None, 'sha': None})
         self.assertEqual(self.story(), story)
         self.assertEqual((story['stage'], story['run_session']), ('ran', 'r1'))  # they stay
         self.assertIsNone(self.story('2')['ci'])
@@ -144,14 +144,27 @@ class Records(CiCase):
         self.poll()
         other = PR.replace('/7', '/8')
         self.assertEqual(conductci.begin(FLOW, '1', other)['ci'],
-                         {'url': other, 't': self.clock, 'checks': None})
+                         {'url': other, 't': self.clock, 'checks': None, 'sha': None})
+
+    def test_a_later_commit_of_the_same_request_keeps_the_wait_and_its_commit(self):
+        conductci.begin(FLOW, '1', PR, 'aaa')
+        self.poll()
+        record = conductci.begin(FLOW, '1', PR, 'bbb')['ci']
+        self.assertEqual((record['sha'], record['checks'] is None), ('aaa', False))
+
+    def test_a_record_is_stale_for_another_published_commit_only_when_both_are_known(self):
+        record = {'url': PR, 'sha': 'aaa'}
+        self.assertTrue(conductci.stale(record, 'bbb'))
+        for other, sha in ((record, 'aaa'), (record, None), ({'url': PR, 'sha': None}, 'bbb'),
+                           (None, 'bbb')):
+            self.assertFalse(conductci.stale(other, sha))
 
     def test_a_reset_starts_the_wait_again(self):
         conductci.begin(FLOW, '1', PR)
         self.github(run_check('FAILURE'))
         self.assertEqual(self.poll(), 'failed')
         self.clock += 500
-        new = {'url': PR, 't': self.clock, 'checks': None}
+        new = {'url': PR, 't': self.clock, 'checks': None, 'sha': None}
         for _ in range(2):  # a kill after the reset repeats it
             self.assertEqual(conductci.reset(FLOW, '1')['ci'], new)
         self.github(run_check('SUCCESS'))

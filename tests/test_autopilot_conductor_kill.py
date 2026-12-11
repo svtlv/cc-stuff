@@ -103,7 +103,7 @@ STORY_ENTRY = textwrap.dedent('''\
         return {{'session': name, 'step': sid}}
 
 
-    def merge_step(flow, sid):  # only the end stages call it
+    def merge_step(flow, sid, expect=None, expect_pr=None):  # only the end stages call it
         with flows.edit_flow(flow) as info:
             info['steps'][sid].update(state='done', merged_at=common.now(), cleaned=True)
             flows.free_dependents(info['steps'], sid)

@@ -142,9 +142,12 @@ class EndCase(fail_tests.FailCase):
             flows.record_step(self.flow, sid, cleaned=True, worktree_removed=True)
         return {'removed': not self.kept, 'done': not self.kept, 'kept': list(self.kept)}
 
-    def fake_merge_step(self, flow, sid):
+    def fake_merge_step(self, flow, sid, expect=None, expect_pr=None):
         """`AP design merge`: the merge of the published commit, its conflict or its cleanup."""
         step = flows.load_flow(flow)['steps'][sid]
+        if step['state'] != 'done' and ((expect and step.get('published_sha') != expect)
+                                        or (expect_pr and step.get('pr') != expect_pr)):
+            raise epicmerge.CommitChanged('the published commit is not the checked one')
         self.merges.append((sid, step.get('published_sha'), step['state'], Path.cwd().resolve()))
         if self.merge_results:
             return self.merge_results.pop(0)()
@@ -606,6 +609,110 @@ class Checks(EndCase):
                          ('ended', 2, [ref]))
         self.assertEqual(self.open_questions(), [])
 
+    def test_the_new_ci_record_has_the_commit_that_the_decision_checked(self):
+        ref = self.fail_checks()
+        self.fixed(ref)
+        checked = self.step_info()['published_sha']
+        decide.advance(ref)  # the model ended: the driver reads the commit and checks the fix
+        flows.record_step(self.flow, '1', published_sha='sha-1-later')  # a publish after that
+        self.assertEqual(self.decision(ref)['sha'], checked)
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['ci']['sha']), ('merge', checked))
+        self.advance()  # the merge refuses the commit that nobody checked
+        self.assertEqual((self.stage(), self.story()['ci']['sha'], self.merges),
+                         ('ci', 'sha-1-later', []))
+
+    def test_a_fix_is_refuted_when_a_publish_replaced_the_request_of_the_failed_checks(self):
+        ref = self.fail_checks()
+        self.fixed(ref)
+        flows.record_step(self.flow, '1', pr=request('1', 99), published_sha='sha-1-other')
+        self.checks_pass()  # the checks of the old request would pass: they are no checks of the new
+        decide.advance(ref)
+        rec = self.decision(ref)
+        self.assertEqual(rec.get('problem'), 'new-pr')
+        self.assertEqual(self.merges, [])
+
+    def test_a_fix_is_not_checked_while_a_publish_has_no_request_yet(self):
+        ref = self.fail_checks()
+        self.fixed(ref)
+        flows.record_step(self.flow, '1', published_sha='sha-1-new', drop=publish.NO_PR)
+        with flows.edit_flow(self.flow) as info:  # `record-push` is done, the request is not
+            info['steps']['1'].pop('pr', None)
+        self.checks_pass()  # the old request shows passing checks: they are of no new commit
+        decide.advance(ref)
+        rec = self.decision(ref)
+        self.assertEqual((rec['state'], rec['check'], rec['sha']), ('checking', 'pending', 'sha-1-new'))
+        self.assertEqual(self.merges, [])
+
+    def test_the_retry_of_a_gave_up_decision_merges_only_the_commit_that_it_checked(self):
+        ref = self.fail_checks()
+        qid = self.model_gives_up(ref)
+        self.advance()
+        checked = self.step_info()['published_sha']
+        self.checks_pass()
+        real = ciwait.look_up
+
+        def look_up(*args, **kwargs):
+            found = real(*args, **kwargs)
+            flows.record_step(self.flow, '1', published_sha='sha-1-later')  # a publish meanwhile
+            return found
+
+        self.choose(qid, RETRY)
+        with mock.patch.object(ciwait, 'look_up', side_effect=look_up):
+            self.advance()
+        self.assertEqual(self.decision(ref)['sha'], checked)
+        self.assertEqual((self.stage(), self.story()['ci']['sha']), ('merge', checked))
+        self.advance()  # the merge refuses the commit that nobody checked
+        self.assertEqual((self.stage(), self.story()['ci']['sha'], self.merges),
+                         ('ci', 'sha-1-later', []))
+
+    def test_a_request_that_replaced_the_checked_one_in_the_pass_is_not_merged_unchecked(self):
+        ref = self.fail_checks()
+        self.fixed(ref)
+        real = conductfix.handle
+
+        def handle(*args, **kwargs):
+            out = real(*args, **kwargs)  # the driver checked the fix of the request 11
+            flows.record_step(self.flow, '1', pr=request('1', 99))  # then a publish replaced it
+            return out
+
+        with mock.patch.object(conductfix, 'handle', side_effect=handle):
+            self.advance()
+        self.assertEqual(self.decision(ref)['checked_pr'], request('1'))
+        self.assertEqual((self.stage(), self.story()['ci']['url']), ('merge', request('1')))
+        self.advance()  # the merge refuses the request that nobody checked
+        self.assertEqual((self.stage(), self.story()['ci']['url'], self.merges),
+                         ('ci', request('1', 99), []))
+
+    def test_a_failure_of_an_older_commit_starts_no_fix_for_the_new_commit(self):
+        self.to_ci()
+        self.checks_fail()
+        flows.record_step(self.flow, '1', published_sha='sha-1-second')  # the request is the same
+        self.assertIsNone(self.advance())
+        ci = self.story()['ci']
+        self.assertEqual((self.stage(), self.decisions(CI), ci['sha'], ci['checks']),
+                         ('ci', [], 'sha-1-second', None))
+        self.checks_pass()
+        self.advance()
+        self.advance()
+        self.assertEqual([m[1] for m in self.merges], ['sha-1-second'])
+
+    def test_a_failure_stays_while_a_fix_model_of_the_old_commit_works(self):
+        ref = self.fail_checks()
+        flows.record_step(self.flow, '1', published_sha='sha-1-second')  # the model pushed
+        self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), self.decisions(CI), self.story()['ci']['checks']['result']),
+                         ('ci', [ref], 'failed'))
+
+    def test_a_new_commit_with_no_request_publishes_again_instead_of_a_ci_record_with_no_url(self):
+        self.to_ci()
+        self.advance()  # the checks pass
+        flows.record_step(self.flow, '1', published_sha='sha-1-second', drop=publish.NO_PR)
+        with flows.edit_flow(self.flow) as info:
+            info['steps']['1'].pop('pr', None)
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['ci'], self.merges), ('ran', None, []))
+
     def test_the_stage_and_the_new_ci_record_are_one_write(self):
         ref = self.fail_checks()
         self.fixed(ref)
@@ -850,6 +957,27 @@ class Checks(EndCase):
         self.assertEqual((self.story()['ci']['checks'], self.story()['ask']), (None, None))
         self.advance()
         self.assertEqual(self.stage(), 'merge')
+
+    def test_the_checks_belong_to_the_commit_that_was_published_when_they_started(self):
+        self.to_ci()
+        self.assertEqual(self.story()['ci']['sha'], self.step_info()['published_sha'])
+
+    def test_a_publish_after_the_checks_passed_gets_its_own_wait_before_the_merge(self):
+        self.to_ci()
+        self.advance()  # the checks of the first commit pass
+        self.assertEqual(self.stage(), 'merge')
+        first = self.step_info()['published_sha']
+        # somebody publishes a second commit before the next pass: the request is the same
+        flows.record_step(self.flow, '1', published_sha='sha-1-second')
+        self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), self.states()['1'], self.merges), ('ci', 'running', []))
+        self.assertEqual((self.story()['ci']['sha'], self.story()['ci']['checks']),
+                         ('sha-1-second', None))
+        self.assertNotEqual(first, 'sha-1-second')
+        self.advance()  # the checks of the second commit pass
+        self.assertEqual((self.stage(), self.merges), ('merge', []))
+        self.advance()
+        self.assertEqual([m[1] for m in self.merges], ['sha-1-second'])
 
     def test_another_request_of_a_later_publish_gets_its_own_wait(self):
         self.to_ci()
@@ -1811,7 +1939,9 @@ class Epic(EndCase):
         self.last_story()
         # a draft that the user opened before the last merge
         self.edit_flow_json(self.flow, epic={**EPIC, 'pr': EPIC_PR, 'published_at': common.now()})
-        self.is_done(self.step())  # the flow counts as finished, but its request is not the last
+        # the draft is no end: the flow is open, the pass merges, the next pass publishes
+        self.assertFalse(flowdone.flow_finished(flows.load_flow(self.flow)))
+        self.is_done(self.merge_last())
         self.assertEqual((self.states()['1'], len(self.epics)), ('done', 1))
 
     def test_a_request_that_stays_a_draft_has_its_reason_in_the_log(self):
@@ -1842,6 +1972,23 @@ class Epic(EndCase):
         self.is_done(self.step())
         self.assertEqual(self.record()['epic'], {'pr': EPIC_PR, 'ask': None})
         self.assertEqual(len(self.epics), 1)
+
+    def test_a_kill_after_the_request_leaves_a_flow_that_the_watchdog_restarts(self):
+        self.last_story()
+        self.live()
+
+        def request_then_kill():  # `design publish` saved the request, and the process died
+            with flows.edit_flow(self.flow) as info:
+                info['epic'].update(pr=EPIC_PR, published_at=common.now(), published_all=True)
+            raise Killed('after the request')
+
+        self.epic_results.append(request_then_kill)
+        self.assertIsNone(self.step())
+        with self.assertRaises(Killed):
+            self.step()
+        info = flows.load_flow(self.flow)
+        self.assertEqual((info['state'], flowdone.flow_finished(info)), ('active', False))
+        self.assertIsNotNone(conductrec.pending(self.flow, flowdone.flow_finished(info), info))
 
     def test_a_session_that_starts_after_the_look_keeps_the_flow_open(self):
         self.last_story()

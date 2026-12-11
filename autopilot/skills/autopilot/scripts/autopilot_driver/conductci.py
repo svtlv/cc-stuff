@@ -26,6 +26,8 @@ Rules:
 - A result does not change again: `poll` gives it with no new lookup until `reset`.
 - A failed lookup with no network is no error (`netwait.online`).
 - The record holds no name of a check and no output of the tool (`ciwait`).
+- The record holds the published commit (`sha`) at its start. `conductend` merges only that commit:
+  a later publish goes back to a new wait (`recheck`).
 
 Layer: it imports `ciwait`, `common`, `conductrec` and `netwait`. Its caller is `conductend`.
 """
@@ -47,28 +49,37 @@ def no_wait(url, folder=None):
     return ciwait.problem(url, folder)
 
 
-def new(url):
-    """A new record `ci` for the request at url: the first lookup comes POLL_S from now."""
-    return {'url': url, 't': common.now(), 'checks': None}
+def new(url, sha=None):
+    """A new record `ci` for the request at url: the first lookup comes POLL_S from now. sha: the
+    published commit that the checks belong to (the merge takes no other one)."""
+    return {'url': url, 't': common.now(), 'checks': None, 'sha': sha}
 
 
-def start(flow, sid, url):
+def stale(record, sha):
+    """True when the record belongs to another published commit than sha (both are known): its
+    result is of the old commit, so a failure in it needs no fix."""
+    return bool(sha and (record or {}).get('sha') and record['sha'] != sha)
+
+
+def start(flow, sid, url, sha=None):
     """Write a new record `ci`. The story record."""
-    return conductrec.update_story(flow, sid, ci=new(url))
+    return conductrec.update_story(flow, sid, ci=new(url, sha))
 
 
-def begin(flow, sid, url):
+def begin(flow, sid, url, sha=None):
     """Start the CI wait of story sid for the request at url, once: a record of the same URL stays
-    as it is. The story record."""
+    as it is, also after a later publish (the merge compares its `sha`). sha: the published commit
+    of a new record. The story record."""
     story = conductrec.story(conductrec.read(flow), sid)
-    return story if (story['ci'] or {}).get('url') == url else start(flow, sid, url)
+    return story if (story['ci'] or {}).get('url') == url else start(flow, sid, url, sha)
 
 
-def reset(flow, sid):
+def reset(flow, sid, sha=None):
     """Start the wait again for the same request: the result and the errors of the old head do not
-    count. A story with no record stays as it is. The story record."""
+    count. sha: the published commit now. A story with no record stays as it is. The story
+    record."""
     story = conductrec.story(conductrec.read(flow), sid)
-    return start(flow, sid, story['ci']['url']) if story['ci'] else story
+    return start(flow, sid, story['ci']['url'], sha) if story['ci'] else story
 
 
 def poll(flow, sid, story, folder=None):

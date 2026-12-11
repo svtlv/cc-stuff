@@ -210,8 +210,10 @@ def git_config_env(key, value):
             f'GIT_CONFIG_VALUE_{n}': value}
 
 
-def remote_sha(folder, remote, branch):
-    """The commit of branch where a push to remote goes: '' without such a branch, None on error."""
+def push_target(folder, remote):
+    """(target, env) that name the place where a push to remote goes, for `ls-remote` and `fetch`.
+    The target is the remote itself, or a placeholder that the environment expands to a push URL
+    that differs from the fetch URL."""
     push = remote_url(folder, remote)
     env, target = None, remote
     if push and push != remote_url(folder, remote, push=False):
@@ -221,6 +223,20 @@ def remote_sha(folder, remote, branch):
         # password, and `-c` shows it in the process list and splits at the first `=`.
         target = f'autopilot-push-{secrets.token_hex(8)}:'
         env = git_config_env(f'url.{push}.insteadOf', target)
+    return target, env
+
+
+def fetch_pushed(folder, remote, branch, timeout=300):
+    """`git fetch` of branch from the place where a push to remote goes: (code, output). A commit
+    that `remote_sha` found there is not always at the fetch URL of the remote (`pushurl`)."""
+    target, env = push_target(folder, remote)
+    return common.run_quiet(['git', 'fetch', target, f'refs/heads/{branch}'], cwd=str(folder),
+                            timeout=timeout, env=env)
+
+
+def remote_sha(folder, remote, branch):
+    """The commit of branch where a push to remote goes: '' without such a branch, None on error."""
+    target, env = push_target(folder, remote)
     ref = f'refs/heads/{branch}'
     code, out = common.run_quiet(['git', 'ls-remote', '--heads', target, ref],
                                  cwd=folder, timeout=60, env=env, stderr=False)

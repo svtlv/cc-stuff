@@ -22,10 +22,10 @@ Rules:
 - A refusal with no network asks no question (`offline`): its timer would stop the flow of a user
   who is away. A later pass tries again.
 
-`publish_story` runs the publish itself.
+`publish_story` runs the publish itself, and `merge_story` runs `design merge`.
 
-Layer: it imports `common`, `conductprompt`, `decide`, `flows`, `gitlock`, `journal`, `netwait`,
-`publish`, `readiness`, `remotes` and `steps`. Its caller is `conductend`.
+Layer: it imports `common`, `conductprompt`, `decide`, `epicmerge`, `flows`, `gitlock`, `journal`,
+`netwait`, `publish`, `readiness`, `remotes` and `steps`. Its caller is `conductend`.
 """
 import argparse
 import contextlib
@@ -35,8 +35,8 @@ import os
 import sys
 
 from . import (
-    common, conductprompt, decide, flows, gitlock, journal, netwait, publish, readiness, remotes,
-    steps)
+    common, conductprompt, decide, epicmerge, flows, gitlock, journal, netwait, publish, readiness,
+    remotes, steps)
 
 # what a refused publish or merge raises: `common.die`, a wrong state, a held lock or a lost folder
 REFUSALS = (SystemExit, flows.FlowError, common.LockTimeout, journal.JournalError, OSError)
@@ -75,6 +75,18 @@ def publish_story(flow, sid, session, wt):
     return result, problem
 
 
+def merge_story(flow, sid, expect=None, expect_pr=None):
+    """`AP design merge <sid>`, outside the story worktree that its cleanup removes: (its result,
+    the problem or None). A `done` story gets only its cleanup again. expect, expect_pr: the checked
+    commit and request; another published one gives {'changed': True}."""
+    try:
+        return epicmerge.merge_step(flow, sid, expect, expect_pr), None
+    except epicmerge.CommitChanged:
+        return {'changed': True}, None
+    except REFUSALS as exc:
+        return {}, conductprompt.problem_of(exc, '')
+
+
 def unpublished(step):
     """True when the tip of the story branch is not the published commit. False when Git cannot
     tell."""
@@ -111,7 +123,7 @@ def in_epic(flow, tip):
     there = remotes.remote_sha(folder, remote, branch) if remote and branch else ''
     if not there:
         return False
-    steps.git(folder, 'fetch', remote, f'refs/heads/{branch}', timeout=300)
+    remotes.fetch_pushed(folder, remote, branch)
     return steps.git(folder, 'merge-base', '--is-ancestor', tip, there)[0] == 0
 
 
@@ -170,8 +182,7 @@ def fast_forward(flow, sid, step):
             if steps.git(wt, 'symbolic-ref', '-q', 'HEAD') != (0, f'refs/heads/{branch}'):
                 return f'{newer} is not on this branch'
             recorded = (flows.load_flow(flow).get('epic') or {}).get('remote')
-            steps.git(wt, 'fetch', remotes.git_remote(wt, recorded)[0], f'refs/heads/{branch}',
-                      timeout=300)
+            remotes.fetch_pushed(wt, remotes.git_remote(wt, recorded)[0], branch)
             steps.git(wt, 'merge', '--ff-only', tip, timeout=300)
             if readiness.branch_tip(wt, branch) != tip:
                 return f'{newer} cannot fast-forward to it: merge it there by hand'
