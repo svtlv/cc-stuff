@@ -1029,8 +1029,10 @@ class AnyTerminalAndHost(unittest.TestCase):
         for path in sorted(SKILLS.rglob('*.md')):
             for name in host_tools(path.read_text(encoding='utf-8'), code):
                 used.setdefault(name, path.relative_to(SKILLS).as_posix())
-        self.assertLess({'Agent', 'AskUserQuestion', 'Bash', 'CronDelete', 'SendMessage',
-                         'run_in_background'}, set(used))
+        # no `SendMessage` since Story 14: no chat continues a worker subagent
+        self.assertLess({'Agent', 'AskUserQuestion', 'Bash', 'CronDelete', 'run_in_background'},
+                        set(used))
+        self.assertNotIn('SendMessage', used)
         for name, path in sorted(used.items()):
             with self.subTest(tool=name, named_in=path):
                 self.assertTrue(any(re.search(rf'\b{name}\b', row) for row in rows),
@@ -1124,8 +1126,8 @@ FINAL_REPORT = (
     '| Task | Status ✓/✗/– | What was done | Model and effort | Chosen by | Minutes | Commit |',
     '| Step | Model and effort | Chosen by |',
     '| Story | State | Plan | Pull request | Depends on |',
-    '## Subagents',
-    '| Role | Type | Model | Effort | Chosen by |',
+    '## Decision models',
+    '| Event | Story | Model | Effort | Chosen by |',
     '## Backlog items added',
     '## 3. Open items')
 
@@ -1237,7 +1239,8 @@ class ReportStyle(unittest.TestCase):
                       '"autopilot, not asked"', '"autopilot, no reply in <N> min"',
                       '"agent, trivial"', '"model router"', '"plan runner"', '"⚠ review"',
                       'the task as the user gave it, and the plan file path',
-                      'One row for each entry of `subagents`', 'One line per item of `backlog`',
+                      'One row for each entry of `decision_starts`',
+                      'One line per item of `backlog`',
                       'Only items that need the user'):
             with self.subTest(field=field):
                 self.assertIn(field, text)
@@ -1337,9 +1340,13 @@ class InstallDocWindowsRows(unittest.TestCase):
 
 # the docs with no text of the old worker path (Story 14), from the folder of the skills. Each task
 # of the story adds the files that it cleans
+# the references of task 5 of the story, which name no worker at all
+NO_WORKER_DOCS = ('hosts.md', 'control.md', 'plan-revision.md', 'response-times.md', 'reviews.md',
+                  'report.md')
 GUARDED = ('autopilot/references/orchestrator.md', 'autopilot/references/monitoring.md',
            'autopilot/references/recovery.md', 'autopilot/references/limits.md',
-           'autopilot/SKILL.md', 'autopilot-plan/SKILL.md', 'autopilot-run/SKILL.md')
+           'autopilot/SKILL.md', 'autopilot-plan/SKILL.md', 'autopilot-run/SKILL.md',
+           *(f'autopilot/references/{name}' for name in NO_WORKER_DOCS))
 # a text that sends a worker to run a story step, write the epic or relay a plan prompt of an epic
 # flow, and the switch that keeps that path for its tests only
 WORKER_PHRASES = ('WORKER NEEDED', 'Story Worker', 'Design Worker', 'Final Worker', 'SIMPLE Worker',
@@ -1524,6 +1531,128 @@ class WorkerFilesGone(unittest.TestCase):
         for words in ('autopilot:story-worker', 'cacheTtl', 'Handoff of a wait'):
             with self.subTest(words=words):
                 self.assertNotIn(words, text)
+
+
+class HostAndControlDocs(unittest.TestCase):
+    """The host, control, revision, timer, review and report references name the decision model
+    and the change requests, and no worker (Story 14)."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def lines(self, name, heading):
+        """The text under a heading with its lines (section() gives one line)."""
+        body = self.text(name).partition(f'\n{heading}\n')[2]
+        self.assertTrue(body, f'{name} has no {heading!r}')
+        return re.split(rf'\n#{{1,{len(heading.split()[0])}}} ', body)[0]
+
+    def test_the_docs_name_no_worker(self):
+        for name in NO_WORKER_DOCS:
+            text = self.text(name)
+            for words in ('worker', 'Worker', 'handoff', 'Handoff', 'SendMessage', 'route-agent'):
+                with self.subTest(doc=name, words=words):
+                    self.assertNotIn(words, text)
+
+    def test_the_decision_model_rows_of_hosts_md_have_a_fallback(self):
+        body = self.section('hosts.md', '## The Decision Model')
+        self.assertIn('`hostenv.HOSTS` table', body)
+        self.assertIn('not a subagent', body)
+        # each row has a fallback cell
+        rows = list(fallback_rows(self.lines('hosts.md', '## The Decision Model')))
+        self.assertEqual(len(rows), 3)
+        claude = next(row for row in rows if row.startswith('Claude Code '))
+        codex = next(row for row in rows if row.startswith('Codex '))
+        none = next(row for row in rows if row.startswith('A host with no subagents '))
+        for host in hostenv.HOSTS:  # the command of each row is the `headless` of the table
+            if host.headless:
+                row = claude if host.executor == 'claude' else codex
+                with self.subTest(host=host.name):
+                    self.assertIn(f"`{' '.join(host.headless)}`", row)
+                    self.assertIn(f'`executor = {host.executor}`', row)
+        self.assertIn('The same CLI of the executor: `claude -p` or `codex exec`', none)
+        self.assertIn('The executor of the effective config selects the CLI, not the host of the '
+                      'chat', body)
+
+    def test_hosts_md_has_no_worker_row_and_the_chat_waits(self):
+        text = self.text('hosts.md')
+        for heading in ('## Long Waits of a Worker', '## Waits, Handoffs and Logins'):
+            with self.subTest(gone=heading):
+                self.assertNotIn(f'\n{heading}\n', text)
+        row = next(line for line in text.splitlines() if line.startswith('| Subagents '))
+        self.assertIn('A flow uses no subagent: its conductor runs each step', row)
+        waits = self.section('hosts.md', '## Long Waits of the Chat')
+        for words in ('`flow next`', 'Bash timeout 7200000 ms', 'poll the same process',
+                      '60 when the limit is unknown'):
+            with self.subTest(words=words):
+                self.assertIn(words, waits)
+        table = self.section('hosts.md', '## Waits and Logins')
+        self.assertIn('| Start of a dead conductor ("Recover the Flow" in `orchestrator.md`) | '
+                      'The watchdog starts it again. The chat starts no subagent |', table)
+        self.assertIn('| Long waits | "Long Waits of the Chat" |', table)
+
+    def test_control_md_sends_a_change_of_the_plan_to_a_change_request(self):
+        body = ' '.join(self.section('control.md', '## Mid-Run Requests').split())
+        self.assertIn('a change request (`AP change add`) is the first answer for "Fix X", '
+                      '"Change task N", "skip task N" and "add a task"', body)
+        self.assertIn('The manual path (stop after the task, edit the plan, resume) is only the '
+                      'fallback: for a run with no flow, or when `change add` refuses and names '
+                      'this section', body)
+        table = self.lines('control.md', '## Mid-Run Requests')
+        for ask in ('"Fix X", "change this code"', '"Change task N", "skip task N", "add a task"'):
+            with self.subTest(ask=ask):
+                row = table.split(f'\n| {ask} |', 1)[1].split('\n', 1)[0]
+                self.assertTrue(row.lstrip().startswith('In a flow: `AP change add`'), row)
+                self.assertIn('The fallback:', row)
+        text = self.text('control.md')
+        self.assertNotIn('\n## Flows With Workers\n', text)
+        self.assertIn('| A change of the plan: stop, edit, resume | `AP change add --flow <flow>` '
+                      '("Mid-Run Requests") |', self.section('control.md', '## A Flow'))
+
+    def test_the_decision_model_revises_the_plan_with_the_rules_of_the_file(self):
+        body = ' '.join(self.section('plan-revision.md', '## A Change Request in a Flow').split())
+        for words in ('the decision model revises the plan for a change request at the safe point',
+                      'The rules of this file stay the rules of the model',
+                      '"Event `plan-change`" in `../../autopilot-design/references/'
+                      'decision-model.md`',
+                      'Never uncheck a checked box and never delete finished work',
+                      'A change that loses finished work is refused'):
+            with self.subTest(words=words):
+                self.assertIn(words, body)
+        self.assertTrue((SKILLS / 'autopilot-design/references/decision-model.md').is_file())
+        self.assertIn('## Event `plan-change`', (SKILLS / 'autopilot-design/references/'
+                                                 'decision-model.md').read_text(encoding='utf-8'))
+        manual = ' '.join(self.section('plan-revision.md', '## Changing a Plan During a Run')
+                          .split())
+        self.assertIn('This manual path is the fallback', manual)
+
+    def test_the_queue_timers_belong_to_the_conductor(self):
+        body = ' '.join(self.section('response-times.md', '## The Queue Head Timer').split())
+        self.assertIn('The queue timers belong to the conductor and the driver. The chat only '
+                      'shows each question (`question shown`) and reads the reply', body)
+        rows = self.section('response-times.md', '### Implement Without Asking')
+        self.assertIn('| The conductor | A SIMPLE flow skips the explanation and the question', rows)
+        self.assertIn('The flow waits for this answer.', self.text('response-times.md'))
+
+    def test_the_review_questions_of_a_flow_go_to_the_conductor(self):
+        body = ' '.join(self.section('reviews.md', '## Plan Review').split())
+        for words in ('the conductor answers these questions with no chat',
+                      'a decision model (the event `review-choice`)',
+                      '`AP log --flow <flow> --kind decision --by user --text "rule: '
+                      'skip-plan-review"`'):
+            with self.subTest(words=words):
+                self.assertIn(words, body)
+
+    def test_the_report_lists_the_decision_model_starts(self):
+        gather = ' '.join(self.section('report.md', '## Gather').split())
+        self.assertNotIn('`subagents`', gather)
+        self.assertIn('`decision_starts`, one entry for each start of a decision model', gather)
+        for field in ('`model`', '`effort`', '`source`'):
+            with self.subTest(field=field):
+                self.assertIn(field, gather.split('`decision_starts`', 1)[1])
+        layout = self.text('report.md').split('\n## Layout\n', 1)[1]
+        part = layout.split('## Decision models\n', 1)[1].split('\n## ', 1)[0]
+        self.assertIn('One row for each entry of `decision_starts`', part)
+        self.assertIn('"None. No decision model started."', part)
+        self.assertIn('## 1. Decided without you', layout)  # the list of the decisions stays
 
 
 class BacklogLinks(unittest.TestCase):

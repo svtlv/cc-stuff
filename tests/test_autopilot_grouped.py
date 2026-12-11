@@ -556,13 +556,15 @@ class LongWaits(unittest.TestCase):
                 self.assertEqual(build_parser().parse_args(argv).timeout, 6900)
 
     def test_the_references_give_the_timeout_of_each_host(self):
-        for name, heading in (('hosts.md', '## Long Waits of a Worker'),):
+        # Story 14: the chat waits with `flow next`; no worker waits in a chat
+        for name, heading in (('hosts.md', '## Long Waits of the Chat'),):
             with self.subTest(doc=name):
                 text = (REFERENCES / name).read_text(encoding='utf-8')
                 part = text.split(f'\n{heading}\n', 1)[1].split('\n##', 1)[0]
-                for words in ('Claude Code', '600000', '540', 'Codex', '--timeout 6900',
-                              'same process', '240', 'unknown'):
+                for words in ('Claude Code', 'Bash timeout 7200000 ms', 'Codex', '--timeout 6900',
+                              'same process', '60 when the limit is unknown'):
                     self.assertIn(words, part)
+                self.assertNotIn('--worker', part)
 
     def test_driver_md_names_every_routine_kind(self):
         text = (REFERENCES / 'driver.md').read_text(encoding='utf-8')

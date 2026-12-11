@@ -17,11 +17,14 @@ WORDS_NEVER = ('never', 'no auto-answer')
 WORDS_DEFAULT = ('recommended', 'default')
 YES, NO = ('yes', 'y'), ('no', 'n')
 CRITICAL = ('triage', 'design', 'decide', 'limit', 'recovery')  # policy keys the user must see
-LABELS = (  # (pattern of the worker label, who waits)
+LABELS = (  # (pattern of the sender label, who waits)
     (r'(design|simple)-\d+(?:-r\d+)?', 'The {0} worker waits for this answer'),
     (r'story-([0-9a-z]+)(?:-r\d+)?', 'The story {0} worker waits for this answer'),
     (r'orchestrator', 'The flow waits for this answer'),
     (r'autopilot', 'The paused work waits for this answer'),  # the login question
+    # the conductor (`decide.DRIVER`) and a decision model (`decision-<ref>`): no worker asks them
+    (r'driver', 'The flow waits for this answer'),
+    (r'decision-.+', 'The flow waits for this answer'),
 )
 
 
@@ -42,9 +45,10 @@ def prompt_shape(w):
 
 
 def waiting_label(sender, story=None):
-    """Who waits for the answer: the worker of the label, as a short sentence.
+    """Who waits for the answer: the sender of the label, as a short sentence.
 
-    A known story (`Story 3: UserService`) is added in parentheses.
+    A known story (`Story 3: UserService`) is added in parentheses. The conductor and a decision
+    model say "The flow waits", so a question of the driver names no worker.
     """
     sender = one_line(sender) or 'unknown'
     for pattern, text in LABELS:

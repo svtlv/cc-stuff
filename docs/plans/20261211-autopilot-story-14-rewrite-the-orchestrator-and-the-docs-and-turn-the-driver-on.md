@@ -116,12 +116,12 @@ Rule for this task: a test uses its own new folder from `mktemp -d` and never de
 
 Rule for this task: a test uses its own new folder from `mktemp -d` and never deletes or writes the autopilot state folder, a flow file or another worktree.
 
-- [ ] `hosts.md`: remove the subagent row, the `SendMessage` row, the story worker agent row and the handoff row; add the decision model rows for Claude Code (`claude -p`), Codex (`codex exec`) and a host with no subagents (the same CLI of the executor), each with the fallback cell that the layout test needs; name the `hostenv.HOSTS` table. Fix "Long Waits of a Worker" and "Waits, Handoffs and Logins"
-- [ ] `control.md` "Mid-Run Requests": a change request (`AP change add`) is the first answer for "Fix X", "Change task N", "skip task N", "add a task"; the manual stop, edit and resume path stays only as the fallback. Remove the "Flows With Workers" text for epic and SIMPLE flows
-- [ ] `plan-revision.md`: the decision model revises the plan for a change request at the safe point; the manual rules stay as the rules of the model
-- [ ] `response-times.md`: remove the SIMPLE worker and story worker rows; the queue timers belong to the conductor and the chat only shows them. `reviews.md` and `report.md`: remove the worker text; the report lists the decision model starts (model, effort, source) and keeps the list of user decisions
-- [ ] layout tests: update them; add tests for the new `hosts.md` rows (Claude Code, Codex, no subagents) and for the sentence in `control.md`; add the cleaned files to `GUARDED`
-- [ ] run `python3 -m unittest tests.test_autopilot_layout` - must pass before task 6
+- [x] `hosts.md`: remove the subagent row, the `SendMessage` row, the story worker agent row and the handoff row; add the decision model rows for Claude Code (`claude -p`), Codex (`codex exec`) and a host with no subagents (the same CLI of the executor), each with the fallback cell that the layout test needs; name the `hostenv.HOSTS` table. Fix "Long Waits of a Worker" and "Waits, Handoffs and Logins" (the subagent row stays only for a read-only helper of the chat, because `recovery.md`, `monitoring.md` and setup still offer one; side fix: `qshow.LABELS` names no worker for a question of the conductor or a decision model)
+- [x] `control.md` "Mid-Run Requests": a change request (`AP change add`) is the first answer for "Fix X", "Change task N", "skip task N", "add a task"; the manual stop, edit and resume path stays only as the fallback. Remove the "Flows With Workers" text for epic and SIMPLE flows
+- [x] `plan-revision.md`: the decision model revises the plan for a change request at the safe point; the manual rules stay as the rules of the model
+- [x] `response-times.md`: remove the SIMPLE worker and story worker rows; the queue timers belong to the conductor and the chat only shows them. `reviews.md` and `report.md`: remove the worker text; the report lists the decision model starts (model, effort, source) and keeps the list of user decisions
+- [x] layout tests: update them; add tests for the new `hosts.md` rows (Claude Code, Codex, no subagents) and for the sentence in `control.md`; add the cleaned files to `GUARDED`
+- [x] run `python3 -m unittest tests.test_autopilot_layout` - must pass before task 6
 
 ### Task 6: `driver.md`
 

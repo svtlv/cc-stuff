@@ -1239,6 +1239,17 @@ class PlainForm(Queue):
         self.assertEqual(questions.qshow.waiting_label('story-3', 'Story 3: Users'),
                          'The story 3 worker waits for this answer (Story 3: Users)')
 
+    def test_a_question_of_the_conductor_or_a_decision_model_names_no_worker(self):
+        # Story 14: the conductor asks as `driver`, a decision model as `decision-<ref>`
+        for sender in ('driver', 'decision-flow-1.d3', 'decision-20261211-0900-x.d12'):
+            with self.subTest(sender=sender):
+                label = questions.qshow.waiting_label(sender)
+                self.assertEqual(label, 'The flow waits for this answer')
+                self.assertNotIn('orker', label)
+        self.assertEqual(questions.qshow.waiting_label('driver', 'Story 3: Users'),
+                         'The flow waits for this answer (Story 3: Users)')
+        self.assertEqual(questions.qshow.waiting_label('decisionmaker'), 'Worker decisionmaker waits')
+
     def test_the_form_of_a_runner_prompt_for_a_standalone_reminder(self):
         prompt = {'id': 4, 'kind': 'choice', 'question': 'Pick a store',
                   'options': ['SQLite', 'Files']}

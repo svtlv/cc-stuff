@@ -209,6 +209,14 @@ chat:    relays each question with a recommendation; no reply: the driver answer
 no review of its own, so the user always sees one open question. Each
 question has a default answer, so the flow never blocks on it.
 
+In a SIMPLE flow or an epic flow, the conductor answers these questions with
+no chat. A rule of the user answers first. Else a decision model (the event
+`review-choice`) answers, or it adds one queue question when a finding
+changes the scope. The chat relays only that queue question ("Relay a
+Question" in `orchestrator.md`). The design session takes the default answer
+at once. The steps below are the relay of a plan with no conductor, such as
+`autopilot-plan` alone or `AP plan-review`.
+
 The runner's reviewers:
 
 | Option | Who reviews | Offered |
@@ -264,7 +272,10 @@ pick the reviewer that runs that CLI. Pick the other reviewer when ralphex
 offers it, else `Skip review`. A wish such as "no plan reviews in this
 flow" or "always review with Claude" holds for the rest of the flow: keep
 it in mind for every later reviewer question and register it as the
-recommendation with its reason. Keep external code
+recommendation with its reason. In a flow, record it as a rule for the
+conductor: `AP log --flow <flow> --kind decision --by user --text "rule:
+skip-plan-review"` or `"rule: reviewer claude"` ("The Story Stages" in
+`driver.md`). Keep external code
 review skips separate: `skip-review` controls the runner's external code
 review only.
 

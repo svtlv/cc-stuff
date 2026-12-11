@@ -82,12 +82,11 @@ It is a value of the `decide` key, not a new config key. The default stays
 
 | Who | With `decide = 0` |
 |---|---|
-| SIMPLE worker | Skips the explanation and the question. Runs after the plan review. |
-| Story worker | Runs in its story worktree, as before. |
+| The conductor | A SIMPLE flow skips the explanation and the question, and runs in the recommended place after the plan review. A story of an epic runs in its story worktree, as before. |
 | `autopilot-run` | Skips the start question and starts no `ask-timer`. |
 | The question queue | Answers a `decide` question that still arrives with its recommendation, at once, `by auto`. |
 
-The workers and `autopilot-run` log the decision `by auto` with the reason
+The conductor and `autopilot-run` log the decision `by auto` with the reason
 `decide = 0`. The chat posts one line: `⏩ Implement <story or plan> →
 implement in <place> (decide = 0)`. The report lists the decision with
 those made without the user, not with the timeouts.
@@ -116,13 +115,14 @@ started with.
 |---|---|---|
 | The runner (planner questions, plan or design draft, plan or design review, runtime prompts) | The driver's supervisor: fires even when the chat is idle | `recommend` (what to send), `extend`, `answer` |
 | The agent (`decide`, `run_start`, `limit`, `recovery`, `preflight`, `plan_pick`) | `ask-timer` | `start` (with `--text`: the form to show again), `wait`, `cancel`, `extend` |
-| A flow worker or the orchestrator (`triage`, `design`, `decide`, and every runner prompt of a worker session) | The queue head timer of the flow; the safety deadline for a runner prompt that no question claims | `question add`, `shown`, `answer`, `extend` |
+| The conductor, a decision model or the orchestrator (`triage`, `design`, `decide`, `recovery`, and every runner prompt of a flow session) | The queue head timer of the flow; the safety deadline for a runner prompt that no question claims | `question add`, `shown`, `answer`, `extend` |
 
 ## The Queue Head Timer
 
-In a flow with workers (`orchestrator.md`), every critical question goes
-through the flow's question queue. The queue serves one question at a
-time:
+In a flow (`orchestrator.md`), every critical question goes through the
+flow's question queue. The queue timers belong to the conductor and the
+driver. The chat only shows each question (`question shown`) and reads the
+reply (`question answer`). The queue serves one question at a time:
 
 ```
 question add ─► queued ─► head (the oldest open question) ─► question shown ─► timer runs
@@ -138,8 +138,8 @@ expires before the user saw it.
   (15 min) for one story or an epic, `design` (60 min, reminder 15 min
   before) for the epic draft (also the draft of a design session) and the
   design-review question, `decide` for the implement-or-stop question of a
-  SIMPLE worker.
-- A runner prompt of a worker session (`queue: true`) has a safety
+  SIMPLE flow.
+- A runner prompt of a flow session (`queue: true`) has a safety
   deadline: 3 times the `runtime` timeout (30 minutes by default). It is
   built in, not a config key. `runtime = never` gives no safety deadline. A `never` on another key,
   such as `question` or `draft`, does not stop it.
@@ -183,7 +183,7 @@ and end the turn ("Reminders of runner prompts" in `hosts.md`).
 
 Show every timed question as plain text, as the last part of the last
 message, and end the turn ("Showing a Question" in `hosts.md`). Nothing
-follows the question. Never use a blocking dialog for it. Always state the worker that waits, the
+follows the question. Never use a blocking dialog for it. Always state who waits, the
 recommendation and the clock time of the default. For a queue question the
 driver builds this form (`text` of `question shown`), so the chat copies it:
 
@@ -196,7 +196,7 @@ Question f1.q2: Implement the plan now?
 Recommended: Implement in a new worktree (plan accepted, 6 tasks, tests included)
 Default: the recommended answer is taken at 16:40 (in 60 min).
 Reply a number from 1 to 4. Reply wait for 30 more minutes.
-The simple worker waits for this answer.
+The flow waits for this answer.
 ```
 
 Use the clock time and the duration. A question with no auto-answer says
