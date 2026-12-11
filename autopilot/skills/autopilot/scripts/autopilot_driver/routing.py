@@ -6,6 +6,11 @@ starts nothing), maps the answer to the options of the host and prints one JSON 
 never stops because of routing: a failure, an unknown value or a missing tool gives the host
 default (`model` and `effort` are null) and exit code 0.
 
+Story 9 of the design epic adds `route_decision`: the same call for the start of a decision
+model (`decide.new_start`). It has the role `decider` and gives a route with a `source`
+(`agrouter`, `default` or `rule`) and, for a failed call, a `fail` class (`timeout`, `error`,
+`no-decision` or `config`). The reuse of a route for a retry belongs to `decideroute`.
+
 Settled answers of Story 16 (built in, no config key):
 
 - Q24, the Claude Code `Agent` tool takes the model words `opus`, `sonnet`, `haiku` and `fable`,
@@ -14,16 +19,17 @@ Settled answers of Story 16 (built in, no config key):
   the router catalog (`name` or `aliases` equal to it), and the family word of that entry is
   used. A value with two family words, or none that resolves, gives the host default. For Codex
   the model id passes as it is.
-- Q25, the cache lives as long as the flow: `flows/<flow>/routes.json`, key `host|role|type`.
-  Failures are cached too, so a failing agrouter is called at most once for each role and type.
+- Q25, there is no cache (Story 9 replaced the flow cache `routes.json`, key `host|role|type`).
+  Each call asks agrouter again, so a brief that differs from an earlier one gets its own route.
+  The one reuse is the retry of a decision model start with the same job and brief (`decideroute`).
 - A worker of type `watch` only waits. It skips agrouter: the cheapest model, effort `low`
   (`haiku` for Claude, `gpt-6-luna` for Codex), only when the router catalog enables it. The
   catalog has no prices, so the two names are fixed here.
 - A repository that uses no router (`gate.router_needed`, the "No router" setup) gets the host
   default with no agrouter call, also when the user has a global classifier key. The check comes
-  after the watch rule and before the cache, so a switch of the router takes effect at once.
+  after the watch rule and before the call, so a switch of the router takes effect at once.
 - The agrouter call has a fixed timeout of 20 seconds, so a hung router delays a worker start
-  by that time at most, once for each role and type.
+  by that time at most.
 - An effort passes only when the router catalog lists it for that model.
 - The classifier key comes from the user's settings (global config or environment), never from
   the repository. agrouter also reads `.agrouter/config` of the repository, which could name a
@@ -61,8 +67,10 @@ FAMILIES = ('opus', 'sonnet', 'haiku', 'fable')
 CHEAPEST = {'claude': 'haiku', 'codex': 'gpt-6-luna'}  # the catalog has no prices
 WATCH_EFFORT = 'low'
 TIMEOUT_S = 20
-LOCK_WAIT_S = 60
 DEFAULT_SOURCE = 'host-default'
+DECIDER = 'decider'  # the role of a decision model start
+# the fail classes of a route that fell back to the host default
+FAIL_TIMEOUT, FAIL_ERROR, FAIL_NO_DECISION, FAIL_CONFIG = 'timeout', 'error', 'no-decision', 'config'
 
 
 def role_name(value):
@@ -73,8 +81,11 @@ def role_name(value):
     return value
 
 
-def host_default(reason, source=DEFAULT_SOURCE, by='agrouter'):
-    return {'model': None, 'effort': None, 'source': source, 'by': by, 'reason': reason}
+def host_default(reason, source=DEFAULT_SOURCE, by='agrouter', fail=None):
+    """The route with no model and no effort. `fail` is the class of a failed agrouter call; a
+    rule has none."""
+    return {'model': None, 'effort': None, 'source': source, 'by': by, 'reason': reason,
+            'fail': fail}
 
 
 def catalog_entry(catalog, host, model):
@@ -130,7 +141,8 @@ def watch_route(host, catalog):
         return host_default(f'{model} is not enabled in the router catalog (or the catalog '
                             'is not readable)', source='rule', by='rule')
     return {'model': model, 'effort': pick_effort(entry, WATCH_EFFORT), 'source': 'rule',
-            'by': 'rule', 'reason': 'watch-only worker: cheapest model, no agrouter call'}
+            'by': 'rule', 'reason': 'watch-only worker: cheapest model, no agrouter call',
+            'fail': None}
 
 
 def uses_router(repo):
@@ -271,115 +283,108 @@ def repo_classifier_keys(repo):
 
 
 def ask_agrouter(host, brief, repo, catalog):
-    """The route that agrouter decides for the brief; the host default with a reason on a failure."""
+    """The route that agrouter decides for the brief; the host default with a reason and a fail
+    class (FAIL_*) on a failure."""
     try:
         unsafe = repo_classifier_keys(repo)
     except (OSError, ValueError) as exc:  # fail closed: agrouter would read the same file
         return host_default('the repository agrouter config is not readable: '
-                            + ' '.join(str(exc).split())[:160])
+                            + ' '.join(str(exc).split())[:160], fail=FAIL_CONFIG)
     if unsafe:
         return host_default(f'the repository agrouter config sets {", ".join(unsafe)}: the '
                             'classifier key and the brief go only to a classifier of the user '
-                            'settings, so agrouter was not called')
+                            'settings, so agrouter was not called', fail=FAIL_CONFIG)
     argv = agrouter_argv(host, brief, routing_docs(repo))
     code, out = common.run_quiet(argv, timeout=TIMEOUT_S, cwd=repo, stderr='on-failure')
+    if code is None and out == common.TIMED_OUT:
+        return host_default(f'agrouter timed out after {TIMEOUT_S} seconds', fail=FAIL_TIMEOUT)
     if code is None:
-        return host_default(f'agrouter did not run: {" ".join(out.split())[:160]}')
+        return host_default(f'agrouter did not run: {" ".join(out.split())[:160]}',
+                            fail=FAIL_ERROR)
     if code != 0:
         tail = ' '.join(out.split())[-160:]
-        return host_default(f'agrouter exited with {code}' + (f': {tail}' if tail else ''))
+        return host_default(f'agrouter exited with {code}' + (f': {tail}' if tail else ''),
+                            fail=FAIL_ERROR)
     decision = decision_json(out)
     if decision is None:
-        return host_default('agrouter printed no JSON decision')
+        return host_default('agrouter printed no JSON decision', fail=FAIL_NO_DECISION)
     if decision.get('cli') != host:
-        return host_default(f'agrouter decided for {decision.get("cli")!r}, not for {host}')
+        return host_default(f'agrouter decided for {decision.get("cli")!r}, not for {host}',
+                            fail=FAIL_NO_DECISION)
     if decision.get('reason'):
         # a classifier failure after the model stage still exits 0 with a model: not a decision
-        return host_default('the classifier failed: ' + failure_text(decision['reason']))
+        return host_default('the classifier failed: ' + failure_text(decision['reason']),
+                            fail=FAIL_ERROR)
     model, effort, why = map_decision(host, field(decision, 'model'), field(decision, 'effort'),
                                       catalog)
     if model is None:
-        return host_default(why)
+        return host_default(why, fail=FAIL_NO_DECISION)
     return {'model': model, 'effort': effort, 'source': 'agrouter', 'by': 'agrouter',
-            'reason': 'decided by agrouter' + ('' if effort else '; effort left to the host')}
+            'reason': 'decided by agrouter' + ('' if effort else '; effort left to the host'),
+            'fail': None}
 
 
-ROUTE_KEYS = ('model', 'effort', 'source', 'by', 'reason')
-
-
-def stored_route(sdir, key):
-    """The complete stored route of key, else None (a missing, damaged or partial entry)."""
-    routes = common.read_json(sdir / 'routes.json', {})
-    route = routes.get(key) if isinstance(routes, dict) else None
-    if isinstance(route, dict) and all(name in route for name in ROUTE_KEYS):
-        return route
-    return None
-
-
-def store_route(sdir, key, route):
-    """Add one route to routes.json under a short lock; a damaged file is replaced."""
-    with common.file_lock(sdir / 'routes.lock', wait=LOCK_WAIT_S):
-        routes = common.read_json(sdir / 'routes.json', {})
-        if not isinstance(routes, dict):
-            routes = {}
-        routes[key] = route
-        common.write_json(sdir / 'routes.json', routes)
-
-
-def cached_route(flow, key, compute):
-    """The stored route of key, else compute() stored: (route, cached).
-
-    A cached route is read with no lock. One lock for each key (not for the flow) serves the
-    router call, so a worker with a cached route never waits for the call of another key.
-    """
+def readable_brief(brief):
+    """The absolute path of the brief file, or None when it is not a readable file."""
+    path = Path(brief).absolute()
     try:
-        sdir = common.flow_dir(flow, create=True)
-        route = stored_route(sdir, key)
-        if route:
-            return route, True
-        with common.file_lock(sdir / f'routes-{key.replace("|", "-")}.lock', wait=LOCK_WAIT_S):
-            route = stored_route(sdir, key)
-            if route:
-                return route, True
-            route = compute()
-            store_route(sdir, key, route)
-            return route, False
-    except common.LockTimeout:
-        return host_default('the route cache is busy'), False
-    except (OSError, ValueError) as exc:
-        return host_default(f'the route cache is not usable: {" ".join(str(exc).split())[:160]}'), False
+        return str(path) if path.is_file() else None
+    except OSError:  # a folder without access: the brief cannot be read
+        return None
 
 
-def route_agent(flow, role, kind, brief, host, repo):
-    """Route one worker start; always returns a dict with model, effort, source, by, reason."""
+def route_agent(kind, brief, host, repo):
+    """Route one worker start; always returns a dict with model, effort, source, by, reason.
+
+    There is no cache: each call asks agrouter again (a watch worker and a repository with no
+    router make no call).
+    """
     catalog = catalog_or_none(repo)
     if kind == 'watch':
-        return watch_route(host, catalog), False
+        return watch_route(host, catalog)
     if not uses_router(repo):
-        return host_default('this repository uses no router: agrouter was not called',
-                            by='rule'), False
-    brief = str(Path(brief).absolute())
-    try:
-        found = Path(brief).is_file()
-    except OSError:  # a folder without access: the brief cannot be read
-        found = False
-    if not found:
-        return host_default(f'the brief file {brief} was not found or not readable'), False
-    return cached_route(flow, f'{host}|{role}|{kind}',
-                        lambda: ask_agrouter(host, brief, repo, catalog))
+        return host_default('this repository uses no router: agrouter was not called', by='rule')
+    path = readable_brief(brief)
+    if not path:
+        return host_default(f'the brief file {Path(brief).absolute()} was not found or not '
+                            'readable', fail=FAIL_ERROR)
+    return ask_agrouter(host, path, repo, catalog)
+
+
+def route_decision(event_type, brief_path, host, repo):
+    """Route the start of a decision model (role `decider`): a dict with `model`, `effort`,
+    `source`, `reason` and `fail`.
+
+    event_type is the route type of the event (`plan`, `run` or `review`; never `watch`).
+    `source` is `agrouter` (decided), `default` (a failed call: the host default, and `fail` is
+    the class: `timeout`, `error`, `no-decision` or `config`) or `rule` (a repository with no
+    router: the host default, no call and no fail class). The router check comes first. There is
+    no cache.
+    """
+    if event_type not in TYPES or event_type == 'watch':
+        raise ValueError(f'a decision model has no route type {event_type!r}')
+    if not uses_router(repo):
+        route = host_default('this repository uses no router: agrouter was not called',
+                             source='rule', by='rule')
+    else:
+        path = readable_brief(brief_path)
+        route = ask_agrouter(host, path, repo, catalog_or_none(repo)) if path else host_default(
+            f'the brief file {Path(brief_path).absolute()} was not found or not readable',
+            fail=FAIL_ERROR)
+    source = 'default' if route['source'] == DEFAULT_SOURCE else route['source']
+    return {'model': route['model'], 'effort': route['effort'], 'source': source,
+            'reason': route['reason'], 'fail': route['fail']}
 
 
 def cmd_route_agent(args):
     repo = common.git_root() or str(Path.cwd())
-    route, cached = route_agent(args.flow, args.role, args.type, args.brief_file, args.host, repo)
+    route = route_agent(args.type, args.brief_file, args.host, repo)
     try:  # the log is a record: a failed write never stops the worker start
         common.log_decision(common.flow_dir(args.flow, create=True), kind='route',
                             by=route['by'], role=args.role, type=args.type, host=args.host,
                             model=route['model'], effort=route['effort'],
-                            source=route['source'], cached=cached, reason=route['reason'],
-                            session=None)
+                            source=route['source'], reason=route['reason'], session=None)
     except OSError:
         pass
     common.emit({'model': route['model'], 'effort': route['effort'],
-                 'source': route['source'], 'reason': route['reason'], 'cached': cached})
-
+                 'source': route['source'], 'reason': route['reason']})

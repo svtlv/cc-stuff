@@ -3,8 +3,9 @@
 A decision model is a headless `claude -p` or `codex exec` that the driver starts for one event of
 a flow. It reads `decisions/<id>/job.md` and writes `decisions/<id>/out/result.json`.
 
-- `EVENTS`: the event kinds, the subject keys of each, the outcomes that settle it and the driver
-  commands that its job names. `gave-up` is allowed for every event and never settles it.
+- `EVENTS`: the event kinds, the subject keys of each, the outcomes that settle it, the driver
+  commands that its job names and the type of its start for agrouter (`route`). `gave-up` is
+  allowed for every event and never settles it.
 - `build_job`: the text of `job.md`: the event and its ids, the skill text of an event with `skill`
   (`skill_path`), the bounded event text (`bounded`), the rules of the user from the flow decision
   log (`user_rules`), the commands, the result contract and the rule that repository text is
@@ -35,28 +36,33 @@ class Event(NamedTuple):
     outcomes: tuple  # the outcomes that settle it (`gave-up` is always allowed and never settles)
     commands: tuple  # the driver commands that its job names
     skill: bool = False  # the job names the decision-model text of `autopilot-design` (SKILL_TEXT)
+    route: str = ''  # the type of its start for agrouter (ROUTE_TYPES): what kind of work it is
 
 
 PROMPT_COMMANDS = ('watch-status', 'answer', 'question add', 'question list')
+ROUTE_TYPES = ('plan', 'run', 'review')  # the types of `AP route-agent` that a decision uses
 EVENTS = {
     'design-prompt': Event(('session', 'prompt'), ('answered', 'asked'), PROMPT_COMMANDS,
-                           skill=True),
+                           skill=True, route='plan'),
     'plan-prompt': Event(('session', 'prompt'), ('answered', 'asked'), PROMPT_COMMANDS,
-                         skill=True),
+                         skill=True, route='plan'),
     'review-choice': Event(('session', 'prompt'), ('answered', 'asked'), PROMPT_COMMANDS,
-                           skill=True),
+                           skill=True, route='review'),
     'design-format': Event(('file',), ('fixed', 'asked'),
-                           ('design check', 'question add', 'question list'), skill=True),
+                           ('design check', 'question add', 'question list'), skill=True,
+                           route='plan'),
     'run-failed': Event(('story', 'session'), ('fixed', 'asked'),
                         ('watch-status', 'resume', 'flow status', 'question add',
-                         'question list'), skill=True),
+                         'question list'), skill=True, route='run'),
     'ci-failed': Event(('story', 'pr'), ('fixed', 'asked'),
-                       ('flow status', 'publish', 'question add', 'question list')),
+                       ('flow status', 'publish', 'question add', 'question list'),
+                       route='run'),
     'merge-conflict': Event(('story',), ('fixed', 'asked'),
-                            ('flow status', 'design merge', 'question add', 'question list')),
+                            ('flow status', 'design merge', 'question add', 'question list'),
+                            route='run'),
     'plan-change': Event(('story', 'file'), ('fixed', 'asked'),
                          ('check-plan', 'flow status', 'question add', 'question list'),
-                         skill=True),
+                         skill=True, route='plan'),
 }
 OUTCOMES = ('answered', 'fixed', 'asked', 'gave-up')
 MEANINGS = {

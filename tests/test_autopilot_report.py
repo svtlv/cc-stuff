@@ -89,26 +89,27 @@ class FlowReport(FlowRepo):
                           (q2['qid'], 'worker-1', 'answered', 'yes', 'auto')])
         self.assertGreater(out['questions'][1]['waited_min'], 0)
 
-    def route(self, fdir, role, type_, model, effort, source='agrouter', cached=False):
+    def route(self, fdir, role, type_, model, effort, source='agrouter'):
         common.log_decision(fdir, kind='route', by='rule' if source == 'rule' else 'agrouter',
                             role=role, type=type_, host='claude', model=model, effort=effort,
-                            source=source, cached=cached, reason=None, session=None)
+                            source=source, reason=None, session=None)
 
     def test_the_report_lists_the_routed_model_of_each_subagent(self):
         flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
         self.plan_session(flow)
         fdir = self.state / 'flows' / flow
         self.route(fdir, 'planner', 'plan', 'opus', 'high')
-        self.route(fdir, 'planner', 'plan', 'opus', 'high', cached=True)
+        self.route(fdir, 'planner', 'plan', 'opus', 'high')
         self.route(fdir, 'watcher', 'watch', 'haiku', 'low', source='rule')
         common.log_decision(fdir, kind='recovery', by='orchestrator', worker='plan-1',
                             text='restarted the plan worker')
         out = self.ap('report', '--flow', flow)
-        self.assertEqual([(s['role'], s['type'], s['model'], s['effort'], s['source'], s['cached'])
+        self.assertEqual([(s['role'], s['type'], s['model'], s['effort'], s['source'])
                           for s in out['subagents']],
-                         [('planner', 'plan', 'opus', 'high', 'agrouter', False),
-                          ('planner', 'plan', 'opus', 'high', 'agrouter', True),
-                          ('watcher', 'watch', 'haiku', 'low', 'rule', False)])
+                         [('planner', 'plan', 'opus', 'high', 'agrouter'),
+                          ('planner', 'plan', 'opus', 'high', 'agrouter'),
+                          ('watcher', 'watch', 'haiku', 'low', 'rule')])
+        self.assertTrue(all('cached' not in s for s in out['subagents']))
         self.assertEqual({s['host'] for s in out['subagents']}, {'claude'})
         # a route entry is a subagent row, not a decision made without the user
         self.assertEqual([d['kind'] for d in out['without_user']], ['draft', 'recovery'])

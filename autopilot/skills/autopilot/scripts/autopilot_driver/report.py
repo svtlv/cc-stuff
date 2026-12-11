@@ -20,7 +20,7 @@ from .routerlog import KEPT_LOG, SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_f
 
 
 # the fields of a route decision (AP route-agent) in the report's subagent list
-ROUTE_KEYS = ('t', 'role', 'type', 'host', 'model', 'effort', 'source', 'cached', 'reason')
+ROUTE_KEYS = ('t', 'role', 'type', 'host', 'model', 'effort', 'source', 'reason')
 
 # the fields of a flow question in the report
 QUESTION_KEYS = ('qid', 'from', 'question', 'kind', 'decision', 'state', 'created_iso')
