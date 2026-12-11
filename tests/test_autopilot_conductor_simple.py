@@ -1,4 +1,5 @@
 """conductsimple: the passes of the conductor over a SIMPLE flow (Story 15), the stage `plan`.
+The stages `explain` and `decide` are in test_autopilot_simple_decide.
 
 The classes start no process. They call `Conductor.step` in this process over a SIMPLE flow.
 `plancmd.start_plan` is a fake that writes the session folder by hand, as the supervisor does. A
@@ -198,9 +199,13 @@ class FromTask(SimpleCase):
         self.step()
         self.finish()
         self.step()
+        self.assertIsNone(self.step())  # the implement question
+        [q] = flows.flow_questions(self.flow)
+        questions.answer(q['qid'], choice=1)
+        self.assertIsNone(self.step())
         out = self.step()
         self.assertEqual((out['conductor'], out['flow']), ('quiet', self.flow))
-        self.assertIn('no stage explain', out['reason'])
+        self.assertIn('no stage run', out['reason'])
         self.assertNotIn(self.record()['state'], conductrec.FINAL)
         self.assertEqual(len(self.plans), 1)
 
@@ -212,13 +217,6 @@ class FromTask(SimpleCase):
         self.assertEqual(self.story()['stage'], 'decide')
         self.assertEqual(self.claim()['stage'], 'decide')
         self.assertFalse(simpleexplain.explain_path(self.flow, 1).exists())
-
-    def test_a_decide_time_that_nobody_can_read_keeps_the_question(self):
-        for value, unasked in (('0', True), ('0s', True), ('now', True), ('never', False),
-                               ('1h', False), ('soon', False)):
-            with self.subTest(decide=value), \
-                    mock.patch.dict(os.environ, {'AUTOPILOT_TIMEOUTS': f'decide={value}'}):
-                self.assertIs(conductsimple.implements_unasked(), unasked)
 
     def test_a_quiet_or_a_published_flow_starts_nothing(self):
         self.edit_flow_json(self.flow, publish={'pr': 'https://example.invalid/pr/1'})

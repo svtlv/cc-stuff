@@ -36,10 +36,17 @@ asks no answered prompt again:
                                       of the cycles before, exhausted: the limit is reached}
                     these fields are of a simple flow only:
                         title, goal   of the plan, for the pull request when its file is gone
-                        place         the place of the run that the user or the timer chose
+                        places        the places that the implement question offers, in the order
+                                      of its options: {option, run_args, path, text}
+                        place         the one that the user, the timer or `decide = 0` chose
                         explain       the path of the newest plan explanation
                         question      the id of the newest implement question
-                        revisions     how often the user asked to revise the plan
+                        revisions     the rounds of the implement question that ended: one for
+                                      each `Revise the plan`
+                        revise        the open round of `Revise the plan` (`simpledecide`): {text:
+                                      what must change, ask: the question for it, ref: its
+                                      `plan-change` decision, after: the decision before it,
+                                      answer: [question, answer] that the decision applies}
                         published     what the publish of the run gave: no second publish runs
     epic            the end of the epic (Story 12): {pr: its pull request, ask: the open driver
                     question of the epic step, {qid, why}}
@@ -108,8 +115,8 @@ STORY_DEFAULTS = {'stage': 'worktree', 'plan_session': None, 'plan_file': None,
                   'run_session': None, 'superseded': [], 'ask': None, 'limit_rule': None,
                   'decision': None, 'failed': {}, 'ci': None, 'fix': {},
                   # of a SIMPLE flow only
-                  'title': None, 'goal': None, 'place': None, 'explain': None, 'question': None,
-                  'revisions': 0, 'published': None}
+                  'title': None, 'goal': None, 'places': [], 'place': None, 'explain': None,
+                  'question': None, 'revisions': 0, 'revise': None, 'published': None}
 CHANGE_PHASES = ('stopping', 'revising', 'committed', 'resuming')
 CHANGE_DEFAULTS = {'wanted': [], 'batch': [], 'phase': None, 'session': None, 'done': [],
                    'refs': {}, 'last': None, 'answered': {}}

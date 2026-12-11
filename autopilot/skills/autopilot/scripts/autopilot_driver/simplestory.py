@@ -46,7 +46,8 @@ DRIVER_RUNS = {
               'flow',
     'complex': 'driver_steps = on: the driver runs the design stage and the stories of the complex '
                'flow'}
-# why: the driver question of a SIMPLE flow (`ask_text`); `conductstory.ASKS` has the same whys
+# why: the driver question of a SIMPLE flow (`ask_text`); `conductstory.ASKS` and
+# `conductsimple.ASKS` have the options of each why
 ASK_TEXTS = {
     'plan-start': 'The conductor could not start the plan session of flow {flow}. Stop the flow, '
                   'or try again?',
@@ -54,6 +55,9 @@ ASK_TEXTS = {
             'use. Stop the flow, or plan again?',
     'plan-file': 'The runner cannot use the plan file that flow {flow} started with. Stop the '
                  'flow, or plan again?',
+    'plan-revise': 'The runner cannot use the revised plan of flow {flow}. Stop the flow, or plan '
+                   'again?',
+    'no-place': 'No place can hold the run of flow {flow} now. Stop the flow, or try again?',
     'run-start': 'The conductor could not start the run of flow {flow}. Stop the flow, or try '
                  'again?',
     'run-failed': 'The run {session} of flow {flow} failed, and no decision start is left for it. '

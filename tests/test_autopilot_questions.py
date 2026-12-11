@@ -277,6 +277,19 @@ class Kinds(Queue):
         self.assertEqual(questions.answer(free['qid'], text='kv', by='user')['answer']['summary'],
                          'kv')
 
+    def test_a_choice_by_its_number_keeps_the_text_that_comes_with_it(self):
+        choice = self.add('Implement the plan now?', options=['Implement', 'Revise the plan'])
+        with self.assertRaisesRegex(questions.QuestionError, 'choice must be 1-2'):
+            questions.answer(choice['qid'], choice=3, text='drop task 3')
+        for _ in range(2):  # the same command again reports the answer
+            got = questions.answer(choice['qid'], choice=2, text='drop\ntask 3')['answer']
+            self.assertEqual((got['choice'], got['summary'], got['text']),
+                             (2, 'Revise the plan', 'drop task 3'))
+        plain = self.add('Which store?')
+        for flags in ({'choice': 2}, {'text': 'Files'}):  # no text of its own
+            self.assertIsNone(questions.resolve(
+                {'kind': 'choice', 'options': plain['options']}, **flags)['text'])
+
     def test_bad_recommendations_and_inputs_are_refused(self):
         cases = [
             ({'recommend': 5}, 'bad recommendation: choice must be 1-2'),

@@ -56,7 +56,7 @@ Rules:
 Layer: it imports `changeapply` (a story that a change request owns waits), `common`,
 `conductend`, `conductfail`, `conductheal`, `conductprompt`, `conductrec`, `decide`, `flowdone`,
 `flows`, `guard`, `plancheck`, `plancmd`, `questions`, `runcmd`, `simplestory`, `steps` and
-`watch`. Only `conductor` and `conductsimple` import it.
+`watch`. Only `conductor`, `conductsimple` and `simpledecide` import it.
 """
 import contextlib
 import functools
@@ -519,12 +519,12 @@ def with_flags(cli_args, extra):
 
 # the driver questions of a story ---------------------------------------------------------------
 
-def ask(conductor, sid, why, session=None, asks=ASKS):
-    """Ask the driver question `why` of the story once (an open one with the same text is
-    reused); only this story waits for its answer. asks: the options and the reason of each."""
+def ask(conductor, sid, why, session=None, asks=ASKS, recommend=1):
+    """Ask the driver question `why` of the story once (an open one with the same text is reused);
+    only this story waits. asks: the options and the reason of each. recommend None: no timer."""
     flow = conductor.flow
     qid = conductprompt.driver_question(flow, ask_text(why, flow, sid, session), *asks[why],
-                                        about=f' of {name_of(sid)}')
+                                        about=f' of {name_of(sid)}', recommend=recommend)
     if qid is None:
         return conductor.result('quiet', reason='the flow is quiet')
     conductrec.update_story(flow, sid, ask={'qid': qid, 'why': why, 'session': session})

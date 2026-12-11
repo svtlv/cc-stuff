@@ -52,7 +52,8 @@ Rules:
 
 Layer: it imports `changecheck`, `changeresume`, `changes`, `common`, `conductfail`, `conductheal`,
 `conductprompt`, `conductrec`, `control`, `decide`, `decidejob`, `designmove`, `flows`, `guard`,
-`uncommitted`, `watch`, `watchdog` and `worktree`. Only `changeapply` imports it.
+`simplestory`, `uncommitted`, `watch`, `watchdog` and `worktree`. `changeapply` imports it, and
+`simpledecide` for the decision of a revision (`find_decision`, `start`).
 """
 from pathlib import Path
 from typing import NamedTuple
@@ -61,6 +62,7 @@ from . import (
     changecheck, changeresume, changes, common, conductfail, conductheal, conductprompt, conductrec,
     control, decide, decidejob, designmove, flows, guard, uncommitted, watchdog, worktree)
 from .changeresume import end_decisions, release
+from .simplestory import name_of
 from .watch import answer_pending
 
 EVENT = 'plan-change'
@@ -363,7 +365,7 @@ def start(work, view, answer=None):
     if found is None:
         return None
     note(work.flow, f"decision {found['ref']} brings the change {work.ref(view['id'])} into the "
-                    f'plan of story {work.sid}', 'a change request of the user',
+                    f'plan of {name_of(work.sid)}', 'a change request of the user',
          decision=found['ref'])
     return found['ref']
 
@@ -372,7 +374,7 @@ def event_text(work, view, answer=None):
     """The event text of the job: the ids, what to do and the change of the user in a fence. The
     change text has at most `changes.TEXT_CHARS` characters, so the job keeps all of it."""
     mark = decidejob.fence(view['text'])
-    lines = [f"The user asked for a change of story {work.sid} (change request "
+    lines = [f"The user asked for a change of {name_of(work.sid)} (change request "
              f"{work.ref(view['id'])}). Its plan is {work.rel}.",
              'The run of the story is stopped after a task. It goes on with this plan.' if work.run
              else 'No run of the story started yet.',

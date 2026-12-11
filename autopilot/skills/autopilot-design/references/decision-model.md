@@ -112,6 +112,8 @@ work the same, with these differences:
 | The scope of the story | The flow task, and the `Overview` of the plan when the plan is there |
 | The worktree of the story | The folder where the model runs: the checkout of the flow, or the worktree of its run |
 | A newer run of the story | A newer run of the flow |
+| A change request of the user (`plan-change`) | Before the run: the text of the user for `Revise the plan`. Its id in the event text ends with `r<n>`. Use this id in a note line |
+| The driver refuses the change (`plan-change`) | Before the run: after `gave-up` the driver asks the user. After a second question the user gets the implement question again, with the plan as it is |
 
 Do not look for an epic in `docs/designs/`: each file there belongs to other
 work.

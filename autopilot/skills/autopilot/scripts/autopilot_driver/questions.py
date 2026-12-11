@@ -61,7 +61,8 @@ def resolve(q, choice=None, action=None, text=None):
     """The answer {choice, action, text, summary} to q from the answer flags.
 
     The rule is answers.answer_to, as for a session prompt. The queue also takes a draft action
-    as --choice 1-4 and a yes or no as --text.
+    as --choice 1-4 and a yes or no as --text. A choice by its number keeps the text that comes
+    with it (`Revise the plan`: what must change); the summary stays the option.
     """
     kind, opts = q['kind'], q.get('options') or []
     if kind == 'draft' and choice is not None:
@@ -77,9 +78,10 @@ def resolve(q, choice=None, action=None, text=None):
     elif kind not in ('draft', 'yesno') and choice is not None and not opts:
         raise QuestionError('this question has no options: give --text')
     try:
-        return answer_to(kind, opts, QUEUE_WORDS, choice, action, text)
+        found = answer_to(kind, opts, QUEUE_WORDS, choice, action, text)
     except AnswerError as exc:
         raise QuestionError(str(exc)) from None
+    return dict(found, text=one_line(text) or None) if kind == 'choice' and choice else found
 
 
 def recommendation(q, number, text):

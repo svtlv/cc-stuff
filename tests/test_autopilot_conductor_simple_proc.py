@@ -2,8 +2,9 @@
 
 A real `AP flow conduct` process (`AUTOPILOT_LAUNCH_METHOD=popen`) runs a SIMPLE flow. Its plan
 session is real too: a supervisor and a fake runner that writes a plan file and ends. The runner is
-older than v1.7.0-windows.7, so it has no design step: a SIMPLE flow does not need one. The fake
-`claude` on PATH writes a mark when a decision model starts: no model may start here.
+older than v1.7.0-windows.7, so it has no design step: a SIMPLE flow does not need one. The test
+answers the implement question, and the conductor ends at the stage `run`, which is not here yet.
+The fake `claude` on PATH writes a mark when a decision model starts: no model may start here.
 
 It starts real processes, so the file is in INTEGRATION of scripts/run_tests.py. The cases with
 fakes in this process are in test_autopilot_conductor_simple.
@@ -20,7 +21,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductlaunch, conductrec, flows, gate, simplestory)
+    common, conductlaunch, conductrec, flows, gate, questions, simpleexplain, simplestory)
 import test_autopilot_conductor_kill as conductors  # noqa: E402  (no test runs twice)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 
@@ -62,19 +63,26 @@ class SimpleProcess(conductors.ProcCase):
         return conductrec.story(self.record(), simplestory.SIMPLE_ID)
 
     def conducted(self):
-        """Start the conductor and wait for its end: the stage after the plan is not here yet."""
+        """Start the conductor, answer its implement question with the recommended place and wait
+        for its end: the stage `run` is not here yet."""
         conductlaunch.start(self.flow, 'flow-kind')
+        qid = self.wait_for(lambda: self.story()['question'], 'implement question')
+        questions.answer(qid, choice=1)
         self.procs[-1].wait(timeout=conductors.WAIT_S)
         return self.last_line()
 
     def assert_planned(self, sessions):
-        self.assertEqual((self.story()['stage'], self.story()['plan_file'], self.story()['title']),
-                         ('explain', PLAN_REL, 'Add the cache'), self.output())
+        story = self.story()
+        self.assertEqual((story['stage'], story['plan_file'], story['title']),
+                         ('run', PLAN_REL, 'Add the cache'), self.output())
+        self.assertEqual(story['place'], story['places'][0])
         self.assertEqual([s['kind'] for s in flows.flow_sessions(self.flow)], sessions)
-        self.assertEqual(flows.flow_questions(self.flow), [])
+        [q] = flows.flow_questions(self.flow)
+        self.assertEqual((q['question'], q['details_file']), (
+            simpleexplain.QUESTION, str(simpleexplain.explain_path(self.flow, 1).resolve())))
         self.assertFalse(self.mark.exists(), 'no decision CLI starts')
 
-    def test_a_plan_from_a_task_goes_to_the_stage_explain_with_an_old_runner(self):
+    def test_a_plan_from_a_task_goes_to_the_stage_run_with_an_old_runner(self):
         self.assertTrue(gate.epic_items())  # the runner is too old for an epic
         last = self.conducted()
         self.assertEqual((last['flow'], last['conductor']), (self.flow, 'quiet'))

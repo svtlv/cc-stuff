@@ -179,10 +179,10 @@ def problem_of(exc, output):
         else common.one_line(exc)[:ERROR_CHARS] or type(exc).__name__
 
 
-def driver_question(flow, text, options, reason, about=''):
+def driver_question(flow, text, options, reason, about='', recommend=1):
     """The qid of the open driver question of the conductor with this text, else of a new one
-    (with a note; about ends its text). None in a quiet flow: questions.add reopens a done
-    flow."""
+    (with a note; about ends its text). recommend: None for a question with no timer, which also
+    takes free text. None in a quiet flow: questions.add reopens a done flow."""
     found = [q for q in flows.flow_questions(flow)
              if q.get('from') == conductrec.LABEL and q.get('question') == text
              and flows.unanswered(q)]
@@ -191,7 +191,7 @@ def driver_question(flow, text, options, reason, about=''):
     if decide.flow_quiet(flow):
         return None
     qid = questions.add(flow, conductrec.LABEL, text, reason, DRIVER_KEY, options=options,
-                        kind='choice', recommend=1)['qid']
+                        kind='choice' if recommend else 'question', recommend=recommend)['qid']
     note(flow, f'asked the driver question {qid}{about}', reason, question=qid)
     return qid
 
