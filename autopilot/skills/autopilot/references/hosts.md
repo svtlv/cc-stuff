@@ -75,6 +75,16 @@ The executor of the effective config selects the CLI, not the host of the
 chat. So a Claude Code chat with `executor = codex` gets `codex exec`. The
 flags of the model and the effort are in "Add a New Host" below.
 
+## Change Requests
+
+A change request needs no tool of the host. On each host (Claude Code,
+Codex or another host), the chat records the request of the user with its
+shell tool: `AP change add --flow <flow> --text "<the request>"`. The
+conductor applies it at the next safe point with a decision model
+(`plan-change`): `claude -p` or `codex exec`, as above. `flow next` shows
+the update lines `recorded`, `applied` and `refused` ("Change Requests" in
+`orchestrator.md`).
+
 ## Long Waits of the Chat
 
 The chat waits with `flow next` (and with `next` for a run with no flow).

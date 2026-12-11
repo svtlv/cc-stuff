@@ -130,13 +130,13 @@ Rule for this task: a test uses its own new folder from `mktemp -d` and never de
 
 Rule for this task: a test uses its own new folder from `mktemp -d` and never deletes or writes the autopilot state folder, a flow file or another worktree.
 
-- [ ] replace the "internal until Story 14" text: the key is on by default. Do not name the `off` value or the old worker path in `driver.md` (the guard test fails on `driver_steps = off` in a guarded doc; only `timing.py` and `AGENTS.md` name it)
-- [ ] decide the start of an epic with no `gh` or `glab` (backlog item `20261210-autopilot-design-start-needs-gh.md`). Decision for this story: `designstart.start_epic` keeps its refusal with no `gh` or `glab`, because the key is now on and the epic needs the request tool at the start. Change no code. `driver.md` says so: the path with no CI wait and with no pull request runs only when the tool goes away after the start of the epic; an epic does not start with no tool. Add a layout test for this sentence
-- [ ] remove the worker text of an epic and of a SIMPLE flow: the story worker brief, `agent type`, `WORKER NEEDED`, the handoff for these flows. Say that `flow recover` reports a lost session and a dead conductor and that the watchdog restarts the conductor (Q28)
-- [ ] name the decision model for Claude Code (`claude -p`), Codex (`codex exec`) and a host with no subagents, and the change request flow (`AP change add`, the safe points, the update lines)
-- [ ] keep the Code Layout diagram and table in step: no module is added or removed
-- [ ] layout tests: `driver.md`, `hosts.md` and `orchestrator.md` each name the change request flow and the decision model for Claude Code and Codex; add `driver.md` to `GUARDED`
-- [ ] run `python3 -m unittest tests.test_autopilot_layout` - must pass before task 7
+- [x] replace the "internal until Story 14" text: the key is on by default. Do not name the `off` value or the old worker path in `driver.md` (the guard test fails on `driver_steps = off` in a guarded doc; only `timing.py` and `AGENTS.md` name it)
+- [x] decide the start of an epic with no `gh` or `glab` (backlog item `20261210-autopilot-design-start-needs-gh.md`). Decision for this story: `designstart.start_epic` keeps its refusal with no `gh` or `glab`, because the key is now on and the epic needs the request tool at the start. Change no code. `driver.md` says so: the path with no CI wait and with no pull request runs only when the tool goes away after the start of the epic; an epic does not start with no tool. Add a layout test for this sentence
+- [x] remove the worker text of an epic and of a SIMPLE flow: the story worker brief, `agent type`, `WORKER NEEDED`, the handoff for these flows. Say that `flow recover` reports a lost session and a dead conductor and that the watchdog restarts the conductor (Q28)
+- [x] name the decision model for Claude Code (`claude -p`), Codex (`codex exec`) and a host with no subagents, and the change request flow (`AP change add`, the safe points, the update lines)
+- [x] keep the Code Layout diagram and table in step: no module is added or removed
+- [x] layout tests: `driver.md`, `hosts.md` and `orchestrator.md` each name the change request flow and the decision model for Claude Code and Codex; add `driver.md` to `GUARDED`
+- [x] run `python3 -m unittest tests.test_autopilot_layout` - must pass before task 7
 
 ### Task 7: The `autopilot-design` skill
 

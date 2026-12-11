@@ -1345,6 +1345,7 @@ NO_WORKER_DOCS = ('hosts.md', 'control.md', 'plan-revision.md', 'response-times.
                   'report.md')
 GUARDED = ('autopilot/references/orchestrator.md', 'autopilot/references/monitoring.md',
            'autopilot/references/recovery.md', 'autopilot/references/limits.md',
+           'autopilot/references/driver.md',
            'autopilot/SKILL.md', 'autopilot-plan/SKILL.md', 'autopilot-run/SKILL.md',
            *(f'autopilot/references/{name}' for name in NO_WORKER_DOCS))
 # a text that sends a worker to run a story step, write the epic or relay a plan prompt of an epic
@@ -1653,6 +1654,98 @@ class HostAndControlDocs(unittest.TestCase):
         self.assertIn('One row for each entry of `decision_starts`', part)
         self.assertIn('"None. No decision model started."', part)
         self.assertIn('## 1. Decided without you', layout)  # the list of the decisions stays
+
+
+class DriverDocs(unittest.TestCase):
+    """driver.md: the key is on by default, no flow has a worker, and the docs of the chat name
+    the decision model and the change requests (Story 14)."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    # the texts of the old worker path and of the key off that driver.md no longer has
+    GONE = ('internal switch', 'until Story 14', 'the key off', 'driver_steps = on', 'new-worker',
+            'worker_silent', 'handed off', 'agent type', 'worker brief')
+
+    def test_the_key_is_on_by_default_and_the_conductor_runs_each_flow(self):
+        intro = ' '.join(self.text('driver.md').split('\n## ', 1)[0].split())
+        for words in ('The top-level key `driver_steps` is on by default',
+                      'the driver runs each flow itself, with no worker of the chat',
+                      # the settled answer of Q28
+                      '`flow recover` reports a lost session and a dead conductor, and the '
+                      'watchdog starts the conductor again',
+                      'A flow no longer has the `WORKER NEEDED` line or a worker restart'):
+            with self.subTest(words=words):
+                self.assertIn(words, intro)
+        text = self.text('driver.md')
+        for words in self.GONE:
+            with self.subTest(gone=words):
+                self.assertNotIn(words, text)
+        stages = self.section('driver.md', '### The Story Stages')
+        self.assertIn('`flow recover` reports a lost session and a dead conductor', stages)
+        self.assertIn('No chat starts a worker for it', stages)
+        self.assertIn('`20261211-autopilot-requeue-after-the-conductor-ended.md`', stages)
+        self.assertTrue((ROOT / 'docs/backlog/20261211-autopilot-requeue-after-the-conductor-'
+                         'ended.md').is_file())
+
+    def test_flow_recover_gives_no_worker_item_for_a_flow_of_the_conductor(self):
+        row = next(line for line in self.text('driver.md').splitlines()
+                   if line.startswith('| `flow recover --flow ID'))
+        for words in ('`its conductor runs it`', '`its conductor stopped`',
+                      'reports a lost session and a dead conductor', 'Only the items of the chat '
+                      'stay'):
+            with self.subTest(words=words):
+                self.assertIn(words, row)
+                if words.startswith('`its'):
+                    self.assertIn(words.strip('`'), (PACKAGE / 'recover.py').read_text(
+                        encoding='utf-8'))
+        for words in ('`new-worker`', '`brief`', 'handoff'):
+            with self.subTest(gone=words):
+                self.assertNotIn(words, row)
+
+    def test_the_handoff_is_gone_and_the_ci_wait_belongs_to_the_conductor(self):
+        text = self.text('driver.md')
+        self.assertNotIn('\n## The Handoff\n', text)
+        body = self.section('driver.md', '## The CI Wait')
+        self.assertIn('The conductor reads the checks of the pull or merge request of a story', body)
+        self.assertIn('`flow next` reads no checks', body)
+        # the end stages and recovery.md still point to it
+        self.assertIn('"The CI Wait"', self.section('driver.md', '### The End Stages'))
+        self.assertIn('"The CI Wait" in `driver.md`', self.text('recovery.md'))
+
+    def test_an_epic_does_not_start_with_no_request_tool(self):
+        body = self.section('driver.md', '### The End Stages')
+        for words in ('`design start` (`designstart.start_epic`) refuses a repository with no '
+                      '`gh` or `glab`: the epic needs the request tool at its start',
+                      'An epic does not start with no tool',
+                      'the path with no CI wait and with no pull request runs only when the tool '
+                      'goes away after the start of the epic'):
+            with self.subTest(words=words):
+                self.assertIn(words, body)
+        # the decision of the story: the code keeps the refusal
+        self.assertIn('publish_access(', (PACKAGE / 'designstart.py').read_text(encoding='utf-8'))
+
+    def test_the_docs_name_the_decision_model_and_the_change_requests(self):
+        for name in ('driver.md', 'hosts.md', 'orchestrator.md'):
+            model = self.section(name, '## The Decision Model')
+            for words in ('`claude -p`', '`codex exec`', 'Claude Code', 'Codex', 'no subagents',
+                          'not a subagent'):
+                with self.subTest(doc=name, model=words):
+                    self.assertIn(words, model)
+            change = self.section(name, '## Change Requests')
+            for words in ('AP change add', 'safe point', 'recorded', 'applied', 'refused'):
+                with self.subTest(doc=name, change=words):
+                    self.assertIn(words, change)
+
+    def test_the_commands_of_the_old_path_send_no_flow_to_them(self):
+        rows = {line.split('`')[1].split(' --')[0]: line
+                for line in self.text('driver.md').splitlines()
+                if line.startswith(('| `flow claim', '| `flow release', '| `flow handoff',
+                                    '| `route-agent'))}
+        self.assertEqual(sorted(rows), ['flow claim', 'flow handoff', 'flow release',
+                                        'route-agent'])
+        for command, row in rows.items():
+            with self.subTest(command=command):
+                self.assertTrue('a flow needs no call' in row or 'No flow starts a subagent' in row,
+                                row)
 
 
 class BacklogLinks(unittest.TestCase):
