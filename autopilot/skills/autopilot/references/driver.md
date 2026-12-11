@@ -2255,6 +2255,134 @@ prints the decision ref and the session. `AP decide wait <ref>` calls
 `advance` until the decision is `settled`. `AP decide show <ref>` prints the
 record. See the Commands table.
 
+## Change Requests
+
+The user can ask for a change while a complex flow runs (Story 13, the key
+`driver_steps = on`). `AP change add` only records the change. The conductor
+("The Conductor") applies it at the next safe point of its target. With the key
+off, `change add` refuses and names "Mid-Run Requests" in `control.md`.
+
+```
+AP change add ─► changes.jsonl ─► one pass of changeapply.route over the open changes
+                                              │ the story now
+     ┌───────────────────┬────────────────────┼────────────────────────┐
+     ▼                   ▼                    ▼                        ▼
+not started        plan session at a     its run works          merged, its run ended,
+     │             draft                      ▼                 or the flow stops
+     │                   │            stop after the task              │
+     │                   │                    ▼                        │
+     │                   │            for each change:                 │
+     │                   │            plan-change ─► check ─► commit   │
+     │                   │                    │        └─ bad plan ───►│
+     ▼                   ▼                    ▼                        ▼
+text of `plan`     `revise` feedback     resume once                REFUSED
+     └───────────────────┴─────────┬──────────┘                        │
+                                   ▼                                   │
+                                APPLIED ──► flow next: one line ◄──────┘
+```
+**Note:** each column is one path. The state of the story at the safe point
+selects it, not the state at the time of `change add`. A change waits, with no
+line for the user, until its story comes to a safe point.
+
+**The record.** `change add` checks the text first: it is not empty, has at most
+4000 characters and holds no secret and no name of a secret key. A text that
+fails is not stored.
+
+| Record | Content |
+|---|---|
+| `flows/<flow>/changes.jsonl` | Append-only, and in the state mirror. Each line has `id` (`c<N>`), `story` (null for the flow), `target` (`story` or `flow`), `state` (`recorded`, `applying`, `applied` or `refused`), `task`, `reason` and `t`. The first line also has the `text`. The state of a change is folded from its lines |
+| `flows/<flow>/changes.lock` | Held while an id is counted and its first line is written |
+| `flows/<flow>/changes/<id>/<story>.md` | The plan before the change, also in the state mirror. A refusal puts it back |
+| `changes` of `conductor.json` | The progress for each story: `wanted` (the changes that the story has to get), `batch`, `phase` (`stopping`, `revising`, `committed` or `resuming`; null: no batch), `session` (the stopped run), `done`, `refs` (the decision of each change) and `answered` |
+
+A change with no `--step` is for the flow. Each story that is not merged gets it
+on its own path, so one change can have a different result for each story.
+
+**The paths.** The first row that fits counts (`changeapply.target_of`).
+
+| The story now | The path of its open changes |
+|---|---|
+| The flow is `stopping` | Refused: `flow-stopping` |
+| The story is merged | Refused: `story-merged` |
+| The story merges, or its run ended | Refused: `run-finished` |
+| It did not start (`queued`, the stage `worktree`, or no plan session yet) | The line "Changes asked by the user" goes into the text that `plan` gets. The epic file does not change |
+| Its plan session has an open draft that the user was not asked about | The answer `revise` with the changes, in place of the question to the user. The change is `applied` when the session log has the receipt of the answer |
+| Its plan session has an open question | The job of its decision model names the changes. They stay open for the next draft |
+| Its plan is ready, and no run started | The batch with no stop and no resume |
+| Its run works | The batch |
+| Each other case (a failed or blocked story, a run that the user stopped, a prompt of the run, an open driver question) | It waits. The next pass looks again |
+
+The design session gets the changes of the flow at its draft in the same way,
+before the stories exist.
+
+**The batch of a running run** (`changerun.py`, `changeresume.py`). One batch
+takes all open changes of the story. So the run stops once and resumes once, and
+each change has its own decision and its own commit. While the batch runs, it
+owns the story: the story stages do not act on it.
+
+| Phase | The conductor |
+|---|---|
+| `stopping` | Sends `stop --after-task` and waits for the state `stopped`, with no model. A run that ends first refuses its changes (`run-finished`) |
+| `revising` | For each change, in the order of the ids: copies the plan, starts one decision model (the event `plan-change`), checks the new plan against the copy, and commits the plan path only. A question of the model waits for its answer. One follow-up decision then applies it |
+| `committed` | Each change is settled. A newer session of the chain means that somebody resumed the run already: the batch ends |
+| `resuming` | Compares the plan, the folder, the flags and the executor of the stopped run with the story. Then it runs `AP resume` of that run once and writes `applied` with the task number for each change of the plan |
+
+The event `plan-change` is a row of the event table of "The Decision Model". Its
+job also names the skill text, as the jobs of the story events do: the section
+"Event `plan-change`" in `decision-model.md` of `autopilot-design`. The model
+edits only the plan file. The conductor makes the commit, and it takes the task
+number from the diff of the plan, never from a text of the model.
+
+The commit and the plan edit come before a resume on purpose. They lose no
+session resume, because a stop after a task leaves no interrupted step ("The
+Session Resume" in `limits.md`). No step makes a fetch, a pull, a rebase or a
+merge.
+
+**The reason classes** of a refusal (`changes.REASONS`):
+
+| Reason class | Why |
+|---|---|
+| `story-merged` | The story is merged, or each story of the flow is merged |
+| `flow-stopping` | The flow is stopping, stopped or done |
+| `run-finished` | The run ended, or the story merges now |
+| `unknown-story` | `--step` names no story of the flow. `change add` gives an error and records nothing |
+| `no-decision` | The decision model gave up, its question got no answer, or the user dropped the change |
+| `no-edit` | The decision ended, and the plan is as it was |
+| `plan-check` | `check-plan` refuses the new plan, or the plan file is gone |
+| `lost-work` | A finished task or a checked box is gone or open again, or the copy of the old plan is gone |
+| `uncommitted` | The run has ticked work with no commit, or Git refused the commit |
+| `resume-failed` | The inputs of the run changed, or `AP resume` failed |
+
+A change that is refused after its commit (`uncommitted` or `resume-failed` of
+the resume) keeps the commit: the plan has the task. The story then gets the
+`I resumed the run` question of "The Story Stages", and the run that the user
+resumes does the task.
+
+**The update lines** of `flow next`, each one shown once:
+
+| Line | State |
+|---|---|
+| `• Change <flow>.c<N> · Story <id> · recorded: the driver applies it at the next safe point` | `recorded` |
+| `✓ Change <flow>.c<N> · Story <id> · applied · Task <n>` | `applied`. A change that went into no plan task has no task part |
+| `✗ Change <flow>.c<N> · Story <id> · refused: <reason class>` | `refused` |
+
+A line for the whole flow has `flow` in place of `Story <id>`. A line holds fixed
+text, ids, the task number and the reason class: no change text and no model
+text. The full reason of a refusal is one entry of the flow log (kind `change`). Only
+`change show` prints the change text. Nothing goes through `wake.deliver`.
+
+**Kill safety.** Each effect is found before it is made: the stop (the state, the
+inbox and the log of the session), the decision (`refs`), the commit (its fixed
+message names the change) and the resume (a newer session of the chain). So a
+kill in each phase gives one stop, one resume, and for each change one decision,
+one commit and one final line. The test-only crash points of `AUTOPILOT_CRASH_AT`
+are `change.revised` (the plan is revised and not committed), `change.committed`
+(the commit is made and not recorded) and `change.resumed` (the run resumed, and
+no line says so yet).
+
+With the key off, and in a flow that is `stopped` or `done`, nothing here runs. A
+change that is open at that time keeps its state and gets no line.
+
 ## Code Layout
 
 `scripts/autopilot.py` is the entry file only: it puts its folder on

@@ -260,13 +260,36 @@ Note from Task 8:
 - Modify: `autopilot/skills/autopilot/references/driver.md` (one new section; the Code Layout rows exist from Tasks 1, 3 and 6), `autopilot/skills/autopilot/references/limits.md` ("The Session Resume": one new note, no rewrite), `docs/designs/20261209-autopilot-ralphex-design-step.md`
 - Create: a backlog file only for a real side finding, with its line in `docs/backlog/README.md`
 
-- [ ] `limits.md`: "The Session Resume" says that autopilot makes no commit and no plan edit before a restart, and that the plan content stays the same. The change path does both on purpose. Add one new sentence below the table of inputs (or one new row), with no rewrite of the existing text: a change request makes one commit of the plan path and edits the plan before the resume of a stopped run; a stop after a task leaves no interrupted step, so no session resume is lost; no fetch, pull, rebase or merge of the base happens. Add a test line in the layout or docs test if one checks this file, else none
-- [ ] check that `driver.md` has the Code Layout rows of `changes`, `changecli`, `changeapply` and `changerun` and that `autopilot/README.md` names all four (the layout tests check both), then check the `change` commands row, and add one new section "Change Requests" with a diagram and its **Note:** (the record, the paths, the batch of a running run, the reason classes, the update lines) and the `plan-change` row. Rewrite no existing text. Do not change `orchestrator.md`, `worker.md`, `hosts.md`, `report.md`, `control.md`, `plan-revision.md` or `SKILL.md` (Story 14)
-- [ ] epic: record the answers of Q23 to Q26 in "Open questions, settled per story" and add one line to the decision log; check the epic with `design check`
-- [ ] run `python3 scripts/run_tests.py` (the unit run, once) and `python3 scripts/validate_plugins.py`
-- [ ] check each point of "Done when" of Story 13 against a test by name; fix any gap
-- [ ] check that no test touches the real state folder, `~/.claude.json` or the real mirror (each changed test file imports `autopilot_fence` first) and that no new test compares a `resolve()` path with a `tempfile` path
-- [ ] check that the new modules have 80% coverage or more (use `coverage` if installed, else the standard `trace` module or a review by hand)
+- [x] `limits.md`: "The Session Resume" says that autopilot makes no commit and no plan edit before a restart, and that the plan content stays the same. The change path does both on purpose. Add one new sentence below the table of inputs (or one new row), with no rewrite of the existing text: a change request makes one commit of the plan path and edits the plan before the resume of a stopped run; a stop after a task leaves no interrupted step, so no session resume is lost; no fetch, pull, rebase or merge of the base happens. Add a test line in the layout or docs test if one checks this file, else none
+- [x] check that `driver.md` has the Code Layout rows of `changes`, `changecli`, `changeapply` and `changerun` and that `autopilot/README.md` names all four (the layout tests check both), then check the `change` commands row, and add one new section "Change Requests" with a diagram and its **Note:** (the record, the paths, the batch of a running run, the reason classes, the update lines) and the `plan-change` row. Rewrite no existing text. Do not change `orchestrator.md`, `worker.md`, `hosts.md`, `report.md`, `control.md`, `plan-revision.md` or `SKILL.md` (Story 14)
+- [x] epic: record the answers of Q23 to Q26 in "Open questions, settled per story" and add one line to the decision log; check the epic with `design check`
+- [x] run `python3 scripts/run_tests.py` (the unit run, once) and `python3 scripts/validate_plugins.py`
+- [x] check each point of "Done when" of Story 13 against a test by name; fix any gap
+- [x] check that no test touches the real state folder, `~/.claude.json` or the real mirror (each changed test file imports `autopilot_fence` first) and that no new test compares a `resolve()` path with a `tempfile` path
+- [x] check that the new modules have 80% coverage or more (use `coverage` if installed, else the standard `trace` module or a review by hand)
+
+Note from Task 9:
+- `driver.md`: the section "Change Requests" is after "The Decision Model", not after "The Story Stages", because Story 12 adds its section "The End Stages" there. The `plan-change` row was in the event table already. The new section names what the older tables do not: `changes.jsonl` and `changes/` in the state mirror, the map `changes` of `conductor.json`, the three crash points and the skill text of `plan-change`.
+- `ChangeRequestDocs` in `tests/test_autopilot_layout.py` compares the new section with the code (reason classes, phases, fields, update lines, crash points) and checks the new text in `limits.md`.
+- One driver edit: a long line in the docstring of `flowwatch.py` is wrapped (559 lines now).
+- The unit run passed: 3074 tests in 62 files, 1 skipped (Windows only). `validate_plugins.py` passed. `design check` gives `ready` for the epic.
+- Line coverage with a tracer on the standard `sys.settrace`: `changes`, `changecli`, `changeapply` and `changeresume` 100%, `changerun` 98%.
+- "Done when" of Story 13 and its tests:
+
+| Point | Test |
+|---|---|
+| A running run: stop, new task, commit, resume at the first open task | `change_run`: `Resume.test_the_whole_path_from_the_change_to_the_resumed_run`, `Revision.test_a_new_task_is_checked_and_committed_with_only_the_plan`; a lost finished task: `Revision.test_a_finished_task_that_is_gone_or_open_again_is_lost_work` |
+| A plan session gets `revise` feedback | `change_apply`: `PlanSession.test_the_draft_gets_the_changes_once_and_the_next_one_goes_to_the_user` |
+| A queued story: the text that `plan` gets | `change_apply`: `StoryText.test_a_change_of_a_queued_story` |
+| A merged story is refused with its reason | `change_record`: `RefusedRecord.test_a_merged_story`; `change_apply`: `Refusals.test_a_story_that_merged_after_the_add` |
+| A change of the flow reaches each unmerged story | `change_apply`: `FlowChange.test_it_skips_a_merged_story_and_reaches_the_others`; `change_run`: `Scenario.test_each_target_gets_its_change_with_no_worker_and_no_chat` |
+| A kill in an apply applies the change once | `conductor_kill`: `ChangeKill.test_a_change_is_applied_once_with_a_kill_at_each_step`; `change_run`: `Kills`, `ResumeKills` |
+| The three update lines | `flowwatch`: `test_each_of_the_three_lines_shows_once`; `change_record`: `UpdateLines` |
+| A secret text and a missing file are refused | `change_record`: `RefusedText.test_a_text_with_a_secret_or_the_name_of_a_secret_key`, `Add.test_a_file_that_cannot_be_read_writes_nothing` |
+
+- Isolation: each changed test file imports `autopilot_fence` before the driver. The new tests compare paths with `os.path.samefile` only, and make no symlink.
+- No new backlog item. Task 9 did not run the kill file again (Task 8 ran it); CI runs it on the pull request.
+- Merge with Story 12: its text in `driver.md` says that each event but `plan-change` has the skill text. After the merge, each event has it.
 
 ## Post-Completion
 - Story 9 reads the stored change text (`changes.pending`) for the routed brief of later starts.

@@ -6,8 +6,9 @@ question queue is new (or is replayed to a new chat, or was reported but never s
 reminder time of the head comes, a session of the flow has notable news, a story changes its state, a session is lost or no
 worker watches it, a claimed worker renews no lease for the watch gap, a handoff needs a new
 worker, a worker logs an implement decision that `decide = 0` made, a change request of the user
-is recorded, applied or refused (changes.update_lines), the account of the chat changes, a limit with a known reset has no wake-up of the chat, the wake-up of the flow reaches
-its time, the flow is done (then it ends at once, with `FLOW done`), or the timeout ends.
+is recorded, applied or refused (changes.update_lines), the account of the chat changes, a limit
+with a known reset has no wake-up of the chat, the wake-up of the flow reaches its time, the flow
+is done (then it ends at once, with `FLOW done`), or the timeout ends.
 
 A routine update (grouped) ends no wait by itself: it waits for one of the findings above, or for
 grouped.HOLD_S. The flow cursor keeps when that wait began (`held`).
