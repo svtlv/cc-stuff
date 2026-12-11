@@ -59,14 +59,14 @@ There is no flow cache. A retry with the same job bytes and the same brief reuse
 **Files:**
 - Create: `autopilot_driver/decidebrief.py`, `tests/test_autopilot_decide_brief.py`
 
-- [ ] Add `compose(rec, info, event_text)` that returns the brief text and its sha. Blocks: event kind and ids; event text (2000); story section; stage and step; done; change requests. The limits are constants and the total is 8000. Reuse the existing readers and cuts, and write no second reader of the epic file and no second cut.
-- [ ] Story section: reuse `flows.step_description` (it reads the epic file from `info['design']['file']` or the repository path and calls `design.step_brief`). Add only the fallback: when it raises `FlowError` because the file is gone, read the saved copy `designstart.ACCEPTED` in the flow folder and call `design.step_brief` on it. Cut the text with `common.one_line` and a fixed limit of 3000. With no story id (design events, SIMPLE flow) use the flow task. With no file at all, write a fixed "story text not available" line.
-- [ ] Stage and step: from `conductrec` (the story record or the flow stage and step).
-- [ ] Done: state of each story of the flow, and for the event story the count of done and open plan tasks of its plan file.
-- [ ] Changes: reuse `changes.block` for the line and its fair share cut for each change. Add only the selection (story or flow views, refused changes left out), the newest-first order and the limit of 1500 characters for the block, passed to `changes.block` as its limit or applied as one final `_cut`. Do not write a second block builder.
-- [ ] The text is deterministic: no time and no random value. A secret in the text (`decidejob.secret_in` with `known_secrets`) gives the fail class `secret`.
-- [ ] Write tests: each block for a story event and for a design event; the epic file found by `flows.step_description`, only the saved copy, and no file; a change of the story, a flow change, a refused change and the cut; a secret; the same state gives the same sha.
-- [ ] Run the tests of the new module - must pass before task 3.
+- [x] Add `compose(rec, info, event_text)` that returns the brief text and its sha. Blocks: event kind and ids; event text (2000); story section; stage and step; done; change requests. The limits are constants and the total is 8000. Reuse the existing readers and cuts, and write no second reader of the epic file and no second cut. Done: the limits are `EVENT_CHARS`, `STORY_CHARS`, `CHANGES_CHARS`, `DONE_CHARS`, `ID_CHARS` and `TOTAL_CHARS`. `changes.block` got a `limit` argument and `_cut` is now the public `changes.cut`. A secret raises `BriefError` with `fail` `secret`.
+- [x] Story section: reuse `flows.step_description` (it reads the epic file from `info['design']['file']` or the repository path and calls `design.step_brief`). Add only the fallback: when it raises `FlowError` because the file is gone, read the saved copy `designstart.ACCEPTED` in the flow folder and call `design.step_brief` on it. Cut the text with `common.one_line` and a fixed limit of 3000. With no story id (design events, SIMPLE flow) use the flow task. With no file at all, write a fixed "story text not available" line.
+- [x] Stage and step: from `conductrec` (the story record or the flow stage and step).
+- [x] Done: state of each story of the flow, and for the event story the count of done and open plan tasks of its plan file.
+- [x] Changes: reuse `changes.block` for the line and its fair share cut for each change. Add only the selection (story or flow views, refused changes left out), the newest-first order and the limit of 1500 characters for the block, passed to `changes.block` as its limit or applied as one final `_cut`. Do not write a second block builder.
+- [x] The text is deterministic: no time and no random value. A secret in the text (`decidejob.secret_in` with `known_secrets`) gives the fail class `secret`.
+- [x] Write tests: each block for a story event and for a design event; the epic file found by `flows.step_description`, only the saved copy, and no file; a change of the story, a flow change, a refused change and the cut; a secret; the same state gives the same sha.
+- [x] Run the tests of the new module - must pass before task 3. (`decidebrief` has rows in the Code Layout of `driver.md` and the README already, so the layout tests stay green; Task 5 adds `decideroute`.)
 
 ### Task 3: Route each start in `decide.py` (`decideroute.py`)
 

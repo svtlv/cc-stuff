@@ -274,32 +274,34 @@ def pending(flow, sid=None):
 
 # the block of the texts -----------------------------------------------------------------------
 
-def _cut(text, limit):
+def cut(text, limit):
+    """text, or its head with the mark CUT when it is longer than limit."""
     return text if len(text) <= limit else text[:limit - len(CUT)].rstrip() + CUT
 
 
-def block(found):
+def block(found, limit=BLOCK_CHARS):
     """The line "Changes asked by the user: (c1) ... (c2) ..." of the views found, or '' for none.
 
     One line: a story text (`design.step_brief`) and the feedback of a draft are one line each. A
-    block over BLOCK_CHARS gives each change the same share, so no change is lost as a whole.
+    block over `limit` (BLOCK_CHARS: a story text; a decision model brief gives a smaller one)
+    gives each change the same share, so no change is lost as a whole.
     """
     parts = _parts(found)
     if not parts:
         return ''
-    if not _whole(parts):
-        share = (BLOCK_CHARS - len(BLOCK) - 1) // len(parts) - 1  # 1: the space before each part
-        parts = [_cut(part, max(share, len(CUT))) for part in parts]
-    return _cut(f"{BLOCK}: {' '.join(parts)}", BLOCK_CHARS)
+    if not _whole(parts, limit):
+        share = (limit - len(BLOCK) - 1) // len(parts) - 1  # 1: the space before each part
+        parts = [cut(part, max(share, len(CUT))) for part in parts]
+    return cut(f"{BLOCK}: {' '.join(parts)}", limit)
 
 
 def _parts(found):
     return [f"({view['id']}) {common.one_line(view['text'])}" for view in found if view['text']]
 
 
-def _whole(parts):
+def _whole(parts, limit=BLOCK_CHARS):
     """True when the block of these parts needs no cut."""
-    return len(f"{BLOCK}: {' '.join(parts)}") <= BLOCK_CHARS
+    return len(f"{BLOCK}: {' '.join(parts)}") <= limit
 
 
 def fitting(found):
