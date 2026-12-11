@@ -217,6 +217,16 @@ class FromTask(SimpleCase):
         self.assertEqual(self.step()['conductor'], 'quiet')
         self.assertEqual(self.plans, [])
 
+    def test_a_flow_that_a_publish_by_hand_ended_gets_its_question_cancelled(self):
+        self.step()
+        q = questions.add(self.flow, conductrec.LABEL, 'Publish again?', 'a refused publish',
+                          'recovery', options=['Stop the flow', 'Try again'], recommend=1)
+        self.edit_flow_json(self.flow, state='done')
+        self.assertEqual(self.step()['conductor'], 'quiet')
+        self.assertEqual([x['state'] for x in flows.flow_questions(self.flow)
+                          if x['qid'] == q['qid']], ['cancelled'])
+        self.assertEqual(self.record()['state'], 'done')
+
     def test_a_published_flow_gets_its_end_only(self):
         self.edit_flow_json(self.flow, publish={'pr': 'https://example.invalid/pr/1'})
         self.assertEqual(self.step()['conductor'], 'done')

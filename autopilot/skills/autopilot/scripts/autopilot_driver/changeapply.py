@@ -24,6 +24,7 @@ A simple flow (Story 15) has one story, `simplestory.SIMPLE_ID`. `simple_target`
 
     the flow now                                         the path of its open changes
     it is done                                           REFUSED `story-merged`
+    it is stopped, with no batch of changes              REFUSED `flow-stopping`
     the stage `publish`                                  REFUSED `run-finished`
     a plan file that the flow started with               WAIT: no plan session gets a text
     the plan is ready, and no run yet                    WAIT: `simpledecide` starts the batch
@@ -60,7 +61,8 @@ Rules:
 
 Layer: it imports `answers`, `changerun`, `changes`, `common`, `conductheal`, `conductprompt`,
 `conductrec`, `flows`, `guard`, `simplestory` and `watch`. `conductor`, `conductstory`, `conductend`
-and `conductsimple` import it.
+and `conductsimple` import it, and `flowcmd` for the batch of a dead conductor in a flow that
+stopped (`refuse_changes`: the router reads only `conductor.flow` then).
 """
 from typing import NamedTuple, Optional
 
@@ -126,6 +128,8 @@ def simple_target(flow_state, step_state, stage, session=Session(), given=False)
     started with this plan file, so no plan session gets a text."""
     if flow_state == flows.DONE:
         return REFUSED, 'story-merged'
+    if flow_state == 'stopped':  # the same result as a `stopping` flow, whichever the pass sees
+        return REFUSED, 'flow-stopping'
     path, reason = target_of(flow_state, step_state, stage, session)
     if path == PLAN_READY or path == TEXT and given:
         return WAIT, None
@@ -200,10 +204,10 @@ def route(conductor, rec, info):
     if not found:
         return again  # no change request: no write and no read of a session
     stopped = state == 'stopped'
-    rec = (rec or {}) if stopped else expand(flow, rec, info, found)
+    rec = (rec or {}) if stopped and not simple else expand(flow, rec, info, found)
     for sid in simplestory.story_ids(info):
         step, entry = simplestory.step_of(info, sid), conductrec.change(rec, sid)
-        if stopped and entry['phase'] is None:
+        if stopped and not simple and entry['phase'] is None:
             continue
         left = [found[cid] for cid in entry['wanted'] if cid in found
                 and (found[cid]['stories'].get(sid) or {}).get('state') not in changes.FINAL]
@@ -219,7 +223,7 @@ def route(conductor, rec, info):
                 continue
             changerun.release(flow, sid)
             batch = False
-        if stopped:
+        if stopped and (batch or not simple):  # a simple flow that stopped refuses what is left
             continue
         if batch:  # its own run is stopped: the batch goes on, not a new route
             path, reason = RUN if entry['session'] else PLAN_READY, None

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    changerun, common, conductprompt, conductrec, conductstory, flows, flowtext, flowwatch,
+    changerun, changeresume, common, conductprompt, conductrec, conductstory, flows, flowtext, flowwatch,
     questions, simpledecide, simpleexplain)
 from autopilot_driver.watch import queue_lock  # noqa: E402
 import test_autopilot_conductor_simple as simple  # noqa: E402  (no test runs twice)
@@ -301,6 +301,32 @@ class Revision(DecideCase):
         self.fix(second, NEWER_PLAN)
         self.steps(1)
         self.assert_new_round(3, 'the guide')
+
+    def test_a_run_of_the_user_ends_the_revision_before_a_model_edits_the_plan(self):
+        self.choose(simpleexplain.REVISE, WISH)
+        with mock.patch.object(changerun, 'run_started', return_value=True):
+            self.steps(2)
+        self.assertEqual(self.launch.calls, [])
+        self.assertEqual((self.story()['stage'], self.story()['revise']), ('run', None))
+        self.assertIn(f'the plan {PLAN_REL} has a run that the user started', self.notes())
+
+    def test_a_run_of_the_user_after_the_model_started_stops_the_model(self):
+        ref = self.revise()
+        with mock.patch.object(changerun, 'run_started', return_value=True), \
+                mock.patch.object(changeresume, 'end_decisions', return_value=True) as end:
+            self.steps(1)
+        self.assertEqual(end.call_args.args[2], [ref])
+        self.assertEqual((self.story()['stage'], self.story()['revise']), ('run', None))
+        self.assertIn(f'the plan {PLAN_REL} has a run that the user started', self.notes())
+
+    def test_a_run_of_the_user_stops_a_model_whose_start_a_kill_left_unrecorded(self):
+        ref = self.revise()
+        conductrec.update_story(self.flow, SID, revise=dict(self.story()['revise'], ref=None))
+        with mock.patch.object(changerun, 'run_started', return_value=True), \
+                mock.patch.object(changeresume, 'end_decisions', return_value=True) as end:
+            self.steps(1)
+        self.assertEqual(end.call_args.args[2], [ref])
+        self.assertEqual((self.story()['stage'], self.story()['revise']), ('run', None))
 
     def test_the_answer_to_a_question_of_the_model_starts_one_more_decision(self):
         first = self.revise()

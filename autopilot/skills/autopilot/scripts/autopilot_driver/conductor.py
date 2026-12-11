@@ -50,8 +50,8 @@ Rules:
 
 Layer: it imports `changeapply`, `common`, `conductlaunch`, `conductlease`, `conductprompt`,
 `conductrec`, `conductsimple`, `conductstory`, `decide`, `design`, `designsession`, `designstart`,
-`epicexplain`, `flowcmd`, `flows`, `guard`, `jobs`, `questions`, `simplestory`, `watch` and
-`watchdogjob`. Only `cli` imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
+`epicexplain`, `flowcmd`, `flowdone`, `flows`, `guard`, `jobs`, `questions`, `simplestory`, `watch`
+and `watchdogjob`. Only `cli` imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
 """
 import contextlib
 import io
@@ -62,8 +62,8 @@ import time
 
 from . import (
     changeapply, common, conductlaunch, conductlease, conductprompt, conductrec, conductsimple,
-    conductstory, decide, design, designsession, designstart, epicexplain, flowcmd, flows, guard,
-    jobs, questions, simplestory, watchdogjob)
+    conductstory, decide, design, designsession, designstart, epicexplain, flowcmd, flowdone, flows,
+    guard, jobs, questions, simplestory, watchdogjob)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
@@ -199,6 +199,10 @@ class Conductor:
                 conductprompt.unhold(self.flow, guard.newest(rec['design_session']), rec)
             conductstory.unhold(self.flow, rec)
             self.end_changes()  # a stopping flow refuses its open changes
+            if (info or {}).get('state') == flows.DONE:  # `AP publish` ends a flow with a question
+                questions.cancel(self.flow)  # nobody acts on an answer now
+                if rec and rec.get('state') not in conductrec.FINAL:
+                    flowdone.end_record(self.flow)  # a run can open the flow: the watchdog goes on
             return self.result('quiet', reason=f"the flow is {(info or {}).get('state')}")
         rec = conductrec.read(self.flow) or conductrec.update(self.flow)
         if rec['state'] in conductrec.FINAL:
@@ -495,15 +499,21 @@ class Conductor:
 
     def end_changes(self):
         """End the batches of change requests of a quiet flow: no later pass does it. A model that
-        does not stop in END_WAIT_S keeps its batch in the record, and its plan stays as it is."""
-        end = time.monotonic() + END_WAIT_S
+        does not stop in END_WAIT_S keeps its batch in the record, and its plan stays as it is: the
+        flow stays `stopping`, and the next `settle_stop` tries again. That one waited for this end
+        too, so it runs here once more."""
+        owed, end = flowcmd.open_batch(self.flow), time.monotonic() + END_WAIT_S
         while True:
             info = flows.load_flow(self.flow) or {}
-            if info.get('state') not in flows.QUIET_STATES \
-                    or not changeapply.route(self, conductrec.read(self.flow), info) \
-                    or time.monotonic() >= end:
+            if info.get('state') not in flows.QUIET_STATES:
+                return
+            if not changeapply.route(self, conductrec.read(self.flow), info):
+                break
+            if time.monotonic() >= end:
                 return
             time.sleep(POLL_S)
+        if owed:
+            flowcmd.settle_stop(self.flow)
 
 
 def idle_reason(flow, info):

@@ -110,7 +110,7 @@ class SimpleTarget(unittest.TestCase):
                    ('stopping', 'running', 'run', Session('running')), reason='flow-stopping')
         self.check(REFUSED, ('active', 'running', 'publish'),
                    ('active', 'running', 'run', Session('done')), reason='run-finished')
-        self.check(WAIT, ('stopped', 'running', 'run', Session('running')))
+        self.check(REFUSED, ('stopped', 'running', 'run', Session('running')), reason='flow-stopping')
 
     def test_the_plan_stage(self):
         self.check(TEXT, ('active', 'planning', 'plan', Session()))

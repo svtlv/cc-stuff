@@ -485,6 +485,91 @@ class StoppedFlow(FlowState):
         code, err = self.ap('flow', 'stop', '--flow', flow, ok=False)
         self.assertEqual(err['error'], f'flow {flow} is stopped already')
 
+    def test_a_flow_is_not_stopped_while_a_child_of_a_publish_still_runs(self):
+        flow = self.design_flow(text=SMALL)
+        run = self.make_session(flow, '20261201-100000-run-aaaa', kind='run')
+        common.write_json(run / 'state.json', {'status': 'done', 'pid': dead_pid()})
+        ops = run / 'ops'
+        ops.mkdir()
+        child = {'step': 'pull-request', 'label': 'pr-create', 'pid': os.getpid(),
+                 'token': common.process_token(os.getpid())}
+        common.write_json(ops / 'publish.json', {'kind': 'publish', 'children': [child]})
+        self.assertEqual(flowcmd.stop_flow(flow)['state'], 'stopping')  # `gh` may open a request
+        common.write_json(ops / 'publish.json', {'kind': 'publish', 'children': [
+            dict(child, pid=dead_pid(), token=None)]})
+        self.assertEqual(flowcmd.settle_stop(flow)['state'], 'stopped')
+
+    def test_the_git_lock_of_a_killed_publish_keeps_the_flow_stopping(self):
+        # a kill after the push ended and before the release of the lock: no child is left, and the
+        # lock of the dead process is held until it is stale
+        flow = self.design_flow(text=SMALL)
+        lock = common.flow_dir(flow) / 'git.lock'
+
+        def held(age):
+            lock.write_text(json.dumps({'pid': dead_pid(), 'proc': None, 'thread': 1,
+                                        'started': time.time() - age, 'id': 'x'}))
+        held(0)
+        self.assertEqual(flowcmd.stop_flow(flow)['state'], 'stopping')
+        held(common.LOCK_STALE_S - 10)
+        self.assertEqual(flowcmd.settle_stop(flow)['state'], 'stopping')
+        held(common.LOCK_STALE_S + 1)
+        self.assertEqual(flowcmd.settle_stop(flow)['state'], 'stopped')
+
+    def test_a_new_publish_journal_keeps_the_running_child_of_the_one_it_replaces(self):
+        from autopilot_driver import journal
+        folder = Path(self.tmp.name) / 'ops'
+        folder.mkdir()
+        child = {'step': 'pull-request', 'label': 'pr-create', 'pid': os.getpid(),
+                 'token': common.process_token(os.getpid())}
+        with journal.op_lock(folder, 'publish', None):
+            old = journal.begin(folder, 'publish', None, params={'mode': 'pr'}, steps=('a',))
+            old.record['children'] = [child, dict(child, pid=dead_pid(), token=None)]
+            old.save()
+            new = journal.begin(folder, 'publish', None, params={'mode': 'push'}, steps=('a',))
+        self.assertFalse(new.resumed)
+        self.assertEqual(new.record['children'], [child])  # the dead one is dropped
+        self.assertEqual(journal.running_children(folder), ['pr-create'])
+
+    def test_a_stopped_simple_flow_refuses_its_open_changes_with_no_conductor(self):
+        from autopilot_driver import changes, timing
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True):
+            conductrec.update(flow)  # a conductor record: the conductor is at work (and dead now)
+            changes.add(flow, None, 'also add a test')
+        self.assertEqual(len(changes.pending(flow)), 1)
+        self.assertEqual(flowcmd.stop_flow(flow)['state'], 'stopped')
+        self.assertEqual(changes.pending(flow), [])  # the watchdog skips a stopped flow
+
+    def test_a_change_that_comes_during_a_stop_never_stays_open(self):
+        from autopilot_driver import changes, timing
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        real, states = changes.check_text, []
+
+        def stop_first(*args):  # `add` read the active flow already
+            states.append(flowcmd.stop_flow(flow)['state'])
+            return real(*args)
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True), \
+                unittest.mock.patch.object(changes, 'check_text', stop_first):
+            conductrec.update(flow)
+            found = changes.add(flow, None, 'also add a test')
+        self.assertEqual(states, ['stopped'])
+        self.assertEqual((found['state'], found['reason']), ('refused', 'flow-stopping'))
+        self.assertEqual(changes.pending(flow), [])
+
+    def test_a_stop_waits_for_a_change_that_passed_its_check(self):
+        from autopilot_driver import changes, timing
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        real, held = changes._append, []
+
+        def append(*args, **kwargs):
+            held.append(common.flow_dir(flow) / 'flow.lock' in common.held_locks())
+            return real(*args, **kwargs)
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True), \
+                unittest.mock.patch.object(changes, '_append', append):
+            conductrec.update(flow)
+            changes.add(flow, None, 'also add a test')
+        self.assertEqual(held, [True])  # `flow stop` writes its state under the same lock
+
     def test_a_stopping_flow_ends_each_claim_when_its_session_stops(self):
         flow = self.design_flow(text=SMALL)
         flows.claim(flow, 'design-1', 'design')

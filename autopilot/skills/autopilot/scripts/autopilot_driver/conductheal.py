@@ -55,6 +55,22 @@ def finish_launch(flow, wt, session, cli_args, kind='plan'):
     return None
 
 
+def launched(flow, session):
+    """True when the supervisor of the run session runs or has ended, or its launch is finished
+    now. A kill between `session.json` and the supervisor leaves a session that no watchdog
+    restarts, and the limit rule makes its replacement with no journal."""
+    folder = conductprompt.session_folder(session)
+    meta = common.read_json(folder / 'session.json', {}) or {}
+    with sessions.register_lock(folder):  # a supervisor of a concurrent retry registers under it
+        st = state_of(session)
+        if st.get('status') == 'failed' and not st.get('pid'):
+            # the launch failed before its supervisor registered: no runner ran, so it is open again
+            common.write_json(folder / 'state.json', dict(st, status='starting', last_error=None))
+    info = flows.load_flow(flow) or {}
+    return finish_launch(flow, meta.get('repo') or info.get('repo'), session,
+                         meta.get('cli_args') or (), 'run') is None
+
+
 def inside(wt, rel):
     """The path of the plan file that the runner named, relative to the worktree wt, or None when
     it is empty or leaves the worktree (an absolute path, `..` or a link out of it): the run adds

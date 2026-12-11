@@ -82,8 +82,13 @@ def mark(flow, cid, state, story=None, task=None, reason=None):
     """Append one line to a known change: its new state for the story (None: for what the user
     named, the story or the flow)."""
     found = view(flow, cid)
-    _append(flow, cid, found['story'] if story is None else story, found['target'], state, task,
-            reason)
+    sid = found['story'] if story is None else story
+    # A final state stays: a pass that read the open changes before `flow stop` refused them must
+    # not bring one back to `applying`, which no later stop check would find.
+    now = found['state'] if sid is None else (found['stories'].get(sid) or {}).get('state')
+    if state == 'applying' and now in FINAL:
+        return
+    _append(flow, cid, sid, found['target'], state, task, reason)
 
 
 def refuse(flow, cid, reason, why, story=None):
@@ -116,6 +121,9 @@ def add(flow, story, text):
 
     A merged story and a flow that stops or ended get a record that is `refused` at once. In a
     simple flow the change is always for its one story.
+
+    The flow lock holds the state of the flow from its check to the new line. So a `flow stop` or an
+    end of the flow comes before the check (refused at once) or after the line (it finds the change).
     """
     info = flows.require_flow(flow)
     repo = info.get('repo')
@@ -125,12 +133,14 @@ def add(flow, story, text):
         raise flows.FlowError(f"flow {flow} is {info.get('kind')}: the driver applies a change "
                               f'only in a simple or a complex flow; {MANUAL}')
     check_text(text, repo)
-    sid = known_story(flow, info, story)
-    reason, why = refusal(info, sid)
-    if reason is None and conductrec.pending(flow, flowdone.flow_finished(info), info) is None:
-        raise flows.FlowError(f'flow {flow} has no conductor at work, so nothing applies a '
-                              f'change; {MANUAL}')
-    with common.file_lock(common.flow_dir(flow) / LOCK):
+    folder = common.flow_dir(flow)
+    with common.file_lock(folder / LOCK), common.file_lock(folder / 'flow.lock'):
+        info = flows.require_flow(flow)
+        sid = known_story(flow, info, story)
+        reason, why = refusal(info, sid)
+        if reason is None and conductrec.pending(flow, flowdone.flow_finished(info), info) is None:
+            raise flows.FlowError(f'flow {flow} has no conductor at work, so nothing applies a '
+                                  f'change; {MANUAL}')
         numbers = [int(line['id'][1:]) for line in lines(flow)]
         cid = f'c{max(numbers, default=0) + 1}'
         _append(flow, cid, sid, 'flow' if sid is None else 'story',

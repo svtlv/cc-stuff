@@ -122,3 +122,5 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A test of a file text fails one or more tasks late, because a task runs only the tests of its modules.
 - [Publish a failed or stopped SIMPLE run as a draft from the driver](20261211-autopilot-simple-draft-of-failed-run.md) (P3).
   The conductor publishes a done run only, so the user must run `AP publish` for the commits of such a run.
+- [Hand the plan over safely when a run by hand starts during a revision](20261211-autopilot-run-by-hand-during-a-revision.md) (P2).
+  The runner can read a plan with half of a revision, because the model stops only after the run starts.

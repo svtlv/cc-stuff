@@ -67,6 +67,11 @@ class Finished(unittest.TestCase):
                 self.assertTrue(flowdone.flow_finished(info))
                 self.assertFalse(flowdone.flow_finished(dict(info, reopened=1.0)))
 
+    def test_the_draft_of_a_failed_run_is_no_end_of_a_simple_flow(self):
+        draft = dict(self.SIMPLE, publish={'pr': PR, 'done': False})
+        self.assertFalse(flowdone.flow_finished(draft))
+        self.assertTrue(flowdone.flow_finished(dict(self.SIMPLE, publish={'pr': PR, 'done': True})))
+
     def test_an_early_draft_before_the_last_merge_is_no_end(self):
         early = dict(self.COMPLEX, epic={'pr': PR, 'published_at': 10.0},
                      steps={'1': {'state': 'done', 'merged_at': 20.0}, '2': {'state': 'failed'}})
@@ -260,6 +265,13 @@ class SimplePublish(EpicRepo):
         self.assertIn('could not record it in flow.json', out['error'])
         self.assertEqual(self.flow_json(flow)['state'], 'active')
         self.assert_done(flow, self.publish(name, wt, '--mode', 'off'))
+
+    def test_a_newer_run_that_appears_inside_the_lock_keeps_the_flow_open(self):
+        flow, wt, name = self.run_of()
+        self.assertFalse(flowdone.close_run(flow, unless=lambda: True))  # looked inside the lock
+        self.assertEqual(self.flow_json(flow)['state'], 'active')
+        self.assertTrue(flowdone.close_run(flow, unless=lambda: False))
+        self.assertEqual(self.flow_json(flow)['state'], 'done')
 
     def test_only_a_simple_flow_ends(self):
         flow, wt, name = self.run_of(kind='complex')

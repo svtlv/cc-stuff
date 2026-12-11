@@ -100,13 +100,25 @@ def conduct(conductor, rec, info):
     story = conductrec.story(rec, SIMPLE_ID)
     conductor.leases.claim(story['stage'])  # each stage of a simple flow is one of `flows.STAGES`
     # a published flow that a kill left open has its end only: no stage starts again
-    out = close(conductor) if flowdone.flow_finished(info) else visit(conductor, story, rec, info)
+    out = close(conductor) if finished(flow, info) else visit(conductor, story, rec, info)
     if out is not None:
         return out
     conductfail.catch_up(flow, conductrec.read(flow))  # after the visit: the newest run
     fresh = conductrec.read(flow) or {}
     return conductstory.end_pass(conductor, before, fresh,
                                  conductrec.story(fresh, SIMPLE_ID)['stage'])
+
+
+def finished(flow, info):
+    """True when the flow has its end: `flowdone.flow_finished`, and the publish record is of the
+    newest run. A run that started after the published one (the user resumed or started it, while
+    the flow was open) has a result that no record holds: the stages of the story follow it."""
+    if not flowdone.flow_finished(info):
+        return False
+    saved = info.get('publish') or {}
+    if info.get('state') == flows.DONE or not saved.get('session'):
+        return True
+    return conductfail.newer_run(flow, SIMPLE_ID, saved['session']) is None
 
 
 def visit(conductor, story, rec, info):
@@ -284,6 +296,10 @@ def publish_stage(conductor, story, info):
     flow, session = conductor.flow, story['run_session']
     newer = conductfail.newer_run(flow, SIMPLE_ID, session)
     if newer:
+        if not conductheal.launched(flow, newer):  # a kill can leave the start of the run open
+            note(flow, f'the conductor could not finish the start of the run {newer}',
+                 'the run of the flow stays as it is')
+            return conductstory.ask(conductor, SIMPLE_ID, 'run-start')
         conductrec.update_story(flow, SIMPLE_ID, stage='run', run_session=newer, published=None)
         note(flow, f'the conductor follows the run {newer} of the flow',
              f'it started after the run {session}')
@@ -306,7 +322,7 @@ def earlier_publish(info, session):
     """What a publish of the run session gave before a kill, or by the hand of the user; None when
     none ended."""
     saved = info.get('publish') or {}
-    if saved.get('session') == session:
+    if saved.get('session') == session and flowdone.publish_done(saved):
         return {'pr': saved.get('pr'), 'pushed': True, 'skipped': None}
     return publish.ended_publish(conductprompt.session_folder(session))
 
@@ -329,8 +345,8 @@ def refused(conductor, session, problem):
     """A refused publish: its problem goes to the flow log, and the driver question waits. With no
     network there is no question, and the next pass tries again."""
     flow = conductor.flow
-    if offline(flow, f'publish of the run {session}', problem):
-        return None
+    if decide.flow_quiet(flow) or offline(flow, f'publish of the run {session}', problem):
+        return None  # a stop came: the next pass ends the conductor
     note(flow, f'the conductor could not publish the run {session} of the flow', problem)
     return conductstory.ask(conductor, SIMPLE_ID, PUBLISH, session, asks=ASKS)
 
@@ -344,6 +360,15 @@ def offline(flow, what, problem):
         flow, (folder, *remotes.git_remote(folder)), run_work(meta)[2], what, problem)
 
 
+def run_after(flow, info):
+    """True when a run started after the published one (the run of the story record, or the one of
+    the publish record when the user published a newer run): it can have no supervisor yet, so it
+    is no live session. The next pass follows it."""
+    known = [s for s in (conductrec.story(conductrec.read(flow), SIMPLE_ID)['run_session'],
+                         (info.get('publish') or {}).get('session')) if s]
+    return bool(known) and all(conductfail.newer_run(flow, SIMPLE_ID, s) for s in known)
+
+
 def close(conductor):
     """End the published flow, then the record: the result `done`. None while a session of the flow
     lives: the next pass tries again."""
@@ -354,13 +379,14 @@ def close(conductor):
         if live:  # no write of flow.json in each pass
             simpledecide.note_once(flow, CLOSE_WAITS, f"live sessions: {', '.join(live)}")
             return None
-        if not (flowdone.close_run(flow) if info.get('publish')
-                else flowdone.close_run(flow, NO_REQUEST)):
-            return None  # a session or a stop came between
+        why = {} if info.get('publish') else {'why': NO_REQUEST}
+        if not flowdone.close_run(flow, unless=lambda: run_after(flow, info), **why):
+            return None  # a session, a newer run or a stop came between
     # a change request that came in this pass gets its refusal: no later pass does it
     changeapply.route(conductor, conductrec.read(flow), flows.load_flow(flow))
-    questions.cancel(flow, 'the flow is done')  # nobody acts on an answer now
-    conductrec.update(flow, state='done', step='done')
+    questions.cancel(flow)  # nobody acts on an answer now
+    if not flowdone.end_record(flow):
+        return None  # a run opened the flow again: the next pass follows it
     conductor.leases.end_all()
     conductor.leases.release()
     return conductor.result('done')

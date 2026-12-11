@@ -26,8 +26,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    cli, common, conductend, conductfail, conductpush, conductrec, conductsimple, flowdone, flows,
-    publish, questions, remotes, runcmd, sessions, simpleexplain, simplestory, supervisor, timing)
+    cli, common, conductend, conductfail, conductheal, conductpush, conductrec, conductsimple,
+    conductstory, flowdone, flows, publish, questions, remotes, runcmd, sessions, simpleexplain, simplestory,
+    supervisor, timing)
 from autopilot_driver.place import implementation_place, plan_branch  # noqa: E402
 import test_autopilot_simple_decide as decide_tests  # noqa: E402  (no test runs twice)
 import test_autopilot_steps as step_tests  # noqa: E402
@@ -118,6 +119,13 @@ class RunCase(decide_tests.DecideCase):
         git(folder, 'add', '-A')
         git(folder, 'commit', '-qm', 'feat: add the cache')
         self.end_run(run)
+
+    def replacement(self, old):
+        """A new run of the same plan (no resume): the one that the limit rule starts."""
+        meta, name = self.meta(old), sessions.new_session_id('run')
+        self.write_run(name, meta['target'], meta['repo'],
+                       **({'worktree': meta['worktree']} if meta.get('worktree') else {}))
+        return name
 
     def resume(self, old):
         """`AP resume` of a run: a new session with `restore_from`."""
@@ -349,6 +357,93 @@ class Ended(RunCase):
         self.assertEqual((self.launch.calls, self.asks()), ([], []))
         self.assert_home()
 
+    def test_a_newer_run_with_an_open_launch_is_finished_before_it_is_followed(self):
+        run, _ = self.to_run()
+        self.end_run(run, 'failed')
+        new = self.replacement(run)
+        with mock.patch.object(conductheal, 'finish_launch', return_value=None) as finish:
+            self.steps(2)
+        self.assertEqual(finish.call_args.args[2:4], (new, ()))
+        self.assertEqual(self.story()['run_session'], new)
+
+    def test_a_newer_run_whose_supervisor_never_registered_gets_its_launch_again(self):
+        run, _ = self.to_run()
+        self.end_run(run, 'failed')
+        new = self.replacement(run)
+        sdir = common.state_root() / 'sessions' / new
+        common.write_json(sdir / 'state.json', {'status': 'failed', 'last_error': 'no job',
+                                                'seq': 0, 'events': []})  # a failed launch
+        launched = mock.Mock(return_value={'session': new})
+        with mock.patch.object(sessions, 'launch_reserved', launched):
+            self.steps(2)
+        self.assertEqual(launched.call_args[0][:2], (new, 'run'))
+        self.assertEqual(self.story()['run_session'], new)
+
+    def test_a_newer_run_whose_launch_fails_asks_and_is_not_followed(self):
+        run, _ = self.to_run()
+        self.end_run(run, 'failed')
+        self.replacement(run)
+        with mock.patch.object(conductheal, 'finish_launch', return_value='no program'):
+            self.steps(2)
+        self.assertEqual(self.story()['run_session'], run)
+        self.assertEqual(self.story()['ask']['why'], 'run-start')
+
+    def open_resume(self):
+        """A stopped run, and an `AP resume` of it that a kill stopped before its supervisor."""
+        run, _ = self.to_run()
+        self.end_run(run, 'stopped')
+        new = self.resume(run)
+        common.write_json(common.state_root() / 'sessions' / new / 'state.json',
+                          {'status': 'starting', 'seq': 0, 'events': []})
+        return run, new
+
+    def test_try_again_finishes_the_launch_of_a_resume(self):
+        run, new = self.open_resume()
+        with mock.patch.object(conductheal, 'finish_launch', return_value='no program') as finish:
+            self.steps(2)
+            self.assertEqual((self.story()['run_session'], finish.call_count), (run, 1))
+            [q] = self.asks()
+            self.assertEqual(self.story()['ask']['why'], 'run-start')
+            # the launch that failed saves this state
+            common.write_json(common.state_root() / 'sessions' / new / 'state.json',
+                              {'status': 'failed', 'last_error': 'no job', 'seq': 0, 'events': []})
+            finish.return_value = None
+            self.answer(q, 'Try again')
+            self.steps(2)
+            self.assertEqual(finish.call_args.args[2], new)
+        self.assertGreater(finish.call_count, 1)
+        self.assertEqual((self.story()['run_session'], self.launch.calls), (new, []))
+
+    def test_a_resume_that_comes_in_the_middle_of_a_pass_is_checked_by_the_next_one(self):
+        run, _ = self.to_run()
+        self.end_run(run, 'stopped')
+        real, made = conductheal.state_of, []
+
+        def state_of(session):
+            if not made:  # after the first lookup of the pass
+                made.append(self.resume(run))
+                common.write_json(common.state_root() / 'sessions' / made[0] / 'state.json',
+                                  {'status': 'starting', 'seq': 0, 'events': []})
+            return real(session)
+        with mock.patch.object(conductstory, 'state_of', state_of), \
+                mock.patch.object(conductheal, 'finish_launch', return_value='no program') as finish:
+            self.steps(1)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(self.story()['run_session'], run)  # no record hides the open start
+        self.assertEqual((finish.call_args.args[2], self.story()['ask']['why']),
+                         (made[0], 'run-start'))
+
+    def test_a_kill_in_the_launch_of_a_resume_starts_it_again(self):
+        run, new = self.open_resume()
+        with mock.patch.object(conductheal, 'finish_launch', side_effect=Killed('launch')):
+            with self.assertRaises(Killed):
+                self.steps(1)
+        self.assertEqual(self.story()['run_session'], run)  # no record hides the open start
+        self.new_conductor()
+        with mock.patch.object(conductheal, 'finish_launch', return_value=None) as finish:
+            self.steps(1)
+        self.assertEqual((finish.call_args.args[2], self.story()['run_session']), (new, new))
+
     def test_a_stopped_run_asks_and_the_resumed_run_goes_on(self):
         run, _ = self.to_run()
         self.end_run(run, 'stopped')
@@ -509,11 +604,67 @@ class Publish(PublishCase):
         self.end_session(sdir=live)
         self.assert_done(self.step())
 
+    def test_the_publish_of_an_older_run_is_no_end_while_a_newer_run_exists(self):
+        self.ran()
+        info = dict(self.info(), publish={'pr': 'https://example.invalid/pr/1', 'session': 'old'})
+        with mock.patch.object(conductfail, 'newer_run', return_value=None):
+            self.assertTrue(conductsimple.finished(self.flow, info))
+        with mock.patch.object(conductfail, 'newer_run', return_value='newer'):
+            self.assertFalse(conductsimple.finished(self.flow, info))
+
+    def test_a_publish_by_hand_of_an_older_run_ends_nothing_while_a_newer_run_exists(self):
+        run = self.ran()
+        self.resume(run)  # a newer run: its result has no record yet
+        self.by_hand(run)
+        self.assertNotEqual(self.info()['state'], 'done')
+        self.assertIs(self.info()['publish']['done'], False)
+        self.assertFalse(flowdone.flow_finished(self.info()))
+        self.assertIn('--draft', self.created()[0])  # the commits of the newer run are unchecked
+
+    def test_a_record_of_an_older_version_is_judged_by_its_run(self):
+        run = self.ran()
+        saved = {'pr': 'https://example.invalid/pr/1', 'session': run}
+        self.assertTrue(flowdone.publish_done(saved))  # the run ended done
+        sdir = common.state_root() / 'sessions' / run
+        common.write_json(sdir / 'state.json', dict(common.read_json(sdir / 'state.json', {}),
+                                                    status='failed'))
+        self.assertFalse(flowdone.publish_done(saved))
+        self.assertTrue(flowdone.publish_done(dict(saved, done=True)))
+
+    def test_a_publish_by_hand_that_ends_the_flow_cancels_its_questions(self):
+        run = self.ran()
+        q = questions.add(self.flow, conductrec.LABEL, 'Publish again?', 'a refused publish',
+                          'recovery', options=['Stop the flow', 'Try again'], recommend=1)
+        with mock.patch.object(cli, 'cmd_publish',
+                               lambda args: self.edit_flow_json(self.flow, state='done')):
+            cli.cmd_publish_flow(argparse.Namespace(session=run))
+        self.assertEqual([x['state'] for x in flows.flow_questions(self.flow)
+                          if x['qid'] == q['qid']], ['cancelled'])
+
+    def test_a_stop_before_the_remote_write_makes_the_publish_refuse(self):
+        run = self.ran()
+        self.edit_flow_json(self.flow, state='stopping')  # `flow stop` came after the pass began
+        out, problem = conductpush.publish_story(self.flow, None, run, self.info()['run']['path'])
+        self.assertIn('flow stop', problem)
+        self.assertEqual((out, self.created()), ({}, []))
+        self.assertFalse(self.info().get('publish'))
+
     def test_the_switch_of_the_tests_holds_the_publish(self):
         self.ran()
         with mock.patch.dict(os.environ, {conductend.SWITCH: 'off'}):
             self.steps(2)
         self.assertEqual((self.story()['stage'], self.published), ('publish', []))
+
+    def test_the_publish_stage_finishes_the_launch_of_a_newer_run_first(self):
+        run = self.ran()
+        new = self.resume(run)
+        sdir = common.state_root() / 'sessions' / new
+        common.write_json(sdir / 'state.json', {'status': 'failed', 'last_error': 'no job',
+                                                'seq': 0, 'events': []})  # a failed launch
+        with mock.patch.object(conductheal, 'finish_launch', return_value='no program'):
+            self.steps(1)
+        self.assertEqual(self.story()['run_session'], run)
+        self.assertEqual(self.story()['ask']['why'], 'run-start')
 
     def test_a_newer_run_of_the_flow_is_followed_first(self):
         run = self.ran()
@@ -606,6 +757,88 @@ class End(PublishCase):
         self.assert_done(self.step())
         self.assertEqual(self.done_notes()[0]['reason'], 'its run is done and published')
         self.assertEqual((len(self.published), len(self.created())), (1, 1))
+
+    def test_a_newer_run_with_no_supervisor_yet_keeps_the_flow_open(self):
+        run, live = self.ran(), self.lives()
+        self.steps(1)  # the publish ended, and a live session keeps the flow open
+        self.end_session(sdir=live)
+        started, real = [], flowdone.close_run
+
+        def close_run(flow, *args, **kwargs):
+            started.append(self.resume(run))  # it saved its session after the checks of the pass
+            common.write_json(common.state_root() / 'sessions' / started[0] / 'state.json',
+                              {'status': 'starting', 'seq': 0, 'events': []})  # no live session yet
+            return real(flow, *args, **kwargs)
+        with mock.patch.object(flowdone, 'close_run', close_run):
+            self.steps(1)
+        self.assertEqual((len(started), self.info()['state']), (1, 'active'))
+        with mock.patch.object(conductheal, 'finish_launch', return_value=None):
+            self.steps(1)
+        self.assertEqual((self.story()['stage'], self.story()['run_session']), ('run', started[0]))
+
+    def late_run(self, run):
+        """A run whose launch began before the end and whose `session.json` came after its checks."""
+        name = self.resume(run)
+        with common.file_lock(common.flow_dir(self.flow) / 'flow.lock'):
+            flowdone.reopen(self.flow, run=self.meta(name))  # as `launch_supervisor` does
+        return name
+
+    def test_a_run_that_opens_the_flow_before_the_record_ends_is_followed(self):
+        self.clock -= 100  # each run of this test began before the end
+        run, started, real = self.ran(), [], flowdone.end_record
+
+        def end_record(flow):
+            started.append(self.late_run(run))
+            return real(flow)
+        with mock.patch.object(flowdone, 'end_record', end_record):
+            self.steps(1)
+        self.assertNotIn(self.record()['state'], conductrec.FINAL)
+        self.steps(1)
+        self.assertEqual((self.story()['stage'], self.story()['run_session']), ('run', started[0]))
+
+    def test_a_run_that_opens_the_flow_after_the_record_ended_gets_its_conductor_back(self):
+        self.clock -= 100
+        run = self.ran()
+        self.assert_done(self.step())
+        new = self.late_run(run)
+        self.assertIsNotNone(conductrec.pending(self.flow, flowdone.flow_finished(self.info())))
+        self.new_conductor()  # the watchdog starts it
+        self.steps(1)
+        self.assertEqual((self.story()['stage'], self.story()['run_session']), ('run', new))
+
+    def test_a_question_that_opens_the_flow_first_keeps_the_conductor_for_the_run(self):
+        self.clock -= 100
+        run = self.ran()
+        self.assert_done(self.step())
+        with common.file_lock(common.flow_dir(self.flow) / 'flow.lock'):
+            flowdone.reopen(self.flow, 'a new question comes in it')  # before the run saved its session
+        self.assertEqual((self.info()['state'], self.record()['state']), ('active', 'done'))
+        new = self.late_run(run)
+        self.assertIsNotNone(conductrec.pending(self.flow, flowdone.flow_finished(self.info())))
+        self.new_conductor()
+        self.steps(1)
+        self.assertEqual((self.story()['stage'], self.story()['run_session']), ('run', new))
+
+    def test_a_kill_in_the_reopen_keeps_the_conductor_for_the_next_launch(self):
+        self.clock -= 100
+        run = self.ran()
+        self.assert_done(self.step())
+        for where, name in ((conductrec, 'update'), (flowdone, 'write_json')):  # in this order
+            with mock.patch.object(where, name, side_effect=Killed(name)):
+                with self.assertRaises(Killed):
+                    self.late_run(run)
+            self.assertEqual(self.info()['state'], 'done')  # nothing starts in a done flow
+        self.late_run(run)
+        self.assertEqual(self.info()['state'], 'active')
+        self.assertIsNotNone(conductrec.pending(self.flow, flowdone.flow_finished(self.info())))
+
+    def test_a_run_that_the_user_starts_after_the_end_has_no_conductor(self):
+        run = self.ran()
+        self.assert_done(self.step())
+        meta = dict(self.meta(run), created=common.now() + 5)
+        with common.file_lock(common.flow_dir(self.flow) / 'flow.lock'):
+            flowdone.reopen(self.flow, run=meta)
+        self.assertEqual((self.info()['state'], self.record()['state']), ('active', 'done'))
 
     def test_the_end_with_no_request_has_its_own_reason(self):
         run, live = self.ran(), self.lives()

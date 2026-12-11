@@ -28,9 +28,8 @@ from .delivery import (
 from .qshow import never_expires, prompt_shape
 from .flowdone import reopen
 from .flows import (
-    DONE,
-    FlowError, flow_questions, load_flow, renew_lease, require_flow,
-    run_flow_command, story_label, unanswered, with_lease)
+    DONE, FlowError, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
+    story_label, unanswered, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
 NEEDS_RECOMMENDATION = ('choice', 'yesno', 'draft')
@@ -143,18 +142,16 @@ def same_answer(q, by, choice=None, action=None, text=None):
     return done.get('by') == by and all(done.get(k) == a[k] for k in a)
 
 
-def cancel(flow, why, sender=None, qid=None):
+def cancel(flow, why=None, sender=None, qid=None):
     """Cancel the open questions of the flow (of one worker with sender, or one with qid): nothing
     is sent. A worker in `question wait` gets the state `cancelled`. Returns the cancelled ids.
-    """
+    No why: only the ones that the end of the flow left (`sweep`), none of a run that opened it."""
     done = []
     with queue_lock(flow):
         for q in sweep(flow):
-            if q['state'] == 'open' and sender in (None, q['from']) and qid in (None, q['qid']):
-                q.update(state='cancelled', stale_reason=why, ended=now())
-                save(q)
-                flow_log(q, kind='note', by='autopilot', text=f"question {q['qid']} cancelled",
-                         reason=why, question=q['question'])
+            mine = sender in (None, q['from']) and qid in (None, q['qid'])
+            if why and mine and q['state'] == 'open':
+                delivery.cancel_one(q, why, now())
                 done.append(q['qid'])
     return done
 
@@ -187,6 +184,13 @@ def sweep(flow):
     does a shown head past its deadline. A head that is not shown never expires.
     """
     questions = flow_questions(flow)
+    info = load_flow(flow) or {}
+    done, ends = info.get('state') == DONE, info.get('ends') or 0
+    for q in questions:  # an older end counts also after a reopen: nobody acts on the answer
+        if q['state'] == 'open' and (done or (q.get('flow_ends') or 0) < ends):
+            delivery.cancel_one(q, 'the flow is done', now())
+    if done:
+        return questions
     stuck = delivery.resume_answers(flow, questions, now())  # answers that a kill stopped
     for q in questions:
         if q['state'] == 'open' and q.get('session') and q['qid'] not in stuck:
@@ -295,12 +299,13 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
     if info.get('state') == DONE:  # a done flow shows no question
         with common.file_lock(common.flow_dir(flow) / 'flow.lock'):
             reopen(flow, 'a new question comes in it')
+        info = require_flow(flow)
     review = design_review(flow, info, approve_design, kind) if approve_design else None
     if review:
         if decision == 'decide':  # `decide = 0` answers it unasked: never approve an epic so
             raise QuestionError('--approve-design takes --decision design, not decide')
         kind = 'yesno'
-    sender, question, reason = (one_line(x) for x in (sender, question, reason))
+    sender, question, reason = map(one_line, (sender, question, reason))
     for value, flag in ((sender, '--from'), (question, '--question'), (reason, '--reason')):
         if not value:
             raise QuestionError(f'{flag} is empty')
@@ -380,7 +385,7 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
                  'shown': None, 'deadline': None, 'remind_at': None, 'reminded': False,
                  'never': False, 'extended_s': None, 'answer': None,
                  'story': question_story(info, sender, find_session(bound[0]) if bound else None),
-                 'design_review': review}
+                 'design_review': review, 'flow_ends': info.get('ends') or 0}  # see `sweep`
             questions.append(q)
         q['from'] = sender  # the worker that waits for the answer now
         save(q)

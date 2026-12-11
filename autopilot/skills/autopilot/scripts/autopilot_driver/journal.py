@@ -196,6 +196,12 @@ def begin(folder, kind, key=None, params=None, steps=(), reconcile=None, data=No
               'done': {}, 'data': _plain(data or {})}
     if superseded:
         record['superseded'] = superseded
+        # an orphan git or gh of the older journal still works for the remote: the new journal
+        # keeps its pid, so wait_orphans and `flow stop` find it
+        left = [c for c in old.get('children') or ()
+                if isinstance(c, dict) and not common.owner_gone(c.get('pid'), c.get('token'))]
+        if left:
+            record['children'] = left
     journal = Journal(path, record, resumed=False)
     journal.save()
     common.crash_point(f'{kind}.begin')
@@ -313,6 +319,14 @@ class Journal:
         common.fsync_dir(self.path.parent)
         self.closed = True
         common.crash_point(f'{self.kind}.closed')
+
+
+def running_children(folder):
+    """The labels of the children (an orphan git or gh) that a journal of folder stores and that
+    still run: a killed command can leave one at work, with no lock held. folder may not exist."""
+    return [child.get('label') or '?'
+            for record in open_ops(folder) for child in record.get('children') or ()
+            if isinstance(child, dict) and not common.owner_gone(child.get('pid'), child.get('token'))]
 
 
 def open_ops(folder, kind=None):

@@ -64,7 +64,7 @@ def publish_story(flow, sid, session, wt, title=None, body_file=None):
     """`AP publish <session> --step <sid>` in the story worktree: (its JSON result, the problem or
     None). The run of a SIMPLE flow has no sid (None), and its own title and text."""
     args = argparse.Namespace(session=session, step=sid, base=None, mode=None, title=title,
-                              body_file=body_file, draft=False)
+                              body_file=body_file, draft=False, guard_stop=sid is None)
     out, result, problem = io.StringIO(), {}, None
     try:
         with contextlib.redirect_stdout(out), decide.in_folder(wt or '.'):

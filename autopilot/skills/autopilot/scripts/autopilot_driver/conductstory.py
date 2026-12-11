@@ -403,10 +403,10 @@ def plan_done(conductor, sid, wt, newest, st):
     return ask(conductor, sid, 'plan', newest)
 
 
-def follow(flow, sid, field, session):
-    """The newest session of the chain of session (a resume replaces it); the story record
-    keeps its id."""
-    newest = guard.newest(session)
+def follow(flow, sid, field, session, newest=None):
+    """The newest session of the chain (a resume replaces session), now in the story record.
+    newest: the one that the caller found and checked already."""
+    newest = newest or guard.newest(session)
     if newest != session:
         conductrec.update_story(flow, sid, **{field: newest})
         note(flow, f'the conductor follows the session {newest} of {name_of(sid)}',
@@ -449,7 +449,15 @@ def watch_run(conductor, sid, story, rec, first, done, restart):
     a run that ended done. restart(extra): start the run again with more runner flags
     (`conductfail.handle`)."""
     flow = conductor.flow
-    newest = follow(flow, sid, 'run_session', first)
+    newest = guard.newest(first)
+    st = state_of(newest)
+    # a kill of `AP resume` left its start open: finish it before `follow`, so a retry finds it again
+    if newest != first and st.get('status') in ('starting', 'failed') and not st.get('pid') \
+            and not conductheal.launched(flow, newest):
+        note(flow, f'the conductor could not finish the start of the run {newest}',
+             f'the run of {name_of(sid)} stays as it is')
+        return ask(conductor, sid, 'run-start')
+    follow(flow, sid, 'run_session', first, newest)  # no second lookup: the next pass checks more
     st = state_of(newest)
     waiting = st.get('waiting') if st.get('status') == 'waiting' else None
     if waiting and not answer_pending(conductprompt.session_folder(newest), st):
@@ -459,6 +467,10 @@ def watch_run(conductor, sid, story, rec, first, done, restart):
     elif st.get('status') in ('failed', 'stopped'):
         newer = conductfail.newer_run(flow, sid, newest)
         if newer:  # a decision model or the user started it: it carries the work on
+            if not conductheal.launched(flow, newer):  # a kill can leave the start of a replacement open
+                note(flow, f'the conductor could not finish the start of the run {newer}',
+                     f'the run of {name_of(sid)} stays as it is')
+                return ask(conductor, sid, 'run-start')
             conductrec.update_story(flow, sid, run_session=newer)
             note(flow, f'the conductor follows the run {newer} of {name_of(sid)}',
                  f"it started after the {st['status']} run {newest}")

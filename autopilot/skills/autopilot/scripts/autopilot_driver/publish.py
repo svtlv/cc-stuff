@@ -1,17 +1,18 @@
 """Push the run branch and open its pull or merge request (publish); the pull request helpers."""
+import contextlib
 import json
 import re
 import shutil
 from pathlib import Path
 
-from . import common, journal
+from . import common, guard, journal, simplestory
 from .common import die, emit, log_decision, read_json, session_dir
 from .readiness import branch_tip, draft_reasons
 from .worktree import branch_owner, porcelain_paths, without_runner
 from .place import default_branch, pr_title, run_work
 from .backlog import publish_backlog, same_path
 from .flowdone import close_run
-from .flows import FlowError, edit_flow, load_flow, record_step, step_id, with_lease
+from .flows import FlowError, STOP_STATES, edit_flow, load_flow, record_step, step_id, with_lease
 from .gitlock import git_guard, publish_lock
 from .remotes import git_remote, remote_host, remote_sha, repo_args, safe_url
 
@@ -308,11 +309,27 @@ def push_run(args, sdir, meta, st, story, ops):
     if story:
         out['step'] = story[1]
     j, local, reasons, no_tool = None, None, [], False
+    newer = {}  # the cache of `replaced`
 
     def ends_flow(complete):
         """True for the publish of a done run with no story: it ends its simple flow (flowdone). A
         publish that the user must repeat (complete False) does not."""
-        return complete and not story and st.get('status') == 'done'
+        return complete and not story and st.get('status') == 'done' and not replaced()
+
+    def replaced(fresh=False):
+        """True when a newer run of the simple flow started after this one: the older run ends
+        nothing (its record is no end), and the conductor follows the newer run. The answer is
+        cached; fresh looks again (inside the flow lock of the close: a newer session with no
+        supervisor yet is no live session)."""
+        flow = meta.get('flow')
+        if not flow or (newer.get('found') is not None and not fresh):
+            return bool(newer.get('found'))
+        metas = guard.session_metas()
+        oldest = guard.age_key(sdir.name, metas.get(sdir.name))
+        newer['found'] = any(
+            m.get('flow') == flow and m.get('kind') == 'run' and simplestory.of_story(m, simplestory.SIMPLE_ID)
+            and guard.age_key(n, m) > oldest for n, m in metas.items())
+        return newer['found']
 
     def record(skipped, complete):
         """The flow record (again: prepare dropped the request) and the decision line, which
@@ -331,7 +348,8 @@ def push_run(args, sdir, meta, st, story, ops):
                 die(f'published, but could not record it in flow.json: {exc}')
         elif url:
             record_simple(meta.get('flow'), pr=url, branch=branch, base=base,
-                          remote=out.get('remote'), session=sdir.name)
+                          remote=out.get('remote'), session=sdir.name,
+                          done=st.get('status') == 'done' and not replaced())  # a draft of a failed run ends nothing
         draft = bool((out['pr'] or {}).get('draft'))  # the state of the request, not the decision
         because = '; '.join(reasons) if draft else ''
         text = (f"Opened {'draft ' if draft else ''}pull request {out['pr']['url']} "
@@ -364,7 +382,7 @@ def push_run(args, sdir, meta, st, story, ops):
     def end_flow(complete):
         if ends_flow(complete):
             try:
-                out['flow_done'] = close_run(meta.get('flow'))
+                out['flow_done'] = close_run(meta.get('flow'), unless=lambda: replaced(fresh=True))
             except (FlowError, common.LockTimeout) as exc:
                 die(f'published, but could not record it in flow.json: {exc}')
 
@@ -384,8 +402,8 @@ def push_run(args, sdir, meta, st, story, ops):
         j.finish()
         emit(dict(out, resumed=True) if resumed else out)
 
-    def git(*argv, timeout=60):
-        return common.run_quiet(['git', *argv], cwd=folder, timeout=timeout)
+    def git(*argv, timeout=60, label=None):
+        return common.run_quiet(['git', *argv], cwd=folder, timeout=timeout, label=label)
 
     body = None
     if mode == 'pr' and args.body_file:  # before any change: a bad file stops the publish
@@ -431,7 +449,11 @@ def push_run(args, sdir, meta, st, story, ops):
         # Decided once per run, after the backlog commit, so a later commit of the user changes
         # neither the draft nor result_id. --draft is no reason of the run: it is added live.
         if j.data.get('decided') != decided:
-            j.store(reasons=draft_reasons(meta, st, sdir, folder, branch, local),
+            # A newer run of the flow can have moved the branch after the conductor chose this
+            # run: its commits are not checked by this run, so the request stays a draft.
+            j.store(reasons=draft_reasons(meta, st, sdir, folder, branch, local)
+                    + (['a newer run of the flow started: its commits are not checked']
+                       if replaced(fresh=True) else []),
                     decided=decided)
         drafted = args.draft or asked.get('draft')
         reasons = (['--draft was set'] if drafted else []) + j.data['reasons']
@@ -462,9 +484,21 @@ def push_run(args, sdir, meta, st, story, ops):
 
     j.step('prepare', drop_pr if story else dict)
 
-    def push():
+    @contextlib.contextmanager
+    def held():
+        """The Git lock of a remote write of a run with no story. `guard_stop` (the conductor): a
+        stopping or stopped flow writes nothing. `flow stop` ends only when no command holds the
+        lock, so a write that passed this check ends before the flow is `stopped`."""
         with git_guard(None if story else meta.get('flow'))():
-            code, msg = git('push', '-u', remote, refspec, timeout=300)
+            if getattr(args, 'guard_stop', False) and not story and meta.get('flow') \
+                    and (load_flow(meta['flow']) or {}).get('state') in STOP_STATES:
+                die(f"flow {meta['flow']} is stopping or stopped (flow stop): no remote write")
+            yield
+
+    def push():
+        with held():
+            # a labelled child: a kill leaves it at work, and the journal stores its pid
+            code, msg = git('push', '-u', remote, refspec, timeout=300, label='git-push')
         if code != 0:
             raise PushFailed('git push failed (never forced): ' + (msg or '').splitlines()[-1][:300])
         return {'sha': local}
@@ -531,8 +565,9 @@ def push_run(args, sdir, meta, st, story, ops):
     def create():
         if why:
             return {'pr': None, 'skipped': why}
-        j.store(pr_create=True)  # the intent: a rerun that finds the request knows it is ours
-        pr, skipped = create_pr(folder, host, url, branch, base, title, body, draft)
+        with held():
+            j.store(pr_create=True)  # the intent: a rerun that finds the request knows it is ours
+            pr, skipped = create_pr(folder, host, url, branch, base, title, body, draft)
         return {'pr': pr, 'skipped': skipped}
 
     stored = j.mark('pull-request') is not None

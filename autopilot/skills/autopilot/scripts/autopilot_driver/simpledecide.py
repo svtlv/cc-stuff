@@ -103,7 +103,8 @@ def asked_before(flow, text, details=None):
 def find_place(flow, story, info):
     """Where the run can work now (`AP place`)."""
     return implementation_place(info['repo'], plan=Path(info['repo']) / story['plan_file'],
-                                baseline=flow_baseline(flow))
+                                baseline=flow_baseline(flow),
+                                force_worktree='--worktree' in (info.get('cli_args') or ()))
 
 
 def kept(option, info):
@@ -190,6 +191,8 @@ def follow(conductor, story, info, check):
              f'{FIRST}{ids_of(left)}' if left else 'the conductor asks again', question=qid)
         return None
     if answer == simpleexplain.REVISE:
+        if run_by_hand(story, info, flow):
+            return hand_run(flow, story, qid)
         open_revision(flow, story, info, (q.get('answer') or {}).get('text'))
         return None
     place = dict(zip(q.get('options') or (), story['places'])).get(answer)
@@ -277,6 +280,20 @@ def work_of(flow, story, info):
     return changerun.Work(flow, SIMPLE_ID, info['repo'], story['plan_file'], False)
 
 
+def run_by_hand(story, info, flow):
+    """True when the user started a run of the plan by hand: a model must not edit the plan then."""
+    return changerun.run_started(flow, SIMPLE_ID, step_of(info, SIMPLE_ID), story)
+
+
+def hand_run(flow, story, qid=None):
+    """A run of the user works on the plan: the revision ends, and the conductor follows the run."""
+    conductrec.update_story(flow, SIMPLE_ID, question=None, revise=None, stage='run')
+    note(flow, f"the plan {story['plan_file']} has a run that the user started",
+         'no model revises a plan that a run uses; the conductor follows the run',
+         **({'question': qid} if qid else {}))
+    return None
+
+
 def open_revision(flow, story, info, text=None):
     """Close the implement question and open the next round, in one write. text: what must change;
     None: the user gets a question for it."""
@@ -296,12 +313,22 @@ def revise(conductor, story, info, check):
         return ask_change(conductor, story, check)
     if not revision['ref']:
         work = work_of(flow, story, info)
+        if run_by_hand(story, info, flow):
+            # a kill can come after the model started and before `ref` was saved: stop that model too
+            lost = changerun.find_decision(work, revision['after'])
+            if lost and not changeresume.end_decisions(flow, SIMPLE_ID, [lost]):
+                return None  # the old model may still run: the next pass tries again
+            return hand_run(flow, story)
         ref = changerun.find_decision(work, revision['after']) or changerun.start(
             work, {'id': f"r{story['revisions']}", 'text': revision['text']}, revision['answer'])
         if ref is None:
             return quiet(conductor)
         save(flow, revision, ref=ref)
         return None
+    if run_by_hand(story, info, flow):  # a run came after the model started: it edits no more
+        if not changeresume.end_decisions(flow, SIMPLE_ID, [revision['ref']]):
+            return None  # the old model may still run: the next pass tries again
+        return hand_run(flow, story)
     found = decide.advance(revision['ref'])
     if found.get('state') != 'settled':
         return None

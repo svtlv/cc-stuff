@@ -84,14 +84,15 @@ GIT_OPERATIONS = {'rebase-merge': 'rebase', 'rebase-apply': 'rebase', 'MERGE_HEA
 
 
 def implementation_place(repo, cfg=None, plan=None, baseline=None, branch_name=None,
-                         summary=None):
+                         summary=None, force_worktree=False):
     """Where the implementation run should work, and the recommended choice for this checkout.
 
     The runner can make a worktree only from the default branch, and a run on a feature branch
     works on that branch in place. So: on the default branch in the main checkout, recommend a
     new worktree (the main checkout stays free for more planning); inside a linked worktree or on
     a feature branch, recommend staying here. use_worktree = true has no per-run off switch, so it
-    blocks every run that must stay here.
+    blocks every run that must stay here. force_worktree: the saved runner flags of the flow hold
+    `--worktree`, so `run` makes a new worktree and the place `here` cannot be used.
     """
     cfg = cfg if cfg is not None else runner_settings(cli_config_paths(repo))
 
@@ -144,6 +145,9 @@ def implementation_place(repo, cfg=None, plan=None, baseline=None, branch_name=N
     if on_default and dirty and here['usable']:
         here.update(usable=False, reason='the runner refuses to branch with uncommitted files: '
                                          + ', '.join(dirty[:5]))
+    if force_worktree:
+        here.update(usable=False, reason='the runner flag --worktree of the flow asks for a new '
+                                         'worktree: no run stays in this checkout')
     if use_worktree:
         # the runner would make its own worktree inside .ralphex/worktrees/, and fails on a branch
         reason = ('use_worktree = true makes the runner make its own worktree inside '

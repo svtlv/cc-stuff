@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
     changeapply, changerun, changes, common, conductrec, conductsimple, conductstory, control,
-    decide, decidejob, flows, plancmd, publish, questions, sessions, simpledecide, simpleexplain,
+    decide, decidejob, flowcmd, flows, plancmd, publish, questions, sessions, simpledecide, simpleexplain,
     simplestory, supervisor, timing)
 import test_autopilot_change_apply as apply_tests  # noqa: E402  (no test runs twice)
 import test_autopilot_conductor_simple as simple  # noqa: E402
@@ -196,6 +196,22 @@ class Draft(apply_tests.DraftTests, Changes, simple.SimpleCase):
         self.assertEqual(self.step()['conductor'], 'quiet')
         self.assertEqual((self.sends(), self.lines()),
                          ([], [(cid, 'refused', None, 'flow-stopping')]))
+
+    def test_a_flow_that_stopped_at_once_refuses_the_change_too(self):
+        # `flow stop` can pass `stopping` in one call: the result is the same as with the pass
+        cid = self.new()
+        self.draft()
+        self.edit_flow_json(self.flow, state='stopped')
+        self.assertEqual(self.step()['conductor'], 'quiet')
+        self.assertEqual((self.sends(), self.lines()),
+                         ([], [(cid, 'refused', None, 'flow-stopping')]))
+
+    def test_a_refused_change_never_goes_back_to_applying(self):
+        # the pass read the open change, then `flow stop` refused it: the batch must not mark it
+        cid = self.new()
+        changes.refuse(self.flow, cid, 'flow-stopping', 'the flow stopped', story=SIMPLE)
+        changes.mark(self.flow, cid, 'applying', SIMPLE)
+        self.assertEqual(self.lines(), [(cid, 'refused', None, 'flow-stopping')])
 
 
 class QuestionCase(Changes, decide_tests.DecideCase):
@@ -387,6 +403,55 @@ class Question(QuestionCase):
         self.assertEqual(self.step()['conductor'], 'quiet')
         self.assertEqual((self.text(), self.entry()['phase']), (PLAN_TEXT, None))
         self.assertEqual(self.lines()[-1], (cid, 'refused', None, 'flow-stopping'))
+
+    def test_a_flow_stop_ends_the_batch_of_a_dead_conductor(self):
+        [cid] = self.started()
+        self.write_plan(NO_TASKS)  # half an edit
+        for rec in self.plan_decisions():  # its model is gone too
+            self.end_session(sdir=common.state_root() / 'sessions' / decide.view(rec)['session'])
+        self.assertTrue(conductrec.alive(self.record()))  # the process of this test
+        flowcmd.refuse_changes(self.flow)
+        self.assertIsNotNone(self.entry()['phase'])  # a live conductor ends it in its own pass
+        conductrec.update(self.flow, pid=None)  # now it is dead
+        self.edit_flow_json(self.flow, workers={})
+        self.assertEqual(flowcmd.stop_flow(self.flow)['state'], 'stopped')
+        self.assertEqual((self.text(), self.entry()['phase']), (PLAN_TEXT, None))
+        self.assertEqual(self.lines()[-1], (cid, 'refused', None, 'flow-stopping'))
+        self.assertEqual(changes.pending(self.flow), [])
+
+    def test_a_flow_stop_waits_for_the_model_of_a_dead_conductor(self):
+        [cid] = self.started()
+        self.write_plan(NO_TASKS)  # half an edit
+        for rec in self.plan_decisions():
+            self.end_session(sdir=common.state_root() / 'sessions' / decide.view(rec)['session'])
+        conductrec.update(self.flow, pid=None)
+        with mock.patch.object(changerun, 'end_decisions', return_value=False):  # it may still run
+            self.assertEqual(flowcmd.stop_flow(self.flow)['state'], 'stopping')
+            self.assertEqual(flowcmd.settle_stop(self.flow)['state'], 'stopping')
+        self.assertEqual((self.text(), self.entry()['phase']), (NO_TASKS, 'revising'))
+        self.assertEqual(flowcmd.settle_stop(self.flow)['state'], 'stopped')
+        self.assertEqual((self.text(), self.entry()['phase']), (PLAN_TEXT, None))
+        self.assertEqual(self.lines()[-1], (cid, 'refused', None, 'flow-stopping'))
+
+    def test_a_flow_stop_waits_for_the_batch_of_a_live_conductor(self):
+        [cid] = self.started()
+        self.write_plan(NO_TASKS)
+        for rec in self.plan_decisions():
+            self.end_session(sdir=common.state_root() / 'sessions' / decide.view(rec)['session'])
+        self.assertEqual(flowcmd.stop_flow(self.flow)['state'], 'stopping')
+        self.assertEqual(self.step()['conductor'], 'quiet')  # its last pass ends the stop too
+        self.assertEqual((flows.load_flow(self.flow)['state'], self.text()),
+                         ('stopped', PLAN_TEXT))
+        self.assertEqual(self.lines()[-1], (cid, 'refused', None, 'flow-stopping'))
+
+    def test_a_damaged_decision_never_blocks_the_stop(self):
+        self.started()
+        for rec in self.plan_decisions():
+            self.end_session(sdir=common.state_root() / 'sessions' / decide.view(rec)['session'])
+        conductrec.update(self.flow, pid=None)
+        with mock.patch.object(changerun, 'end_decisions',
+                               side_effect=decide.DecisionError('unknown decision')):
+            self.assertEqual(flowcmd.stop_flow(self.flow)['state'], 'stopped')
 
     def test_a_run_by_hand_takes_the_change_and_the_question_stays(self):
         q = self.question()
