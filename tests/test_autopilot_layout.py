@@ -23,7 +23,7 @@ from autopilot_driver.cli import build_parser  # noqa: E402
 SKILLS = ROOT / 'autopilot/skills'
 DRIVER_DOC = SKILLS / 'autopilot/references/driver.md'
 # the commands with their own subcommands
-GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog', 'decide')
+GROUPS = ('flow', 'question', 'design', 'backlog', 'watchdog', 'decide', 'change')
 # a path in a SKILL.md that the skill reads: its references, sibling skills and scripts
 SKILL_PATH_RE = re.compile(r'`((?:references/|scripts/|\.\./)[^`\s<>*]+)`')
 
@@ -887,6 +887,63 @@ class AccountSwitchDocs(unittest.TestCase):
                  if shared.search(path.read_text(encoding='utf-8'))]
         self.assertEqual(found, [])
         self.assertIn('`own_sleep`', self.section(ROOT / 'AGENTS.md', '## Autopilot Test Isolation'))
+
+
+class ChangeRequestDocs(unittest.TestCase):
+    """driver.md and limits.md describe the change requests as the code has them (Story 13)."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def body(self):
+        return self.section('driver.md', '## Change Requests')
+
+    def test_the_section_has_each_state_reason_phase_and_field(self):
+        from autopilot_driver import changerun, changes, conductrec
+        body = self.body()
+        for name in (*changes.REASONS, *conductrec.CHANGE_PHASES):
+            with self.subTest(row=name):
+                self.assertIn(f'| `{name}` |', body)
+        for name in (*changes.STATES, *conductrec.CHANGE_DEFAULTS, changes.BLOCK, changerun.EVENT,
+                     f'flows/<flow>/{changes.RECORD}', f'flows/<flow>/{changes.LOCK}',
+                     f'flows/<flow>/{changerun.COPIES}/<id>/<story>.md',
+                     f'at most {changes.TEXT_CHARS} characters'):
+            with self.subTest(name=name):
+                self.assertIn(name, body)
+
+    def test_the_section_has_the_update_lines_of_the_code(self):
+        from autopilot_driver import changes
+        rows = changes.update_lines('flow-1', [
+            {'id': 'c7', 'story': '3', 'state': 'recorded'},
+            {'id': 'c7', 'story': '3', 'state': 'applied', 'task': 4},
+            {'id': 'c7', 'story': '3', 'state': 'refused', 'reason': 'no-edit'}])
+        self.assertEqual(len(rows), 3)
+        for row, names in zip(rows, ((), (('Task 4', 'Task <n>'),),
+                                     (('no-edit', '<reason class>'),))):
+            for value, name in (('flow-1.c7', '<flow>.c<N>'), ('Story 3', 'Story <id>'), *names):
+                row = row.replace(value, name)
+            with self.subTest(row=row):
+                self.assertIn(f'| `{row}` |', self.body())
+
+    def test_the_section_has_each_crash_point(self):
+        from autopilot_driver import changeresume, changerun
+        points = (*changerun.CRASH_POINTS, *changeresume.CRASH_POINTS)
+        self.assertEqual(sorted(set(re.findall(r'`(change\.[a-z]+)`', self.body()))),
+                         sorted(points))
+
+    def test_the_decision_model_has_the_row_of_plan_change(self):
+        from autopilot_driver import changerun, decidejob
+        self.assertTrue(decidejob.EVENTS[changerun.EVENT].skill)
+        self.assertIn('| `plan-change` | `story`, `file` (the plan) | Not allowed | The plan '
+                      'differs', self.section('driver.md', '## The Decision Model'))
+
+    def test_limits_md_has_the_one_commit_before_a_resume(self):
+        body = self.section('limits.md', '## The Session Resume')
+        self.assertIn('it makes no commit before a restart', body)  # the rule stays
+        self.assertIn('A change request of the user ("Change Requests" in `driver.md`) does both '
+                      'on purpose', body)
+        self.assertIn('makes one commit of the plan path for each change', body)
+        self.assertIn('no session resume is lost. No fetch, pull, rebase or merge of the base '
+                      'happens.', body)
 
 
 # the modules that may name Orca, the terminal app: each one works without it too

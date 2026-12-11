@@ -21,8 +21,8 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    account, acctswitch, chataccount, common, epicmerge, flows, flowtext, flowwatch, hooks,
-    publish, questions, switchreport, watch)
+    account, acctswitch, changes, chataccount, common, conductrec, epicmerge, flows, flowtext,
+    flowwatch, hooks, publish, questions, switchreport, timing, wake, watch)
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from autopilot_driver.timing import NOT_ASKED  # noqa: E402
@@ -463,6 +463,88 @@ class FlowNext(Clocked):
             self.next()
         self.assertEqual(held[:2], [True, True])
         self.assertEqual(flows.load_flow(self.flow)['owner'], 'new-chat')
+
+
+class ChangeLines(Clocked):
+    """The change requests of the user (Story 13): each new line of the record shows once."""
+    MARKER = 'zebra'  # a word of each change text: no output of flow next may hold it
+
+    def setUp(self):
+        super().setUp()
+        for patcher in (
+                unittest.mock.patch.object(timing, 'driver_steps', return_value=True),
+                unittest.mock.patch.object(wake, 'deliver', side_effect=AssertionError(
+                    'a change sends no line to the chat'))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.flow = self.design_flow()
+        conductrec.update(self.flow, state='running')
+        self.assertTrue(self.next()['heartbeat'])  # the first watch notes the states
+
+    def ask(self, story='1'):
+        return changes.add(self.flow, story, f'Add the {self.MARKER} column')['id']
+
+    def shown(self):
+        """The update lines of one `flow next`. The change text is in no output of it."""
+        out = self.next()
+        for text in (json.dumps(out), flowwatch.flow_text(out)):
+            self.assertNotIn(self.MARKER, text)
+        for line in out['updates']:
+            self.assertIn(line, flowwatch.flow_text(out).splitlines())
+        self.assertEqual(out['heartbeat'], not out['updates'])
+        return out['updates']
+
+    def test_each_of_the_three_lines_shows_once(self):
+        name = f'Change {self.flow}.c1 · Story 1'
+        self.ask()
+        start = self.clock
+        self.assertEqual(self.shown(), [
+            f'• {name} · recorded: the driver applies it at the next safe point'])
+        self.assertEqual(self.clock, start)  # it ends the wait at once
+        self.assertEqual(self.shown(), [])
+        changes.mark(self.flow, 'c1', 'applied', task=4)
+        self.assertEqual(self.shown(), [f'✓ {name} · applied · Task 4'])
+        self.assertEqual(self.shown(), [])
+        self.ask('2')
+        changes.refuse(self.flow, 'c2', 'plan-check', f'no test for the {self.MARKER} column')
+        self.assertEqual(self.shown(), [
+            f'• Change {self.flow}.c2 · Story 2 · recorded: the driver applies it at the next '
+            'safe point', f'✗ Change {self.flow}.c2 · Story 2 · refused: plan-check'])
+        self.assertEqual(self.shown(), [])
+        self.assertEqual(common.read_json(
+            common.flow_dir(self.flow) / flowwatch.CURSOR)['changes'], 4)
+
+    def test_a_change_that_is_applied_now_is_no_news(self):
+        self.ask()
+        self.shown()
+        changes.mark(self.flow, 'c1', 'applying')
+        self.assertEqual(self.shown(), [])
+        changes.mark(self.flow, 'c1', 'applied')
+        self.assertEqual(self.shown(), [f'✓ Change {self.flow}.c1 · Story 1 · applied'])
+
+    def test_the_stop_hook_gets_the_lines_to_post(self):
+        self.ask()
+        lines = self.shown()
+        posted = common.read_json(common.flow_dir(self.flow) / 'to-post.json')
+        self.assertEqual(posted['lines'], lines)
+
+    def test_a_kill_before_the_cursors_move_shows_the_line_again(self):
+        self.ask()
+        with unittest.mock.patch.object(flowwatch.FlowWatch, 'commit',
+                                        side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.next()
+        self.assertEqual(len(self.shown()), 1)
+        self.assertEqual(self.shown(), [])
+
+    def test_a_done_flow_still_shows_its_last_lines(self):
+        self.edit_flow_json(self.flow, state='done')
+        self.ask()
+        out = self.next()
+        self.assertEqual(out['updates'],
+                         [f'✗ Change {self.flow}.c1 · Story 1 · refused: flow-stopping'])
+        self.assertEqual(flowwatch.flow_text(out).splitlines()[-1], flowtext.FLOW_DONE)
+        self.assertEqual(self.next()['updates'], [])
 
 
 class Replay(Clocked):

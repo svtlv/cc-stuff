@@ -55,7 +55,8 @@ EVENTS = {
     'merge-conflict': Event(('story',), ('fixed', 'asked'),
                             ('flow status', 'design merge', 'question add', 'question list')),
     'plan-change': Event(('story', 'file'), ('fixed', 'asked'),
-                         ('check-plan', 'flow status', 'question add', 'question list')),
+                         ('check-plan', 'flow status', 'question add', 'question list'),
+                         skill=True),
 }
 OUTCOMES = ('answered', 'fixed', 'asked', 'gave-up')
 MEANINGS = {

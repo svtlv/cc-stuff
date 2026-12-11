@@ -10,6 +10,8 @@ key of the prompt (`handled_key`), so no prompt is asked twice, also after a kil
     question                     at once                    (conductrules), else a   rule or
                                                             `review-choice` decision the ref
     the draft                    queue question `design`    queue question `draft`   the qid
+    the draft, a change request  nothing: `changeapply.revise_draft` answers it      change
+    of the user is open
     `Start the first story now?` nothing: the supervisor answers                     -
     `Continue with plan ...?`
     a login prompt               nothing: the user logs in                           -
@@ -31,6 +33,10 @@ While a decision runs, the prompt holds no safety deadline: the conductor posts 
 `AP extend --never` (`hold`). Else the supervisor would answer it with the fallback after 3 x the
 runtime wait, while the decision can run 1200 s per start with one retry.
 
+A draft that has an open change request of the user (`draft_changes`) gets no queue question: the
+router answers it `revise` in this pass or in the next one. The job of a question prompt names
+the open changes (`event_text`), and they stay open.
+
 Each step finds its earlier work first (the record, then the decisions of the prompt and the
 answer in the inbox), so a kill between a start and the record write starts nothing twice.
 `catch_up` advances the decisions of closed prompts of one kind: their outcome comes after the
@@ -45,8 +51,8 @@ The conductor modules (`conductor`, `conductstory`, `conductfail`) share the hel
 module: `note`, `error_of`, `problem_of` and `driver_question` (the driver question of the
 conductor, asked once: an open one with the same text is reused).
 
-Layer: it imports `answers`, `capabilities`, `common`, `conductrec`, `conductrules`, `decide`,
-`flows`, `gate`, `patterns`, `questions`, `supervisor/` and `watch`.
+Layer: it imports `answers`, `capabilities`, `changes`, `common`, `conductrec`, `conductrules`,
+`decide`, `flows`, `gate`, `patterns`, `questions`, `supervisor/` and `watch`.
 """
 import contextlib
 import hashlib
@@ -54,7 +60,8 @@ import json
 from typing import NamedTuple, Optional
 
 from . import (
-    answers, capabilities, common, conductrec, conductrules, decide, flows, gate, questions)
+    answers, capabilities, changes, common, conductrec, conductrules, decide, flows, gate,
+    questions)
 from .patterns import PLAN_CONTINUE_Q, START_STORY_Q
 from .supervisor.prompts import fallback_answer
 from .watch import answer_lock, answer_pending
@@ -89,6 +96,8 @@ UNHOLD_S = 300                  # the safety deadline of a held prompt of a stop
 TEXT_CHARS = 300                # the characters of a question or an answer in a log line
 ERROR_CHARS = 300               # the characters of the error of a failed start in a note
 DRIVER_KEY = 'recovery'         # the decision key of a driver question of the conductor
+CHANGES_NOTE = ('The driver gives these changes to the work after this prompt. Take an answer that '
+                'fits them.')
 RUN_REASON = ('the run of the story waits on a prompt of the runner; the conductor takes no '
               'decision on a run, and the recommendation is the safe answer')
 
@@ -243,8 +252,9 @@ def unhold(flow, sid, rec, kind=DESIGN):
 
 def handle(flow, sid, waiting, rec, kind=DESIGN):
     """Handle the open prompt `waiting` of the session sid of this kind; a dict says what it did
-    (`did`: quiet, login, supervisor, default, rule, draft, closed, busy, handled, decision,
-    answered, asked, gave-up, retry or stop). `stop` asks the caller to run its stop path."""
+    (`did`: quiet, login, supervisor, default, rule, draft, change, closed, busy, handled,
+    decision, answered, asked, gave-up, retry or stop). `stop` asks the caller to run its stop
+    path."""
     if decide.flow_quiet(flow):
         return {'did': 'quiet'}
     key = handled_key(sid, waiting)
@@ -260,6 +270,8 @@ def handle(flow, sid, waiting, rec, kind=DESIGN):
         return {'did': 'handled', 'key': key, 'value': value}
     if what == 'default':
         return take_answer(flow, sid, waiting, rec, key, fallback_answer(waiting), DEFAULT)
+    if draft_changes(flow, sid, waiting, rec, kind):
+        return {'did': 'change', 'key': key}
     return ask_draft(flow, sid, waiting, rec, key, kind)
 
 
@@ -305,6 +317,25 @@ def take_answer(flow, sid, waiting, rec, key, answer, value):
             f'{answers.describe_prompt(waiting)} → {summary}'), reason=reason, **entry)
     remember(flow, rec, key, value)
     return {'did': value, 'key': key, 'answer': summary}
+
+
+def open_changes(flow, sid, kind=DESIGN):
+    """The open change requests that the session sid can get, oldest first: of its story, or for
+    the design session the ones of the flow."""
+    if kind is DESIGN:
+        return [view for view in changes.pending(flow) if view['target'] == 'flow']
+    step = (common.read_json(session_folder(sid) / 'session.json', {}) or {}).get('step')
+    return changes.pending(flow, str(step)) if step is not None else []
+
+
+def draft_changes(flow, sid, waiting, rec, kind=DESIGN):
+    """The open changes that this draft gets in place of its queue question. None for another
+    prompt, a quiet flow and a draft that the user was asked about: that answer comes first."""
+    if kind_of(waiting, kind) != 'draft' or decide.flow_quiet(flow) \
+            or ((rec or {}).get('handled') or {}).get(handled_key(sid, waiting)) \
+            or questions.prompt_question(flows.flow_questions(flow), sid, waiting):
+        return []
+    return open_changes(flow, sid, kind)
 
 
 def ask_draft(flow, sid, waiting, rec, key, kind=DESIGN):
@@ -388,9 +419,9 @@ def find_decision(flow, sid, waiting, after=None, kind=DESIGN):
     return newest_decision(flow, event_of(waiting, kind), subject_of(sid, waiting), after)
 
 
-def event_text(sid, waiting, kind=DESIGN):
-    """The event text of the job: the ids, the question, its options and the default of a
-    review prompt."""
+def event_text(sid, waiting, kind=DESIGN, left=()):
+    """The event text of the job: the ids, the question, its options, the default of a review
+    prompt and the open changes of the user (left) in one bounded line."""
     lines = [f"The {kind.name} session {sid} waits on its prompt {waiting.get('id')} "
              f"({waiting.get('kind')}).",
              f'Question: {answers.describe_prompt(waiting)}']
@@ -399,14 +430,16 @@ def event_text(sid, waiting, kind=DESIGN):
     default = (waiting.get('review') or {}).get('default')
     if default:
         lines.append(f"The default answer: {default.get('answer')} ({default.get('reason')})")
+    if left:
+        lines += [changes.block(left), CHANGES_NOTE]
     return '\n'.join(lines)
 
 
 def start(flow, sid, waiting, kind=DESIGN):
     """Hold the prompt, then start a decision for it; its ref, or None for a quiet flow."""
     hold(sid, waiting)
-    view = decide.start(flow, event_of(waiting, kind), event_text(sid, waiting, kind),
-                        subject_of(sid, waiting))
+    text = event_text(sid, waiting, kind, open_changes(flow, sid, kind))
+    view = decide.start(flow, event_of(waiting, kind), text, subject_of(sid, waiting))
     return view['ref'] if view else None
 
 

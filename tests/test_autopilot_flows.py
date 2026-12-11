@@ -18,7 +18,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_ready  # noqa: E402
-from autopilot_driver import common, flows, layout, worktree  # noqa: E402
+from autopilot_driver import changes, common, flows, layout, worktree  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot import prepare_worktree  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -489,6 +489,28 @@ class FlowSessions(FlowRepo):
         self.assertEqual((meta['owner'], meta['step'], meta['target']),
                          ('worker-chat', '2', 'my own words'))
         self.assertTrue(runner[runner.index('--plan') + 1].startswith('my own words Autopilot'))
+
+    def test_plan_step_gives_the_runner_the_changes_that_the_story_applied(self):
+        flow = self.design_flow()
+        before = (self.repo / DESIGN).read_bytes()
+        old, runner = self.start_plan(args=('--flow', flow, '--step', '3'))
+        brief, context = runner[runner.index('--plan') + 1].split(' Autopilot context: ')
+        for n, (sid, text) in enumerate((('3', 'Add a zebra\ncolumn'), ('2', 'not for this one'),
+                                         ('3', 'Sort the list')), 1):
+            changes._append(flow, f'c{n}', sid, 'story', 'applied', text=text)
+        meta, runner = self.start_plan(args=('--flow', flow, '--step', 'Story 3'))
+        block = 'Changes asked by the user: (c1) Add a zebra column (c3) Sort the list'
+        self.assertEqual(runner[runner.index('--plan') + 1],
+                         f'{brief} {block} Autopilot context: {context}')
+        # an output shows the target, and the launcher and the watchdog compare it
+        self.assertEqual((meta['target'], old['target']), (brief, brief))
+        _, runner = self.start_plan('--no-context', args=('--flow', flow, '--step', '3'))
+        self.assertEqual(runner[runner.index('--plan') + 1], f'{brief} {block}')
+        _, runner = self.start_plan(args=('--desc', 'my own words', '--flow', flow,
+                                          '--step', '3'))
+        self.assertEqual(runner[runner.index('--plan') + 1],
+                         f'my own words {block} Autopilot context: {context}')
+        self.assertEqual((self.repo / DESIGN).read_bytes(), before)
 
     def test_plan_step_needs_a_flow_with_a_design(self):
         code, out = self.ap('plan', '--step', '3', ok=False)

@@ -5,9 +5,10 @@ It holds the flow watcher lease (flows/<flow>/watcher.json) and blocks until the
 question queue is new (or is replayed to a new chat, or was reported but never shown), the
 reminder time of the head comes, a session of the flow has notable news, a story changes its state, a session is lost or no
 worker watches it, a claimed worker renews no lease for the watch gap, a handoff needs a new
-worker, a worker logs an implement decision that `decide = 0` made, the account of the chat
-changes, a limit with a known reset has no wake-up of the chat, the wake-up of the flow reaches
-its time, the flow is done (then it ends at once, with `FLOW done`), or the timeout ends.
+worker, a worker logs an implement decision that `decide = 0` made, a change request of the user
+is recorded, applied or refused (changes.update_lines), the account of the chat changes, a limit
+with a known reset has no wake-up of the chat, the wake-up of the flow reaches its time, the flow
+is done (then it ends at once, with `FLOW done`), or the timeout ends.
 
 A routine update (grouped) ends no wait by itself: it waits for one of the findings above, or for
 grouped.HOLD_S. The flow cursor keeps when that wait began (`held`).
@@ -22,9 +23,9 @@ It also looks up the checks that a handoff waits for (handoff.poll_checks), abou
 The cursors move only after the report is printed.
 
 The flow cursor (flows/<flow>/seen.json) keeps what was reported: the head, the story states,
-the closed questions, the problems, the counts of the `decide = 0` lines and the switch lines, the
-limit resets whose wake-up command it gave (`limits`) and the worker requests of the handoffs
-(`needed`).
+the closed questions, the problems, the counts of the `decide = 0` lines, the switch lines and the
+lines of the change requests (`changes`), the limit resets whose wake-up command it gave (`limits`)
+and the worker requests of the handoffs (`needed`).
 The update lines of each session continue after the chat's cursor of that session (its seen.json),
 are tagged with the story and kind, and go to flows/<flow>/to-post.json for the Stop hook.
 """
@@ -34,7 +35,7 @@ import sys
 import time
 
 from . import (
-    acctswitch, chataccount, common, conductrec, decidelaunch, grouped, handoff, qshow,
+    acctswitch, changes, chataccount, common, conductrec, decidelaunch, grouped, handoff, qshow,
     switchreport, waiting, wakeplan, watchdogjob)
 from .common import die, emit, now, read_json, session_active, write_json
 from .timing import NOT_ASKED
@@ -57,7 +58,8 @@ POLL_S = float(os.environ.get('AUTOPILOT_FLOW_POLL_S', 1))
 CURSOR = 'seen.json'  # the flow cursor, in the flow folder
 LIVE = ('running', 'waiting', 'restarting', 'starting')
 # what a done flow still reports: its last news, but no question and no problem to solve
-DONE_NEWS = ('flow_state', 'not_asked', 'switches', 'restored', 'closed', 'steps', 'news')
+DONE_NEWS = ('flow_state', 'not_asked', 'switches', 'restored', 'changes', 'closed', 'steps',
+             'news')
 
 
 def flow_session_dirs(flow, cache):
@@ -165,6 +167,10 @@ class FlowWatch:
         restored = restores(self.folder)
         if restored[cur.get('restored') or 0:]:
             found['restored'] = restored[cur.get('restored') or 0:]
+        change_log = changes.lines(flow)
+        change_news = changes.update_lines(flow, change_log[cur.get('changes') or 0:])
+        if change_news:
+            found['changes'] = change_news
         questions, head, due = poll_queue(flow)
         if head:
             new = head['qid'] != cur.get('head')
@@ -247,7 +253,8 @@ class FlowWatch:
                 found['wake_to_arm'] = True
         self.last = {'info': info, 'questions': questions, 'head': head, 'steps': steps,
                      'state': state, 'not_asked': len(skipped), 'restored': len(restored),
-                     'switch_lines': len(switch_lines), 'wake_to_arm': arm,
+                     'switch_lines': len(switch_lines), 'changes': len(change_log),
+                     'wake_to_arm': arm,
                      'sessions': sessions, 'quiet_sessions': quiet_sessions, 'needed': needed}
         if state == DONE:  # it ends each wait at once
             return {'done': True, **{k: v for k, v in found.items() if k in DONE_NEWS}}
@@ -280,6 +287,7 @@ class FlowWatch:
         stories = waiting.waiting_stories(last['info'], workers)
         updates = [skipped_line(d) for d in found.get('not_asked') or []]
         updates += [f"♻ {d.get('text')}" for d in found.get('restored') or []]
+        updates += found.get('changes') or []
         for d, meta, st, fresh in last['sessions']:
             if not found and grouped.holds(fresh):
                 held = True
@@ -335,7 +343,7 @@ class FlowWatch:
             closed=sorted(q['qid'] for q in questions if q['state'] != 'open'),
             lost=sorted(set(cur.get('lost') or []) | {x['session'] for x in out['lost']}),
             not_asked=last['not_asked'], restored=last['restored'],
-            switch_lines=last['switch_lines'],
+            switch_lines=last['switch_lines'], changes=last['changes'],
             unwatched={sid: t for sid, t in dict(
                 cur.get('unwatched') or {},
                 **{x['session']: now() for x in out['unwatched']}).items()

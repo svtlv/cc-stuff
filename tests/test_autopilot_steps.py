@@ -23,8 +23,8 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, plancmd,
-    publish, remotes, questions, runcmd, sessions, steps, worktree)
+    account, backlog, changes, cleanup, cli, common, control, designstart, epicmerge, flowcmd,
+    flows, plancmd, publish, remotes, questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -1158,6 +1158,14 @@ class RunAndResume(EpicRepo):
         self.assertEqual(again.call_args[0], args)
         self.assertEqual(dict(again.call_args[1], report=False), kwargs)
         self.assertTrue(again.call_args[1]['report'])  # start_session prints the result
+        # a change that the story applied: only the text of the runner has it
+        changes._append(flow, 'c1', '1', 'story', 'applied', text='Add a column')
+        with unittest.mock.patch.object(sessions, 'start_session', return_value={
+                'session': 'S3', 'flow': flow}) as third:
+            plancmd.start_plan(flow, '1', ['--wait=1m'])
+        self.assertEqual(third.call_args[0], args)
+        self.assertEqual(third.call_args[1], dict(kwargs, prompt=kwargs['prompt'].replace(
+            args[1], f'{args[1]} Changes asked by the user: (c1) Add a column', 1)))
 
     def test_a_resumed_story_session_keeps_its_step(self):
         flow, _ = self.start()

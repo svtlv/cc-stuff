@@ -22,8 +22,8 @@ SESSION_KEYS = ('start_branch', 'kind', 'target', 'repo', 'argv', 'cli_args', 'o
                 'executor_fallback_reason', 'login_vars', 'login_marks', 'path_rule',
                 'runner_command')
 # extras that belong to one start only (op_id: the run --step that started it, restore_from: the
-# session that it resumed, restart_by: the watchdog did that, plan_got_rules: a resume of this
-# session changed its plan)
+# session that it resumed, restart_by: the watchdog or a batch of change requests did that,
+# plan_got_rules: a resume of this session changed its plan)
 FIRST_START_KEYS = ('source_repo', 'worktree', 'op_id', 'restore_from', 'restart_by',
                     'plan_got_rules')
 RESUME_STEPS = ('stop-orphan', 'carry', 'launch', 'rebind', 'record-step')
@@ -39,8 +39,9 @@ def stop_session(sdir, after_task=False, cancel=False, by='user', reason=None):
 
     Returns the result that `stop` prints; a queued stop of a session that does not run
     raises FlowError. It holds the move lock of the session, so neither the watchdog nor an account
-    switch resumes a session that the user stops. One of them can have moved it, also during the
-    wait for the lock: then it stops the session that goes on. The user may not know that one.
+    switch resumes a session that the user stops. One of them, or a batch of change requests, can
+    have moved it, also during the wait for the lock: then it stops the session that goes on. The
+    user may not know that one.
     """
     sdir, moved = Path(os.path.abspath(sdir)), False
     while True:
@@ -70,16 +71,17 @@ def switched_to(sdir):
 
 
 def restarted_as(sdir):
-    """The folder of the session that goes on for sdir after a watchdog restart, also when an
-    account switch moved it later, or None."""
+    """The folder of the session that goes on for sdir after a restart with no command of the user
+    (`restart_by`), also when an account switch moved it later, or None. One that stopped after its
+    task goes on too: a batch of change requests can resume it."""
     metas = guard.session_metas()
     newest = sdir.with_name(guard.newest(sdir.name, metas))
     st = read_json(newest / 'state.json', {}) or {}
-    if newest == sdir or st.get('status') in sessions.ENDED:
+    if newest == sdir or st.get('status') in sessions.ENDED and not st.get('stopped_after'):
         return None
     meta = metas[newest.name]
     by_switch = (sdir.with_name(meta['restore_from']) / chataccount.SWITCH_FILE).is_file()
-    return newest if by_switch or meta.get('restart_by') == guard.WATCHDOG else None
+    return newest if by_switch or meta.get('restart_by') else None
 
 
 def stop_here(sdir, moved, after_task, cancel, by, reason):
@@ -103,6 +105,10 @@ def stop_here(sdir, moved, after_task, cancel, by, reason):
             {'stop_after_task': bool(after_task), 'by': by, 'reason': reason}))
         return {'ok': True, 'session': sdir.name,
                 'status': 'stop queued' if after_task else 'stop cancelled'}
+    if by == 'user' and st.get('stopped_after'):
+        # a batch of change requests stopped it: this line keeps the batch from its resume
+        log_decision(sdir, kind='decision', by=by, text='stop: the session stays stopped',
+                     reason=reason)
     # owner_gone, not pid_alive: after a reboot another program can have a recorded pid
     if not common.owner_gone(st.get('pid'), st.get('pid_token')):
         common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps({'stop': True}))
@@ -166,8 +172,8 @@ def resume_session(sdir, meta, account_record=None, by=None):
     switch of the chat gives (chataccount.resume_account); with no switch, the one of this process.
     The journal keeps the first two. Until the new session exists, a newer account replaces it.
 
-    by: guard.WATCHDOG for a watchdog restart, which waits for no other resume; the new session
-    records it as restart_by.
+    by: guard.WATCHDOG for a watchdog restart, guard.CHANGES for the resume of a batch of change
+    requests. Both wait for no other command; the new session records it as restart_by.
 
     The session id is reserved when the journal begins. stop-orphan ends the runner that a lost
     supervisor left, carry copies its conversation files to the new account, launch starts the

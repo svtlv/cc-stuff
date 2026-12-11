@@ -182,7 +182,7 @@ class JobTest(unittest.TestCase):
 
 
 DESIGN_EVENTS = ('design-prompt', 'design-format')
-STORY_EVENTS = ('plan-prompt', 'review-choice', 'run-failed')  # Story 11
+STORY_EVENTS = ('plan-prompt', 'review-choice', 'run-failed', 'plan-change')  # Stories 11, 13
 SKILL_EVENTS = DESIGN_EVENTS + STORY_EVENTS
 REFERENCE = ROOT / 'autopilot/skills/autopilot-design/references/decision-model.md'
 
@@ -201,7 +201,8 @@ def plugin_copy(folder):
 
 class SkillTextTest(unittest.TestCase):
     """Story 4: the job of `design-prompt` and `design-format` names the decision-model text.
-    Story 11: so does the job of `plan-prompt`, `review-choice` and `run-failed`."""
+    Story 11: so does the job of `plan-prompt`, `review-choice` and `run-failed`. Story 13: and
+    the job of `plan-change`."""
 
     def setUp(self):
         patcher = unittest.mock.patch.dict(os.environ)
@@ -218,7 +219,8 @@ class SkillTextTest(unittest.TestCase):
         commands = {'plan-prompt': decidejob.PROMPT_COMMANDS,
                     'review-choice': decidejob.PROMPT_COMMANDS,
                     'run-failed': ('watch-status', 'resume', 'flow status', 'question add',
-                                   'question list')}
+                                   'question list'),
+                    'plan-change': ('check-plan', 'flow status', 'question add', 'question list')}
         for event in STORY_EVENTS:
             text = job(event=event, subject=subject_of(event))
             with self.subTest(event=event):
