@@ -310,7 +310,7 @@ class DocsMatchTheDriver(unittest.TestCase):
 
     def test_the_orchestrator_skill_links_its_new_references(self):
         text = (SKILLS / 'autopilot/SKILL.md').read_text(encoding='utf-8')
-        for name in ('orchestrator.md', 'worker.md', 'backlog.md', 'docs-layout.md'):
+        for name in ('orchestrator.md', 'backlog.md', 'docs-layout.md'):
             self.assertIn(f'`references/{name}`', text)
 
     def test_each_line_of_the_code_layout_imports_only_from_the_lines_below(self):
@@ -466,20 +466,20 @@ def package_imports():
 
 
 class RouteAgentDocs(unittest.TestCase):
-    """The orchestrator, worker and driver references describe `AP route-agent`."""
+    """The driver reference describes `AP route-agent`. The orchestrator starts no worker (Story
+    14), so it names the route of the decision model instead."""
 
     def text(self, name):
         return (SKILLS / 'autopilot/references' / name).read_text(encoding='utf-8')
 
-    def test_the_orchestrator_and_the_driver_name_the_command_and_its_flags(self):
-        for name in ('orchestrator.md', 'driver.md'):
-            text = self.text(name)
-            with self.subTest(doc=name):
-                self.assertIn('route-agent', text)
-                for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
-                    self.assertIn(flag, text)
-                for value in ('watch', 'plan', 'run', 'review'):
-                    self.assertIn(value, text)
+    def test_the_driver_names_the_command_and_its_flags(self):
+        text = self.text('driver.md')
+        self.assertIn('route-agent', text)
+        for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
+            self.assertIn(flag, text)
+        for value in ('watch', 'plan', 'run', 'review'):
+            self.assertIn(value, text)
+        self.assertNotIn('route-agent', self.text('orchestrator.md'))
         parser = subparsers(build_parser())['route-agent']
         flags = {o for a in parser._actions for o in a.option_strings}
         for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
@@ -489,17 +489,15 @@ class RouteAgentDocs(unittest.TestCase):
         parser = subparsers(build_parser())['route-agent']
         action = next(a for a in parser._actions if '--type' in a.option_strings)
         self.assertEqual(sorted(action.choices), ['plan', 'review', 'run', 'watch'])
-        self.assertIn('watch|plan|run|review', self.text('orchestrator.md'))
         self.assertIn('watch\\|plan\\|run\\|review', self.text('driver.md'))
 
-    def test_the_orchestrator_says_how_the_start_uses_the_route(self):
-        text = self.text('orchestrator.md')
-        self.assertIn('briefs/<label>.md', text)
-        self.assertIn('never a story id', text.replace('\n', ' '))
-        self.assertIn('There is no cache', text.replace('\n', ' '))
-        self.assertNotIn('first brief decides', text.replace('\n', ' '))
-        self.assertIn('--timeout 60', text)
-        self.assertIn('does not apply', text.replace('\n', ' '))
+    def test_the_orchestrator_names_the_route_of_each_decision_model(self):
+        text = ' '.join(self.text('orchestrator.md').split())
+        self.assertIn('with no cache between starts', text)
+        self.assertIn('"Routing of a Decision Model" in `driver.md`', text)
+        self.assertNotIn('briefs/<label>.md', text)
+        self.assertNotIn('first brief decides', text)
+        self.assertIn('--timeout 60', text)  # the watcher of a host with no background command
 
     def test_the_watch_rule_is_in_the_three_references(self):
         for name in ('orchestrator.md', 'worker.md', 'driver.md'):
@@ -517,13 +515,16 @@ class RouteAgentDocs(unittest.TestCase):
 
 # what each item of `flow recover` can ask for; recover.py and recovertext.py write these words
 RECOVER_ACTIONS = ('finish-op', 'watch', 'resume', 'continue', 'new-worker', 'blocked')
-RECOVER_WORDS = {'start worker': 'start worker <label> with this brief',
-                 'lives: send it this brief': 'worker <label> lives: send it this brief',
-                 'was silent since the account change':
-                 'worker <label> was silent since the account change',
-                 'run here': 'run here',
-                 'start no new worker': '<N> restarts: start no new worker',
-                 'has no work left': 'worker <label> has no work left'}
+# the actions of the old worker path only (`driver_steps = off`, backlog item
+# 20261211-autopilot-remove-the-worker-path-code.md): no reference documents them
+WORKER_ACTIONS = ('new-worker',)
+# the texts of `flow recover` that a chat meets with the conductor (Story 14), and where the code
+# writes each one
+RECOVER_WORDS = {'run here': 'recovertext.py', 'nothing to recover': 'recovertext.py',
+                 'its conductor runs it': 'recover.py', 'its conductor stopped': 'recover.py'}
+# the texts for a chat worker of the old path: the orchestrator names none of them
+WORKER_WORDS = ('start worker', 'lives: send it this brief', 'was silent since the account change',
+                'start no new worker', 'flow release')
 
 
 class RecoveryDocs(unittest.TestCase):
@@ -552,23 +553,26 @@ class RecoveryDocs(unittest.TestCase):
             self.assertIn('no commit, no rebase and no plan edit', body)
             self.assertIn('exact resume lost: ', body)
 
-    def test_the_orchestrator_restarts_a_worker_with_flow_recover(self):
-        body = self.section('orchestrator.md', '## Restart a Worker')
-        self.assertIn('Run `AP flow recover --flow <flow>`', body)
-        self.assertIn('Write no brief by hand', body)
+    def test_the_orchestrator_recovers_the_flow_with_flow_recover(self):
+        body = self.section('orchestrator.md', '## Recover the Flow')
+        self.assertIn('`AP flow recover --flow <flow>` reads the state and changes nothing', body)
+        self.assertIn('Write no command by hand', body)
         self.assertIn('exact resume lost: <reason>', body)
+        self.assertIn('run `AP flow conduct --flow <flow>` in the background', body)
         self.assertNotIn('flow status', body)
         self.assertIn('| `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`',
                       self.section('orchestrator.md', '## Watch the Flow'))
 
     def test_the_orchestrator_knows_every_text_of_flow_recover(self):
-        code = ''.join((PACKAGE / name).read_text(encoding='utf-8')
-                       for name in ('recover.py', 'recovertext.py'))
-        body = self.section('orchestrator.md', '## Restart a Worker')
-        for word, documented in RECOVER_WORDS.items():
+        body = self.section('orchestrator.md', '## Recover the Flow')
+        for word, module in RECOVER_WORDS.items():
             with self.subTest(word=word):
-                self.assertIn(word, code)
-                self.assertIn(f'`{documented}`', body)
+                self.assertIn(word, (PACKAGE / module).read_text(encoding='utf-8'))
+                self.assertIn(word, body)
+        text = self.text('orchestrator.md')
+        for word in WORKER_WORDS:
+            with self.subTest(word=word):
+                self.assertNotIn(word, text, 'a text of the old worker path')
 
     def test_recovery_md_has_every_action_of_flow_recover(self):
         code = (PACKAGE / 'recover.py').read_text(encoding='utf-8')
@@ -578,9 +582,13 @@ class RecoveryDocs(unittest.TestCase):
         for action in RECOVER_ACTIONS:
             with self.subTest(action=action):
                 self.assertIn(f"'{action}'", code)
-                self.assertIn(f'`{action}`', body)
+                if action in WORKER_ACTIONS:
+                    self.assertNotIn(f'`{action}`', body)
+                else:
+                    self.assertIn(f'`{action}`', body)
         table = self.section('recovery.md', '## Flows, Workers and Conflicts')
-        for problem in ('JSON summary', '`LOST session`', '`NO WORKER` or `QUIET WORKER`'):
+        for problem in ('The chat ends while the flow runs', '`LOST session`',
+                        '`NO WORKER` or `QUIET WORKER`'):
             row = next(r for r in self.text('recovery.md').splitlines()
                        if r.startswith('|') and problem in r)
             with self.subTest(problem=problem):
@@ -1331,6 +1339,136 @@ class InstallDocWindowsRows(unittest.TestCase):
         self.assertIn('```powershell', note)
         for row in self.windows_rows():
             self.assertIn('Windows PowerShell Commands', row)
+
+
+# the docs with no text of the old worker path (Story 14), from the folder of the skills. Each task
+# of the story adds the files that it cleans
+GUARDED = ('autopilot/references/orchestrator.md',)
+# a text that sends a worker to run a story step, write the epic or relay a plan prompt of an epic
+# flow, and the switch that keeps that path for its tests only
+WORKER_PHRASES = ('WORKER NEEDED', 'Story Worker', 'Design Worker', 'Final Worker', 'SIMPLE Worker',
+                  'The Handoff', 'Restart a Worker', 'Route the Worker', 'story-worker',
+                  'driver_steps = off')
+GONE_RE = re.compile(r'\bno longer\b', re.I)  # a line that says that the old line is gone
+
+
+def worker_texts(text):
+    """(line number, phrase) for each phrase of the old worker path in the text. A `WORKER NEEDED`
+    on a line that says that it no longer exists does not count."""
+    return [(n, phrase) for n, line in enumerate(text.splitlines(), 1) for phrase in WORKER_PHRASES
+            if phrase in line and not (phrase == 'WORKER NEEDED' and GONE_RE.search(line))]
+
+
+class WorkerPathGuard(unittest.TestCase):
+    """No guarded doc tells a worker to run a story step, write the epic or relay a plan prompt:
+    the conductor does that work (Story 14)."""
+
+    def test_no_guarded_doc_names_the_worker_path(self):
+        for rel in GUARDED:
+            with self.subTest(doc=rel):
+                self.assertEqual(worker_texts((SKILLS / rel).read_text(encoding='utf-8')), [])
+
+    def test_the_guard_finds_each_phrase(self):
+        for phrase in WORKER_PHRASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(worker_texts(f'one line\nthen {phrase} here'), [(2, phrase)])
+
+    def test_a_line_that_says_the_old_line_is_gone_passes(self):
+        self.assertEqual(worker_texts('The `WORKER NEEDED` line no longer exists.'), [])
+        self.assertEqual(worker_texts('`WORKER NEEDED`\nno longer exists'), [(1, 'WORKER NEEDED')])
+        self.assertEqual(worker_texts('The Handoff no longer exists.'), [(1, 'The Handoff')])
+
+
+class OrchestratorDocs(unittest.TestCase):
+    """The chat starts the flow and only watches it; the conductor does the work (Story 14)."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    SECTIONS = ('## Start the Flow', '## Keep the Base Checkout Clean', '## Safety',
+                '## The Conductor', '## Watch the Flow', '## Relay a Question',
+                '## The Design-Review Question', '## The Decision Model', '## Change Requests',
+                '## Recover the Flow', '## The Wake Path', '## Expired Login',
+                '## After an Account Change', '## Inline Mode', '## End the Flow',
+                '## Stop the Flow', '## Reattach')
+    REMOVED = ('## Start a Worker', '### The Story Worker Agent', '### Route the Worker',
+               '## Restart a Worker', '## The Handoff', '## Parallel Stories')
+
+    def headings(self):
+        return [line for line in self.text('orchestrator.md').splitlines()
+                if line.startswith('#') and not line.startswith('# ')]
+
+    def test_the_sections_are_there_in_order_and_the_worker_sections_are_gone(self):
+        self.assertEqual(self.headings(), list(self.SECTIONS))
+        for heading in self.REMOVED:
+            with self.subTest(heading=heading):
+                self.assertNotIn(f'\n{heading}\n', self.text('orchestrator.md'))
+
+    def test_the_chat_starts_the_flow_and_watches_flow_next(self):
+        intro = ' '.join(self.text('orchestrator.md').split('\n## ', 1)[0].split())
+        for words in ('It starts the flow and then only watches it',
+                      'The chat starts no subagent for the flow',
+                      # the settled answer of Q28
+                      '`flow recover` reports a lost session and a dead conductor, and the '
+                      'watchdog starts the conductor again'):
+            with self.subTest(words=words):
+                self.assertIn(words, intro)
+        start = self.section('orchestrator.md', '## Start the Flow')
+        self.assertIn('records the result once and starts the conductor', start)
+        self.assertIn('The conductor checks the plan and continues from the explanation', start)
+        self.assertIn('Run `AP flow next --flow <flow>` in the background',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+        self.assertIn('The chat has one role: the watcher',
+                      self.section('orchestrator.md', '## Inline Mode'))
+        self.assertNotIn('both roles', self.text('orchestrator.md'))
+
+    def test_the_decision_model_runs_with_no_chat(self):
+        from autopilot_driver import decidejob, decideroute
+        body = self.section('orchestrator.md', '## The Decision Model')
+        for words in ('headless `claude -p` (Claude Code) or `codex exec` (Codex), not a subagent',
+                      'A host with no subagents uses the same CLI of the executor',
+                      'The driver starts it, never the chat',
+                      'The driver routes each start with agrouter',
+                      'The model still runs, so do nothing else'):
+            with self.subTest(words=words):
+                self.assertIn(words, body)
+        for event in sorted(decidejob.EVENTS):
+            with self.subTest(event=event):
+                self.assertIn(f'`{event}`', body)
+        line = decideroute.warning_line(
+            {'flow': '<flow>', 'ref': '<flow>.d<N>', 'event': '<event>'}, '<class>')
+        self.assertIn(line, body)
+
+    def test_the_chat_records_a_change_request(self):
+        from autopilot_driver import changes
+        body = self.section('orchestrator.md', '## Change Requests')
+        self.assertIn('AP change add --flow <flow> [--step <id>] --text "<the request of the user>"',
+                      body)
+        lines = changes.update_lines('<flow>', [
+            {'id': 'c<N>', 'story': '<id>', 'state': 'recorded'},
+            {'id': 'c<N>', 'story': '<id>', 'state': 'applied', 'task': '<n>'},
+            {'id': 'c<N>', 'story': '<id>', 'state': 'refused', 'reason': '<reason class>'}])
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertIn(f'| `{line}` |', body)
+        self.assertIn('"Mid-Run Requests" in `control.md`', body)
+        self.assertIn('| `• Change ...`, `✓ Change ...`, `✗ Change ...` | Post it as one line',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+
+    def test_the_skill_runs_the_flow_on_the_driver(self):
+        skill = (SKILLS / 'autopilot/SKILL.md').read_text(encoding='utf-8')
+        front = skill.split('---', 2)[1]
+        self.assertIn('the conductor of the driver does every step with no subagent', front)
+        self.assertNotIn('worker', front)
+        body = skill.split('---', 2)[2]
+        for heading in ('## Step 3 — SIMPLE Path', '## Step 4 — COMPLEX Path'):
+            with self.subTest(step=heading):
+                part = self.section('../SKILL.md', heading)
+                self.assertIn('The conductor', part)
+                self.assertNotIn('worker', part)
+        self.assertIn('a change of the plan goes to `AP change add`',
+                      self.section('../SKILL.md', '## Step 5 — Watch and Relay'))
+        self.assertIn('start no subagent for it', ' '.join(body.split()))
+        self.assertNotIn('`references/worker.md`', skill)
 
 
 class BacklogLinks(unittest.TestCase):

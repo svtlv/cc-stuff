@@ -1343,7 +1343,7 @@ class GateInTheSkills(TextCase):
     def test_each_skill_gates_new_work_only(self):
         for name, words in (
                 ('autopilot', ('A continued flow has no gate', 'For new work',
-                               'Workers and inline mode skip the gate')),
+                               'also after a wake line')),
                 ('autopilot-design', ('Standalone new work only',
                                       'A worker, the inline chat and an existing flow skip it')),
                 ('autopilot-plan', ('For new work',

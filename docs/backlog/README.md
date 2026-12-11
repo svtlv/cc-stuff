@@ -87,6 +87,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   One snapshot feeds a Claude Code mod, a live Orca board, a Codex status line and `AP flow top`, with no model tokens.
 - [Remove the worker-path code of the driver and the value `off` of `driver_steps`](20261211-autopilot-remove-the-worker-path-code.md) (P3).
   Story 14 turned the driver on by default; only the tests of the old worker path use `off` now.
+- [Let the conductor continue a flow that `flow rebuild` made from the branches](20261211-autopilot-rebuild-has-no-conductor.md) (P3).
+  A rebuild with no mirror writes no conductor record, so `flow recover` gives worker items again.
 
 ## Later (`worth: later`)
 

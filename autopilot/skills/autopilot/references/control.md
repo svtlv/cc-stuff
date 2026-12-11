@@ -289,12 +289,12 @@ lines, the wake line and the hooks go to the orchestrator.
 | Wake line `autopilot: reattach to run <session> ...` | `autopilot: reattach to flow <flow> (...)`, one line per flow |
 | The hooks name `AP next <session>` | The hooks name `AP flow next --flow <flow>` |
 | `AP watch-status` | `AP flow list --active`, then `AP flow status --flow <flow>` |
-| `AP resume <session>` for a lost session | `AP flow recover --flow <flow>`: the action and the brief for each lost worker and session ("Restart a Worker" in `orchestrator.md`) |
+| `AP resume <session>` for a lost session | `AP flow recover --flow <flow>`: the action for each lost session ("Recover the Flow" in `orchestrator.md`) |
 
 A worker reads its own session with `next <session> --worker <label>`.
 Its worker lease does not count as a watching chat: only `flow next`
 does. After the start of a plan or a run it hands off the wait and ends
-("The Handoff" in `orchestrator.md`), so a story often has no live worker. A
+("The Handoff" in `driver.md`), so a story often has no live worker. A
 request about one story then goes through the same commands as in v1
 (`stop <session> --after-task`, `resume`), run by the chat or a new worker.
 

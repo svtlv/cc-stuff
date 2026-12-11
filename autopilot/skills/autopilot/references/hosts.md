@@ -48,7 +48,7 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Loading a skill by name (Claude Code: the Skill tool; Codex: `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
 | Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
 | Message to a subagent that lives or ended (Claude Code: `SendMessage`) | The brief of `AP flow recover` goes to the same worker, which keeps its context | A new subagent with the same brief; with no subagents, the chat runs the item |
-| Plugin agent `autopilot:story-worker` (Claude Code with this plugin: the `subagent_type` of the Agent tool) | Starts each story worker with a prompt cache of 1 hour ("The Story Worker Agent" in `orchestrator.md`) | A general worker with the same brief, in Codex and in every other host, also in Claude Code with copied skills. Its prompt cache keeps the default of the host |
+| Plugin agent `autopilot:story-worker` (Claude Code with this plugin: the `subagent_type` of the Agent tool) | Starts each story worker with a prompt cache of 1 hour | A general worker with the same brief, in Codex and in every other host, also in Claude Code with copied skills. Its prompt cache keeps the default of the host |
 
 A worker subagent never talks to the user and never uses a question tool:
 it sends critical questions to the flow's queue (`worker.md`). Only the

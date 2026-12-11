@@ -300,11 +300,12 @@ class Documents(unittest.TestCase):
         self.has(rules, '`recommended: null`', '--decision recovery', 'it has no timer',
                  'run `AP place` again', '`"state": "stopped"`')
 
-    def test_the_orchestrator_reads_the_policy_and_fills_the_brief(self):
-        self.has(section(ORCHESTRATOR, '## Start the Flow', '## Start a Worker'),
-                 'run `AP policy`', '`decide = 0`', 'else `ask`')
-        self.has(section(ORCHESTRATOR, '## Start a Worker', '### Route the Worker'),
-                 '| Implement | `ask` or `decide = 0`')
+    def test_the_orchestrator_leaves_the_policy_to_the_conductor(self):
+        # Story 14: the conductor reads `decide`; the chat fills no worker brief with it
+        self.has(section(ORCHESTRATOR, '## Start the Flow', '## Keep the Base Checkout Clean'),
+                 'The conductor reads the `decide` timeout itself', '`[timeouts] decide = 0`',
+                 'no implement question', 'An epic always asks the design-review question')
+        self.assertNotIn('| Implement |', doc(ORCHESTRATOR))
         self.has(section(ORCHESTRATOR, '## Watch the Flow', '## Relay a Question'),
                  '| `⏩ ... (decide = 0)` | Post it as one line.',
                  'without the implement question')

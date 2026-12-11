@@ -226,7 +226,7 @@ Final report: always, whatever the outcome, per `report.md`.
 | `limit` event / `limit` field set | Not a failure: the runner or the driver is waiting on purpose. Report it per `limits.md`; never stop or restart a quiet limited run. |
 | `failed` with category `limit` | The reset is far away: decide per "Long Limits" in `limits.md`. |
 | `failed` | Show `last_error` and `recent_errors` in one or two lines, then recover on your own per `recovery.md`: apply the known fix or diagnose, log it, start again with the same `--flow`. Stop only when recovery needs the user or the 3 rounds are used. |
-| `lost` | The supervisor died; nothing failed. Do what the last lines of `AP next` say. `resume:` gives `AP resume <session>` now; in a flow with workers run `AP flow recover --flow <flow>` ("After a Kill" in `recovery.md`). `RESUMED as <new id>`: the watchdog or another chat resumed it, so run `AP next <new id>`. `no resume yet`: ask the user first ("The Watchdog" in `recovery.md`). |
+| `lost` | The supervisor died; nothing failed. Do what the last lines of `AP next` say. `resume:` gives `AP resume <session>` now; in a flow run `AP flow recover --flow <flow>` ("After a Kill" in `recovery.md`). `RESUMED as <new id>`: the watchdog or another chat resumed it, so run `AP next <new id>`. `no resume yet`: ask the user first ("The Watchdog" in `recovery.md`). |
 | `failed` with category `network` | No network for 24 hours. When the network is on, run `AP resume <session>`. Change no plan and no code. |
 | `failed` with category `watchdog` | The watchdog restarted the work 3 times with no progress. Find the cause before the next resume ("The Watchdog" in `recovery.md`). |
 | `stale-answer` event | An answer arrived for an old prompt and was dropped. Run `next` and answer the current prompt. |
@@ -256,7 +256,7 @@ commands and own their sessions (`worker.md`). They are not read-only.
 
 ## Monitoring a Flow
 
-In a flow with workers, the orchestrator watches the whole flow with one
+In a flow, the orchestrator watches the whole flow with one
 `AP flow next --flow <flow>` instead of one `next` per session. The loop
 above stays the same:
 
@@ -265,10 +265,10 @@ above stays the same:
 | `AP next <session>` | `AP flow next --flow <flow>` |
 | Update lines as written | Update lines with a tag: `[Story 3: UserService · run] ✓ Task 2/5 done ...`, or `[plan] ...` for a session without a story |
 | `PROMPT <kind> (id N)` | `QUESTION <qid> (from <worker>, Story 3: UserService, <kind>)`: relay it ("Relay a Question" in `orchestrator.md`) |
-| `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: run `AP flow recover --flow <flow>` ("Restart a Worker" in `orchestrator.md`) |
+| `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: run `AP flow recover --flow <flow>` ("Recover the Flow" in `orchestrator.md`) |
 | `ACCOUNT CHANGED` with a `next:` line | `ACCOUNT CHANGED` with one line for each session ("After an Account Change" in `orchestrator.md`) |
 | — | `Story 3: UserService: planning → running`, `FLOW stopping → stopped` |
-| — | `WORKER NEEDED <label>`: run `AP flow recover --flow <flow>` ("The Handoff" in `orchestrator.md`) |
+| — | `• Change ...`, `✓ Change ...`, `✗ Change ...`: post each as one line ("Change Requests" in `orchestrator.md`) |
 | — | `LIMIT`, `LONG LIMIT`, `WAKE`: the wake-up at a limit reset ("The Wake Path" in `orchestrator.md`) |
 
 `flow next` holds routine lines for up to 30 minutes ("Grouped Updates" in

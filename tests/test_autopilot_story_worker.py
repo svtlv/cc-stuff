@@ -119,15 +119,12 @@ class Documents(unittest.TestCase):
         level = len(heading) - len(heading.lstrip('#'))
         return ' '.join(re.split(rf'\n#{{1,{level}}} ', body)[0].split())
 
-    def test_the_orchestrator_starts_a_story_worker_as_the_agent(self):
-        body = self.section('orchestrator.md', '### The Story Worker Agent')
-        for words in ('only a worker with the role `story <id>`', f'`{NAME}`', '`subagent_type`',
-                      'the `model` and `effort` of `route-agent`',
-                      'The `simple`, `design` and `final` workers are general workers',
-                      '`agent type` line'):
+    def test_the_orchestrator_starts_no_story_worker(self):
+        """The conductor runs each story (Story 14): the chat starts no agent for it."""
+        text = (PLUGIN / 'skills/autopilot/references/orchestrator.md').read_text(encoding='utf-8')
+        for words in (NAME, '### The Story Worker Agent', '## Restart a Worker', 'agent type'):
             with self.subTest(words=words):
-                self.assertIn(words, body)
-        self.assertIn('`agent type` line', self.section('orchestrator.md', '## Restart a Worker'))
+                self.assertNotIn(words, text)
 
     def test_the_hosts_reference_has_a_path_for_every_host(self):
         body = self.section('hosts.md', '## Optional, With Fallbacks')

@@ -667,13 +667,17 @@ class NoRouter(RouteCase):
             self.assertEqual(self.route()['model'], 'opus')
         self.assertEqual(len(self.runs), 1)
 
-    def test_the_orchestrator_skips_the_brief_and_route_agent(self):
+    def test_the_orchestrator_leaves_the_route_to_the_driver(self):
+        # Story 14: the chat starts no worker, so it calls no route-agent; the driver routes
+        # each decision model, and a repository with no router makes no call
         text = (ROOT / 'autopilot/skills/autopilot/references/orchestrator.md').read_text(
             encoding='utf-8')
-        part = ' '.join(text.split('### Route the Worker', 1)[1].split('\n## ', 1)[0].split())
-        for words in ('A repository with "No router"', 'skip the brief and `route-agent`',
-                      'the host default', 'type `watch` still uses `route-agent`',
-                      '`needed: false`'):
+        self.assertNotIn('route-agent', text)
+        part = ' '.join(text.split('## The Decision Model', 1)[1].split('\n## ', 1)[0].split())
+        for words in ('The driver routes each start with agrouter',
+                      '"Routing of a Decision Model" in `driver.md`',
+                      'A repository with "No router" makes no agrouter call',
+                      'the host default (source `rule`)'):
             with self.subTest(words=words):
                 self.assertIn(words, part)
 
