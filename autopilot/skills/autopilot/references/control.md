@@ -46,8 +46,8 @@ plan session again, with the same description, flow and story.
 | "Where is the question?", a new message while a question is open | Answer the message, then end the reply with the "Open question" block ("Showing a Question" in `hosts.md`) |
 
 `AP stop` can name another session in its `session` field: the watchdog
-restarted yours, and the stop went to the session that goes on. Watch and
-resume that one.
+restarted yours, or a batch of change requests resumed it, and the stop went to
+the session that goes on. Watch and resume that one.
 
 Log every action the user asked for with `AP log <session> --kind decision
 --by user --text ... --reason ...` (the driver logs `stop --after-task` by

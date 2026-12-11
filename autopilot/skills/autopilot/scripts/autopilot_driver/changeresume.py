@@ -22,6 +22,8 @@ Rules:
   supervisor may not run. `resume_session` finishes it with the same session, so there is one run.
 - A stop of the user wins (`user_stopped`), also one that comes while the run is stopped for the
   batch: no resume then. The changes of the plan are `resume-failed`, and the user resumes the run.
+  The resume waits for no lock: a stop that holds it goes first. The new session has `restart_by`
+  (`guard.CHANGES`), so `AP stop` of the old one, the only one that the user knows, stops it.
 - The resume starts the same command in the same folder for the same flow and story. Before it,
   `changed_inputs` compares the plan, the folder, the flags, the executor and its command. The plan
   content and HEAD changed on purpose. This costs no session resume: a stop after a task leaves no
@@ -163,7 +165,8 @@ def start(session, step, story, work):
         if problem:
             return 'resume-failed', problem
         with contextlib.redirect_stdout(out), decide.in_folder(os.getcwd()):
-            control.resume_session(conductprompt.session_folder(session), meta)
+            control.resume_session(conductprompt.session_folder(session), meta,
+                                   by=guard.CHANGES)
     except BUSY:
         raise
     except FAILED as exc:

@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -102,7 +103,8 @@ class RunCase(apply_tests.RouteCase):
                              'task': todo[0] if todo else None})
         shutil.rmtree(self.folder(sid), ignore_errors=True)  # as launch_session does
         self.session(sid, kind, extra['step'], os.getcwd(), target=target, argv=source['argv'],
-                     restore_from=extra['restore_from'])
+                     restore_from=extra['restore_from'],
+                     **{key: extra[key] for key in ('restart_by',) if key in extra})
         return {'session': sid}
 
     def edit_meta(self, name, **fields):
@@ -1133,6 +1135,64 @@ class Resume(RunCase):
 
     # the same inputs ----------------------------------------------------------------------------
 
+    def stop_by_old_id(self, old):
+        """`AP stop` of the session that the user knows. No process of this test has a pid."""
+        for folder in (self.state / 'sessions').iterdir():
+            st = common.read_json(folder / 'state.json')
+            common.write_json(folder / 'state.json', dict(st, pid=None))
+        return STOP_SESSION(self.folder(old))
+
+    def test_a_stop_of_the_old_session_stops_the_run_that_goes_on(self):
+        self.committed()
+        old = self.entry()['session']
+        self.passes()
+        [run] = self.resumed
+        self.assertEqual(self.meta(run['sid'])['restart_by'], 'changes')
+        queued = STOP_SESSION(self.folder(old), after_task=True)
+        self.assertEqual(queued['session'], run['sid'])
+        self.assertEqual([m['stop_after_task'] for m in self.inbox_of(run['sid'])], [True])
+        with mock.patch.object(control, 'stop_here', return_value={}) as stop:
+            self.stop_by_old_id(old)
+        self.assertEqual([call.args[0].name for call in stop.call_args_list], [run['sid']])
+
+    def test_a_stop_in_the_resume_stops_the_run_that_goes_on(self):
+        self.committed()
+        old, real = self.entry()['session'], self.runner
+
+        def half(sid, *args, **kwargs):  # the supervisor of the new session has not registered
+            made = real(sid, *args, **kwargs)
+            common.write_json(self.folder(sid) / 'state.json', {'status': 'starting'})
+            return made
+        with mock.patch.object(self, 'runner', half):
+            self.passes()
+        [run] = self.resumed
+        self.assertEqual(self.stop_by_old_id(old)['session'], run['sid'])
+        self.assertEqual(self.inbox_of(run['sid']), [{'stop': True}])  # it finds the stop
+
+    def test_a_stop_of_the_first_session_reaches_the_run_of_a_second_batch(self):
+        self.committed()
+        first = self.entry()['session']
+        self.passes()
+        [run] = self.resumed
+        self.add('1')
+        self.passes()
+        self.stops_after_task(run['sid'])
+        self.assertEqual(self.stop_by_old_id(first)['session'], run['sid'])
+        self.passes(3)
+        self.assertEqual((len(self.resumed), self.entry()['phase']), (1, None))
+
+    def test_a_stop_of_the_user_at_work_goes_before_the_resume(self):
+        self.committed()
+        old = self.entry()['session']
+        with common.file_lock(self.folder(old) / 'ops' / 'resume.lock'), \
+                mock.patch.object(common, 'LOCK_WAIT_S', 30):
+            began = time.monotonic()
+            self.passes()
+            self.assertLess(time.monotonic() - began, 20)  # it does not wait for the lock
+        self.user_stop(old)
+        self.passes()
+        self.assert_stays_stopped(old, *[line for line in self.lines() if line[2] == 'refused'])
+
     def inputs(self, session, work=None, **story):
         step = flows.load_flow(self.flow)['steps']['1']
         record = dict(self.story('1'), **story)
@@ -1275,7 +1335,7 @@ class Resume(RunCase):
     def test_a_flow_that_stops_in_the_resume(self):
         [cid] = self.committed()
 
-        def stops(*args):
+        def stops(*args, **kwargs):
             self.edit_flow_json(self.flow, state='stopping')
             raise died(f'flow {self.flow} is stopping')()
         with mock.patch.object(control, 'resume_session', stops):
@@ -1432,6 +1492,39 @@ class PlanReady(RunCase):
         self.passes(2)
         self.assertEqual((self.entry()['phase'], self.entry()['session']), ('stopping', run))
         self.assertEqual((len(self.inbox_of(run)), self.text()), (1, ticked))
+
+    def test_a_flow_stop_keeps_the_work_of_a_run_that_the_user_started(self):
+        for state, story in (('stopping', None), ('stopped', None), ('active', 'failed')):
+            with self.subTest(state, story=story):
+                self.setUp()
+                self.ready()
+                self.passes(2)
+                self.start_by_hand()
+                ticked = OPEN.replace('- [ ] a\n', '- [x] a\n')
+                self.write_plan(ticked)
+                if story:
+                    flows.set_step(self.flow, '1', story)
+                self.edit_flow_json(self.flow, state=state)
+                self.step()
+                self.assertEqual((self.text(), self.entry()['phase']), (ticked, None))
+
+    def test_a_run_that_is_not_marked_yet_keeps_its_work(self):
+        self.ready()
+        self.passes(2)
+        with decide.in_folder(self.wt), mock.patch.object(flows, 'set_step'):
+            self.fake_run(self.flow, '1', PLAN_REL)  # `run --step` before its mark `running`
+        ticked = BROKEN.replace('- [ ] a\n', '- [x] a\n')
+        self.model_ends('gave-up', ticked)
+        self.passes()
+        self.assertEqual((self.text(), self.entry()['phase']), (ticked, None))
+
+    def test_a_flow_stop_with_no_run_puts_the_old_plan_back(self):
+        self.ready()
+        self.passes(2)
+        self.write_plan(BROKEN)
+        self.edit_flow_json(self.flow, state='stopping')
+        self.step()
+        self.assertEqual((self.text(), self.entry()['phase']), (OPEN, None))
 
     def start_by_hand(self):
         """A run session of story 1 that the conductor did not start."""

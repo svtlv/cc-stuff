@@ -28,9 +28,9 @@ Rules:
   too. A change that ends a batch this way stays open for the run that the user resumes.
 - The run ended first: `run-finished`. A run that fails belongs to `conductfail`, and the change
   goes to the run that replaces it.
-- Somebody resumed or started the run in the middle of the revision: the copies are old, so the
-  batch and its decision end (`start_over`). The run has the committed changes, and a new batch
-  takes the others.
+- Somebody resumed or started the run in the middle of the revision (`run_started`): the copies are
+  old, so the batch and its decision end (`start_over`, `abandon`). The run has the committed
+  changes, and a new batch takes the others.
 - A prompt of the runner gets its queue question here too (`conductprompt.ask_run`): the batch owns
   the story, so `conductstory` does not see it.
 - Ticked work with no commit refuses the change (`uncommitted`) before any model starts: the commit
@@ -50,9 +50,10 @@ Rules:
 - The task number of a change comes from the diff of the plan (`changed_task`), never from a text.
 - No step makes a fetch, a pull, a rebase or a merge.
 
-Layer: it imports `changeresume`, `changes`, `common`, `conductheal`, `conductprompt`,
-`conductrec`, `control`, `decide`, `decidecheck`, `decidejob`, `designmove`, `flows`, `guard`,
-`plancheck`, `uncommitted`, `watch`, `watchdog` and `worktree`. Only `changeapply` imports it.
+Layer: it imports `changeresume`, `changes`, `common`, `conductfail`, `conductheal`,
+`conductprompt`, `conductrec`, `control`, `decide`, `decidecheck`, `decidejob`, `designmove`,
+`flows`, `guard`, `plancheck`, `uncommitted`, `watch`, `watchdog` and `worktree`. Only
+`changeapply` imports it.
 """
 from collections import Counter
 from pathlib import Path
@@ -60,8 +61,9 @@ import re
 from typing import NamedTuple
 
 from . import (
-    changeresume, changes, common, conductheal, conductprompt, conductrec, control, decide,
-    decidecheck, decidejob, designmove, flows, guard, plancheck, uncommitted, watchdog, worktree)
+    changeresume, changes, common, conductfail, conductheal, conductprompt, conductrec, control,
+    decide, decidecheck, decidejob, designmove, flows, guard, plancheck, uncommitted, watchdog,
+    worktree)
 from .changeresume import end_decisions, release
 from .watch import answer_pending
 
@@ -144,11 +146,18 @@ def to_plan_ready(conductor, info, sid, left):
     work = work_of(flow, sid, step, story, False)
     if entry['phase'] is None:
         begin(flow, sid, left, 'revising', None)
-    elif step.get('state') == 'running':  # somebody started the run by hand
+    elif run_started(flow, sid, step, story):  # by hand
         start_over(work, flow, sid, entry, left)
         return
     if revise(work, flow, sid, left):
         release(flow, sid)
+
+
+def run_started(flow, sid, step, story):
+    """True when a run of this plan started, so the plan can have its ticks. The state of the story
+    is not enough: a run starts before its mark `running`, and it can fail or merge after it."""
+    return step.get('state') == 'running' \
+        or bool(conductfail.newer_run(flow, sid, story['plan_session'] or ''))
 
 
 def abandon(flow, sid, step, story, entry, left):
@@ -157,8 +166,8 @@ def abandon(flow, sid, step, story, entry, left):
     that are still open."""
     session, work = entry['session'], work_of(flow, sid, step, story, bool(entry['session']))
     end_decisions(flow, sid, open_decisions(work, entry, left))
-    if session and guard.newest(session) != session:
-        # a resumed run works on the plan: the copy would remove its ticks
+    if guard.newest(session) != session if session else run_started(flow, sid, step, story):
+        # a run of the user works on the plan: the copy would remove its ticks
         return changeresume.applied(flow, sid, entry, left)
     for view in left if work else ():
         if view['id'] in entry['refs'] and view['id'] not in entry['done'] \
