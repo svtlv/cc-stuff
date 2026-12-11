@@ -23,7 +23,7 @@ from test_autopilot_flows import DESIGN, DRIVER, FlowRepo, git  # noqa: E402
 from test_autopilot_steps import EPIC, FLAT, PLAN, EpicRepo  # noqa: E402
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
-    common, conductrec, decide, epicmerge, events, flows, journal, mirror, rebuild, sessions,
+    changes, common, conductrec, decide, epicmerge, events, flows, journal, mirror, rebuild, sessions,
     steps, supervisor, watch, worktree)
 
 
@@ -122,6 +122,18 @@ class WhatIsMirrored(MirrorRepo):
         self.assertEqual((folder / 'job.md').read_bytes(), b'# Decision job\r\n')
         self.assertEqual(common.read_json(folder / 'decision.json'),
                          {'id': 'd1', 'state': 'running'})
+
+    def test_the_plan_copies_of_a_change_are_mirrored_and_restored(self):
+        flow = self.new_flow()
+        folder = self.state / 'flows' / flow / 'changes' / 'c1'
+        for sid in ('1', '2'):
+            common.atomic_write(folder / f'{sid}.md', b'# Plan\r\n')
+        mfolder = self.mirror / 'flows' / flow / 'changes' / 'c1'
+        self.assertEqual(self.files(mfolder), ['1.md', '2.md'])
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual(self.files(folder), ['1.md', '2.md'])
+        self.assertEqual((folder / '1.md').read_bytes(), b'# Plan\r\n')
 
     def test_a_new_short_log_never_replaces_the_long_mirror_log(self):
         flow = self.new_flow()
@@ -230,6 +242,23 @@ class Restore(MirrorRepo):
         self.lose_state()
         self.assertEqual(conductrec.read(flow), record)  # the read restores the lost folder
         self.assertEqual(self.flow_json(flow)['flow'], flow)
+
+    def test_a_restore_brings_the_change_requests_back(self):
+        (self.repo / '.autopilot').mkdir(exist_ok=True)
+        (self.repo / '.autopilot/config').write_text('driver_steps = on\n', encoding='utf-8')
+        flow = self.new_flow()
+        with flows.edit_flow(flow) as info:
+            info.update(kind='complex', steps={'1': {'state': 'queued'}})
+        conductrec.update(flow, stage='stories')
+        added = self.ap('change', 'add', '--flow', flow, '--text', 'one more column')
+        changes.mark(flow, added['id'], 'applied', '1', task=2)
+        record = changes.lines(flow)
+        self.assertEqual(common.read_jsonl(self.mirror / 'flows' / flow / changes.RECORD), record)
+        self.assertFalse((self.mirror / 'flows' / flow / changes.LOCK).exists())
+        self.lose_state()
+        self.assertEqual(changes.lines(flow), record)  # the read restores the lost folder
+        found = self.ap('change', 'show', added['change'])
+        self.assertEqual((found['text'], found['state']), ('one more column', 'applied'))
 
     def test_flow_rebuild_takes_the_mirror_when_it_can(self):
         flow, _, before = self.lost_flow()

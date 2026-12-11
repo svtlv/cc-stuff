@@ -76,7 +76,12 @@ change of the chat account (`t`, `old`, `new`, `stage`, `story` and, in
 `armed`, `fired`, `waited_min`; `fired` and `waited_min` are null for one
 that did not fire);
 `subagents`, one entry for each worker start that `AP route-agent` decided
-(`role`, `type`, `host`, `model`, `effort`, `source`, `cached`, `reason`);
+(`role`, `type`, `host`, `model`, `effort`, `source`, `reason`; agrouter is
+asked each time, so there is no cache);
+`decision_starts`, one entry for each start of a decision model, oldest first
+(`time`, `decision`, `event`, `story`, `session`, `host`, `model`, `effort`,
+`source`, `reason`, `reused`; a `model` or `effort` that agrouter did not
+choose is the text `host default`, not null);
 and, on the run's branch, the commits and a diffstat against the default
 branch. Also read the final plan file (it may have moved to `<plans_dir>/completed/`).
 
@@ -203,10 +208,18 @@ the task table of each story under a line `**Story 3: UserService**`.
 One row for each entry of `subagents`, oldest first:
 | Role | Type | Model | Effort | Chosen by |
 "Chosen by" is "agrouter" for `source` `agrouter`, "rule (watch worker)"
-for `rule`, and "host default" when `source` is `host-default`. A `cached`
-entry says "same as the first". A null `model` or `effort` is "host
-default". Add the `reason` when it is set. When the list is empty, write
-"None. No worker was routed."
+for `rule`, and "host default" when `source` is `host-default`. A null
+`model` or `effort` is "host default". Add the `reason` when it is set.
+
+Add one row for each entry of `decision_starts` to the same table, after
+the rows of `subagents`. Role is "decision model" and Type is the `event`.
+Model and Effort are the values of the entry (`host default` is already
+text there). "Chosen by" depends on `source`: "agrouter" for `agrouter`
+(a `reused` start says "agrouter, same route as the first start"); "host
+default, because agrouter failed" and the `reason` for `default`; "rule (no
+router in this repository)" for `rule`. A `default` start also sent one `⚠`
+line to the chat, so it is no surprise to the user. When both lists are
+empty, write "None. No worker or decision model was routed."
 
 ## Backlog items added
 One line per item of `backlog`: `- [<title>](<file>) (<worth>, <priority>)`,

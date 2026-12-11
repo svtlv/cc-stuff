@@ -131,7 +131,7 @@ def stop_old(flow, sid, session, why=None):
     or a supervisor may still register: the caller keeps the session id and tries again, since
     the launcher refuses a new plan session for the same story text while the old one is active.
     A missing or dead supervisor is no proof: its runner can live, or a late supervisor can start
-    one, so the stop also covers them (`control.stop_here`)."""
+    one, so the stop also covers them (`control.stop_here`). why: the reason of another caller."""
     if not session:
         return True
     newest = guard.newest(session)

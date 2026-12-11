@@ -47,9 +47,9 @@ Rules:
 - The stop path writes the record `stopped`, releases the claim and the lease, and only then
   calls `flowcmd.stop_flow`, which waits for no active claim.
 
-Layer: it imports `common`, `conductlaunch`, `conductlease`, `conductprompt`, `conductrec`,
-`conductstory`, `decide`, `design`, `designsession`, `designstart`, `epicexplain`, `flowcmd`,
-`flows`, `guard`, `jobs`, `questions`, `timing`, `watch` and `watchdogjob`. Only `cli`
+Layer: it imports `changeapply`, `common`, `conductlaunch`, `conductlease`, `conductprompt`,
+`conductrec`, `conductstory`, `decide`, `design`, `designsession`, `designstart`, `epicexplain`,
+`flowcmd`, `flows`, `guard`, `jobs`, `questions`, `timing`, `watch` and `watchdogjob`. Only `cli`
 imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
 """
 import contextlib
@@ -60,14 +60,17 @@ import sys
 import time
 
 from . import (
-    common, conductlaunch, conductlease, conductprompt, conductrec, conductstory, decide, design,
-    designsession, designstart, epicexplain, flowcmd, flows, guard, jobs, questions, timing,
-    watchdogjob)
+    changeapply, common, conductlaunch, conductlease, conductprompt, conductrec, conductstory,
+    decide, design, designsession, designstart, epicexplain, flowcmd, flows, guard, jobs, questions,
+    timing, watchdogjob)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
 LOCK = conductrec.PROCESS_LOCK  # held while the process runs
 POLL_S = float(os.environ.get('AUTOPILOT_CONDUCT_POLL_S', 2))
+# how long a quiet flow waits for the model of a change request that does not stop yet: longer than
+# `sessions.REGISTER_WAIT_S`, the time in which a supervisor may still register
+END_WAIT_S = 90
 MAX_RESTARTS = 2                # the default of `design create`
 FORMAT_EVENT = 'design-format'
 RESULT_EVENT = 'design-written'  # the event of the result line of a design session
@@ -194,6 +197,7 @@ class Conductor:
             if rec.get('design_session'):  # stop --after-task: the session can still wait
                 conductprompt.unhold(self.flow, guard.newest(rec['design_session']), rec)
             conductstory.unhold(self.flow, rec)
+            self.end_changes()  # a stopping flow refuses its open changes
             return self.result('quiet', reason=f"the flow is {(info or {}).get('state')}")
         rec = conductrec.read(self.flow) or conductrec.update(self.flow)
         if rec['state'] in conductrec.FINAL:
@@ -201,6 +205,7 @@ class Conductor:
         if rec.get('ask'):
             return self.wait_ask(rec)
         if rec.get('step') == 'stories':  # before the review: its question and verdict stay
+            changeapply.route(self, rec, info)  # before a story starts: its text gets the changes
             return conductstory.conduct(self, rec, info)
         if rec.get('step') == 'start':
             return self.start_epic(rec, info)
@@ -234,6 +239,8 @@ class Conductor:
         conductprompt.catch_up(self.flow, rec, newest, waiting)
         if self.draft_rejected(rec):
             return self.stop(REJECTED)
+        if changeapply.to_design_session(self.flow, sid, newest, waiting, rec):
+            return None  # the draft got the change requests of the user, not a queue question
         if waiting and not answer_pending(sdir, st):
             out = conductprompt.handle(self.flow, newest, waiting, rec)
             if out.get('did') == 'stop':
@@ -455,6 +462,8 @@ class Conductor:
         answer = chosen(q)
         if answer not in (TRY_AGAIN, DESIGN_AGAIN):
             return self.stop(f"the driver question {ask.get('qid')}: {answer or 'no answer'}")
+        if answer == DESIGN_AGAIN:
+            changeapply.reopen_design(self.flow)  # the new session has to get them too
         with conductrec.edit(self.flow) as saved:
             if answer == DESIGN_AGAIN:
                 old = ask.get('session')
@@ -478,7 +487,20 @@ class Conductor:
             flowcmd.stop_flow(self.flow, by='autopilot', reason=reason)
         except (flows.FlowError, common.LockTimeout) as exc:
             note(self.flow, 'the conductor could not stop the flow', common.one_line(exc))
+        self.end_changes()
         return self.result('stopped', reason=reason)
+
+    def end_changes(self):
+        """End the batches of change requests of a quiet flow: no later pass does it. A model that
+        does not stop in END_WAIT_S keeps its batch in the record, and its plan stays as it is."""
+        end = time.monotonic() + END_WAIT_S
+        while True:
+            info = flows.load_flow(self.flow) or {}
+            if info.get('state') not in flows.QUIET_STATES \
+                    or not changeapply.route(self, conductrec.read(self.flow), info) \
+                    or time.monotonic() >= end:
+                return
+            time.sleep(POLL_S)
 
 
 def idle_reason(flow, info):

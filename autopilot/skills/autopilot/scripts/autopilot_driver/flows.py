@@ -454,8 +454,8 @@ def status(flow):
             'sessions': flow_sessions(flow)}
 
 
-def step_description(flow, sid, repo=None):
-    """(one-line plan description, session extra) of a design step of the flow."""
+def step_text(flow, sid, repo=None):
+    """(text of the design file, design record, step id) of a design step of the flow."""
     info = require_flow(flow)
     sid = step_id(sid)
     found = info.get('design') or {}
@@ -466,7 +466,13 @@ def step_description(flow, sid, repo=None):
     path = next((p for p in candidates if p.is_file()), None)
     if path is None:
         raise FlowError(f"the design file is gone: {found['path']}")
-    brief = step_brief(path.read_text(encoding='utf-8', errors='replace'), sid, found['path'])
+    return path.read_text(encoding='utf-8', errors='replace'), found, sid
+
+
+def step_description(flow, sid, repo=None):
+    """(one-line plan description, session extra) of a design step of the flow."""
+    text, found, sid = step_text(flow, sid, repo)
+    brief = step_brief(text, sid, found['path'])
     if brief is None:
         raise FlowError(f"the design {found['path']} has no step {sid}")
     return brief, {'step': sid, 'design': found['path']}

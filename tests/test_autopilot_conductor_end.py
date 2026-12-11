@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    ciwait, common, conductci, conductend, conductfix, conductprompt, conductpush, conductrec,
+    changeapply, ciwait, common, conductci, conductend, conductfix, conductprompt, conductpush, conductrec,
     control, decide, decidejob, epicmerge, flowdone, flows, flowtext, flowwatch, journal, publish,
     questions, remotes, steps, wake)
 from test_autopilot import python_tool  # noqa: E402
@@ -2135,6 +2135,60 @@ class Epic(EndCase):
         with mock.patch.object(conductprompt, 'driver_question', return_value=None):
             out = conductend.ask_epic(self.conductor, 'epic-publish')
         self.assertEqual((out['conductor'], self.record()['epic']), ('quiet', None))
+
+
+class ChangeRequests(EndCase):
+    """Story 13 with the end stages of Story 12: a change request holds the end of a story and of
+    the flow."""
+
+    def own(self, sid='1'):
+        """A batch of change requests owns the story: its stages wait."""
+        conductrec.update_change(self.flow, sid, phase='revising', batch=['c1'], wanted=['c1'])
+
+    def free(self, sid='1'):
+        conductrec.update_change(self.flow, sid, phase=None, batch=[])
+
+    def held(self, stage):
+        """The story is owned: three passes change nothing, and no publish, lookup or merge runs."""
+        before = (len(self.publishes), len(self.merges), self.lookups())
+        self.own()
+        for _ in range(3):
+            self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), len(self.publishes), len(self.merges), self.lookups()),
+                         (stage, *before))
+        self.free()
+
+    def test_a_batch_that_owns_a_story_holds_the_publish_the_ci_wait_and_the_merge(self):
+        run = self.ran()
+        wt = self.worktree('1').resolve()
+        self.checks_pass()
+        self.held('ran')
+        self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), self.publishes), ('ci', [('1', run, wt)]))
+        self.held('ci')
+        self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), self.merges), ('merge', []))
+        self.held('merge')
+        self.assertIsNone(self.advance())
+        self.assertEqual((len(self.merges), self.states()['1']), (1, 'done'))
+        self.assertEqual(self.open_questions(), [])
+
+    def test_the_end_waits_for_a_change_request_before_the_epic_and_the_record_done(self):
+        self.to_merge()
+        self.others_merged()
+        self.assertIsNone(self.conductor.step())  # the merge of the last story
+        info = flows.load_flow(self.flow)
+        self.assertEqual((self.states()['1'], self.epics), ('done', []))
+        with mock.patch.object(changeapply, 'route', return_value=True) as route:
+            self.assertIsNone(self.conductor.step())
+            self.assertIsNone(conductend.epic(self.conductor, info))
+            self.assertIsNone(conductend.finish(self.conductor, info))
+            self.assertTrue(route.called)
+        self.assertEqual((self.epics, self.record()['state'], self.stage()), ([], 'running', 'ended'))
+        self.assertEqual(self.notes(conductend.STORIES_RAN), [])
+        out = self.conductor.step()  # the change requests have no work now
+        self.assertEqual(out, {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual((len(self.epics), self.record()['state']), (1, 'done'))
 
 
 class Texts(unittest.TestCase):

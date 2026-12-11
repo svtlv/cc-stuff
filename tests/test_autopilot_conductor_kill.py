@@ -21,6 +21,10 @@ Story 12: the class `EndKill` switches the end stages on for its own conductors 
 and `design merge` is a fake of STORY_ENTRY. The kills in the publish, the merge and the epic
 publish are the unit kills of test_autopilot_conductor_end (class `Kills`).
 
+Story 13: the class `ChangeKill` kills the conductor at each step of one change request of a
+running run. The story has a real `git worktree`. The decision model is a real session: a supervisor
+and the fake `claude` `FAKE_REVISER`, which revises the plan.
+
 It starts and kills real processes, so the file is in INTEGRATION of scripts/run_tests.py. CI runs
 it; the plan of Story 4 runs it in CI only.
 """
@@ -39,13 +43,13 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductend, conductlaunch, conductor, conductrec, conductwatch, decide, flowcmd, flows,
-    gate, jobs, questions, supervisor, timing)
+    changes, common, conductend, conductlaunch, conductor, conductrec, conductwatch, decide,
+    flowcmd, flows, gate, jobs, questions, sessions, supervisor, timing)
 from test_autopilot import python_tool  # noqa: E402
 from test_autopilot_conductor_prompt import FakeProc, SID  # noqa: E402
 from test_autopilot_conductor_story import PLAN_REL, PLAN_TEXT, STORIES  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
-from test_autopilot_flows import FlowRepo  # noqa: E402
+from test_autopilot_flows import FlowRepo, git  # noqa: E402
 from test_autopilot_handoff import FAKE_CHECKS, run_check  # noqa: E402  (the fake gh)
 
 EPIC = 'docs/designs/20261210-digest.md'
@@ -61,6 +65,29 @@ FAKE_CLAUDE = textwrap.dedent('''\
         sys.exit(1)
     ''')
 
+# the decision model of a change request: it marks its start, waits for the gate of the test, adds
+# a task to the plan and ends `fixed`
+FAKE_REVISER = textwrap.dedent('''\
+    import json, os, sys, time
+    from pathlib import Path
+    if '--version' in sys.argv:
+        print('cli 0.169.0')
+    elif 'auth' in sys.argv:
+        print(json.dumps({'loggedIn': True}))
+    else:
+        with open(os.environ['FAKE_MODEL_MARK'], 'a', encoding='utf-8') as mark:
+            mark.write(os.getcwd() + '\\n')
+        end = time.time() + 120
+        while not os.path.exists(os.environ['FAKE_MODEL_GATE']) and time.time() < end:
+            time.sleep(0.1)
+        plan = Path(os.environ['FAKE_MODEL_PLAN'])
+        task = b'### Task 2: a column\\n\\n- [ ] add the column\\n\\n### Task 3: two'
+        plan.write_bytes(plan.read_bytes().replace(b'### Task 2: two', task))
+        out = Path(sys.argv[sys.argv.index('--add-dir') + 1]) / 'result.json'
+        out.write_text(json.dumps({'outcome': 'fixed', 'summary': 'a new task'}),
+                       encoding='utf-8')
+    ''')
+
 
 # The entry of a story conductor: the real `flow conduct` with fake starts (the fake runner). Each
 # start writes the session folder as the supervisor does; the test makes the prompts and the end.
@@ -68,12 +95,13 @@ STORY_ENTRY = textwrap.dedent('''\
     import os, sys
     from pathlib import Path
     sys.path.insert(0, {scripts!r})
-    from autopilot_driver import cli, common, epicmerge, flows, plancmd, runcmd, steps, timing
+    from autopilot_driver import (
+        cli, common, epicmerge, flows, plancmd, runcmd, sessions, steps, timing)
 
 
-    def session(kind, sid, **meta):
+    def session(kind, sid, name=None, **meta):
         root = common.make_dirs(common.state_root() / 'sessions')
-        name = f'20261210-13{{len(list(root.iterdir())) + 1:02d}}00-{{kind}}-s{{sid}}'
+        name = name or f'20261210-13{{len(list(root.iterdir())) + 1:02d}}00-{{kind}}-s{{sid}}'
         sdir = common.make_dirs(root / name / 'inbox').parent
         common.write_json(sdir / 'session.json', {{
             'kind': kind, 'target': f'story {{sid}}', 'repo': os.getcwd(), 'argv': ['ralphex'],
@@ -110,6 +138,16 @@ STORY_ENTRY = textwrap.dedent('''\
         return {{'merged': True, 'state': 'done', 'ready': []}}
 
 
+    def launch_reserved(sid, kind, target, cli_args, max_restarts, flow=None, extra=None,
+                        prompt=None):
+        if kind != 'run':  # a decision model: its supervisor and its fake CLI are real
+            return launch(sid, kind, target, cli_args, max_restarts, flow, extra, prompt)
+        session('run', extra['step'], sid, flow=flow, target=target,
+                restore_from=extra['restore_from'])  # `AP resume` of a run
+        return {{'session': sid}}
+
+
+    launch, sessions.launch_reserved = sessions.launch_reserved, launch_reserved
     steps.open_step, plancmd.start_plan, runcmd.start_run = open_step, start_plan, start_run
     epicmerge.merge_step = merge_step
     sys.exit(cli.main())
@@ -172,10 +210,12 @@ class ProcCase(FlowRepo):
     def wait_for(self, test, what, alive=True):
         end = time.monotonic() + WAIT_S
         while time.monotonic() < end:
+            # before the test: a conductor can make the value and end between the two
+            ended = alive and self.procs and self.procs[-1].poll() is not None
             value = test()
             if value:
                 return value
-            if alive and self.procs and self.procs[-1].poll() is not None:
+            if ended:
                 self.fail(f'the conductor ended before {what}:\n{self.output()}')
             time.sleep(0.1)
         self.fail(f'no {what} in {WAIT_S} s:\n{self.output()}')
@@ -603,6 +643,173 @@ class StoryEndRule(StoryCase):
         self.assertEqual(self.claim()['state'], 'released')
         self.assertEqual(conductwatch.watch_pass()[conductwatch.key(self.flow)][0],
                          conductwatch.SKIP)  # a done record starts nothing
+
+
+class ChangeKill(StoryCase):
+    """One change request of the running run of story 1, and a kill at each step of its apply:
+
+        kill                                       the restart finds
+        SIGKILL while the run goes to its stop     the stop in the inbox
+        SIGKILL while the decision model works     the decision, which goes on
+        `change.revised`: no commit yet            the revised plan
+        `change.committed`: not in the record      the commit
+        `change.resumed`: no line says so yet      the resumed run
+
+    Note: the last three are crash points, where the conductor process ends itself as a SIGKILL
+    does. After each kill a real watchdog pass starts the next conductor. At the end there is one
+    stop, one decision, one commit, one resumed run and one `applied` line.
+    """
+
+    DONE = PLAN_TEXT.replace('- [ ] a', '- [x] a')
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name)
+        python_tool(base / 'fake-bin/claude', FAKE_REVISER)
+        self.gate = base / 'model-gate'  # the decision model waits for it
+        extra = {'FAKE_MODEL_GATE': str(self.gate), 'FAKE_MODEL_PLAN': PLAN_REL}
+        self.env.update(extra)
+        patcher = mock.patch.dict(os.environ, extra)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.wt = self.worktrees / '1'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'story/1', str(self.wt))
+        self.addCleanup(self.end_models)
+
+    def end_models(self):
+        """No supervisor of a decision model outlives the test, also when the test failed."""
+        self.end_all()  # first: a live conductor can start one more model
+        self.gate.touch()
+        for name in self.decides():
+            self.wait_for(lambda: self.supervisor_gone(name), f'end of {name}', alive=False)
+
+    def supervisor_gone(self, name):
+        st = common.read_json(self.state / 'sessions' / name / 'state.json', {}) or {}
+        return st.get('status') in sessions.ENDED \
+            and common.owner_gone(st.get('pid'), st.get('pid_token'))
+
+    # the state ----------------------------------------------------------------------------------
+
+    def decides(self):
+        """The sessions of the decision models."""
+        return sorted(d.name for d in (self.state / 'sessions').iterdir()
+                      if (common.read_json(d / 'session.json', {}) or {}).get('kind') == 'decide')
+
+    def models(self):
+        """The folder of each start of the decision model."""
+        return self.mark.read_text(encoding='utf-8').splitlines() if self.mark.is_file() else []
+
+    def batch(self):
+        return conductrec.change(self.record(), '1')
+
+    def stops(self, run):
+        """The stops in the inbox of the run."""
+        found = [common.read_json(path) for path in
+                 sorted((self.state / 'sessions' / run / 'inbox').glob('*.json'))]
+        return [(m.get('stop_after_task'), m.get('by')) for m in found]
+
+    def line_states(self):
+        return [line['state'] for line in changes.lines(self.flow)]
+
+    def commits(self):
+        """The subjects of the commits that the change requests made, newest first."""
+        return [s for s in git(self.wt, 'log', '--format=%s').splitlines()
+                if s.startswith('docs(plan): ')]
+
+    # the run ------------------------------------------------------------------------------------
+
+    def running(self):
+        """The run of story 1 made and committed its first task; its session."""
+        conductlaunch.start(self.flow, 'flow-kind')
+        self.started()
+        self.wait_for(lambda: self.stories_at('plan', '1'), 'plan session of A')
+        self.end_plan('1')
+        [run] = self.wait_for(lambda: self.stories_at('run', '1'), 'run of A')
+        (self.wt / PLAN_REL).write_bytes(self.DONE.encode('utf-8'))
+        git(self.wt, 'add', '-A')
+        git(self.wt, 'commit', '-qm', 'feat: one')
+        return run
+
+    def stops_after_task(self, run):
+        """The supervisor of the run takes the stop. The state comes first, so no pass sees a run
+        at work with no stop in its inbox."""
+        sdir = self.state / 'sessions' / run
+        common.write_json(sdir / 'state.json', dict(common.read_json(sdir / 'state.json'),
+                                                    status='stopped', stopped_after='Task 1/2'))
+        for path in (sdir / 'inbox').glob('*.json'):
+            path.unlink()
+
+    # the kills ----------------------------------------------------------------------------------
+
+    def restart_until(self, point):
+        """The watchdog starts the next conductor, which ends at the crash point; its process."""
+        with mock.patch.dict(os.environ, {'AUTOPILOT_CRASH_AT': point}):
+            self.restart()
+        return self.procs[-1]
+
+    def assert_crashed(self, proc):
+        self.assertEqual(proc.wait(timeout=WAIT_S), 137, self.output())  # common.crash_point
+
+    def test_a_change_is_applied_once_with_a_kill_at_each_step(self):
+        run = self.running()
+        cid = self.ap('change', 'add', '--flow', self.flow, '--step', '1', '--text',
+                      'Add a column to the list')['id']
+        # the run goes to the end of its task
+        self.wait_for(lambda: self.stops(run), 'stop of the run')
+        self.kill()
+        self.assertEqual(self.batch()['phase'], 'stopping')
+        self.restart()
+        self.passes()
+        self.assertEqual(self.stops(run), [(True, 'autopilot')])
+        # the decision model works on the plan
+        self.stops_after_task(run)
+        self.wait_for(self.models, 'decision model')
+        self.kill()
+        self.assertEqual((self.batch()['phase'], self.commits()), ('revising', []))
+        proc = self.restart_until('change.revised')
+        self.passes()
+        self.gate.touch()
+        self.assert_crashed(proc)
+        self.assertIn('### Task 2: a column', (self.wt / PLAN_REL).read_text(encoding='utf-8'))
+        self.assertEqual(self.commits(), [])
+        # the commit
+        self.assert_crashed(self.restart_until('change.committed'))
+        message = f'docs(plan): apply change request {self.flow}.{cid} to story 1'
+        self.assertEqual((self.commits(), self.batch()['done']), ([message], []))
+        self.assertEqual(self.sessions('run', '1'), [run])
+        # the resume
+        self.assert_crashed(self.restart_until('change.resumed'))
+        self.assertEqual((self.batch()['phase'], self.batch()['done']), ('resuming', [cid]))
+        self.assertEqual(len(self.sessions('run', '1')), 2)
+        self.assertNotIn('applied', self.line_states())
+        self.restart()
+        self.wait_for(lambda: self.batch()['phase'] is None, 'end of the batch')
+        self.passes()
+        self.assert_applied_once(cid, run, message)
+        self.assertEqual(len(self.procs), 6)
+
+    def assert_applied_once(self, cid, run, message):
+        view = changes.view(self.flow, cid)
+        self.assertEqual((view['state'], view['task']), ('applied', 2))
+        self.assertEqual(self.line_states(), ['recorded', 'applying', 'applying', 'applied'])
+        [folder] = [d for d in decide.decisions_dir(self.flow).iterdir()
+                    if decide.ID_RE.fullmatch(d.name)]
+        rec = common.read_json(folder / 'decision.json')
+        self.assertEqual((rec['event'], rec['outcome'], len(rec['starts'])),
+                         ('plan-change', 'fixed', 1))
+        self.assertEqual(len(self.decides()), 1)
+        [model] = self.models()
+        self.assertTrue(os.path.samefile(model, self.wt))
+        self.assertEqual(self.commits(), [message])
+        self.assertEqual(git(self.wt, 'status', '--porcelain'), '')
+        [resumed] = [name for name in self.sessions('run', '1') if name != run]
+        meta = common.read_json(self.state / 'sessions' / resumed / 'session.json')
+        self.assertEqual((meta['restore_from'], meta['target']), (run, PLAN_REL))
+        self.assertTrue(os.path.samefile(meta['repo'], self.wt))
+        self.assertEqual(self.stops(resumed), [])
+        self.assertEqual(self.story('1')['run_session'], resumed)  # the conductor follows it
+        self.assertEqual(flows.load_flow(self.flow)['steps']['1']['session'], resumed)
+        self.assertEqual(flows.flow_questions(self.flow), [])
 
 
 class Processes(FlowRepo):

@@ -66,6 +66,12 @@ One exception: `AP resume` puts the safety rules into a plan of an earlier
 run that has none. The new session then logs `exact resume lost: the plan
 got the safety rules`.
 
+A change request of the user ("Change Requests" in `driver.md`) does both on
+purpose: before the resume of a stopped run, the conductor edits the plan and
+makes one commit of the plan path for each change. The run stopped after a
+task, so no step is interrupted and no session resume is lost. No fetch, pull,
+rebase or merge of the base happens.
+
 These changes lose the resume:
 
 | Change | Effect |

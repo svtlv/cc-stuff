@@ -149,9 +149,11 @@ Rules for the flags:
 | Story worker | `runner` | `run` |
 | A worker that only reviews | `reviewer` | `review` |
 | A worker that only waits | `watcher` | `watch` |
-- The cache key is the host, the role and the type. The first brief decides
-  for the role and type, and every later worker with the same role and type
-  in the flow reuses that decision. A failed decision is cached too.
+
+- There is no cache. Each `AP route-agent` call asks agrouter again, so call it
+  for each worker with the brief of that worker. A failed call gives the host
+  default and exit code 0. The driver routes its own decision model starts
+  itself ("Routing of a Decision Model" in `driver.md`).
 - A worker of type `watch` only blocks in `AP next --worker`. It gets the
   cheapest model with no agrouter call (`source: rule`). The "short chunks"
   text (`--timeout 60`) in "Inline Mode" does not apply to it (`worker.md`).

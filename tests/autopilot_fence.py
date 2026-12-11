@@ -20,6 +20,10 @@ The end-stage fence: AUTOPILOT_END_STAGES=off (test only) switches the end stage
 off (publish, CI, merge), so a story stays in the stage `ran`. It works for a state root in a temp
 folder only. A test of the end stages removes it with `mock.patch.dict`.
 
+The wake fence: AUTOPILOT_WAKE=off (test only) stops the driver from typing a line into a tab, calling
+`orca agent send` or showing a desktop notice, in every test and every child process. A test of a
+line mocks `wake.deliver` and sets the mode itself.
+
 The home: `temp_home` gives the test process and its children a temporary home folder.
 
 The Orca fence: each `ORCA_*` variable and the `orca` command of the `PATH` go away. So no test
@@ -41,6 +45,7 @@ os.environ['AUTOPILOT_WATCHDOG'] = 'off'
 os.environ['AUTOPILOT_NET_CHECK'] = 'on'
 os.environ['AUTOPILOT_DESIGN'] = '1'
 os.environ['AUTOPILOT_END_STAGES'] = 'off'
+os.environ['AUTOPILOT_WAKE'] = 'off'
 atexit.register(shutil.rmtree, FENCE, True)
 
 

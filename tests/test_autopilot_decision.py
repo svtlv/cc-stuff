@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
+import autopilot_route  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     account, ciwait, cli, common, control, decide, decidecheck, decidecli, decidejob,
     decidelaunch,
@@ -556,6 +557,7 @@ class DecisionCase(DecideCase):
 
     def setUp(self):
         super().setUp()
+        autopilot_route.no_router(self)  # no real agrouter, no line: the route is `rule`
         self.launch = FakeLaunch(self)
         self.programs = {'claude': '/opt/fake/bin/claude', 'codex': '/opt/fake/bin/codex'}
         for target, name, value in (
@@ -1185,7 +1187,7 @@ class Advance(DecisionCase):
         rec = self.begin()
         path = decide.result_file(self.flow, rec['id'])
         path.write_bytes(b' ' * (decidejob.RESULT_BYTES * 50))
-        self.assertEqual(len(decide.read_plain(path)), decidejob.RESULT_BYTES + 1)
+        self.assertEqual(len(decidejob.read_plain(path)), decidejob.RESULT_BYTES + 1)
         self.end(rec)
         self.assertEqual(self.advance(rec)['starts'][0]['problem'], 'size')
 

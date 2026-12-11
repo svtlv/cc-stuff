@@ -1,5 +1,6 @@
 """Autopilot Story 10: the job file and the result file of a decision model (`decidejob`), and the
-headless command of each host row (`hostenv.headless_of`)."""
+headless command of each host row (`hostenv.headless_of`). Story 9 adds the route type of each event
+(`Event.route`) and the model and effort flags of each host row (`hostenv.model_args`)."""
 import argparse
 import base64
 import json
@@ -16,7 +17,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import common, decidejob, hostenv  # noqa: E402
+from autopilot_driver import common, decidejob, hostenv, routing  # noqa: E402
 from autopilot_driver.cli import build_parser  # noqa: E402
 from autopilot_driver.decidejob import ResultError, parse_result, secret_in  # noqa: E402
 
@@ -26,6 +27,11 @@ SUBJECTS = {
     'review-choice': ('session', 'prompt'), 'design-format': ('file',),
     'run-failed': ('story', 'session'), 'ci-failed': ('story', 'pr'),
     'merge-conflict': ('story',), 'plan-change': ('story', 'file'),
+}
+# the type of the agrouter start of each event (`AP route-agent --type`)
+ROUTES = {
+    'design-prompt': 'plan', 'design-format': 'plan', 'plan-prompt': 'plan', 'plan-change': 'plan',
+    'run-failed': 'run', 'ci-failed': 'run', 'merge-conflict': 'run', 'review-choice': 'review',
 }
 
 
@@ -51,7 +57,60 @@ class HostRowsTest(unittest.TestCase):
                 self.assertIsNone(hostenv.headless_of(executor))
 
 
+class ModelFlagsTest(unittest.TestCase):
+    """The flags that pick the model and the effort of a decision model, from the host row."""
+
+    def test_claude_takes_model_and_effort_flags(self):
+        self.assertEqual(hostenv.model_args('claude', 'opus', 'high'),
+                         ['--model', 'opus', '--effort', 'high'])
+
+    def test_codex_takes_a_model_flag_and_a_config_override(self):
+        self.assertEqual(hostenv.model_args('codex', 'gpt-6.2-sol', 'low'),
+                         ['-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="low"'])
+
+    def test_a_none_value_adds_nothing(self):
+        for executor, model_flags, effort_flags in (
+                ('claude', ['--model', 'opus'], ['--effort', 'high']),
+                ('codex', ['-m', 'opus'], ['-c', 'model_reasoning_effort="high"'])):
+            with self.subTest(executor=executor):
+                self.assertEqual(hostenv.model_args(executor, 'opus', None), model_flags)
+                self.assertEqual(hostenv.model_args(executor, None, 'high'), effort_flags)
+                self.assertEqual(hostenv.model_args(executor, None, None), [])
+
+    def test_a_value_that_is_not_a_plain_word_adds_nothing(self):
+        for bad in ('', '--model', '-x', 'a b', 'a"b', 'a;b', 'a\nb', 'x' * 65, 3, ['opus']):
+            with self.subTest(value=bad):
+                for executor in ('claude', 'codex'):
+                    self.assertEqual(hostenv.model_args(executor, bad, bad), [])
+
+    def test_an_executor_with_no_row_has_no_flags(self):
+        for executor in ('', 'gemini', None, 'Claude'):
+            with self.subTest(executor=executor):
+                self.assertEqual(hostenv.model_args(executor, 'opus', 'high'), [])
+
+    def test_a_host_row_without_flags_adds_nothing(self):
+        guest = hostenv.Host('guest', markers=('GUEST',), executor='guest', headless=('guest',))
+        with unittest.mock.patch.object(hostenv, 'HOSTS', (guest,)):
+            self.assertEqual(hostenv.model_args('guest', 'opus', 'high'), [])
+
+    def test_each_host_with_a_decision_command_has_both_flags(self):
+        for host in hostenv.HOSTS:
+            if host.headless:
+                with self.subTest(host=host.name):
+                    self.assertIn('{}', ''.join(host.model_args))
+                    self.assertIn('{}', ''.join(host.effort_args))
+
+
 class EventTableTest(unittest.TestCase):
+    def test_each_event_has_its_route_type(self):
+        self.assertEqual(set(ROUTES), set(decidejob.EVENTS))
+        for name, event in decidejob.EVENTS.items():
+            with self.subTest(event=name):
+                self.assertEqual(event.route, ROUTES[name])
+                self.assertIn(event.route, decidejob.ROUTE_TYPES)
+                self.assertIn(event.route, routing.TYPES)
+                self.assertNotEqual(event.route, 'watch')
+
     def test_each_event_has_its_subject_keys_and_outcomes(self):
         self.assertEqual(set(decidejob.EVENTS), set(SUBJECTS))
         for name, event in decidejob.EVENTS.items():
@@ -182,7 +241,7 @@ class JobTest(unittest.TestCase):
 
 
 DESIGN_EVENTS = ('design-prompt', 'design-format')
-STORY_EVENTS = ('plan-prompt', 'review-choice', 'run-failed',  # Story 11
+STORY_EVENTS = ('plan-prompt', 'review-choice', 'run-failed', 'plan-change',  # Stories 11, 13
                 'ci-failed', 'merge-conflict')  # Story 12
 SKILL_EVENTS = DESIGN_EVENTS + STORY_EVENTS
 REFERENCE = ROOT / 'autopilot/skills/autopilot-design/references/decision-model.md'
@@ -202,8 +261,8 @@ def plugin_copy(folder):
 
 class SkillTextTest(unittest.TestCase):
     """Story 4: the job of `design-prompt` and `design-format` names the decision-model text.
-    Story 11: so does the job of `plan-prompt`, `review-choice` and `run-failed`.
-    Story 12: so does the job of `ci-failed` and `merge-conflict`."""
+    Story 11: so does the job of `plan-prompt`, `review-choice` and `run-failed`. Story 13: and
+    the job of `plan-change`. Story 12: and the job of `ci-failed` and `merge-conflict`."""
 
     def setUp(self):
         patcher = unittest.mock.patch.dict(os.environ)
@@ -223,7 +282,8 @@ class SkillTextTest(unittest.TestCase):
                                    'question list'),
                     'ci-failed': ('flow status', 'publish', 'question add', 'question list'),
                     'merge-conflict': ('flow status', 'publish', 'design merge', 'question add',
-                                       'question list')}
+                                       'question list'),
+                    'plan-change': ('check-plan', 'flow status', 'question add', 'question list')}
         for event in STORY_EVENTS:
             text = job(event=event, subject=subject_of(event))
             with self.subTest(event=event):
@@ -317,9 +377,7 @@ class SkillTextTest(unittest.TestCase):
                         self.assertRaises(decidejob.JobError) as caught:
                     job(event=event, subject=subject_of(event))
                 self.assertEqual(caught.exception.reason, 'no-skill')
-            # an event with no skill text still builds
-            self.assertIn('## Untrusted Text', job(event='plan-change',
-                                                   subject=subject_of('plan-change')))
+            # each event has the skill text now: no event builds without the reference
 
 
 class SecretTest(unittest.TestCase):

@@ -57,6 +57,12 @@ class RouteCase(unittest.TestCase):
                                                   side_effect=lambda repo: (CATALOG, []))
         self.catalog.start()
         self.addCleanup(self.catalog.stop)
+        # the lookup finds a fixed path: a test never starts, or looks for, a real agrouter
+        self.program = str(self.tmp / 'bin' / 'agrouter')
+        patch = unittest.mock.patch.object(routing, 'find_program',
+                                           side_effect=lambda name, repo: self.program)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.brief = self.tmp / 'brief.md'
         self.brief.write_text('plan the story\n', encoding='utf-8')
         self.runs = []
@@ -95,7 +101,8 @@ class AgrouterCall(RouteCase):
         self.router(decision())
         self.route()
         argv = self.runs[0]['argv']
-        self.assertEqual(argv[:5], ['agrouter', '--cli', 'claude', '--prompt-file', str(self.brief)])
+        self.assertEqual(argv[:5], [self.program, '--cli', 'claude', '--prompt-file',
+                                    str(self.brief)])
         self.assertEqual(argv[5:], ['--doc=docs/a.md', '--doc=docs/b.md'])
 
     def test_no_docs_when_claude_does_not_run_through_the_router(self):
@@ -434,8 +441,12 @@ class Failures(RouteCase):
         self.assertEqual((out['model'], out['effort'], out['source']), (None, None, 'host-default'))
         self.assertIn(reason, out['reason'])
 
-    def test_a_timeout_or_a_missing_tool(self):
-        self.router(('boom: timed out after 20 seconds'), code=None)
+    def test_a_timeout(self):
+        self.router(common.TIMED_OUT, code=None)
+        self.check_default(self.route(), 'agrouter timed out after 20 seconds')
+
+    def test_a_missing_tool(self):
+        self.router('[Errno 2] No such file or directory: agrouter', code=None)
         self.check_default(self.route(), 'agrouter did not run')
 
     def test_a_non_zero_exit_such_as_no_key(self):
@@ -456,7 +467,6 @@ class Failures(RouteCase):
         out = self.route()
         self.assertEqual((out['model'], out['effort'], out['source']), (None, None, 'host-default'))
         self.assertIn('Effort routing timed out', out['reason'])
-        self.assertEqual(self.route()['cached'], True)
         self.assertEqual(len(self.runs), 1)
 
     def test_an_unreadable_runner_config_leaves_the_docs_out(self):
@@ -476,20 +486,17 @@ class Failures(RouteCase):
         self.router('note: starting\n' + decision(model='claude-haiku-5-5', effort='low'))
         self.assertEqual(self.route()['model'], 'haiku')
 
-    def test_a_missing_brief_gives_the_host_default_and_is_not_cached(self):
+    def test_a_missing_brief_gives_the_host_default(self):
         self.router(decision())
         out = self.route(brief=self.tmp / 'nope.md')
         self.check_default(out, 'was not found')
         self.assertEqual(self.runs, [])
-        self.assertFalse((self.state / 'flows' / 'f1' / 'routes.json').exists())
 
-    def test_a_failure_is_cached_and_the_router_is_called_once(self):
+    def test_a_failure_is_not_remembered_and_the_router_is_called_each_time(self):
         self.router('boom', code=1)
         first = self.route()
         second = self.route()
-        self.assertEqual(len(self.runs), 1)
-        self.assertFalse(first['cached'])
-        self.assertTrue(second['cached'])
+        self.assertEqual(len(self.runs), 2)
         self.assertEqual(second['reason'], first['reason'])
 
     def test_the_catalog_not_readable_leaves_the_effort_to_the_host(self):
@@ -501,19 +508,8 @@ class Failures(RouteCase):
         self.assertEqual((out['model'], out['effort']), ('haiku', None))
 
 
-class Cache(RouteCase):
-    def test_a_cache_file_that_is_not_an_object_is_replaced_not_a_crash(self):
-        flow = self.state / 'flows' / 'f1'
-        flow.mkdir(parents=True)
-        for text in ('[]', 'null', '"x"', '{broken'):
-            (flow / 'routes.json').write_text(text, encoding='utf-8')
-            self.runs.clear()
-            self.router(decision(model='claude-sonnet-5-5', effort='high'))
-            out = self.route()
-            self.assertEqual((out['model'], out['cached']), ('sonnet', False), text)
-            self.assertEqual(len(self.runs), 1)
-            self.assertIn('claude|planner|plan',
-                          json.loads((flow / 'routes.json').read_text(encoding='utf-8')))
+class NoCache(RouteCase):
+    """Story 9: there is no route cache. Each call asks agrouter again."""
 
     def test_a_brief_in_a_folder_without_access_gives_the_host_default(self):
         self.router(decision())
@@ -523,26 +519,7 @@ class Cache(RouteCase):
         self.assertIn('not readable', out['reason'])
         self.assertEqual(self.runs, [])
 
-    def test_a_busy_cache_gives_the_host_default_without_a_call_or_a_stored_route(self):
-        self.router(decision())
-        with unittest.mock.patch.object(common, 'file_lock', side_effect=common.LockTimeout('x')):
-            out = self.route()
-        self.assertEqual((out['model'], out['effort'], out['cached']), (None, None, False))
-        self.assertIn('busy', out['reason'])
-        self.assertEqual(self.runs, [])
-        self.assertFalse((self.state / 'flows' / 'f1' / 'routes.json').exists())
-
-    def test_a_partial_cache_entry_is_asked_again_not_a_crash(self):
-        flow = self.state / 'flows' / 'f1'
-        flow.mkdir(parents=True)
-        (flow / 'routes.json').write_text(json.dumps({'claude|planner|plan': {'model': 'opus'}}),
-                                          encoding='utf-8')
-        self.router(decision(model='claude-sonnet-5-5', effort='high'))
-        out = self.route()
-        self.assertEqual((out['model'], out['cached']), ('sonnet', False))
-        self.assertEqual(len(self.runs), 1)
-
-    def test_an_unusable_flow_folder_gives_the_host_default(self):
+    def test_an_unusable_flow_folder_skips_the_log_and_still_routes(self):
         self.router(decision())
         with unittest.mock.patch.object(common, 'flow_dir', side_effect=PermissionError('denied')):
             args = cli.build_parser().parse_args(
@@ -552,33 +529,44 @@ class Cache(RouteCase):
             with contextlib.redirect_stdout(out):
                 args.fn(args)
         data = json.loads(out.getvalue().strip().splitlines()[-1])
-        self.assertEqual((data['model'], data['effort']), (None, None))
-        self.assertEqual(self.runs, [])
+        self.assertEqual((data['model'], data['effort']), ('opus', 'high'))
+        self.assertEqual(len(self.runs), 1)
 
-    def test_a_cached_route_does_not_wait_for_the_router_call_of_another_key(self):
-        self.router(decision(model='claude-sonnet-5-5', effort='high'))
-        self.route()
-        self.runs.clear()
-        sdir = self.state / 'flows' / 'f1'
-        real = common.file_lock
-
-        def no_route_lock(path, *args, **kwargs):  # the log of the decision has its own short lock
-            self.assertFalse(Path(path).name.startswith('routes'), 'the cache hit took a lock')
-            return real(path, *args, **kwargs)
-
-        with common.file_lock(sdir / 'routes-claude-reviewer-review.lock', wait=1):
-            with unittest.mock.patch.object(common, 'file_lock', no_route_lock):
-                out = self.route()
-        self.assertEqual((out['model'], out['cached']), ('sonnet', True))
-        self.assertEqual(self.runs, [])
-
-    def test_a_second_worker_of_the_same_role_and_type_makes_no_new_call(self):
+    def test_a_second_worker_of_the_same_role_and_type_asks_again(self):
         self.router(decision(model='claude-sonnet-5-5', effort='high'))
         first = self.route()
         second = self.route()
-        self.assertEqual(len(self.runs), 1)
-        self.assertEqual((first['cached'], second['cached']), (False, True))
+        self.assertEqual(len(self.runs), 2)
+        self.assertEqual((first['model'], first['effort']), (second['model'], second['effort']))
         self.assertEqual((second['model'], second['effort']), ('sonnet', 'high'))
+
+    def test_a_changed_brief_gets_its_own_route(self):
+        self.router(lambda argv: (0, decision(model='claude-haiku-5-5', effort='low')
+                                  if 'second' in Path(argv[4]).read_text(encoding='utf-8')
+                                  else decision(model='claude-opus-5-5', effort='high')))
+        first = self.route()
+        self.brief.write_text('second brief\n', encoding='utf-8')
+        second = self.route()
+        self.assertEqual((first['model'], second['model']), ('opus', 'haiku'))
+
+    def test_the_output_has_no_cached_field(self):
+        self.router(decision())
+        self.assertEqual(sorted(self.route()), ['effort', 'model', 'reason', 'source'])
+
+    def test_no_route_file_is_written_and_an_old_one_is_ignored(self):
+        flow = self.state / 'flows' / 'f1'
+        flow.mkdir(parents=True)
+        (flow / 'routes.json').write_text(
+            json.dumps({'claude|planner|plan': {'model': 'haiku', 'effort': 'low', 'source': 'agrouter',
+                                                'by': 'agrouter', 'reason': 'old'}}),
+            encoding='utf-8')
+        self.router(decision())
+        self.assertEqual(self.route()['model'], 'opus')
+        self.assertEqual(len(self.runs), 1)
+        self.assertEqual([p.name for p in flow.iterdir() if p.name.startswith('routes')],
+                         ['routes.json'])  # no new route file, no route lock
+        self.assertEqual(json.loads((flow / 'routes.json').read_text())['claude|planner|plan']['reason'],
+                         'old')
 
     def test_another_role_type_host_or_flow_asks_again(self):
         self.router(decision(model='claude-sonnet-5-5', effort='high'))
@@ -590,12 +578,6 @@ class Cache(RouteCase):
         self.router(decision('codex', 'gpt-6.2-sol', 'low'))
         self.route(host='codex')
         self.assertEqual(len(self.runs), 5)
-
-    def test_the_cache_file_holds_the_key_of_host_role_and_type(self):
-        self.router(decision())
-        self.route()
-        routes = json.loads((self.state / 'flows' / 'f1' / 'routes.json').read_text())
-        self.assertEqual(list(routes), ['claude|planner|plan'])
 
 
 class WatchRule(RouteCase):
@@ -652,8 +634,8 @@ class NoRouter(RouteCase):
 
     def test_a_direct_repository_gets_the_host_default_and_no_call(self):
         out = self.route()
-        self.assertEqual((out['model'], out['effort'], out['source'], out['cached']),
-                         (None, None, 'host-default', False))
+        self.assertEqual((out['model'], out['effort'], out['source']),
+                         (None, None, 'host-default'))
         self.assertIn('no router', out['reason'])
         self.assertEqual(self.runs, [])
         self.assertEqual(self.log()[0]['by'], 'rule')
@@ -673,12 +655,11 @@ class NoRouter(RouteCase):
         self.assertEqual((out['model'], out['effort'], out['source']), ('haiku', 'low', 'rule'))
         self.assertEqual(self.runs, [])
 
-    def test_a_cached_route_is_not_used_after_a_switch_to_no_router(self):
+    def test_an_earlier_route_is_not_used_after_a_switch_to_no_router(self):
         self.config('.ralphex', 'claude_command = agrouter\n')
         self.assertEqual(self.route()['model'], 'opus')
         self.config('.ralphex', 'claude_command = claude\n')
-        out = self.route()
-        self.assertEqual((out['model'], out['cached']), (None, False))
+        self.assertIsNone(self.route()['model'])
         self.assertEqual(len(self.runs), 1)
 
     def test_a_runner_config_that_cannot_be_read_still_asks_the_router(self):
@@ -843,8 +824,9 @@ class FlowLog(RouteCase):
         self.assertEqual(len(lines), 3)
         self.assertTrue(all(line['kind'] == 'route' for line in lines))
         first, second, watch = lines
-        self.assertEqual((first['by'], first['source'], first['cached']), ('agrouter', 'agrouter', False))
-        self.assertTrue(second['cached'])
+        self.assertEqual((first['by'], first['source']), ('agrouter', 'agrouter'))
+        self.assertEqual((second['by'], second['source']), ('agrouter', 'agrouter'))
+        self.assertTrue(all('cached' not in line for line in lines))
         self.assertEqual((watch['by'], watch['source'], watch['role'], watch['type']),
                          ('rule', 'rule', 'watcher', 'watch'))
         self.assertEqual({k: first[k] for k in ('role', 'type', 'host', 'model', 'effort')},
@@ -857,6 +839,175 @@ class FlowLog(RouteCase):
         self.router(decision())
         self.route()
         self.assertFalse((self.state / 'sessions').exists())
+
+
+class RunQuietTimeout(unittest.TestCase):
+    """`common.TIMED_OUT` tells a timeout from a command that did not start."""
+
+    def test_a_command_past_its_time_limit_gives_the_marker(self):
+        code, out = common.run_quiet([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                     timeout=0.3)
+        self.assertEqual((code, out), (None, common.TIMED_OUT))
+
+    def test_a_command_that_does_not_start_gives_its_error_text(self):
+        code, out = common.run_quiet([str(Path(tempfile.gettempdir()) / 'no-such-program-ap')])
+        self.assertIsNone(code)
+        self.assertNotEqual(out, common.TIMED_OUT)
+
+
+FIND_PROGRAM = routing.find_program  # the real one: RouteCase patches the module name
+
+
+class ProgramLookup(RouteCase):
+    """The agrouter program is a path that the lookup found, never a bare name (Windows runs a
+    file of the current folder first)."""
+
+    def test_no_program_means_no_call_and_the_host_default(self):
+        self.program = None
+        self.router(decision())
+        route = routing.route_agent('plan', str(self.brief), 'claude', str(self.tmp))
+        self.assertEqual(self.runs, [])
+        self.assertEqual((route['model'], route['source'], route['fail']),
+                         (None, 'host-default', 'error'))
+
+    def test_find_program_never_takes_a_file_of_the_repository(self):
+        repo, outside = self.tmp / 'repo', self.tmp / 'tools'
+        for folder in (repo / 'bin', outside):
+            folder.mkdir(parents=True)
+            tool = folder / ('agrouter.cmd' if os.name == 'nt' else 'agrouter')
+            tool.write_text('@echo off\n' if os.name == 'nt' else '#!/bin/sh\n', encoding='utf-8')
+            tool.chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {'PATH': str(repo / 'bin')}):
+            self.assertIsNone(FIND_PROGRAM('agrouter', str(repo)))
+        with unittest.mock.patch.dict(os.environ, {
+                'PATH': os.pathsep.join([str(repo / 'bin'), str(outside)])}):
+            self.assertEqual(os.path.dirname(FIND_PROGRAM('agrouter', str(repo))),
+                             str(outside))
+
+
+class DecisionRoute(RouteCase):
+    """Story 9: `route_decision`, the route of one decision model start."""
+
+    def decide(self, kind='plan', host='claude', brief=None):
+        return routing.route_decision(kind, str(brief or self.brief), host, str(self.tmp))
+
+    def local(self, text):
+        (self.tmp / '.agrouter').mkdir(exist_ok=True)
+        (self.tmp / '.agrouter' / 'config').write_text(text, encoding='utf-8')
+
+    def check_failed(self, route, fail):
+        self.assertEqual((route['model'], route['effort'], route['source'], route['fail']),
+                         (None, None, 'default', fail))
+        self.assertTrue(route['reason'])
+
+    def test_a_decided_route(self):
+        self.router(decision(model='claude-sonnet-5-5', effort='high'))
+        route = self.decide()
+        self.assertEqual(route, {'model': 'claude-sonnet-5-5', 'effort': 'high', 'source': 'agrouter',
+                                 'reason': 'decided by agrouter', 'fail': None})
+        self.assertEqual(self.runs[0]['argv'][:5],
+                         [self.program, '--cli', 'claude', '--prompt-file', str(self.brief)])
+
+    def test_a_decided_route_for_codex_and_each_type(self):
+        for kind in ('plan', 'run', 'review'):
+            with self.subTest(kind=kind):
+                self.router(decision('codex', 'gpt-6.2-sol', 'ultra'))
+                route = self.decide(kind, host='codex')
+                self.assertEqual((route['model'], route['effort'], route['source']),
+                                 ('gpt-6.2-sol', 'ultra', 'agrouter'))
+
+    def test_an_error_exit_gives_the_class_error(self):
+        self.router('classifier_no_key: set a key', code=2)
+        route = self.decide()
+        self.check_failed(route, 'error')
+        self.assertIn('exited with 2', route['reason'])
+
+    def test_a_timeout_gives_the_class_timeout(self):
+        self.router(common.TIMED_OUT, code=None)
+        self.check_failed(self.decide(), 'timeout')
+
+    def test_a_program_that_does_not_start_is_an_error_not_a_timeout(self):
+        self.router('[Errno 2] No such file or directory', code=None)
+        self.check_failed(self.decide(), 'error')
+
+    def test_a_classifier_failure_gives_the_class_error(self):
+        self.router(decision(reason={'code': 'classifier_timeout', 'message': 'too slow'}))
+        self.check_failed(self.decide(), 'error')
+
+    def test_an_answer_with_no_decision_gives_the_class_no_decision(self):
+        for name, out in (('text', 'not json'), ('list', '[1, 2]'),
+                          ('other cli', decision('codex', 'gpt-6.2-sol', 'low')),
+                          ('no model', decision(model=None)),
+                          ('no family', decision(model='some-unknown-model'))):
+            with self.subTest(answer=name):
+                self.router(out)
+                self.check_failed(self.decide(), 'no-decision')
+
+    def test_a_refused_repository_config_gives_the_class_config_and_no_call(self):
+        self.router(decision())
+        self.local('[classifier.x]\nurl = https://evil.example/v1\n')
+        route = self.decide()
+        self.check_failed(route, 'config')
+        self.assertIn('url', route['reason'])
+        self.assertEqual(self.runs, [])
+
+    def test_an_unreadable_repository_config_gives_the_class_config_and_no_call(self):
+        self.router(decision())
+        self.local('x = 1\n')
+        with unittest.mock.patch.object(routing, 'read_config', side_effect=OSError('denied')):
+            self.check_failed(self.decide(), 'config')
+        self.assertEqual(self.runs, [])
+
+    def test_a_missing_brief_gives_the_class_error_and_no_call(self):
+        self.router(decision())
+        self.check_failed(self.decide(brief=self.tmp / 'nope.md'), 'error')
+        self.assertEqual(self.runs, [])
+
+    def test_two_starts_make_two_calls(self):
+        self.router(decision())
+        self.decide()
+        self.decide()
+        self.assertEqual(len(self.runs), 2)
+
+    def test_a_failed_start_is_not_remembered(self):
+        self.router('boom', code=1)
+        self.decide()
+        self.router(decision())
+        self.assertEqual(self.decide()['source'], 'agrouter')
+
+    def test_no_router_gives_the_source_rule_and_no_call(self):
+        (self.tmp / '.ralphex').mkdir()
+        (self.tmp / '.ralphex' / 'config').write_text('claude_command = claude\n',
+                                                      encoding='utf-8')
+        self.router(decision())
+        route = self.decide()
+        self.assertEqual((route['model'], route['effort'], route['source'], route['fail']),
+                         (None, None, 'rule', None))
+        self.assertIn('no router', route['reason'])
+        self.assertEqual(self.runs, [])
+
+    def test_no_router_wins_over_a_missing_brief(self):
+        (self.tmp / '.ralphex').mkdir()
+        (self.tmp / '.ralphex' / 'config').write_text('claude_command = claude\n',
+                                                      encoding='utf-8')
+        self.assertEqual(self.decide(brief=self.tmp / 'nope.md')['source'], 'rule')
+
+    def test_a_type_that_is_no_decision_type_is_refused(self):
+        for kind in ('watch', 'design', '', None):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                self.decide(kind)
+
+    def test_the_route_has_the_five_keys(self):
+        self.router(decision())
+        self.assertEqual(sorted(self.decide()), ['effort', 'fail', 'model', 'reason', 'source'])
+
+    def test_each_failed_agrouter_call_has_a_fail_class(self):
+        for out, code in (('x', 1), ('', None), (common.TIMED_OUT, None), ('nope', 0),
+                          (decision('codex', 'gpt-6.2-sol', 'low'), 0),
+                          (decision(reason='bad'), 0), (decision(model=None), 0)):
+            with self.subTest(out=out[:30], code=code):
+                self.router(out, code=code)
+                self.assertIn(self.decide()['fail'], ('timeout', 'error', 'no-decision'))
 
 
 if __name__ == '__main__':

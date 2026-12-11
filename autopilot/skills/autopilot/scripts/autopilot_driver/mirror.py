@@ -3,7 +3,8 @@ and the restore of the records that the state folder lost.
 
 The mirror has the layout of the state folder: flows/<flow>/ and sessions/<id>/, with the files
 of MIRRORED only (no lease, no lock), and the subfolders of the NESTED folders (the
-decisions/<id>/ folders of the decision models, with one more level: decisions/<id>/out/).
+decisions/<id>/ folders of the decision models, with one more level: decisions/<id>/out/; the
+changes/<id>/ folders with the plans before a change request).
 Importing this module puts its functions into the hooks of common (on_written, on_appended,
 on_removed, on_missing, on_sessions). A mirror problem never fails the state write or read that
 led to it.
@@ -28,14 +29,16 @@ FENCE = 'AUTOPILOT_MIRROR_FENCE'
 # whose files are all mirrored
 MIRRORED = {
     'flows': ('flow.json', ('flow.json', 'decisions.jsonl', 'backlog.json', 'seen.json',
-                            'accepted-design.md', 'wake.json', 'conductor.json'),
+                            'accepted-design.md', 'wake.json', 'conductor.json',
+                            'changes.jsonl'),
               ('questions', 'ops', 'backlog')),
     'sessions': ('session.json', ('session.json', 'state.json', 'decisions.jsonl', 'guard.json',
                                   'switch.json', 'chat-account.json'), ('ops',)),
 }
-# kind: the folders whose subfolders hold plain files, each one mirrored (decisions/<id>/job.md),
-# and plain folders of plain files one level deeper (decisions/<id>/out/result.json)
-NESTED = {'flows': ('decisions',)}
+# kind: the folders whose subfolders hold plain files, each one mirrored (decisions/<id>/job.md,
+# changes/<id>/<story>.md), and plain folders of plain files one level deeper
+# (decisions/<id>/out/result.json)
+NESTED = {'flows': ('decisions', 'changes')}
 
 _mirrors = {}  # state folder of a flow or session: its mirror folder
 _checkouts = {}  # current folder: the common Git folder of its repository

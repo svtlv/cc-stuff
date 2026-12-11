@@ -15,89 +15,59 @@ end stages need no worker, no chat and no model of their own:
                                       │        └─ refused, no request, or a live session: question
                                       └─ a story failed or is blocked: no request, finish
 
-Note: a pass does one step of each story. The next pass after a merge starts the stories that it
-made ready (`conductstory`). `epic` runs when each story ended.
+Note: a pass does one step of each story. `epic` runs when each story ended.
 
 Rules:
-- A story ended (`ended`) when it is `done`, `failed`, or `blocked` with no `conflicts`. One with
-  `conflicts` (`conflicted`) waits for its `merge-conflict` decision.
-- A `done` story in an end stage (`merged`) is not at its end yet: the model of `merge-conflict`
-  merged it, and its live session keeps the worktree open. So `close` waits for the end of that
-  decision, tries the cleanup once more and ends the stage.
+- A story ended (`ended`) when it is `done`, `failed`, or `blocked` with no `conflicts`; one with
+  `conflicts` waits for its `merge-conflict` decision. A `done` story still in an end stage
+  (`merged`) was merged by that decision, and its live session keeps the worktree open: `close`
+  waits for the decision, tries the cleanup again and ends the stage.
 - A kill never does a step twice: `publish_run` and `merge_step` are journaled, each pass reads
   `flow.json` again, and a `done` story merges no more. Stage and CI record: one write.
 - The merge takes the published commit. A story with another one (a hand-pushed fix), or with a
-  publish that did not end (`conductpush.behind`), goes back to `ran`: a publish, its checks.
-- The checks belong to the commit and request of the CI record (`sha`, `url`; for a fix, those its
-  decision read). `design merge` refuses another one: `recheck` waits for new checks. A failure of
-  an older commit needs no fix (`conductci.stale`).
-- A conflict that the user merged on the host (`in_epic`): `design merge` ends it, no fix model.
+  publish that did not end (`conductpush.behind`), goes back to `ran`. The checks belong to the
+  commit and request of the CI record (`sha`, `url`): `design merge` refuses another one, so
+  `recheck` waits for new checks. A failure of an older commit needs no fix (`conductci.stale`). A
+  conflict that the user merged on the host (`in_epic`): `design merge` ends it, no fix model.
 - A newer run of the story replaces the work: the story goes back to the stage `run`. It, a requeue
   and an end with no merge stop the fix model and cancel the open question (`release`).
 - With no network, a refused publish or merge asks nothing: a later pass tries it again. Else it, a
   CI result that is no pass and no failure, and the end of a fix cycle get one driver question
-  (`ask`, fixed text and ids only). `Try again` resets the cause first and clears the question
-  after it. Each other answer runs the stop path.
-- The epic step (`epic`) marks the flow `reopened` (`flowdone.keep_open`), then publishes once:
-  `flowdone.epic_published` finds an earlier publish of all merges, so only the end of the flow
-  is left (`closed`). A live session keeps the flow open, and each pass tries the end again. Its
-  question is in the record field `epic` ({pr, ask}), not in `ask`.
+  (`ask`, fixed text and ids only). `Try again` resets the cause first and clears the question after
+  it. Each other answer runs the stop path.
+- The epic step (`epic`) marks the flow `reopened` (`flowdone.keep_open`), then publishes once
+  (`flowdone.epic_published` finds an earlier publish), so only the end of the flow is left
+  (`closed`). A live session keeps the flow open, and each pass tries the end again. Its question is
+  in the record field `epic` ({pr, ask}), not in `ask`.
+- A change request that still has work (`changeapply.route`, Story 13) holds `epic` and `finish`: no
+  epic step and no final pull request start. A batch owns its story (`changeapply.owns`):
+  `conductstory` runs no stage of it, so no publish, CI wait or merge (`ran`, `ci`, `merge`).
 - Nothing runs in a quiet or finished flow, and nothing goes through `wake.deliver`.
 - `AUTOPILOT_END_STAGES=off` (test only) keeps a story in `ran`. `enabled` honours it for a state
   root in a temp folder only: the variable of a user never stops a real flow.
 
-Layer: it imports `ciwait`, `common`, `conductci`, `conductfix`, `conductpr`, `conductprompt`,
-`conductpush`, `conductrec`, `decide`, `epicmerge`, `flowdone`, `flows`, `questions`, `steps` and
-`watchdogjob`. Only `conductstory` imports it.
+Layer: it imports `changeapply`, `ciwait`, `common`, `conductasks`, `conductci`, `conductfix`,
+`conductpr`, `conductprompt`, `conductpush`, `conductrec`, `decide`, `epicmerge`, `flowdone`,
+`flows`, `questions`, `steps` and `watchdogjob`. Only `conductstory` imports it.
 """
 import functools
 import os
 
 from . import (
-    ciwait, common, conductci, conductfix, conductpr, conductprompt, conductpush, conductrec,
-    decide, epicmerge, flowdone, flows, questions, steps, watchdogjob)
+    changeapply, ciwait, common, conductci, conductfix, conductpr, conductprompt, conductpush,
+    conductrec, decide, epicmerge, flowdone, flows, questions, steps, watchdogjob)
+from .conductasks import (  # the texts of the driver questions live there
+    ASKS, EPIC_ASKS, EPIC_NO_PR, EPIC_PUBLISH, FINISH, LOG, STOP_FLOW, TRY_AGAIN, WHYS, ask_text,
+    epic_text)
 
 SWITCH, STORIES_RAN = 'AUTOPILOT_END_STAGES', 'the stories ran'  # SWITCH: test only; `off`
 STAGES = ('ran', 'ci', 'merge')  # the stages of a story after its run
 CI, MERGE = conductfix.CI, conductfix.MERGE  # the events, and the `why` of their limit question
-STOP_FLOW, TRY_AGAIN = 'Stop the flow', 'Try again'
-LOG = 'the flow decision log has the reason'
-ASKS = {  # why: the reason of the driver question; the options are the same for each one
-    'publish': f'the publish of the story did not end with a pull request to merge; {LOG}',
-    'merge': f'design merge refused the story; {LOG}',
-    'ci-other': 'the checks did not pass and did not fail, so no fix can start: look at the pull '
-                'request; `Try again` reads its checks again',
-    CI: f'the limit of the fix attempts for the failed checks is reached; {LOG}',
-    MERGE: f'the limit of the fix attempts for the merge conflict is reached; {LOG}',
-}
-WHYS = tuple(ASKS)  # the driver questions of a story (the field `why` of the question)
-FINISH = 'Finish with no pull request'
-EPIC_PUBLISH, EPIC_NO_PR = 'epic-publish', 'epic-no-pr'
-EPIC_ASKS = {  # why: (options, reason) of the questions of the epic step; a timer takes the first
-    EPIC_PUBLISH: ([STOP_FLOW, TRY_AGAIN], 'design publish was refused, or a session of the flow '
-                   f'is still live; {LOG}'),
-    EPIC_NO_PR: ([FINISH, TRY_AGAIN], 'the integration branch is pushed, and its pull request is '
-                 f'not open; {LOG}'),
-}
 OFFLINE = 'offline'  # no question: the network is off, and the next pass publishes again
 NO_EPIC_PR = 'the conductor opens no epic pull request'  # the note of an epic with a story left
 NOT_DONE_YET = 'the flow cannot be done yet'  # the note of a refused `flow done`
 
 note = conductprompt.note
-
-
-def ask_text(why, flow, sid, result=None):
-    """The fixed text of a driver question of a story: ids and the result class only."""
-    text = {
-        'publish': f'The conductor of flow {flow} could not publish story {sid}.',
-        'merge': f'The conductor of flow {flow} could not merge story {sid}.',
-        'ci-other': f'The checks of the pull request of story {sid} of flow {flow} ended with the '
-                    f'result `{result}`.',
-        CI: f'The checks of the pull request of story {sid} of flow {flow} failed, and no fix '
-            'attempt is left.',
-        MERGE: f'The merge of story {sid} of flow {flow} has a conflict, and no fix attempt is '
-               'left.'}[why]
-    return f'{text} Stop the flow, or try again?'
 
 
 # the end rule --------------------------------------------------------------------------------
@@ -148,14 +118,24 @@ def mark_ended(flow, sid, story, step):
              'the state of the story in flow.json')
 
 
-def finish(conductor, info):
-    """The end rule: every story ended, so the record is `done` and the process ends. Each late
-    story becomes `ended` first, then the note comes: a kill never writes the note twice."""
+def changes_open(conductor, info):
+    """True while a change request has work (Story 13), also a batch that could not end yet. Each
+    late story becomes `ended` first, so its changes get their final line."""
     flow = conductor.flow
     stories = (conductrec.read(flow) or {}).get('stories') or {}
     for sid, step in sorted(((info or {}).get('steps') or {}).items()):
         if sid in stories and ended(step):
             mark_ended(flow, sid, conductrec.story({'stories': stories}, sid), step)
+    return bool(changeapply.route(conductor, conductrec.read(flow), info))
+
+
+def finish(conductor, info):
+    """The end rule: every story ended, so the record is `done` and the process ends. Each late
+    story becomes `ended` first, then the note comes: a kill never writes the note twice. None
+    while a change request still has work: the next pass comes here again."""
+    flow = conductor.flow
+    if changes_open(conductor, info):
+        return None
     if not conductprompt.logged(flow, kind='note', text=STORIES_RAN):
         note(flow, STORIES_RAN, 'every story is done, failed or blocked in flow.json')
     conductrec.update(flow, state='done', step='done')
@@ -460,19 +440,12 @@ def wait_ask(conductor, sid, story):
 
 # the end of the epic -------------------------------------------------------------------------
 
-def epic_text(why, flow):
-    """The fixed text of a driver question of the epic step."""
-    if why == EPIC_PUBLISH:
-        return (f'The conductor of flow {flow} could not publish the epic and finish the flow. '
-                'Stop the flow, or try again?')
-    return (f'The epic of flow {flow} has no pull request. Finish the flow with no pull request, '
-            'or try again?')
-
-
 def epic(conductor, info):
     """The end of the epic when every story ended: True when the record can be `done`, else the
     result of the pass (None: a question waits)."""
     flow = conductor.flow
+    if changes_open(conductor, info):
+        return None  # no epic step and no final pull request before the change requests end
     if not enabled():
         return True
     info = flows.load_flow(flow) or info

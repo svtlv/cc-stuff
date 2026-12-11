@@ -33,6 +33,20 @@ same step and asks no answered prompt again:
                                       of the cycles before, exhausted: the limit is reached}
     epic            the end of the epic (Story 12): {pr: its pull request, ask: the open driver
                     question of the epic step, {qid, why}}
+    changes         story id: how far the conductor is with the change requests of the story
+                    (Story 13, `change`; the changes are in `changes.jsonl`):
+                        wanted        the change ids that the story has to get. A change for the
+                                      flow is here for each story that was not merged
+                        batch         the change ids that the conductor applies now
+                        phase         the step of the batch (CHANGE_PHASES); null: no batch, and
+                                      the stages of the story go on (`changeapply.owns`)
+                        session       the run session that the batch stopped
+                        done          the change ids of the batch that are in the plan
+                        refs          change id: the ref of its newest `plan-change` decision
+                        last          the ref of the newest one of the story, also after the
+                                      batch of its change ended
+                        answered      change id: [question, answer] of the user that its newest
+                                      decision applies (`changerun`)
     stop_reason     why the stop path ran (state `stopped`)
     restarts        the watchdog starts with no progress in the record (`count_restart`)
     restart_mark    the step fields at the last watchdog start (`progress_mark`)
@@ -70,15 +84,19 @@ FINAL = ('done', 'stopped')  # a record that no restart continues
 DEFAULTS = {'pid': None, 'token': None, 'state': 'running', 'stage': None, 'step': None,
             'design_session': None, 'superseded': [], 'handled': {}, 'check': None,
             'explain': None, 'review_qid': None, 'ask': None, 'stories': {}, 'epic': None,
+            'changes': {},
             'stop_reason': None, 'restarts': 0, 'restart_mark': None, 'refused': None,
             'updated': None}
 # the step fields: a start of the conductor that changes none of them made no progress
 PROGRESS = ('state', 'stage', 'step', 'design_session', 'superseded', 'handled', 'check',
-            'explain', 'review_qid', 'ask', 'stories', 'epic')
+            'explain', 'review_qid', 'ask', 'stories', 'epic', 'changes')
 STORY_STAGES = ('worktree', 'plan', 'run', 'ran', 'ci', 'merge', 'ended')
 STORY_DEFAULTS = {'stage': 'worktree', 'plan_session': None, 'plan_file': None,
                   'run_session': None, 'superseded': [], 'ask': None, 'limit_rule': None,
                   'decision': None, 'failed': {}, 'ci': None, 'fix': {}}
+CHANGE_PHASES = ('stopping', 'revising', 'committed', 'resuming')
+CHANGE_DEFAULTS = {'wanted': [], 'batch': [], 'phase': None, 'session': None, 'done': [],
+                   'refs': {}, 'last': None, 'answered': {}}
 
 
 def path(flow):
@@ -148,6 +166,26 @@ def update_story(flow, sid, **fields):
         saved.update(fields)
         rec['stories'][sid] = saved
     return story(rec, sid)
+
+
+def change(rec, sid):
+    """The progress of the change requests of the story sid in the record rec, with each field (a
+    new copy)."""
+    data = ((rec or {}).get('changes') or {}).get(sid)
+    return _filled(data if isinstance(data, dict) else {}, CHANGE_DEFAULTS)
+
+
+def update_change(flow, sid, **fields):
+    """Set fields in the change progress of the story sid; returns a copy of it."""
+    if fields.get('phase') not in (None, *CHANGE_PHASES):
+        raise ValueError(f"bad change phase {fields['phase']!r}: use {', '.join(CHANGE_PHASES)}")
+    with edit(flow) as rec:
+        if not isinstance(rec.get('changes'), dict):
+            rec['changes'] = {}
+        saved = change(rec, sid)
+        saved.update(fields)
+        rec['changes'][sid] = saved
+    return change(rec, sid)
 
 
 def alive(rec):
