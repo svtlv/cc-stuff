@@ -1082,12 +1082,11 @@ REPORTS = {
         ('orchestrator.md', '## The Design-Review Question'),
         ('driver.md', '### The Conductor'),
         ('driver.md', '### The SIMPLE Stages'),
-        ('../../autopilot-design/SKILL.md', '## Step 4 — The Draft'),
-        ('../../autopilot-design/SKILL.md', '## Step 5 — Write and Check the Epic')),
+        ('../../autopilot-design/SKILL.md', '## Step 2 — Watch the Design Stage')),
     'Final report': (
         ('orchestrator.md', '## End the Flow'),
         ('../SKILL.md', '## Step 6 — Report'),
-        ('../../autopilot-design/SKILL.md', '## Step 6 — Design Review and Hand-Over'),
+        ('../../autopilot-design/SKILL.md', '## Step 3 — End the Flow'),
         ('../../autopilot-plan/SKILL.md', '## Step 6 — Hand Over'),
         ('../../autopilot-run/SKILL.md', '## Step 5 — Final Report')),
     'Report of a setup': (
@@ -1347,7 +1346,9 @@ GUARDED = ('autopilot/references/orchestrator.md', 'autopilot/references/monitor
            'autopilot/references/recovery.md', 'autopilot/references/limits.md',
            'autopilot/references/driver.md',
            'autopilot/SKILL.md', 'autopilot-plan/SKILL.md', 'autopilot-run/SKILL.md',
-           *(f'autopilot/references/{name}' for name in NO_WORKER_DOCS))
+           *(f'autopilot/references/{name}' for name in NO_WORKER_DOCS),
+           'autopilot-design/SKILL.md', 'autopilot-design/references/design-format.md',
+           'autopilot-design/references/decision-model.md')
 # a text that sends a worker to run a story step, write the epic or relay a plan prompt of an epic
 # flow, and the switch that keeps that path for its tests only
 WORKER_PHRASES = ('WORKER NEEDED', 'Story Worker', 'Design Worker', 'Final Worker', 'SIMPLE Worker',
@@ -1381,6 +1382,90 @@ class WorkerPathGuard(unittest.TestCase):
         self.assertEqual(worker_texts('The `WORKER NEEDED` line no longer exists.'), [])
         self.assertEqual(worker_texts('`WORKER NEEDED`\nno longer exists'), [(1, 'WORKER NEEDED')])
         self.assertEqual(worker_texts('The Handoff no longer exists.'), [(1, 'The Handoff')])
+
+
+class DesignSkillDocs(unittest.TestCase):
+    """The autopilot-design skill starts an epic flow and watches it: the runner writes the epic,
+    and the skill keeps only the epic format, the story rules and the svtlv conversion (Story 14)."""
+
+    def text(self, rel):
+        return (SKILLS / 'autopilot-design' / rel).read_text(encoding='utf-8')
+
+    def flat(self, rel):
+        return ' '.join(self.text(rel).split())
+
+    def headings(self, rel):
+        return [line for line in self.text(rel).splitlines() if line.startswith('## ')]
+
+    def test_the_worker_mode_and_the_self_writing_steps_are_gone(self):
+        skill = self.text('SKILL.md')
+        self.assertEqual(self.headings('SKILL.md'), [
+            '## Modes', '## Paths', '## Step 0 — Setup Gate', '## Step 1 — Start the Flow',
+            '## Step 2 — Watch the Design Stage', '## Step 3 — End the Flow',
+            '## Convert an svtlv Design', '## Rules', '## Output Language'])
+        for gone in ('| Worker |', '| Inline |', 'AP flow claim', 'AP flow handoff',
+                     'AP flow release', 'AP question wait', '--worker', 'epic-draft-',
+                     'Clarifying Questions', 'The Draft', 'Write and Check the Epic',
+                     'Hand-Over', 'handed-off', 'subagent, with a brief', 'driver_steps'):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, skill)
+
+    def test_the_template_text_is_gone_from_the_format(self):
+        fmt = self.text('references/design-format.md')
+        for gone in ('## The Template', '## Writing Each Part', '````markdown', '<Epic title>'):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, fmt)
+        self.assertNotIn('Writing Each Part', self.text('references/decision-model.md'))
+        self.assertNotIn('the template', self.text('references/decision-model.md'))
+
+    def test_the_story_format_and_the_conversion_stay(self):
+        self.assertEqual(self.headings('references/design-format.md'), [
+            '## The Required Parts', '## Story Rules', '## The Story Table',
+            '## Convert an svtlv Design'])
+        fmt = self.flat('references/design-format.md')
+        for part in ('`### Story <id> — <title>`', '`**Depends on:**`', '`**Done when:**`',
+                     'about ten tasks or fewer', '<!-- autopilot:steps -->',
+                     'AP design check <file>', 'The waves are then'):
+            with self.subTest(part=part):
+                self.assertIn(part, fmt)
+        convert = self.flat('SKILL.md').split('## Convert an svtlv Design', 1)[1]
+        for part in ('"Convert an svtlv Design" in `design-format.md`', 'AP design check <file>',
+                     'verdict is `ready`', 'format fix', '`AP design review <file> --flow <flow>`',
+                     'A converted epic starts no flow yet'):
+            with self.subTest(convert=part):
+                self.assertIn(part, convert)
+        model = ' '.join(self.text('references/decision-model.md').split(
+            '\n## Convert an svtlv Design\n', 1)[1].split('\n## ', 1)[0].split())
+        self.assertIn('`AP design review <file> --flow <flow>` is in no job', model)
+
+    def test_standalone_starts_the_flow_and_the_chat_watches(self):
+        skill = self.flat('SKILL.md')
+        modes = skill.split('## Modes', 1)[1].split('## Paths', 1)[0]
+        for row in ('| Standalone |', '| Convert |', '| Decision model |'):
+            with self.subTest(row=row):
+                self.assertEqual(modes.count(row), 1)
+        for part in ('`AP flow start --kind complex --task "<task>"`', '`ralphex --design`',
+                     'The chat is the watcher'):
+            with self.subTest(standalone=part):
+                self.assertIn(part, modes.split('| Standalone |', 1)[1].split('| Convert |')[0])
+        start = skill.split('## Step 1 — Start the Flow', 1)[1].split('## Step 2', 1)[0]
+        self.assertIn('AP flow start --kind complex --task', start)
+        self.assertIn('Start no subagent and no session for the flow', start)
+        watch = skill.split('## Step 2 — Watch the Design Stage', 1)[1].split('## Step 3', 1)[0]
+        for part in ('from "Watch the Flow" to "End the Flow"', '"Relay a Question"',
+                     '"The Design-Review Question"', 'a decision model fixes it (`design-format`)',
+                     '`AP change add`', 'The conductor writes `<flow_dir>/epic-explain.md`'):
+            with self.subTest(watch=part):
+                self.assertIn(part, watch)
+        self.assertIn('The chat writes no draft and no epic', skill)
+
+    def test_the_paths_table_names_files_that_exist(self):
+        paths = self.text('SKILL.md').split('\n## Paths\n', 1)[1].split('\n## ', 1)[0]
+        found = re.findall(r'^\| [^|]+ \| `([^`]+)` \|$', paths, re.M)
+        self.assertIn('references/decision-model.md', found)
+        for rel in found:
+            with self.subTest(path=rel):
+                self.assertTrue((SKILLS / 'autopilot-design' / rel).exists(), rel)
 
 
 class OrchestratorDocs(unittest.TestCase):

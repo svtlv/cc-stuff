@@ -327,29 +327,31 @@ class TheDesignSkillExplainsTheEpic(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, self.flat)
 
-    def test_the_explain_step_comes_before_the_design_review_step(self):
-        step5 = self.body.split('## Step 5', 1)[1].split('## Step 6', 1)[0]
-        step6 = self.body.split('## Step 6', 1)[1].split('## Rules', 1)[0]
-        self.assertIn('4. Explain the epic.', step5)
-        self.assertIn('epic-explain.md', step5)
-        self.assertIn('compact built-in report', re.sub(r'\s+', ' ', step5))
-        self.assertIn('--details-file <flow_dir>/epic-explain.md', step6)
-        self.assertIn('--approve-design', step6)
+    def test_the_conductor_explains_the_epic_before_the_design_review(self):
+        """Story 14: the conductor writes the explanation; the chat shows it before the
+        design-review question."""
+        watch = self.body.split('## Step 2', 1)[1].split('## Step 3', 1)[0]
+        watch = re.sub(r'\s+', ' ', watch)
+        for part in ('The conductor writes `<flow_dir>/epic-explain.md` with no model before the '
+                     'design-review question', 'compact built-in report',
+                     'Show it in short form, with the file path, before the question'):
+            with self.subTest(part=part):
+                self.assertIn(part, watch)
 
     def test_the_old_review_file_is_gone(self):
         self.assertNotIn('epic-review.md', self.body)
 
-    def test_a_large_draft_round_gets_the_same_explanation(self):
-        step4 = self.body.split('## Step 4', 1)[1].split('## Step 5', 1)[0]
-        step4 = re.sub(r'\s+', ' ', step4)
-        for part in ('large draft round', 'explain-summarize', 'epic-draft-<round>-explain.md',
-                     '--details-file'):
+    def test_the_chat_writes_no_draft_of_its_own(self):
+        """Story 14: the runner writes the drafts, so no draft round and no draft explanation of
+        the chat stays."""
+        for part in ('epic-draft-', 'large draft round', '--approve-design'):
             with self.subTest(part=part):
-                self.assertIn(part, step4)
+                self.assertNotIn(part, self.body)
+        self.assertIn('The chat writes no draft and no epic', self.flat)
 
     def test_the_task_description_is_asked_in_plain_text(self):
-        step1 = self.body.split('## Step 1', 1)[1].split('## Step 2', 1)[0]
-        self.assertIn('plain text', re.sub(r'\s+', ' ', step1))
+        step1 = re.sub(r'\s+', ' ', self.body.split('## Step 1', 1)[1].split('## Step 2', 1)[0])
+        self.assertIn('in one open question in plain text (untimed), before the flow starts', step1)
 
     def test_the_driver_and_the_skill_use_the_same_file_name(self):
         for name in ('driver.md', 'orchestrator.md'):

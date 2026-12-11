@@ -91,6 +91,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A rebuild with no mirror writes no conductor record, so `flow recover` gives worker items again.
 - [Start the conductor again for a story that the user queues after the conductor ended](20261211-autopilot-requeue-after-the-conductor-ended.md) (P3).
   A `done` conductor record never starts again, so a failed story queued later has no conductor.
+- [Let a flow start from an existing epic file, such as a converted svtlv design](20261211-autopilot-converted-epic-has-no-flow.md) (P3).
+  The conductor starts an epic only from a task, so `autopilot-design --convert` ends with a ready file and no flow.
 
 ## Later (`worth: later`)
 

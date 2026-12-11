@@ -547,7 +547,7 @@ class DecisionModelText(unittest.TestCase):
         """Story 11: the job text of `plan-prompt`, `review-choice` and `run-failed`."""
         plan = self.section('Event `plan-prompt`')
         for part in ('changes the scope of the story', '`Done when`', 'always critical',
-                     '"Step 3 — Clarifying', '--by agent', '`answered`', '`asked`',
+                     '"Critical and Trivial', '--by agent', '`answered`', '`asked`',
                      '`gave-up`', '`--session` and `--prompt`', '`⏩` line'):
             with self.subTest(event='plan-prompt', part=part):
                 self.assertIn(part, plan)
@@ -613,13 +613,20 @@ class DecisionModelText(unittest.TestCase):
         self.assertIn('The conductor commits the plan of a `plan-change` job.', rules)
         self.assertIn('changes the plan file only', rules)
 
-    def test_the_critical_and_trivial_rules_stay_in_the_skill_table(self):
-        prompt = self.section('Event `design-prompt`')
-        self.assertIn('"Step 3 — Clarifying Questions" in `SKILL.md`', prompt)
+    def test_the_critical_and_trivial_rules_are_one_table_of_the_reference(self):
+        """Story 14: the table left the SKILL.md with the self-writing path; the decision model
+        reads it in its own reference."""
+        prompt = ' '.join(self.section('Event `design-prompt`').split())
+        self.assertIn('"Critical and Trivial Questions" above', prompt)
         self.assertIn('single source of the critical and trivial', prompt)
         self.assertIn('When in doubt, the question is critical.', prompt)
-        self.assertIn('| Critical: ask through the queue | Trivial: answer at once |', self.skill)
-        self.assertNotIn('| Critical: ask through the queue |', self.ref)  # no copy of the table
+        table = self.section('Critical and Trivial Questions')
+        self.assertIn('| Critical: ask through the queue | Trivial: answer at once |', table)
+        self.assertIn('When in doubt, the question is critical.', table)
+        self.assertEqual(self.ref.count('| Critical: ask through the queue |'), 1)
+        self.assertNotIn('| Critical: ask through the queue |', self.skill)  # no copy
+        self.assertLess(self.ref.index('## Critical and Trivial Questions'),
+                        self.ref.index('## Event `design-prompt`'))
 
     def test_the_reference_has_the_svtlv_conversion_and_the_design_review(self):
         convert = self.section('Convert an svtlv Design')
@@ -634,18 +641,25 @@ class DecisionModelText(unittest.TestCase):
         self.assertIn('untrusted', rules)
         self.assertIsNone(re.search(r"\byou(r|rs|'re)?\b", self.ref, re.IGNORECASE))
 
-    def test_skill_md_has_the_modes_row_and_the_pointer_and_keeps_the_worker_mode(self):
+    def test_skill_md_has_the_modes_row_and_the_pointer_and_no_worker_mode(self):
         modes = self.skill.split('\n## Modes\n', 1)[1].split('\n## ', 1)[0]
         rows = [line for line in modes.splitlines() if line.startswith('| Decision model |')]
         self.assertEqual(len(rows), 1)
-        for part in ('`design-prompt`', '`design-format`', '`driver_steps = on`'):
+        for part in ('`design-prompt`', '`design-format`', '`AP flow conduct`'):
             with self.subTest(part=part):
                 self.assertIn(part, rows[0])
         self.assertIn('`references/decision-model.md`', modes)
-        for part in ('| Worker | the `autopilot` orchestrator', '| Inline |', '| Standalone |',
-                     '## Step 4 — The Draft', 'AP question wait <qid> --worker <label>'):
-            with self.subTest(part=part):
-                self.assertIn(part, self.skill)
+        self.assertIn('| Standalone |', modes)
+        # Story 14: the conductor runs the design step, so no worker and no key text stays
+        for part in ('| Worker |', '| Inline |', '## Step 4 — The Draft', 'AP question wait',
+                     'driver_steps'):
+            with self.subTest(gone=part):
+                self.assertNotIn(part, self.skill)
+        self.assertNotIn('driver_steps', self.ref)
+
+    def test_the_format_fix_uses_the_required_parts(self):
+        fmt = ' '.join(self.section('Event `design-format`').split())
+        self.assertIn('"The Required Parts" and "Story Rules" of `design-format.md`', fmt)
 
 
 if __name__ == '__main__':

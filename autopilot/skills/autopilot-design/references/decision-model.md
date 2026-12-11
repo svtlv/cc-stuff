@@ -1,7 +1,7 @@
 # Decision-Model Mode
 
-The conductor of a complex flow (`AP flow conduct`, the key `driver_steps =
-on`) runs the design stage and the story stages with no worker and no chat.
+The conductor of a flow (`AP flow conduct`) runs the design stage and the
+story stages with no subagent and no chat.
 It starts a decision model for two events of the design stage, for four
 events of the story stages and for two events of the end of a story. A
 decision model is a headless `claude -p` or `codex exec` that reads one job
@@ -118,6 +118,23 @@ work the same, with these differences:
 Do not look for an epic in `docs/designs/`: each file there belongs to other
 work.
 
+## Critical and Trivial Questions
+
+A clarifying question of the runner (`design-prompt`, `plan-prompt`) is
+critical or trivial. A trivial question gets an answer at once. A critical
+question goes to the queue of the flow.
+
+| Critical: ask through the queue | Trivial: answer at once |
+|---|---|
+| The architecture, a component boundary, which service owns what | A name of a component, a file or a story |
+| The data model, a public API or a storage format | A location that the codebase already shows |
+| A new dependency, library or service | A choice that the code, the task or an earlier answer settles |
+| Security, credentials, data loss, shared or remote state | The order of stories that do not depend on each other |
+| The scope: what is in, what is out, what the user sees | The wording of a "Done when" that the scope settles |
+| The split into stories and their order | |
+
+When in doubt, the question is critical.
+
 ## Event `design-prompt`
 
 The design session of the runner waits on one prompt. The job gives the
@@ -133,9 +150,9 @@ a clarifying question of the runner.
    epics in `docs/designs/` and the code that the question touches. Each
    recommendation rests on facts.
 2. Find the kind of the question: critical or trivial. Use the table of
-   "Step 3 — Clarifying Questions" in `SKILL.md` (the folder above this
-   file). That table is the single source of the critical and trivial
-   rules. When in doubt, the question is critical.
+   "Critical and Trivial Questions" above. That table is the single source
+   of the critical and trivial rules. When in doubt, the question is
+   critical.
 3. A trivial question: answer the prompt.
 
    ```
@@ -167,9 +184,8 @@ The job gives the `file` (the epic, relative to the folder of the event). The
 event text gives the problems of `design check`.
 
 1. Run `AP design check <file>` and keep its problems.
-2. Fix each problem in the epic file, in its folder. Use the template,
-   "Writing Each Part" and "Story Rules" of `design-format.md` (the folder of
-   this file).
+2. Fix each problem in the epic file, in its folder. Use "The Required
+   Parts" and "Story Rules" of `design-format.md` (the folder of this file).
 3. Never change the design: the scope, the stories, their order and their
    dependencies stay as the runner wrote them. A fix that would change them
    is not a format fix. Do not make it. Add one critical question with the
@@ -204,8 +220,8 @@ clarifying question of the planner.
    (`docs/designs/`): its text, its `**Done when:**` line and its
    `**Depends on:**` line. When a fact is missing, read the context files and
    the code that the question touches. Each recommendation rests on facts.
-2. Find the kind of the question with the table of "Step 3 — Clarifying
-   Questions" in `SKILL.md`, as for `design-prompt`. One more rule applies:
+2. Find the kind of the question with the table of "Critical and Trivial
+   Questions", as for `design-prompt`. One more rule applies:
    an answer that changes the scope of the story (its text, its `Done when`
    or its dependencies) is always critical. When in doubt, the question is
    critical.
@@ -406,10 +422,11 @@ some steps have no `**Done when:**` line. `design check` reports each one.
 3. Run `AP design check <file>` until the verdict is `ready`. Compare its
    `waves` with the graph. Write the outcome `fixed`.
 
-After the conversion, the file goes to the design review of the runner:
-`AP design review <file> --flow <flow>`. The decision model does not start
-it: no job names this command. The driver never starts it on its own (open
-question 4 of the epic). The user or the chat starts it for the file.
+In a `design-format` job, the converted file then goes back to the
+conductor: it checks the file again and asks the design-review question. The
+decision model starts no design review of the runner:
+`AP design review <file> --flow <flow>` is in no job. The driver never
+starts it on its own (open question 4 of the epic).
 
 ## The Outcomes
 

@@ -145,11 +145,11 @@ Rule for this task: a test uses its own new folder from `mktemp -d` and never de
 
 Rule for this task: a test uses its own new folder from `mktemp -d` and never deletes or writes the autopilot state folder, a flow file or another worktree.
 
-- [ ] remove the worker mode and the steps that only served the self-writing path (the skill's own clarifying questions, the draft, `Write and Check the Epic`, the worker hand-off, the template text and "Writing Each Part")
-- [ ] keep: the story format ("Story Rules", "The Story Table"), the `design check` rules, "Convert an svtlv Design" (it goes to `AP design review`), and the decision model text for `design-prompt` and `design-format`
-- [ ] standalone mode: `AP flow start --kind complex --task ...` (the conductor runs `ralphex --design`); the chat is the watcher. Update the description, the `Modes` table and the paths table
-- [ ] update the tests that read the design skill; add tests that the worker mode and the template headings are gone and that the story format and the conversion text stay; add the skill files to `GUARDED`
-- [ ] run only the changed test files and `python3 scripts/validate_plugins.py` - must pass before task 8
+- [x] remove the worker mode and the steps that only served the self-writing path (the skill's own clarifying questions, the draft, `Write and Check the Epic`, the worker hand-off, the template text and "Writing Each Part")
+- [x] keep: the story format ("Story Rules", "The Story Table"), the `design check` rules, "Convert an svtlv Design" (it goes to `AP design review`), and the decision model text for `design-prompt` and `design-format`
+- [x] standalone mode: `AP flow start --kind complex --task ...` (the conductor runs `ralphex --design`); the chat is the watcher. Update the description, the `Modes` table and the paths table
+- [x] update the tests that read the design skill; add tests that the worker mode and the template headings are gone and that the story format and the conversion text stay; add the skill files to `GUARDED`
+- [x] run only the changed test files and `python3 scripts/validate_plugins.py` - must pass before task 8
 
 ### Task 8: Verify acceptance criteria and update documentation
 
