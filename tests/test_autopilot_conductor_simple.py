@@ -264,7 +264,7 @@ class GivenPlan(SimpleCase):
 
     def test_an_unusable_file_asks_once_and_plan_again_plans_from_the_task(self):
         path = self.given(NO_TASKS)
-        self.assertEqual(simplestory.plan_path(flows.load_flow(self.flow)), path.resolve())
+        self.assertEqual(simplestory.plan_path(flows.load_flow(self.flow)).resolve(), path.resolve())  # macOS: /var is /private/var
         self.assertIsNone(self.step())
         self.step()
         [q] = self.asks()

@@ -271,9 +271,9 @@ class Restore(MirrorRepo):
         self.assertEqual(self.flow_json(flow)['flow'], flow)
 
     def test_a_restore_brings_the_change_requests_back(self):
+        flow = self.new_flow()  # first: with the key on, a new SIMPLE flow starts a conductor
         (self.repo / '.autopilot').mkdir(exist_ok=True)
         (self.repo / '.autopilot/config').write_text('driver_steps = on\n', encoding='utf-8')
-        flow = self.new_flow()
         with flows.edit_flow(flow) as info:
             info.update(kind='complex', steps={'1': {'state': 'queued'}})
         conductrec.update(flow, stage='stories')

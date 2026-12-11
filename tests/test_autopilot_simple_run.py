@@ -137,7 +137,7 @@ class RunCase(decide_tests.DecideCase):
     def worktrees(self):
         """The folders of the Git worktrees beside the repository of the flow."""
         lines = git(self.repo, 'worktree', 'list', '--porcelain').splitlines()
-        return [line[9:] for line in lines if line.startswith('worktree ')][1:]
+        return [str(Path(line[9:])) for line in lines if line.startswith('worktree ')][1:]  # C:/x is C:\\x
 
     def assert_home(self):
         """The conductor is in the repository of the flow."""

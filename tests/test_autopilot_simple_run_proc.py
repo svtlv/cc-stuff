@@ -29,7 +29,7 @@ ENTRY = textwrap.dedent('''\
     sys.path.insert(0, {scripts!r})
     from autopilot_driver import cli, publish
 
-    def close_run(flow):
+    def close_run(flow, **kwargs):
         Path({mark!r}).write_text(flow, encoding='utf-8')
         time.sleep(600)  # the test kills this process
 

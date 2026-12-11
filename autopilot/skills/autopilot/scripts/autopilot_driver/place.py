@@ -8,7 +8,7 @@ from .common import die, emit
 from .ini import cli_config_paths, is_true, runner_settings
 from .worktree import (
     dirty_snapshot, file_state, flow_baseline, porcelain_paths, restore_paths, session_changes,
-    staged_paths, without_runner, worktree_of)
+    os_path, staged_paths, without_runner, worktree_of)
 
 
 def plan_branch(meta):
@@ -287,7 +287,7 @@ def worktree_plan(repo, plan, branch, path=None, baseline=None):
     rel = Path(plan).resolve().relative_to(repo.resolve()).as_posix()
     existing = worktree_of(repo, branch)
     if existing and Path(existing).resolve() != repo.resolve():
-        return {'target': existing, 'base': base, 'plan_rel': rel, 'reused': True,
+        return {'target': os_path(existing), 'base': base, 'plan_rel': rel, 'reused': True,
                 'has_branch': True, 'dirty': {}, 'move': [], 'keep': [], 'wanted': []}
     if existing:
         die(f'{branch} is checked out in this folder: run here instead of in a new worktree')
@@ -339,7 +339,7 @@ def move_to_worktree(step, repo, branch, data, guard, extra=None):
     def at_target():
         found = worktree_of(repo, branch)
         if found and Path(found).resolve() == target.resolve():
-            return {'path': found}
+            return {'path': os_path(found)}
         if found:
             die(f'{branch} is checked out in {found}, not in {target}')
         return None

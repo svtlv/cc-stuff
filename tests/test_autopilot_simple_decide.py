@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
     changerun, changeresume, common, conductprompt, conductrec, conductstory, flows, flowtext, flowwatch,
-    questions, simpledecide, simpleexplain)
+    questions, runcmd, simpledecide, simpleexplain)
 from autopilot_driver.watch import queue_lock  # noqa: E402
 import test_autopilot_conductor_simple as simple  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import Killed  # noqa: E402
@@ -304,7 +304,10 @@ class Revision(DecideCase):
 
     def test_a_run_of_the_user_ends_the_revision_before_a_model_edits_the_plan(self):
         self.choose(simpleexplain.REVISE, WISH)
-        with mock.patch.object(changerun, 'run_started', return_value=True):
+        # the run stage comes in the second pass: no real run (its supervisor outlives the test)
+        with mock.patch.object(changerun, 'run_started', return_value=True), \
+                mock.patch.object(runcmd, 'start_simple_run',
+                                  return_value={'session': '20260101-000000-run-0001'}):
             self.steps(2)
         self.assertEqual(self.launch.calls, [])
         self.assertEqual((self.story()['stage'], self.story()['revise']), ('run', None))
