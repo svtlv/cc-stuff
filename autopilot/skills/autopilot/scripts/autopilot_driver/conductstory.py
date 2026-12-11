@@ -356,15 +356,15 @@ def plan_session(conductor, sid, wt, story, rec, info, start, done):
     return None
 
 
-def start_plan(conductor, sid, wt, info, desc=None):
+def start_plan(conductor, sid, wt, info, desc=None, block=''):
     """Start the plan session of the story in the folder wt; its id, or None when it did not
     start (one driver question then, not a crash loop). desc: the task text of the virtual story,
-    which has no step: the session gets none."""
+    which has no step: the session gets none. block: the changes of the user for that story."""
     flow, out = conductor.flow, io.StringIO()
     try:
         with contextlib.redirect_stdout(out), decide.in_folder(wt):
             first = plancmd.start_plan(flow, sid if desc is None else None,
-                                       list(info.get('cli_args') or ()), desc=desc)
+                                       list(info.get('cli_args') or ()), desc=desc, block=block)
     except FAILED_STARTS as exc:
         sys.stdout.write(out.getvalue())
         note(flow, f'the conductor could not start the plan session of {name_of(sid)}',

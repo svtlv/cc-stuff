@@ -121,7 +121,7 @@ STORY_ENTRY = textwrap.dedent('''\
 
 
     def start_plan(flow, sid, cli_args=(), max_restarts=2, report=False, desc=None,
-                   no_context=False):
+                   no_context=False, block=''):
         return session('plan', sid, flow=flow)
 
 

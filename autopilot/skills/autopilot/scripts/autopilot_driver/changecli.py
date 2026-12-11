@@ -20,7 +20,7 @@ def add_parsers(sub):
     s = cmds.add_parser('add', help='record a change request')
     s.add_argument('--flow', required=True)
     s.add_argument('--step', help='the story of the change (default: each story that is not '
-                                  'merged)')
+                                  'merged; a simple flow has one story)')
     text = s.add_mutually_exclusive_group(required=True)
     text.add_argument('--text', help='what to change; no secret and no name of a secret key')
     text.add_argument('--text-file', metavar='FILE',

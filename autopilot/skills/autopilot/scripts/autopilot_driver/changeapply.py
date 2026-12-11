@@ -19,6 +19,20 @@ user sees no update line twice. It is the case of a failed or blocked story (it 
 its story text when it is queued again), of an open driver question of the story, of a run at a
 prompt and of a run that failed or that the user stopped.
 
+A simple flow (Story 15) has one story, `simplestory.SIMPLE_ID`. `simple_target` gives its path, and
+`conductsimple` calls `route` before the stage of the flow. These lines differ:
+
+    the flow now                                         the path of its open changes
+    it is done                                           REFUSED `story-merged`
+    the stage `publish`                                  REFUSED `run-finished`
+    a plan file that the flow started with               WAIT: no plan session gets a text
+    the plan is ready, and no run yet                    WAIT: `simpledecide` starts the batch
+                                                         before the implement question, and
+                                                         PLAN_READY goes on with it
+
+Note: the plan of a simple flow is in the checkout of the user until the run starts. So this batch
+makes no commit, and the user gets a new explanation and a new question after it.
+
 Rules:
 - The record `conductor.json` keeps the change ids of each story (`conductrec.change`, `wanted`).
   `expand` writes them once: the story of a change, or each story that is not merged for a change of
@@ -45,12 +59,14 @@ Rules:
   the plan, the check and the commit. `changeresume` has the last step of RUN: the resume.
 
 Layer: it imports `answers`, `changerun`, `changes`, `common`, `conductheal`, `conductprompt`,
-`conductrec`, `flows`, `guard` and `watch`. `conductor` and `conductstory` import it.
+`conductrec`, `flows`, `guard`, `simplestory` and `watch`. `conductor`, `conductstory`, `conductend`
+and `conductsimple` import it.
 """
 from typing import NamedTuple, Optional
 
 from . import (
-    answers, changerun, changes, common, conductheal, conductprompt, conductrec, flows, guard)
+    answers, changerun, changes, common, conductheal, conductprompt, conductrec, flows, guard,
+    simplestory)
 from .changerun import to_plan_ready, to_run
 from .watch import answer_lock, answer_pending
 
@@ -60,6 +76,9 @@ WHY = {  # reason class: the full reason in the flow log
     'flow-stopping': 'the flow is stopping, so nothing applies a change',
     'story-merged': 'the story is merged, and a merged story takes no change',
     'run-finished': 'the run of the story ended, so no run can take the change'}
+SIMPLE_WHY = {  # the same for a simple flow
+    **WHY, 'story-merged': 'the flow is done, and a done flow takes no change',
+    'run-finished': 'the run of the flow ended, so no run can take the change'}
 KEPT = '; the plan has the change already, and its commit stays'  # its batch ended after it
 GIVEN = 'the user asked for the changes '  # the reason of a `revise` answer: then the change ids
 CHANGE = 'change'  # the handled value of a draft that got changes
@@ -91,7 +110,7 @@ def target_of(flow_state, step_state, stage, session=Session()):
         return WAIT, None
     if step_state == 'queued' or stage == 'worktree':  # queued again: the old stage does not count
         return TEXT, None
-    if stage in ('ran', 'ci', 'merge', 'ended'):  # the end stages of Story 12 count as finished
+    if stage in ('ran', 'publish', 'ci', 'merge', 'ended'):  # the end stages count as finished
         return REFUSED, 'run-finished'
     if stage is None or session.asked:
         return WAIT, None
@@ -100,6 +119,17 @@ def target_of(flow_state, step_state, stage, session=Session()):
     if session.status == 'done':
         return REFUSED, 'run-finished'
     return {None: PLAN_READY, 'running': RUN}.get(session.status, WAIT), None
+
+
+def simple_target(flow_state, step_state, stage, session=Session(), given=False):
+    """`target_of` for the one story of a simple flow (the table at the top). given: the flow
+    started with this plan file, so no plan session gets a text."""
+    if flow_state == flows.DONE:
+        return REFUSED, 'story-merged'
+    path, reason = target_of(flow_state, step_state, stage, session)
+    if path == PLAN_READY or path == TEXT and given:
+        return WAIT, None
+    return path, reason
 
 
 def _plan_target(session):
@@ -123,8 +153,9 @@ def session_of(flow, sid, step, story):
     asked = bool(story['ask'])
     if story['stage'] == 'plan':
         first = plan_session(flow, sid, story)
-    elif conductheal.open_run_journal(flow, sid):  # the start of a run goes on: no safe point
-        return Session('starting', asked=asked)
+    elif conductheal.open_run_journal(flow, sid) or sid == simplestory.SIMPLE_ID \
+            and conductheal.open_worktree_journal(flow, story['plan_file']):
+        return Session('starting', asked=asked)  # the start of a run goes on: no safe point
     else:
         first = story['run_session'] \
             or (step.get('session') if step.get('state') == 'running' else None)
@@ -147,28 +178,31 @@ def owns(flow, sid):
 
 
 def holds(flow_state, step_state, stage):
-    """True while a batch can go on: the flow is active, and the story plans or runs."""
+    """True while a batch can go on: the flow is active, and the story plans or runs, or a simple
+    flow is at its implement question."""
     return flow_state not in flows.QUIET_STATES and step_state in ('planning', 'running') \
-        and stage in ('plan', 'run')
+        and stage in ('plan', 'explain', 'decide', 'run')
 
 
 # the pass ------------------------------------------------------------------------------------
 
 def route(conductor, rec, info):
     """One pass over the open changes of the flow: the final line of each change that its story can
-    not get, and one step of the path of each other one. A stopped or done flow gets no line; a
-    stopped one ends its batches. True when a batch could not end yet (its model may still run):
-    its changes stay as they are, and one more pass has to end it."""
+    not get, and one step of the path of each other one. A stopped or done flow gets no line, but a
+    done simple flow refuses its changes; a stopped one ends its batches. True when a batch could
+    not end yet (its model may still run): its changes stay as they are, and one more pass has to
+    end it."""
     flow, state, again = conductor.flow, (info or {}).get('state'), False
-    if not info or state == flows.DONE:
+    simple = simplestory.is_simple(info)
+    if not info or state == flows.DONE and not simple:
         return again
     found = {view['id']: view for view in changes.views(flow)}
     if not found:
         return again  # no change request: no write and no read of a session
     stopped = state == 'stopped'
     rec = (rec or {}) if stopped else expand(flow, rec, info, found)
-    for sid, step in (info.get('steps') or {}).items():
-        entry = conductrec.change(rec, sid)
+    for sid in simplestory.story_ids(info):
+        step, entry = simplestory.step_of(info, sid), conductrec.change(rec, sid)
         if stopped and entry['phase'] is None:
             continue
         left = [found[cid] for cid in entry['wanted'] if cid in found
@@ -191,13 +225,16 @@ def route(conductor, rec, info):
             path, reason = RUN if entry['session'] else PLAN_READY, None
         elif left:
             session = session_of(flow, sid, step, story) if stage in ('plan', 'run') else Session()
-            path, reason = target_of(state, step_state, stage, session)
+            path, reason = target_of(state, step_state, stage, session) if not simple else \
+                simple_target(state, step_state, stage, session,
+                              bool(simplestory.given_plan(info, story)))
         else:
             continue
         if path == REFUSED:
             for view in left:
                 kept = KEPT if view['id'] in entry['done'] else ''
-                changes.refuse(flow, view['id'], reason, WHY[reason] + kept, story=sid)
+                changes.refuse(flow, view['id'], reason,
+                               (SIMPLE_WHY if simple else WHY)[reason] + kept, story=sid)
             continue
         take = {TEXT: to_story_text, PLAN_SESSION: to_plan_session, PLAN_READY: to_plan_ready,
                 RUN: to_run}.get(path)
@@ -210,7 +247,7 @@ def expand(flow, rec, info, found):
     """Write the ids of the open changes that are new to `wanted` of each story that has to get
     them; the record. found: the views of the changes, oldest first. A change of the flow with no
     story to go to is refused as a whole."""
-    new, steps = {}, info.get('steps') or {}
+    new, steps = {}, simplestory.story_ids(info)
     for cid, view in found.items():
         if view['state'] in changes.FINAL:
             continue

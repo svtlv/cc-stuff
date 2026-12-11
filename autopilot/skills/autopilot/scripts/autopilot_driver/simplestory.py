@@ -6,10 +6,12 @@ of `flow.json` stay empty: a path that reads them handles this id.
 
 The helpers below give such a path one answer for a story of an epic and for the virtual story:
 
+    story_ids     the ids of the stories of a flow: of its `steps`, or the one virtual id
     step_of       the step of the story: the one of `steps`, or the step-like `view` of the flow
     worktree_of   the folder of the story: its worktree, or for the virtual story the worktree of
                   the run, else the flow repository
     of_story      a session.json is of the story: the same `step`, or no step for the virtual one
+    story_of      the story id of a session.json, the other way round
     plan_path     the plan file of the virtual story now:
 
         run worktree: the plan ─► its completed/ ─► flow repository: the plan ─► its completed/
@@ -28,8 +30,9 @@ archived copy of the run comes before the file of the repository.
                watchdog still restarts the conductor, which closes the flow
 
 Layer: it imports only `common`, `flows`, `layout`, `timing` and `uncommitted`. `conductrec`,
-`conductor`, `flowcmd`, `decide`, `decidecheck`, `decidebrief`, `conductfail`, `conductheal`,
-`conductstory`, `conductsimple` and `simpleexplain` import it, so it imports none of them. It reads
+`conductor`, `flowcmd`, `decide`, `decidecheck`, `decidebrief`, `changes`, `changeapply`,
+`changerun`, `changeresume`, `conductprompt`, `conductfail`, `conductheal`, `conductstory`,
+`conductsimple`, `simpledecide` and `simpleexplain` import it, so it imports none of them. It reads
 the conductor record as saved for the same reason.
 """
 from pathlib import Path
@@ -125,6 +128,18 @@ def of_story(meta, sid):
     A session of a SIMPLE flow has no step."""
     step = meta.get('step')
     return step is None if str(sid) == SIMPLE_ID else str(step) == str(sid)
+
+
+def story_of(info, meta):
+    """The id of the story of the session of this session.json, or None: a session with no step in
+    a flow that is not simple."""
+    step = meta.get('step')
+    return str(step) if step is not None else SIMPLE_ID if is_simple(info) else None
+
+
+def story_ids(info):
+    """The ids of the stories of this flow.json, in order."""
+    return [SIMPLE_ID] if is_simple(info) else list((info or {}).get('steps') or {})
 
 
 def step_of(info, sid):

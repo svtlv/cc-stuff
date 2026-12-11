@@ -113,7 +113,7 @@ class StoryCase(conductor_tests.ConductCase):
         return {'flow': flow, 'step': sid, 'worktree': str(wt), 'reused': False}
 
     def fake_plan(self, flow, sid, cli_args=(), max_restarts=2, report=False, desc=None,
-                  no_context=False):
+                  no_context=False, block=''):
         """`plancmd.start_plan`: a plan session of the story in the folder of the call."""
         self.assertFalse(report)
         name = self.session(self.new_id('plan', sid), 'plan', sid, os.getcwd())

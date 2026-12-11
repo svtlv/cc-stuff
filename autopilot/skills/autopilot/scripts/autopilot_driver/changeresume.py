@@ -39,7 +39,8 @@ Rules:
 
 Layer: it imports `changecheck`, `changes`, `common`, `conductfail`, `conductheal`, `conductprompt`,
 `conductrec`, `control`, `decide`, `flows`, `guard`, `journal`, `questions`, `resumematch`,
-`sessions` and `uncommitted`. Only `changerun` imports it.
+`sessions`, `simplestory` and `uncommitted`. `changerun` imports it, and `simpledecide` for
+`cancel_question`.
 """
 import contextlib
 import io
@@ -50,6 +51,7 @@ import sys
 from . import (
     changecheck, changes, common, conductfail, conductheal, conductprompt, conductrec, control,
     decide, flows, guard, journal, questions, resumematch, sessions, uncommitted)
+from .simplestory import name_of
 
 PHASES = ('committed', 'resuming')  # the phases of a batch that this module handles
 # the resume did not start the run (ValueError: a runner config that nobody can read)
@@ -81,8 +83,8 @@ def resume_run(flow, sid, step, story, entry, left, work):
         common.crash_point('change.resumed')
     applied(flow, sid, entry, left)
     release(flow, sid)
-    conductprompt.note(flow, f'the run {replaced_by(flow, sid, old)} of story {sid} goes on after '
-                             'its change requests', f'it follows the run {old}')
+    conductprompt.note(flow, f'the run {replaced_by(flow, sid, old)} of {name_of(sid)} goes on '
+                             'after its change requests', f'it follows the run {old}')
 
 
 def replaced_by(flow, sid, session):
@@ -108,7 +110,7 @@ def release(flow, sid):
 def end_decisions(flow, sid, refs):
     """Stop the model of each decision of refs and cancel its open questions: the batch ends, and
     nobody follows it any more. False when a model may still run: the caller tries again."""
-    why = f'the change requests of story {sid} left its plan'
+    why = f'the change requests of {name_of(sid)} left its plan'
     for ref in refs:
         rec = decide.view(decide.read_record(*decide.parse_ref(ref)))
         if not conductheal.stop_old(flow, sid, rec['session'], why):
@@ -142,7 +144,7 @@ def refuse(flow, sid, entry, left, reason, problem):
     """The run stays stopped: refuse each change of its plan and end the batch. The flow log gets
     the problem also when no change is left to refuse."""
     old = entry['session']
-    conductprompt.note(flow, f'the run {old} of story {sid} did not resume after its change '
+    conductprompt.note(flow, f'the run {old} of {name_of(sid)} did not resume after its change '
                              'requests', conductprompt.short(problem))
     for view in in_plan(entry, left):
         changes.refuse(flow, view['id'], reason, f'the plan has the change, but the run {old} did '

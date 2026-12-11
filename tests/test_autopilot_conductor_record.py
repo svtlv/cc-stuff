@@ -468,6 +468,18 @@ class VirtualStory(TempCase):
             with self.subTest(meta=meta, sid=sid):
                 self.assertIs(simplestory.of_story(meta, sid), wanted)
 
+    def test_the_stories_of_a_flow_and_the_story_of_a_session(self):
+        simple, epic = self.info(), {'kind': 'complex', 'steps': {'2': {}, '10': {}}}
+        for info, ids in ((simple, ['simple']), (epic, ['2', '10']),
+                          (dict(epic, steps={}), []), ({'kind': 'pending'}, []), (None, [])):
+            with self.subTest(info=info):
+                self.assertEqual(simplestory.story_ids(info), ids)
+        for info, meta, sid in ((simple, {}, 'simple'), (simple, {'step': None}, 'simple'),
+                                (epic, {'step': 2}, '2'), (epic, {'step': None}, None),
+                                (None, {}, None)):
+            with self.subTest(info=info, meta=meta):
+                self.assertEqual(simplestory.story_of(info, meta), sid)
+
     def test_the_view_follows_the_flow(self):
         def view(**fields):
             found = simplestory.step_of(self.info(**fields), 'simple')

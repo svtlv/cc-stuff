@@ -33,21 +33,27 @@ Rules:
   `gave-up` waits for the driver question of `decide`.
 - The plan check runs again after each round. The callback `check` of `conductsimple` does it and
   closes the round in the same write.
+- A change request of the user (`AP change add`, Story 13) comes before the question. `take_changes`
+  starts the batch of `changerun` for the open ones, then `changeapply.route` goes on with it: one
+  `plan-change` decision and one check for each change. A question that is still open ends first
+  (`withdraw`), and the next one has a new number. An answer that came before that counts: the
+  change then waits for the next question or the run. After the batch, `conductsimple` checks the
+  plan.
 - With no usable place there is nothing to recommend: the driver question `NO_PLACE` has no timer,
   and each answer that does not stop the flow looks for a place again.
 - A driver question has fixed text with ids only, and no line goes to the owner chat from here.
 
-Layer: it imports `changeresume`, `changerun`, `common`, `conductprompt`, `conductrec`,
+Layer: it imports `changeresume`, `changerun`, `changes`, `common`, `conductprompt`, `conductrec`,
 `conductstory`, `decide`, `epicexplain`, `flows`, `place`, `questions`, `simpleexplain`,
 `simplestory`, `timing` and `worktree`. Only `conductsimple` imports it.
 """
 from pathlib import Path
 
 from . import (
-    changeresume, changerun, common, conductprompt, conductrec, conductstory, decide, epicexplain,
-    flows, questions, simpleexplain, timing)
+    changeresume, changerun, changes, common, conductprompt, conductrec, conductstory, decide,
+    epicexplain, flows, questions, simpleexplain, timing)
 from .place import implementation_place
-from .simplestory import SIMPLE_ID
+from .simplestory import SIMPLE_ID, step_of
 from .worktree import flow_baseline
 
 NO_PLACE = 'no-place'    # the driver question of a checkout that has no place for the run
@@ -66,6 +72,7 @@ CHANGE_REASON = ('you chose `Revise the plan`. A decision model puts your answer
 # the words of the user that stop the flow, in an answer with free text
 STOPS = (*conductprompt.STOPS, simpleexplain.STOP.lower(), 'stop')
 STOP_REASON = 'the user chose `Stop here`: no run started'
+FIRST = 'the plan gets these change requests first: '  # then their ids
 REVISION = {'text': None, 'ask': None, 'ref': None, 'after': None, 'answer': None}
 
 note = conductprompt.note
@@ -139,6 +146,8 @@ def explain(conductor, story, info):
         conductrec.update_story(flow, SIMPLE_ID, revisions=n)
         return None
     if qid is None:
+        if take_changes(flow, story, info):
+            return None
         if implements_unasked():  # the time changed after the plan check
             conductrec.update_story(flow, SIMPLE_ID, stage='decide')
             return None
@@ -168,15 +177,17 @@ def follow(conductor, story, info, check):
     if story['revise']:
         return revise(conductor, story, info, check)
     if not qid:
-        return take_place(conductor, story, info)
+        return None if take_changes(flow, story, info) else take_place(conductor, story, info)
     q = conductprompt.find_question(flow, qid)
+    left = plan_changes(flow, story, info)
     if q is not None and flows.unanswered(q):
-        return None
+        return withdraw(flow, qid, left) if left else None
     answer = conductprompt.chosen(q)
     if answer is None:  # cancelled, or its file is gone: nobody agreed to the run
-        conductrec.update_story(flow, SIMPLE_ID, question=None, stage='explain')
-        note(flow, f'the implement question {qid} ended with no answer', 'the conductor asks again',
-             question=qid)
+        conductrec.update_story(flow, SIMPLE_ID, question=None, stage='explain',
+                                revisions=story['revisions'] + (1 if left else 0))
+        note(flow, f'the implement question {qid} ended with no answer',
+             f'{FIRST}{ids_of(left)}' if left else 'the conductor asks again', question=qid)
         return None
     if answer == simpleexplain.REVISE:
         open_revision(flow, story, info, (q.get('answer') or {}).get('text'))
@@ -226,6 +237,37 @@ def note_once(flow, text, reason, **extra):
     """A note that a kill before the next record write does not repeat."""
     if not conductprompt.logged(flow, kind='note', text=text):
         note(flow, text, reason, **extra)
+
+
+# the change requests -----------------------------------------------------------------------------
+
+def plan_changes(flow, story, info):
+    """The open change requests that this plan gets before its run, oldest first. None of them when
+    the user started a run by hand: they wait for a safe point of that run."""
+    left = changes.pending(flow, SIMPLE_ID)
+    return [] if left and changerun.run_started(flow, SIMPLE_ID, step_of(info, SIMPLE_ID), story) \
+        else left
+
+
+def ids_of(left):
+    return ', '.join(view['id'] for view in left)
+
+
+def take_changes(flow, story, info):
+    """Start the batch of the open change requests (`changerun`), with no run to stop. True when it
+    started: it owns the flow now (`changeapply.owns`)."""
+    left = plan_changes(flow, story, info)
+    if left:
+        changerun.begin(flow, SIMPLE_ID, left, 'revising', None, work_of(flow, story, info))
+        note(flow, f"the plan {story['plan_file']} gets change requests before its run",
+             f'{FIRST}{ids_of(left)}')
+    return bool(left)
+
+
+def withdraw(flow, qid, left):
+    """End the open implement question: it is about a plan with no change. The next pass reads what
+    the question is then, since an answer of the user can come first."""
+    changeresume.cancel_question(flow, qid, f'{FIRST}{ids_of(left)}')
 
 
 # one round of `Revise the plan` ------------------------------------------------------------------

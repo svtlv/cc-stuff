@@ -40,6 +40,13 @@ Rules of the run:
 - The limit rule starts the run again in the folder of the run (`start_again`), never in a second
   worktree.
 
+Rules of the change requests (Story 13, `AP change add`):
+- `changeapply.route` runs first in each pass. It puts an open change into the text of a plan
+  session that did not start, into the feedback of a draft, or into the batch of a running run.
+- At the implement question, `simpledecide` starts the batch. `route` goes on with it, and it owns
+  the flow until `changed` checks the new plan. Then the user gets a new explanation and question.
+- The end of the flow refuses each change that is still open (`close`).
+
 Rules of the publish:
 - Only a run that ended `done` is published. The flow keeps its `publish_choice`. A request is not
   necessary: `AP publish` ends the flow also with a push only, with no `gh`, or with no remote.
@@ -53,18 +60,18 @@ Rules of the publish:
 
 No runner gate: only an epic needs a new runner (`gate.require_epic`).
 
-Layer: it imports `common`, `conductend`, `conductfail`, `conductheal`, `conductprompt`,
-`conductpush`, `conductrec`, `conductstory`, `decide`, `flowdone`, `flows`, `layout`, `place`,
-`publish`, `questions`, `remotes`, `runcmd`, `simpledecide`, `simpleexplain` and `simplestory`. Only
-`conductor` imports it.
+Layer: it imports `changeapply`, `changerun`, `changes`, `common`, `conductend`, `conductfail`,
+`conductheal`, `conductprompt`, `conductpush`, `conductrec`, `conductstory`, `decide`, `flowdone`,
+`flows`, `layout`, `place`, `publish`, `questions`, `remotes`, `runcmd`, `simpledecide`,
+`simpleexplain` and `simplestory`. Only `conductor` imports it.
 """
 import functools
 from pathlib import Path
 
 from . import (
-    common, conductend, conductfail, conductheal, conductprompt, conductpush, conductrec,
-    conductstory, decide, flowdone, flows, layout, publish, questions, remotes, runcmd,
-    simpledecide, simpleexplain, simplestory)
+    changeapply, changerun, changes, common, conductend, conductfail, conductheal, conductprompt,
+    conductpush, conductrec, conductstory, decide, flowdone, flows, layout, publish, questions,
+    remotes, runcmd, simpledecide, simpleexplain, simplestory)
 from .place import implementation_place, run_work
 from .simplestory import given_plan, SIMPLE_ID
 
@@ -85,10 +92,12 @@ note = conductprompt.note
 
 def conduct(conductor, rec, info):
     """One pass over a SIMPLE flow: None to go on, else the result of the process."""
-    flow = conductor.flow
-    story = conductrec.story(rec, SIMPLE_ID)
+    flow, before = conductor.flow, rec
     if SIMPLE_ID not in (rec.get('stories') or {}):
-        story = conductrec.update_story(flow, SIMPLE_ID, stage='plan')
+        conductrec.update_story(flow, SIMPLE_ID, stage='plan')
+    changeapply.route(conductor, conductrec.read(flow), info)  # first: a plan text gets the changes
+    rec = conductrec.read(flow) or {}
+    story = conductrec.story(rec, SIMPLE_ID)
     conductor.leases.claim(story['stage'])  # each stage of a simple flow is one of `flows.STAGES`
     # a published flow that a kill left open has its end only: no stage starts again
     out = close(conductor) if flowdone.flow_finished(info) else visit(conductor, story, rec, info)
@@ -96,7 +105,7 @@ def conduct(conductor, rec, info):
         return out
     conductfail.catch_up(flow, conductrec.read(flow))  # after the visit: the newest run
     fresh = conductrec.read(flow) or {}
-    return conductstory.end_pass(conductor, rec, fresh,
+    return conductstory.end_pass(conductor, before, fresh,
                                  conductrec.story(fresh, SIMPLE_ID)['stage'])
 
 
@@ -106,6 +115,8 @@ def visit(conductor, story, rec, info):
     if decide.flow_quiet(flow):
         return None
     conductprompt.catch_up(flow, rec, kind=conductprompt.PLAN)
+    if changeapply.owns(flow, SIMPLE_ID):
+        return changed(conductor, story, rec, info)
     if story['ask']:
         if story['ask'].get('why') == simpledecide.NO_PLACE:
             return simpledecide.wait_place(conductor, story)
@@ -146,9 +157,11 @@ def written(conductor, info, session, st):
 
 
 def start_plan(conductor, info):
-    """Start the plan session from the task of the flow; its id, or None (a driver question)."""
+    """Start the plan session from the task of the flow, with the changes that the flow has
+    (`changeapply.to_story_text`); its id, or None (a driver question)."""
     return conductstory.start_plan(conductor, SIMPLE_ID, info['repo'], info,
-                                   desc=info.get('task') or '')
+                                   desc=info.get('task') or '',
+                                   block=changes.story_block(conductor.flow, SIMPLE_ID))
 
 
 def check(conductor, info, rel, done, why, session=None):
@@ -167,6 +180,19 @@ def check(conductor, info, rel, done, why, session=None):
         question=None, places=[], place=None, revise=None)  # they were of the plan before this one
     note(flow, done, f'plan check: {verdict}')
     return None
+
+
+def changed(conductor, story, rec, info):
+    """A batch of change requests owns the flow. When it brought them into a plan with no run, the
+    plan gets its check, and the batch ends."""
+    entry, rel = conductrec.change(rec, SIMPLE_ID), story['plan_file']
+    if entry['phase'] != 'committed' or entry['session']:
+        return None  # `changeapply.route` goes on with it
+    out = check(conductor, info, rel, f'the plan {rel} got its change requests',
+                simpledecide.REVISED)
+    if out is None:
+        changerun.release(conductor.flow, SIMPLE_ID)
+    return out
 
 
 # the run -----------------------------------------------------------------------------------------
@@ -331,6 +357,8 @@ def close(conductor):
         if not (flowdone.close_run(flow) if info.get('publish')
                 else flowdone.close_run(flow, NO_REQUEST)):
             return None  # a session or a stop came between
+    # a change request that came in this pass gets its refusal: no later pass does it
+    changeapply.route(conductor, conductrec.read(flow), flows.load_flow(flow))
     questions.cancel(flow, 'the flow is done')  # nobody acts on an answer now
     conductrec.update(flow, state='done', step='done')
     conductor.leases.end_all()

@@ -2011,6 +2011,26 @@ class Parts(RunCase):
             work = changerun.work_of(self.flow, '1', step, story, True)
         self.assertEqual((work.rel, work.path.exists()), (PLAN_REL, False))
 
+    def test_the_plan_of_a_simple_flow(self):
+        self.running()
+        wt, story = str(self.wt), conductrec.story({}, 'simple')
+        story['plan_file'] = PLAN_REL
+        step = {'worktree': wt, 'plan': None}
+        ready = changerun.work_of(self.flow, 'simple', step, story, False)
+        self.assertEqual((ready.rel, ready.commits), (PLAN_REL, False))  # in the user's checkout
+        self.assertIsNone(changerun.work_of(self.flow, 'simple', step, story, True))  # it is gone
+        archived = 'docs/plans/completed/20261210-x.md'
+        step['plan'] = str(self.wt / archived)  # `simplestory.plan_path` found it there
+        work = changerun.work_of(self.flow, 'simple', step, story, True)
+        self.assertEqual((work.rel, work.commits), (archived, True))
+        self.assertEqual(changerun.message_of(work, 'c1'),
+                         f'docs(plan): apply change request {self.flow}.c1 to the flow')
+        with mock.patch.object(designmove, 'git', side_effect=AssertionError('no Git call')):
+            self.assertIsNone(changerun.made_before(ready, 'c1'))
+            changerun.restore(ready, 'c1')  # no copy: the plan of the user stays
+        epic = changerun.Work(self.flow, '1', wt, PLAN_REL, False)
+        self.assertTrue(epic.commits)
+
     def test_a_reason_that_can_hold_a_secret_is_not_kept(self):
         self.running()
         for text, kept in (

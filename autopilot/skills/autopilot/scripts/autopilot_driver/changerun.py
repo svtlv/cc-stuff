@@ -19,10 +19,17 @@ Note: a pass does what it can and waits with no model. `conductor.json` keeps ho
 (`conductrec.change`: `phase`, `session`, `done`, `refs`, `answered`), so a conductor that starts
 again goes on at the same change.
 
+A simple flow (Story 15) uses the same two paths for its one story. Its run has its own branch, so
+the first path is the same. Before the run, the plan is in the checkout of the user, on the base
+branch. So `to_plan_ready` makes no commit there (`Work.commits`): `simpledecide` starts the batch,
+it ends in the phase committed, and `conductsimple` checks the plan and asks the implement question
+again.
+
 Rules:
 - Each effect is found before it is made. The stop: the state, the inbox and the log of the session
   (`stop_sent`). The decision: its ref in `refs`, else the newest one of the same plan after `last`
-  (all changes of a story share one subject). The commit: its message (`made_before`).
+  (all changes of a story share one subject, also the rounds of `Revise the plan` of a simple flow:
+  `begin` puts the newest one into `last`). The commit: its message (`made_before`).
 - A stop that somebody else queued is the stop of the user: no batch starts, and the conductor asks
   its `run-stopped` question. A run that the user stops at once, or after its task, ends the batch
   too. A change that ends a batch this way stays open for the run that the user resumes.
@@ -52,22 +59,24 @@ Rules:
 
 Layer: it imports `changecheck`, `changeresume`, `changes`, `common`, `conductfail`, `conductheal`,
 `conductprompt`, `conductrec`, `control`, `decide`, `decidejob`, `designmove`, `flows`, `guard`,
-`simplestory`, `uncommitted`, `watch`, `watchdog` and `worktree`. `changeapply` imports it, and
-`simpledecide` for the decision of a revision (`find_decision`, `start`).
+`simplestory`, `uncommitted`, `watch`, `watchdog` and `worktree`. `changeapply` imports it,
+`simpledecide` for the decision of a revision and the start of a batch (`find_decision`, `start`,
+`begin`, `run_started`), and `conductsimple` for its end (`release`).
 """
 from pathlib import Path
 from typing import NamedTuple
 
 from . import (
     changecheck, changeresume, changes, common, conductfail, conductheal, conductprompt, conductrec,
-    control, decide, decidejob, designmove, flows, guard, uncommitted, watchdog, worktree)
+    control, decide, decidejob, designmove, flows, guard, simplestory, uncommitted, watchdog,
+    worktree)
 from .changeresume import end_decisions, release
-from .simplestory import name_of
+from .simplestory import name_of, SIMPLE_ID
 from .watch import answer_pending
 
 EVENT = 'plan-change'
 COPIES = 'changes'  # <flow folder>/changes/<change id>/<story id>.md: the plan before the change
-MESSAGE = 'docs(plan): apply change request {ref} to story {sid}'
+MESSAGE = 'docs(plan): apply change request {ref} to {name}'  # the name: `story 3`, `the flow`
 DROP = 'Drop the change'  # an answer to the question of the model that refuses the change
 STOP_REASON = 'the run stops for the change requests '  # then the ids of the batch
 NO_MODEL_RAN = ('interrupted', 'quiet')  # a decision that ended before its model started
@@ -95,6 +104,12 @@ class Work(NamedTuple):
     def subject(self):
         return {'story': self.sid, 'file': self.rel}
 
+    @property
+    def commits(self):
+        """False for the plan of a simple flow with no run yet: it is in the checkout of the user,
+        on the base branch. The run commits it on its own branch."""
+        return self.run or self.sid != SIMPLE_ID
+
     def ref(self, cid):
         return changes.ref_of(self.flow, cid)
 
@@ -102,9 +117,15 @@ class Work(NamedTuple):
 def work_of(flow, sid, step, story, run):
     """The `Work` of the story, or None when it has no worktree or no plan in it. The runner follows
     a plan that a model gave the other date form, so the file can have that name. That name can be a
-    link too, so it gets the check of the first one: no file of another folder is the plan."""
-    wt = step.get('worktree')
-    rel = conductheal.inside(wt, story['plan_file']) if wt and Path(wt).is_dir() else None
+    link too, so it gets the check of the first one: no file of another folder is the plan. The run
+    of a simple flow has the plan where `simplestory.plan_path` finds it. With no run, its plan
+    stays the file of the story record, also one that the user gave from another folder."""
+    wt, plan = step.get('worktree'), story['plan_file']
+    if sid == SIMPLE_ID:
+        if not run:
+            return Work(flow, sid, wt, plan, False) if wt and plan else None
+        plan = step.get('plan')
+    rel = conductheal.inside(wt, plan) if wt and Path(wt).is_dir() else None
     if not rel:
         return None
     names = [conductheal.inside(wt, path.as_posix())
@@ -118,12 +139,12 @@ def work_of(flow, sid, step, story, run):
 def to_run(conductor, info, sid, left):
     """RUN: one step of the batch of a running run. left: the open changes of the story, oldest
     first."""
-    flow, step = conductor.flow, info['steps'][sid]
+    flow, step = conductor.flow, simplestory.step_of(info, sid)
     rec = conductrec.read(flow)
     entry, story = conductrec.change(rec, sid), conductrec.story(rec, sid)
     work = work_of(flow, sid, step, story, True)
     if entry['phase'] is None:
-        stop_run(flow, sid, guard.newest(story['run_session'] or step['session']), left)
+        stop_run(flow, sid, guard.newest(story['run_session'] or step['session']), left, work)
     elif entry['phase'] == 'stopping':
         wait_stop(flow, sid, left, entry, rec)
     elif entry['phase'] in changeresume.PHASES:
@@ -136,19 +157,24 @@ def to_run(conductor, info, sid, left):
 
 def to_plan_ready(conductor, info, sid, left):
     """PLAN_READY: the plan is final and no run started, so there is no stop and no resume. The
-    conductor starts the run after the batch."""
-    flow, step = conductor.flow, info['steps'][sid]
+    conductor starts the run after the batch. A simple flow asks its implement question again
+    first: `conductsimple` ends the batch then."""
+    flow, step = conductor.flow, simplestory.step_of(info, sid)
     rec = conductrec.read(flow)
     entry, story = conductrec.change(rec, sid), conductrec.story(rec, sid)
-    if story['stage'] != 'run':
+    if story['stage'] != 'run' and sid != SIMPLE_ID:
         return  # its plan check comes first, in this pass
     work = work_of(flow, sid, step, story, False)
     if entry['phase'] is None:
-        begin(flow, sid, left, 'revising', None)
+        begin(flow, sid, left, 'revising', None, work)
     elif run_started(flow, sid, step, story):  # by hand
         start_over(work, flow, sid, entry, left)
         return
-    if revise(work, flow, sid, left):
+    if not revise(work, flow, sid, left):
+        return
+    if sid == SIMPLE_ID:
+        conductrec.update_change(flow, sid, phase='committed')
+    else:
         release(flow, sid)
 
 
@@ -192,9 +218,12 @@ def forget(work, flow, sid, entry, ids):
 
 # the batch ---------------------------------------------------------------------------------------
 
-def begin(flow, sid, left, phase, session):
+def begin(flow, sid, left, phase, session, work):
+    """Start the batch of the changes left. Each decision of the plan that is there now is older
+    than the batch, so it belongs to none of its changes (`last`)."""
+    last = find_decision(work, None) if work else None
     conductrec.update_change(flow, sid, batch=[view['id'] for view in left], phase=phase,
-                             session=session, done=[])
+                             session=session, done=[], **({'last': last} if last else {}))
     for view in left:
         mark_applying(flow, sid, view)
 
@@ -236,13 +265,13 @@ def mark_applying(flow, sid, view, task=None):
 
 # the stop of the run -----------------------------------------------------------------------------
 
-def stop_run(flow, sid, session, left):
+def stop_run(flow, sid, session, left, work):
     """Start a batch: the run stops after its task. The record comes first, so a kill before the
     stop never leaves a stopped run that nobody owns."""
     sdir = conductprompt.session_folder(session)
     if conductheal.state_of(session).get('stop_after') or watchdog.stop_request(sdir):
         return  # the user stops this run: the changes wait for its resume
-    begin(flow, sid, left, 'stopping', session)
+    begin(flow, sid, left, 'stopping', session, work)
     send_stop(flow, sid, session, stop_reason(conductrec.read(flow), sid))
 
 
@@ -256,7 +285,7 @@ def send_stop(flow, sid, session, reason):
                              by='autopilot', reason=reason)
     except conductheal.FAILED_STARTS:
         return  # it ended, or another command moves it: the next pass looks again
-    note(flow, f'the run {session} of story {sid} stops after its task', reason)
+    note(flow, f'the run {session} of {name_of(sid)} stops after its task', reason)
 
 
 def stop_sent(session, st, reason):
@@ -277,7 +306,7 @@ def wait_stop(flow, sid, left, entry, rec):
     status = st.get('status')
     if status == 'stopped' and st.get('stopped_after') and not changeresume.user_stopped(session):
         conductrec.update_change(flow, sid, phase='revising')
-        note(flow, f'the run {session} of story {sid} stopped after its task',
+        note(flow, f'the run {session} of {name_of(sid)} stopped after its task',
              'its plan gets the change requests now')
         return
     if status in ('stopped', 'failed'):  # the user stopped it, or `conductfail` owns it
@@ -330,7 +359,7 @@ def change_plan(work, view):
         if ref is None:
             if not work.path.is_file():
                 return refuse(work, cid, 'plan-check', PLAN_GONE, back=False)
-            lost = uncommitted.uncommitted_work(work.path)
+            lost = uncommitted.uncommitted_work(work.path) if work.commits else None
             if lost:
                 return refuse(work, cid, 'uncommitted', ', '.join(lost['tasks'])
                               + ' has all its boxes ticked but no commit', back=False)
@@ -448,14 +477,14 @@ def take(work, view):
     if made is None:
         if not copy.is_file():
             return refuse(work, cid, 'lost-work', f'the copy {copy} of the old plan is gone, so '
-                          'nothing shows that each finished task is still there: the plan of the '
-                          'last commit is back')
+                          'nothing shows that each finished task is still there'
+                          + (': the plan of the last commit is back' if work.commits else ''))
         reason, why = changecheck.problem_of(text_of(copy), text_of(work.path), work.path)
         if reason:
             return refuse(work, cid, reason, why)
         common.crash_point('change.revised')
         try:
-            made = commit(work, cid)
+            made = commit(work, cid) if work.commits else None
         except flows.FlowError as exc:
             designmove.git(work.wt, 'reset', '-q', '--', work.rel)  # out of the index again
             return refuse(work, cid, 'uncommitted', str(exc))
@@ -465,8 +494,8 @@ def take(work, view):
         mark_applying(flow, work.sid, view, task)
     else:
         changes.mark(flow, cid, 'applied', work.sid, task=task)
-    note(flow, f'the plan of story {work.sid} has the change {work.ref(cid)}: commit {made[:12]}',
-         'a change request of the user')
+    note(flow, f'the plan of {name_of(work.sid)} has the change {work.ref(cid)}'
+               + (f': commit {made[:12]}' if made else ''), 'a change request of the user')
     entry = conductrec.change(conductrec.read(flow), work.sid)
     conductrec.update_change(flow, work.sid, done=entry['done'] + [cid])
     return True
@@ -492,10 +521,12 @@ def copy_of(work, cid):
 
 def restore(work, cid):
     """Write the copy back when the plan differs from it. The copy is gone: the plan of the last
-    commit, because nobody checked the edit of the model."""
+    commit, because nobody checked the edit of the model. A plan in the checkout of the user stays
+    as it is then: the last commit may not have the work of the user."""
     copy = copy_of(work, cid)
     if not copy.is_file():
-        designmove.git(work.wt, 'checkout', '-q', 'HEAD', '--', work.rel)
+        if work.commits:
+            designmove.git(work.wt, 'checkout', '-q', 'HEAD', '--', work.rel)
         return
     data = copy.read_bytes()
     if not work.path.is_file() or work.path.read_bytes() != data:
@@ -507,9 +538,12 @@ def text_of(path):
 
 
 def task_in(work, cid, made):
-    """The task number of the change: the copy of the old plan against the plan of its commit."""
-    code, new = designmove.git(work.wt, 'show', f'{made}:{work.rel}')
+    """The task number of the change: the copy of the old plan against the plan of its commit
+    (made), or against the plan now when it has no commit."""
     copy = copy_of(work, cid)
+    if not made:
+        return changecheck.changed_task(text_of(copy), text_of(work.path))
+    code, new = designmove.git(work.wt, 'show', f'{made}:{work.rel}')
     return changecheck.changed_task(text_of(copy), new) if code == 0 and copy.is_file() else None
 
 
@@ -518,11 +552,13 @@ def task_in(work, cid, made):
 def message_of(work, cid):
     """The fixed commit message. It has the flow and the story: a merged story brings its commits
     to the branch of a later one."""
-    return MESSAGE.format(ref=work.ref(cid), sid=work.sid)
+    return MESSAGE.format(ref=work.ref(cid), name=name_of(work.sid))
 
 
 def made_before(work, cid):
     """The commit of this change on the branch of the story, or None."""
+    if not work.commits:
+        return None
     message = message_of(work, cid)
     code, out = designmove.git(work.wt, 'log', '--format=%H%x09%s', '--fixed-strings',
                                f'--grep={message}', 'HEAD', '--', work.rel)

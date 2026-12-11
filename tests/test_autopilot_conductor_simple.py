@@ -1,5 +1,6 @@
 """conductsimple: the passes of the conductor over a SIMPLE flow (Story 15), the stage `plan`.
-The stages `explain` and `decide` are in test_autopilot_simple_decide.
+The stages `explain` and `decide` are in test_autopilot_simple_decide, and the change requests of
+the user are in test_autopilot_simple_changes.
 
 The classes start no process. They call `Conductor.step` in this process over a SIMPLE flow.
 `plancmd.start_plan` is a fake that writes the session folder by hand, as the supervisor does. A
@@ -54,7 +55,7 @@ class SimpleCase(prompt_tests.PromptCase):
         # the flow of DecideCase is a simple one: no complex flow and no design session
         super(prompt_tests.PromptCase, self).setUp()
         default_policy(self)
-        self.ids, self.plans = [SID, SID2], []
+        self.ids, self.plans, self.blocks = [SID, SID2], [], []
         for target, name, value in (
                 (plancmd, 'start_plan', self.fake_plan),
                 (flowcmd, 'stop_session', self.fake_stop),
@@ -72,10 +73,11 @@ class SimpleCase(prompt_tests.PromptCase):
     # the fakes ----------------------------------------------------------------------------------
 
     def fake_plan(self, flow, sid, cli_args=(), max_restarts=2, report=False, desc=None,
-                  no_context=False):
+                  no_context=False, block=''):
         """`plancmd.start_plan` with no story: a plan session of the flow with no `step`."""
         self.assertEqual((flow, sid, report), (self.flow, None, False))
         self.plans.append({'desc': desc, 'cli_args': list(cli_args), 'cwd': Path.cwd().resolve()})
+        self.blocks.append(block)  # the change requests of the user
         return self.plan_session(self.ids.pop(0), target=desc)
 
     def plan_session(self, name, **meta):

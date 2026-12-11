@@ -23,7 +23,7 @@ def plan_prompt(desc, repo, no_context=False):
 
 
 def start_plan(flow, sid, cli_args=(), max_restarts=2, report=False, desc=None,
-               no_context=False):
+               no_context=False, block=''):
     """Start the runner's plan creation (--plan) of story sid of flow, or of desc with no story
     (sid None): a session of kind plan. Returns the session id.
 
@@ -31,13 +31,13 @@ def start_plan(flow, sid, cli_args=(), max_restarts=2, report=False, desc=None,
     (SystemExit), which the caller catches. The checks come in the order of `plan`: the
     refusal of the flow, the story description, then the setup gate. desc replaces the brief
     of the story. The runner also gets the changes that the story applied (`story_block`), and with
-    no conductor at work the open ones too (`take_open`). The target of the session does not hold
-    them: it is an output, and the launcher and the watchdog compare it. The defaults are
-    the ones of `plan`."""
+    no conductor at work the open ones too (`take_open`). A simple flow has no story here: its
+    caller gives them (block). The target of the session does not hold them: it is an output, and
+    the launcher and the watchdog compare it. The defaults are the ones of `plan`."""
     cli_args = list(cli_args)
     sessions.refuse_launch(flow)
     repo = common.git_root()
-    step_extra, block = {}, ''
+    step_extra = {}
     if sid is not None:
         if not flow:
             die('--step needs --flow: the step belongs to the design of a flow')

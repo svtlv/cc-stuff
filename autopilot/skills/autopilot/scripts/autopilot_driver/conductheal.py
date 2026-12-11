@@ -161,10 +161,10 @@ def stop_old(flow, sid, session, why=None):
         return True
     newest = guard.newest(session)
     st = state_of(newest)
-    folder = conductprompt.session_folder(newest)
+    folder, name = conductprompt.session_folder(newest), simplestory.name_of(sid)
 
     def refused(exc):
-        text = f'the conductor could not stop the session {newest} of story {sid}'
+        text = f'the conductor could not stop the session {newest} of {name}'
         if not conductprompt.logged(flow, kind='note', text=text, session=newest):  # once
             conductprompt.note(flow, text, common.one_line(exc)[:300], session=newest)
         return False
@@ -177,7 +177,7 @@ def stop_old(flow, sid, session, why=None):
             return refused(exc)
         return True
     if registering(newest, st):
-        text = f'the supervisor of the session {newest} of story {sid} may still register'
+        text = f'the supervisor of the session {newest} of {name} may still register'
         if not conductprompt.logged(flow, kind='note', text=text, session=newest):  # once
             conductprompt.note(flow, text, 'the conductor waits before it stops the session',
                                session=newest)
@@ -190,20 +190,20 @@ def stop_old(flow, sid, session, why=None):
     try:
         refuse_orphan(folder, st)
         done = control.stop_session(folder, by='conductor',
-                                    reason=why or f'story {sid} is queued again: its old work '
-                                                  'is superseded')
+                                    reason=why or f'{name} is queued again: its old work is '
+                                                  'superseded')
         # the supervisor can die while the stop runs, after the state above was read: it can
         # also save the pid of a runner that the stop did not see. An account switch can replace
         # the session during the stop: the stop then follows it, so check that one too
         after = guard.newest(newest)
-        for name in dict.fromkeys([newest, after, (done or {}).get('session') or newest]):
-            where = conductprompt.session_folder(name)
-            latest = state_of(name)
+        for one in dict.fromkeys([newest, after, (done or {}).get('session') or newest]):
+            where = conductprompt.session_folder(one)
+            latest = state_of(one)
             refuse_orphan(where, latest)
             refuse_live_child(where, latest)
     except FAILED_STARTS as exc:
         return refused(exc)
-    conductprompt.note(flow, f'the conductor stopped the session {newest} of story {sid}',
+    conductprompt.note(flow, f'the conductor stopped the session {newest} of {name}',
                        why or 'the story is queued again: the new plan session replaces it')
     return True
 

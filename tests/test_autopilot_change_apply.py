@@ -25,7 +25,7 @@ from autopilot_driver import (  # noqa: E402
     answers, changeapply, changes, common, conductheal, conductprompt, conductrec, conductstory,
     decide, flows, plancmd, questions, sessions, steps, supervisor, timing)
 from autopilot_driver.changeapply import (  # noqa: E402
-    PLAN_READY, PLAN_SESSION, REFUSED, RUN, TEXT, WAIT, Session, target_of)
+    PLAN_READY, PLAN_SESSION, REFUSED, RUN, TEXT, WAIT, Session, simple_target, target_of)
 import test_autopilot_conductor_story as story_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import CHOICE, SID, FakeProc, Killed  # noqa: E402
 
@@ -93,6 +93,49 @@ class Target(unittest.TestCase):
                    ('active', 'running', 'run', Session('stopped', asked=True)),
                    ('active', 'running', 'run', Session('running', asked=True)),
                    ('active', 'running', None))  # the conductor did not start it
+
+
+class SimpleTarget(unittest.TestCase):
+    """simple_target: the path of the one story of a simple flow."""
+
+    def check(self, path, *cases, reason=None, given=False):
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertEqual(simple_target(*case, given=given), (path, reason))
+
+    def test_the_end_of_the_flow_refuses(self):
+        self.check(REFUSED, ('done', 'done', 'publish'), ('done', 'done', None),
+                   reason='story-merged')
+        self.check(REFUSED, ('stopping', 'queued', None), ('stopping', 'planning', 'decide'),
+                   ('stopping', 'running', 'run', Session('running')), reason='flow-stopping')
+        self.check(REFUSED, ('active', 'running', 'publish'),
+                   ('active', 'running', 'run', Session('done')), reason='run-finished')
+        self.check(WAIT, ('stopped', 'running', 'run', Session('running')))
+
+    def test_the_plan_stage(self):
+        self.check(TEXT, ('active', 'planning', 'plan', Session()))
+        self.check(PLAN_SESSION, ('active', 'planning', 'plan', Session('waiting', 'draft')))
+        self.check(WAIT, ('active', 'planning', 'plan', Session('running')),
+                   ('active', 'planning', 'plan', Session('done')),  # its plan check comes first
+                   ('active', 'planning', 'plan', Session(asked=True)))
+
+    def test_a_given_plan_has_no_text(self):
+        self.check(WAIT, ('active', 'planning', 'plan', Session()), given=True)
+        self.check(RUN, ('active', 'running', 'run', Session('running')), given=True)
+
+    def test_a_ready_plan_waits_for_the_question_and_a_run_takes_the_change(self):
+        self.check(WAIT, ('active', 'planning', 'explain'), ('active', 'planning', 'decide'),
+                   ('active', 'planning', 'run', Session()),
+                   *(('active', 'running', 'run', Session(status)) for status in (
+                       'starting', 'waiting', 'stopped', 'failed')))
+        self.check(RUN, ('active', 'running', 'run', Session('running')))
+
+    def test_a_batch_goes_on_at_the_implement_question_and_in_the_run(self):
+        for stage, state, held in (('explain', 'planning', True), ('decide', 'planning', True),
+                                   ('run', 'running', True), ('publish', 'running', False)):
+            with self.subTest(stage=stage):
+                self.assertEqual(changeapply.holds('active', state, stage), held)
+                self.assertFalse(changeapply.holds('stopping', state, stage))
 
 
 class RouteCase(story_tests.StoryCase):
