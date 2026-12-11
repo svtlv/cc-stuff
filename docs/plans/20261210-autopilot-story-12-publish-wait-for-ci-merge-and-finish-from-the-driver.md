@@ -245,6 +245,7 @@ Settled open question (recorded in the epic in the last task):
 - A merge conflict is work left for `flowdone.flow_finished` while the conductor did not end. Before, an early draft pull request of the epic stopped the fix cycle with no message.
 - A decision in the state `checking` looks up the checks once in `ciwait.POLL_S`, not in each pass.
 - A story whose publish did not end goes back to `ran` before the merge. A requeue removes the old `conflicts`.
+- Before the merge, the conductor compares the story branch on the remote with the published commit. Before, a fix that the user pushed from another clone made the checks pass, and the merge took the older commit with the failed checks. Now the story goes back to `ran`, and the conductor fast-forwards to the fix, publishes it and waits for its checks (new module `conductpush.py`: `pushed_elsewhere`, `fast_forward`).
 - `conductor.py` has a new help text and docstring only. No line of Story 13 is near them.
 
 ## Post-Completion

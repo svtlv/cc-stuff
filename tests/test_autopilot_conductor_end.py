@@ -23,9 +23,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    ciwait, common, conductci, conductend, conductfix, conductprompt, conductrec, control,
-    decide, decidejob, epicmerge, flowdone, flows, flowtext, flowwatch, journal, publish,
-    questions, steps, wake)
+    ciwait, common, conductci, conductend, conductfix, conductprompt, conductpush, conductrec,
+    control, decide, decidejob, epicmerge, flowdone, flows, flowtext, flowwatch, journal, publish,
+    questions, remotes, steps, wake)
 from test_autopilot import python_tool  # noqa: E402
 import test_autopilot_conductor_fail as fail_tests  # noqa: E402  (no test runs twice)
 import test_autopilot_handoff as handoff_tests  # noqa: E402  (the fake gh)
@@ -72,6 +72,7 @@ class EndCase(fail_tests.FailCase):
                 mock.patch.object(publish, 'publish_run', self.fake_publish_run),
                 mock.patch.object(epicmerge, 'merge_step', self.fake_merge_step),
                 mock.patch.object(steps, 'publish_epic', self.fake_publish_epic),
+                mock.patch.object(remotes, 'remote_sha', self.fake_remote_sha),
                 mock.patch.object(wake, 'deliver', self.deliver),
                 mock.patch.object(sys, 'stdout', io.StringIO())):  # the log of the conductor
             patcher.start()
@@ -123,6 +124,12 @@ class EndCase(fail_tests.FailCase):
             drop=('pr_skipped',) if pr else ('pr',))
         common.emit({'step': sid, 'pushed': True, 'pr': pr and {'url': pr},
                      'skipped': None if pr else NO_GH})
+
+    def fake_remote_sha(self, folder, remote, branch):
+        """The commit of a story branch on the remote: what the last publish pushed."""
+        [step] = [s for s in flows.load_flow(self.flow)['steps'].values()
+                  if s.get('branch') == branch]
+        return step.get('published_sha') or ''
 
     def clean(self, sid):
         """The cleanup of a merged story: it is complete, or `self.kept` says why not."""
@@ -747,6 +754,111 @@ class Checks(EndCase):
         self.advance()
         self.advance()
         self.assertEqual((self.stage(), self.story()['ci']['url']), ('merge', request('1', 99)))
+
+
+class PushedElsewhere(EndCase):
+    """A commit that is on the remote only: the checks of the request belong to it, and the merge
+    takes the published commit. The remote of story 1 is a real bare repository here."""
+
+    REAL = staticmethod(remotes.remote_sha)
+
+    def setUp(self):
+        super().setUp()
+        self.ran()
+        self.old = self.commit('1')
+        self.wt, self.branch = self.worktree('1'), self.step_info()['branch']
+        self.bare, self.clone = (Path(self.tmp.name) / n for n in ('story.git', 'clone'))
+        self.git(self.wt, 'init', '-q', '--bare', str(self.bare))
+        self.git(self.wt, 'remote', 'add', 'origin', str(self.bare))
+        self.git(self.wt, 'push', '-q', 'origin', self.branch)
+        self.edit_flow_json(self.flow, epic=dict(EPIC, worktree=str(self.wt)))
+        patcher = mock.patch.object(remotes, 'remote_sha', self.REAL)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.advance()
+        self.assertEqual((self.stage(), self.step_info()['published_sha']), ('ci', self.old))
+
+    def user_pushes(self):
+        """The user pushes a fix from another clone; its commit."""
+        self.git(self.wt, 'clone', '-q', '-b', self.branch, str(self.bare), str(self.clone))
+        (self.clone / 'fix.txt').write_text('fix', encoding='utf-8')
+        self.git(self.clone, 'add', 'fix.txt')
+        self.git(self.clone, 'commit', '-qm', 'fix')
+        self.git(self.clone, 'push', '-q', 'origin', self.branch)
+        return self.git(self.clone, 'rev-parse', 'HEAD')
+
+    def merges_only(self, fix):
+        """The story publishes the fix, waits for its checks and merges it, with no question."""
+        self.assertEqual((self.stage(), self.story()['ci'], self.merges), ('ran', None, []))
+        self.advance()
+        self.assertEqual((self.stage(), self.step_info()['published_sha'], len(self.publishes)),
+                         ('ci', fix, 2))
+        self.assertEqual(self.git(self.wt, 'rev-parse', self.branch), fix)
+        self.advance()
+        self.advance()
+        self.assertEqual([m[1] for m in self.merges], [fix])
+        self.assertEqual(self.open_questions(), [])
+
+    def test_the_fix_of_the_user_is_merged_and_not_the_commit_that_failed(self):
+        self.checks_fail()
+        with mock.patch.object(decidejob, 'MAX_FLOW_STARTS', 0):
+            self.advance()
+            fix = self.user_pushes()
+            self.checks_pass()
+            self.answer(self.asked(CI), TRY_AGAIN)
+            self.advance()
+            self.advance()
+        self.merges_only(fix)
+
+    def test_try_the_decision_again_takes_the_fix_of_the_user_too(self):
+        self.checks_fail()
+        self.advance()
+        qid = self.model_gives_up(self.newest(CI))
+        self.advance()
+        fix = self.user_pushes()
+        self.checks_pass()
+        self.choose(qid, RETRY)
+        self.advance()
+        self.merges_only(fix)
+
+    def test_a_branch_that_cannot_fast_forward_asks_and_merges_nothing(self):
+        fix = self.user_pushes()
+        (self.wt / 'fix.txt').write_text('the own text of the worktree', encoding='utf-8')
+        self.advance()
+        self.advance()
+        q = self.asked('publish')
+        self.assertIn(f'{fix[:12]} of {self.branch}', self.notes(
+            'the conductor could not publish story 1')[0]['reason'])
+        self.assertEqual((self.git(self.wt, 'rev-parse', 'HEAD'), self.merges), (self.old, []))
+        (self.wt / 'fix.txt').unlink()  # the user removes the cause
+        self.answer(q, TRY_AGAIN)
+        self.advance()
+        self.merges_only(fix)
+
+    def test_a_worktree_on_another_branch_is_not_changed(self):
+        self.user_pushes()
+        self.git(self.wt, 'checkout', '-q', '-b', 'other')
+        self.advance()
+        self.advance()
+        self.asked('publish')
+        self.assertEqual((self.git(self.wt, 'rev-parse', 'other'), self.merges), (self.old, []))
+
+    def test_a_remote_that_git_cannot_read_merges_nothing(self):
+        with mock.patch.object(remotes, 'remote_sha', return_value=None):
+            self.advance()
+            self.assertEqual((self.stage(), self.merges), ('ran', []))
+            self.advance()
+        q = self.asked('publish')
+        self.answer(q, TRY_AGAIN)
+        for _ in range(4):
+            self.advance()
+        self.assertEqual(([m[1] for m in self.merges], len(self.publishes)), ([self.old], 1))
+
+    def test_a_branch_that_the_host_deleted_holds_no_merge(self):
+        self.git(self.wt, 'push', '-q', 'origin', f':{self.branch}')
+        self.checks(state='MERGED')
+        self.advance()
+        self.assertEqual(self.stage(), 'merge')
 
 
 class Merges(EndCase):
@@ -1601,7 +1713,7 @@ class Texts(unittest.TestCase):
 
     def test_a_branch_that_git_cannot_read_counts_as_published(self):
         for step in ({}, {'worktree': '/no/such/folder', 'branch': 'b', 'published_sha': 's'}):
-            self.assertFalse(conductend.unpublished(step))
+            self.assertFalse(conductpush.unpublished(step))
 
 
 if __name__ == '__main__':

@@ -28,8 +28,9 @@ Rules:
 - A kill at any point does nothing twice. `publish_run` and `merge_step` are journaled, and each
   pass reads `flow.json` again: a publish of the newest run that ended (`published`) is skipped,
   and a `done` story merges no more. The stage and the CI record change in one write.
-- The merge takes the published commit. A branch with another commit (`unpublished`: a fix that was
-  pushed by hand) goes back to `ran`: a publish, and the checks of that commit.
+- The merge takes the published commit. A branch with another commit (a fix that was pushed by
+  hand), here or only on the remote (`conductpush`), goes back to `ran`: a publish, and the checks
+  of that commit.
 - A newer run of the story replaces the work: the story goes back to the stage `run`. It, a requeue
   and an end with no merge stop the fix model and cancel the open question (`release`).
 - A refused publish or merge, a CI result that is no pass and no failure, and the end of a fix cycle
@@ -46,8 +47,8 @@ Rules:
   variable in the environment of a user never stops a real flow at `ran`.
 
 Layer: it imports `ciwait`, `common`, `conductci`, `conductfix`, `conductpr`, `conductprompt`,
-`conductrec`, `decide`, `epicmerge`, `flowdone`, `flows`, `journal`, `publish`, `questions`,
-`readiness`, `steps` and `watchdogjob`. Only `conductstory` imports it.
+`conductpush`, `conductrec`, `decide`, `epicmerge`, `flowdone`, `flows`, `journal`, `publish`,
+`questions`, `steps` and `watchdogjob`. Only `conductstory` imports it.
 """
 import argparse
 import contextlib
@@ -58,8 +59,8 @@ import os
 import sys
 
 from . import (
-    ciwait, common, conductci, conductfix, conductpr, conductprompt, conductrec, decide, epicmerge,
-    flowdone, flows, journal, publish, questions, readiness, steps, watchdogjob)
+    ciwait, common, conductci, conductfix, conductpr, conductprompt, conductpush, conductrec,
+    decide, epicmerge, flowdone, flows, journal, publish, questions, steps, watchdogjob)
 
 SWITCH = 'AUTOPILOT_END_STAGES'  # test only: `off` switches the end stages off
 STAGES = ('ran', 'ci', 'merge')  # the stages of a story after its run
@@ -281,19 +282,15 @@ def published(flow, sid, step, session):
         and not open_op(flow, 'publish', sid)
 
 
-def unpublished(step):
-    """True when the tip of the story branch is not the published commit. False when Git cannot
-    tell."""
-    wt = step.get('worktree')
-    tip = readiness.branch_tip(wt, step.get('branch')) if wt and os.path.isdir(wt) else None
-    return bool(tip) and tip != step.get('published_sha')
-
-
 def publish_stage(conductor, sid, step, story, info):
     """The stage `ran`: publish the run once, then wait for its checks, or merge when there is
     nothing to wait for."""
     flow, session = conductor.flow, story['run_session']
-    if not published(flow, sid, step, session) or unpublished(step):
+    if published(flow, sid, step, session) and not conductpush.unpublished(step):
+        problem = conductpush.fast_forward(flow, sid, step)
+        if problem:
+            return refused(conductor, sid, 'publish', problem)
+    if not published(flow, sid, step, session) or conductpush.unpublished(step):
         out, problem = publish_story(flow, sid, session, step.get('worktree'))
         step = step_of(flow, sid)
         if not problem and not published(flow, sid, step, session):
@@ -340,9 +337,10 @@ def ci_stage(conductor, sid, step, story, info):
 
 def to_merge(flow, sid, step, story, why, **fields):
     """The stage `merge` after the checks (fields: more record fields of the same write). A branch
-    with a commit that no publish recorded, or a publish that did not end (a kill before its
-    request), goes back to `ran`: its checks must pass first."""
-    if unpublished(step) or not published(flow, sid, step, story['run_session']):
+    with a commit that no publish recorded, also one that is only on the remote, or a publish that
+    did not end (a kill before its request), goes back to `ran`: its checks must pass first."""
+    if conductpush.unpublished(step) or not published(flow, sid, step, story['run_session']) \
+            or conductpush.pushed_elsewhere(flow, step):
         conductrec.update_story(flow, sid, stage='ran', **renewed(story))
         note(flow, f'story {sid} has a commit that is not published: the conductor publishes it',
              'the merge takes the published commit and its request, so its checks must run first')
