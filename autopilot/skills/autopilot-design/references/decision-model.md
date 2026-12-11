@@ -91,12 +91,32 @@ file first, then do the job.
   never changes the plan, the code or the scope of the story on its own. Only
   an answer of the user can name such a change. A `plan-change` job holds a
   change request of the user, and it changes the plan file only.
+- A simple flow has no epic: see "A Flow With No Epic".
 - A job of `ci-failed` or `merge-conflict` changes the code of the story and
   commits it on the story branch, as its section says. It never changes the
   scope of the story: its text, its `**Done when:**` line and its plan stay
   as they are. Only `AP publish` and `AP design merge` push, and nothing
   forces a push. At the end, the worktree of the story holds no change
   without a commit: such a change would stop the clean-up of the story.
+
+## A Flow With No Epic
+
+A simple flow is one story with no epic. `AP watch-status <session>` then
+shows `step: null`, and a job that names the story gives `story: simple`.
+The events `plan-prompt`, `review-choice`, `run-failed` and `plan-change`
+work the same, with these differences:
+
+| A section below says | In a simple flow it is |
+|---|---|
+| The story in the epic, its text and its `Done when` line | The flow task: the `target` of the plan session in `AP watch-status <session>`, or `task` in `AP flow status` when the job names that command |
+| The scope of the story | The flow task, and the `Overview` of the plan when the plan is there |
+| The worktree of the story | The folder where the model runs: the checkout of the flow, or the worktree of its run |
+| A newer run of the story | A newer run of the flow |
+| A change request of the user (`plan-change`), with an id that ends with `c<N>` | The same, before and during the run. The driver refuses it as the section says. Before the run, the user then gets the implement question again |
+| A change request of the user (`plan-change`), with an id that ends with `r<n>` | The text of the user for `Revise the plan`, before the run. Use this id in a note line. After `gave-up` the driver asks the user. After a second question the user gets the implement question again, with the plan as it is |
+
+Do not look for an epic in `docs/designs/`: each file there belongs to other
+work.
 
 ## Event `design-prompt`
 

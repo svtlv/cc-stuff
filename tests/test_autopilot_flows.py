@@ -1,7 +1,7 @@
 """Autopilot 2: flow state (flow.json), worker claims, step states and the shared state root."""
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import subprocess
 import sys
@@ -567,6 +567,19 @@ class FlowBaseline(FlowRepo):
         self.assertEqual(worktree.flow_baseline('flow-v1'), {'a': 'h'})
         self.assertIsNone(worktree.flow_baseline('flow-none'))
         self.assertIsNone(worktree.flow_baseline('../bad id'))
+
+
+class WorktreePath(unittest.TestCase):
+    """Git lists a worktree as C:/x on Windows: the driver keeps one form of it."""
+
+    def test_a_forward_slash_path_gets_the_form_of_windows(self):
+        with unittest.mock.patch.object(worktree, 'Path', PureWindowsPath):
+            self.assertEqual(worktree.os_path('C:/Users/me/ws/repo/Add-the-cache'),
+                             'C:\\Users\\me\\ws\\repo\\Add-the-cache')
+
+    def test_a_path_of_this_system_stays(self):
+        here = str(Path(__file__).resolve().parent)
+        self.assertEqual(worktree.os_path(here), here)
 
 
 if __name__ == '__main__':

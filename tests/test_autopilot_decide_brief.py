@@ -260,6 +260,82 @@ class PlanCount(BriefCase):
         self.assertEqual(found, 'flow stage stories, step stories')
 
 
+class SimpleFlow(FlowRepo):
+    """Story 15: the virtual story of a flow with no epic."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow = flows.start_flow('simple', 'Add caching', str(self.repo))['flow']
+        conductrec.update(self.flow, stage='run', step='story')
+
+    def edit(self, **fields):
+        common.write_json(flows.flow_file(self.flow), dict(flows.load_flow(self.flow), **fields))
+
+    def compose(self):
+        rec = {'flow': self.flow, 'ref': f'{self.flow}.d1', 'event': 'run-failed',
+               'story': 'simple', 'subject': {'story': 'simple', 'session': 's-run'},
+               'folder': str(self.repo)}
+        return decidebrief.compose(rec, flows.load_flow(self.flow), 'the run failed: boom')
+
+    def brief(self):
+        return blocks(self.compose()[0])
+
+    def test_each_block_of_an_event_of_the_story(self):
+        self.write(PLAN, TASKS)
+        conductrec.update_story(self.flow, 'simple', stage='run', plan_file=PLAN,
+                                run_session='s-run')
+        found = self.brief()
+        self.assertEqual(found['Ids'], 'session=s-run; story=simple')
+        self.assertEqual(found['Flow task'], 'Add caching (plan: Plan: Catalog)')
+        self.assertNotIn('Story section', found)
+        self.assertEqual(found['Stage'], 'flow stage run, step story, story simple stage run')
+        self.assertEqual(found['Done'], 'stories simple running; plan of story simple: '
+                                        '1 of 3 tasks done, 2 open')
+        self.assertEqual(self.compose(), self.compose())
+
+    def test_a_story_with_no_plan_yet(self):
+        conductrec.update_story(self.flow, 'simple', stage='plan')
+        found = self.brief()
+        self.assertEqual((found['Flow task'], found['Done']),
+                         ('Add caching', 'stories simple planning'))
+
+    def test_the_plan_is_found_in_the_run_worktree_and_in_completed(self):
+        self.write(PLAN, TASKS)  # the checkout keeps a copy with no new tick
+        wt = Path(self.tmp.name) / 'run-wt'
+        self.edit(run={'path': str(wt), 'branch': 'b', 'base': 'master'})
+        conductrec.update_story(self.flow, 'simple', stage='run', plan_file=PLAN,
+                                run_session='s-run')
+        ticked = TASKS.replace('- [ ] d', '- [x] d')
+        for rel in ('docs/plans/completed/20261210-story.md', PLAN):
+            with self.subTest(rel=rel):
+                (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+                (wt / rel).write_text(ticked, encoding='utf-8')
+                self.assertIn('2 of 3 tasks done, 1 open', self.brief()['Done'])
+                ticked = ticked.replace('# Plan: Catalog', '# Plan: Newer')
+        self.assertIn('(plan: Plan: Newer)', self.brief()['Flow task'])
+
+    def test_the_saved_title_stands_in_for_a_gone_plan(self):
+        conductrec.update_story(self.flow, 'simple', stage='publish', plan_file=PLAN,
+                                title='Cache the catalog')
+        self.assertEqual(self.brief()['Flow task'], 'Add caching (plan: Cache the catalog)')
+
+    def test_a_long_task_keeps_the_title(self):
+        self.edit(task='t' * 5000)
+        conductrec.update_story(self.flow, 'simple', stage='run', title='Cache ' + 'x' * 500)
+        found = self.brief()['Flow task']
+        self.assertEqual(len(found), decidebrief.STORY_CHARS)
+        self.assertIn(f'{changes.CUT} (plan: Cache xxx', found)
+
+    def test_a_secret_in_the_task_or_in_the_title_fails(self):
+        for task, title in (('api_key = s3cret-value', 'Cache'),
+                            ('Add caching', 'api_key: s3cret-value')):
+            with self.subTest(task=task):
+                self.edit(task=task)
+                conductrec.update_story(self.flow, 'simple', stage='run', title=title)
+                with self.assertRaises(decidebrief.BriefError):
+                    self.compose()
+
+
 class Changes(BriefCase):
     def asked(self, **kw):
         return self.brief(**kw)[changes.BLOCK]

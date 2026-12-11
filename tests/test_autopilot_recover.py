@@ -21,7 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, acctswitch, chataccount, cli, common, conductrec, delivery, flows, journal,
+    account, acctswitch, chataccount, cli, common, conductrec, delivery, flows, handoff, journal,
     questions, recover, recovertext, timing, uncommitted)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_resume as resumes  # noqa: E402
@@ -513,6 +513,44 @@ class SimpleFlow(Recover):
                    worker='plan-1-r1', worker_lives=False, replaces=['plan-1'])
         self.assertIn('is lost (its supervisor is gone, status running)', item['why'])
         self.assertEqual((item['brief']['session'], item['brief']['role']), (s, 'simple'))
+
+    def test_a_conductor_owns_the_flow_until_it_is_closed(self):
+        """The claim `driver` of the conductor of a SIMPLE flow (Story 15): no chat worker."""
+        self.claim(self.flow, 'driver', 'plan')
+        self.add_session(self.flow, 'plan')  # a lost session of the flow: the conductor has it
+        conductrec.update(self.flow, state='running', stage='plan')
+        on = unittest.mock.patch.object(timing, 'driver_steps', return_value=True)
+        for fields in ({}, {'publish': {'pr': 'https://example.invalid/pr/1'}}):
+            with self.subTest(fields=fields), on:
+                self.edit_flow_json(self.flow, **fields)
+                out = self.recover(self.flow)
+                self.assertEqual((out['items'], out['notes']), ([], []))
+                self.assertIn('its conductor runs it', out['why'])
+        with on:
+            conductrec.update(self.flow, refused='no progress')
+            self.assertIn('its conductor stopped (no progress)', self.none(self.flow))
+            self.edit_flow_json(self.flow, state='done')
+            self.assertEqual(self.none(self.flow), 'it is done')
+
+    def test_the_key_off_or_a_stopped_record_gives_the_old_item(self):
+        self.claim(self.flow, 'driver', 'plan')
+        conductrec.update(self.flow, state='running', stage='plan')
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=False):
+            self.check(self.one(self.flow), action='new-worker', stage='plan',
+                       replaces=['driver'])
+        conductrec.update(self.flow, state='stopped')
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True):
+            self.check(self.one(self.flow), action='new-worker', stage='plan',
+                       replaces=['driver'])
+
+    def test_the_claim_of_the_conductor_needs_no_handoff_worker(self):
+        for label, needed in (('driver', []), ('simple-1', ['simple-1'])):
+            with self.subTest(label=label):
+                flow = self.simple()
+                flows.claim(flow, label, 'plan')
+                info = self.flow_json(flow)
+                info['workers'][label]['handoff'] = {'question': 'q-gone', 'next': 'go on'}
+                self.assertEqual([h['worker'] for h in handoff.needed(flow, info, {})], needed)
 
     def test_a_lost_planning_session_with_a_question(self):
         self.claim(self.flow, 'plan-1', 'plan')

@@ -36,6 +36,8 @@ INTEGRATION = (
     # real Git repositories and a bare remote, real supervisors, decision sessions and commands
     'test_autopilot_conductor_end_git',
     'test_autopilot_conductor_kill',  # kills real conductors, then the watchdog pass restarts them
+    'test_autopilot_conductor_simple_kill',  # starts real conductors and kills them
+    'test_autopilot_conductor_simple_proc',  # starts a real conductor or runner and waits for it
     'test_autopilot_decision_kill',  # starts real supervisors and kills them
     'test_autopilot_designmove',  # a real Git repository for each test
     'test_autopilot_e2e',  # an epic end to end: fake runner, bare remote, fake gh
@@ -47,6 +49,10 @@ INTEGRATION = (
     'test_autopilot_recover',  # real operations that are killed, then recovered
     'test_autopilot_resume',  # restarts real sessions with a fake runner
     'test_autopilot_resume_kill',  # kills a supervisor, then resumes its session
+    # starts a real conductor or runner and waits for it: a kill in a publish, then a restart
+    'test_autopilot_simple_run_proc',
+    # end to end with real Git, a fake runner and a fake gh, like test_autopilot_e2e
+    'test_autopilot_simple_scenario',
     'test_autopilot_steps',  # many real Git repositories, worktrees and merges
     'test_autopilot_switch_run',  # an account switch under a real supervisor
     'test_autopilot_wake',  # real driver processes that are killed at a wake

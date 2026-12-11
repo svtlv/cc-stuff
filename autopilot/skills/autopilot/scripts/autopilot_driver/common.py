@@ -252,12 +252,13 @@ def run_quiet(argv, timeout=15, cwd=None, env=None, stderr=True, label=None):
     limit gives (None, TIMED_OUT): the caller tells the two apart with that constant.
 
     label: a child that finishes its work when this process is killed (run_child). Each
-    CHILD_WATCH callable learns its pid at the start, then comes crash point proc.<label>.started.
+    CHILD_WATCH callable learns its pid before it works, then comes crash point proc.<label>.started.
     """
     kwargs = dict(command_kwargs(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, **NO_WINDOW)
     try:
         if label:
-            code, out, err = run_child(kwargs, timeout, lambda pid: child_started(label, pid))
+            code, out, err = run_child(kwargs, timeout, lambda pid: child_started(label, pid),
+                                       lambda: crash_point(f'proc.{label}.started'))
         else:
             res = subprocess.run(**kwargs, capture_output=True, text=True, encoding='utf-8',
                                  errors='replace', timeout=timeout)
@@ -276,7 +277,6 @@ CHILD_WATCH = []  # callables(label, pid): Journal.step puts one here while its 
 def child_started(label, pid):
     for note in list(CHILD_WATCH):
         note(label, pid)
-    crash_point(f'proc.{label}.started')
 
 
 def command_kwargs(argv):

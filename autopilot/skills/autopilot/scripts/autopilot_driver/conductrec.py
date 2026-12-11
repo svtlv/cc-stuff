@@ -1,8 +1,8 @@
 """The conductor record of a flow (Story 4): `<flow folder>/conductor.json`.
 
-The conductor (`AP flow conduct`) runs the design stage of a complex flow with no worker and no
-chat. The record keeps each step that it did, so a conductor that starts again continues at the
-same step and asks no answered prompt again:
+The conductor (`AP flow conduct`) runs a complex or a simple flow with no worker and no chat. The
+record keeps each step that it did, so a conductor that starts again continues at the same step and
+asks no answered prompt again:
 
     pid, token      the conductor process and its start token (a pid used again is not it)
     state           running | waiting | done | stopped (done and stopped: nothing restarts it)
@@ -13,12 +13,15 @@ same step and asks no answered prompt again:
     check, explain  the `design check` verdict and the path of `epic-explain.md`
     review_qid      the design-review question
     ask             the open driver question of the conductor: {qid, why, session}
-    stories         story id: the story record of the story stages (Story 11, `story`):
-                        stage         worktree | plan | run | ran | ci | merge | ended
+    stories         story id: the story record of the story stages (Story 11, `story`); a simple
+                    flow has the one id `simplestory.SIMPLE_ID` (Story 15):
+                        stage         worktree | plan | run | ran | ci | merge | ended; of a
+                                      simple flow: plan | explain | decide | run | publish
                         plan_session  the plan session of the story (`guard.newest` follows it)
                         plan_file     the plan file of the done plan session
                         run_session   the run session of the story (`guard.newest` follows it)
-                        superseded    the plan sessions that `Plan again` replaced
+                        superseded    the plan sessions that `Plan again` replaced; of a
+                                      simple flow also the path of its given plan file
                         ask           the open driver question of the story: {qid, why, session}
                         limit_rule    the run that the rule `skip-review` started again
                         decision      the ref of the open decision of the story
@@ -31,6 +34,21 @@ same step and asks no answered prompt again:
                         fix           event (`ci-failed`, `merge-conflict`): its decision cycle,
                                       {refs: its decisions, answered, answer, base: the attempts
                                       of the cycles before, exhausted: the limit is reached}
+                    these fields are of a simple flow only:
+                        title, goal   of the plan, for the pull request when its file is gone
+                        places        the places that the implement question offers, in the order
+                                      of its options: {option, run_args, path, text}
+                        place         the one that the user, the timer or `decide = 0` chose
+                        explain       the path of the newest plan explanation
+                        question      the id of the newest implement question
+                        revisions     the rounds of the implement question that ended: one for
+                                      each `Revise the plan`
+                        revise        the open round of `Revise the plan` (`simpledecide`): {text:
+                                      what must change, ask: the question for it, ref: its
+                                      `plan-change` decision, after: the decision before it,
+                                      answer: [question, answer] that the decision applies}
+                        published     what the publish of the run gave, {pr, pushed, skipped}:
+                                      no second publish runs
     epic            the end of the epic (Story 12): {pr: its pull request, ask: the open driver
                     question of the epic step, {qid, why}}
     changes         story id: how far the conductor is with the change requests of the story
@@ -58,23 +76,24 @@ The record is in the state mirror (`mirror.MIRRORED`). Each change reads it agai
 lock and writes it with `write_json`.
 
 The watchdog (`conductwatch`) starts a lost conductor again: `pending` (work is left) and
-`restart_due` (work is left and no conductor lives). It counts each start with `count_restart`:
+`restart_due` (work is left and no conductor lives). `simplestory.has_work` is the rule for the
+kind and the state of the flow. The watchdog counts each start with `count_restart`:
 MAX_RESTARTS starts in a row that change no step field end the restarts (`refused`).
 
 `owns` tells the readers of the claims (`flow recover`, `handoff.needed`) that the claim `driver`
 is no chat worker: the conductor runs the parts of the flow, and the watchdog starts a lost one.
 
-Layer: it imports only `common`, `flows` and `timing`. The caller gives the test of a finished
-flow (`flowdone.flow_finished`) to `pending`, `restart_due` and `owns`, so this module stays below
-`flowdone`.
+Layer: it imports only `common`, `flows`, `simplestory` and `timing`. The caller gives the test of a
+finished flow (`flowdone.flow_finished`) to `pending`, `restart_due` and `owns`, so this module
+stays below `flowdone`.
 """
 import contextlib
 import json
 
-from . import common, flows, timing
+from . import common, flows, simplestory, timing
 from .common import now, read_json, write_json
 
-RECORD = 'conductor.json'
+RECORD = simplestory.RECORD
 LOCK = 'conductor-record.lock'  # the lock of a record change
 PROCESS_LOCK = 'conductor.lock'  # held while a conductor process runs
 LABEL = 'driver'  # the claim and lease label of the conductor
@@ -90,10 +109,15 @@ DEFAULTS = {'pid': None, 'token': None, 'state': 'running', 'stage': None, 'step
 # the step fields: a start of the conductor that changes none of them made no progress
 PROGRESS = ('state', 'stage', 'step', 'design_session', 'superseded', 'handled', 'check',
             'explain', 'review_qid', 'ask', 'stories', 'epic', 'changes')
-STORY_STAGES = ('worktree', 'plan', 'run', 'ran', 'ci', 'merge', 'ended')
+# `explain`, `decide` and `publish` are stages of a SIMPLE flow only
+STORY_STAGES = ('worktree', 'plan', 'explain', 'decide', 'run', 'ran', 'publish', 'ci', 'merge',
+                'ended')
 STORY_DEFAULTS = {'stage': 'worktree', 'plan_session': None, 'plan_file': None,
                   'run_session': None, 'superseded': [], 'ask': None, 'limit_rule': None,
-                  'decision': None, 'failed': {}, 'ci': None, 'fix': {}}
+                  'decision': None, 'failed': {}, 'ci': None, 'fix': {},
+                  # of a SIMPLE flow only
+                  'title': None, 'goal': None, 'places': [], 'place': None, 'explain': None,
+                  'question': None, 'revisions': 0, 'revise': None, 'published': None}
 CHANGE_PHASES = ('stopping', 'revising', 'committed', 'resuming')
 CHANGE_DEFAULTS = {'wanted': [], 'batch': [], 'phase': None, 'session': None, 'done': [],
                    'refs': {}, 'last': None, 'answered': {}}
@@ -203,16 +227,14 @@ def locked(flow):
 
 def pending(flow, finished, info=None):
     """The record when the conductor of the flow has work left, live or not, else None: an
-    active complex flow that is not quiet and not finished, and a record that is not `done` or
-    `stopped` and that the watchdog did not give up (`refused`).
+    active flow with work (`simplestory.has_work`: also a simple flow that is published but not
+    closed), and a record that is not `done` or `stopped` and that the watchdog did not give up
+    (`refused`).
 
     finished: `flowdone.flow_finished` of the flow; info: its flow.json, when the caller has it.
     """
-    if finished:
-        return None
     info = info if info is not None else flows.load_flow(flow)
-    if not isinstance(info, dict) or info.get('kind') != 'complex' \
-            or info.get('state') in flows.QUIET_STATES:
+    if not simplestory.has_work(info, finished):
         return None
     rec = read(flow)
     if rec is None or rec.get('state') in FINAL or rec.get('refused'):
@@ -224,11 +246,8 @@ def owns(flow, finished, info=None):
     """True when the conductor owns the work of the flow: `driver_steps` is on for its repository,
     and its record is not `done` or `stopped` (a live or lost conductor, also one that the
     watchdog gave up: `refused`). No chat worker starts for a part of such a flow."""
-    if finished:
-        return False
     info = info if info is not None else flows.load_flow(flow)
-    if not isinstance(info, dict) or info.get('kind') != 'complex' \
-            or info.get('state') in flows.QUIET_STATES:
+    if not simplestory.has_work(info, finished):
         return False
     rec = read(flow)
     return rec is not None and rec.get('state') not in FINAL \

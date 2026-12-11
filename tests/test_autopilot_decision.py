@@ -26,7 +26,7 @@ from autopilot_driver import (  # noqa: E402
     account, ciwait, cli, common, control, decide, decidecheck, decidecli, decidejob,
     decidelaunch,
     events, flows, flowwatch, grouped, launchlog, questions, recover, report, sessions,
-    sleepguard, supervisor, uncommitted, watchdog)
+    simplestory, sleepguard, supervisor, uncommitted, watchdog)
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 import test_autopilot_guard as guards  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot import python_tool  # noqa: E402
@@ -759,6 +759,12 @@ class Start(DecisionCase):
         self.assertIn(f"decision {rec['ref']} (event merge-conflict, story 2)",
                       self.assert_gave_up(rec, 'no-cli')['question'])
 
+    def test_the_question_does_not_name_the_virtual_story(self):
+        self.programs.clear()
+        rec = self.begin('run-failed', {'story': simplestory.SIMPLE_ID, 'session': 's1'})
+        self.assertIn(f"decision {rec['ref']} (event run-failed). Stop",
+                      self.assert_gave_up(rec, 'no-cli')['question'])
+
     def test_the_flow_budget(self):
         old = decide.decisions_dir(self.flow) / 'd1'
         common.write_json(old / 'decision.json', {
@@ -840,6 +846,20 @@ class Folder(DecisionCase):
                 self.assertEqual(decide.folder_of(self.flow, subject), str(wanted))
         self.edit_flow_json(self.flow, steps={'2': {'worktree': str(sub)}})  # no Git root
         self.assertEqual(decide.folder_of(self.flow, {'story': '2'}), str(self.repo.resolve()))
+
+    def test_the_folder_of_a_simple_flow(self):
+        """Story 15: the repository before the run, then the worktree of the run."""
+        subject, repo = {'story': simplestory.SIMPLE_ID}, str(self.repo.resolve())
+        self.assertEqual(decide.folder_of(self.flow, subject), repo)
+        run = self.other_repo('run')
+        self.edit_flow_json(self.flow, run={'path': str(run), 'branch': 'b', 'base': 'master'})
+        self.assertEqual(decide.folder_of(self.flow, subject), str(run))
+        self.make_session(self.flow, 's-run', repo=repo)  # the folder of its session comes first
+        self.assertEqual(decide.folder_of(self.flow, dict(subject, session='s-run')), repo)
+        shutil.rmtree(run)
+        self.assertEqual(decide.folder_of(self.flow, subject), repo)
+        self.edit_flow_json(self.flow, kind='complex')  # an epic has no such story
+        self.assertEqual(decide.folder_of(self.flow, subject), repo)
 
     def test_the_model_starts_in_the_worktree_and_the_folder_comes_back(self):
         worktree = self.other_repo('worktree')
@@ -1341,6 +1361,23 @@ class Checks(DecisionCase):
                     name, kind='run', step='2', status=status, pid=pid))
                 self.assert_kept(rec, 'fixed')
 
+    def test_fixed_run_failed_of_a_simple_flow(self):
+        """Story 15: its runs have no `step`."""
+        old = self.session('20261209-100000-run-b1b1', kind='run', status='failed')
+        subject = {'story': simplestory.SIMPLE_ID, 'session': old.name}
+        self.make_session(self.flow, '20261209-090000-run-b0b0', kind='run',
+                          created=common.now() - 600)
+        self.session('20261209-100100-plan-c1c1', kind='plan')
+        self.session('20261209-100100-run-c1c1', kind='run', step='2')
+        rec = self.outcome('run-failed', subject, 'fixed')
+        self.assertEqual((rec['story'], rec['subject'], rec['folder']),
+                         ('simple', subject, str(self.repo.resolve())))
+        self.assertIn('- story: simple\n', Path(rec['job']).read_text(encoding='utf-8'))
+        self.assert_failed(rec, 'no-run')
+        rec = self.outcome('run-failed', subject, 'fixed', then=lambda: self.session(
+            '20261209-100200-run-d1d1', kind='run'))
+        self.assert_kept(rec, 'fixed')
+
     def test_a_lost_newer_run_does_not_fix_the_failed_run(self):
         old = self.session('20261209-100000-run-b1b1', kind='run', step='2', status='failed')
         rec = self.outcome('run-failed', {'story': '2', 'session': old.name}, 'fixed',
@@ -1486,6 +1523,31 @@ class Checks(DecisionCase):
         self.assert_failed(rec, 'plan')
         rec = self.outcome('plan-change', subject, 'fixed',
                            then=lambda: self.write(PLAN_FILE, OPEN_PLAN + '- [ ] b\n'))
+        self.assert_kept(rec, 'fixed')
+
+    def test_fixed_plan_change_of_a_simple_flow(self):
+        """Story 15: the plan is in the checkout before the run, then in the worktree of the run."""
+        self.write(PLAN_FILE, OPEN_PLAN)
+        subject = {'story': simplestory.SIMPLE_ID, 'file': PLAN_FILE}
+        rec = self.outcome('plan-change', subject, 'fixed')
+        self.assert_failed(rec, 'unchanged')
+        self.assertEqual((rec['folder'], rec['file_sha']), (
+            str(self.repo.resolve()),
+            hashlib.sha256((self.repo / PLAN_FILE).read_bytes()).hexdigest()))
+        rec = self.outcome('plan-change', subject, 'fixed',
+                           then=lambda: self.write(PLAN_FILE, OPEN_PLAN + '- [ ] b\n'))
+        self.assert_kept(rec, 'fixed')
+        run = (Path(self.tmp.name) / 'run').resolve()
+        (run / PLAN_FILE).parent.mkdir(parents=True)
+        git(run, 'init', '-q')
+        (run / PLAN_FILE).write_text(OPEN_PLAN, encoding='utf-8')
+        self.edit_flow_json(self.flow, run={'path': str(run), 'branch': 'b', 'base': 'master'})
+        rec = self.outcome('plan-change', subject, 'fixed',  # the file of the checkout: no change
+                           then=lambda: self.write(PLAN_FILE, OPEN_PLAN + '- [ ] c\n'))
+        self.assert_failed(rec, 'unchanged')
+        rec = self.outcome('plan-change', subject, 'fixed', then=lambda: (
+            run / PLAN_FILE).write_text(OPEN_PLAN + '- [ ] c\n', encoding='utf-8'))
+        self.assertEqual(rec['folder'], str(run))
         self.assert_kept(rec, 'fixed')
 
     def add_question(self, **kw):

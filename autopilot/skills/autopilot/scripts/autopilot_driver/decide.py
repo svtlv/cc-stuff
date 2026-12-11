@@ -56,7 +56,7 @@ from pathlib import Path
 
 from . import (
     capabilities, ciwait, common, decidecheck, decidejob, decidelaunch, decideroute, docsconfig,
-    flows, gate, guard, hostenv, questions, routing, sessions)
+    flows, gate, guard, hostenv, questions, routing, sessions, simplestory)
 from .timing import load_policy
 
 DRIVER = 'driver'               # the sender of the driver question
@@ -168,15 +168,13 @@ def git_root_of(path):
 
 def folder_of(flow, subject, info=None):
     """The folder where the model of the event runs, or None: the first Git root of the
-    repository of the subject session, the worktree of the story and the flow repository."""
+    repository of the subject session, `simplestory.worktree_of` the story and the flow's own."""
     info = (flows.load_flow(flow) or {}) if info is None else info
     candidates = []
     meta = session_files(subject.get('session'))[0]
     if meta.get('flow') == flow:
         candidates.append(meta.get('repo'))
-    if subject.get('story'):
-        step = (info.get('steps') or {}).get(str(subject['story'])) or {}
-        candidates.append(step.get('worktree'))
+    candidates.append(simplestory.worktree_of(info, subject.get('story')))
     candidates.append(info.get('repo'))
     return next(filter(None, map(git_root_of, candidates)), None)
 
@@ -555,7 +553,8 @@ def settle(rec, outcome, problem=None):
 
 def question_text(rec):
     """The fixed text of the driver question: the ids only, never model or repository text."""
-    story = f", story {rec['story']}" if rec.get('story') else ''
+    sid = rec.get('story')  # the ref names the flow, so the virtual story needs no name
+    story = f', story {sid}' if sid and sid != simplestory.SIMPLE_ID else ''
     return (f"The decision model found no answer for decision {rec['ref']} "
             f"(event {rec['event']}{story}). Stop the story, or try the decision again?")
 

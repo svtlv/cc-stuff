@@ -52,7 +52,7 @@ module: `note`, `error_of`, `problem_of` and `driver_question` (the driver quest
 conductor, asked once: an open one with the same text is reused).
 
 Layer: it imports `answers`, `capabilities`, `changes`, `common`, `conductrec`, `conductrules`,
-`decide`, `flows`, `gate`, `patterns`, `questions`, `supervisor/` and `watch`.
+`decide`, `flows`, `gate`, `patterns`, `questions`, `simplestory`, `supervisor/` and `watch`.
 """
 import contextlib
 import hashlib
@@ -61,7 +61,7 @@ from typing import NamedTuple, Optional
 
 from . import (
     answers, capabilities, changes, common, conductrec, conductrules, decide, flows, gate,
-    questions)
+    questions, simplestory)
 from .patterns import PLAN_CONTINUE_Q, START_STORY_Q
 from .supervisor.prompts import fallback_answer
 from .watch import answer_lock, answer_pending
@@ -179,10 +179,10 @@ def problem_of(exc, output):
         else common.one_line(exc)[:ERROR_CHARS] or type(exc).__name__
 
 
-def driver_question(flow, text, options, reason, about=''):
+def driver_question(flow, text, options, reason, about='', recommend=1):
     """The qid of the open driver question of the conductor with this text, else of a new one
-    (with a note; about ends its text). None in a quiet flow: questions.add reopens a done
-    flow."""
+    (with a note; about ends its text). recommend: None for a question with no timer, which also
+    takes free text. None in a quiet flow: questions.add reopens a done flow."""
     found = [q for q in flows.flow_questions(flow)
              if q.get('from') == conductrec.LABEL and q.get('question') == text
              and flows.unanswered(q)]
@@ -191,7 +191,7 @@ def driver_question(flow, text, options, reason, about=''):
     if decide.flow_quiet(flow):
         return None
     qid = questions.add(flow, conductrec.LABEL, text, reason, DRIVER_KEY, options=options,
-                        kind='choice', recommend=1)['qid']
+                        kind='choice' if recommend else 'question', recommend=recommend)['qid']
     note(flow, f'asked the driver question {qid}{about}', reason, question=qid)
     return qid
 
@@ -321,12 +321,14 @@ def take_answer(flow, sid, waiting, rec, key, answer, value):
 
 
 def open_changes(flow, sid, kind=DESIGN):
-    """The open change requests that the session sid can get, oldest first: of its story, or for
-    the design session the ones of the flow."""
+    """The open change requests that the session sid can get, oldest first: of its story (of the
+    virtual one for a session with no step in a simple flow), or for the design session the ones of
+    the flow."""
     if kind is DESIGN:
         return [view for view in changes.pending(flow) if view['target'] == 'flow']
-    step = (common.read_json(session_folder(sid) / 'session.json', {}) or {}).get('step')
-    return changes.pending(flow, str(step)) if step is not None else []
+    meta = common.read_json(session_folder(sid) / 'session.json', {}) or {}
+    story = simplestory.story_of(flows.load_flow(flow), meta)
+    return changes.pending(flow, story) if story is not None else []
 
 
 def draft_changes(flow, sid, waiting, rec, kind=DESIGN):

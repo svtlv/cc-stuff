@@ -2669,7 +2669,7 @@ class FlowCleanup(EpicRepo):
         url = self.publish(name, wt)['pr']['url']
         self.assertEqual(self.flow_json(flow)['publish'], {
             'pr': url, 'branch': self.BRANCH, 'base': self.branch, 'remote': 'origin',
-            'session': name})
+            'session': name, 'done': True})
         return flow, wt
 
     def merge_pr(self, **changes):

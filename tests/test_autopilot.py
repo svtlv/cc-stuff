@@ -2525,6 +2525,15 @@ class ImplementationPlace(unittest.TestCase):
         p = self.place()
         self.assertEqual((p['recommended'], self.usable(p)['worktree']), ('here', False))
 
+    def test_the_worktree_flag_of_a_flow_rules_out_the_place_here(self):
+        p = place.implementation_place(str(self.repo), {}, None, force_worktree=True)
+        self.assertEqual((p['recommended'], self.usable(p)), ('worktree', {'worktree': True,
+                                                                           'here': False}))
+        git(self.repo, 'checkout', '-qb', 'feature-w')  # no place is left on a feature branch
+        p = place.implementation_place(str(self.repo), {}, None, force_worktree=True)
+        self.assertEqual((p['recommended'], self.usable(p)), (None, {'worktree': False,
+                                                                     'here': False}))
+
     def test_new_worktree_is_made_next_to_the_folder_with_plan_and_configs(self):
         plan = self.repo / 'docs/plans/20261116-add-cache.md'
         plan.parent.mkdir(parents=True)

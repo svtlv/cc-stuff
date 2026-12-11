@@ -30,8 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
     changeapply, changecheck, changeresume, changerun, changes, cli, common, conductor,
-    conductprompt, conductrec, conductstory, control, decide, decidejob, designmove, flows, flowtext,
-    flowwatch, journal, plancheck, plancmd, questions, recover, sessions, supervisor, timing,
+    conductprompt, conductrec, conductstory, control, decide, decidejob, designmove, flowcmd, flows,
+    flowtext, flowwatch, journal, plancheck, plancmd, questions, recover, sessions, supervisor, timing,
     uncommitted, wake)
 import test_autopilot_change_apply as apply_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import CHOICE, FakeProc, Killed  # noqa: E402
@@ -1349,7 +1349,9 @@ class Resume(RunCase):
             made = real(sid, *args, **kwargs)
             common.write_json(self.folder(sid) / 'state.json', {'status': 'starting'})
             return made
-        with mock.patch.object(self, 'runner', half):
+        # the conductor would finish this start (`launched`); the test keeps it open
+        with mock.patch.object(self, 'runner', half), \
+                mock.patch.object(changerun.conductheal, 'finish_launch', return_value=None):
             self.passes()
         [run] = self.resumed
         self.assertEqual(self.stop_by_old_id(old)['session'], run['sid'])
@@ -1712,6 +1714,15 @@ class PlanReady(RunCase):
         self.step()
         self.assertEqual((self.text(), self.entry()['phase']), (OPEN, None))
 
+    def test_a_flow_that_stopped_with_a_dead_conductor_puts_the_old_plan_back(self):
+        self.ready()
+        self.passes(2)
+        self.write_plan(BROKEN)
+        self.edit_flow_json(self.flow, state='stopped')
+        conductrec.update(self.flow, pid=None)
+        flowcmd.refuse_changes(self.flow)  # `flow stop`: no pass of a conductor comes
+        self.assertEqual((self.text(), self.entry()['phase']), (OPEN, None))
+
     def test_a_refused_change_starts_the_run_with_the_old_plan(self):
         cid = self.ready()
         self.passes(2)
@@ -2010,6 +2021,26 @@ class Parts(RunCase):
         with mock.patch.object(changerun.conductheal, 'inside', inside):
             work = changerun.work_of(self.flow, '1', step, story, True)
         self.assertEqual((work.rel, work.path.exists()), (PLAN_REL, False))
+
+    def test_the_plan_of_a_simple_flow(self):
+        self.running()
+        wt, story = str(self.wt), conductrec.story({}, 'simple')
+        story['plan_file'] = PLAN_REL
+        step = {'worktree': wt, 'plan': None}
+        ready = changerun.work_of(self.flow, 'simple', step, story, False)
+        self.assertEqual((ready.rel, ready.commits), (PLAN_REL, False))  # in the user's checkout
+        self.assertIsNone(changerun.work_of(self.flow, 'simple', step, story, True))  # it is gone
+        archived = 'docs/plans/completed/20261210-x.md'
+        step['plan'] = str(self.wt / archived)  # `simplestory.plan_path` found it there
+        work = changerun.work_of(self.flow, 'simple', step, story, True)
+        self.assertEqual((work.rel, work.commits), (archived, True))
+        self.assertEqual(changerun.message_of(work, 'c1'),
+                         f'docs(plan): apply change request {self.flow}.c1 to the flow')
+        with mock.patch.object(designmove, 'git', side_effect=AssertionError('no Git call')):
+            self.assertIsNone(changerun.made_before(ready, 'c1'))
+            changerun.restore(ready, 'c1')  # no copy: the plan of the user stays
+        epic = changerun.Work(self.flow, '1', wt, PLAN_REL, False)
+        self.assertTrue(epic.commits)
 
     def test_a_reason_that_can_hold_a_secret_is_not_kept(self):
         self.running()

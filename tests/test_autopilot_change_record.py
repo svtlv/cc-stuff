@@ -184,11 +184,11 @@ class RefusedFlow(ChangeCase):
             encoding='utf-8')
         self.assertIn('\n## Mid-Run Requests\n', text)
 
-    def test_a_flow_that_is_not_complex(self):
-        for kind in ('simple', 'pending'):
-            with self.subTest(kind=kind):
-                self.flow(kind=kind)
-                self.assertIn(f'is {kind}', self.refused_call())
+    def test_a_flow_with_no_kind_yet(self):
+        self.flow(kind='pending')
+        error = self.refused_call()
+        self.assertIn('is pending', error)
+        self.assertIn('only in a simple or a complex flow', error)
 
     def test_a_flow_with_no_conductor_at_work(self):
         self.flow(conductor=None)
@@ -255,6 +255,78 @@ class RefusedRecord(ChangeCase):
     def test_a_quiet_flow_with_no_story(self):
         self.flow(steps={}, state='stopping')
         self.check('flow-stopping')
+
+
+class SimpleFlow(ChangeCase):
+    """A simple flow has one story with a fixed id and no `steps` entry."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow(steps={}, kind='simple')
+
+    def test_each_change_is_for_the_one_story(self):
+        for n, args in enumerate(((), ('--step', 'simple'), ('--step', 'Simple')), 1):
+            with self.subTest(args=args):
+                out = self.add(*args)
+                self.assertEqual((out['id'], out['story'], out['target'], out['state']),
+                                 (f'c{n}', 'simple', 'story', 'recorded'))
+                self.assertEqual(list(out['stories']), ['simple'])
+        self.assertEqual([v['id'] for v in changes.pending(FLOW, 'simple')], ['c1', 'c2', 'c3'])
+
+    def test_another_story_is_unknown(self):
+        error = self.refused_call('--step', '1')
+        self.assertTrue(error.startswith('unknown-story: '), error)
+        self.assertTrue(error.endswith('its stories: simple'), error)
+
+    def test_the_key_off_and_no_conductor_refuse_as_before(self):
+        self.config('off')
+        error = self.refused_call()
+        self.assertIn('driver_steps is off', error)
+        self.assertIn(changes.MANUAL, error)
+        self.config('on')
+        (common.flow_dir(FLOW) / conductrec.RECORD).unlink()  # the worker path of a chat
+        error = self.refused_call()
+        self.assertIn('no conductor at work', error)
+        self.assertIn(changes.MANUAL, error)
+
+    def test_a_flow_that_stops_or_is_done_refuses_at_once(self):
+        for state, reason in (('stopping', 'flow-stopping'), ('stopped', 'flow-stopping'),
+                              ('done', 'story-merged')):
+            with self.subTest(state=state):
+                self.flow(steps={}, kind='simple', state=state)
+                out = self.add()
+                self.assertEqual((out['state'], out['reason']), ('refused', reason))
+                self.assertIn('the flow is', self.log()[-1]['reason'])
+                self.assertNotIn('simple', self.log()[-1]['text'])
+        self.assertEqual(changes.pending(FLOW), [])
+
+    def test_the_update_lines_name_the_flow_and_hold_fixed_text_only(self):
+        self.add()
+        self.add()
+        changes.mark(FLOW, 'c1', 'applying')
+        changes.mark(FLOW, 'c1', 'applied', task=2)
+        changes.refuse(FLOW, 'c2', 'no-edit', f'the {MARKER} is there')
+        out = changes.update_lines(FLOW, changes.lines(FLOW))
+        point = 'the driver applies it at the next safe point'
+        self.assertEqual(out, [f'• Change {FLOW}.c1 · flow · recorded: {point}',
+                               f'• Change {FLOW}.c2 · flow · recorded: {point}',
+                               f'✓ Change {FLOW}.c1 · flow · applied · Task 2',
+                               f'✗ Change {FLOW}.c2 · flow · refused: no-edit'])
+
+    def test_a_change_of_the_whole_flow_has_the_one_story_in_its_view(self):
+        changes._append(FLOW, 'c1', None, 'flow', 'recorded', text=TEXT)
+        self.assertEqual(changes.view(FLOW, 'c1')['stories'],
+                         {'simple': {'state': 'recorded', 'task': None, 'reason': None}})
+        self.flow(steps={}, kind='simple', state='done')
+        self.assertEqual(changes.view(FLOW, 'c1')['stories'], {})
+
+    def test_only_an_applied_change_is_in_the_text_of_a_plan(self):
+        self.add()
+        changes.take_open(FLOW, 'simple')  # a conductor is at work: its router decides
+        self.assertEqual(changes.story_block(FLOW, 'simple'), '')
+        (common.flow_dir(FLOW) / conductrec.RECORD).unlink()
+        changes.take_open(FLOW, 'simple')
+        self.assertEqual(changes.story_block(FLOW, 'simple'), f'{changes.BLOCK}: (c1) {TEXT}')
 
 
 class ListAndShow(ChangeCase):

@@ -2,10 +2,13 @@
 worktree (--new-worktree, journal new-worktree).
 
 The session launch comes from sessions, called through the module (sessions.start_session),
-so one test patch reaches every caller. The conductor starts a story run with start_run in
-this process.
+so one test patch reaches every caller. The conductor starts a story run with start_run and the
+run of a simple flow with start_simple_run, in this process.
 """
 import argparse
+import contextlib
+import io
+import json
 import os
 from pathlib import Path
 
@@ -18,6 +21,22 @@ from .place import (
     WORKTREE_STEPS, implementation_place, move_to_worktree, plan_branch, worktree_plan)
 from .plancheck import check_plan
 from .worktree import flow_baseline
+
+
+def add_parser(sub):
+    """Add `run` to the commands. start_simple_run parses with it too, so it has each default."""
+    s = sub.add_parser('run')
+    s.add_argument('--plan', required=True)
+    s.add_argument('--max-restarts', type=int, default=5)
+    s.add_argument('--force', action='store_true', help='run even when check-plan says redesign')
+    s.add_argument('--flow', help='flow id shared by the sessions of one full run')
+    s.add_argument('--new-worktree', action='store_true',
+                   help='make a worktree in <parent>/workspaces/<repo>/<Summary> and run there')
+    s.add_argument('--worktree-path', help='folder for the new worktree (implies --new-worktree)')
+    s.add_argument('--branch', help='name of the run branch (passed to the runner as --branch)')
+    s.add_argument('--step', help='a story of the flow\'s design: run in its worktree and '
+                                  'record the session in flow.json (needs --flow)')
+    s.set_defaults(fn=cmd_run)
 
 
 def cmd_run(args):
@@ -57,6 +76,57 @@ def start_run(flow, sid, plan, cli_args=(), max_restarts=5):
     sessions.refuse_launch(flow)
     plan, repo = run_checks(args, cli_args, need_plan=not open_session(flow, sid))
     return run_story(args, repo, plan, story_run(args, repo), cli_args)
+
+
+def start_simple_run(flow, plan, run_args=(), cli_args=()):
+    """`AP run --plan <plan> --flow <flow> <run_args> -- <cli_args>` in this process, for the run of
+    a simple flow: the start result.
+
+    run_args: the argument tokens of `AP place` (`--new-worktree`, `--branch X`, `--worktree-path
+    P`). Call it in the folder of the run, or in the flow repository for a new worktree. A refusal
+    is a FlowError with its text. `run --new-worktree` changes the folder of the process to the new
+    worktree; here the process gets its folder back, also after a refusal: the conductor reads the
+    repository of the flow in its later passes. What the command printed goes to stdout."""
+    out, here = io.StringIO(), os.getcwd()
+    parser = argparse.ArgumentParser(prog='autopilot.py')
+    add_parser(parser.add_subparsers(dest='cmd', required=True))
+    try:
+        with contextlib.redirect_stdout(out):
+            args = parser.parse_args(['run', '--plan', str(plan), '--flow', flow, *run_args])
+            args.cli_args = list(cli_args)
+            cmd_run(args)
+    except SystemExit:
+        raise FlowError(last_json(out.getvalue()).get('error')
+                        or 'the run command refused its arguments') from None
+    finally:
+        os.chdir(here)
+        print(out.getvalue(), end='')
+    return last_json(out.getvalue())
+
+
+def last_json(output):
+    """The object in the last line that a command printed, or {}."""
+    lines = output.strip().splitlines()
+    try:
+        found = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        found = None
+    return found if isinstance(found, dict) else {}
+
+
+def with_flags(cli_args, extra):
+    """The runner flags cli_args with the flags of extra (`--name=value`): each flag of the same
+    name goes first, also in the form `--name value`."""
+    names = {flag.partition('=')[0] for flag in extra}
+    out, drop_next = [], False
+    for arg in cli_args:
+        if drop_next:
+            drop_next = False
+        elif arg in names:
+            drop_next = True  # its value is the next argument
+        elif arg.partition('=')[0] not in names:
+            out.append(arg)
+    return out + list(extra)
 
 
 def open_session(flow, sid):

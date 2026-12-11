@@ -69,6 +69,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   Unittest output gives a false `⚠` update. A marker on runner lines in ralphex could fix it.
 - [Count an answer in the session inbox as not final in the prompt check of a decision](20261210-autopilot-decision-check-inbox-answer.md) (P2).
   A correct answer of a decision model can settle `gave-up` before the supervisor reads its inbox.
+- [Keep an answer that comes before the driver checks the outcome `asked`](20261211-autopilot-answer-before-asked-check.md) (P3).
+  A fast answer to the question of a decision model settles `gave-up`, and the answer is lost.
 - [Restart a lost conductor in flow recover, not a chat design worker](20261210-autopilot-recover-lost-conductor.md) (P2).
   `flow recover` gives only a reason for a dead conductor; it must give the action that restarts it.
 - [Resume a run of the conductor at the reset of a long usage limit](20261210-autopilot-conductor-resume-limit-at-reset.md) (P2).
@@ -118,3 +120,7 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   The model line of a design session assumes `plan iteration N` and `plan review round N`.
 - [Name the test files that read a changed file](20261209-run-tests-files-that-read-a-changed-file.md) (P3).
   A test of a file text fails one or more tasks late, because a task runs only the tests of its modules.
+- [Publish a failed or stopped SIMPLE run as a draft from the driver](20261211-autopilot-simple-draft-of-failed-run.md) (P3).
+  The conductor publishes a done run only, so the user must run `AP publish` for the commits of such a run.
+- [Hand the plan over safely when a run by hand starts during a revision](20261211-autopilot-run-by-hand-during-a-revision.md) (P2).
+  The runner can read a plan with half of a revision, because the model stops only after the run starts.

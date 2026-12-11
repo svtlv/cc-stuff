@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -21,8 +22,8 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    answers, backlog, cli, common, delivery, design, flows, flowwatch, hooks, qshow, questions,
-    supervisor, timing, watch)
+    answers, backlog, cli, common, delivery, design, flowdone, flows, flowwatch, hooks, qshow,
+    questions, supervisor, timing, watch)
 from autopilot_driver.supervisor import prompts  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
@@ -96,6 +97,75 @@ class Queue(FlowRepo):
     def inbox(sdir):
         return [json.loads(p.read_text(encoding='utf-8'))
                 for p in sorted((sdir / 'inbox').glob('*.json'))]
+
+
+class DoneFlow(Queue):
+    """A done flow shows no open question: a command that died after it saved `done` left one."""
+
+    def test_the_queue_cancels_what_a_dead_command_left_open(self):
+        qid = self.add()['qid']
+        with flows.edit_flow(self.flow) as info:
+            info['state'] = flows.DONE
+        listed = questions.list_questions(self.flow)
+        self.assertEqual([q['state'] for q in listed['questions']], ['cancelled'])
+        self.assertEqual(self.get(qid)['stale_reason'], 'the flow is done')
+        with self.assertRaises(questions.QuestionError):
+            questions.answer(qid, choice=1)
+
+    def test_a_flow_that_opens_again_does_not_bring_the_old_question_back(self):
+        for opens in ('question', 'runner'):
+            with self.subTest(opens):
+                old = self.add()['qid']
+                with flows.edit_flow(self.flow) as info:  # the command dies after this write
+                    self.assertIsNone(flowdone.close(info, 'the publish ended'))
+                if opens == 'runner':
+                    flowdone.reopen(self.flow)
+                new = self.add('Which name?')
+                self.assertEqual(flows.load_flow(self.flow)['state'], 'active')
+                self.assertEqual((self.get(old)['state'], self.get(new['qid'])['state']),
+                                 ('cancelled', 'open'))
+                self.assertTrue(self.get(new['qid'])['head'])
+                questions.cancel(self.flow, 'the end of this case')
+
+    def test_a_question_that_is_saved_while_the_flow_ends_and_opens_again_is_cancelled(self):
+        real = questions.load_policy
+
+        def ends():  # `add` read the active flow, and it did not save its question yet
+            with flows.edit_flow(self.flow) as info:
+                self.assertIsNone(flowdone.close(info, 'the publish ended'))
+            flowdone.reopen(self.flow)
+            return real()
+        with mock.patch.object(questions, 'load_policy', ends):
+            old = self.add()['qid']
+        new = self.add('Which name?')['qid']
+        self.assertEqual((self.get(old)['state'], self.get(new)['state']), ('cancelled', 'open'))
+
+    def test_an_answer_that_a_kill_stopped_does_not_bring_a_cancelled_question_back(self):
+        for swept in (False, True):  # True: a queue call came while the flow was done
+            with self.subTest(swept=swept):
+                old = self.add()['qid']
+                with mock.patch.object(delivery, 'save_answer', side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    questions.answer(old, choice=1)
+                ops = common.flow_dir(self.flow) / 'ops'
+                self.assertTrue((ops / f'answer-{old}.json').exists())
+                with flows.edit_flow(self.flow) as info:
+                    self.assertIsNone(flowdone.close(info, 'the publish ended'))
+                if swept:
+                    self.assertEqual(self.get(old)['state'], 'cancelled')
+                flowdone.reopen(self.flow)
+                self.assertEqual(self.get(old)['state'], 'cancelled')
+                self.assertEqual(self.get(old)['state'], 'cancelled')  # also on the next call
+                self.assertFalse((ops / f'answer-{old}.json').exists())
+
+    def test_the_end_of_the_flow_keeps_a_question_of_a_run_that_opened_it_again(self):
+        old = self.add()['qid']
+        with flows.edit_flow(self.flow) as info:
+            flowdone.close(info, 'the publish ended')
+        flowdone.reopen(self.flow)
+        new = self.add('Which name?')['qid']
+        questions.cancel(self.flow)  # the process that ended the flow comes late
+        self.assertEqual((self.get(old)['state'], self.get(new)['state']), ('cancelled', 'open'))
 
 
 class FifoAndTimers(Queue):
@@ -276,6 +346,19 @@ class Kinds(Queue):
         free = self.add('Which name?', kind='question', options=['cache', 'store'], recommend=1)
         self.assertEqual(questions.answer(free['qid'], text='kv', by='user')['answer']['summary'],
                          'kv')
+
+    def test_a_choice_by_its_number_keeps_the_text_that_comes_with_it(self):
+        choice = self.add('Implement the plan now?', options=['Implement', 'Revise the plan'])
+        with self.assertRaisesRegex(questions.QuestionError, 'choice must be 1-2'):
+            questions.answer(choice['qid'], choice=3, text='drop task 3')
+        for _ in range(2):  # the same command again reports the answer
+            got = questions.answer(choice['qid'], choice=2, text='drop\ntask 3')['answer']
+            self.assertEqual((got['choice'], got['summary'], got['text']),
+                             (2, 'Revise the plan', 'drop task 3'))
+        plain = self.add('Which store?')
+        for flags in ({'choice': 2}, {'text': 'Files'}):  # no text of its own
+            self.assertIsNone(questions.resolve(
+                {'kind': 'choice', 'options': plain['options']}, **flags)['text'])
 
     def test_bad_recommendations_and_inputs_are_refused(self):
         cases = [

@@ -9,7 +9,8 @@ applies it at the next safe point of its target. The record is append-only:
     id       `c<N>`, counted under the lock of the record; `<flow>.c<N>` names it outside the flow
     story    the story id of the line, or null for the flow
     target   `story` or `flow`: what the user asked for. A change for the flow gets its own lines
-             for each story that is not merged
+             for each story that is not merged. A simple flow has one story with the fixed id
+             `simplestory.SIMPLE_ID`, and each change of the flow is for this story
     task     the number of the plan task that holds the change: in an `applied` line, or in an
              `applying` line of a stopped run whose plan has the change already
     reason   the fixed class of a refusal (REASONS), never free text. The full reason is one entry
@@ -23,12 +24,13 @@ line once (`update_lines`): fixed text, the ref, the story, the task number and 
 `block` is the one bounded line that gives changes to a runner or a decision model; `story_block` is
 the one of the story text of `plan`, with the applied changes of a story.
 
-Layer: it imports nothing of the conductor but its record (`conductrec`), so `flow next`, `plan`
-and the conductor all read the changes from here.
+Layer: it imports nothing of the conductor but its record (`conductrec`) and the virtual story of a
+simple flow (`simplestory`). So `flow next`, `plan` and the conductor all read the changes here.
 """
 import re
 
-from . import common, conductrec, decidejob, flowdone, flows, ini, timing
+from . import common, conductrec, decidejob, flowdone, flows, ini, simplestory, timing
+from .simplestory import SIMPLE_ID
 
 RECORD = 'changes.jsonl'
 LOCK = 'changes.lock'  # held while an id is counted and its first line is written
@@ -80,8 +82,13 @@ def mark(flow, cid, state, story=None, task=None, reason=None):
     """Append one line to a known change: its new state for the story (None: for what the user
     named, the story or the flow)."""
     found = view(flow, cid)
-    _append(flow, cid, found['story'] if story is None else story, found['target'], state, task,
-            reason)
+    sid = found['story'] if story is None else story
+    # A final state stays: a pass that read the open changes before `flow stop` refused them must
+    # not bring one back to `applying`, which no later stop check would find.
+    now = found['state'] if sid is None else (found['stories'].get(sid) or {}).get('state')
+    if state == 'applying' and now in FINAL:
+        return
+    _append(flow, cid, sid, found['target'], state, task, reason)
 
 
 def refuse(flow, cid, reason, why, story=None):
@@ -112,22 +119,28 @@ def _log_refusal(flow, cid, sid, reason, why):
 def add(flow, story, text):
     """Record a change of the story (None: of the flow); its view. FlowError: nothing is written.
 
-    A merged story and a flow that stops or ended get a record that is `refused` at once.
+    A merged story and a flow that stops or ended get a record that is `refused` at once. In a
+    simple flow the change is always for its one story.
+
+    The flow lock holds the state of the flow from its check to the new line. So a `flow stop` or an
+    end of the flow comes before the check (refused at once) or after the line (it finds the change).
     """
     info = flows.require_flow(flow)
     repo = info.get('repo')
     if not timing.driver_steps(repo):
         raise flows.FlowError(f'driver_steps is off: the driver applies no change; {MANUAL}')
-    if info.get('kind') != 'complex':
+    if info.get('kind') not in flows.KINDS:
         raise flows.FlowError(f"flow {flow} is {info.get('kind')}: the driver applies a change "
-                              f'only in a complex flow; {MANUAL}')
+                              f'only in a simple or a complex flow; {MANUAL}')
     check_text(text, repo)
-    sid = known_story(flow, info, story)
-    reason, why = refusal(info, sid)
-    if reason is None and conductrec.pending(flow, flowdone.flow_finished(info), info) is None:
-        raise flows.FlowError(f'flow {flow} has no conductor at work, so nothing applies a '
-                              f'change; {MANUAL}')
-    with common.file_lock(common.flow_dir(flow) / LOCK):
+    folder = common.flow_dir(flow)
+    with common.file_lock(folder / LOCK), common.file_lock(folder / 'flow.lock'):
+        info = flows.require_flow(flow)
+        sid = known_story(flow, info, story)
+        reason, why = refusal(info, sid)
+        if reason is None and conductrec.pending(flow, flowdone.flow_finished(info), info) is None:
+            raise flows.FlowError(f'flow {flow} has no conductor at work, so nothing applies a '
+                                  f'change; {MANUAL}')
         numbers = [int(line['id'][1:]) for line in lines(flow)]
         cid = f'c{max(numbers, default=0) + 1}'
         _append(flow, cid, sid, 'flow' if sid is None else 'story',
@@ -159,25 +172,32 @@ def check_text(text, repo):
 
 
 def known_story(flow, info, story):
-    """The story id of --step as flow.json has it, or None for the flow."""
-    sid = flows.step_id(story)
-    steps = info.get('steps') or {}
-    if sid is not None and sid not in steps:
-        known = ', '.join(steps) or 'none yet (design start makes them)'
+    """The story id of --step as flow.json has it, or None for the flow. A simple flow is its one
+    story, with or without a --step."""
+    sid, known = flows.step_id(story), simplestory.story_ids(info)
+    if sid is None and simplestory.is_simple(info):
+        return SIMPLE_ID
+    if sid is not None and sid not in known:
+        known = ', '.join(known) or 'none yet (design start makes them)'
         raise flows.FlowError(f'unknown-story: flow {flow} has no story {sid}; its stories: '
                               f'{known}')
     return sid
 
 
 def merged(info, sid):
+    """True when the story takes no change any more: it is merged, or its simple flow is done."""
+    if simplestory.is_virtual(info, sid):
+        return info.get('state') == flows.DONE
     return ((info.get('steps') or {}).get(sid) or {}).get('state') == 'done'
 
 
 def refusal(info, sid):
     """(reason class, full reason) that refuse a new change at once, or (None, None). The merged
     story comes first: it is the more exact reason in a flow that ended."""
-    targets = [sid] if sid is not None else list(info.get('steps') or {})
+    targets = [sid] if sid is not None else simplestory.story_ids(info)
     if targets and all(merged(info, target) for target in targets):
+        if simplestory.is_simple(info):
+            return 'story-merged', 'the flow is done, and a done flow takes no change'
         what = 'each story of the flow' if sid is None else f'Story {sid}'
         return 'story-merged', f'{what} is merged, and a merged story takes no change'
     if info.get('state') in flows.QUIET_STATES:
@@ -212,7 +232,7 @@ def _view(flow, rows, info):
     elif own['state'] in FINAL:
         state = own['state']
     else:
-        for sid in info.get('steps') or {}:
+        for sid in simplestory.story_ids(info):
             if sid not in stories and not merged(info, sid):
                 stories[sid] = {'state': 'recorded', 'task': None, 'reason': None}
         state = folded([s['state'] for s in stories.values()] or [own['state']])
@@ -243,8 +263,10 @@ def brief(found):
 
 
 def _name(flow, cid, sid):
-    """How a line names a change: its ref and the story id, with no title (repository text)."""
-    return f"Change {ref_of(flow, cid)} · {flows.story_label(None, sid) or 'flow'}"
+    """How a line names a change: its ref and the story id, with no title (repository text). The
+    virtual story of a simple flow is the flow."""
+    story = None if sid == SIMPLE_ID else flows.story_label(None, sid)
+    return f"Change {ref_of(flow, cid)} · {story or 'flow'}"
 
 
 def update_lines(flow, entries):

@@ -20,9 +20,9 @@ queue or in `flow wake`, and of a lost decision model (recoverchat). A decision 
 of kind decide) is no session of a part. And a worker that was silent since then gets `continue`
 under its own label, in place of `watch` and `new-worker`: it can be alive or gone.
 
-A complex flow that its conductor runs (`conductrec.owns`: `AP flow conduct`, live, lost or given
-up by the watchdog) gets no item for its parts: the claim `driver` is no chat worker, and the
-watchdog starts a lost conductor again. Only the items of the chat stay.
+A complex or simple flow that its conductor runs (`conductrec.owns`: `AP flow conduct`, live, lost
+or given up by the watchdog) gets no item for its parts: the claim `driver` is no chat worker, and
+the watchdog starts a lost conductor again. Only the items of the chat stay.
 
 A part whose claim has a handoff (`flow handoff`) gets no `watch`, no `question wait` and, for a
 CI wait, no `merge` while the driver waits. When it is due, the item goes to a new worker under

@@ -1,8 +1,9 @@
-"""The conductor of a complex flow (Story 4): `AP flow conduct --flow <flow>`.
+"""The conductor of a flow (Story 4): `AP flow conduct --flow <flow>`.
 
-A detached driver process runs the stages of a COMPLEX flow with no worker and no chat. It
-is behind the key `driver_steps` (`timing.driver_steps`, off by default). `flowcmd` starts it
-through `conductlaunch` when the kind of a flow becomes `complex`.
+A detached driver process runs the stages of a flow with no worker and no chat. It is behind the
+key `driver_steps` (`timing.driver_steps`, off by default). `flowcmd` starts it through
+`conductlaunch` when a flow gets its kind. A SIMPLE flow goes to `conductsimple` (Story 15). These
+are the stages of a COMPLEX flow:
 
     design session ──► prompts (conductprompt) ──► done with the result line
          │                                              │
@@ -26,8 +27,8 @@ again reads the record first and continues at the same step.
 
 Rules:
 - One conductor for each flow: the process holds the lock `conductor.lock` while it runs. A
-  second conductor exits at once with one JSON line (`busy`). A simple, pending or quiet flow, a
-  record that is `done` or `stopped`, or the key off: it exits with no work (`idle`).
+  second conductor exits at once with one JSON line (`busy`). A pending or quiet flow, a record
+  that is `done` or `stopped`, or the key off: it exits with no work (`idle`).
 - It holds the claim of the label `driver` (stage `design`, then `design-review`; in the step
   `stories` `plan` or `run`) and its lease, and the `worker.json` watch lease of the design
   session or of each story session (`conductlease`), so `flow next` shows no lost worker.
@@ -48,9 +49,9 @@ Rules:
   calls `flowcmd.stop_flow`, which waits for no active claim.
 
 Layer: it imports `changeapply`, `common`, `conductlaunch`, `conductlease`, `conductprompt`,
-`conductrec`, `conductstory`, `decide`, `design`, `designsession`, `designstart`, `epicexplain`,
-`flowcmd`, `flows`, `guard`, `jobs`, `questions`, `timing`, `watch` and `watchdogjob`. Only `cli`
-imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
+`conductrec`, `conductsimple`, `conductstory`, `decide`, `design`, `designsession`, `designstart`,
+`epicexplain`, `flowcmd`, `flowdone`, `flows`, `guard`, `jobs`, `questions`, `simplestory`, `watch`
+and `watchdogjob`. Only `cli` imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
 """
 import contextlib
 import io
@@ -60,9 +61,9 @@ import sys
 import time
 
 from . import (
-    changeapply, common, conductlaunch, conductlease, conductprompt, conductrec, conductstory,
-    decide, design, designsession, designstart, epicexplain, flowcmd, flows, guard, jobs, questions,
-    timing, watchdogjob)
+    changeapply, common, conductlaunch, conductlease, conductprompt, conductrec, conductsimple,
+    conductstory, decide, design, designsession, designstart, epicexplain, flowcmd, flowdone, flows,
+    guard, jobs, questions, simplestory, watchdogjob)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
@@ -174,8 +175,8 @@ class Conductor:
         fresh = {} if self.by == guard.WATCHDOG else {'refused': None, 'restarts': 0}
         conductrec.update(self.flow, pid=os.getpid(), token=common.own_token(), **fresh)
         watchdogjob.session_start(common.flow_dir(self.flow))  # it restarts a lost conductor
-        note(self.flow, f'the conductor started (by {self.by})',
-             'driver_steps = on: the driver runs the design stage and the stories of the flow')
+        kind = (flows.load_flow(self.flow) or {}).get('kind')
+        note(self.flow, f'the conductor started (by {self.by})', simplestory.DRIVER_RUNS.get(kind))
         self.leases.hold('flow conduct')
         try:
             while True:
@@ -198,10 +199,16 @@ class Conductor:
                 conductprompt.unhold(self.flow, guard.newest(rec['design_session']), rec)
             conductstory.unhold(self.flow, rec)
             self.end_changes()  # a stopping flow refuses its open changes
+            if (info or {}).get('state') == flows.DONE:  # `AP publish` ends a flow with a question
+                questions.cancel(self.flow)  # nobody acts on an answer now
+                if rec and rec.get('state') not in conductrec.FINAL:
+                    flowdone.end_record(self.flow)  # a run can open the flow: the watchdog goes on
             return self.result('quiet', reason=f"the flow is {(info or {}).get('state')}")
         rec = conductrec.read(self.flow) or conductrec.update(self.flow)
         if rec['state'] in conductrec.FINAL:
             return self.result(rec['state'])
+        if simplestory.is_simple(info):
+            return conductsimple.conduct(self, rec, info)
         if rec.get('ask'):
             return self.wait_ask(rec)
         if rec.get('step') == 'stories':  # before the review: its question and verdict stay
@@ -492,27 +499,28 @@ class Conductor:
 
     def end_changes(self):
         """End the batches of change requests of a quiet flow: no later pass does it. A model that
-        does not stop in END_WAIT_S keeps its batch in the record, and its plan stays as it is."""
-        end = time.monotonic() + END_WAIT_S
+        does not stop in END_WAIT_S keeps its batch in the record, and its plan stays as it is: the
+        flow stays `stopping`, and the next `settle_stop` tries again. That one waited for this end
+        too, so it runs here once more."""
+        owed, end = flowcmd.open_batch(self.flow), time.monotonic() + END_WAIT_S
         while True:
             info = flows.load_flow(self.flow) or {}
-            if info.get('state') not in flows.QUIET_STATES \
-                    or not changeapply.route(self, conductrec.read(self.flow), info) \
-                    or time.monotonic() >= end:
+            if info.get('state') not in flows.QUIET_STATES:
+                return
+            if not changeapply.route(self, conductrec.read(self.flow), info):
+                break
+            if time.monotonic() >= end:
                 return
             time.sleep(POLL_S)
+        if owed:
+            flowcmd.settle_stop(self.flow)
 
 
 def idle_reason(flow, info):
     """Why the flow needs no conductor now, or None."""
-    if info is None:
-        return 'unknown flow'
-    if info.get('kind') != 'complex':
-        return f"the flow is {info.get('kind')}, not complex"
-    if info.get('state') in flows.QUIET_STATES:
-        return f"the flow is {info['state']}"
-    if not timing.driver_steps():
-        return 'driver_steps is off'
+    why = simplestory.idle_reason(info)
+    if why:
+        return why
     rec = conductrec.read(flow)
     if rec and rec['state'] in conductrec.FINAL:
         return f"the conductor record is {rec['state']}"
@@ -555,10 +563,10 @@ def cmd_flow_conduct(args):
 
 def add_parsers(flow):
     """The sub-parser of `flow conduct`; flow: the `flow` sub-parsers."""
-    s = flow.add_parser('conduct', help='the conductor of a complex flow (driver_steps = on): '
-                                        'runs the design, the stories with their publish, CI '
-                                        'wait and merge, and the epic pull request, with no '
-                                        'worker and no chat')
+    s = flow.add_parser('conduct', help='the conductor of a flow (driver_steps = on), with no '
+                                        'worker and no chat: a complex flow runs the design, the '
+                                        'stories with their publish, CI wait and merge, and the '
+                                        'epic pull request; a simple flow runs its one story')
     s.add_argument('--flow', required=True)
     s.add_argument('--by', default='user', choices=conductlaunch.BY, help='who started it')
     s.add_argument('--env-file', help='the clean environment of a service-manager start')

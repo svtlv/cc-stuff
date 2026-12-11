@@ -56,10 +56,14 @@ def cell(text, limit=CELL_LIMIT):
 
 
 def goal_text(lines):
-    """The first sentences of the Goal section (its paragraph lines before a sub-heading), or None.
+    """The first sentences of the Goal section, or None."""
+    return first_sentences(design.section_body(lines, dict(design.SECTIONS)['Goal']))
+
+
+def first_sentences(body):
+    """The first sentences of a section body (its paragraph lines before a sub-heading), or None.
 
     Lists, tables and code blocks are left out: they are no sentences."""
-    body = design.section_body(lines, dict(design.SECTIONS)['Goal'])
     words = []
     for _number, line, fenced in design.scan(body):
         if fenced or line.lstrip().startswith(('|', '```', '~~~')) \
@@ -167,28 +171,40 @@ def epic_decisions(lines):
 
 def flow_decisions(flow):
     """The choices of the flow and its design sessions that the user did not make."""
+    return logged_choices(flow, lambda meta: meta.get('mode') in ('design', 'design-review'))
+
+
+def logged_choices(flow, wanted, skip=NOT_CHOICES):
+    """(time, what, by, why) of each line that is not of the user, oldest first, in the decision
+    log of the flow and of each of its sessions whose session.json passes `wanted`.
+
+    skip: the kinds of a line that is no choice. A note shows its text, as the question that it
+    can name is only its subject."""
     logs = [common.flow_dir(flow) / 'decisions.jsonl']
     for entry in flows.flow_sessions(flow):
         sdir = common.state_root() / 'sessions' / entry['session']
-        if (read_json(sdir / 'session.json', {}) or {}).get('mode') in ('design', 'design-review'):
+        if wanted(read_json(sdir / 'session.json', {}) or {}):
             logs.append(sdir / 'decisions.jsonl')
     out = []
     for path in logs:
         for d in read_jsonl(path):
-            if d.get('by', 'user') == 'user' or d.get('kind') in NOT_CHOICES:
+            if d.get('by', 'user') == 'user' or d.get('kind') in skip:
                 continue
-            what = d.get('question') or d.get('text')
-            chosen = d.get('answer') if d.get('question') else None
-            out.append((d.get('t') or '', ' → '.join(x for x in (what, chosen) if x)
+            asked = d.get('question') if d.get('kind') != 'note' else None
+            chosen = d.get('answer') if asked else None
+            out.append((d.get('t') or '', ' → '.join(x for x in (asked or d.get('text'), chosen) if x)
                         or d.get('kind') or 'a decision', d.get('by'), d.get('reason')))
     return sorted(out, key=lambda x: x[0])
 
 
+def choice_row(what, by, why, *more):
+    """One row of a decision table; more: the cells after the reason."""
+    return '| ' + ' | '.join([cell(what), cell(by), cell(why or 'no reason given'), *more]) + ' |'
+
+
 def decision_rows(lines, flow):
-    rows = [f"| {cell(what)} | {cell(by)} | {cell(why or 'no reason given')} | the epic |"
-            for what, by, why in epic_decisions(lines)]
-    rows += [f"| {cell(what)} | {cell(by)} | {cell(why or 'no reason given')} | the flow |"
-             for _t, what, by, why in flow_decisions(flow)]
+    rows = [choice_row(what, by, why, 'the epic') for what, by, why in epic_decisions(lines)]
+    rows += [choice_row(what, by, why, 'the flow') for _t, what, by, why in flow_decisions(flow)]
     return (['| Decision | By | Why | Logged in |', '|---|---|---|---|'] + rows) if rows else []
 
 

@@ -2,20 +2,21 @@
 and step.
 
 `flow kind` records the triage result of a pending flow once. With `driver_steps = on` a flow
-that becomes complex (`flow kind`, `flow start --kind complex`) gets its conductor (Story 4),
-started detached through `conductlaunch`. `flow stop` stops a whole
-flow: the flow becomes `stopping`, so start_session refuses every new runner launch of it;
-the runner sessions stop (at once, or after their current task) and the flow becomes
-`stopped` when no claim, no runner session and no Git command of it is left (settle_stop).
+that gets its kind (`flow kind`, `flow start --kind simple|complex`) gets its conductor (Stories 4
+and 15), started detached through `conductlaunch`. `flow stop` stops a whole flow: the flow becomes
+`stopping`, so start_session refuses every new runner launch of it; the runner sessions stop (at
+once, or after their current task) and the flow becomes `stopped` when no claim, no runner session
+and no Git command of it is left (settle_stop).
 """
-import time
-
+import argparse
 from pathlib import Path
+import time
 
 from . import common
 from .common import die, log_decision, now, one_line
 from . import (
-    chataccount, conductlaunch, conductrec, design, gate, questions, timing, waiting, watchdogjob)
+    changeapply, changes, chataccount, conductlaunch, conductrec, design, gate, journal, questions,
+    simplestory, timing, waiting, watchdogjob)
 from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
@@ -53,15 +54,15 @@ def set_kind(flow, kind, reason=None):
 
 
 def start_conductor(flow, kind, by):
-    """Start the conductor of a complex flow when `driver_steps` is on in the repository of the
-    flow (Story 4); its start result, or None (a simple flow or the key off: no start and no
-    change).
+    """Start the conductor of a simple or complex flow when `driver_steps` is on in the repository
+    of the flow (Stories 4 and 15); its start result, or None (a pending flow or the key off: no
+    start and no change).
 
     The record `conductor.json` and the watchdog come first: a launch that fails, or a process
     that dies before its first record write, is a lost conductor that the watchdog starts again
     (`conductwatch`). So a failed launch is a flow log line and the key `error`, not a failed
     command: the kind of the flow is recorded already."""
-    if kind != 'complex' or not timing.driver_steps((load_flow(flow) or {}).get('repo')):
+    if kind not in KINDS or not timing.driver_steps((load_flow(flow) or {}).get('repo')):
         return None
     conductrec.update(flow)
     watchdogjob.session_start(common.flow_dir(flow))
@@ -71,8 +72,7 @@ def start_conductor(flow, kind, by):
         problem = f'{type(exc).__name__}: {one_line(exc)}'
         flow_note(flow, 'the conductor did not start: the watchdog starts it again', problem)
         return {'flow': flow, 'by': by, 'method': None, 'pid': None, 'error': problem}
-    flow_note(flow, f"started the conductor ({started['method']})",
-              'driver_steps = on: the driver runs the design stage')
+    flow_note(flow, f"started the conductor ({started['method']})", simplestory.DRIVER_RUNS[kind])
     return started
 
 
@@ -96,12 +96,14 @@ def settle_stop(flow):
     A claim ends (`stopped`) when no live runner session of its story is left, and its open
     questions are cancelled. The flow becomes `stopped` when no active claim and no live
     session is left and no command holds git_lock (a design command that passed its stop
-    check can still change Git); its last open questions are cancelled then. Returns what
-    changed.
+    check can still change Git); its last open questions are cancelled then. The change requests
+    come first (`refuse_changes`): no later call looks at a `stopped` flow, so a batch whose model
+    may still write the plan keeps the flow `stopping`. Returns what changed.
     """
     info = load_flow(flow)
     if not info or info.get('state') != 'stopping':
         return None
+    owed = bool(live_steps(flow)) or refuse_changes(flow)
     ended = []
     with idle_git_lock(flow) as idle:
         live = live_steps(flow)
@@ -112,7 +114,12 @@ def settle_stop(flow):
                     ended.append(label)
             left = [k for k, w in (info.get('workers') or {}).items()
                     if w.get('state') == 'active']
-            done = idle and not left and not live
+            # a killed publish can leave its `gh pr create` at work with no lock held (its journal
+            # has the pid): the request would open in a stopped flow
+            orphans = idle and not left and not live and any(
+                journal.running_children(common.state_root() / 'sessions' / s['session'] / 'ops')
+                for s in flow_sessions(flow))
+            done = idle and not left and not live and not orphans and not owed
             if done:
                 info['state'] = 'stopped'
                 info.setdefault('stop', {})['stopped'] = now()
@@ -124,6 +131,37 @@ def settle_stop(flow):
         flow_note(flow, 'the flow stopped', 'flow stop: no worker and no runner session is left')
     return {'ended_claims': ended, 'cancelled': cancelled,
             'state': 'stopped' if done else 'stopping'}
+
+
+def open_batch(flow):
+    """True while a batch of change requests of the flow is in progress."""
+    rec = conductrec.read(flow)
+    return any(conductrec.change(rec, sid)['phase'] is not None
+               for sid in simplestory.story_ids(load_flow(flow)))
+
+
+def refuse_changes(flow):
+    """The open change requests of a flow that stops, also when no conductor is left for them (the
+    watchdog skips such a flow). A batch at work: a live conductor ends it in its own pass, and with
+    no live one the pass of the router runs here, so no half edit stays in the plan. Else a simple
+    flow refuses its changes. True while a batch is not at its end: call it again."""
+    info, rec = load_flow(flow), conductrec.read(flow)
+    if open_batch(flow):
+        if conductrec.alive(rec) or conductrec.locked(flow):
+            return True
+        try:
+            return changeapply.route(argparse.Namespace(flow=flow), rec, info)  # it reads only `flow`
+        except common.LockTimeout:
+            return True
+        except (FlowError, ValueError) as exc:  # a damaged record: it never blocks the stop of the flow
+            flow_note(flow, 'the change requests of the flow could not end', one_line(exc))
+            return False
+    if not simplestory.is_simple(info):
+        return False
+    reason, why = changes.refusal(info, None)
+    for view in changes.pending(flow):
+        changes.refuse(flow, view['id'], reason or 'flow-stopping', why, story=simplestory.SIMPLE_ID)
+    return False
 
 
 def stop_flow(flow, after_task=False, by='user', reason=None):

@@ -3,7 +3,8 @@ import argparse
 import functools
 import sys
 
-from . import changecli, common, conductor, decidecli, designsession, flowdone, setupcli, waitcli
+from . import (
+    changecli, common, conductor, decidecli, designsession, flowdone, runcmd, setupcli, waitcli)
 from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
@@ -16,14 +17,13 @@ from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list
 from .plancmd import cmd_plan, cmd_plan_review
-from .runcmd import cmd_run
 from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
 from .proberesume import PROBE as RESUME_PROBE
 from .probe import ACCOUNT_PROBE, NAMES as PROBE_NAMES, PROBE, cmd_probe, cmd_probe_beat
 from .backlog import cmd_backlog_add, cmd_backlog_list
-from .flows import KINDS, STAGES, STEP_STATES
+from .flows import DONE, KINDS, load_flow, STAGES, STEP_STATES
 from .flowcmd import (
     cmd_design_check, cmd_design_step, cmd_flow_claim, cmd_flow_cleanup, cmd_flow_kind,
     cmd_flow_publish_choice,
@@ -36,7 +36,7 @@ from .hooks import cmd_hook
 from .answers import cmd_answer, cmd_log, cmd_recommend, cmd_skip_review
 from .questions import (
     cmd_question_add, cmd_question_answer, cmd_question_extend, cmd_question_list,
-    cmd_question_wait, KINDS as QUESTION_KINDS)
+    cancel as cancel_questions, cmd_question_wait, KINDS as QUESTION_KINDS)
 from .qextend import cmd_extend
 from .qnudge import cmd_nudge, cmd_question_shown, cmd_timer_nudge, cmd_timer_nudged
 from .wake import cmd_notify
@@ -50,6 +50,15 @@ from .supervisor import cmd_supervise
 from .control import cmd_resume, cmd_shim, cmd_stop
 from .watchdog import cmd_watchdog_run, cmd_watchdog_status
 from .watchdogjob import cmd_watchdog_ensure, cmd_watchdog_stop
+
+
+def cmd_publish_flow(args):
+    """`publish`; a publish that ended the flow cancels its open questions: no conductor may be left
+    to do it, and nobody acts on an answer now."""
+    cmd_publish(args)
+    flow = (common.read_json(common.session_dir(args.session) / 'session.json', {}) or {}).get('flow')
+    if flow and (load_flow(flow) or {}).get('state') == DONE:
+        cancel_questions(flow)
 
 
 def build_parser(description=None):
@@ -85,18 +94,7 @@ def build_parser(description=None):
     s.add_argument('--max-restarts', type=int, default=2)
     s.add_argument('--flow', help='flow id shared by the sessions of one full run')
     s.set_defaults(fn=cmd_plan_review)
-    s = sub.add_parser('run')
-    s.add_argument('--plan', required=True)
-    s.add_argument('--max-restarts', type=int, default=5)
-    s.add_argument('--force', action='store_true', help='run even when check-plan says redesign')
-    s.add_argument('--flow', help='flow id shared by the sessions of one full run')
-    s.add_argument('--new-worktree', action='store_true',
-                   help='make a worktree in <parent>/workspaces/<repo>/<Summary> and run there')
-    s.add_argument('--worktree-path', help='folder for the new worktree (implies --new-worktree)')
-    s.add_argument('--branch', help='name of the run branch (passed to the runner as --branch)')
-    s.add_argument('--step', help='a story of the flow\'s design: run in its worktree and '
-                                  'record the session in flow.json (needs --flow)')
-    s.set_defaults(fn=cmd_run)
+    runcmd.add_parser(sub)
     s = sub.add_parser('wait')
     s.add_argument('session')
     s.add_argument('--timeout', type=int, default=240)
@@ -226,7 +224,7 @@ def build_parser(description=None):
                                   'branch of the epic (default: the step of the session)')
     s.add_argument('--worker', metavar='LABEL',
                    help='the flow worker that runs this: renews its lease while it runs')
-    s.set_defaults(fn=cmd_publish)
+    s.set_defaults(fn=cmd_publish_flow)
     s = sub.add_parser('place')
     s.add_argument('--plan', help='the plan file (an uncommitted plan does not count as dirty)')
     s.add_argument('--flow', help='the flow: lists the files a new worktree takes from here')

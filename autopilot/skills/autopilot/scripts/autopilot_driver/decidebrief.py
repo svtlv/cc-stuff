@@ -7,7 +7,8 @@ is made of the real work of the event, in the same blocks for every event:
     Ids                 the subject of the event
     Event text          the text of the caller, in one line, cut to EVENT_CHARS
     Story section       the story text of the epic (`design.step_brief`), cut to STORY_CHARS;
-                        the flow task for an event with no story
+                        the flow task for an event with no story, and for the virtual story of a
+                        SIMPLE flow (`simplestory`) the flow task and the title of its plan
     Stage               the stage and step of the conductor, and the stage of the story
     Done                the state of each story, and the done and open tasks of its plan
     Changes asked ...   the change requests of the user (`changes.block`), newest first, at most
@@ -26,13 +27,15 @@ import hashlib
 import stat
 from pathlib import Path
 
-from . import changes, common, conductrec, decidejob, design, designstart, flows, plancheck
+from . import (
+    changes, common, conductrec, decidejob, design, designstart, flows, plancheck, simplestory)
 
 TOTAL_CHARS = 8000   # the whole brief
 EVENT_CHARS = 2000   # the event text
 STORY_CHARS = 3000   # the story section, or the flow task
 CHANGES_CHARS = 1500  # the block of the change requests
 DONE_CHARS = 600     # the line of what is done
+TITLE_CHARS = 200    # the plan title of a SIMPLE flow, a part of STORY_CHARS
 ID_CHARS = 80        # one id of the subject
 PLAN_BYTES = 1 << 20  # the part of a plan file that the count of its tasks reads
 NO_TEXT = 'story text not available'
@@ -59,16 +62,19 @@ def ids_text(subject):
 
 
 def worktree_of(info, sid):
-    """The worktree of the story, when it is a folder, else None."""
-    found = ((info.get('steps') or {}).get(sid) or {}).get('worktree') if sid else None
+    """The worktree of the story (`simplestory.worktree_of`), when it is a folder, else None."""
+    found = simplestory.worktree_of(info, sid) if sid else None
     return found if found and Path(found).is_dir() else None
 
 
 def story_raw(flow, info, sid):
     """The story section as written: the epic file, else the copy of the accepted epic that the
-    flow saved. A flow event with no story gets the flow task. None when there is no text."""
+    flow saved. A flow event with no story gets the flow task, and the virtual story the flow task
+    with the title of its plan. None when there is no text."""
     if not sid:
         return info.get('task')
+    if simplestory.is_virtual(info, sid):
+        return task_and_title(info)
     try:
         return flows.step_description(flow, sid, worktree_of(info, sid) or info.get('repo'))[0]
     except flows.FlowError:  # a gone file, or an epic that has no such story
@@ -81,6 +87,8 @@ def story_lines(flow, info, sid):
     would no longer start a line."""
     if not sid:
         return info.get('task')
+    if simplestory.is_virtual(info, sid):  # each one starts its own line
+        return '\n'.join(filter(None, (info.get('task'), plan_title(info))))
     texts = []
     try:
         texts.append(flows.step_text(flow, sid, worktree_of(info, sid) or info.get('repo'))[0])
@@ -93,6 +101,21 @@ def story_lines(flow, info, sid):
         pass
     raws = [design.step_raw(text, sid) for text in texts]
     return '\n'.join(raw for raw in raws if raw) or story_raw(flow, info, sid)
+
+
+def task_and_title(info):
+    """The flow task of a SIMPLE flow, and the title of its plan: a long task is cut first."""
+    title = line(plan_title(info), TITLE_CHARS)
+    end = f' (plan: {title})' if title else ''
+    return line(info.get('task'), STORY_CHARS - len(end)) + end
+
+
+def plan_title(info):
+    """The title of the plan of a SIMPLE flow: from the plan file, else from the story record; None
+    when no plan is there yet."""
+    found = simplestory.plan_path(info)
+    parsed = read_plan(found.parent, found.name) if found else None
+    return parsed and parsed[1] or simplestory.saved_story(info).get('title')
 
 
 def saved_story(flow, info, sid):
@@ -118,9 +141,9 @@ def stage_text(info, record, sid):
     return text
 
 
-def plan_tasks(worktree, rel):
-    """(done, open) tasks of the plan file `rel` of the worktree, or None when there is no plan
-    inside the worktree (a link out of it never counts). A task is done when each box is ticked."""
+def read_plan(worktree, rel):
+    """What `plancheck.parse_plan` finds in the plan file `rel` of the worktree, or None when there
+    is no plan inside the worktree (a link out of it never counts)."""
     if not worktree or not rel or not isinstance(rel, str):
         return None
     try:
@@ -133,19 +156,37 @@ def plan_tasks(worktree, rel):
             raw = handle.read(PLAN_BYTES)
     except (OSError, ValueError, RuntimeError):  # RuntimeError: a link loop (Python 3.9 to 3.12)
         return None
-    tasks = plancheck.parse_plan(raw.decode('utf-8', errors='replace'))[0]
-    done = sum(1 for task in tasks if task['boxes'] and task['done'] == task['boxes'])
-    return done, len(tasks) - done
+    return plancheck.parse_plan(raw.decode('utf-8', errors='replace'))
+
+
+def plan_tasks(worktree, rel):
+    """(done, open) tasks of the plan file `rel` of the worktree, or None with no plan there
+    (`read_plan`). A task is done when each box is ticked."""
+    parsed = read_plan(worktree, rel)
+    if parsed is None:
+        return None
+    done = sum(1 for task in parsed[0] if task['boxes'] and task['done'] == task['boxes'])
+    return done, len(parsed[0]) - done
+
+
+def story_tasks(info, record, sid):
+    """`plan_tasks` of the plan of story sid: the plan file of its story record in its worktree, or
+    for the virtual story the file where it is now (`simplestory.plan_path`)."""
+    if simplestory.is_virtual(info, sid):
+        found = simplestory.plan_path(info)
+        return plan_tasks(found.parent, found.name) if found else None
+    return plan_tasks(worktree_of(info, sid), conductrec.story(record, sid)['plan_file']) \
+        if sid and record else None
 
 
 def done_text(info, record, sid):
     """What is done: the state of each story, and the tasks of the plan of the event story."""
-    steps = info.get('steps') or {}
+    steps = {sid: simplestory.step_of(info, sid)} if simplestory.is_virtual(info, sid) \
+        else info.get('steps') or {}
     text = ', '.join(f"{key} {common.one_line((step or {}).get('state')) or 'unknown'}"
                      for key, step in steps.items())
     text = f'stories {text}' if text else 'no stories'
-    counted = plan_tasks(worktree_of(info, sid), conductrec.story(record, sid)['plan_file']) \
-        if sid and record else None
+    counted = story_tasks(info, record, sid)
     if counted:
         done, left = counted
         text += f'; plan of story {sid}: {done} of {done + left} tasks done, {left} open'
@@ -179,6 +220,7 @@ def compose(rec, info, event_text):
     known = sorted(set(decidejob.known_secrets(rec.get('folder')))
                    | set(decidejob.known_secrets(info.get('repo'))))
     story = story_raw(flow, info, sid)
+    label = 'Story section' if sid and not simplestory.is_virtual(info, sid) else 'Flow task'
     # the lines of the raw texts first: the secret-line check reads one line at a time, and the
     # blocks below are in one line each (the story of an epic is one line already: `story_lines` has its source lines)
     raw = '\n'.join([decidejob.bounded(str(event_text or '')),
@@ -190,7 +232,7 @@ def compose(rec, info, event_text):
         f"Event: {rec['event']} (decision {rec['ref']}, flow {flow})",
         f"Ids: {ids_text(rec.get('subject'))}",
         f"Event text: {line(event_text, EVENT_CHARS) or 'none'}",
-        f"{'Story section' if sid else 'Flow task'}: {line(story, STORY_CHARS) or NO_TEXT}",
+        f'{label}: {line(story, STORY_CHARS) or NO_TEXT}',
         f'Stage: {stage_text(info, record, sid)}',
         f'Done: {done_text(info, record, sid)}',
         changes_text(flow, sid)])
