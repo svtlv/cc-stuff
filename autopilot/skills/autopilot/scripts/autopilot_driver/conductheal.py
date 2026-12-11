@@ -10,7 +10,9 @@ work need a repair before the conductor goes on with it:
 - an open run-step journal of a story that is queued again: its run is old work, so it ends
   with the run (`old_runs`, `drop_run_journal`).
 
-Each helper takes plain values: no flow lock, no conductor object. It writes only notes.
+Each helper takes plain values: no flow lock, no conductor object. It writes only notes. The
+finders also take the id of the virtual story of a SIMPLE flow: its sessions have no `step`
+(`simplestory.of_story`).
 """
 import contextlib
 import io
@@ -20,7 +22,8 @@ import sys
 import time
 
 from . import (
-    common, conductprompt, control, decide, decidelaunch, flows, guard, journal, sessions)
+    common, conductprompt, control, decide, decidelaunch, flows, guard, journal, sessions,
+    simplestory)
 
 FAILED_STARTS = (SystemExit, flows.FlowError, common.LockTimeout, OSError)
 
@@ -193,7 +196,7 @@ def plan_sessions(flow, sid, superseded=()):
     for s in found:
         meta = metas.get(s['session']) or {}
         if meta.get('kind') == 'plan' and not meta.get('mode') \
-                and str(meta.get('step')) == sid and not meta.get('restore_from') \
+                and simplestory.of_story(meta, sid) and not meta.get('restore_from') \
                 and not guard.chain(s['session'], metas) & gone:
             out.append(s['session'])
     return out
@@ -221,7 +224,7 @@ def old_runs(flow, sid):
     metas = guard.session_metas()
     live = [s['session'] for s in found
             if (metas.get(s['session']) or {}).get('kind') == 'run'
-            and str((metas.get(s['session']) or {}).get('step')) == sid
+            and simplestory.of_story(metas.get(s['session']) or {}, sid)
             and may_hold(state_of(guard.newest(s['session'], metas)))]
     return list(dict.fromkeys(filter(None, [reserved, *live])))
 

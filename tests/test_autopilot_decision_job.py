@@ -297,6 +297,19 @@ class SkillTextTest(unittest.TestCase):
             with self.subTest(event=event):
                 self.assertIn(f'\n## Event `{event}`\n', reference)
 
+    def test_the_reference_says_what_a_simple_flow_has_in_place_of_an_epic(self):
+        """Story 15: the job of its run names the virtual story, and the reference explains it."""
+        text = job(event='run-failed', subject={'story': 'simple', 'session': 'ap-1'})
+        self.assertIn('- story: simple\n', text)
+        reference = REFERENCE.read_text(encoding='utf-8')
+        section = reference.split('\n## A Flow With No Epic\n', 1)[1].split('\n## ', 1)[0]
+        for part in ('`story: simple`', '`step: null`', '`target`', 'Do not look for an epic'):
+            with self.subTest(part=part):
+                self.assertIn(part, section)
+        for event in ('plan-prompt', 'review-choice', 'run-failed', 'plan-change'):
+            self.assertIn(f'`{event}`', section)
+        self.assertIn('see "A Flow With No Epic"', reference)
+
     def test_the_sections_of_the_end_stages_name_the_commands_of_their_jobs(self):
         reference = REFERENCE.read_text(encoding='utf-8')
         for event, commands in (('ci-failed', ('AP publish',)),

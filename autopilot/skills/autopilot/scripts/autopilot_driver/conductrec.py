@@ -15,7 +15,8 @@ asks no answered prompt again:
     ask             the open driver question of the conductor: {qid, why, session}
     stories         story id: the story record of the story stages (Story 11, `story`); a simple
                     flow has the one id `simplestory.SIMPLE_ID` (Story 15):
-                        stage         worktree | plan | run | ran | ci | merge | ended
+                        stage         worktree | plan | run | ran | ci | merge | ended; of a
+                                      simple flow: plan | explain | decide | run | publish
                         plan_session  the plan session of the story (`guard.newest` follows it)
                         plan_file     the plan file of the done plan session
                         run_session   the run session of the story (`guard.newest` follows it)
@@ -32,6 +33,13 @@ asks no answered prompt again:
                         fix           event (`ci-failed`, `merge-conflict`): its decision cycle,
                                       {refs: its decisions, answered, answer, base: the attempts
                                       of the cycles before, exhausted: the limit is reached}
+                    these fields are of a simple flow only:
+                        title, goal   of the plan, for the pull request when its file is gone
+                        place         the place of the run that the user or the timer chose
+                        explain       the path of the newest plan explanation
+                        question      the id of the newest implement question
+                        revisions     how often the user asked to revise the plan
+                        published     what the publish of the run gave: no second publish runs
     epic            the end of the epic (Story 12): {pr: its pull request, ask: the open driver
                     question of the epic step, {qid, why}}
     changes         story id: how far the conductor is with the change requests of the story
@@ -76,7 +84,7 @@ import json
 from . import common, flows, simplestory, timing
 from .common import now, read_json, write_json
 
-RECORD = 'conductor.json'
+RECORD = simplestory.RECORD
 LOCK = 'conductor-record.lock'  # the lock of a record change
 PROCESS_LOCK = 'conductor.lock'  # held while a conductor process runs
 LABEL = 'driver'  # the claim and lease label of the conductor
@@ -92,10 +100,15 @@ DEFAULTS = {'pid': None, 'token': None, 'state': 'running', 'stage': None, 'step
 # the step fields: a start of the conductor that changes none of them made no progress
 PROGRESS = ('state', 'stage', 'step', 'design_session', 'superseded', 'handled', 'check',
             'explain', 'review_qid', 'ask', 'stories', 'epic', 'changes')
-STORY_STAGES = ('worktree', 'plan', 'run', 'ran', 'ci', 'merge', 'ended')
+# `explain`, `decide` and `publish` are stages of a SIMPLE flow only
+STORY_STAGES = ('worktree', 'plan', 'explain', 'decide', 'run', 'ran', 'publish', 'ci', 'merge',
+                'ended')
 STORY_DEFAULTS = {'stage': 'worktree', 'plan_session': None, 'plan_file': None,
                   'run_session': None, 'superseded': [], 'ask': None, 'limit_rule': None,
-                  'decision': None, 'failed': {}, 'ci': None, 'fix': {}}
+                  'decision': None, 'failed': {}, 'ci': None, 'fix': {},
+                  # of a SIMPLE flow only
+                  'title': None, 'goal': None, 'place': None, 'explain': None, 'question': None,
+                  'revisions': 0, 'published': None}
 CHANGE_PHASES = ('stopping', 'revising', 'committed', 'resuming')
 CHANGE_DEFAULTS = {'wanted': [], 'batch': [], 'phase': None, 'session': None, 'done': [],
                    'refs': {}, 'last': None, 'answered': {}}

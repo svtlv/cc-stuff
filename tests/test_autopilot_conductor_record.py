@@ -413,6 +413,144 @@ class SimpleFlow(TempCase):
         self.assertEqual(simplestory.idle_reason({'kind': 'simple'}), 'driver_steps is off')
 
 
+class VirtualStory(TempCase):
+    """The helpers of `simplestory` that take a story of an epic or the one of a SIMPLE flow."""
+
+    PLAN = 'docs/plans/20261211-cache.md'
+
+    def setUp(self):
+        super().setUp()
+        self.wt = self.tmp / 'run-worktree'
+        self.make_flow(kind='simple', steps={})
+
+    def info(self, **fields):
+        """The flow.json of the simple flow with these fields."""
+        self.make_flow(kind='simple', steps={}, **fields)
+        return flows.load_flow(FLOW)
+
+    def with_run(self, **fields):
+        self.wt.mkdir(exist_ok=True)
+        return self.info(run={'path': str(self.wt), 'branch': 'cache', 'base': 'master'}, **fields)
+
+    @staticmethod
+    def put(folder, rel):
+        path = Path(folder) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('# Plan\n', encoding='utf-8')
+        return path
+
+    def test_the_worktree_of_the_story(self):
+        info = self.info()
+        self.assertEqual(simplestory.worktree_of(info, 'simple'), str(self.repo))
+        info = self.with_run()
+        self.assertEqual(simplestory.worktree_of(info, 'simple'), str(self.wt))
+        self.wt.rmdir()  # flow cleanup removed it
+        self.assertEqual(simplestory.worktree_of(info, 'simple'), str(self.repo))
+        for sid in (None, '1'):
+            self.assertIsNone(simplestory.worktree_of(info, sid))
+
+    def test_a_story_of_an_epic_stays_as_it_was(self):
+        step = {'state': 'running', 'worktree': '/wt/2', 'plan': 'p.md'}
+        info = {'flow': FLOW, 'kind': 'complex', 'repo': str(self.repo), 'steps': {'2': step}}
+        for sid in ('2', 2):
+            self.assertIs(simplestory.step_of(info, sid), step)
+            self.assertEqual(simplestory.worktree_of(info, sid), '/wt/2')
+        for sid in ('9', 'simple', None):
+            self.assertEqual(simplestory.step_of(info, sid), {})
+            self.assertIsNone(simplestory.worktree_of(info, sid))
+        self.assertEqual(simplestory.step_of(None, '2'), {})
+
+    def test_the_session_of_a_story(self):
+        for meta, sid, wanted in (({'step': '2'}, '2', True), ({'step': '2'}, '3', False),
+                                  ({'step': None}, '2', False), ({}, '2', False),
+                                  ({}, 'simple', True), ({'step': None}, 'simple', True),
+                                  ({'step': '2'}, 'simple', False)):
+            with self.subTest(meta=meta, sid=sid):
+                self.assertIs(simplestory.of_story(meta, sid), wanted)
+
+    def test_the_view_follows_the_flow(self):
+        def view(**fields):
+            found = simplestory.step_of(self.info(**fields), 'simple')
+            return found['state'], found['session'], found['pr']
+        self.assertEqual(view(), ('queued', None, None))  # the conductor made no pass yet
+        conductrec.update_story(FLOW, 'simple', stage='plan', plan_session='p1')
+        self.assertEqual(view(), ('planning', None, None))
+        conductrec.update_story(FLOW, 'simple', stage='run', run_session='r1', title='Cache')
+        self.assertEqual(view(), ('running', 'r1', None))
+        published = {'pr': 'https://example.invalid/pr/1', 'session': 'r1'}
+        self.assertEqual(view(publish=published), ('running', 'r1', published['pr']))
+        self.assertEqual(view(publish=published, state='done'), ('done', 'r1', published['pr']))
+
+    def test_the_view_has_the_plan_the_title_and_the_folder(self):
+        conductrec.update_story(FLOW, 'simple', stage='run', plan_file=self.PLAN, title='Cache')
+        plan = self.put(self.repo, self.PLAN)
+        found = simplestory.view(self.info())
+        self.assertEqual((found['title'], found['plan'], found['worktree']),
+                         ('Cache', str(plan), str(self.repo)))
+        plan.unlink()
+        self.assertIsNone(simplestory.view(self.info())['plan'])
+
+    def test_the_order_of_the_places_of_the_plan(self):
+        """The worst place first: each better one wins when its file comes."""
+        conductrec.update_story(FLOW, 'simple', stage='run', plan_file=self.PLAN)
+        info, done = self.with_run(), 'docs/plans/completed/20261211-cache.md'
+        self.assertIsNone(simplestory.plan_path(info))
+        # an old copy in the repository never hides the plan that the run ticked
+        for folder, rel in ((self.repo, done), (self.repo, self.PLAN), (self.wt, done),
+                            (self.wt, self.PLAN)):
+            path = self.put(folder, rel)
+            with self.subTest(path=path):
+                self.assertEqual(simplestory.plan_path(info), path)
+
+    def test_the_file_that_the_flow_started_with(self):
+        given = self.put(self.repo, self.PLAN)
+        info = self.info(plan=str(given))  # flow start writes the absolute path
+        self.assertEqual(simplestory.plan_path(info), given)
+        moved = self.put(self.wt, self.PLAN)  # the run moved it into its worktree
+        given.unlink()
+        self.assertEqual(simplestory.plan_path(self.with_run(plan=str(given))), moved)
+        # `Plan again` made another plan: the story record has it
+        other = self.put(self.repo, 'docs/plans/20261211-other.md')
+        conductrec.update_story(FLOW, 'simple', plan_file='docs/plans/20261211-other.md')
+        self.assertEqual(simplestory.plan_path(self.info(plan=str(given))), other)
+
+    def test_a_given_plan_outside_the_repository(self):
+        given = self.put(self.tmp / 'notes', 'plan.md')
+        info = self.with_run(plan=str(given))
+        self.assertEqual(simplestory.plan_path(info), given)
+        given.unlink()
+        self.assertIsNone(simplestory.plan_path(info))
+        archived = self.put(self.tmp / 'notes', 'completed/plan.md')
+        self.assertEqual(simplestory.plan_path(info), archived)
+
+    def test_a_plan_with_the_other_date_form(self):
+        conductrec.update_story(FLOW, 'simple', plan_file=self.PLAN)
+        path = self.put(self.repo, 'docs/plans/completed/2026-12-11-cache.md')
+        self.assertEqual(simplestory.plan_path(self.info()), path)
+
+    def test_a_path_out_of_the_folder_is_no_plan(self):
+        outside = self.put(self.tmp / 'notes', 'plan.md')
+        conductrec.update_story(FLOW, 'simple', plan_file='../notes/plan.md')
+        self.assertIsNone(simplestory.plan_path(self.info()))
+        conductrec.update_story(FLOW, 'simple', plan_file='docs')  # a folder
+        (self.repo / 'docs').mkdir()
+        self.assertIsNone(simplestory.plan_path(self.info()))
+        link = self.repo / 'docs/plan.md'
+        try:
+            link.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            self.skipTest('no symbolic links here')
+        conductrec.update_story(FLOW, 'simple', plan_file='docs/plan.md')
+        self.assertIsNone(simplestory.plan_path(self.info()))
+
+    def test_a_damaged_record_is_no_story(self):
+        for data in ([], {'stories': None}, {'stories': []}, {'stories': {'simple': 'x'}}):
+            with self.subTest(data=data):
+                common.write_json(conductrec.path(FLOW), data)
+                self.assertEqual(simplestory.saved_story(self.info()), {})
+        self.assertEqual(simplestory.saved_story({'kind': 'simple'}), {})
+
+
 class StoryRecord(TempCase):
     """The story map of the record (Story 11): story and update_story."""
 
@@ -440,6 +578,18 @@ class StoryRecord(TempCase):
         del data['epic']
         common.write_json(conductrec.path(FLOW), data)
         self.assertIsNone(conductrec.read(FLOW)['epic'])
+
+    def test_the_fields_and_the_stages_of_a_simple_flow(self):
+        """Story 15: the own fields have defaults in an older record, and each own stage is taken."""
+        rec = conductrec.update(FLOW, stories={'simple': {'stage': 'plan'}})
+        story = conductrec.story(rec, 'simple')
+        self.assertEqual({key: story[key] for key in ('title', 'goal', 'place', 'explain',
+                                                      'question', 'revisions', 'published')},
+                         {'title': None, 'goal': None, 'place': None, 'explain': None,
+                          'question': None, 'revisions': 0, 'published': None})
+        for stage in ('plan', 'explain', 'decide', 'run', 'publish'):
+            self.assertEqual(conductrec.update_story(FLOW, 'simple', stage=stage)['stage'], stage)
+        self.assertEqual(conductrec.STORY_DEFAULTS['stage'], 'worktree')  # an epic story: as before
 
     def test_update_story_keeps_each_field_and_the_other_stories(self):
         conductrec.update(FLOW, step='stories', design_session='d1')

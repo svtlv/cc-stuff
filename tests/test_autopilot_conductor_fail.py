@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductfail, conductstory, decide, decidejob, flows, questions)
+    common, conductfail, conductheal, conductrec, conductstory, decide, decidejob, flows,
+    questions, simplestory)
 import test_autopilot_conductor_story as story_tests  # noqa: E402  (no test runs twice)
 
 REVIEW_LIMIT = {'status': 'failed', 'phase': 'external review',
@@ -151,6 +152,65 @@ class Decisions(FailCase):
         self.advance()
         self.assertEqual((len(self.refs(run)), len(self.refs(new))), (1, 1))
         self.assertEqual([r['subject']['session'] for r in self.run_failed()], [run, new])
+
+
+class SimpleFlow(FailCase):
+    """Story 15: the failed run of a SIMPLE flow, whose sessions have no `step`."""
+
+    SID = simplestory.SIMPLE_ID
+
+    def setUp(self):
+        super().setUp()
+        with flows.edit_flow(self.flow) as info:
+            info.update(kind='simple', steps={}, design=None)
+        self.run_id = self.session(self.new_id('run', None), 'run', None, self.repo)
+        conductrec.update_story(self.flow, self.SID, stage='run', run_session=self.run_id)
+
+    def handle(self):
+        """`conductfail.handle` for the failed run, as a stage of the flow calls it."""
+        def refuse(*args):
+            raise AssertionError(f'no question and no new run: {args}')
+        return conductfail.handle(self.conductor, self.SID, self.story(self.SID), self.run_id,
+                                  conductstory.state_of(self.run_id), refuse, refuse)
+
+    def test_a_failed_run_gets_one_decision_and_its_resume_is_found(self):
+        self.end(self.run_id, status='failed', last_error='the runner exited with code 1')
+        self.session(self.new_id('run', '1'), 'run', '1', self.repo)  # a run of another kind
+        self.assertIsNone(conductfail.newer_run(self.flow, self.SID, self.run_id))
+        self.assertIsNone(self.handle())
+        self.assertIsNone(self.handle())
+        [ref] = self.refs(self.run_id, self.SID)
+        rec = self.decision(ref)
+        self.assertEqual((rec['event'], rec['subject'], rec['folder']), (
+            conductfail.EVENT, {'story': self.SID, 'session': self.run_id},
+            str(self.repo.resolve())))
+        self.assertEqual(len(self.run_failed()), 1)
+        new = self.resume(self.run_id, 'run')  # the model ran AP resume
+        self.assertEqual(conductfail.newer_run(self.flow, self.SID, self.run_id), new)
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'resumed the run'})
+        self.assertIsNone(self.handle())
+        self.assertEqual((self.decision(ref)['state'], self.decision(ref)['outcome']),
+                         ('settled', 'fixed'))
+
+    def test_a_run_with_no_step_is_no_run_of_a_story(self):
+        self.assertIsNone(conductfail.newer_run(self.flow, '1', self.run_id))
+        later = self.session(self.new_id('run', None), 'run', None, self.repo)
+        self.assertIsNone(conductfail.newer_run(self.flow, '1', self.run_id))
+        self.assertEqual(conductfail.newer_run(self.flow, self.SID, self.run_id), later)
+
+    def test_the_finders_of_the_plan_and_run_sessions(self):
+        """The design session of the fixture has a mode: it is no plan session of the flow."""
+        self.assertEqual(conductheal.plan_sessions(self.flow, self.SID), [])
+        plan = self.session(self.new_id('plan', None), 'plan', None, self.repo)
+        self.session(self.new_id('plan', '1'), 'plan', '1', self.repo)
+        self.session(self.new_id('plan', None), 'plan', None, self.repo, mode='review')
+        self.resume(plan, 'plan')  # the first session of the chain names it
+        self.assertEqual(conductheal.plan_sessions(self.flow, self.SID), [plan])
+        self.assertEqual(conductheal.plan_sessions(self.flow, self.SID, [plan]), [])
+        self.assertEqual(conductheal.old_runs(self.flow, self.SID), [self.run_id])
+        self.assertEqual(conductheal.old_runs(self.flow, '1'), [])
+        self.end(self.run_id)
+        self.assertEqual(conductheal.old_runs(self.flow, self.SID), [])
 
 
 class Asked(FailCase):

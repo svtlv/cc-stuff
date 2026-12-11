@@ -38,11 +38,12 @@ Rules:
 - A driver question has fixed text with ids only. Nothing goes through `wake.deliver`.
 
 Layer: it imports `common`, `conductprompt`, `conductrec`, `conductrules`, `decide`,
-`decidejob`, `flows`, `guard` and `questions`. `changerun`, `changeresume` and
+`decidejob`, `flows`, `guard`, `questions` and `simplestory`. `changerun`, `changeresume` and
 `conductstory` import it.
 """
 from . import (
-    common, conductprompt, conductrec, conductrules, decide, decidejob, flows, guard, questions)
+    common, conductprompt, conductrec, conductrules, decide, decidejob, flows, guard, questions,
+    simplestory)
 
 EVENT = 'run-failed'
 WHY = 'run-failed'             # the driver question of a story with no decision start left
@@ -89,7 +90,7 @@ def newer_run(flow, sid, session):
     oldest = guard.age_key(session, metas.get(session))
     found = [name for name, meta in metas.items()
              if meta.get('flow') == flow and meta.get('kind') == 'run'
-             and str(meta.get('step')) == str(sid) and guard.age_key(name, meta) > oldest]
+             and simplestory.of_story(meta, sid) and guard.age_key(name, meta) > oldest]
     return max(found, key=lambda name: guard.age_key(name, metas[name])) if found else None
 
 

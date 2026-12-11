@@ -17,11 +17,14 @@ open, it has a recommendation and it is newer than the start of the model.
 
 A relative subject `file` is a path in the folder of the event (`rec['folder']`). `plan-change`
 compares the plan with `rec['file_sha']`, which `decide` writes at the first start (`file_sha`).
+For the virtual story of a SIMPLE flow (`simplestory`), that folder is the flow repository before
+the run, and `newer_run` looks at the runs with no `step`.
 """
 import hashlib
 from pathlib import Path
 
-from . import ciwait, common, decidejob, design, flows, guard, plancheck, sessions
+from . import (
+    ciwait, common, decidejob, design, flows, guard, plancheck, sessions, simplestory)
 
 PLAN_PASSES = ('ready', 'warnings')  # the verdicts of plancheck.check_plan that a runner takes
 # the reason classes of a state that can still change: check again, up to CHECK_WAIT_S. After that
@@ -116,7 +119,7 @@ def newer_run(rec, _result):
     oldest = guard.age_key(subject['session'], old_meta)
     for sid, meta in guard.session_metas().items():
         if meta.get('flow') != rec['flow'] or meta.get('kind') != 'run' \
-                or str(meta.get('step')) != str(subject['story']) \
+                or not simplestory.of_story(meta, subject['story']) \
                 or guard.age_key(sid, meta) <= oldest:
             continue
         _, st = session_files(sid)
