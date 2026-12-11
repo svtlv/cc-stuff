@@ -5,6 +5,7 @@ import ast
 import contextlib
 import ctypes
 import io
+import itertools
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -2464,10 +2465,14 @@ class ProbeBeat(ProbeBase):
         self.assertEqual(seen[0], os.getpid())
 
     def test_the_beat_keeps_beating_until_its_lifetime_ends(self):
-        probe.cmd_probe_beat(self.args())
+        # each read of the clock takes 0.01 s: a slow first write cannot use up the lifetime
+        clock = itertools.count(1000)
+        with unittest.mock.patch.object(common, 'now', lambda: next(clock) / 100):
+            probe.cmd_probe_beat(self.args())
         beat = common.read_json(self.folder / 'beat.json')
         state = common.read_json(self.folder / 'state.json')
         self.assertEqual(beat['pid'], os.getpid())
+        self.assertGreater(beat['time'], state['started'])
         self.assertEqual(state['status'], 'ended')
         self.assertGreaterEqual(state['ended'], state['started'] + 0.1)
 
