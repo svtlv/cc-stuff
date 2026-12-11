@@ -1348,7 +1348,12 @@ GUARDED = ('autopilot/references/orchestrator.md', 'autopilot/references/monitor
            'autopilot/SKILL.md', 'autopilot-plan/SKILL.md', 'autopilot-run/SKILL.md',
            *(f'autopilot/references/{name}' for name in NO_WORKER_DOCS),
            'autopilot-design/SKILL.md', 'autopilot-design/references/design-format.md',
-           'autopilot-design/references/decision-model.md')
+           'autopilot-design/references/decision-model.md',
+           'autopilot/references/docs-layout.md', 'autopilot/references/preflight.md',
+           'autopilot/references/backlog.md', 'autopilot/references/plan-check.md',
+           'autopilot/references/windows.md',
+           *sorted(path.relative_to(SKILLS).as_posix()
+                   for path in (SKILLS / 'autopilot-setup').glob('**/*.md')))
 # a text that sends a worker to run a story step, write the epic or relay a plan prompt of an epic
 # flow, and the switch that keeps that path for its tests only
 WORKER_PHRASES = ('WORKER NEEDED', 'Story Worker', 'Design Worker', 'Final Worker', 'SIMPLE Worker',
@@ -1358,10 +1363,11 @@ GONE_RE = re.compile(r'\bno longer\b', re.I)  # a line that says that the old li
 
 
 def worker_texts(text):
-    """(line number, phrase) for each phrase of the old worker path in the text. A `WORKER NEEDED`
-    on a line that says that it no longer exists does not count."""
+    """(line number, phrase) for each phrase of the old worker path in the text, in any case. A
+    `WORKER NEEDED` on a line that says that it no longer exists does not count."""
     return [(n, phrase) for n, line in enumerate(text.splitlines(), 1) for phrase in WORKER_PHRASES
-            if phrase in line and not (phrase == 'WORKER NEEDED' and GONE_RE.search(line))]
+            if phrase.lower() in line.lower()
+            and not (phrase == 'WORKER NEEDED' and GONE_RE.search(line))]
 
 
 class WorkerPathGuard(unittest.TestCase):
@@ -1377,6 +1383,15 @@ class WorkerPathGuard(unittest.TestCase):
         for phrase in WORKER_PHRASES:
             with self.subTest(phrase=phrase):
                 self.assertEqual(worker_texts(f'one line\nthen {phrase} here'), [(2, phrase)])
+                # also in a sentence: "a story worker", "the design worker"
+                self.assertEqual(worker_texts(f'then {phrase.lower()} here'), [(1, phrase)])
+
+    def test_the_guard_covers_every_doc_of_the_skills(self):
+        """The "Done when" of Story 14 names every text of the skills and the references."""
+        docs = {path.relative_to(SKILLS).as_posix() for path in SKILLS.glob('*/**/*.md')}
+        self.assertEqual(sorted(docs - set(GUARDED)), [])
+        self.assertEqual(sorted(set(GUARDED) - docs), [])
+        self.assertIn('autopilot-setup/SKILL.md', GUARDED)
 
     def test_a_line_that_says_the_old_line_is_gone_passes(self):
         self.assertEqual(worker_texts('The `WORKER NEEDED` line no longer exists.'), [])

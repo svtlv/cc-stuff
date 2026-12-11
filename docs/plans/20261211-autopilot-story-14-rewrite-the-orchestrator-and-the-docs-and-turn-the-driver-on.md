@@ -153,11 +153,11 @@ Rule for this task: a test uses its own new folder from `mktemp -d` and never de
 
 ### Task 8: Verify acceptance criteria and update documentation
 
-- [ ] record the Q28 answer as "Settled (plan `20261211-autopilot-story-14-rewrite-the-orchestrator-and-the-docs-and-turn-the-driver-on.md`)" in row 28 of the epic table, and the key decision in its decision log
-- [ ] add the backlog items found while working, with README lines; keep `20261210-autopilot-recover-lost-conductor.md` as it is
-- [ ] update `docs/backlog/20261210-autopilot-design-start-needs-gh.md`: record that the key is on by default, that `design start` keeps the refusal (the decision of task 6) and that `driver.md` says so; its text "the refusal is correct with `driver_steps` off" changes to match; the item stays open for the user decision on an epic with no request tool
-- [ ] check `AGENTS.md` and the root `README.md`: no change except the line of task 1; the version and "What Is New" belong to Story 8
-- [ ] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
-- [ ] run the unit run once: `python3 scripts/run_tests.py`. Do not run `--all`, `--integration` or the kill tests: CI runs them
-- [ ] check each "Done when" line of Story 14 against the tests of tasks 2 to 7; fix any gap
-- [ ] check that the runs left no file in the live state folder (`git status` and the temporary folders only)
+- [x] record the Q28 answer as "Settled (plan `20261211-autopilot-story-14-rewrite-the-orchestrator-and-the-docs-and-turn-the-driver-on.md`)" in row 28 of the epic table, and the key decision in its decision log
+- [x] add the backlog items found while working, with README lines; keep `20261210-autopilot-recover-lost-conductor.md` as it is
+- [x] update `docs/backlog/20261210-autopilot-design-start-needs-gh.md`: record that the key is on by default, that `design start` keeps the refusal (the decision of task 6) and that `driver.md` says so; its text "the refusal is correct with `driver_steps` off" changes to match; the item stays open for the user decision on an epic with no request tool
+- [x] check `AGENTS.md` and the root `README.md`: no change except the line of task 1; the version and "What Is New" belong to Story 8
+- [x] run `python3 scripts/validate_plugins.py` and `claude plugin validate ./autopilot`
+- [x] run the unit run once: `python3 scripts/run_tests.py`. Do not run `--all`, `--integration` or the kill tests: CI runs them
+- [x] check each "Done when" line of Story 14 against the tests of tasks 2 to 7; fix any gap
+- [x] check that the runs left no file in the live state folder (`git status` and the temporary folders only)

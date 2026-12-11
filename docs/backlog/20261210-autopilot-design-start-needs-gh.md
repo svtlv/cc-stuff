@@ -15,16 +15,17 @@ But `designstart.start_epic` calls `steps.publish_access` first. It raises `gh i
 
 So the path with no CI wait runs only when the tool goes away after the start of the epic. `Scenario.test_no_gh_merges_with_no_ci_wait` of `tests/test_autopilot_conductor_end_git.py` removes the fake `gh` after `design start` for this reason. The test found the gap in Task 7 of Story 12 (plan `20261210-autopilot-story-12-publish-wait-for-ci-merge-and-finish-from-the-driver.md`).
 
-The refusal is correct with `driver_steps` off: a chat worker needs the pull request of each story.
+Story 14 (plan `20261211-autopilot-story-14-rewrite-the-orchestrator-and-the-docs-and-turn-the-driver-on.md`) turned `driver_steps` on by default. It kept the refusal of `design start` and changed no code: the epic needs the request tool at its start. "The End Stages" of `driver.md` says so: the path with no CI wait and with no pull request runs only when the tool goes away after the start of the epic. The layout test `test_an_epic_does_not_start_with_no_request_tool` checks this text. The item stays open for the user decision on an epic with no request tool.
 
 ## Acceptance criteria
 
 - [ ] The user decided if an epic may start with no request tool. If not, the text of Story 12 and `driver.md` say that the path is only for a tool that goes away later.
-- [ ] If yes: with `driver_steps = on`, `design start` starts an epic in a repository with a remote and with no `gh` or `glab`, and the flow log says that no pull request and no CI wait come.
-- [ ] With `driver_steps` off, `design start` refuses as today.
+- [ ] If yes: with the driver on (the default), `design start` starts an epic in a repository with a remote and with no `gh` or `glab`, and the flow log says that no pull request and no CI wait come.
+- [ ] With the value `off` of `driver_steps` (the tests of the old worker code), `design start` refuses as today.
 - [ ] `flow rebuild`, which calls `publish_access` too, follows the same rule.
 - [ ] `Scenario.test_no_gh_merges_with_no_ci_wait` removes the fake `gh` before `design start`.
 
 ## Related work
 
-- Story 14 of docs/designs/20261209-autopilot-ralphex-design-step.md: it turns `driver_steps` on by default
+- Story 14 of docs/designs/20261209-autopilot-ralphex-design-step.md: it turned `driver_steps` on by default and kept the refusal
+- 20261211-autopilot-remove-the-worker-path-code.md: it removes the value `off` and the worker code

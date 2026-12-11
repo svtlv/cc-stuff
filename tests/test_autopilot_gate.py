@@ -1089,7 +1089,8 @@ class PreflightText(TextCase):
         self.has(flat(PREFLIGHT, 'Only New Work'),
                  'An existing flow or session: continue, resume, reattach, watch or pause it | no',
                  'A runner restart, a watchdog action, a limit recovery | no',
-                 'A worker, also a story worker, and the inline mode with a flow id | no',
+                 'The conductor of a flow, a decision model, and the inline mode with a flow id '
+                 '| no',
                  'never waits for the setup')
 
     def test_the_gate_reads_both_reports_and_sends_no_paid_request(self):

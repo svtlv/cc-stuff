@@ -188,19 +188,31 @@ class Answers(DecideCase):
         self.steps(1)
         self.assertEqual(self.story()['place']['option'], 'worktree')
 
-    def test_the_timer_takes_the_recommended_place(self):
+    def expire(self):
+        """The chat showed the question, and its time is over now."""
         questions.shown(self.q['qid'])
         path = common.flow_dir(self.flow) / 'questions' / f"q{self.q['seq']}.json"
         saved = common.read_json(path)
         self.assertEqual(saved['timeout'], 3600)
         common.write_json(path, dict(saved, deadline=common.now() - 1))
-        self.steps(1)  # the conductor runs no timer: the next queue call does
+
+    def test_the_timer_takes_the_recommended_place(self):
+        self.expire()
+        # a live `flow next` watches: the conductor runs no timer, the next queue call does
+        common.write_json(common.flow_dir(self.flow) / 'watcher.json', {'pid': os.getpid()})
+        self.steps(1)
         self.assertEqual(self.story()['stage'], 'decide')
         with queue_lock(self.flow):
             questions.sweep(self.flow)
         self.steps(1)
         self.assertEqual((self.asked()[0]['answer']['by'], self.story()['place']['option']),
                          ('auto', 'worktree'))
+
+    def test_with_no_chat_the_conductor_takes_the_recommended_place(self):
+        self.expire()
+        self.steps(1)  # no chat watches: the pass of the conductor runs the sweep (Story 14)
+        self.assertEqual((self.asked()[0]['answer']['by'], self.story()['stage'],
+                          self.story()['place']['option']), ('auto', 'run', 'worktree'))
 
     def test_stop_here_stops_and_the_log_names_the_plan_and_the_command(self):
         self.choose('Stop here')

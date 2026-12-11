@@ -12,7 +12,7 @@ new work ─► tool list ─► AP doctor + AP setup-check
                     ▼
         run setup, or stop (untimed) ─► setup ─► user steps ─► "done" ─► check again
                                                       ▲──── still missing ─────┘
-existing flow, resume, runner restart, story worker, recovery ─► no gate
+existing flow, resume, runner restart, conductor, recovery ─► no gate
 ```
 **Note:** only new work waits. A required item waits for the user with no
 time limit. An optional item gets a timed offer, and the work continues
@@ -25,7 +25,7 @@ without a reply. `AP` is the driver (`driver.md`).
 | A new flow, or a new `plan`, `plan-review`, `design create`, `design review` or `run` with no existing flow | yes |
 | An existing flow or session: continue, resume, reattach, watch or pause it | no |
 | A runner restart, a watchdog action, a limit recovery | no |
-| A worker, also a story worker, and the inline mode with a flow id | no |
+| The conductor of a flow, a decision model, and the inline mode with a flow id | no |
 
 Work with no gate never waits for the setup, also when a required item is
 open.
