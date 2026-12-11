@@ -41,7 +41,11 @@ Rules:
   sandbox, no folder, a missing skill text (`no-skill`) and the flow budget (`MAX_FLOW_STARTS`)
   settle at once, with no retry.
 - The model summary goes to the flow log only (by `decision-model`). The driver question has
-  fixed text with ids only. Nothing goes through `wake.deliver`.
+  fixed text with ids only. The one line that goes through `wake.deliver` is the `⚠` line of a
+  failed route (`decideroute.announce`): fixed text with the flow id, the event kind and the fail
+  class.
+- Each start is routed (Story 9) in `new_start` (`decideroute.route_start`), and the command gets
+  the flags of the route (`command_for`). The route is in the saved start record before any launch.
 """
 import contextlib
 import hashlib
@@ -49,13 +53,12 @@ import io
 import json
 import os
 import re
-import stat
 import sys
 from pathlib import Path
 
 from . import (
-    capabilities, common, decidecheck, decidejob, decidelaunch, docsconfig, flows, gate, guard,
-    hostenv, questions, sessions, toolcheck)
+    capabilities, common, decidecheck, decidejob, decidelaunch, decideroute, docsconfig, flows,
+    gate, guard, hostenv, questions, sessions, toolcheck)
 from .timing import load_policy
 
 DRIVER = 'driver'               # the sender of the driver question
@@ -214,11 +217,14 @@ def find_program(name, repo):
     return toolcheck.lookup(name, host)[0]
 
 
-def command_for(workdir, job_path, result_dir):
+def command_for(workdir, job_path, result_dir, route=None):
     """(command keys of the session, None) or (None, reason class) for a model in workdir.
 
     The prompt goes before `--add-dir`: `claude --add-dir` takes a list and would read a later
     prompt as a folder. For Codex the options end with `--` and the prompt comes last.
+
+    route (`decideroute.route_start`) adds the flags of its model and effort (`hostenv.model_args`),
+    after the rights. A route of another host adds nothing: the host decides.
     """
     cfg = gate.effective_config(workdir, ())
     executor = cfg.get('executor') or 'claude'
@@ -227,15 +233,18 @@ def command_for(workdir, job_path, result_dir):
     if not program:
         return None, 'no-cli'
     prompt = decidejob.prompt_for(job_path)
+    routed = route and route.get('host') == executor
+    flags = hostenv.model_args(executor, route.get('model'), route.get('effort')) if routed else []
     if executor == 'codex':
         work = capabilities.sandbox_modes(cfg)[1]
         if work is None:  # read-only: the model cannot write result.json
             return None, 'sandbox'
         rights = ['--sandbox', work]
-        argv = [program, *headless[1:], *rights, '--add-dir', str(result_dir), '--', prompt]
+        argv = [program, *headless[1:], *rights, '--add-dir', str(result_dir), *flags, '--',
+                prompt]
     else:
         rights = claude_rights(cfg.get('claude_args'))
-        argv = [program, *headless[1:], prompt, *rights, '--add-dir', str(result_dir)]
+        argv = [program, *headless[1:], prompt, *rights, '--add-dir', str(result_dir), *flags]
     return {'argv': argv, 'cli_args': rights, 'executor': executor,
             'runner_command': headless[0], 'policy': load_policy()}, None
 
@@ -310,6 +319,7 @@ def first_start(rec, text, info):
         return failed_start(rec, 'secret')  # the text is stored nowhere
     raw = job.encode('utf-8')
     common.atomic_write(job_path, raw)
+    decideroute.save_event(rec, text)  # after the secret check: a retry composes its brief from it
     common.make_dirs(out.parent)
     command, problem = command_for(workdir, job_path, out.parent)
     rec.update(job_sha=hashlib.sha256(raw).hexdigest(), folder=workdir, command=command)
@@ -330,14 +340,33 @@ def failed_start(rec, problem):
 
 
 def new_start(rec):
-    """Reserve a session id in the record, then launch it."""
+    """Route a start, reserve a session id in the record, then launch it: the one place that
+    routes (Story 9). The order is a kill rule:
+
+        1 route (the brief, a reuse or one agrouter call) and the command with its flags
+        2 reserve the session id
+        3 append the start record (route, `brief_sha`, `warned`) and keep the command
+        4 save    a kill before this leaves no start: `step` settles `interrupted`
+        5 the flow log entry and the `⚠` line of a failed route (a kill before it loses both;
+          the start record still holds the reason)
+        6 launch  a kill after step 4: a rerun launches this id with the stored command
+    """
+    info = flows.load_flow(rec['flow']) or {}
+    route = decideroute.route_start(rec, info)
+    command, problem = command_for(rec['folder'], Path(rec['job']),
+                                   result_file(rec['flow'], rec['id']).parent, route)
+    if problem:
+        return failed_start(rec, problem)
     sid = sessions.new_session_id(decidelaunch.KIND)
-    rec['starts'].append({'session': sid, 'time': common.now(), 'end': None, 'problem': None})
-    rec['state'] = 'starting'
+    begun = {'session': sid, 'time': common.now(), 'end': None, 'problem': None,
+             **decideroute.start_fields(route)}
+    rec['starts'].append(begun)
+    rec.update(command=command, state='starting')
     save(rec)  # first: a rerun after a kill launches this id and no second session
     log(rec, kind='note', by='autopilot',
         text=f"started decision {rec['ref']} ({rec['event']}) as session {sid}",
         reason=f"start {len(rec['starts'])} of {decidejob.MAX_STARTS}")
+    decideroute.announce(rec, begun, info)
     launch(rec)
 
 
@@ -424,7 +453,7 @@ def read_result(rec):
     """(result, None) of result.json, or (None, reason class)."""
     path = result_file(rec['flow'], rec['id'])
     try:
-        raw = read_plain(path)
+        raw = decidejob.read_plain(path)
         common.on_written(path, raw)  # the model wrote it with no state hook: mirror it now
         return decidejob.parse_result(raw), None
     except FileNotFoundError:
@@ -433,29 +462,6 @@ def read_result(rec):
         return None, 'unreadable'
     except decidejob.ResultError as exc:
         return None, exc.reason
-
-
-def read_plain(path):
-    """The bytes of a regular file, at most RESULT_BYTES + 1 of them: the model writes it, so a
-    link, a FIFO or a folder raises OSError and a large file reads no further than the limit."""
-    if not stat.S_ISREG(os.lstat(path).st_mode):
-        raise OSError('not a regular file')
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) \
-        | getattr(os, 'O_BINARY', 0)
-    fd = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError('not a regular file')
-        chunks, left = [], decidejob.RESULT_BYTES + 1
-        while left > 0:
-            chunk = os.read(fd, left)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            left -= len(chunk)
-        return b''.join(chunks)
-    finally:
-        os.close(fd)
 
 
 def summary_line(rec, summary):

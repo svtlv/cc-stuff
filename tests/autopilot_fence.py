@@ -16,6 +16,10 @@ sets `off`.
 The design fence: AUTOPILOT_DESIGN=1 (test only) says that the runner has the design step, so the old
 fake runners do not refuse an epic. A test of the version check removes it with `mock.patch.dict`.
 
+The wake fence: AUTOPILOT_WAKE=off (test only) stops the driver from typing a line into a tab, calling
+`orca agent send` or showing a desktop notice, in every test and every child process. A test of a
+line mocks `wake.deliver` and sets the mode itself.
+
 The home: `temp_home` gives the test process and its children a temporary home folder.
 
 The Orca fence: each `ORCA_*` variable and the `orca` command of the `PATH` go away. So no test
@@ -36,6 +40,7 @@ os.environ['AUTOPILOT_MIRROR_FENCE'] = FENCE
 os.environ['AUTOPILOT_WATCHDOG'] = 'off'
 os.environ['AUTOPILOT_NET_CHECK'] = 'on'
 os.environ['AUTOPILOT_DESIGN'] = '1'
+os.environ['AUTOPILOT_WAKE'] = 'off'
 atexit.register(shutil.rmtree, FENCE, True)
 
 

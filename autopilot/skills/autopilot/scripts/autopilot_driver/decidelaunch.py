@@ -11,7 +11,8 @@ resume and of the watchdog do not apply to it:
                   makes the result folder `OUT_DIR` again (a restore from the mirror brings
                   back files only)
     prepare       the extra of the session: no `command` key, no `step` key (a decide session is
-                  not the session of a story step), and `wake` `off`
+                  not the session of a story step), and `wake` `off` (the session sends no line
+                  of its own; the one `⚠` line of a failed route comes from `decideroute`)
     resume_skips  a resume skips the checks of a story run (`uncommitted.resume_lost`,
                   `control.check_work`, `control.record_session`)
     orphan_view   the meta that the orphan check of a resume compares with a process: its target
@@ -89,7 +90,8 @@ def keys_of(record, cli_args, problem):
 
 
 def prepare(extra):
-    """The extra of a decide session: no command and no step, and no line for the owner chat."""
+    """The extra of a decide session: no command and no step, and no line for the owner chat
+    from the session itself (a failed route sends its line from the driver, `decideroute`)."""
     out = {k: v for k, v in (extra or {}).items() if k not in DROPPED}
     out['wake'] = 'off'
     return out

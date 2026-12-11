@@ -12,17 +12,20 @@ a flow. It reads `decisions/<id>/job.md` and writes `decisions/<id>/out/result.j
   untrusted. A missing skill text raises `JobError`: the caller starts no model.
 - `secret_in`: the check of a job text for a secret. A hit refuses the job; the caller stores the
   text nowhere. `known_secrets` gives the secret values of the runner config.
-- `parse_result`: the strict reader of `result.json`. A wrong result raises `ResultError` with a
+- `read_plain` and `parse_result`: the strict reader of `result.json`. `read_plain` opens a regular
+  file only and reads at most `RESULT_BYTES + 1` bytes. A wrong result raises `ResultError` with a
   fixed reason class, never with text of the file.
 - `prompt_for`: the short fixed prompt that the command carries. It names the job file only, so
   `AP list` and the process list show no event text.
 
-This module writes no file: `decide` writes the files through `common`.
+This module writes no file: `decide` writes the files through `common`. It reads one file: the
+result of the model (`read_plain`).
 """
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import urllib.parse
 from typing import NamedTuple
@@ -324,6 +327,29 @@ def _no_duplicates(pairs):
 
 def _no_constant(name):
     raise ResultError('not-json')
+
+
+def read_plain(path):
+    """The bytes of a regular file, at most RESULT_BYTES + 1 of them: the model writes it, so a
+    link, a FIFO or a folder raises OSError and a large file reads no further than the limit."""
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError('not a regular file')
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) \
+        | getattr(os, 'O_BINARY', 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError('not a regular file')
+        chunks, left = [], RESULT_BYTES + 1
+        while left > 0:
+            chunk = os.read(fd, left)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b''.join(chunks)
+    finally:
+        os.close(fd)
 
 
 def parse_result(data):
