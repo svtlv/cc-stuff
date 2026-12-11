@@ -1514,6 +1514,8 @@ class RunnerSurvives(unittest.TestCase):
                                            lambda *a, **k: self.stopped.append(('kill_tree',) + a)),
                 unittest.mock.patch.object(supervisor.Supervisor, 'kill_child',
                                            lambda sup: self.stopped.append(('kill_child',))),
+                # the fence turns the wake off; here it runs, with no real notice or command
+                unittest.mock.patch.dict(os.environ, {'AUTOPILOT_WAKE': 'type'}),
                 unittest.mock.patch.object(wake, 'notify'),
                 unittest.mock.patch.object(supervisor.attention, 'WAKE_AFTER_S', 0),
                 unittest.mock.patch.object(common, 'run_quiet', return_value=(0, ''))):
