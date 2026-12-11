@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductend, conductfail, conductpush, conductrec, conductsimple, flowdone, flows,
+    cli, common, conductend, conductfail, conductpush, conductrec, conductsimple, flowdone, flows,
     publish, questions, remotes, runcmd, sessions, simpleexplain, simplestory, supervisor, timing)
 from autopilot_driver.place import implementation_place, plan_branch  # noqa: E402
 import test_autopilot_simple_decide as decide_tests  # noqa: E402  (no test runs twice)
@@ -382,7 +382,7 @@ class PublishCase(RunCase, step_tests.EpicRepo):
         self.addCleanup(patcher.stop)
         os.environ.pop(conductend.SWITCH)
         self.published = []
-        real = publish.publish_run
+        self.real_publish = real = publish.publish_run
 
         def publish_run(args):
             self.published.append(args.session)
@@ -398,6 +398,13 @@ class PublishCase(RunCase, step_tests.EpicRepo):
         self.steps(1)
         self.assertEqual(self.story()['stage'], 'publish')
         return run
+
+    def by_hand(self, run):
+        """The user runs `AP publish` of the run: the real command, in this process. It is not in
+        `published`, which has the publishes of the conductor."""
+        with mock.patch.object(publish, 'publish_run', self.real_publish), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.main(['publish', run])
 
     def created(self):
         """The arguments of each `gh pr create`."""
@@ -495,7 +502,7 @@ class Publish(PublishCase):
     def test_a_publish_by_the_hand_of_the_user_is_not_done_again(self):
         run = self.ran()
         live = self.lives()
-        self.ap('publish', run)
+        self.by_hand(run)
         self.assertNotEqual(self.info()['state'], 'done')
         self.steps(1)
         self.assertEqual((self.published, len(self.created())), ([], 1))

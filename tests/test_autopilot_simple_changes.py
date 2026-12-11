@@ -779,7 +779,7 @@ class End(Changes, run_tests.PublishCase):
     def test_a_flow_that_the_user_published_by_hand_refuses_the_change(self):
         run = self.ran()
         cid = self.add()
-        self.ap('publish', run)
+        self.by_hand(run)
         self.assertEqual(self.info()['state'], 'done')
         self.assertEqual(self.step()['conductor'], 'quiet')
         self.assertEqual(self.lines(), [(cid, 'refused', None, 'story-merged')])

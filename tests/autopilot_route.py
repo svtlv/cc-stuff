@@ -12,13 +12,18 @@ a line to the owner chat and add flow log lines that the test counts. `no_router
     with autopilot_route.no_router_for():         # the context manager form
         decide.start(...)
 
+A patch does not reach another process. A test whose decisions start in a real conductor process
+gives that process a PATH with no `agrouter` (`path_without_router`), so no real router can start.
+Its repository has a `.ralphex/config` with no router (`autopilot_ready.configs`), so the route has
+source `rule` there too.
+
 A test of the route itself uses a fake `agrouter` and does not use this fixture.
 """
 import contextlib
 from unittest import mock
 
-import autopilot_fence  # noqa: F401  (the fences of every autopilot test, also when this runs alone)
-from autopilot_driver import routing
+import autopilot_fence  # (the fences of every autopilot test, also when this runs alone)
+from autopilot_driver import common, routing
 
 
 @contextlib.contextmanager
@@ -33,3 +38,8 @@ def no_router(case):
     patcher = mock.patch.object(routing, 'uses_router', return_value=False)
     patcher.start()
     case.addCleanup(patcher.stop)
+
+
+def path_without_router(path):
+    """`path` (a PATH value) with no `agrouter`, for the processes that a test starts."""
+    return autopilot_fence.path_without(common.ROUTER, path)
