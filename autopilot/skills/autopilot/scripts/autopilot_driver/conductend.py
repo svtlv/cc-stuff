@@ -412,7 +412,7 @@ def close(flow, sid, step, story):
 def refused(conductor, sid, why, problem):
     """A refused publish or merge: its problem goes to the flow log, and the story asks. With no
     network it asks nothing, and the next pass tries again."""
-    if conductpush.offline(conductor.flow, f'{why} of story {sid}'):
+    if conductpush.offline(conductor.flow, f'{why} of story {sid}', problem):
         return None
     note(conductor.flow, f'the conductor could not {why} story {sid}', problem)
     return ask(conductor, sid, why)
@@ -519,13 +519,14 @@ def open_request(flow, info):
     try:
         out = steps.publish_epic(flow, body=conductpr.body(flow, info))
     except REFUSALS as exc:
-        if conductpush.offline(flow, 'publish of the epic'):
+        problem = conductprompt.problem_of(exc, '')
+        if conductpush.offline(flow, 'publish of the epic', problem):
             return OFFLINE
-        note(flow, 'the conductor could not publish the epic', conductprompt.problem_of(exc, ''))
+        note(flow, 'the conductor could not publish the epic', problem)
         return EPIC_PUBLISH
     pr, skipped = out.get('pr'), common.one_line(out.get('skipped'))
     if not pr:
-        if conductpush.offline(flow, 'publish of the epic'):
+        if conductpush.offline(flow, 'publish of the epic', skipped):
             return OFFLINE
         note(flow, 'the publish of the epic opened no pull request', skipped)
         return EPIC_NO_PR

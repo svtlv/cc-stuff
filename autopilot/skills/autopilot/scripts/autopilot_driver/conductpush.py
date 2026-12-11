@@ -98,17 +98,23 @@ def newer(flow, step):
     return any(not tip or not in_epic(flow, tip) for tip in tips)
 
 
-def offline(flow, what):
+def offline(flow, what, problem):
     """True when the network to the remote of the epic is off: a refusal is no fault then, and a
-    later pass tries what again. The flow log gets one note for each what. A remote with no host (a
-    local folder) is never off."""
-    folder, _, url = epic_remote(flow)
-    host = remotes.repo_url(url, folder)  # an SSH alias gives its real host
-    if not host or netwait.online(host):
+    later pass tries what again. The flow log gets one note for each what, with the problem.
+
+    Both signs are necessary: the address of the remote does not answer, and Git cannot read the
+    remote. A host behind an SSH jump host does not answer, but Git reads it: its refusal is real.
+    A remote with no host (a local folder) is never off."""
+    folder, remote, url = epic_remote(flow)
+    address = remotes.connect_url(url, folder)
+    if not address or netwait.online(address):
+        return False
+    branch = ((flows.load_flow(flow) or {}).get('epic') or {}).get('branch')
+    if remotes.remote_sha(folder, remote, branch) is not None:
         return False
     text = f'the network is off: the conductor tries the {what} again'
     if not conductprompt.logged(flow, kind='note', text=text):
-        conductprompt.note(flow, text, 'it asks no question for a lost network')
+        conductprompt.note(flow, text, f'it asks no question for a lost network: {problem}')
     return True
 
 

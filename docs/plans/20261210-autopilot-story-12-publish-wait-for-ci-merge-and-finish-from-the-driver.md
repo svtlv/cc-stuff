@@ -248,7 +248,7 @@ Settled open question (recorded in the epic in the last task):
 - Before the merge, the conductor compares the story branch on the remote with the published commit. Before, a fix that the user pushed from another clone made the checks pass, and the merge took the older commit with the failed checks. Now the story goes back to `ran`, and the conductor fast-forwards to the fix, publishes it and waits for its checks (new module `conductpush.py`: `pushed_elsewhere`, `fast_forward`).
 - The stage `merge` makes the same check before each new merge (`conductpush.newer`). Before, a commit that the user pushed while a `merge` or `merge-conflict` question waited was left out of the epic.
 - The user can merge the request of a story on the host. With `driver_steps = on`, `design merge` first takes the new commits of `epic/<slug>` from the remote, as a fast-forward only (`epicmerge.take_remote`). Before, the push of this story and of each later story was refused.
-- A publish or a merge that fails with no network asks no question, and a later pass tries again (`conductpush.offline`). Before, a short outage asked `Stop the flow, or try again?`, and its timer stopped the whole flow.
+- A publish or a merge that fails with no network asks no question, and a later pass tries again (`conductpush.offline`). Before, a short outage asked `Stop the flow, or try again?`, and its timer stopped the whole flow. The network is off only when the host and the port of the remote (`remotes.connect_url`) do not answer and Git cannot read the remote. So a host with no HTTPS on port 443 still gives its question.
 - `conductor.py` has a new help text and docstring only. No line of Story 13 is near them.
 
 ## Post-Completion

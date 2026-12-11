@@ -23,8 +23,8 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, plancmd,
-    publish, remotes, questions, runcmd, sessions, steps, worktree)
+    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, netwait,
+    plancmd, publish, remotes, questions, runcmd, sessions, steps, worktree)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -3121,6 +3121,27 @@ class RepositoryUrls(unittest.TestCase):
                     self.assertEqual(run.call_args[0][0], ['ssh', '-G', *tail])
             self.assertEqual(remotes.repo_url('https://[2001:db8::1]:8443/o/r'),
                              'https://[2001:db8::1]:8443/o/r')
+
+    def test_the_address_of_a_network_check_is_the_one_that_git_connects_to(self):
+        config = 'user git\nhostname lab.corp\nport 2200'
+        with unittest.mock.patch.object(common, 'run_quiet') as run, \
+                unittest.mock.patch.dict(os.environ, {'GIT_SSH_COMMAND': '', 'GIT_SSH': ''}):
+            for ssh, url, address in (
+                    ((1, ''), 'http://u:secret@lab.corp/g/r.git', 'http://lab.corp'),
+                    ((1, ''), 'https://lab.corp:8443/g/r.git', 'https://lab.corp:8443'),
+                    ((1, ''), 'ssh://git@lab.corp:2222/g/r.git', 'ssh://lab.corp:2222'),
+                    ((1, ''), 'git@lab.corp:g/r.git', 'ssh://lab.corp:22'),
+                    ((1, ''), 'git@[2001:db8::1]:g/r.git', 'ssh://[2001:db8::1]:22'),
+                    ((0, config), 'git@work:g/r.git', 'ssh://lab.corp:2200'),
+                    ((0, 'hostname ssh.github.com\nport 443'), 'git@github.com:o/r.git',
+                     'ssh://ssh.github.com:443'),
+                    ((1, ''), '/local/r.git', None), ((1, ''), 'C:/r.git', None),
+                    ((1, ''), 'file:///g/r.git', None), ((1, ''), None, None)):
+                with self.subTest(url=url, ssh=ssh):
+                    run.return_value = ssh
+                    self.assertEqual(remotes.connect_url(url), address)
+                    if address:
+                        self.assertIsNotNone(netwait.address(address))
 
     def test_an_output_to_parse_has_no_diagnostics(self):
         argv = [sys.executable, '-c', "import sys; print('out'); print('note', file=sys.stderr)"]

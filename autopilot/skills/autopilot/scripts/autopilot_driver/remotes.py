@@ -80,15 +80,21 @@ def git_ssh(folder=None):
     return [command]
 
 
-def ssh_hostname(alias, user=None, port=None, folder=None):
-    """The real host of an SSH host alias (~/.ssh/config), for the destination that Git uses.
+def ssh_address(alias, user=None, port=None, folder=None):
+    """(host, port) that ssh connects to for an SSH host alias (~/.ssh/config), for the
+    destination that Git uses.
 
     A `Match user` rule can give another host, so the user and the port go to ssh too.
     """
     argv = git_ssh(folder) + ['-G'] + (['-p', port] if port else [])
     code, out = common.run_quiet(argv + ['--', f'{user}@{alias}' if user else alias], cwd=folder)
-    found = re.search(r'^hostname (\S+)$', out or '', re.M) if code == 0 else None
-    host = found.group(1) if found else alias
+    said = dict(re.findall(r'^(hostname|port) (\S+)$', out or '', re.M)) if code == 0 else {}
+    return said.get('hostname', alias), said.get('port') or port or '22'
+
+
+def ssh_hostname(alias, user=None, port=None, folder=None):
+    """The real host of an SSH host alias, as the web address of the host names it."""
+    host, _ = ssh_address(alias, user, port, folder)
     return {'ssh.github.com': 'github.com', 'altssh.gitlab.com': 'gitlab.com'}.get(host, host)
 
 
@@ -130,6 +136,27 @@ def repo_url(url, folder=None):
         host = url_host(ssh_hostname(host, user, port, folder))
     path = path.strip('/').removesuffix('.git')
     return f'https://{host}/{path}' if '/' in path else None
+
+
+def connect_url(url, folder=None):
+    """A URL with the scheme, host and port that Git connects to, for a network check; None for a
+    remote with no network host. `repo_url` names the web address instead: always https, with no
+    SSH port."""
+    url = (url or '').strip()
+    host = url_hostname(url)
+    if not host or len(host) < 2 or host.startswith('-'):  # one letter: a Windows drive
+        return None
+    if '://' in url:
+        parts = urlsplit(url)
+        if parts.scheme in ('http', 'https'):
+            return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+        if 'ssh' not in parts.scheme:
+            return None
+        user, host, port, _ = ssh_url_parts(url)
+    else:
+        user, host, port, _ = scp_parts(url)
+    host, port = ssh_address(host, user, port, folder)
+    return f'ssh://{url_host(host)}:{port}'
 
 
 def repo_args(url, folder=None):

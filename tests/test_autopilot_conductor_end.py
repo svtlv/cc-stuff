@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import unittest
@@ -55,6 +56,7 @@ class EndCase(fail_tests.FailCase):
         self.epic_results = []  # what the next calls of `design publish` do instead
         self.publish_results, self.merge_results = [], []  # what the next calls do instead
         self.conflicts = {}   # story id: the conflict files of the commit in `conflict_of`
+        self.epic_on_remote = ''  # what Git reads there; None: it cannot read the remote
         self.has_gh = True
         self.kept = []        # the reasons that keep a story worktree
         fakebin = Path(self.tmp.name) / 'ci-bin'
@@ -129,7 +131,7 @@ class EndCase(fail_tests.FailCase):
     def fake_remote_sha(self, folder, remote, branch):
         """The commit of a story branch on the remote: what the last publish pushed."""
         if branch == EPIC['branch']:
-            return ''
+            return self.epic_on_remote
         [step] = [s for s in flows.load_flow(self.flow)['steps'].values()
                   if s.get('branch') == branch]
         return step.get('published_sha') or ''
@@ -245,12 +247,14 @@ class EndCase(fail_tests.FailCase):
     def notes(self, text):
         return self.flow_entries(kind='note', text=text)
 
-    def network_off(self):
-        """The network to the remote of the epic is off inside this context."""
+    def network_off(self, readable=False):
+        """The network to the remote of the epic is off inside this context. readable: only its
+        address does not answer (a jump host), and Git reads the remote."""
         at = (self.tmp.name, 'origin', 'https://github.com/o/r.git')
         off = contextlib.ExitStack()
         off.enter_context(mock.patch.dict(os.environ, {'AUTOPILOT_NET_CHECK': 'off'}))
         off.enter_context(mock.patch.object(conductpush, 'epic_remote', return_value=at))
+        off.enter_context(mock.patch.object(self, 'epic_on_remote', 'tip' if readable else None))
         return off
 
     def cycle(self, event, sid='1'):
@@ -485,9 +489,17 @@ class Publishes(EndCase):
                 self.assertEqual((self.stage(), self.story()['ask'], self.open_questions(),
                                   len(self.publishes)), ('ran', None, [], count))
         text = 'the network is off: the conductor tries the publish of story 1 again'
-        self.assertEqual(len(self.notes(text)), 1)  # one note for the whole outage
+        [note] = self.notes(text)  # one note for the whole outage, and it names the problem
+        self.assertIn('git push failed', note['reason'])
         self.advance()
         self.assertEqual((self.stage(), len(self.publishes)), ('ci', 3))
+
+    def test_a_refused_publish_asks_when_git_can_read_the_remote(self):
+        self.ran()
+        self.publish_results = [lambda: common.die('git push failed')]
+        with self.network_off(readable=True):
+            self.advance()
+        self.asked('publish')
 
     def test_a_flow_that_stops_during_a_refused_publish_gets_no_question(self):
         self.ran()
@@ -780,6 +792,31 @@ class Checks(EndCase):
         self.assertEqual((self.stage(), self.story()['ci']['url']), ('merge', request('1', 99)))
 
 
+class Offline(EndCase):
+    """`conductpush.offline` with a real connection to a port of this computer."""
+
+    def off(self, port):
+        at = (self.tmp.name, 'origin', f'ssh://git@127.0.0.1:{port}/g/r.git')
+        with mock.patch.object(conductpush, 'epic_remote', return_value=at), \
+                mock.patch.object(common, 'run_quiet', return_value=(1, '')), \
+                mock.patch.dict(os.environ):
+            os.environ.pop('AUTOPILOT_NET_CHECK')
+            return conductpush.offline(self.flow, 'publish of story 1', 'git push failed')
+
+    def test_the_check_uses_the_port_of_the_remote(self):
+        self.epic_on_remote = None  # for example an expired login: no lost network
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            self.assertFalse(self.off(server.getsockname()[1]))
+
+    def test_a_closed_port_is_a_lost_network_only_when_git_cannot_read_the_remote(self):
+        with socket.socket() as bound:  # bound and not listening: each connection is refused
+            bound.bind(('127.0.0.1', 0))
+            port = bound.getsockname()[1]
+            self.assertFalse(self.off(port))
+            self.epic_on_remote = None
+            self.assertTrue(self.off(port))
+
+
 class PushedElsewhere(EndCase):
     """A commit that is on the remote only: the checks of the request belong to it, and the merge
     takes the published commit. The remote of story 1 is a real bare repository here."""
@@ -982,6 +1019,15 @@ class Merges(EndCase):
         self.assertEqual((self.stage(), self.open_questions()), ('merge', []))
         self.advance()
         self.assertEqual((self.states()['1'], len(self.merges)), ('done', 2))
+
+    def test_a_refused_merge_asks_when_git_can_read_the_remote(self):
+        def refused():
+            raise flows.FlowError('the epic file has changes with no commit')
+        self.to_merge()
+        self.merge_results = [refused]
+        with self.network_off(readable=True):
+            self.advance()
+        self.asked('merge')
 
     def test_an_orphan_of_a_killed_merge_asks_and_does_not_end_the_conductor(self):
         def orphan():
@@ -1712,6 +1758,16 @@ class Epic(EndCase):
         self.assertEqual((len(self.epics), self.open_questions()), (2, []))
         self.goes_on()
         self.is_done(self.step())
+
+    def test_a_refused_epic_asks_when_git_can_read_the_remote(self):
+        self.last_story()
+        self.epic_results = [self.refused, lambda: {'pr': None, 'skipped': 'gh: refused'}]
+        with self.network_off(readable=True):
+            self.merge_last()
+            self.answer(self.epic_asked('epic-publish'), TRY_AGAIN)
+            self.step()
+            self.step()
+            self.epic_asked('epic-no-pr')
 
     def test_a_stop_answer_to_a_refused_publish_stops_the_flow(self):
         self.last_story()
