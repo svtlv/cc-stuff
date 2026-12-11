@@ -50,8 +50,9 @@ Rules:
   polls. The rule reads `flow.json` again after the pass, so a story that a merge ended during
   the pass gets the stage `ended` before the record is `done`.
 - The conductor reads the sessions through their `state.json` only. It calls no `wake.deliver`.
-- `conductsimple` uses `plan_session`, `ask`, `wait_ask` and `end_pass` for the virtual story of a
-  SIMPLE flow (`simplestory.SIMPLE_ID`): its texts name the flow, not a story (`name_of`).
+- `conductsimple` uses `plan_session`, `watch_run`, `ask`, `wait_ask` and `end_pass` for the
+  virtual story of a SIMPLE flow (`simplestory.SIMPLE_ID`): its texts name the flow, not a story
+  (`name_of`).
 
 Layer: it imports `changeapply` (a story that a change request owns waits), `common`,
 `conductend`, `conductfail`, `conductheal`, `conductprompt`, `conductrec`, `decide`, `flowdone`,
@@ -319,7 +320,7 @@ def plan_session(conductor, sid, wt, story, rec, info, start, done):
         first = found[-1] if found else start()
         if first is None:
             return None  # the start failed: the driver question waits
-        problem = conductheal.finish_plan_launch(flow, wt, first, info.get('cli_args') or ()) \
+        problem = conductheal.finish_launch(flow, wt, first, info.get('cli_args') or ()) \
             if found else None
         if problem:
             note(flow, f'the conductor could not finish the start of the plan session {first} '
@@ -433,29 +434,41 @@ def run(conductor, sid, step, story, rec, info):
             if first is None:
                 return None
         conductrec.update_story(flow, sid, run_session=first)
+    return watch_run(conductor, sid, story, rec, first, functools.partial(run_done, flow, sid),
+                     functools.partial(start_run, conductor, sid, step, story, info))
+
+
+def run_done(flow, sid, session):
+    conductrec.update_story(flow, sid, stage='ran')
+    note(flow, f'the run {session} of story {sid} is done: the story waits for its merge',
+         'the run session ended done')
+
+
+def watch_run(conductor, sid, story, rec, first, done, restart):
+    """Watch the run of the story that started with the session first. done(session): what follows
+    a run that ended done. restart(extra): start the run again with more runner flags
+    (`conductfail.handle`)."""
+    flow = conductor.flow
     newest = follow(flow, sid, 'run_session', first)
     st = state_of(newest)
     waiting = st.get('waiting') if st.get('status') == 'waiting' else None
     if waiting and not answer_pending(conductprompt.session_folder(newest), st):
         conductprompt.ask_run(flow, newest, waiting, rec)
     elif st.get('status') == 'done':
-        conductrec.update_story(flow, sid, stage='ran')
-        note(flow, f'the run {newest} of story {sid} is done: the story waits for its merge',
-             'the run session ended done')
+        done(newest)
     elif st.get('status') in ('failed', 'stopped'):
         newer = conductfail.newer_run(flow, sid, newest)
         if newer:  # a decision model or the user started it: it carries the work on
             conductrec.update_story(flow, sid, run_session=newer)
-            note(flow, f'the conductor follows the run {newer} of story {sid}',
+            note(flow, f'the conductor follows the run {newer} of {name_of(sid)}',
                  f"it started after the {st['status']} run {newest}")
             return None
         if st['status'] == 'stopped':  # `AP stop` of the user: only the user resumes it
-            note(flow, f'the run {newest} of story {sid} is stopped',
+            note(flow, f'the run {newest} of {name_of(sid)} is stopped',
                  'the conductor never resumes a run that was stopped')
             return ask(conductor, sid, 'run-stopped', newest)
-        return conductfail.handle(
-            conductor, sid, story, newest, st, functools.partial(ask, conductor, sid),
-            functools.partial(start_run, conductor, sid, step, story, info))
+        return conductfail.handle(conductor, sid, story, newest, st,
+                                  functools.partial(ask, conductor, sid), restart)
     return None
 
 
@@ -479,7 +492,7 @@ def start_run(conductor, sid, step, story, info, extra=(), plan=None):
     runner flags (the limit rule: no external review). plan: the plan of an open run-step journal
     (a recovery): the run goes on with it, though the saved path may have changed since."""
     flow, out = conductor.flow, io.StringIO()
-    cli_args = with_flags(list(info.get('cli_args') or ()), extra)
+    cli_args = runcmd.with_flags(list(info.get('cli_args') or ()), extra)
     wt = step.get('worktree') or '.'
     plan_file = plan or conductheal.inside(wt, story['plan_file'])  # the saved path may change
     if plan_file is None:
@@ -500,21 +513,6 @@ def start_run(conductor, sid, step, story, info, extra=(), plan=None):
     note(flow, f"the conductor started the run {started['session']} of story {sid}",
          f'the plan {plan_file}' + (' (resumed)' if started.get('resumed') else ''))
     return started['session']
-
-
-def with_flags(cli_args, extra):
-    """cli_args with the flags of extra (`--name=value`): each flag of the same name goes first,
-    also in the form `--name value`."""
-    names = {flag.partition('=')[0] for flag in extra}
-    out, drop_next = [], False
-    for arg in cli_args:
-        if drop_next:
-            drop_next = False
-        elif arg in names:
-            drop_next = True  # its value is the next argument
-        elif arg.partition('=')[0] not in names:
-            out.append(arg)
-    return out + list(extra)
 
 
 # the driver questions of a story ---------------------------------------------------------------

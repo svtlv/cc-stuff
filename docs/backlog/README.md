@@ -120,3 +120,5 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   The model line of a design session assumes `plan iteration N` and `plan review round N`.
 - [Name the test files that read a changed file](20261209-run-tests-files-that-read-a-changed-file.md) (P3).
   A test of a file text fails one or more tasks late, because a task runs only the tests of its modules.
+- [Publish a failed or stopped SIMPLE run as a draft from the driver](20261211-autopilot-simple-draft-of-failed-run.md) (P3).
+  The conductor publishes a done run only, so the user must run `AP publish` for the commits of such a run.

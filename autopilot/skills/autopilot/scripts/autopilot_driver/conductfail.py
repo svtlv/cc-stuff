@@ -38,8 +38,8 @@ Rules:
 - A driver question has fixed text with ids only. Nothing goes through `wake.deliver`.
 
 Layer: it imports `common`, `conductprompt`, `conductrec`, `conductrules`, `decide`,
-`decidejob`, `flows`, `guard`, `questions` and `simplestory`. `changerun`, `changeresume` and
-`conductstory` import it.
+`decidejob`, `flows`, `guard`, `questions` and `simplestory`. `changerun`, `changeresume`,
+`conductstory` and `conductsimple` import it.
 """
 from . import (
     common, conductprompt, conductrec, conductrules, decide, decidejob, flows, guard, questions,
@@ -97,7 +97,7 @@ def newer_run(flow, sid, session):
 def event_text(sid, session, st, answer=None):
     """The event text of a `run-failed` job: the ids, the last error, the limit and the answer of
     the user that the follow-up applies."""
-    lines = [f'The run session {session} of story {sid} ended failed.']
+    lines = [f'The run session {session} of {simplestory.name_of(sid)} ended failed.']
     error = common.one_line(st.get('last_error'))[:TEXT_CHARS]
     if error:
         lines.append(f'Its last error: {error}')
@@ -169,8 +169,8 @@ def limit_rule(flow, sid, session, restart):
     conductrec.update_story(flow, sid, run_session=new, limit_rule=new)
     common.log_decision(
         common.flow_dir(flow), kind='decision', by='autopilot', session=new,
-        text=f'the run {session} of story {sid} failed on a long usage limit in the external '
-             f'review: the run {new} starts again with {NO_REVIEW}',
+        text=f'the run {session} of {simplestory.name_of(sid)} failed on a long usage limit in the '
+             f'external review: the run {new} starts again with {NO_REVIEW}',
         reason='rule: skip-review (a rule of the user)')
     return None
 
@@ -183,7 +183,8 @@ def begin(flow, sid, session, st, entry, ask, after=None, **fields):
     ref = conductprompt.newest_decision(flow, EVENT, subject, after)
     if ref is None:
         if decide.flow_starts(flow) >= decidejob.MAX_FLOW_STARTS:
-            note(flow, f'no decision start is left for the failed run {session} of story {sid}',
+            note(flow, f'no decision start is left for the failed run {session} of '
+                       f'{simplestory.name_of(sid)}',
                  f'the flow budget of {decidejob.MAX_FLOW_STARTS} decision starts is spent')
             return ask(BUDGET, session)  # `Try again` cannot start one: decide refuses it too
         view = decide.start(flow, EVENT, event_text(sid, session, st, fields.get('answer')
@@ -191,7 +192,8 @@ def begin(flow, sid, session, st, entry, ask, after=None, **fields):
         if view is None:
             return None  # a quiet flow
         ref = view['ref']
-        note(flow, f'decision {ref} handles the failed run {session} of story {sid}',
+        note(flow, f'decision {ref} handles the failed run {session} of '
+                   f'{simplestory.name_of(sid)}',
              'the run session ended failed', decision=ref)
     save(flow, sid, session, refs=entry['refs'] + [ref], **fields)
     return None

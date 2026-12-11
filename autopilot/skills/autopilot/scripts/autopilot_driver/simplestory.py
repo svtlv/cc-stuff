@@ -66,6 +66,8 @@ ASK_TEXTS = {
                   'left. Resume it with AP resume {session}, or stop the flow?',
     'run-stopped': 'The run {session} of flow {flow} was stopped. Resume it with AP resume '
                    '{session}, or stop the flow?',
+    'publish': 'The conductor could not publish the run {session} of flow {flow}. Stop the flow, '
+               'or try again?',
 }
 
 

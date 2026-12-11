@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
     common, conductfail, conductheal, conductrec, conductstory, decide, decidejob, flows,
-    questions, simplestory)
+    questions, runcmd, simplestory)
 import test_autopilot_conductor_story as story_tests  # noqa: E402  (no test runs twice)
 
 REVIEW_LIMIT = {'status': 'failed', 'phase': 'external review',
@@ -410,7 +410,7 @@ class LimitRule(FailCase):
         self.assertEqual([r['subject']['session'] for r in self.run_failed()], [new])
 
     def test_the_flag_of_the_rule_replaces_the_flag_of_the_flow(self):
-        self.assertEqual(conductstory.with_flags(
+        self.assertEqual(runcmd.with_flags(
             ['--x', '--external-review-tool', 'codex', '--external-review-tool=custom', '--y'],
             [conductfail.NO_REVIEW]), ['--x', '--y', conductfail.NO_REVIEW])
 

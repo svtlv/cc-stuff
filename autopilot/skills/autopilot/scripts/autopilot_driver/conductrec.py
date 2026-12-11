@@ -47,7 +47,8 @@ asks no answered prompt again:
                                       what must change, ask: the question for it, ref: its
                                       `plan-change` decision, after: the decision before it,
                                       answer: [question, answer] that the decision applies}
-                        published     what the publish of the run gave: no second publish runs
+                        published     what the publish of the run gave, {pr, pushed, skipped}:
+                                      no second publish runs
     epic            the end of the epic (Story 12): {pr: its pull request, ask: the open driver
                     question of the epic step, {qid, why}}
     changes         story id: how far the conductor is with the change requests of the story

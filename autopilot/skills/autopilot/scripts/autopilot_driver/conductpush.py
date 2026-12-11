@@ -22,10 +22,12 @@ Rules:
 - A refusal with no network asks no question (`offline`): its timer would stop the flow of a user
   who is away. A later pass tries again.
 
-`publish_story` runs the publish itself, and `merge_story` runs `design merge`.
+`publish_story` runs the publish itself, and `merge_story` runs `design merge`. `conductsimple` uses
+`publish_story` and `no_network` for the run of a SIMPLE flow, which has no story and no epic.
 
 Layer: it imports `common`, `conductprompt`, `decide`, `epicmerge`, `flows`, `gitlock`, `journal`,
-`netwait`, `publish`, `readiness`, `remotes` and `steps`. Its caller is `conductend`.
+`netwait`, `publish`, `readiness`, `remotes` and `steps`. `conductend` and `conductsimple` import
+it.
 """
 import argparse
 import contextlib
@@ -58,11 +60,11 @@ def published(flow, sid, step, session):
         and not open_op(flow, 'publish', sid)
 
 
-def publish_story(flow, sid, session, wt):
+def publish_story(flow, sid, session, wt, title=None, body_file=None):
     """`AP publish <session> --step <sid>` in the story worktree: (its JSON result, the problem or
-    None)."""
-    args = argparse.Namespace(session=session, step=sid, base=None, mode=None, title=None,
-                              body_file=None, draft=False)
+    None). The run of a SIMPLE flow has no sid (None), and its own title and text."""
+    args = argparse.Namespace(session=session, step=sid, base=None, mode=None, title=title,
+                              body_file=body_file, draft=False)
     out, result, problem = io.StringIO(), {}, None
     try:
         with contextlib.redirect_stdout(out), decide.in_folder(wt or '.'):
@@ -147,17 +149,23 @@ def behind(flow, sid, step, session):
 
 
 def offline(flow, what, problem):
-    """True when the network to the remote of the epic is off: a refusal is no fault then, and a
-    later pass tries what again. The flow log gets one note for each what, with the problem.
+    """`no_network` for the remote of the epic."""
+    branch = ((flows.load_flow(flow) or {}).get('epic') or {}).get('branch')
+    return no_network(flow, epic_remote(flow), branch, what, problem)
+
+
+def no_network(flow, place, branch, what, problem):
+    """True when the network to a remote is off: a refusal is no fault then, and a later pass tries
+    what again. The flow log gets one note for each what, with the problem. place: the folder, the
+    name of the remote and its push URL; branch: a branch that the remote has.
 
     Both signs are necessary: the address of the remote does not answer, and Git cannot read the
     remote. A host behind an SSH jump host does not answer, but Git reads it: its refusal is real.
     A remote with no host (a local folder) is never off."""
-    folder, remote, url = epic_remote(flow)
+    folder, remote, url = place
     address = remotes.connect_url(url, folder)
     if not address or netwait.online(address):
         return False
-    branch = ((flows.load_flow(flow) or {}).get('epic') or {}).get('branch')
     if remotes.remote_sha(folder, remote, branch) is not None:
         return False
     text = f'the network is off: the conductor tries the {what} again'

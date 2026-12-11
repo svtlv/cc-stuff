@@ -48,6 +48,7 @@ INTEGRATION = (
     'test_autopilot_recover',  # real operations that are killed, then recovered
     'test_autopilot_resume',  # restarts real sessions with a fake runner
     'test_autopilot_resume_kill',  # kills a supervisor, then resumes its session
+    'test_autopilot_simple_run_proc',  # kills a real conductor in a publish, then restarts it
     'test_autopilot_steps',  # many real Git repositories, worktrees and merges
     'test_autopilot_switch_run',  # an account switch under a real supervisor
     'test_autopilot_wake',  # real driver processes that are killed at a wake

@@ -3,7 +3,8 @@ import argparse
 import functools
 import sys
 
-from . import changecli, common, conductor, decidecli, designsession, flowdone, setupcli, waitcli
+from . import (
+    changecli, common, conductor, decidecli, designsession, flowdone, runcmd, setupcli, waitcli)
 from . import mirror  # noqa: F401  (registers the state mirror hooks of common)
 from .account import cmd_account
 from .ini import cmd_config_set, cmd_config_show, cmd_config_unset
@@ -16,7 +17,6 @@ from .place import cmd_place
 from .plancheck import cmd_check_plan, cmd_plan_rev
 from .sessions import cmd_list
 from .plancmd import cmd_plan, cmd_plan_review
-from .runcmd import cmd_run
 from .quota import CLIS as QUOTA_CLIS, cmd_quota_probe
 from .doctor import cmd_config_summary, cmd_doctor
 from .layout import cmd_layout
@@ -85,18 +85,7 @@ def build_parser(description=None):
     s.add_argument('--max-restarts', type=int, default=2)
     s.add_argument('--flow', help='flow id shared by the sessions of one full run')
     s.set_defaults(fn=cmd_plan_review)
-    s = sub.add_parser('run')
-    s.add_argument('--plan', required=True)
-    s.add_argument('--max-restarts', type=int, default=5)
-    s.add_argument('--force', action='store_true', help='run even when check-plan says redesign')
-    s.add_argument('--flow', help='flow id shared by the sessions of one full run')
-    s.add_argument('--new-worktree', action='store_true',
-                   help='make a worktree in <parent>/workspaces/<repo>/<Summary> and run there')
-    s.add_argument('--worktree-path', help='folder for the new worktree (implies --new-worktree)')
-    s.add_argument('--branch', help='name of the run branch (passed to the runner as --branch)')
-    s.add_argument('--step', help='a story of the flow\'s design: run in its worktree and '
-                                  'record the session in flow.json (needs --flow)')
-    s.set_defaults(fn=cmd_run)
+    runcmd.add_parser(sub)
     s = sub.add_parser('wait')
     s.add_argument('session')
     s.add_argument('--timeout', type=int, default=240)

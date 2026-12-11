@@ -43,12 +43,13 @@ Rules:
   epic step and no final pull request start. A batch owns its story (`changeapply.owns`):
   `conductstory` runs no stage of it, so no publish, CI wait or merge (`ran`, `ci`, `merge`).
 - Nothing runs in a quiet or finished flow, and nothing goes through `wake.deliver`.
-- `AUTOPILOT_END_STAGES=off` (test only) keeps a story in `ran`. `enabled` honours it for a state
-  root in a temp folder only: the variable of a user never stops a real flow.
+- `AUTOPILOT_END_STAGES=off` (test only) keeps a story in `ran`, and a SIMPLE flow in `publish`.
+  `enabled` honours it for a state root in a temp folder only: the variable of a user never stops a
+  real flow.
 
 Layer: it imports `changeapply`, `ciwait`, `common`, `conductasks`, `conductci`, `conductfix`,
 `conductpr`, `conductprompt`, `conductpush`, `conductrec`, `decide`, `epicmerge`, `flowdone`,
-`flows`, `questions`, `steps` and `watchdogjob`. Only `conductstory` imports it.
+`flows`, `questions`, `steps` and `watchdogjob`. `conductstory` and `conductsimple` import it.
 """
 import functools
 import os
@@ -73,6 +74,7 @@ note = conductprompt.note
 # the end rule --------------------------------------------------------------------------------
 
 conflicted = flowdone.conflicted  # its `merge-conflict` decision can still merge the story
+live_sessions = flowdone.live_sessions
 
 
 def ended(step):
@@ -473,10 +475,6 @@ def epic(conductor, info):
     note(flow, 'the epic is published, but its flow is not done',
          f"live sessions: {', '.join(live_sessions(flow)) or 'none'}")
     return ask_epic(conductor, EPIC_PUBLISH)
-
-
-def live_sessions(flow):
-    return [s['session'] for s in flows.flow_sessions(flow) if s['alive']]
 
 
 def save_epic(flow, **fields):

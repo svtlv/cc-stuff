@@ -3,7 +3,7 @@
 `conductstory` adopts the work that an earlier pass or a killed conductor left. Five facts of that
 work need a repair before the conductor goes on with it:
 
-- a plan session with a `session.json` and no registered supervisor (`finish_plan_launch`);
+- a session with a `session.json` and no registered supervisor (`finish_launch`);
 - a plan file that the runner named outside the story worktree (`inside`);
 - an open run-step journal of a run that is marked `running` (`open_run_journal`);
 - an old session of a story that is queued again, which still runs (`stop_old`, `old_plans`, `old_runs`);
@@ -12,7 +12,8 @@ work need a repair before the conductor goes on with it:
 
 Each helper takes plain values: no flow lock, no conductor object. It writes only notes. The
 finders also take the id of the virtual story of a SIMPLE flow: its sessions have no `step`
-(`simplestory.of_story`).
+(`simplestory.of_story`). Its run has no run-step journal, so `conductsimple` finds the work that a
+kill left with `last_run` and `open_worktree_journal`.
 """
 import contextlib
 import io
@@ -32,11 +33,11 @@ def state_of(sid):
     return common.read_json(conductprompt.session_folder(sid) / 'state.json', {}) or {}
 
 
-def finish_plan_launch(flow, wt, session, cli_args):
-    """None when the supervisor of the plan session runs or has ended, or when its launch is
-    finished now; else the problem text. A kill between `session.json` and the supervisor leaves
-    a session that no watchdog restarts (no supervisor registered it): the launch goes on with
-    the same id."""
+def finish_launch(flow, wt, session, cli_args, kind='plan'):
+    """None when the supervisor of the plan or run session runs or has ended, or when its launch
+    is finished now; else the problem text. A kill between `session.json` and the supervisor
+    leaves a session that no watchdog restarts (no supervisor registered it): the launch goes on
+    with the same id. wt: the folder of the session."""
     st = state_of(session)
     if st.get('pid') or st.get('status') != 'starting':
         return None
@@ -44,12 +45,12 @@ def finish_plan_launch(flow, wt, session, cli_args):
     meta = common.read_json(conductprompt.session_folder(session) / 'session.json', {}) or {}
     try:
         with contextlib.redirect_stdout(out), decide.in_folder(wt):
-            sessions.launch_reserved(session, 'plan', meta.get('target'), list(cli_args), 2, flow)
+            sessions.launch_reserved(session, kind, meta.get('target'), list(cli_args), 2, flow)
     except FAILED_STARTS as exc:
         sys.stdout.write(out.getvalue())
         return conductprompt.problem_of(exc, out.getvalue())
     sys.stdout.write(out.getvalue())
-    conductprompt.note(flow, f'the conductor finished the start of the plan session {session}',
+    conductprompt.note(flow, f'the conductor finished the start of the {kind} session {session}',
                        'a kill stopped the launch before its supervisor registered')
     return None
 
@@ -79,6 +80,27 @@ def open_run_journal(flow, sid):
     replacement (the limit rule) made. So the conductor finishes it before it adopts a run."""
     return next((rec for rec in journal.open_ops(journal.ops_dir(flow=flow), 'run-step')
                  if rec.get('key') == sid), None)
+
+
+def open_worktree_journal(flow, plan):
+    """The record of the new-worktree journal of the plan (its path in the flow repository) when
+    it is still open, else None: a kill stopped the start of the run. The same start goes on at
+    the first open step, so it makes no second worktree and no second run."""
+    return next((rec for rec in journal.open_ops(journal.ops_dir(flow=flow), 'new-worktree')
+                 if (rec.get('params') or {}).get('plan') == plan), None)
+
+
+def last_run(flow, sid):
+    """The newest run session of story sid, or None. A session whose supervisor ended before it
+    registered did no work: a new start replaces it."""
+    common.on_sessions(flow)  # first: it restores the session files that are missing
+    metas = guard.session_metas()
+    found = [name for name, meta in metas.items()
+             if meta.get('flow') == flow and meta.get('kind') == 'run'
+             and simplestory.of_story(meta, sid)
+             and not (state_of(name).get('status') in sessions.ENDED
+                      and not state_of(name).get('pid'))]
+    return max(found, key=lambda name: guard.age_key(name, metas[name]), default=None)
 
 
 def unfinished(st):

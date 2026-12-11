@@ -54,11 +54,15 @@ def flow_finished(info):
     return info.get('kind') == 'simple' and bool(info.get('publish'))
 
 
+def live_sessions(flow):
+    return [s['session'] for s in flow_sessions(flow) if s['alive']]
+
+
 def close(info, why, by='autopilot'):
     """Make the flow of `info` done, inside an edit_flow block: None, or why it stays as it is."""
     if info.get('state') in STOP_STATES:
         return f"it is {info['state']} (flow stop)"
-    live = [s['session'] for s in flow_sessions(info['flow']) if s['alive']]
+    live = live_sessions(info['flow'])
     if live:
         return f"it has a live session ({', '.join(live)})"
     if info.get('state') != DONE:
@@ -104,12 +108,13 @@ def close_epic(info):
     return close(info, 'every story is merged and the pull request is open') is None
 
 
-def close_run(flow):
-    """After the publish of a done run with no story: True when its simple flow is done now."""
+def close_run(flow, why='its run is done and published'):
+    """After the publish of a done run with no story: True when its simple flow is done now. False
+    while a session of the flow is live, and in a stopped flow."""
     if (load_flow(flow) or {}).get('kind') != 'simple':
         return False
     with edit_flow(flow) as info:
-        return close(info, 'its run is done and published') is None
+        return close(info, why) is None
 
 
 def reopen(flow, why='a new runner starts in it'):

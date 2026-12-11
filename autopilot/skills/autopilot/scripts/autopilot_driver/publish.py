@@ -68,6 +68,15 @@ def open_pr_of(folder, host, branch, url):
     return None
 
 
+def ended_publish(sdir):
+    """What the last publish of a done run with no story gave, from the log of its session: {'pr',
+    'pushed', 'skipped'}. None when there was none, or when the user must repeat it. Only a
+    publish with a request is in flow.json too (`record_simple`)."""
+    found = [d for d in common.read_jsonl(Path(sdir) / 'decisions.jsonl')
+             if d.get('by') == 'autopilot' and RESULT_RE.match(d.get('text') or '')]
+    return found[-1].get('published') if found else None
+
+
 def pr_tool(folder, url):
     """(host, None) when the request tool of the remote's host is installed; else (host, why)."""
     host = remote_host(url, folder)
@@ -300,9 +309,15 @@ def push_run(args, sdir, meta, st, story, ops):
         out['step'] = story[1]
     j, local, reasons, no_tool = None, None, [], False
 
-    def record(skipped):
+    def ends_flow(complete):
+        """True for the publish of a done run with no story: it ends its simple flow (flowdone). A
+        publish that the user must repeat (complete False) does not."""
+        return complete and not story and st.get('status') == 'done'
+
+    def record(skipped, complete):
         """The flow record (again: prepare dropped the request) and the decision line, which
-        carries op_id and the result: a rerun, also after the journal is gone, logs no second."""
+        carries op_id and the result: a rerun, also after the journal is gone, logs no second.
+        `published` in the line of a done run tells that its publish ended (`ended_publish`)."""
         url = (out['pr'] or {}).get('url')
         if story and out['pushed']:
             try:  # no request now: an older one must not make the new commit mergeable
@@ -331,6 +346,8 @@ def push_run(args, sdir, meta, st, story, ops):
             return {'logged': 'found'}
         log_decision(sdir, kind='decision', by='autopilot', text=text,
                      reason=skipped or (f'publish mode {mode}; base: {base_why}'),
+                     **({'published': {'pr': url, 'pushed': out['pushed'], 'skipped': skipped}}
+                        if ends_flow(complete) else {}),
                      **({'op_id': j.op_id, 'result': result_id(skipped)} if j else {}))
         return {'logged': True}
 
@@ -345,9 +362,7 @@ def push_run(args, sdir, meta, st, story, ops):
         return bool(mine) and mine[-1]['result'] == result_id(skipped)
 
     def end_flow(complete):
-        """The publish of a done run ends its simple flow (flowdone). A publish that the user must
-        repeat (complete False) does not."""
-        if complete and not story and st.get('status') == 'done':
+        if ends_flow(complete):
             try:
                 out['flow_done'] = close_run(meta.get('flow'))
             except (FlowError, common.LockTimeout) as exc:
@@ -357,13 +372,13 @@ def push_run(args, sdir, meta, st, story, ops):
         # note shows as skipped, outside result_id: a rerun has none and must find the old line
         out.update(extra, skipped=skipped or note)
         if j is None:  # stopped before any change: nothing to journal
-            record(skipped)
+            record(skipped, complete)
             end_flow(complete)
             return emit(out)
         recorded = j.mark('record')
-        j.step('record', lambda: record(skipped))
+        j.step('record', lambda: record(skipped, complete))
         if recorded:  # stopped at the end: the request can be closed or replaced since then
-            record(skipped)
+            record(skipped, complete)
         end_flow(complete)  # before the journal ends: a rerun after a kill does it too
         resumed = j.resumed
         j.finish()

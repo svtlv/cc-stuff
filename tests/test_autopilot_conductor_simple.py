@@ -195,20 +195,6 @@ class FromTask(SimpleCase):
         self.assertTrue(entry['reason'].startswith('plan check: '), entry['reason'])
         self.assertEqual((len(self.plans), self.asks()), (1, []))
 
-    def test_the_later_stages_end_the_process_and_leave_the_record_open(self):
-        self.step()
-        self.finish()
-        self.step()
-        self.assertIsNone(self.step())  # the implement question
-        [q] = flows.flow_questions(self.flow)
-        questions.answer(q['qid'], choice=1)
-        self.assertIsNone(self.step())
-        out = self.step()
-        self.assertEqual((out['conductor'], out['flow']), ('quiet', self.flow))
-        self.assertIn('no stage run', out['reason'])
-        self.assertNotIn(self.record()['state'], conductrec.FINAL)
-        self.assertEqual(len(self.plans), 1)
-
     def test_decide_0_gives_no_stage_explain(self):
         self.step()
         self.finish()
@@ -218,15 +204,19 @@ class FromTask(SimpleCase):
         self.assertEqual(self.claim()['stage'], 'decide')
         self.assertFalse(simpleexplain.explain_path(self.flow, 1).exists())
 
-    def test_a_quiet_or_a_published_flow_starts_nothing(self):
-        self.edit_flow_json(self.flow, publish={'pr': 'https://example.invalid/pr/1'})
-        self.assertEqual(self.step()['reason'], 'the flow is published')
-        self.edit_flow_json(self.flow, publish=None)
+    def test_a_quiet_flow_starts_nothing(self):
         with mock.patch.object(conductsimple.decide, 'flow_quiet', return_value=True):
             self.assertIsNone(self.step())  # `flow stop` came after the read of the pass
         self.edit_flow_json(self.flow, state='stopping')
         self.assertEqual(self.step()['conductor'], 'quiet')
         self.assertEqual(self.plans, [])
+
+    def test_a_published_flow_gets_its_end_only(self):
+        self.edit_flow_json(self.flow, publish={'pr': 'https://example.invalid/pr/1'})
+        self.assertEqual(self.step()['conductor'], 'done')
+        self.assertEqual((flows.load_flow(self.flow)['state'], self.record()['state']),
+                         ('done', 'done'))
+        self.assertEqual((self.plans, flows.flow_questions(self.flow)), ([], []))
 
     def test_other_sessions_of_the_flow_are_not_the_plan_session(self):
         self.plan_session('20261210-090000-plan-aaaa', mode='review')  # `AP plan-review`
