@@ -2,7 +2,7 @@
 and the restore of the records that the state folder lost.
 
 The mirror has the layout of the state folder: flows/<flow>/ and sessions/<id>/, with the files
-of MIRRORED only (no lease, no lock), and the subfolders of the NESTED folders (the
+of MIRRORED and NUMBERED only (no lease, no lock), and the subfolders of the NESTED folders (the
 decisions/<id>/ folders of the decision models, with one more level: decisions/<id>/out/; the
 changes/<id>/ folders with the plans before a change request).
 Importing this module puts its functions into the hooks of common (on_written, on_appended,
@@ -17,6 +17,7 @@ AUTOPILOT_MIRROR_FENCE (test only) limits the mirror to the Git folders below th
 """
 import contextlib
 import os
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -30,7 +31,7 @@ FENCE = 'AUTOPILOT_MIRROR_FENCE'
 MIRRORED = {
     'flows': ('flow.json', ('flow.json', 'decisions.jsonl', 'backlog.json', 'seen.json',
                             'accepted-design.md', 'wake.json', 'conductor.json',
-                            'changes.jsonl'),
+                            'changes.jsonl', 'epic-explain.md', 'pr-body.md'),
               ('questions', 'ops', 'backlog')),
     'sessions': ('session.json', ('session.json', 'state.json', 'decisions.jsonl', 'guard.json',
                                   'switch.json', 'chat-account.json'), ('ops',)),
@@ -39,6 +40,8 @@ MIRRORED = {
 # changes/<id>/<story>.md), and plain folders of plain files one level deeper
 # (decisions/<id>/out/result.json)
 NESTED = {'flows': ('decisions', 'changes')}
+# kind: the mirrored files with a number in the name: the plan explanation of each round
+NUMBERED = {'flows': re.compile(r'plan-explain-[0-9]+\.md')}
 
 _mirrors = {}  # state folder of a flow or session: its mirror folder
 _checkouts = {}  # current folder: the common Git folder of its repository
@@ -54,6 +57,10 @@ def _plain(name):
     return not name.startswith('.') and not name.endswith(('.lock', '.takeover'))
 
 
+def _numbered(kind, name):
+    return kind in NUMBERED and bool(NUMBERED[kind].fullmatch(name))
+
+
 def _locate(path):
     """(kind, the flow or session folder, the path inside it) of a mirrored state file, or None."""
     path = Path(os.path.abspath(path))
@@ -63,7 +70,7 @@ def _locate(path):
                 continue
             rel = path.parts[-depth:]
             if depth == 1:
-                wanted = rel[0] in files
+                wanted = rel[0] in files or _numbered(kind, rel[0])
             elif depth == 2:
                 wanted = rel[0] in folders and _plain(rel[1])
             else:
@@ -139,6 +146,7 @@ def _records(kind, folder):
     has no identity file, so it runs again."""
     identity, files, folders = MIRRORED[kind]
     out = [name for name in files if name != identity and (folder / name).is_file()]
+    out += sorted(p.name for p in folder.iterdir() if _numbered(kind, p.name) and p.is_file())
     for sub in folders:
         if (folder / sub).is_dir():
             out += [f'{sub}/{p.name}' for p in sorted((folder / sub).iterdir())

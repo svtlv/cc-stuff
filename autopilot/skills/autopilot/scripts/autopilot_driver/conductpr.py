@@ -13,7 +13,8 @@ Rules:
 - The text is at most LIMIT characters. A long epic loses whole rows at the end of the table, and
   one line gives their count. The last line stays.
 
-Layer: it imports `common` and `epicexplain`. Its caller is `conductend`.
+Layer: it imports `common` and `epicexplain`. `conductend` calls `body`, and `simpleexplain` uses
+`fitted` for the pull request of a SIMPLE flow.
 """
 from pathlib import Path
 
@@ -52,11 +53,16 @@ def body(flow, info):
     goal = epicexplain.goal_text(epic_lines(info))
     head = [epicexplain.short(title, TITLE_LIMIT), '', *([goal, ''] if goal else []), *HEAD]
     rows = [story_row(sid, step) for sid, step in (info.get('steps') or {}).items()]
+    return fitted(head, rows, 'More stories: {}. See the epic file.', END)
 
+
+def fitted(head, rows, more, end):
+    """The lines of head, the rows of its table and the line end as one text of at most LIMIT
+    characters. A long table loses whole rows at its end; more: the line with their count ({})."""
     def text(count):
         left = len(rows) - count
-        more = ['', f'More stories: {left}. See the epic file.'] if left else []
-        return '\n'.join([*head, *rows[:count], *more, '', END, ''])
+        rest = ['', more.format(left)] if left else []
+        return '\n'.join([*head, *rows[:count], *rest, '', end, ''])
 
     count = len(rows)
     while count and len(text(count)) > LIMIT:

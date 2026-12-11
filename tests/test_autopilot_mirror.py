@@ -148,6 +148,20 @@ class WhatIsMirrored(MirrorRepo):
         self.assertEqual(self.files(folder), ['1.md', '2.md'])
         self.assertEqual((folder / '1.md').read_bytes(), b'# Plan\r\n')
 
+    def test_the_texts_for_the_user_are_mirrored_and_restored(self):
+        flow = self.new_flow()
+        folder, texts = self.state / 'flows' / flow, {
+            'epic-explain.md': '# an epic\n', 'plan-explain-1.md': '# round 1\n',
+            'plan-explain-12.md': '# round 12\n', 'pr-body.md': 'a body\n'}
+        for name, text in texts.items():
+            common.atomic_write(folder / name, text)
+        common.atomic_write(folder / 'plan-explain-x.md', 'no round')
+        self.assertFalse((self.mirror / 'flows' / flow / 'plan-explain-x.md').exists())
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual({name: (folder / name).read_text(encoding='utf-8') for name in texts},
+                         texts)
+
     def test_a_new_short_log_never_replaces_the_long_mirror_log(self):
         flow = self.new_flow()
         folder = self.state / 'flows' / flow
