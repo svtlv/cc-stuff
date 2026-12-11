@@ -48,9 +48,9 @@ wrapper pair, Python selection and review-skip recovery.
 | `setup-check [--repo-tools FILE\|-] [--routing] [-- CLI ARGS]` | The final check of setup, in the environment that a new run gets: see "The Final Check". It starts no run, and its push dry run changes nothing on the remote. Without `--routing` it sends no paid request. `--routing` adds one paid router decision when the repository uses the router: agrouter can send the question again after an overload answer, until its short timeout. Prints `ok`, `ready`, `runner_path` (the `PATH` of a run) and `items`, each `{item, required, needed_for, ready, text, fix}` (`needed_for` is `"epic"` for the advice row `epic_runner`, which has `required: false` and takes the version of the runner probe, else `null`). `CLI ARGS` are the runner flags of the request. A list that the driver cannot read ends with exit code 1. It also reads the versions of the runner, the router and Codex again into the cache. |
 | `config-changes [--answer ID=applied\|keep]` | The settings that a new tool version changed in its config template, and the settings of the user files that are removed or not valid: see "The Config Changes". This form writes no config file. Prints `ok`, `versions` (`ralphex`, `agrouter` and `autopilot`; null: not installed, no version to read, or `agrouter` in a repository with no router), `answered` (the ids of this call) and `changes`, each `id`, `tool`, `kind` (`new`, `default`, `choice`, `removed` or `invalid`), `section` (empty for a top key), `key` (null for the text of a section), `file` (the user file of a `removed` or `invalid` change, else the global config of the tool), `version`, `old_value`, `new_value` (the built-in values), `old_text`, `new_text` (the comment text of the template) and `candidates` (the new keys that can replace a removed one). No field holds a value of a user file. `--answer` can come more than one time. An id that the call cannot answer stores nothing: exit code 1 with `ok` false, `ids` and `error`: `unknown_change`, or `answer_not_allowed` for `keep` on an `invalid` change. |
 | `config-changes --set ID --scope user\|repo (--value V\|--value-stdin\|--comment-out\|--rename KEY) [--write]` | One change into the global file of the tool (`user`) or into the repository file (`repo`): see "The Write of a Change". Without `--write` it writes nothing. Prints `ok`, `id`, `scope`, `file`, `new_file` (the file did not exist or was empty), `written`, `diff` (`- <old line>` and `+ <new line>`, with no secret) and, with `--write`, `open` (the change is still open). A refusal: exit code 1 with `ok` false, `error` and, for most errors, the `key` or the `file`. It holds no value of the user. |
-| `flow start [--kind simple\|complex] --task TEXT [--base B] [--plan FILE] [-- CLI ARGS]` | A new flow passes the gate first (see "The Gate for New Work"), with the runner flags of the request; `--kind complex` also needs the design step of the runner (the item `epic_runner`) and makes no flow without it. `--plan` names the plan file that is the input of the flow; `flow.json` keeps it as `plan`, and `flow recover` uses it while no session has a plan. Start a flow: the folder `<state>/flows/<flow>/` with `flow.json` (`kind`, `task`, `owner` chat, `tab`, `agent`, `repo`, `base_branch` (default: the current branch), `created`, `state_root`, `stage` (`plan` or `design`; without `--kind`: kind `pending` and stage `triage`, so the triage question has a flow ID for the queue), `state` (`active`, `stopping`, `stopped` or `done`; a flow starts `active`), `design`, `steps`, `workers` (the claims), `restarts`, `baseline`, `cli_args` (the runner flags of the request: the conductor starts the design session with them); later also `reported` (the time of the final report) and `reopened` ("The Done State")). It also starts the watchdog when none runs ("The Idle Wake-up"). `baseline` holds the files that had changes when the flow started; `run --new-worktree --flow` and `place --flow` read it first (then, for a flow without `flow.json`, the first session as in v1). Prints `flow`, `kind`, `stage`, `repo`, `base_branch`, `state_root` (absolute), `flow_dir`, `baseline_files` and `env` (`AUTOPILOT_STATE_DIR=<absolute state root>`); for `--kind complex` with `driver_steps = on` also `conductor` (see `flow kind`): pass that line to every worker brief and runner launch of the flow. Every change of `flow.json` holds the flow lock (`flow.lock`, see `file_lock`), because parallel workers write it. |
-| `flow kind --flow ID --kind simple\|complex [--reason T]` | Record the triage result of a `pending` flow, once: the kind and its first stage (`plan` or `design`), logged as a flow note. Prints `flow`, `kind` and `stage`. For `complex` with `driver_steps = on` in the repository of the flow, it writes the record `conductor.json` first and then starts the conductor ("The Conductor"); it also prints `conductor` (`flow`, `by`, `method`, `pid`, `log`). A launch that fails is no `error`: `conductor` has `error`, the flow log has a note and the watchdog starts the conductor. A second call is an `error`. `complex` is an `error` with the item `epic_runner` when the runner has no design step; the flow stays `pending` ("The Gate for New Work"). `plan`, `plan-review`, `design create`, `design review`, `run`, `resume`, `design start` and `design worktree` refuse a `pending` flow. |
-| `flow conduct --flow ID [--by flow-kind\|flow-start\|watchdog\|user]` | The conductor of a flow (Story 4, the key `driver_steps = on`; internal until Story 14). `flow kind` and `flow start --kind simple\|complex` start it detached through `conductlaunch` (output in `<flow folder>/conductor/conductor.log`); the key off starts nothing. A simple flow goes to `conductsimple` (Story 15). For a complex flow it runs the design stage with no worker and no chat: the design session, its prompts, `design check`, a `design-format` decision for a not-ready epic, `epic-explain.md`, the design-review question and `design start` on a yes. Then it runs the story stages in the same process (Story 11): the worktree, the plan session and the run of each ready story ("The Story Stages"). The end stages follow (Story 12): the publish, the CI wait and the merge of each story, then the pull request of the epic and the end of the flow ("The End Stages"). It ends when each story is `done`, `failed` or `blocked` with no merge conflict. Its record is `conductor.json` in the flow folder. A second conductor of the flow prints `conductor: busy` and exits; a pending or quiet flow, a record that is `done` or `stopped`, or the key off prints `conductor: idle`. It prints one JSON line at its end (`done`, `stopped` or `quiet`). |
+| `flow start [--kind simple\|complex] --task TEXT [--base B] [--plan FILE] [-- CLI ARGS]` | A new flow passes the gate first (see "The Gate for New Work"), with the runner flags of the request; `--kind complex` also needs the design step of the runner (the item `epic_runner`) and makes no flow without it. `--plan` names the plan file that is the input of the flow; `flow.json` keeps it as `plan`, and `flow recover` uses it while no session has a plan. Start a flow: the folder `<state>/flows/<flow>/` with `flow.json` (`kind`, `task`, `owner` chat, `tab`, `agent`, `repo`, `base_branch` (default: the current branch), `created`, `state_root`, `stage` (`plan` or `design`; without `--kind`: kind `pending` and stage `triage`, so the triage question has a flow ID for the queue), `state` (`active`, `stopping`, `stopped` or `done`; a flow starts `active`), `design`, `steps`, `workers` (the claims), `restarts`, `baseline`, `cli_args` (the runner flags of the request: the conductor starts the design session with them); later also `reported` (the time of the final report) and `reopened` ("The Done State")). It also starts the watchdog when none runs ("The Idle Wake-up"). `baseline` holds the files that had changes when the flow started; `run --new-worktree --flow` and `place --flow` read it first (then, for a flow without `flow.json`, the first session as in v1). Prints `flow`, `kind`, `stage`, `repo`, `base_branch`, `state_root` (absolute), `flow_dir`, `baseline_files` and `env` (`AUTOPILOT_STATE_DIR=<absolute state root>`); with a kind and `driver_steps = on` also `conductor` (see `flow kind`): pass that line to every worker brief and runner launch of the flow. Every change of `flow.json` holds the flow lock (`flow.lock`, see `file_lock`), because parallel workers write it. |
+| `flow kind --flow ID --kind simple\|complex [--reason T]` | Record the triage result of a `pending` flow, once: the kind and its first stage (`plan` or `design`), logged as a flow note. Prints `flow`, `kind` and `stage`. With `driver_steps = on` in the repository of the flow, for both kinds, it writes the record `conductor.json` first and then starts the conductor ("The Conductor", "The SIMPLE Stages"); it also prints `conductor` (`flow`, `by`, `method`, `pid`, `log`). A launch that fails is no `error`: `conductor` has `error`, the flow log has a note and the watchdog starts the conductor. A second call is an `error`. `complex` is an `error` with the item `epic_runner` when the runner has no design step; the flow stays `pending` ("The Gate for New Work"). `plan`, `plan-review`, `design create`, `design review`, `run`, `resume`, `design start` and `design worktree` refuse a `pending` flow. |
+| `flow conduct --flow ID [--by flow-kind\|flow-start\|watchdog\|user]` | The conductor of a flow (Story 4, the key `driver_steps = on`; internal until Story 14). `flow kind` and `flow start --kind simple\|complex` start it detached through `conductlaunch` (output in `<flow folder>/conductor/conductor.log`); the key off starts nothing. A simple flow goes to `conductsimple` (Story 15, "The SIMPLE Stages"): the plan or the check of the given plan file, the explanation, the implement question, the run and the publish, which ends the flow. For a complex flow it runs the design stage with no worker and no chat: the design session, its prompts, `design check`, a `design-format` decision for a not-ready epic, `epic-explain.md`, the design-review question and `design start` on a yes. Then it runs the story stages in the same process (Story 11): the worktree, the plan session and the run of each ready story ("The Story Stages"). The end stages follow (Story 12): the publish, the CI wait and the merge of each story, then the pull request of the epic and the end of the flow ("The End Stages"). It then ends when each story is `done`, `failed` or `blocked` with no merge conflict. Its record is `conductor.json` in the flow folder. A second conductor of the flow prints `conductor: busy` and exits; a pending or quiet flow, a record that is `done` or `stopped`, or the key off prints `conductor: idle`. It prints one JSON line at its end (`done`, `stopped` or `quiet`). |
 | `flow stop --flow ID [--after-task] [--by user\|agent] [--reason T]` | Stop a whole flow. The flow becomes `stopping` at once, and every runner launch of it is refused (the check sits in the one place that starts a runner, `start_session`, and in `design start` and `design worktree`). `design start` and `design worktree` check again while they hold `git.lock`, and `design start` checks once more before its push; the flow does not become `stopped` while a command holds that lock. A launch checks again and registers its supervisor under the flow lock, so a stop either sees the session or the launch starts nothing. The supervisor records its pid and then checks the flow again before it starts the runner, so this also holds when the launcher was interrupted. Without `--after-task`: cancel every open question (a worker in `question wait` gets `cancelled`), stop every live session with the v1 `stop`, mark the active claims `stopped`. With `--after-task`: send the v1 `stop --after-task` to every live session and keep the questions and claims, so a worker can still answer what its runner needs to reach the task boundary. A claim ends (`stopped`, its open questions `cancelled`) when no live session of its story is left; the flow becomes `stopped` when no active claim, no live session and no holder of `git.lock` is left (`flow next` and `flow status` check it). Returns `sessions` (each stop result with its `step`), `cancelled`, `stopped_claims` and `state`. A `stopped` flow is an `error`. |
 | `flow done --flow ID` | Make a flow `done` by hand ("The Done State"), for example one that ended with no publish. Refused: a flow with a live session or an unanswered question, and a `stopping` or `stopped` flow. A `done` flow stays `done`. Returns `flow`, `state` and `next`. |
 | `flow cleanup --flow ID` | The clean-up of a SIMPLE flow, after the user merged its pull request outside autopilot. It asks `gh` or `glab` for the state of the request that `publish` recorded. An open or closed request changes nothing (`removed: false`, `state`, `kept`). A merged one: the run worktree, the remote branch and the local branch go, as in "Clean-up of Merged Work". A squash or rebase merge leaves no ancestor, so the remote branch also counts as merged when its tip is the head commit of the merged request (`headRefOid` of `gh`, `sha` of `glab`). A tip that moved after the merge stays. A COMPLEX flow, a flow with no run worktree or with no recorded request is an `error`. |
@@ -1476,8 +1476,9 @@ An error of a start never fails the session start: `doctor` shows it.
 The conductor (`AP flow conduct`, `conductor.py`) runs the design stage of a
 complex flow with no worker and no chat, when `driver_steps = on`. After
 `design start`, the same process runs the story stages ("The Story Stages") and
-the end stages ("The End Stages"). A kill can stop it at any step. The watchdog
-then starts it again, and it continues at the step of its record.
+the end stages ("The End Stages"). A simple flow has its own stages in the same
+process ("The SIMPLE Stages"). A kill can stop it at any step. The watchdog then
+starts it again, and it continues at the step of its record.
 
 ```
 flow kind / flow start --kind complex ─► conductlaunch.start ─► detached `flow conduct`
@@ -1493,7 +1494,7 @@ restart starts no second design session, decision or design-review question.
 
 | Item | Rule |
 |---|---|
-| `flows/<flow>/conductor.json` | The record (`conductrec.py`): `pid`, `token`, `state` (`running`, `waiting`, `done`, `stopped`), `stage`, `step`, `design_session`, `superseded`, `handled`, `check`, `explain`, `review_qid`, `ask`, `epic` (Story 12: the pull request of the epic and the question of the epic step: `pr`, `ask`), `stories` (Story 11: the story record of each story: `stage`, `plan_session`, `plan_file`, `run_session`, `superseded`, `ask`, `limit_rule`, `decision`, `failed`: each failed run session with its `run-failed` decisions `refs`, `answered`, `answer`, `retried` and `grant`; Story 12: `ci`, the CI wait, and `fix`, the decision cycle of each event), `changes` (Story 13: the progress of the change requests of each story, "Change Requests"), `stop_reason`, `restarts`, `restart_mark`, `refused`. Each change reads it again under `conductor-record.lock` and writes it with `write_json`. The state mirror keeps it |
+| `flows/<flow>/conductor.json` | The record (`conductrec.py`): `pid`, `token`, `state` (`running`, `waiting`, `done`, `stopped`), `stage`, `step`, `design_session`, `superseded`, `handled`, `check`, `explain`, `review_qid`, `ask`, `epic` (Story 12: the pull request of the epic and the question of the epic step: `pr`, `ask`), `stories` (Story 11: the story record of each story: `stage`, `plan_session`, `plan_file`, `run_session`, `superseded`, `ask`, `limit_rule`, `decision`, `failed`: each failed run session with its `run-failed` decisions `refs`, `answered`, `answer`, `retried` and `grant`; Story 12: `ci`, the CI wait, and `fix`, the decision cycle of each event; Story 15: the one story `simple` of a simple flow, "The SIMPLE Stages"), `changes` (Story 13: the progress of the change requests of each story, "Change Requests"), `stop_reason`, `restarts`, `restart_mark`, `refused`. Each change reads it again under `conductor-record.lock` and writes it with `write_json`. The state mirror keeps it |
 | `flows/<flow>/conductor.lock` | Held while a conductor runs. A second conductor of the flow prints `conductor: busy` and exits |
 | `flows/<flow>/conductor/conductor.log` | The output of the detached process |
 | `conductlaunch.start(flow, by)` | The detached start with the rules of `jobs.launch_job`. It returns at once. `flowcmd` and the watchdog call it, so neither imports `conductor` |
@@ -1843,6 +1844,110 @@ publish, merge, decision or epic pull request.
 The test-only variable `AUTOPILOT_END_STAGES=off` switches the end stages off
 ("Test-Only Hooks").
 
+### The SIMPLE Stages
+
+A SIMPLE flow is one plan, one run and one pull request, with no epic. With
+`driver_steps = on`, the same conductor runs it from its task or its plan file
+to its publish (Story 15, `conductsimple.py` and `simpledecide.py`). It needs no
+worker and no subagent. The user only answers the questions of the flow. With
+the key off, the SIMPLE worker of `worker.md` runs the flow, and nothing of this
+part is at work.
+
+```
+flow kind / flow start --kind simple ─► conductor ─► conductsimple.conduct: one pass, then POLL_S (2 s)
+
+plan ─► explain ─► decide ─► run ─► publish ─► flow `done` ─► record `done`
+ │         ▲          │        │        │
+ │         │          │        │        └─ refused ─► driver question
+ │         │          │        └─ failed ─► decision `run-failed`
+ │         │          ├─ `Stop here` ─► the stop path
+ │         │          └─ `Revise the plan` ─► decision `plan-change` ─► plan check ─┐
+ │         └────────────────────────────────────────────────────────────────────────┘
+ └─ the runner cannot use the plan ─► driver question
+```
+**Note:** the first five words of the long line are the stages of the story
+record. One pass does one step. A new conductor continues at the stage of the
+record. With `decide = 0`, the flow goes from `plan` to `decide` at once.
+
+**The virtual story.** The conductor keeps the flow as one story with the fixed
+id `simple` (`simplestory.SIMPLE_ID`) in the `stories` of `conductor.json`. The
+`steps` of `flow.json` stay empty. So the story code of an epic also serves this
+flow: the prompts, the failed runs, the repairs and the change requests. A path
+that reads `steps` uses `simplestory.step_of`, `worktree_of`, `story_ids` and
+`of_story`. Texts for the user say `the flow`, never `story simple`.
+
+| Stage | The conductor | Next stage |
+|---|---|---|
+| `plan` | A flow with a task gets one plan session in the flow repository, with the runner flags of `flow start`. Its prompts follow "The Story Stages". A flow with a plan file (`flow start --plan`) gets no session. Then `plan check` must give `ready` or `warnings` | `explain`, or `decide` with `decide = 0` |
+| `explain` | Finds the place of the run (`AP place`), writes `plan-explain-<n>.md` and asks `Implement the plan now?` once | `decide` |
+| `decide` | Waits for the answer and acts on it (the table below) | `run`, or `explain` for a new round |
+| `run` | Starts `AP run` in the chosen place with the runner flags of the flow (`runcmd.start_simple_run`), and watches it as the run of a story: its prompts, a resume, a failed run (`run-failed`) and the limit rule | `publish` |
+| `publish` | `AP publish` of the run that ended `done`, once, with the text of `simpleexplain.pr_body`. Then the flow is `done` | None: the record is `done` |
+
+**The explanation.** The driver writes it with no model (`simpleexplain.py`, open
+question 30), in the compact built-in layout of "Finding explain-summarize" in
+`hosts.md`. Reports for the user: see "Reports for the User" in `report.md`. The
+file `<flow folder>/plan-explain-<n>.md` is the details file of the question.
+Each round has the next number, so the user always reads the plan as it is now.
+The user can ask the chat for `explain-summarize` after that.
+
+**The implement question.** Its policy key is `decide`, and its options are the
+usable places of `AP place`, then `Revise the plan` and `Stop here`. The reason
+names the folder, the files that move there and a place that is not possible.
+
+| Answer | The conductor |
+|---|---|
+| The recommended place (also the answer of the timer) | Starts the run with the `run_args` of this place. The record keeps the places of the question, so an answer means the place that the user saw |
+| The other place | Starts the run there. The question has this option only when the place is usable |
+| `Revise the plan` | One round. The text of the answer says what must change. With no text, a question with no timer asks for it. One `plan-change` decision changes the plan, the plan check runs again, and the user gets a new explanation and a new question. The user can do this again and again. After the start of the run, only a change request changes the plan ("Changes of a Simple Flow") |
+| `Stop here` | Runs the stop path. The flow log names the plan and the command `AP run --plan <plan>`, which runs it later |
+| No answer (the question was cancelled) | Asks again: nobody agreed to the run |
+
+In a round, the model can ask the user one question. A second question, no
+answer or `Drop the change` ends the round with no change, and the implement
+question comes again.
+
+**No implement question.** With `[timeouts] decide = 0` there is no explanation
+and no question. The conductor takes the recommended place and writes one
+decision `by auto` with the reason `decide = 0`. `flow next` shows it as a `⏩`
+line. When no place can hold the run (`recommended: null`), one driver question
+has no recommendation and no timer. The user corrects the checkout and replies.
+
+**The driver questions.** Each one has the option `Stop the flow`, which is the
+recommendation except for `no-place`. Its text is fixed and holds ids only. The
+flow log has the problem.
+
+| Question | Why | The other option |
+|---|---|---|
+| `plan-start`, `run-start` | The session did not start | `Try again` |
+| `plan`, `plan-file`, `plan-revise` | The runner cannot use the plan of the session, the given file or the revised plan; `plan` also for a lost plan session | `Plan again`: a new plan session starts from the task |
+| `no-place` | No place can hold the run | `Try again`, or free text |
+| `run-failed` | No decision start is left for the failed run | `Try again` |
+| `run-budget`, `run-stopped` | The flow budget is spent, or the user stopped the run | `I resumed the run` |
+| `publish` | `AP publish` was refused | `Try again` |
+
+**The end.** The flow ends at the publish (open question 31): no CI wait and no
+merge. The user merges the request. Then `flow cleanup` removes the worktree of
+the run and its branches. The flow also ends with a push only, with no `gh` or
+`glab`, and with no remote. A publish that fails with no network asks nothing,
+and a later pass tries again. While a session of the flow is live, the close
+waits for a later pass, with no second publish. A run that did not end `done` is not published: the backlog item
+`20261211-autopilot-simple-draft-of-failed-run.md` records a draft for it.
+
+**No runner gate.** The flow uses only the plan mode and the run of the runner.
+So a runner that is too old for an epic still runs it.
+
+**Kill safety.** Each stage finds its earlier work first:
+
+- `plan` and `run` look for a session of the flow that the record does not name.
+  `run` also looks for an open new-worktree journal.
+- `explain` looks for the question with the same text and the same details file.
+- `publish` looks for the publish in `flow.json` and in the log of the run session.
+
+So a kill in each stage gives no second plan session, question, run or publish.
+A kill after the publish and before the close leaves the flow `active` with a
+`publish`. The watchdog starts the conductor again, and it only closes the flow.
+
 ### The State Mirror
 
 The driver copies the records of each flow and session into
@@ -1896,7 +2001,7 @@ them.
 | `AUTOPILOT_HOLD_S=<seconds>` | How long `flow next` holds routine updates back. |
 | `AUTOPILOT_CI_POLL_S=<seconds>` | The time from one lookup of CI checks to the next. |
 | `AUTOPILOT_CI_NONE_S=<seconds>` | How long a CI wait waits for the first check before it has the result `none`. |
-| `AUTOPILOT_END_STAGES=off` | The conductor runs no end stage (publish, CI wait, merge): a story stays in the stage `ran`. It works for a state root in a temp folder only. `tests/autopilot_fence.py` sets it for every test and every child process; a test of the end stages removes it. |
+| `AUTOPILOT_END_STAGES=off` | The conductor runs no end stage (publish, CI wait, merge): a story stays in the stage `ran`, and a simple flow in the stage `publish`. It works for a state root in a temp folder only. `tests/autopilot_fence.py` sets it for every test and every child process; a test of the end stages removes it. |
 | `AUTOPILOT_MIRROR_FENCE=<folder>` | The driver reads and writes a state mirror only in a Git folder below `<folder>`. `tests/autopilot_fence.py` sets it to an empty folder, so the mirror is off; the mirror and kill tests set it to the folder of their temporary repository. The runner environment sets it too. |
 | `AUTOPILOT_NET_CHECK=<on or off>` | The fixed result of the network check, with no connection: `on` means that the check passes, `off` that it fails. With no value, the real check runs. `tests/autopilot_fence.py` sets `on` for every test and every child process. |
 | `AUTOPILOT_WATCHDOG=off` | The driver starts no watchdog, and it makes, changes and removes no user job of it. `tests/autopilot_fence.py` sets it for every test and every child process. A state root in a temp folder gets no watchdog either, with or without this variable. With this variable, a watchdog process works on a state root in a temp folder only. |

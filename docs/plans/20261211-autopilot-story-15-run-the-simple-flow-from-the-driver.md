@@ -255,17 +255,38 @@ Notes of Task 8:
 
 Documentation steps come first. Then the verify steps run once.
 
-- [ ] `driver.md`: check the rows of the four modules in the Code Layout diagram and table (each task adds its own: the layout tests need them); add the section "The SIMPLE Stages" (a diagram with a **Note:**, the stage table, the decide options table, `decide = 0`, the virtual story, the end at the publish); update the `flow conduct` row (a SIMPLE flow, and the key). Add the new section to the `REPORTS` row "Explanation of an epic (design) or a plan" in `tests/test_autopilot_layout.py`. `test_each_report_links_to_the_rule` requires that section to contain the sentence `Reports for the user: see "Reports for the User" in `references/report.md`.` (it matches `REPORT_LINK_RE`: `"Reports for the User" in `…report.md``). Put that sentence in the text of "The SIMPLE Stages" and run the test
-- [ ] backlog: add the item "Publish a failed or stopped SIMPLE run as a draft from the driver" (and its README line). Add other real issues found while working
-- [ ] `autopilot/README.md`: the Code Layout table names the four new modules and says the SIMPLE flow runs on the driver behind `driver_steps`
-- [ ] `AGENTS.md`: add one line to the `autopilot_driver/` rules: a SIMPLE flow is the virtual story `simplestory.SIMPLE_ID` with no `steps` entry; a new conductor path that reads `flow.json` `steps` handles it
-- [ ] epic: in "Open questions, settled per story" record Q30 and Q31 in their own rows (one small hunk each: `Settled (plan 20261211-autopilot-story-15-run-the-simple-flow-from-the-driver.md)`) and add one line to the decision log (one virtual story; a given file gets the plan check only; a failed run is not published). Do not edit the story table: `design merge` renders it. Story 9 is merged (PR #36), so no story edits nearby rows now; still, other stories can change the epic file before this pull request merges, so keep each hunk small and resolve a merge conflict by hand without dropping the other side
-- [ ] the prose of `orchestrator.md`, `worker.md`, `hosts.md`, `report.md` and `SKILL.md` stays as it is (Story 14 changes it)
-- [ ] run `python3 -m unittest tests.test_autopilot_layout` and `python3 scripts/validate_plugins.py`
-- [ ] run `python3 scripts/run_tests.py` (the unit run) once
-- [ ] check each point of "Done when" of Story 15 against a test by name and fix a gap: a flow from a task and from a plan file reach the published pull request; the built-in explanation is the details file; both places, `Revise the plan` once, `Stop here`; `decide = 0` with no question; a kill in each stage with no second plan, run or publish; the old runner; the key off; the fence and `AUTOPILOT_LAUNCH_METHOD=popen` in each test
-- [ ] check `wc -l` of `conductor.py`, `conductstory.py`, `decide.py`, `recover.py` and each new module (600 or fewer), that no test touches the real state folder, `~/.claude.json` or the real mirror, and that `INTEGRATION` lists the kill file, the scenario file and the two `_proc` files
-- [ ] check the coverage of `simplestory`, `simpleexplain`, `conductsimple` and `simpledecide` with the standard `trace` module (80% or more) and add a test for a gap
+- [x] `driver.md`: check the rows of the four modules in the Code Layout diagram and table (each task adds its own: the layout tests need them); add the section "The SIMPLE Stages" (a diagram with a **Note:**, the stage table, the decide options table, `decide = 0`, the virtual story, the end at the publish); update the `flow conduct` row (a SIMPLE flow, and the key). Add the new section to the `REPORTS` row "Explanation of an epic (design) or a plan" in `tests/test_autopilot_layout.py`. `test_each_report_links_to_the_rule` requires that section to contain the sentence `Reports for the user: see "Reports for the User" in `references/report.md`.` (it matches `REPORT_LINK_RE`: `"Reports for the User" in `…report.md``). Put that sentence in the text of "The SIMPLE Stages" and run the test
+- [x] backlog: add the item "Publish a failed or stopped SIMPLE run as a draft from the driver" (and its README line). Add other real issues found while working
+- [x] `autopilot/README.md`: the Code Layout table names the four new modules and says the SIMPLE flow runs on the driver behind `driver_steps`
+- [x] `AGENTS.md`: add one line to the `autopilot_driver/` rules: a SIMPLE flow is the virtual story `simplestory.SIMPLE_ID` with no `steps` entry; a new conductor path that reads `flow.json` `steps` handles it
+- [x] epic: in "Open questions, settled per story" record Q30 and Q31 in their own rows (one small hunk each: `Settled (plan 20261211-autopilot-story-15-run-the-simple-flow-from-the-driver.md)`) and add one line to the decision log (one virtual story; a given file gets the plan check only; a failed run is not published). Do not edit the story table: `design merge` renders it. Story 9 is merged (PR #36), so no story edits nearby rows now; still, other stories can change the epic file before this pull request merges, so keep each hunk small and resolve a merge conflict by hand without dropping the other side
+- [x] the prose of `orchestrator.md`, `worker.md`, `hosts.md`, `report.md` and `SKILL.md` stays as it is (Story 14 changes it)
+- [x] run `python3 -m unittest tests.test_autopilot_layout` and `python3 scripts/validate_plugins.py`
+- [x] run `python3 scripts/run_tests.py` (the unit run) once
+- [x] check each point of "Done when" of Story 15 against a test by name and fix a gap: a flow from a task and from a plan file reach the published pull request; the built-in explanation is the details file; both places, `Revise the plan` once, `Stop here`; `decide = 0` with no question; a kill in each stage with no second plan, run or publish; the old runner; the key off; the fence and `AUTOPILOT_LAUNCH_METHOD=popen` in each test
+- [x] check `wc -l` of `conductor.py`, `conductstory.py`, `decide.py`, `recover.py` and each new module (600 or fewer), that no test touches the real state folder, `~/.claude.json` or the real mirror, and that `INTEGRATION` lists the kill file, the scenario file and the two `_proc` files
+- [x] check the coverage of `simplestory`, `simpleexplain`, `conductsimple` and `simpledecide` with the standard `trace` module (80% or more) and add a test for a gap
+
+Notes of Task 9:
+- The rows of the four modules in `driver.md` and in the Code Layout table of `autopilot/README.md` were complete already (Tasks 1 to 7), so the README did not change. The rows `flow start` and `flow kind` of `driver.md` still said that only a complex flow gets a conductor: corrected.
+- The report sentence of "The SIMPLE Stages" names `report.md`, not `references/report.md`: `driver.md` is in `references/`, and the layout test resolves a path with a folder from there.
+- The backlog item of the draft exists since Task 6. The item `20261206-autopilot-lock-stale-hook-names.md` got the new facts of Task 8: the two names differ in effect, and two test files need the old one.
+- `SimpleCase` of `tests/test_autopilot_conductor_simple.py` sets `AUTOPILOT_LAUNCH_METHOD=popen` now. Its tests start no process: this is a safety net.
+- Unit run: 3679 tests, 0 failures, 1 skip (Windows only). After it, only that `SimpleCase` changed, and the six unit files of the story passed again (249 tests).
+- Coverage by these six files (`trace`): `simplestory` 99%, `simpleexplain` 99%, `conductsimple` 97%, `simpledecide` 99%.
+
+| "Done when" of Story 15 | Test |
+|---|---|
+| From a task to the request | `test_autopilot_simple_scenario` `test_a_task_goes_to_the_request_in_a_new_worktree` |
+| From a plan file to the request | `test_autopilot_simple_scenario` `test_a_plan_file_goes_to_the_request_in_this_checkout` |
+| The explanation is the details file | `test_autopilot_simple_decide` `test_the_explanation_is_the_details_file_of_the_question`, and `assert_explains` of the scenario |
+| Both places | the two scenario tests of the first two rows; `test_autopilot_simple_decide` `test_the_recommended_place_goes_to_the_run_with_its_arguments`, `test_the_other_place_goes_to_the_run_with_its_arguments` |
+| `Revise the plan` once | `test_autopilot_simple_scenario` `test_revise_the_plan_gives_a_new_explanation_and_a_new_question` |
+| `Stop here` | `test_autopilot_simple_scenario` `test_stop_here_ends_the_flow_and_keeps_the_plan` |
+| `decide = 0` | `test_autopilot_simple_scenario` `test_decide_0_runs_with_no_question` |
+| A kill in each stage | `test_autopilot_conductor_simple_kill` `test_a_kill_in_each_stage_starts_nothing_twice` |
+| The old runner | `test_autopilot_simple_scenario` `test_a_runner_with_no_design_step_runs_the_flow` |
+| The key off | `test_autopilot_simple_scenario` `test_no_conductor_starts_and_flow_next_serves_the_worker` |
 
 ## Post-Completion
 - CI runs `--all` on the pull request, including the kill file. A story merges only when CI passes.

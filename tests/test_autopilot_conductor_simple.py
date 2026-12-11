@@ -63,6 +63,10 @@ class SimpleCase(prompt_tests.PromptCase):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # no process starts here. This is for a start that a fake misses: never a real user job
+        env = mock.patch.dict(os.environ, {'AUTOPILOT_LAUNCH_METHOD': 'popen'})
+        env.start()
+        self.addCleanup(env.stop)
         conductrec.update(self.flow, pid=os.getpid(), token=common.own_token(), state='running')
         self.new_conductor()
 
