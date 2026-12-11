@@ -556,8 +556,7 @@ class LongWaits(unittest.TestCase):
                 self.assertEqual(build_parser().parse_args(argv).timeout, 6900)
 
     def test_the_references_give_the_timeout_of_each_host(self):
-        for name, heading in (('worker.md', '### Long Waits'),
-                              ('hosts.md', '## Long Waits of a Worker')):
+        for name, heading in (('hosts.md', '## Long Waits of a Worker'),):
             with self.subTest(doc=name):
                 text = (REFERENCES / name).read_text(encoding='utf-8')
                 part = text.split(f'\n{heading}\n', 1)[1].split('\n##', 1)[0]

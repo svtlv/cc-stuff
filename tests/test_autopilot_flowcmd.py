@@ -631,7 +631,7 @@ class RecoverCommand(FlowState):
             f'flow {flow} · simple · stage plan · 1 to recover',
             f'1. RESUME (plan): session {lost} is lost (its supervisor is gone, status running)',
             '   start worker simple-1 with this brief:',
-            '     worker: simple-1 (role: simple); follow references/worker.md',
+            '     worker: simple-1 (role: simple)',
             f'     flow: {flow}: add caching',
             f'     env: AUTOPILOT_STATE_DIR={self.state}',
             f"     safety: {' '.join(layout.SAFETY_RULES)}",

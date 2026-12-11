@@ -33,7 +33,7 @@ start.
 
 | Mode | Who starts it | Critical questions |
 |---|---|---|
-| Worker | the `autopilot` orchestrator, in a subagent, with a brief ("Design Worker" in `../autopilot/references/worker.md`) | `AP question add`, then `AP question wait` in a loop; never ask the user |
+| Worker | the `autopilot` orchestrator, in a subagent, with a brief | `AP question add`, then `AP question wait` in a loop; never ask the user |
 | Inline | the orchestrator chat itself, when the host has no subagents | `AP question add`, then the same chat relays it ("Inline Mode" in `../autopilot/references/orchestrator.md`); never block in `question wait` |
 | Standalone | the user runs this skill directly | as inline, in a flow that Step 1 starts |
 | Decision model | the conductor (`AP flow conduct`, `driver_steps = on`), one headless model for an event of the design stage (`design-prompt`, `design-format`), of the story stages (`plan-prompt`, `review-choice`, `run-failed`, `plan-change`) or of the end of a story (`ci-failed`, `merge-conflict`) | `AP question add` with the line of its job, then `result.json`; never wait |
@@ -46,8 +46,7 @@ recommendation, a response time and a log entry.
 A design worker starts no plan and no run, so it hands off no session. It
 waits for its questions with `AP question wait <qid> --worker <label>`,
 because it needs its context for the answer. It hands off only the
-design-review question (Step 6; "Hand Off a Wait" in
-`../autopilot/references/worker.md`).
+design-review question (Step 6).
 
 This skill has no dialog tool. Inline and
 standalone modes show every question in plain text, as "Showing a
@@ -70,7 +69,6 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Epic template and svtlv conversion | `references/design-format.md` |
 | Driver | `../autopilot/scripts/autopilot.py` |
 | Driver reference | `../autopilot/references/driver.md` |
-| Worker brief | `../autopilot/references/worker.md` |
 | Relay, inline mode, design review | `../autopilot/references/orchestrator.md` |
 | Response times | `../autopilot/references/response-times.md` |
 | Docs folders and terms | `../autopilot/references/docs-layout.md` |
@@ -271,7 +269,7 @@ Ask again after every change. Repeat as often as the user wants.
 Then hand over:
 
 - Worker: run `AP flow release --flow <flow> --worker <label>` and
-  return the JSON summary of `worker.md` with `"design"` (the epic path)
+  return a short JSON summary with `"design"` (the epic path)
   and `"ready"` (the story IDs), or `"state": "stopped"` after a `no`.
 - Inline: continue the orchestrator flow ("COMPLEX Path" in
   `../autopilot/SKILL.md`).

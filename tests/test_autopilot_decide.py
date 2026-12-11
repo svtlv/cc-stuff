@@ -22,7 +22,7 @@ from test_autopilot_questions import Killed, default_policy  # noqa: E402
 
 PLACE = 'Implement Story 1 → implement in /work/story-1'
 SKILLS = ROOT / 'autopilot/skills'
-WORKER = 'autopilot/references/worker.md'
+DRIVER_DOC = 'autopilot/references/driver.md'
 ORCHESTRATOR = 'autopilot/references/orchestrator.md'
 SETUP = 'autopilot-setup/SKILL.md'
 TIMES = 'autopilot-setup/references/response-times-setup.md'
@@ -223,18 +223,19 @@ class Report(Decide):
 class DocumentedCommands(Decide):
     """The commands that the documents give work with the driver as written."""
 
-    def test_the_worker_log_command_gives_the_posted_line(self):
-        argv = documented(WORKER, 'AP log --flow <flow>', flow=self.flow,
-                          story_or_plan='Story 1', place='/work/story-1')
-        self.ap(*argv)
+    def test_a_flow_decision_of_decide_zero_gives_the_posted_line(self):
+        # the decision that the conductor writes for `decide = 0`, through the documented command
+        self.ap('log', '--flow', self.flow, '--kind', 'decision', '--by', 'auto',
+                '--question', 'Implement Story 1?', '--text', PLACE, '--reason', 'decide = 0')
         self.assertEqual(self.next()['updates'], [f'⏩ {PLACE} (decide = 0)'])
         self.assertEqual(flows.flow_questions(self.flow), [])
 
     def test_the_recovery_question_waits_with_no_deadline(self):
         self.set_decide('0')
-        out = self.ap(*documented(WORKER, 'AP question add --flow <flow> --from <label> '
-                                          '--kind question', flow=self.flow,
-                                  label='simple-1', why='HEAD is detached'))
+        out = self.ap('question', 'add', '--flow', self.flow, '--from', 'driver',
+                      '--kind', 'question', '--question',
+                      'No place for the run: HEAD is detached. Fix it, then reply.',
+                      '--reason', 'HEAD is detached', '--decision', 'recovery')
         self.assertEqual((out['state'], out['decision'], out['recommended']),
                          ('open', 'recovery', None))
         shown = self.ap('question', 'shown', out['qid'])
@@ -284,21 +285,22 @@ class Documents(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, text)
 
-    def test_every_worker_reads_the_policy_and_has_the_rule(self):
-        rules = section(WORKER, '## Rules for Every Worker', '## SIMPLE Worker')
-        self.has(rules, 'Run `AP policy`', '`[timeouts] decide = 0` (also `0s`, `now`)',
-                 'again right before the implement step', 'It wins over the `Implement` field',
-                 'Add no `decide` question.', 'Take the place that `AP place` recommends.',
-                 'A story worker uses its story worktree.')
-        self.has(section(WORKER, '## SIMPLE Worker', '### The Decide Question'),
-                 'With `decide = 0`, go from the plan review', 'Skip steps 2 and 3')
-        self.has(section(WORKER, '## Story Worker', '## Design Worker'),
-                 'With `decide = 0`, log the decision before step 3')
+    def test_the_conductor_has_the_rule_in_the_driver_reference(self):
+        # the rule of the old worker brief, now with its owner: the SIMPLE stages of the conductor
+        rules = section(DRIVER_DOC, '### The SIMPLE Stages', '### The State Mirror')
+        self.has(rules, 'With `decide = 0`, the flow goes from `plan` to `decide` at once.',
+                 'With `[timeouts] decide = 0` there is no explanation and no question.',
+                 'The conductor takes the recommended place and writes one decision `by auto` '
+                 'with the reason `decide = 0`.', '`flow next` shows it as a `⏩` line.')
 
-    def test_the_worker_names_the_recovery_question_for_no_place(self):
-        rules = section(WORKER, '### No Implement Question', '## SIMPLE Worker')
-        self.has(rules, '`recommended: null`', '--decision recovery', 'it has no timer',
-                 'run `AP place` again', '`"state": "stopped"`')
+    def test_no_place_waits_for_the_user_with_no_timer(self):
+        rules = section(DRIVER_DOC, '### The SIMPLE Stages', '### The State Mirror')
+        self.has(rules, 'When no place can hold the run (`recommended: null`), one driver question '
+                        'has no recommendation and no timer.',
+                 '| `no-place` | No place can hold the run |')
+        self.has(section(RUN, '### Where the Run Works', '## Step 3'),
+                 '| Detached HEAD, rebase or merge in progress | None (`recommended: null`) | None: '
+                 'show `why` and stop until the user fixes it |')
 
     def test_the_orchestrator_leaves_the_policy_to_the_conductor(self):
         # Story 14: the conductor reads `decide`; the chat fills no worker brief with it

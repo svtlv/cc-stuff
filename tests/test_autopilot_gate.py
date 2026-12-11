@@ -1347,9 +1347,9 @@ class GateInTheSkills(TextCase):
                 ('autopilot-design', ('Standalone new work only',
                                       'A worker, the inline chat and an existing flow skip it')),
                 ('autopilot-plan', ('For new work',
-                                    'With a flow id (worker or inline mode), skip it')),
-                ('autopilot-run', ('For a new run', 'Skip it with a flow id (worker or inline '
-                                   'mode), and to resume, watch or reattach'))):
+                                    'With a flow id (the inline mode of a flow), skip it')),
+                ('autopilot-run', ('For a new run', 'Skip it with a flow id (the inline mode of '
+                                   'a flow), and to resume, watch or reattach'))):
             with self.subTest(skill=name):
                 self.has(flat(SKILLS / name / 'SKILL.md', 'Step 0 — Setup Gate'),
                          'preflight.md', *words)

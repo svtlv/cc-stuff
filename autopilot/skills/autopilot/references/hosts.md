@@ -46,18 +46,13 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
 | Chat id in the environment (Claude Code: `CLAUDE_CODE_SESSION_ID`; Codex: `CODEX_THREAD_ID`) | Tells the owner chat from another chat; the hooks and `flow next` then see a change of its account | A flow or session with no owner counts every `flow next` and `next` call as its chat. With no hooks, the account check is the start of the next `flow next` or `next` ("Check the Account First" in `limits.md`). To continue the work of a chat with an id in a host without one, log in to the new account, then run `AP stop <session>` and `AP resume <session>` |
 | Loading a skill by name (Claude Code: the Skill tool; Codex: `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
-| Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
+| Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
 | Message to a subagent that lives or ended (Claude Code: `SendMessage`) | The brief of `AP flow recover` goes to the same worker, which keeps its context | A new subagent with the same brief; with no subagents, the chat runs the item |
-| Plugin agent `autopilot:story-worker` (Claude Code with this plugin: the `subagent_type` of the Agent tool) | Starts each story worker with a prompt cache of 1 hour | A general worker with the same brief, in Codex and in every other host, also in Claude Code with copied skills. Its prompt cache keeps the default of the host |
 
-A worker subagent never talks to the user and never uses a question tool:
-it sends critical questions to the flow's queue (`worker.md`). Only the
-orchestrator chat asks the user.
-
-The story worker agent sets `experimental: {cacheTtl: 1h}`. A
-`subagentPromptCacheTtl` setting or variable of the user wins over it. The
-field is experimental: when Claude Code drops it, the worker gets the cache
-time of Claude and nothing fails.
+The conductor and a decision model never talk to the user and never use a
+question tool: they send each critical question to the flow's queue, and the
+question names who waits (`--from`). Only the orchestrator chat asks the user
+("Relay a Question" in `orchestrator.md`).
 
 A turn that ends while a session runs is fine only when something will wake
 the agent again (a completion notice). Without one, keep the turn active
@@ -106,7 +101,6 @@ Each feature of a long run works without a tool of one host:
 | Feature | Claude Code | Codex | Another host or terminal |
 |---|---|---|---|
 | Continue a lost worker ("The Wake Path" in `orchestrator.md`) | `SendMessage` the brief to the subagent | A new subagent with the brief | A new subagent; with no subagents, the chat runs the item |
-| Handoff of a wait (`worker.md`) | The subagent ends; a story worker is `autopilot:story-worker` | The subagent ends; a general worker | The same. Inline mode hands off nothing |
 | Grouped updates of `flow next` | `flow next` in the background | Poll the same process | `flow next` in short chunks. The driver groups in each case |
 | Pause on an expired login ("Expired Login" in `orchestrator.md`) | Relay the question; the user runs `claude auth login` | The same; the user runs `codex login` | The same. The script sends a desktop notification on macOS and Linux |
 | Long waits | "Long Waits of a Worker" | The same table | The same table |

@@ -24,7 +24,7 @@ the details of the same points.
 
 | Report | Style | Made in |
 |---|---|---|
-| Explanation of an epic (design) or a plan | `explain-summarize` | `orchestrator.md`, `worker.md`, `driver.md`, `../../autopilot-design/SKILL.md` |
+| Explanation of an epic (design) or a plan | `explain-summarize` | `orchestrator.md`, `driver.md`, `../../autopilot-design/SKILL.md` |
 | Final report | `explain-summarize`, inside the parts of "Layout" below. "Decided without you" stays first | `orchestrator.md`, `../SKILL.md`, `../../autopilot-design/SKILL.md`, `../../autopilot-plan/SKILL.md`, `../../autopilot-run/SKILL.md` |
 | Report of a setup | `explain-summarize` | `preflight.md`, `../../autopilot-setup/SKILL.md`, `../../autopilot-setup/references/final-check.md` |
 | Report of a failure or a recovery | `explain-summarize` | `recovery.md` |

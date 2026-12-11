@@ -183,6 +183,29 @@ class Recover(FlowState):
         self.assertEqual({k: item[k] for k in expected}, expected)
 
 
+class Briefs(Recover):
+    """No brief names a deleted reference or an agent of the plugin (Story 14): the brief of the
+    old worker path keeps only its facts."""
+
+    def test_each_role_gets_a_brief_with_no_agent_and_no_reference(self):
+        story = self.epic()
+        self.story(story, '2', 'failed')
+        design = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']
+        for flow, worker, role in ((story, 'story-1', 'story 1'), (self.simple(), 'simple-1',
+                                                                  'simple'),
+                                   (design, 'design-1', 'design'),
+                                   (self.epic('1', '2', '3'), 'final-1', 'final')):
+            with self.subTest(role=role):
+                item = self.one(flow)
+                self.assertEqual((item['brief']['worker'], item['brief']['role']), (worker, role))
+                self.assertNotIn('agent_type', item['brief'])
+                self.assertEqual(item['brief']['text'].splitlines()[0],
+                                 f'worker: {worker} (role: {role})')
+                text = recovertext.recover_text(self.recover(flow))
+                for words in ('agent type', 'autopilot:', 'references/'):
+                    self.assertNotIn(words, text)
+
+
 class RecoverText(unittest.TestCase):
     """The exact text of a `flow recover` result, with every kind of item."""
 
@@ -1363,8 +1386,7 @@ class SilentWorker(SwitchedFlow):
         self.assertIn('worker design-1 was silent since the account change: send it this brief, '
                       'or start it again under this label:',
                       recovertext.recover_text(self.recover(self.flow)))
-        self.assertIn('worker: design-1 (role: design); follow references/worker.md',
-                      item['brief']['text'])
+        self.assertIn('worker: design-1 (role: design)\n', item['brief']['text'])
         return item
 
     def test_a_switch_with_no_session_continues_the_old_workers(self):

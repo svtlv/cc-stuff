@@ -3055,7 +3055,9 @@ class Publish(unittest.TestCase):
             res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo,
                                  env=self.env, capture_output=True, text=True)
             return json.loads(res.stdout.strip().splitlines()[-1])
-        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the test runs the session
+        # the test runs the session: its own config file, never the `/none` of setUp
+        self.env['AUTOPILOT_CONFIG'] = str(Path(self.tmp.name) / 'autopilot-config')
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
         flow = ap('flow', 'start', '--kind', 'simple', '--task', 'add a cache')['flow']
 
         def run():
