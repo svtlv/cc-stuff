@@ -111,8 +111,8 @@ There is no flow cache. A retry with the same job bytes and the same brief reuse
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] Run `python3 scripts/run_tests.py` (the unit run) once. It must pass.
-- [ ] Run `python3 scripts/validate_plugins.py`.
-- [ ] Check each "Done when" line of Story 9 against a test of Tasks 1 to 4.
-- [ ] Check that no test touches the real state folder, `~/.claude.json` or a real agrouter.
-- [ ] Do not run `--all` or `--integration`: CI runs them on the pull request.
+- [x] Run `python3 scripts/run_tests.py` (the unit run) once. It must pass. Done: 3206 tests in 64 files, 1 skipped (a Windows-only test), 0 failed runs.
+- [x] Run `python3 scripts/validate_plugins.py`. Done: it validated 4 plugins and 12 shared skills for both hosts.
+- [x] Check each "Done when" line of Story 9 against a test of Tasks 1 to 4. Done: one call for each start and no reuse across starts (`test_two_decisions_ask_agrouter_two_times`); a retry reuses the route and a changed brief gives a new call (`test_a_retry_with_the_same_job_and_brief_reuses_the_route`, `test_a_changed_brief_gets_a_new_call`); the brief holds the event, the story section and a change request (`test_the_brief_file_holds_the_event_the_story_section_and_a_change_request`, `tests/test_autopilot_decide_brief.py`); an error, a timeout and no decision each start the host default with one `⚠` line and a log entry (`test_an_error_...`, `test_a_timeout_...`, `test_no_decision_...`); no router means no call and no line (`test_a_repository_with_no_router_makes_no_call_and_no_line`); the report lists model, effort and source (`DecisionStarts`, `LostStateDecisionStarts` in `tests/test_autopilot_report.py`); the layout tests pass in the unit run.
+- [x] Check that no test touches the real state folder, `~/.claude.json` or a real agrouter. Done: each new test module imports `tests/autopilot_fence.py` (temporary home, mirror fence, watchdog off, wake off, no `ORCA_*`); the route tests patch `common.run_quiet` for the agrouter call, mock `wake.deliver` and use temporary `AGROUTER_CONFIG_DIR` and `RALPHEX_CONFIG_DIR`; the decision tests start with `tests/autopilot_route.py` (no router, no call).
+- [x] Do not run `--all` or `--integration`: CI runs them on the pull request. Done: neither was run.
